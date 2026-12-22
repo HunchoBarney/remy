@@ -52,6 +52,7 @@ export interface Body {
 
 interface Hub {
   store: CoreStore;
+  work: Work;
   change<T>(run: (work: Work) => T): Changed & { value: T };
   live(message: { log: string; run: string; step?: string; text?: string }): void;
   readonly runners: { settle(): void };
@@ -248,7 +249,7 @@ export class Agents {
     const { about: open } = store.need("thread", run.thread);
     const about = [
       open ? this.looking(open) : "",
-      issue ? `This work is for issue ${issue.id}: ${issue.title}\n${store.body(issue.id)}${issue.links.length ? `\nLinked: ${JSON.stringify(issue.links)}` : ""}` : "",
+      issue ? this.hub.work.brief(issue) : "",
       project ? `Project: ${store.get("project", project)?.name} (${project})` : "",
       run.parent ? "You are a helper. Another agent gave you this job and reads your last message, so end with the full result." : "",
     ].filter(Boolean).join("\n\n");

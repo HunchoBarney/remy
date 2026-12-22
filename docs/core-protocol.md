@@ -28,7 +28,7 @@ A thread or an issue also has a **log** of events, named by its id. Files, full 
 | Client sends | Brain answers |
 |---|---|
 | `core.get {id, query}` | `core {id, revision, changes?, events?, …}` |
-| `core.change {id, key, command}` | `core {id, revision, changes, events, made?, unconfirmed?}` |
+| `core.change {id, key, command}` | `core {id, revision, changes, events, made?, unconfirmed?, imported?}` |
 | `core.watch {id, logs}` | `core {id, revision, heads}` |
 | `core.fetch {id, result, offset?}` | `core {id, revision, text, next?}`: a part of a `full` result, read from its runner now |
 
@@ -55,6 +55,8 @@ The brain also sends, with no `id`:
   With `queue: true` it always starts a new one that waits for what is going.
 - A question request has one or more `questions`. `request.answer {request, answers}` answers all of them at once, by question id. An approval takes `yes`.
 - `run.stop` takes a run, a thread or `all: true`, and reaches every run underneath. A run nothing has started ends at once. Others get `stopping: true` and are listed in `unconfirmed` until whoever runs them confirms.
+- `issue.import` brings in up to 100 issues from another app in one change, all or none, and answers `imported: [{issue, new}]` in the order sent. An issue already here from the same `source` is left as it is, with whatever he changed since, so sending a batch again, today or next month, never makes a copy. One he deleted here comes in again.
+  `parent` and `blocked_by` are the other app's ids: send those issues first, or earlier in the same batch. Issues keep their `key` unless something else here has it, their times and up to 200 comments. Importing starts no work. Keep each message under 1 MB.
 - An issue is `ready` when it is in `todo` and everything in `blocked_by` is done or canceled. `list {kind: "issue", ready: true}` is what agents may take.
 
 ## Runners
@@ -100,6 +102,7 @@ What the brain does:
 - Any other run the device begins must be in that device's own work, at most 3 levels deep, never gets more `access` than its parent, and can't join a thread where another device is at work. Otherwise it gets a `stop`.
 - `include_uncommitted` on a `start` copies his uncommitted changes into the new workspace. The runner refuses when `base` isn't what he has checked out.
 - `project.repos` on a `start` carries each repository's `setup` and `checks`: commands to run in a new copy before the work, and to know that it is right.
+- `context` on a `start` is the issue the work is for, with its description. Give it to the engine ahead of `text`, in the first run of a conversation and whenever it changed. What came from another app is marked as data in it.
 - After a run ends, `result`, `workspace` and `usage` reports still count, so a pull request's checks stay current. Anything else is ignored.
 
 ## Agents on the Brain
@@ -138,4 +141,4 @@ The tools are in `brain/src/tools/work.ts`. An agent gets them by its `tools`, c
 
 ## Not yet
 
-Issues aren't imported from elsewhere. Words arrive as whole messages; `core.live` carries only the current step.
+Threads aren't imported from elsewhere. Words arrive as whole messages; `core.live` carries only the current step.

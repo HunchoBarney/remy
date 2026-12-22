@@ -57,7 +57,8 @@ export class CallRecord implements Listener {
         const agreed = call.consent === "needed";
         work.ask({
           id: approval, kind: "approval", title: `Call ${call.who}?`, run: run.id, yes: agreed ? "They agreed, call" : "Call", expires_at: call.at + 10 * 60_000,
-          details: [{ label: "Number", value: shown(call.number) }, { label: "Remy will say", value: `I'm calling to ${call.purpose}` }, ...(call.source_url ? [{ label: "Found at", value: call.source_url }] : []),
+          details: [{ label: "Number", value: shown(call.number) }, { label: "Remy will say", value: `I'm calling to ${call.purpose}` }, ...(call.find_out ? [{ label: "To find out", value: call.find_out }] : []), ...(call.may_share ? [{ label: "May tell them", value: call.may_share }] : []),
+            ...(call.source_url ? [{ label: "Found at", value: call.source_url }] : []),
             ...(call.warning ? [{ label: "Check first", value: call.warning }] : []), ...(agreed ? [{ label: "You confirm", value: `${call.who} agreed to calls from your AI assistant.` }] : [])],
         });
       }

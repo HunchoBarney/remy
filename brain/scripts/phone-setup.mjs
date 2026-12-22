@@ -113,6 +113,12 @@ const names = (folder) => new Promise((done, fail) => {
   child.on("close", (code) => { try { if (code) throw 0; done(JSON.parse(out.slice(out.indexOf("["))).map((one) => one.name)); } catch { fail(new Error("Cloudflare didn't list the Brain's secrets. Run `npx wrangler login`, then this again.")); } });
 });
 
+/** Stops answering and making calls, in the Brain first, and lets no voice session start. */
+export async function turnOff(put = secret) {
+  await put(".", "PHONE", "off");
+  await put("../jarvis-keys", "PHONE_LIVE", "off");
+}
+
 /** Everything the setup does, in an order that switches the phone on only once the rest is in place. */
 export async function setUp({ ask, say, base, send = fetch, put = secret, list = names }) {
   const sid = await ask("Account SID (starts with AC): ", (text) => /^AC[0-9a-f]{32}$/.test(text) || "That isn't an Account SID. It's AC and 32 characters.");
@@ -122,20 +128,28 @@ export async function setUp({ ask, say, base, send = fetch, put = secret, list =
   const numbers = await account.numbers();
   numbers.forEach((one, at) => say(`  ${at + 1}. ${shown(one.phone_number)}`));
   const pick = numbers.length === 1 ? 1 : Number(await ask("Which number is Remy's? ", (text) => numbers[Number(text) - 1] ? true : `Type 1 to ${numbers.length}.`));
-  const { sid: id, phone_number: number, voice_url: before } = numbers[pick - 1];
-  if (before && !before.startsWith(base) && !/demo\.twilio\.com/.test(before)) {
-    const yes = await ask(`${shown(number)} already answers with something else (${new URL(before).host}). Replace it? (yes/no) `, (text) => /^(yes|no)$/i.test(text) || "Type yes or no.");
+  const { sid: id, phone_number: number, voice_url: before, voice_application_sid: app, trunk_sid: trunk } = numbers[pick - 1];
+  const other = trunk ? "a SIP trunk" : app ? "a TwiML app" : before && !before.startsWith(`${base}/`) && !/^https?:\/\/demo\.twilio\.com\//.test(before) ? URL.parse(before)?.host ?? "another address" : undefined;
+  if (other) {
+    const yes = await ask(`${shown(number)} already answers with something else (${other}). Replace it? (yes/no) `, (text) => /^(yes|no)$/i.test(text) || "Type yes or no.");
     if (!/^yes$/i.test(yes)) return say("Nothing was changed.");
   }
   say("Saving to Cloudflare…");
   const had = await list(".");
+  // Changing a phone that is on: it stays off until every part fits together again.
+  if (had.includes("PHONE")) await put(".", "PHONE", "off");
   await put(".", "TWILIO_ACCOUNT_SID", sid);
   await put(".", "TWILIO_AUTH_TOKEN", token);
   await put(".", "TWILIO_NUMBER", number);
   if (!had.includes("PHONE_SECRET")) await put(".", "PHONE_SECRET", randomBytes(32).toString("base64url"));
-  await put("../jarvis-keys", "PHONE_LIVE", "on");
-  await put(".", "PHONE", "on");
-  await account.connect(id, base);
+  try {
+    await account.connect(id, base);
+    await put("../jarvis-keys", "PHONE_LIVE", "on");
+    await put(".", "PHONE", "on");
+  } catch (error) {
+    const off = await turnOff(put).then(() => true, () => false);
+    throw new Error(`${error.message} ${off ? "The phone is off." : "Remy couldn't switch the phone off either: run this script with `off`."} Run this again when that's fixed.`);
+  }
   return finish({ base, token, number, send, say });
 }
 
@@ -177,8 +191,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const base = brainURL();
     if (process.argv[2] === "off") {
-      await secret(".", "PHONE", "off");
-      console.log("Remy's phone is off. Callers now reach nothing, and your number and settings are kept.");
+      await turnOff();
+      console.log("Remy's phone is off. Callers now reach nothing, and your number and settings are kept. Run this script again to switch it back on.");
     } else if (process.argv[2] === "check") {
       const token = await ask("Auth Token (hidden): ", (text) => text ? true : "Paste the token.", true);
       const result = await finish({ base, token, send: fetch, say: console.log, tries: 1 });

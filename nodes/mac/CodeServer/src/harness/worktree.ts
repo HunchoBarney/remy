@@ -1,8 +1,8 @@
 import { randomInt } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, copyFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { Git, absolute, zeroSplit } from "./git.ts";
+import { Git, copyIndex, zeroSplit } from "./git.ts";
 import { refuse, type Ignores } from "./projects.ts";
 
 const MAX_UNCOMMITTED_BYTES = 500 * 1024 * 1024;
@@ -79,10 +79,7 @@ export const snapshotUncommitted = async (git: Git, root: string, ignores: Ignor
   }
   const scratch = mkdtempSync(join(tmpdir(), "remy-index-"));
   try {
-    const index = join(scratch, "index");
-    const own = absolute(root, await git.line(root, ["rev-parse", "--git-path", "index"]));
-    if (existsSync(own)) copyFileSync(own, index);
-    const env = { GIT_INDEX_FILE: index };
+    const env = await copyIndex(git, root, scratch);
     const options = { env, timeoutMs: 300_000, ...(signal ? { signal } : {}) };
     const submodules = await git.submodules(root);
     await git.run(root, [...ignores, "add", "--all", "--", ".", ...submodules.map((path) => `:(exclude,literal)${path}`)], options);
@@ -138,6 +135,12 @@ export const createWorktree = async (
   const signal = input.signal ? { signal: input.signal } : {};
   mkdirSync(dirname(input.path), { recursive: true, mode: 0o700 });
   await git.run(input.root, ["worktree", "add", "--quiet", "--no-checkout", "--no-track", "-b", input.branch, "--", input.path, input.commit], { timeoutMs: 600_000, ...signal });
+  return fill(git, input);
+};
+
+/** Puts the files into a new worktree, with large files and submodules from what is already on this Mac. */
+const fill = async (git: Git, input: { path: string; commonDir: string; lfs: boolean; signal?: AbortSignal }): Promise<string | undefined> => {
+  const signal = input.signal ? { signal: input.signal } : {};
   // Settings can depend on the branch or folder, so only the new folder says what a checkout would run.
   await git.guard(input.path);
   await git.run(input.path, ["reset", "--quiet", "--hard"], { timeoutMs: 600_000, ...signal });
@@ -151,6 +154,32 @@ export const createWorktree = async (
   const submodules = existsSync(join(input.path, ".gitmodules")) ? await fillSubmodules(git, input.commonDir, input.path, input.signal) : undefined;
   if (submodules) notes.push(submodules);
   return notes.length > 0 ? notes.join(" ") : undefined;
+};
+
+/** Removes a task's folder, and its branch when every commit on it is also somewhere else. The caller has looked for changes: Git's own look would go inside submodules. */
+export const removeWorktree = async (git: Git, task: Place & { root: string; commonDir: string }, unmerged: number): Promise<boolean> => {
+  const shared = ["--git-dir", task.commonDir];
+  if (existsSync(task.path)) await git.run(task.commonDir, [...shared, "worktree", "remove", "--force", "--", task.path], { timeoutMs: 600_000 });
+  await git.run(task.commonDir, [...shared, "worktree", "prune"], { allow: [1, 128] });
+  if (unmerged > 0) return false;
+  return (await git.run(task.commonDir, [...shared, "branch", "--quiet", "-D", "--", task.branch], { allow: [1] })).exitCode === 0;
+};
+
+/** Puts back a task's folder from its branch, or from the commit the branch was on. */
+export const restoreWorktree = async (git: Git, task: Place & { root: string; commonDir: string; lfs: boolean }, tip: string): Promise<string | undefined> => {
+  const shared = ["--git-dir", task.commonDir];
+  await git.run(task.commonDir, [...shared, "worktree", "prune"], { allow: [1, 128] });
+  if (!(await git.ask(task.commonDir, [...shared, "rev-parse", "--verify", "--quiet", `refs/heads/${task.branch}`]))) {
+    if (!(await git.ask(task.commonDir, [...shared, "rev-parse", "--verify", "--quiet", `${tip}^{commit}`]))) {
+      return refuse("branchGone", "This task's branch was deleted and its last commit is gone too.");
+    }
+    await git.run(task.commonDir, [...shared, "branch", "--no-track", "--", task.branch, tip]);
+  }
+  const used = (await git.run(task.commonDir, [...shared, "worktree", "list", "--porcelain"])).text.split("\n").includes(`branch refs/heads/${task.branch}`);
+  if (used) return refuse("branchInUse", "This task's branch is open in another folder. Switch that folder to another branch first.");
+  mkdirSync(dirname(task.path), { recursive: true, mode: 0o700 });
+  await git.run(task.commonDir, [...shared, "worktree", "add", "--quiet", "--no-checkout", "--", task.path, task.branch], { timeoutMs: 600_000 });
+  return fill(git, task);
 };
 
 /** Undoes a worktree nothing ever ran in: it holds only copies of what the person's repository has. */

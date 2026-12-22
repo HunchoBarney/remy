@@ -1,0 +1,570 @@
+#!/usr/bin/env node
+// Stands in for "codex app-server": no model and no account, but real files, real commands and
+// real edits. Plain words in the prompt choose what it does; ../README.md lists them.
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { createInterface } from "node:readline";
+
+const VERSION = "0.166.0";
+const MODEL = "gpt-6-sol";
+const args = process.argv.slice(2);
+const log = process.env.FAKE_CODEX_LOG;
+const slowSeconds = Number(process.env.FAKE_CODEX_SLOW_SECONDS || 60);
+const home = process.env.CODEX_HOME;
+
+const note = (entry) => {
+  if (log) appendFileSync(log, JSON.stringify({ at: Date.now(), pid: process.pid, ...entry }) + "\n");
+};
+
+if (args.includes("--version")) {
+  process.stdout.write("codex-cli " + VERSION + "\n");
+  process.exit(0);
+}
+if (!args.includes("app-server") || args.includes("--help")) {
+  note({ event: "refused", args });
+  process.stdout.write("Usage: codex app-server [OPTIONS]\n");
+  process.exit(0);
+}
+note({ event: "start", cwd: process.cwd() });
+process.on("exit", (code) => note({ event: "exit", code }));
+
+const send = (frame) => {
+  note({ direction: "out", frame });
+  process.stdout.write(JSON.stringify(frame) + "\n");
+};
+const tell = (method, params) => send({ method, params, emittedAtMs: Date.now() });
+const seconds = () => Math.floor(Date.now() / 1000);
+
+class Interrupted extends Error {}
+
+const threads = new Map();
+const questions = new Map();
+let nextQuestion = 1;
+
+const saved = (id) => (home ? join(home, "fake-threads", id + ".json") : undefined);
+const save = (thread) => {
+  const file = saved(thread.id);
+  if (!file) return;
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ id: thread.id, cwd: thread.cwd, prompts: thread.prompts }));
+};
+
+const describeThread = (thread) => ({
+  id: thread.id,
+  environments: [{ environmentId: "local", cwd: thread.cwd, runtimeWorkspaceRoots: [thread.cwd] }],
+  extra: null, sessionId: thread.id, forkedFromId: null, parentThreadId: null, preview: thread.prompts[0] ?? "",
+  ephemeral: false, section: null, sectionEnteredAt: null, projectId: null, historyMode: "paginated",
+  modelProvider: "openai", model: thread.model, reasoningEffort: null,
+  createdAt: thread.createdAt, updatedAt: seconds(), recencyAt: seconds(), status: { type: "idle" },
+  path: join(home ?? thread.cwd, "sessions", "rollout-" + thread.id + ".jsonl"), cwd: thread.cwd, cliVersion: VERSION,
+  originator: "remy", source: "vscode", canAcceptDirectInput: true, threadSource: null, agentNickname: null, agentRole: null,
+  gitInfo: null, name: null, daybreakEnabled: null, turns: [],
+});
+
+const openedThread = (thread) => ({
+  thread: describeThread(thread), model: thread.model, modelProvider: "openai", serviceTier: null, disabledPluginIds: [],
+  cwd: thread.cwd, runtimeWorkspaceRoots: [thread.cwd], instructionSources: [], approvalPolicy: "on-request",
+  approvalsReviewer: "user", sandbox: { type: "readOnly", networkAccess: false }, activePermissionProfile: null,
+  reasoningEffort: null, multiAgentMode: "explicitRequestOnly",
+});
+
+const describeTurn = (turn, status, error = null) => ({
+  id: turn.id, items: turn.last ? [turn.last] : [], itemsView: status === "inProgress" ? "notLoaded" : "summary", status, error,
+  startedAt: turn.startedAt, completedAt: status === "inProgress" ? null : seconds(),
+  durationMs: status === "inProgress" ? null : Date.now() - turn.startedAtMs,
+});
+
+// ---- one turn's building blocks
+
+const pause = (turn, ms) =>
+  new Promise((done, fail) => {
+    if (turn.stopped) return fail(new Interrupted());
+    const timer = setTimeout(() => {
+      turn.cancel = undefined;
+      done();
+    }, ms);
+    turn.cancel = () => {
+      clearTimeout(timer);
+      fail(new Interrupted());
+    };
+  });
+
+const at = (turn) => ({ threadId: turn.thread.id, turnId: turn.id });
+const begin = (turn, item) => tell("item/started", { item, ...at(turn), startedAtMs: Date.now() });
+const finish = (turn, item) => tell("item/completed", { item, ...at(turn), completedAtMs: Date.now() });
+
+const think = async (turn, ...headings) => {
+  const id = "rs_" + randomUUID();
+  begin(turn, { type: "reasoning", id, summary: [], content: [] });
+  const summary = [];
+  for (const [summaryIndex, heading] of headings.entries()) {
+    await pause(turn, 150);
+    tell("item/reasoning/summaryPartAdded", { ...at(turn), itemId: id, summaryIndex });
+    const delta = "**" + heading + "**";
+    tell("item/reasoning/summaryTextDelta", { ...at(turn), itemId: id, delta, summaryIndex });
+    summary.push(delta);
+  }
+  finish(turn, { type: "reasoning", id, summary, content: [] });
+};
+
+const speak = async (turn, text, { phase = "final_answer", overMs } = {}) => {
+  const id = "msg_" + randomUUID();
+  const item = (said) => ({ type: "agentMessage", id, text: said, phase, memoryCitation: null, delivery: null, questions: null });
+  begin(turn, item(""));
+  const pieces = text.match(/\S+\s*|\s+/g) ?? [];
+  const wait = overMs ? overMs / pieces.length : 25;
+  for (const delta of pieces) {
+    await pause(turn, wait);
+    tell("item/agentMessage/delta", { ...at(turn), itemId: id, delta });
+  }
+  turn.last = item(text);
+  finish(turn, turn.last);
+};
+
+const shell = (command) => '/bin/bash -lc "' + command.replaceAll('"', '\\"') + '"';
+
+const commandItem = (turn, id, command, rest) => ({
+  type: "commandExecution", id, pluginId: null, scriptPath: null, command: shell(command), cwd: turn.thread.cwd, processId: null,
+  source: "unifiedExecStartup", status: "inProgress", commandActions: [{ type: "unknown", command }],
+  aggregatedOutput: null, exitCode: null, durationMs: null, ...rest,
+});
+
+/** Runs a real command in the working copy and reports it as Codex does. */
+const execute = async (turn, command, { id = "exec-" + randomUUID(), started = false } = {}) => {
+  if (!started) begin(turn, commandItem(turn, id, command));
+  if (turn.stopped) throw new Interrupted();
+  const startedAt = Date.now();
+  let output = "";
+  const { code, interrupted } = await new Promise((done) => {
+    const child = spawn("/bin/bash", ["-c", command], {
+      cwd: turn.thread.cwd, env: { PATH: process.env.PATH, HOME: process.env.HOME, LANG: "C.UTF-8" }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let interrupted = false;
+    turn.cancel = () => {
+      interrupted = true;
+      child.kill("SIGKILL");
+    };
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding("utf8").on("data", (delta) => {
+        if (output.length > 64 * 1024) return;
+        output += delta;
+        tell("item/commandExecution/outputDelta", { ...at(turn), itemId: id, delta });
+      });
+    }
+    child.once("close", (code) => {
+      turn.cancel = undefined;
+      done({ code: code ?? 137, interrupted });
+    });
+  });
+  finish(turn, commandItem(turn, id, command, {
+    status: code === 0 ? "completed" : "failed", aggregatedOutput: output, exitCode: code, durationMs: Date.now() - startedAt,
+  }));
+  if (interrupted) throw new Interrupted();
+  await pause(turn, 80);
+  return { code, output };
+};
+
+const refuse = (turn, command, output) => {
+  const id = "exec-" + randomUUID();
+  begin(turn, commandItem(turn, id, command));
+  finish(turn, commandItem(turn, id, command, { status: "failed", aggregatedOutput: output, exitCode: 1, durationMs: 4 }));
+};
+
+const askClient = async (turn, method, params, flag) => {
+  const id = nextQuestion++;
+  tell("thread/status/changed", { threadId: turn.thread.id, status: { type: "active", activeFlags: [flag] } });
+  const answered = new Promise((done, fail) => {
+    questions.set(id, done);
+    turn.cancel = () => fail(new Interrupted());
+  });
+  send({ id, method, params });
+  try {
+    return await answered;
+  } finally {
+    turn.cancel = undefined;
+    questions.delete(id);
+    tell("serverRequest/resolved", { threadId: turn.thread.id, requestId: id });
+    tell("thread/status/changed", { threadId: turn.thread.id, status: { type: "active", activeFlags: [] } });
+  }
+};
+
+/** Asks to run a command outside the sandbox, and runs it when allowed. */
+const executeWithApproval = async (turn, command, reason) => {
+  const id = "exec-" + randomUUID();
+  begin(turn, commandItem(turn, id, command));
+  const answer = await askClient(turn, "item/commandExecution/requestApproval", {
+    kind: "command", ...at(turn), itemId: id, startedAtMs: Date.now(), environmentId: "local", command: shell(command), reason,
+    cwd: turn.thread.cwd, commandActions: [{ type: "unknown", command }], availableDecisions: ["accept", "cancel"],
+  }, "waitingOnApproval");
+  const decision = answer.result?.decision;
+  if (decision === "accept" || decision === "acceptForSession") {
+    await execute(turn, command, { id, started: true });
+    return true;
+  }
+  finish(turn, commandItem(turn, id, command, { status: "declined" }));
+  if (decision === "cancel") throw new Interrupted();
+  return false;
+};
+
+// ---- the project
+
+const SKIP = new Set([".git", "node_modules", "dist"]);
+const projectFiles = (cwd, dir = cwd, found = []) => {
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    if (SKIP.has(entry.name) || found.length >= 500) continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) projectFiles(cwd, path, found);
+    else if (entry.isFile()) found.push(relative(cwd, path));
+  }
+  return found;
+};
+const readIn = (cwd, name) => {
+  try {
+    return readFileSync(join(cwd, name), "utf8");
+  } catch {
+    return undefined;
+  }
+};
+const mentioned = (prompt, files) =>
+  files.find((file) => prompt.includes(file)) ?? files.find((file) => prompt.split(/[\s"'`,;:()]+/).includes(basename(file)));
+
+const quote = (path) => "'" + path.replaceAll("'", "'\\''") + "'";
+
+const summarise = (cwd, files) => {
+  let name = basename(cwd), about;
+  try {
+    const manifest = JSON.parse(readIn(cwd, "package.json") ?? "{}");
+    name = manifest.name ?? name;
+    about = manifest.description;
+  } catch {}
+  const intro = (readIn(cwd, "README.md") ?? "").split("\n").map((line) => line.trim()).find((line) => line && !line.startsWith("#"));
+  const folders = new Map();
+  for (const file of files) {
+    const folder = file.includes("/") ? file.split("/")[0] + "/" : "the top folder";
+    folders.set(folder, (folders.get(folder) ?? 0) + 1);
+  }
+  const list = [...folders].map(([folder, count]) => "- `" + folder + "`: " + count + (count === 1 ? " file" : " files"));
+  return ["**" + name + "** " + (about ?? intro ?? "is a small project."), "It has " + files.length + " files:", list.join("\n")].join("\n\n");
+};
+
+const editFile = async (turn, path, next) => {
+  const cwd = turn.thread.cwd;
+  const full = resolve(cwd, path);
+  if (relative(cwd, full).startsWith("..")) throw new Error("that file is outside the working copy");
+  const before = existsSync(full) ? readFileSync(full, "utf8") : undefined;
+  const lines = next.split("\n");
+  const old = before?.split("\n") ?? [];
+  let same = 0;
+  while (same < old.length && old[same] === lines[same]) same++;
+  const id = "exec-" + randomUUID();
+  const removed = old.slice(same), added = lines.slice(same);
+  const diff = before === undefined ? next
+    : "@@ -" + (same + 1) + "," + removed.length + " +" + (same + 1) + "," + added.length + " @@\n" +
+      [...removed.map((line) => "-" + line), ...added.map((line) => "+" + line)].join("\n") + "\n";
+  const changes = [{ path: full, kind: before === undefined ? { type: "add" } : { type: "update", move_path: null }, diff }];
+  begin(turn, { type: "fileChange", id, changes, status: "inProgress" });
+  await pause(turn, 150);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, next);
+  finish(turn, { type: "fileChange", id, changes, status: "completed" });
+};
+
+const change = async (turn, prompt, files) => {
+  const wanted = /\b(?:create|add|write)\b[^.]*?\b([\w./-]+\.[a-z]{1,5})\b/i.exec(prompt)?.[1];
+  const known = mentioned(prompt, files);
+  const summary = prompt.replaceAll(/\s+/g, " ").trim().slice(0, 100);
+  if (wanted && !known) {
+    const content = /\.md$/.test(wanted) ? "# " + basename(wanted, ".md") + "\n\n" + summary + "\n" : "// " + summary + "\nexport const ready = true;\n";
+    await editFile(turn, wanted, content);
+    return wanted;
+  }
+  const target = known ?? files.find((file) => /^src\/.*\.[jt]s$/.test(file)) ?? files.find((file) => file === "README.md") ?? "NOTES.md";
+  const before = readIn(turn.thread.cwd, target) ?? "";
+  const line = /\.(?:[cm]?[jt]sx?|swift|go|rs|java|c|css)$/.test(target) ? "// " + summary : /\.(?:py|sh|ya?ml|toml)$/.test(target) ? "# " + summary : summary;
+  await editFile(turn, target, before + (before === "" || before.endsWith("\n") ? "" : "\n") + line + "\n");
+  return target;
+};
+
+const installPackages = async (turn) => {
+  const command = "npm install";
+  if (!turn.canWrite) {
+    refuse(turn, command, "npm error code EROFS\nnpm error syscall mkdir\nnpm error rofs: read-only file system, mkdir '" + join(turn.thread.cwd, "node_modules") + "'\n");
+    return false;
+  }
+  const id = "exec-" + randomUUID();
+  begin(turn, commandItem(turn, id, command));
+  await pause(turn, 600);
+  const modules = join(turn.thread.cwd, "node_modules");
+  const bins = { typescript: ["tsc", "tsserver"], vitest: ["vitest"], prettier: ["prettier"] };
+  mkdirSync(join(modules, ".bin"), { recursive: true });
+  for (const [name, commands] of Object.entries(bins)) {
+    mkdirSync(join(modules, name, "bin"), { recursive: true });
+    writeFileSync(join(modules, name, "package.json"), JSON.stringify({ name, version: "1.0.0", bin: Object.fromEntries(commands.map((bin) => [bin, "bin/" + bin])) }, null, 2) + "\n");
+    for (const bin of commands) {
+      const file = join(modules, name, "bin", bin);
+      writeFileSync(file, "#!/usr/bin/env node\nconsole.log('" + bin + " (stand-in)');\n");
+      chmodSync(file, 0o755);
+      if (!existsSync(join(modules, ".bin", bin))) symlinkSync("../" + name + "/bin/" + bin, join(modules, ".bin", bin));
+    }
+  }
+  writeFileSync(join(modules, ".package-lock.json"), JSON.stringify({ name: basename(turn.thread.cwd), lockfileVersion: 3, packages: {} }, null, 2) + "\n");
+  const output = "\nadded 3 packages, and audited 4 packages in 1s\n\nfound 0 vulnerabilities\n";
+  tell("item/commandExecution/outputDelta", { ...at(turn), itemId: id, delta: output });
+  finish(turn, commandItem(turn, id, command, { status: "completed", aggregatedOutput: output, exitCode: 0, durationMs: 600 }));
+  return true;
+};
+
+// ---- T3's own tools, over MCP
+
+const mcpServers = (thread) =>
+  Object.entries(thread.config).flatMap(([key, value]) => (/^mcp_servers\.[^.]+$/.test(key) && value?.url ? [{ name: key.slice("mcp_servers.".length), ...value }] : []));
+
+const connectTools = async (server) => {
+  let session;
+  let next = 1;
+  const post = async (body) => {
+    const response = await fetch(server.url, {
+      method: "POST",
+      headers: {
+        ...server.http_headers, "content-type": "application/json", accept: "application/json, text/event-stream",
+        ...(session ? { "mcp-session-id": session, "mcp-protocol-version": "2025-06-18" } : {}),
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
+    });
+    session = response.headers.get("mcp-session-id") ?? session;
+    const text = await response.text();
+    if (!response.ok) throw new Error("HTTP " + response.status + " " + text.slice(0, 300));
+    if (!text.trim()) return undefined;
+    const messages = response.headers.get("content-type")?.includes("event-stream")
+      ? text.split("\n").filter((line) => line.startsWith("data:")).map((line) => JSON.parse(line.slice(5)))
+      : [JSON.parse(text)].flat();
+    return messages.find((message) => message.id === body.id);
+  };
+  const call = async (method, params) => {
+    const reply = await post({ jsonrpc: "2.0", id: next++, method, params });
+    if (reply?.error) throw new Error(reply.error.message);
+    return reply?.result;
+  };
+  await call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex", version: VERSION } });
+  await post({ jsonrpc: "2.0", method: "notifications/initialized" });
+  return { call, tools: (await call("tools/list", {}))?.tools ?? [] };
+};
+
+const delegate = async (turn) => {
+  const servers = mcpServers(turn.thread);
+  note({ event: "delegate", servers: servers.map((server) => server.name) });
+  for (const server of servers) {
+    let client;
+    try {
+      client = await connectTools(server);
+    } catch (error) {
+      note({ event: "delegate", server: server.name, error: error.message });
+      continue;
+    }
+    note({ event: "delegate", server: server.name, tools: client.tools.map((tool) => tool.name) });
+    if (!client.tools.some((tool) => tool.name === "delegate_task")) continue;
+    const id = "exec-" + randomUUID();
+    const input = { task: "Read the README and say in one sentence what this project is." };
+    const item = { type: "mcpToolCall", id, server: server.name, tool: "delegate_task", arguments: input };
+    begin(turn, { ...item, status: "inProgress" });
+    try {
+      const result = await client.call("tools/call", { name: "delegate_task", arguments: input });
+      note({ event: "delegate", server: server.name, called: "delegate_task", result });
+      const failed = result?.isError === true;
+      finish(turn, { ...item, status: failed ? "failed" : "completed", result: { content: result?.content ?? [] } });
+      return failed ? "The helper agent was refused: " + (result.content?.[0]?.text ?? "no reason given").slice(0, 300) : "I started a helper agent to read the README.";
+    } catch (error) {
+      note({ event: "delegate", server: server.name, called: "delegate_task", error: error.message });
+      finish(turn, { ...item, status: "failed", error: { message: error.message } });
+      return "I could not start a helper agent: " + error.message;
+    }
+  }
+  return "I was not offered a tool that starts another agent.";
+};
+
+// ---- a turn
+
+const has = (prompt, words) => new RegExp("\\b(?:" + words + ")\\b", "i").test(prompt);
+
+const story = async (turn, prompt) => {
+  const { thread } = turn;
+  await think(turn, "Looking through the project");
+  await execute(turn, "ls");
+  const files = projectFiles(thread.cwd);
+  const file = mentioned(prompt, files) ?? files.find((name) => name === "README.md") ?? files[0];
+  if (file) await execute(turn, "cat " + quote(file));
+  if (files.some((name) => name.startsWith("src/"))) await execute(turn, "grep -rn 'export' src | head -n 20");
+
+  if (has(prompt, "crash")) {
+    await speak(turn, "I'm about to stop unexpectedly.", { phase: "commentary" });
+    note({ event: "crash" });
+    process.kill(process.pid, "SIGKILL");
+    await new Promise(() => {});
+  }
+  if (has(prompt, "usage limit")) return { error: { message: "You've hit your usage limit. Try again later.", codexErrorInfo: "usageLimitExceeded", additionalDetails: null } };
+  if (has(prompt, "fail")) return { error: { message: "The model could not finish this request.", codexErrorInfo: "badRequest", additionalDetails: null } };
+
+  const said = [];
+  if (has(prompt, "question")) {
+    const answer = await askClient(turn, "item/tool/requestUserInput", {
+      ...at(turn), itemId: "call_" + randomUUID(), isBlocking: true, autoResolutionMs: null,
+      questions: [{
+        id: "direction", header: "Direction", question: "Should I keep this small, or cover every case?", isOther: true, isSecret: false,
+        options: [{ label: "Keep it small", description: "Change as little as possible." }, { label: "Cover every case", description: "Handle the edge cases too." }],
+      }],
+    }, "waitingOnUserInput");
+    const chosen = answer.result?.answers?.direction?.answers ?? [];
+    said.push(chosen.length > 0 ? "You chose: " + chosen.join(", ") + "." : "You didn't answer my question, so I kept it small.");
+  }
+  if (has(prompt, "ask me")) {
+    if (turn.approvalPolicy === "never") {
+      refuse(turn, "date -u > approved-at.txt", "/bin/bash: line 1: approved-at.txt: Read-only file system\n");
+      said.push("I can't ask for approval in this mode, so I didn't run `date -u > approved-at.txt`.");
+    } else {
+      const allowed = await executeWithApproval(turn, "date -u > approved-at.txt", "This needs to run outside the sandbox.");
+      said.push(allowed ? "You allowed the command, so I wrote `approved-at.txt`." : "You declined the command, so I left things as they were.");
+    }
+  }
+  if (has(prompt, "npm install")) said.push((await installPackages(turn)) ? "I installed the packages." : "I couldn't install packages: this folder is read-only.");
+  if (has(prompt, "delegate")) said.push(await delegate(turn));
+  if (has(prompt, "add|change|edit|fix|create|write|update|rename|refactor|remove|implement")) {
+    said.push(turn.canWrite ? "I changed `" + (await change(turn, prompt, files)) + "`." : "This task is read-only, so I didn't change any files.");
+  }
+
+  await think(turn, "Putting the answer together");
+  if (thread.prompts.length > 1) said.push('Earlier you asked: "' + thread.prompts.at(-2).slice(0, 80) + '".');
+  for (const extra of turn.steered) said.push('You also said: "' + extra + '".');
+  said.push(summarise(thread.cwd, files));
+  if (has(prompt, "slowly")) {
+    const lines = files.slice(0, 40).map((name, index) => index + 1 + ". `" + name + "` is part of this project.").join("\n");
+    await speak(turn, said.join("\n\n") + "\n\nOne file at a time:\n\n" + lines, { overMs: slowSeconds * 1000 });
+  } else await speak(turn, said.join("\n\n"));
+  return {};
+};
+
+const textOf = (input) => (input ?? []).map((part) => part.text ?? "").join("\n").trim();
+
+const endTurn = (turn, status, error = null) => {
+  if (turn.thread.turn === turn) turn.thread.turn = undefined;
+  tell("thread/tokenUsage/updated", {
+    ...at(turn),
+    tokenUsage: Object.fromEntries([
+      ...["total", "last"].map((key) => [key, { totalTokens: 1200, inputTokens: 1000, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 200, reasoningOutputTokens: 20 }]),
+      ["modelContextWindow", 258400],
+    ]),
+  });
+  tell("thread/status/changed", { threadId: turn.thread.id, status: { type: "idle" } });
+  tell("turn/completed", { threadId: turn.thread.id, turn: describeTurn(turn, status, error) });
+};
+
+const runTurn = async (message) => {
+  const { params } = message;
+  const thread = threads.get(params.threadId);
+  if (!thread) return send({ id: message.id, error: { code: -32600, message: "thread not found: " + params.threadId } });
+  if (thread.turn) return send({ id: message.id, error: { code: -32600, message: "a turn is already in progress" } });
+  thread.cwd = params.cwd ?? thread.cwd;
+  const prompt = textOf(params.input);
+  const turn = {
+    id: randomUUID(), thread, startedAt: seconds(), startedAtMs: Date.now(), steered: [], stopped: false,
+    approvalPolicy: params.approvalPolicy ?? "never", canWrite: ["workspaceWrite", "dangerFullAccess"].includes(params.sandboxPolicy?.type),
+  };
+  thread.turn = turn;
+  thread.prompts.push(prompt);
+  save(thread);
+  send({ id: message.id, result: { turn: describeTurn(turn, "inProgress") } });
+  tell("thread/status/changed", { threadId: thread.id, status: { type: "active", activeFlags: [] } });
+  tell("turn/started", { threadId: thread.id, turn: describeTurn(turn, "inProgress") });
+  const item = { type: "userMessage", id: randomUUID(), clientId: null, content: [{ type: "text", text: prompt, text_elements: [] }] };
+  begin(turn, item);
+  finish(turn, item);
+  try {
+    const { error } = await story(turn, prompt);
+    if (error) tell("error", { ...at(turn), error, willRetry: false });
+    endTurn(turn, error ? "failed" : "completed", error ?? null);
+  } catch (error) {
+    if (error instanceof Interrupted) return endTurn(turn, "interrupted");
+    note({ event: "error", message: String(error?.stack ?? error) });
+    const failure = { message: "Codex failed: " + error.message, codexErrorInfo: "other", additionalDetails: null };
+    tell("error", { ...at(turn), error: failure, willRetry: false });
+    endTurn(turn, "failed", failure);
+  }
+};
+
+const openThread = (message) => {
+  const { params } = message;
+  const thread = { id: randomUUID(), cwd: params.cwd ?? process.cwd(), model: params.model ?? MODEL, config: params.config ?? {}, prompts: [], createdAt: seconds() };
+  if (message.method === "thread/resume") {
+    const file = saved(params.threadId);
+    const live = threads.get(params.threadId);
+    if (!live && !(file && existsSync(file))) {
+      return send({ id: message.id, error: { code: -32600, message: "no rollout found for thread id " + params.threadId } });
+    }
+    const kept = live ?? JSON.parse(readFileSync(file, "utf8"));
+    Object.assign(thread, { id: kept.id, prompts: kept.prompts, cwd: params.cwd ?? kept.cwd, turn: live?.turn });
+  }
+  threads.set(thread.id, thread);
+  save(thread);
+  send({ id: message.id, result: openedThread(thread) });
+  tell("thread/started", { thread: describeThread(thread) });
+};
+
+const model = {
+  id: MODEL, model: MODEL, displayName: "GPT-6 Sol", description: "Stand-in model", hidden: false, isDefault: true, defaultReasoningEffort: "medium",
+  supportedReasoningEfforts: ["low", "medium", "high"].map((reasoningEffort) => ({ reasoningEffort, description: "" })),
+};
+
+const replies = {
+  initialize: () => ({ userAgent: "remy/" + VERSION + " (Linux; x86_64) fake", codexHome: home ?? process.cwd(), platformFamily: "unix", platformOs: "linux" }),
+  "account/read": () => ({ account: null, requiresOpenaiAuth: false }),
+  "account/rateLimits/read": () => ({ rateLimits: { limitId: "codex", limitName: null, primary: null, secondary: null, credits: null, planType: null } }),
+  "model/list": () => ({ data: [model], nextCursor: null }),
+  "skills/list": (params) => ({ data: (params?.cwds ?? []).map((cwd) => ({ cwd, errors: [], skills: [] })) }),
+  "config/read": () => ({ config: {}, origins: {} }),
+  "configRequirements/read": () => ({ requirements: null }),
+  "mcpServerStatus/list": () => ({ data: [], nextCursor: null }),
+  "thread/goal/get": () => ({ goal: null }),
+  "thread/goal/clear": () => ({ cleared: false }),
+  "thread/name/set": () => ({}),
+  "thread/archive": () => ({}),
+  "thread/inject_items": () => ({}),
+  "thread/settings/update": () => ({}),
+  "thread/backgroundTerminals/list": () => ({ data: [], nextCursor: null }),
+  "thread/unsubscribe": (params) => ({ status: threads.delete(params.threadId) ? "unsubscribed" : "notLoaded" }),
+  "thread/read": (params) => (threads.has(params.threadId) ? { thread: describeThread(threads.get(params.threadId)) } : undefined),
+  "thread/turns/list": () => ({ data: [], nextCursor: null, backwardsCursor: null }),
+  "turn/steer": (params) => {
+    const turn = threads.get(params.threadId)?.turn;
+    turn?.steered.push(textOf(params.input));
+    return turn && { turnId: turn.id };
+  },
+  "turn/interrupt": (params) => {
+    const turn = threads.get(params.threadId)?.turn;
+    if (turn) {
+      turn.stopped = true;
+      setImmediate(() => turn.cancel?.());
+    }
+    return {};
+  },
+};
+
+const handle = (message) => {
+  if (message.method === undefined) return questions.get(message.id)?.(message);
+  if (message.id === undefined) return;
+  if (message.method === "thread/start" || message.method === "thread/resume") return openThread(message);
+  if (message.method === "turn/start") return void runTurn(message);
+  const result = replies[message.method]?.(message.params);
+  if (result === undefined) return send({ id: message.id, error: { code: replies[message.method] ? -32600 : -32601, message: "unsupported here: " + message.method } });
+  send({ id: message.id, result });
+};
+
+createInterface({ input: process.stdin })
+  .on("line", (line) => {
+    if (!line.trim()) return;
+    const message = JSON.parse(line);
+    note({ direction: "in", frame: message });
+    handle(message);
+  })
+  .on("close", () => process.exit(0));

@@ -16,7 +16,7 @@ Only he can do steps 1 to 4, and 5 to 7 are for whoever deploys Remy. Prices are
 8. **In Remy, open Settings → Phone.** Add his phone number and a PIN, then press **Call me now**.
 9. **For calls to businesses**, also add his name and a callback number there and turn on "Let Remy call businesses for me".
 
-`node scripts/phone-setup.mjs off` stops it at once and keeps every setting. `check` asks again whether a call would work.
+`node scripts/phone-setup.mjs off` stops it at once and keeps every setting. Run the script without `off` to switch it back on. `check` asks again whether a call would work. While the script changes a phone that is on, the phone is off, and it stays off if a step fails.
 
 | | Each minute |
 |---|---|
@@ -42,21 +42,22 @@ flowchart LR
 
 ## Who gets in
 
-- Caller ID can be faked, so it only earns the question. The PIN (6 to 10 digits, typed) lets him in. Until then nothing of his is loaded and no sound leaves for the voice.
-- Three wrong PINs end a call. Five within an hour, from any numbers, lock incoming calls for an hour. When a call shows his own number, Remy then calls that number back, which a faked caller can't answer.
+- Caller ID can be faked, and anyone can pick up his phone. So the PIN (6 to 10 digits, typed) is asked on every call, also when Remy calls him. Until then nothing of his is loaded and no sound leaves for the voice.
+- Three wrong PINs end a call. Five within an hour, from any numbers, lock incoming calls for an hour. When a call shows his own number, Remy then calls that number back, which a faked caller can't answer, and his PIN there unlocks the line.
 - Every request must carry Twilio's signature for the address in `BRAIN_URL`. A copied request can't open a call again, and each audio connection needs a ticket that works once.
-- On a call he can approve a message with a clear yes. Anything riskier waits in the app and still works after he hangs up.
+- On a call he can approve a message with a clear yes, which counts only for what was asked on that call. Anything riskier waits in the app and still works after he hangs up.
 
 ## Calls for him
 
-His request for one call to one business is the yes for that call. The number and purpose show in the app for 8 seconds, with Cancel, before it dials.
+His request for one call to one business is the yes for that call. The number, the purpose and what Remy may ask and tell show in the app for 8 seconds, with Cancel, before it dials. The 8 seconds start when a window says it shows the call. If none does, or his words don't clearly ask for a call now, it waits for his tap. On a phone call with Remy, he hears it instead. One request makes at most one call.
 
 - The line itself says first: "Hi, I'm Remy, an AI assistant calling for (name). This call is being transcribed. I'm calling to (purpose). Is it okay to continue?" It ends with his callback number.
 - The voice on such a call has no connection to his Home, so nothing said to it can reach his accounts. It can press menu keys, ask him a question in the app, or finish.
 - If they say no, what they said is deleted and Remy never calls that number again.
-- Cell phones, toll-free numbers and numbers with no source page wait for his tap with the reason. A person also needs his word that they agreed to calls from his AI assistant.
+- Cell phones, toll-free numbers, numbers with no source page and anything about him that he didn't say in the request wait for his tap. A person also needs his word that they agreed to calls from his AI assistant.
 - Never: emergency and other three-digit lines, premium numbers, numbers outside the 50 states and DC, lists of places, selling, or voicemail messages.
-- Limits: 9 to 8 where the number is, one at a time, 10 minutes each, 10 a day, and 2 a day or 3 a month to the same number (1 a day to a cell phone or a person).
+- Limits: 9 to 8 where the number is, one at a time, 10 minutes each, 10 a day, and 2 a day or 3 a month to the same number (1 a day to a cell phone or a person). They are checked again right before dialing.
+- To stop one: Cancel or Hang up on the card, Stop on the request, or "stop", "hang up" or "stop everything" in Chat. "Cancel the call" also drops a call to him that was set for later.
 
 These follow an engineer's reading of the US rules, not legal advice. Two points are unsettled in California. A transcript may count as a recording, so the opening says there is one and asks. An automatic-dialer law wants a live person to announce such calls, and whether it reaches a live AI voice hasn't been decided; the opening doesn't solve that one.
 
@@ -73,6 +74,7 @@ Once his home uses the shared threads, each call for him is also one of them (do
 | `phone.get {id}` | `phone {id, phone}`: number, settings, minutes used, the last 30 calls, waiting requests |
 | `phone.set {id, changes}` | `phone`, or `bad_number`, `weak_pin`, `bad_hours`, `bad_minutes`, `bad_name`, `need_name`, `need_callback` |
 | `phone.ring {id}` | `phone.call`: Remy calls him now |
+| `phone.call.shown {id, call}` | `phone.call`. Sent when a call that is `starting` appears without `starts_at`; the 8 seconds start then |
 | `phone.call.get {id, call}` | `phone.call` with its `transcript` |
 | `phone.call.answer {id, call, yes, action, consent?}` | `phone.call`, or `changed`, `need_consent`, `gone`, `busy`. `action` is the one shown, so a yes covers only what he saw |
 | `phone.call.stop {id, call}` | `phone.call` |

@@ -31,6 +31,9 @@ export interface Call {
   who: string;
   number: string;
   purpose?: string;
+  /** What Remy will find out, and what it may tell them about him. */
+  find_out?: string;
+  may_share?: string;
   source_url?: string;
   /** Changes with the number, the purpose or the warning, so a yes only ever covers what was shown. */
   action?: string;
@@ -38,6 +41,7 @@ export interface Call {
   warning?: string;
   consent?: "needed" | "given";
   state: CallState;
+  /** When it dials by itself, once a window of his shows it. */
   starts_at?: number;
   at: number;
   answered_at?: number;
@@ -65,13 +69,13 @@ export interface Inner {
   stopped?: boolean;
   /** Remy has finished: what Twilio says before it hangs up, if anything. */
   ending?: { say?: string };
-  /** What Remy tells him first when it calls him, or what to find out on a call for him. */
+  /** What Remy tells him when it calls him, once he has typed his PIN. */
   brief?: string;
-  may_share?: string;
+  /** Calls a day this number may get. */
+  daily?: number;
   opened?: number;
   /** The call has been written up in the thread. */
   told?: boolean;
-  callback?: boolean;
 }
 export type Row = Call & { inner: Inner };
 export interface Line { who: "remy" | "you" | "them" | "note"; text: string; at: number }
@@ -94,6 +98,8 @@ export class PhoneStore {
     sql.exec("CREATE TABLE IF NOT EXISTS phone_dialed (at INTEGER NOT NULL, number TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS phone_people (number TEXT PRIMARY KEY, blocked INTEGER, consent TEXT)");
     sql.exec("CREATE TABLE IF NOT EXISTS phone_rang (sid TEXT PRIMARY KEY, at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS phone_asked (key TEXT PRIMARY KEY, call TEXT NOT NULL, at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS phone_used (day TEXT PRIMARY KEY, seconds INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS phone_requests (id TEXT PRIMARY KEY, expires INTEGER NOT NULL, json TEXT NOT NULL)");
   }
 
@@ -131,10 +137,20 @@ export class PhoneStore {
 
   /** Whether this is the first time this call rings. Twilio's signature has no date, so a copied request would otherwise open its call again. */
   rang(sid: string, now: number): boolean {
-    this.sql.exec("DELETE FROM phone_rang WHERE at <= ?", now - 90 * DAY_MS);
     if (this.sql.exec("SELECT sid FROM phone_rang WHERE sid = ?", sid).toArray().length) return false;
     this.sql.exec("INSERT INTO phone_rang (sid, at) VALUES (?, ?)", sid, now);
     return true;
+  }
+
+  /** The call `key` already made, "" when it was stopped before it made one, or undefined the first time. */
+  asked(key: string): string | undefined {
+    const row = this.sql.exec("SELECT call FROM phone_asked WHERE key = ?", key).toArray()[0];
+    return row && String(row.call);
+  }
+  /** One request makes at most one call, however often it arrives. */
+  askOnce(key: string, call: string, now: number): void {
+    this.sql.exec("DELETE FROM phone_asked WHERE at <= ?", now - 30 * DAY_MS);
+    this.sql.exec("INSERT OR IGNORE INTO phone_asked (key, call, at) VALUES (?, ?, ?)", key, call, now);
   }
 
   recent(limit = 30): Row[] {
@@ -159,6 +175,12 @@ export class PhoneStore {
     this.sql.exec("DELETE FROM phone_rings WHERE at <= ?", now);
     return due.filter((row) => Number(row.at) > now - 10 * 60_000).map((row) => String(row.brief));
   }
+  /** Drops the calls to him that were set for later. */
+  dropRings(): number[] {
+    const at = this.sql.exec("SELECT at FROM phone_rings ORDER BY at").toArray().map((row) => Number(row.at));
+    this.sql.exec("DELETE FROM phone_rings");
+    return at;
+  }
   nextRing(): number | undefined {
     const at = this.sql.exec("SELECT MIN(at) AS at FROM phone_rings").toArray()[0]?.at;
     return at ? Number(at) : undefined;
@@ -166,8 +188,14 @@ export class PhoneStore {
 
   /** Everything but the numbers that asked not to be called. */
   wipe(): void {
-    for (const table of ["phone_settings", "phone_calls", "phone_lines", "phone_requests", "phone_rings"]) this.sql.exec(`DELETE FROM ${table}`);
+    for (const table of ["phone_settings", "phone_calls", "phone_lines", "phone_requests", "phone_rings", "phone_asked", "phone_used"]) this.sql.exec(`DELETE FROM ${table}`);
     this.sql.exec("UPDATE phone_people SET consent = NULL");
+  }
+
+  /** Nothing that was going to dial does any more: the phone was switched off. */
+  quiet(now: number): void {
+    for (const row of this.waiting()) this.save({ ...row, state: "cancelled", starts_at: undefined, ended_at: now, summary: "The phone was switched off, so Remy didn't call." });
+    this.dropRings();
   }
 
   remove(id: string): void {
@@ -188,13 +216,15 @@ export class PhoneStore {
       .map((row) => ({ who: row.who as Line["who"], text: String(row.text), at: Number(row.at) }));
   }
 
+  /** Counts a finished call's seconds. Kept apart from the calls, so deleting one doesn't earn more minutes. */
+  countUsed(seconds: number, at: number): void {
+    this.sql.exec("INSERT INTO phone_used (day, seconds) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET seconds = seconds + excluded.seconds", localDay(at, this.settings().time_zone), Math.ceil(seconds));
+  }
+
   /** Seconds used today, with calls still going counted to `now`. */
   usedSeconds(now: number): number {
-    const zone = this.settings().time_zone;
-    const today = localDay(now, zone);
-    return this.sql.exec("SELECT json FROM phone_calls WHERE at > ?", now - 48 * 60 * 60_000).toArray().map((row) => JSON.parse(String(row.json)) as Row)
-      .filter((row) => localDay(row.at, zone) === today)
-      .reduce((total, row) => total + (row.seconds ?? (row.state === "live" && row.answered_at ? (now - row.answered_at) / 1000 : 0)), 0);
+    const used = Number(this.sql.exec("SELECT seconds FROM phone_used WHERE day = ?", localDay(now, this.settings().time_zone)).toArray()[0]?.seconds ?? 0);
+    return this.open().reduce((total, row) => total + (row.state === "live" && row.answered_at ? (now - row.answered_at) / 1000 : 0), used);
   }
 
   /** When Remy dialed these kinds of call in the last 30 days, newest first. Kept apart from the calls, so deleting one doesn't earn another. */

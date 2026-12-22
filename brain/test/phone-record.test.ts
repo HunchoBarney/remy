@@ -7,7 +7,7 @@ import { memorySql } from "./sqlite.ts";
 
 const REMY = "+14157362100", HIM = "+14157362199", STORE = "+18007362150";
 const ACCOUNT = { sid: "AC" + "0".repeat(32), authToken: "token", number: REMY, api: "https://api.twilio.test" };
-const ERRAND: Errand = { kind: "business", who: "Main Street Hardware", number: STORE, purpose: "ask if you have a charger in stock", source_url: "https://hardware.test/contact", asked: true };
+const ERRAND: Errand = { kind: "business", who: "Main Street Hardware", number: STORE, purpose: "ask if you have a charger in stock", find_out: "In stock? Price?", may_share: "His first name", source_url: "https://hardware.test/contact", asked: true };
 /** A time zone where it's about noon, so these pass at any hour. */
 const NOON = (() => { const off = new Date().getUTCHours() - 12; return off === 0 ? "Etc/GMT" : `Etc/GMT${off > 0 ? "+" : "-"}${Math.abs(off)}`; })();
 
@@ -52,7 +52,7 @@ test("a call becomes a thread: his yes there dials it, once, and what they said 
   const { call, thread } = await called();
   const [asked] = open(it);
   assert.deepEqual([thread.title, asked.title, asked.yes, runs(thread.id)[0].state], ["Call Main Street Hardware", "Call Main Street Hardware?", "Call", "needs_you"]);
-  assert.deepEqual(asked.details.map(({ label }) => label), ["Number", "Remy will say", "Found at", "Check first"]);
+  assert.deepEqual(asked.details.map(({ label }) => label), ["Number", "Remy will say", "To find out", "May tell them", "Found at", "Check first"]);
   assert.equal(asked.details[0].value, "(800) 736-2150");
   await it.change({ op: "request.answer", request: asked.id, yes: true });
   await it.until(() => placed.length === 1, "the call");
