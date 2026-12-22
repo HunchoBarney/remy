@@ -70,6 +70,13 @@ export const bundledCodex = (execPath: string): string | undefined => {
   }
 };
 
+/** The Codex T3 runs. The shipped helper only ever has its own; in development it is the first on `path`. */
+export const findCodex = (shipped: boolean, path: string | undefined): string | undefined => {
+  const bin = bundledCodex(process.execPath);
+  if (bin) return join(bin, "codex");
+  return shipped ? undefined : firstOnPath("codex", path);
+};
+
 /**
  * Runs the bundled Codex once before T3 probes it. macOS scans a newly signed binary on its first
  * launch (JARA-368's first hardened hello on the Mac took 7.7 s), which can outlast the 5 s T3 gives
