@@ -433,6 +433,22 @@ test("reopening the store runs no migration twice and keeps the revision", () =>
   assert.equal(harness(data).core.store.revision, revision);
 });
 
+test("a store from before messages named their run learns whose each one is", () => {
+  const data = database();
+  const old = harness(data);
+  const thread = old.change({ op: "thread.create", text: "First" }).made!;
+  old.change({ op: "thread.send", thread, text: "And this" });
+  old.change({ op: "thread.send", thread, text: "Second", queue: true });
+  old.core.change((work) => { work.say(thread, "Only said", "agent", work.activeRuns(thread)[0]); });
+  const whose = (store: CoreStore) => { const { events } = store.events(thread, { limit: 200 }); const takers = store.takers(events); return events.flatMap(({ seq, body }) => (body.type === "message" ? [[body.text, takers.get(seq)]] : [])); };
+  const before = whose(old.core.store);
+  const [first, second] = ["First", "Second"].map((text) => old.core.store.all("run", { thread }).find(({ id }) => old.core.store.body(id).startsWith(text))!.id);
+  assert.deepEqual(before, [["First", first], ["And this", first], ["Second", second], ["Only said", undefined]]);
+  for (const column of ["taker", "command"]) data.sql.exec(`ALTER TABLE core_events DROP COLUMN ${column}`);
+  data.sql.exec("UPDATE core_meta SET value = value - 1 WHERE key = 'schema'");
+  assert.deepEqual(whose(new CoreStore(data.sql, data.transaction)), before);
+});
+
 function homeHarness(env: Record<string, unknown>, capabilities: string[], extra: Record<string, unknown> = {}, name = "owner") {
   const data = database();
   const stored = new Map<string, unknown>();

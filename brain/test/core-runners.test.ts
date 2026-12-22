@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { RunContext } from "@openai/agents";
 import type { CoreCommand, CoreKind, CoreObjects, CoreOutbound, RunnerOutbound, RunnerReport } from "../src/core-contract.ts";
 import type { Body } from "../src/core/agents.ts";
 import { Core } from "../src/core/core.ts";
-import { ALOUD } from "../src/core/work.ts";
 import type { Sql } from "../src/memory.ts";
+import { workTools } from "../src/tools/work.ts";
 import { RunnerStandIn } from "./runner-standin.ts";
 
 const MAC = "dev_mac";
@@ -1021,7 +1022,7 @@ test("a yes to each run doesn't cover what he added while his bot didn't ask", (
   it.change({ op: "agent.run", agent: it.bot });
   it.change({ op: "request.answer", request: it.open()[0].id, yes: true });
   it.update({ ask_always: null });
-  it.core.change((work) => work.steer(it.only(), "And the attic."));
+  it.core.change((work) => work.steer(it.only(), "And the attic.", work.say(it.only().thread, "And the attic.", "me", it.only())));
   it.update({ ask_always: true });
   it.back();
   assert.deepEqual([it.mac.started.length, it.open().length], [0, 1]);
@@ -1084,30 +1085,39 @@ test("a run that is queued again keeps its place, and Stop on the first one stop
   assert.deepEqual(stopped.it.mac.started.map(({ text }) => text), ["Second"]);
 });
 
-test("what he turned down after it was queued again isn't in what a later run reads, also with what he added and said out loud", () => {
-  const it = botPair({ ask_always: true });
-  const thread = it.change({ op: "thread.create", agent: it.bot, text: "Pay Ann" }).made!;
-  it.drop();
-  it.change({ op: "request.answer", request: it.open()[0].id, yes: true });
-  it.change({ op: "thread.send", thread, text: "And Bob" });
-  it.update({ instructions: "Pay." });
-  it.back();
-  const again = it.only();
-  it.core.change((work) => { work.say(thread, "And Cat", "me", again); work.steer(again, `${ALOUD}And Cat`); });
-  it.run();
-  const read = (yes: boolean, text: string) => {
-    it.change({ op: "thread.send", thread, text });
-    const run = it.runs(thread).find(({ state }) => state === "queued")!;
-    const { work, store } = it.core;
-    const words = work.without(store.events(thread, { limit: 200 }).events, work.withheld(thread, run)).flatMap(({ body }) => (body.type === "message" && body.from === "me" ? [body.text] : []));
-    it.yes(it.open()[0].id, yes);
-    return words;
-  };
-  assert.match(it.core.store.body(again.id), /Pay Ann[^]*And Bob[^]*And Cat/);
-  it.yes(it.open()[0].id, false);
-  assert.equal(it.mac.started.length, 0);
-  assert.deepEqual(read(false, "Pay Ann"), ["Pay Ann"]);
-  assert.deepEqual(read(true, "List bills"), ["List bills"]);
+test("what he turned down after it was queued again isn't in what a later run reads, whether or not he had said yes to it, also with what he added", async () => {
+  for (const late of [true, false]) {
+    const it = botPair({ ask_always: true });
+    const thread = it.change({ op: "thread.create", agent: it.bot, text: "Pay Ann" }).made!;
+    if (late) it.drop();
+    it.change({ op: "request.answer", request: it.open()[0].id, yes: true });
+    it.change({ op: "thread.send", thread, text: "And Bob" });
+    if (!late) it.drop();
+    it.update({ instructions: "Pay." });
+    it.back();
+    const [again] = it.core.work.activeRuns(thread);
+    it.core.change((work) => { work.steer(again, "[Said aloud.]\nAnd Cat", work.say(thread, "And Cat", "me", again)); });
+    it.run();
+    assert.match(it.core.store.body(again.id), /Pay Ann[^]*And Bob[^]*And Cat/);
+    const read = async (yes: boolean, text: string) => {
+      it.change({ op: "thread.send", thread, text });
+      const run = it.runs(thread).find(({ state }) => state === "queued")!;
+      const { work, store } = it.core;
+      const words = work.readable(run, store.events(thread, { limit: 200 }).events).flatMap(({ body }) => (body.type === "message" ? [body.text] : []));
+      const look = workTools(it.core, { agent: store.need("agent", it.bot), run }, () => { throw new Error("asked"); }).find((tool: any) => tool.name === "look") as any;
+      const seen: string[] = [];
+      for (const args of [{ kind: "thread", id: thread }, { kind: "thread" }, { kind: "request" }]) seen.push(await look.invoke(new RunContext(), JSON.stringify(args)));
+      it.yes(it.open()[0].id, yes);
+      return { words, seen: seen.join("\n") };
+    };
+    it.yes(it.open()[0].id, false);
+    assert.equal(it.mac.started.length, 0);
+    assert.deepEqual((await read(false, "Pay Ann")).words, ["Pay Ann"]);
+    const { words, seen } = await read(true, "List bills");
+    assert.deepEqual(words, ["List bills"]);
+    assert.match(seen, /List bills/);
+    assert.doesNotMatch(seen, /Ann|Bob|Cat/);
+  }
 });
 
 test("a helper takes the yes that the run it helps was given again", () => {
