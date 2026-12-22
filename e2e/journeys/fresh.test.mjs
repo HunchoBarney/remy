@@ -12,7 +12,7 @@ beforeEach(async (t) => {
   mac = rig.makeMac(t.name.replace(/\W+/g, "-"))
   await mac.signIn((await rig.invite()).code)
   await mac.start()
-  me = await person({ mac, url: mac.url, opened: rig.opened })
+  me = await person({ mac, url: mac.url, opened: rig.opened, onQuit: rig.onQuit })
   me.page.setDefaultTimeout(8_000)
 })
 afterEach(async () => { errors.push(...me.errors); await me.close(); await mac.stop() })
