@@ -6224,7 +6224,15 @@ test("a question that has expired is not asked again after a reconnect", async (
 });
 
 test("signing out with no connection open sends nothing he had approved and starts nothing he had asked", async (t) => {
-  for (const receipts of [true, false]) await t.test(receipts ? "an approved email, with receipts" : "an approved email, without", async (t) => {
+  const ends: Record<string, (f: Awaited<ReturnType<typeof mailFixture>>, node: string) => Promise<unknown>> = {
+    "signed out": (f, node) => f.access().installSignedOut(node),
+    "removed from another device": async (f, node) => {
+      f.access().directory().deviceRemove = async () => "removed";
+      await f.frame(await f.connect("mac-8", { kind: "mac" }), "device.remove", { id: "remove", device: node });
+    },
+    "signed out everywhere": (f) => f.access().signOut(),
+  };
+  for (const [how, end] of Object.entries(ends)) for (const receipts of [true, false]) await t.test(`an approved email, ${how}, ${receipts ? "with receipts" : "without"}`, async (t) => {
     const f = await mailFixture(t, undefined, receipts ? [PIPELINE] : []);
     f.env.REQUEST_RECEIPTS = receipts ? "on" : undefined;
     const ws = await f.connect("mac-9", { kind: "mac", appOnly: true, runs: true, tools: [], offered: receipts });
@@ -6237,7 +6245,7 @@ test("signing out with no connection open sends nothing he had approved and star
     await hold.preparing;
     ws.readyState = 3;
     f.access().dropped(ws);
-    await f.access().installSignedOut(ws.attachment.node);
+    await end(f, ws.attachment.node as string);
     f.hooks.get = async () => {};
     hold.release();
     await approving;
@@ -6264,6 +6272,50 @@ test("signing out with no connection open sends nothing he had approved and star
       assert.ok(!said().some((text: string) => /I stopped|Too late/.test(text)), said().join());
     }
   });
+});
+
+test("a request answered without the model still answers after its connection dropped", async (t) => {
+  const { frame, drain, mac, drop, access, said } = plainMac(t);
+  const ws = await mac();
+  const looking = Promise.withResolvers<void>(), status = Promise.withResolvers<undefined>();
+  access().mailConnectScan.status = () => { looking.resolve(); return status.promise; };
+  await frame(ws, "request", { id: "brief", text: "What should I know?", via: "typed" });
+  await looking.promise;
+  drop(ws);
+  const back = await mac();
+  status.resolve(undefined);
+  await drain();
+  assert.equal(back.last("reply")?.id, "brief");
+  assert.equal(said().length, 1);
+});
+
+test("a late Stop everything from a replaced connection leaves the new connection's request alone", async (t) => {
+  const { frame, drain, held, mac, ask, id, drop } = plainMac(t);
+  const ws = await mac();
+  drop(ws);
+  const back = await mac();
+  await ask(back);
+  await frame(ws, "stop");
+  held.resolve("Lunch with Jordan at noon.");
+  await drain();
+  assert.deepEqual([back.last("reply")!.id, back.last("reply")!.text], [id, "Lunch with Jordan at noon."]);
+});
+
+test("another device's answers never push out one this Mac missed", async (t) => {
+  const { frame, drain, held, mac, ask, id, drop, access } = plainMac(t);
+  access().allow = async () => true;
+  const ws = await mac();
+  await ask(ws);
+  drop(ws);
+  held.resolve("Lunch with Jordan at noon.");
+  await drain();
+  const other = await mac("mac-2");
+  for (let n = 0; n < 60; n++) await frame(other, "request", { id: `short-${n}`, text: "Delete it.", via: "typed" });
+  await drain();
+  const back = await mac();
+  await frame(back, "request.resume", { id });
+  assert.equal(back.last("reply")?.text, "Lunch with Jordan at noon.");
+  assert.ok(access().unheard.size <= 51);
 });
 
 test("the cap reaches a request that started after its connection dropped, and one whose next connection never said hello", async (t) => {

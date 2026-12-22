@@ -233,7 +233,7 @@ describe("from sign-in to first read", () => {
       expect(client.state.stale.apps).toBeUndefined()
       expect(document.body.textContent).not.toContain("healthy")
       push({ ...feed, id: last("feed.get").id })
-      expect(document.body.textContent!.includes("1 account healthy")).toBe(accounts.length === 1)
+      expect(document.body.textContent!.includes("healthy")).toBe(accounts.length === 1)
     }
   })
 
