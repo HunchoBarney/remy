@@ -163,6 +163,18 @@ describe("RemyClient", () => {
     expect(client.state.turns.map((t) => t.id)).toEqual(["before", "missed", "after", "newest"])
   })
 
+  it("loads earlier turns from the page it has, not from an older answer that came first", () => {
+    const { client, push, outbound } = harness()
+    const turn = (id: string, at: number) => ({ id, who: "remy" as const, text: id, conversation: "chat", at })
+    push({ type: "connection", state: "online" })
+    push({ type: "turn", turn: turn("ancient", 1) })
+    push({ type: "turn", turn: turn("missed", 25) })
+    push({ type: "history", id: outbound.find((m) => m.type === "history.get")!.id, turns: [turn("before", 10), turn("after", 30)], more: true })
+    expect(client.state.turns.map((t) => t.id)).toEqual(["before", "missed", "after"])
+    client.loadEarlier()
+    expect(outbound.at(-1)).toMatchObject({ type: "history.get", before: "before" })
+  })
+
   it("says Connecting, not Offline, through a slow first connection that hasn't failed", () => {
     const { client, push } = harness()
     push({ type: "connection", state: "connecting" })

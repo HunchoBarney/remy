@@ -1616,7 +1616,8 @@ export class RemyClient {
         const first = target === "load-history"
         const page = message.turns.filter((turn) => !this.deletedTurns.has(turn.id))
         const known = new Set(page.map((turn) => turn.id))
-        const rest = s.turns.filter((turn) => !known.has(turn.id) && (!first || turn.conversation === "mac" || turn.conversation.startsWith("mac-local-") || this.historyUpdates?.has(turn.id)))
+        const oldest = message.more && page.length ? Math.min(...page.map((turn) => turn.at)) : -Infinity
+        const rest = s.turns.filter((turn) => !known.has(turn.id) && (!first || turn.conversation === "mac" || turn.conversation.startsWith("mac-local-") || (this.historyUpdates?.has(turn.id) && turn.at >= oldest)))
         if (first) this.historyUpdates = undefined
         const turns = first || rest.some((turn) => turn.conversation.startsWith("mac-local-")) ? [...page, ...rest].sort((a, b) => a.at - b.at) : [...page, ...rest]
         return this.set({ turns, moreHistory: message.more, loadingHistory: false, loaded: { ...s.loaded, history: true } })

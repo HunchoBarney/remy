@@ -7266,8 +7266,10 @@ export class Home extends DurableObject<Env> {
       if (to && !(to.readyState >= 2)) to.send(JSON.stringify({ type: "reply", id, text: "Okay, I stopped.", state: "done", ms: 0, actions: [], history: false }));
     };
     if (ingress?.admission?.live() === false) return stoppedBeforeRun();
+    /** The socket itself, for whatever asks which connection this is; `ws` later only sends. */
+    const requester = ws;
     const captured = ingress?.voiceConfirmation;
-    const staleSocket = () => captured != null && (ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws));
+    const staleSocket = () => captured != null && (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester));
     const confirmationChanged = () => {
       const reply = "That confirmation changed. Answer the current question.";
       if (captured === undefined) return this.say(ws, id, text, via, reply);
@@ -7382,8 +7384,6 @@ export class Home extends DurableObject<Env> {
     const isolatedFromQuestions = separate && (clarification !== undefined || this.clarifications.has(ws) ||
       (this.pendingNode === attached(ws).node && this.waiting(ws)) || this.pendingRecipient?.node === attached(ws).node);
     const origin = attached(ws);
-    /** The socket itself, for whatever asks which connection this is; `ws` below only sends. */
-    const requester = ws;
     if (this.outlives(ws)) ws = this.outliving(ws);
     /** Whether nobody is left to hear this: its connection closed, and it doesn't outlive one. */
     const unheard = () => ws === requester && ws.readyState >= 2;

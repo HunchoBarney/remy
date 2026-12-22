@@ -214,7 +214,9 @@ final class BrainLink {
             }
         }
     }
-    private var owed: Set<OwedStop> = []
+    /// Each by the press it came from, so word that an earlier one went out never settles a later one.
+    private var owed: [OwedStop: Int] = [:]
+    private var presses = 0
     /// How many connections have ended, so what an earlier one's frame came to never speaks for this one.
     private var drops = 0
 
@@ -296,7 +298,8 @@ final class BrainLink {
 
     func stop(pausing: Bool = false) {
         let wasActive = running || connected || socket != nil
-        if !pausing { owed = [] } else if wasActive { owed.insert(.everything) }
+        if !pausing { owed = [:] }
+        let press = pausing && wasActive ? owe(.everything) : nil
         let socket = self.socket
         let connecting = self.connecting
         running = false
@@ -313,7 +316,7 @@ final class BrainLink {
         }
         Self.closeAfterStop(send: { [weak self] frame, done in
             socket.send(.string(frame)) { error in
-                if error == nil { Task { @MainActor in _ = self?.owed.remove(.everything) } }
+                if error == nil { Task { @MainActor in self?.wentOut(.everything, press) } }
                 done(error)
             }
         }, close: {
@@ -587,8 +590,9 @@ final class BrainLink {
         let startedAt = sentAt[id]
         scheduleReceiptTimer(reconcileFor) { [weak self] in
             guard let self, sentAt[id] == startedAt, let receipt = receiptOf[id], receipt.lost else { return }
-            guard receipt.stopping, !(connected && receipts) else { return close(id, uncertain(receipt)) }
-            owed.insert(.receipt(receipt.request))
+            let stop = OwedStop.receipt(receipt.request)
+            guard receipt.stopping, !(connected && receipts) || owed[stop] != nil else { return close(id, uncertain(receipt)) }
+            if owed[stop] == nil { owe(stop) }
             close(id, Self.stopOwedMessage)
         }
     }
@@ -609,7 +613,7 @@ final class BrainLink {
 
     private func giveUp(_ id: String, _ missed: Missing) {
         guard missed.stopping else { return settle(id, Self.disconnectedMessage) }
-        guard owed.contains(.everything) || owed.contains(.run(id)) else { return settle(id, Self.stoppedMessage) }
+        guard owed[.everything] != nil || owed[.run(id)] != nil else { return settle(id, Self.stoppedMessage) }
         if connected { missing[id]?.ending = true } else { settle(id, Self.stopOwedMessage) }
     }
 
@@ -622,8 +626,10 @@ final class BrainLink {
     /// and send the requests that never reached a socket. A pipelined request the brain hadn't accepted goes out again
     /// under the same UUID, which the brain runs at most once.
     private func resume(asking: Bool) {
-        for case .receipt(let request) in owed {
-            if receipts { sendStop(.receipt(request)) } else { owed.remove(.receipt(request)) }
+        var stopped: Set<String> = []
+        for case .receipt(let request) in owed.keys where receipts {
+            sendStop(.receipt(request))
+            stopped.insert(request)
         }
         for (id, missed) in missing {
             guard asking else {
@@ -634,10 +640,15 @@ final class BrainLink {
         }
         for (id, var receipt) in receiptOf.sorted(by: { $0.value.stopping && !$1.value.stopping }) where receipt.lost {
             guard receipts else {
+                if receipt.stopping { owe(.receipt(receipt.request)) }
                 close(id, Self.disconnectedMessage)
                 continue
             }
-            if canSend(receipt.frame), pipelined, receipt.pipelined, receipt.run == nil, !receipt.stopping, let frame = receipt.frame,
+            if receipt.stopping {
+                if !stopped.contains(receipt.request) { sendStop(.receipt(receipt.request)) }
+                continue
+            }
+            if canSend(receipt.frame), pipelined, receipt.pipelined, receipt.run == nil, let frame = receipt.frame,
                let said = sentAt[id], ContinuousClock.now - said < pipelineResendWindow {
                 receipt.lost = false
                 receiptOf[id] = receipt
@@ -645,7 +656,7 @@ final class BrainLink {
                 expectReceipt(id)
                 continue
             }
-            send(["type": receipt.stopping ? "request.stop" : "request.status", "request": receipt.request])
+            send(["type": "request.status", "request": receipt.request])
         }
         for (id, message) in held {
             held[id] = nil
@@ -770,7 +781,7 @@ final class BrainLink {
             receipt.stopping = true
             receipt.frame = nil
             receiptOf[id] = receipt
-            if connected, receipts { send(["type": "request.stop", "request": receipt.request]) } else if !receipt.lost { lose(id) }
+            if connected, receipts { sendStop(.receipt(receipt.request)) } else if !receipt.lost { lose(id) }
         }
         if !local.isEmpty {
             Task { [weak self] in for id in local { self?.settle(id, "Okay, I stopped.", state: "done") } }
@@ -781,19 +792,28 @@ final class BrainLink {
 
     /// Sends a Stop, which stays owed until it went out: the connection can end under it.
     private func sendStop(_ stop: OwedStop) {
-        owed.insert(stop)
+        let press = owe(stop)
         guard connected else { return }
-        send(stop.frame, sent: { [weak self] in
-            guard let self else { return }
-            owed.remove(stop)
-            for (id, missed) in missing where missed.ending { giveUp(id, missed) }
-        })
+        send(stop.frame, sent: { [weak self] in self?.wentOut(stop, press) })
+    }
+
+    @discardableResult
+    private func owe(_ stop: OwedStop) -> Int {
+        presses += 1
+        owed[stop] = presses
+        return presses
+    }
+
+    private func wentOut(_ stop: OwedStop, _ press: Int?) {
+        guard owed[stop] == press else { return }
+        owed[stop] = nil
+        for (id, missed) in missing where missed.ending { giveUp(id, missed) }
     }
 
     /// Stops under a receipt wait for `features`, which says this connection takes them.
     private func sendOwedStops() {
-        if owed.contains(.everything) { owed = owed.filter { if case .run = $0 { false } else { true } } }
-        for stop in owed { if case .receipt = stop { continue } else { sendStop(stop) } }
+        if owed[.everything] != nil { owed = owed.filter { if case .run = $0.key { false } else { true } } }
+        for stop in owed.keys { if case .receipt = stop { continue } else { sendStop(stop) } }
     }
 
     /// Whether a change to the shared core (docs/core-protocol.md) sets an agent going. Stop, a no and edits never do.

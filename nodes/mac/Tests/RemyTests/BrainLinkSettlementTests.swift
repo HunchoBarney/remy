@@ -226,6 +226,21 @@ struct BrainLinkSettlementTests {
         #expect(!returned(mac).contains(stop))
     }
 
+    @Test func wordThatAnEarlierStopWentOutNeverSettlesALaterOne() {
+        let mac = dropped()
+        var first: ((Bool) -> Void)?
+        mac.link.carry = { if $0["type"] as? String == "stop" { first = $1 } }
+        connect(mac.link)
+        mac.link.stopRun()
+        mac.link.carry = nil
+        mac.link.request(id: "another", text: "Read my notes")
+        mac.link.disconnect(message: "lost", reconnecting: true)
+        mac.link.stopRun()
+        first?(true)
+        #expect(first != nil)
+        #expect(returned(mac).first == "stop")
+    }
+
     /// Against a brain that can't resume, what he's told waits for the Stop to go out, or for the connection to end first.
     @Test(arguments: [true, false]) func heIsToldItStoppedOnlyOnceTheStopWentOut(_ went: Bool) {
         let mac = dropped()
