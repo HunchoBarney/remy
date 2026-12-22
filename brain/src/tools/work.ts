@@ -97,11 +97,8 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     if (!own(thread)) throw new CoreError("refused", "That thread isn't part of your work.");
     return thread;
   };
-  /** Work this run may not see yet, or was turned down: its words are for the run they start. */
-  const withheld = (thread: string): Run[] => (run ? core.work.withheld(thread, run) : []);
   /** Whether this agent may read `object`. What waits for him shows everything about it, so it follows its thread. */
   const visible = (kind: CoreKind, object: any): boolean => {
-    if (kind === "request" && object.thread && withheld(object.thread).some((other) => other.id === object.run)) return false;
     if (all) return true;
     if (kind === "issue") return issues || object.id === run?.issue;
     if (kind !== "request") return kind !== "thread" || own(object);
@@ -137,11 +134,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
   const brief = (kind: CoreKind, object: any): Record<string, unknown> => {
     const { revision: _, created_at: __, updated_at: ___, body_at: ____, avatar: _____, ...rest } = object;
     if (kind === "request" && isCallQuestion(rest.id)) return { ...rest, questions: undefined, answers: undefined };
-    if (kind === "thread") {
-      const waiting = withheld(rest.id);
-      return { ...rest, workspace: undefined, ...(waiting.length ? { preview: undefined } : {}), ...(waiting.some(({ title }) => title === rest.title) ? { title: undefined } : {}) };
-    }
-    return kind === "agent" && !all && rest.id !== agent.id ? { ...rest, instructions: undefined } : rest;
+    return kind === "thread" ? { ...rest, workspace: undefined } : kind === "agent" && !all && rest.id !== agent.id ? { ...rest, instructions: undefined } : rest;
   };
   const look = guarded(({ kind, id, text, state, ready, project }) => {
     if (!["thread", "issue", "agent", "project", "runner", "request"].includes(kind)) return "Not done: kind must be thread, issue, agent, project, runner or request.";
@@ -150,10 +143,9 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
       if (!visible(kind, object)) throw new CoreError("refused", `That ${kind} isn't part of your work.`);
       const found: Record<string, unknown> = brief(kind, object);
       if (kind === "thread") {
-        const waiting = withheld(String(id));
-        found.runs = store.list("run", { thread: String(id), limit: 5 + waiting.length }).objects.filter((run) => !waiting.some((other) => other.id === run.id)).slice(0, 5).map((run) => brief("run", run));
+        found.runs = store.list("run", { thread: String(id), limit: 5 }).objects.map((run) => brief("run", run));
         found.results = store.list("result", { thread: String(id), limit: 10 }).objects.map((result) => brief("result", result));
-        found.log = core.work.without(store.events(String(id), { limit: 60 }).events, waiting).flatMap(({ body }) => body.type === "message" ? [`${speaker(body)}: ${body.text.slice(0, 3000)}`] : body.type === "step" && body.state !== "started" ? [`(${body.title}${body.state === "failed" ? ", failed" : ""})`] : []);
+        found.log = store.events(String(id), { limit: 60 }).events.flatMap(({ body }) => body.type === "message" ? [`${speaker(body)}: ${body.text.slice(0, 3000)}`] : body.type === "step" && body.state !== "started" ? [`(${body.title}${body.state === "failed" ? ", failed" : ""})`] : []);
       } else if (kind === "issue") {
         Object.assign(found, { body: store.body(String(id)), inside: store.all("issue", { parent: String(id) }).map(({ id, title, state }) => ({ id, title, state })),
           comments: store.events(String(id), { limit: 60 }).events.flatMap(({ body }) => (body.type === "message" ? [`${speaker(body)}: ${body.text}`] : [])) });

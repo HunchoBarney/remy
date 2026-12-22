@@ -197,14 +197,14 @@ function seed(now: number, mode: MockMode = "live") {
     if (dow >= 1 && dow <= 5) events.push({ id: `std-${day}`, calendar: "google:karan@hey.com", title: "Standup", start: at(9, 30, day), end: at(9, 45, day), link: "https://zoom.us/j/1201", place: "Zoom" })
     if (dow === 1) events.push({ id: `plan-${day}`, calendar: "google:karan@hey.com", title: "Weekly planning", start: at(11, 0, day), end: at(12, 0, day), place: "Office · Room 4B" })
     if (dow === 3) events.push({ id: `lunch-${day}`, calendar: "google:karan@hey.com", title: "Lunch with Jordan", start: at(13, 0, day), end: at(14, 0, day), place: "Souvla, Hayes St", leave_by: at(12, 48, day), travel: "12 min walk" })
-    if (dow === 2 || dow === 4) events.push({ id: `mac:gym-${day}`, calendar: "mac:home", title: "Climbing", start: at(18, 30, day), end: at(20, 0, day), place: "Mission Cliffs", leave_by: at(18, 5, day), travel: "20 min drive" })
-    if (dow === 6) events.push({ id: `mac:brunch-${day}`, calendar: "mac:family", title: "Family brunch", start: at(10, 30, day), end: at(12, 0, day), place: "Zazie, Cole St" })
+    if (dow === 2 || dow === 4) events.push({ id: `mac:gym-${day}`, calendar: "mac:home", title: "Climbing", start: at(18, 30, day), end: at(20, 0, day), place: "Mission Cliffs", pin: { lat: 37.76118, lon: -122.41207 }, leave_by: at(18, 5, day), travel: "20 min drive" })
+    if (dow === 6) events.push({ id: `mac:brunch-${day}`, calendar: "mac:family", title: "Family brunch", start: at(10, 30, day), end: at(12, 0, day), place: "Zazie, Cole St", pin: { lat: 37.76545, lon: -122.44977 } })
     if (dow === 0 && day % 14 === 0) events.push({ id: `mac:call-${day}`, calendar: "mac:family", title: "Call Mom and Dad", start: at(17, 0, day), end: at(17, 30, day), link: "facetime://mom" })
   }
   events.push(
     { id: "design-review", calendar: "google:karan@hey.com", title: "Remy design review", start: now + 40 * MIN, end: now + 85 * MIN, link: "https://zoom.us/j/8812", place: "Zoom" },
     { id: "mac:dentist", calendar: "mac:home", title: "Dentist", start: at(8, 45), end: at(9, 30), place: "Bright Smile Dental, 450 Sutter St" },
-    { id: "mac:dinner", calendar: "mac:home", title: "Dinner with Maya", start: at(19, 0), end: at(21, 0), place: "Nopa, Divisadero", leave_by: at(18, 37), travel: "18 min drive, light traffic" },
+    { id: "mac:dinner", calendar: "mac:home", title: "Dinner with Maya", start: at(19, 0), end: at(21, 0), place: "Nopa, Divisadero", pin: { lat: 37.77493, lon: -122.43745 }, leave_by: at(18, 37), travel: "18 min drive, light traffic" },
     { id: "passport", calendar: "remy", title: "Passport photos", start: at(11, 0, 4), end: at(11, 30, 4), place: "CVS, Divisadero", notes: "Added by Remy when you said “remind me to get passport photos on Saturday”." },
     { id: "taxes", calendar: "remy", title: "Send tax docs to Lena", start: at(0, 0, 9), end: at(0, 0, 10), all_day: true },
   )

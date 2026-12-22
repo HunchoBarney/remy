@@ -9,6 +9,7 @@ import { projectChoice } from "../nav"
 import { PullIcon, pullState } from "../pane"
 import type { Route } from "../route"
 import { useStopThread } from "../stop"
+import { PickTask, type Several } from "./several"
 import "./agents.css"
 
 export type Inspect = (thread: Thread, pane: "changes" | "pull") => void
@@ -39,7 +40,8 @@ export function Usage({ threads, of, name }: { threads: Thread[]; of?: "shown"; 
   return <span className="text-small text-muted-foreground tabular" title={NOTE}>{[...(name ? [name] : []), ...parts].join(" · ")}</span>
 }
 
-type Controls = { route: Route; inspect: Inspect; message: (thread: Thread) => void }
+/** `picking` while he picks the tasks one message goes to, when nothing else on the map acts on them. */
+type Controls = { route: Route; inspect: Inspect; message: (thread: Thread) => void; picking?: Several }
 
 function Node({ thread: t, team, group, controls }: { thread: Thread; team: Thread[]; group: boolean; controls: Controls }) {
   const work = useWork()
@@ -71,7 +73,7 @@ function Node({ thread: t, team, group, controls }: { thread: Thread; team: Thre
         {t.runner && <span className="truncate">{t.runner}</span>}
       </div>
       {team.length > 0 && <Usage threads={[t, ...team]} of="shown" name="With helpers" />}
-      {(active || group || t.diff || t.added !== undefined || t.pull) && <div className="mt-2 -mx-1.5 flex flex-wrap items-center">
+      {controls.picking ? active && <PickTask thread={t} several={controls.picking} /> : (active || group || t.diff || t.added !== undefined || t.pull) && <div className="mt-2 -mx-1.5 flex flex-wrap items-center">
         {confirm ? <>
           <span className="ml-1.5 flex-1 text-small">Stop this task and all work it started?</span>
           <Button variant="ghost" size="xs" onClick={() => setConfirm(false)}>Cancel</Button>

@@ -1,0 +1,155 @@
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ENDED, checkRunId, type EventKind, type FolderSpec, type RunEvent, type RunState } from "../../../../../runner/src/protocol.ts";
+
+/** What he wrote to a run that was going, by the Brain's name for it. */
+export interface Said {
+  readonly key: string;
+  readonly text: string;
+  /** The running turn wouldn't take it, so it goes as one of its own. */
+  readonly queue?: true;
+  /** The task has it, and keeps it from here on. */
+  readonly given?: true;
+}
+
+export interface Saved {
+  readonly at: number;
+  /** Missing for a run that was stopped before it ever came here. */
+  readonly spec?: FolderSpec;
+  readonly state: RunState;
+  /** The last report the Brain has. */
+  readonly seen: number;
+  readonly said: readonly Said[];
+  /** Its first message is with the task. */
+  readonly started?: true;
+  /** He stopped it. Nothing of it begins any more. */
+  readonly stopping?: true;
+  /** It was cut off, and the agent hasn't been told yet. */
+  readonly cut?: boolean;
+  /** How often it went on after it was cut off. */
+  readonly attempts: number;
+  /** What it was told ahead of his words. */
+  readonly gave?: string;
+}
+
+/**
+ * One run of the Brain's on disk: `run.json` says where it stands, `events.jsonl` has what it reports, each written before it
+ * is sent. A run that has ended stays, so that a repeated start does nothing, until its thread is deleted.
+ */
+export class Journal {
+  readonly runId: string;
+  saved: Saved;
+  /** The last event's number. */
+  seq = 0;
+  /** What the Brain doesn't have yet. */
+  owed: RunEvent[] = [];
+  /** Requests that nothing has closed, by their event's number. */
+  readonly open = new Set<number>();
+  /** What the engine calls the things it reported, which it can tell again after a crash. */
+  readonly told = new Set<unknown>();
+  private readonly folder: string;
+
+  private constructor(folder: string, runId: string, saved: Saved) {
+    this.folder = folder;
+    this.runId = runId;
+    this.saved = saved;
+  }
+
+  static create(root: string, runId: string, spec?: FolderSpec): Journal {
+    const folder = join(root, checkRunId(runId));
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const journal = new Journal(folder, runId, { at: Date.now(), ...(spec && { spec }), state: "queued", seen: 0, said: [], attempts: 0 });
+    journal.save({});
+    return journal;
+  }
+
+  /** The runs an earlier helper had, oldest first. One whose files can't be read is left alone. */
+  static all(root: string): Journal[] {
+    let names: string[];
+    try {
+      names = readdirSync(root);
+    } catch {
+      return [];
+    }
+    return names
+      .flatMap((name) => {
+        try {
+          const journal = new Journal(join(root, name), name, JSON.parse(readFileSync(join(root, name, "run.json"), "utf8")) as Saved);
+          journal.read();
+          return [journal];
+        } catch {
+          return [];
+        }
+      })
+      .sort((a, b) => a.saved.at - b.saved.at);
+  }
+
+  get ended() {
+    return ENDED.has(this.saved.state);
+  }
+
+  /** It works, or has something to say. */
+  get live() {
+    return !this.ended || this.owed.length > 0;
+  }
+
+  save(change: Partial<Saved>) {
+    const saved = { ...this.saved, ...change };
+    const next = join(this.folder, "run.json.next");
+    writeFileSync(next, JSON.stringify(saved), { mode: 0o600 });
+    renameSync(next, join(this.folder, "run.json"));
+    this.saved = saved;
+  }
+
+  add(kind: EventKind, data: Record<string, unknown>): RunEvent {
+    const event = { runId: this.runId, seq: this.seq + 1, at: Date.now(), kind, data };
+    // A line that a crash cut short ends here, and spoils nothing but itself.
+    appendFileSync(join(this.folder, "events.jsonl"), `\n${JSON.stringify(event)}`, { mode: 0o600 });
+    this.note(event);
+    if (event.seq > this.saved.seen) this.owed.push(event);
+    if (kind === "state" && data.state !== "queued") this.save({ state: data.state as RunState });
+    return event;
+  }
+
+  /** The Brain has everything up to this one. */
+  acked(seq: number) {
+    if (seq <= this.saved.seen) return;
+    // It can have more than this disk kept. Numbers it knows would be passed over, so the next ones come after them.
+    this.seq = Math.max(this.seq, seq);
+    this.owed = this.owed.filter((event) => event.seq > seq);
+    this.save({ seen: seq });
+  }
+
+  remove() {
+    rmSync(this.folder, { recursive: true, force: true });
+  }
+
+  private note({ seq, kind, data }: RunEvent) {
+    this.seq = Math.max(this.seq, seq);
+    if (data.id !== undefined) this.told.add(data.id);
+    if (kind === "request") this.open.add(seq);
+    if (kind === "answered") this.open.delete(Number(String(data.requestId).split(".").at(-1)));
+  }
+
+  private read() {
+    this.seq = this.saved.seen;
+    let text = "";
+    try {
+      text = readFileSync(join(this.folder, "events.jsonl"), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    for (const line of text.split("\n")) {
+      let event: RunEvent;
+      try {
+        event = JSON.parse(line) as RunEvent;
+      } catch {
+        continue;
+      }
+      this.note(event);
+      if (event.seq > this.saved.seen) this.owed.push(event);
+      // It may have ended right before `run.json` could say so.
+      if (event.kind === "state" && event.data.state !== "queued") this.saved = { ...this.saved, state: event.data.state as RunState };
+    }
+  }
+}

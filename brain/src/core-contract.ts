@@ -236,16 +236,29 @@ export interface Runner extends Row {
 
 export interface RunnerFolder { folder: string; name: string; repo?: string; branch?: string }
 
+/**
+ * What he told several tasks of one project at once, and what became of it at each. It goes to exactly the runs he picked:
+ * never to a later run in the same thread, and it starts nothing.
+ */
+export interface Instruction extends Row {
+  /** The start of what he wrote. */
+  title: string;
+  project: string;
+  targets: InstructionTarget[];
+}
+/** `waiting`: on its way, or the run ended first and its device hasn't said whether it got there. `taken`: the run has it. `missed`: it didn't get it and won't, for `reason`. `unconfirmed`: its device is gone, so nothing can say. `thread` is left out when it was gone already. */
+export interface InstructionTarget { run: string; thread?: string; title: string; state: "waiting" | "taken" | "missed" | "unconfirmed"; reason?: string }
+
 export interface CoreObjects {
-  project: Project; agent: Agent; thread: Thread; run: Run; issue: Issue; request: Request; result: Result; runner: Runner;
+  project: Project; agent: Agent; thread: Thread; run: Run; issue: Issue; request: Request; result: Result; runner: Runner; instruction: Instruction;
 }
 export type CoreKind = keyof CoreObjects;
 
 /** What happened in a thread or an issue. A log's `seq` goes up by one, so a gap means events were missed. */
 export interface CoreEvent { log: string; seq: number; at: number; run?: string; body: EventBody }
 export type EventBody =
-  /** `other` is someone outside, such as a store Remy phoned, and `name` is who. What they say is never a request. `typed`: he wrote it in Remy's window, so it isn't something the microphone heard. */
-  | { type: "message"; from: "me" | "agent" | "other"; agent?: string; name?: string; typed?: true; text: string }
+  /** `other` is someone outside, such as a store Remy phoned, and `name` is who. What they say is never a request. `typed`: he wrote it in Remy's window, so it isn't something the microphone heard. `instruction`: he told several runs at once, and this one got it. */
+  | { type: "message"; from: "me" | "agent" | "other"; agent?: string; name?: string; typed?: true; instruction?: string; text: string }
   | { type: "step"; step: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number }
   | { type: "run"; state: RunState; reason?: string }
   | { type: "child"; child: string; thread: string; title: string }
@@ -310,6 +323,8 @@ export type CoreCommand =
   | { op: "thread.send"; thread: string; text: string; queue?: true }
   /** All or none, and starts nothing. One already here from the same `source` gets the messages it doesn't have, unless it went on here since. */
   | { op: "thread.import"; threads: ImportedThread[] }
+  /** Says one thing to each of these runs of `project`, 24 at most. Each one that hasn't started, has ended, is stopping, waits for his answer or is elsewhere misses it, and the rest get it. `made` is the `instruction`. */
+  | { op: "run.tell"; project: string; runs: string[]; text: string }
   | { op: "run.stop"; run: string }
   | { op: "run.stop"; thread: string }
   | { op: "run.stop"; all: true }
@@ -401,7 +416,8 @@ export type RunnerCommand = { command: string; run: string } & (
       /** The issue in full, for the engine to read before `text`. He never wrote it as part of his message, so don't show it as his words. */
       context?: string;
     }
-  | { op: "message"; text: string }
+  /** `instruction`: he told several runs at once, so when this one can't take it nothing else does. */
+  | { op: "message"; text: string; instruction?: string }
   | { op: "answer"; request: string; yes: boolean }
   | { op: "answer"; request: string; answers: Record<string, string[]> }
   /** Also for a run it never heard of: it answers with a `stopped` report and refuses that run from then on. */

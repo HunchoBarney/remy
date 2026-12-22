@@ -1,7 +1,7 @@
 import { clock } from "@/lib/clock"
 import { every, weekdays } from "@/lib/schedule"
 import { coderFor, codes, refusal } from "./from-core"
-import { editRepo, live, type About, type Answer, type Command, type Computer, type Entry, type Issue, type NewAgent, type Request, type Thread, type Work, type Workspace } from "./model"
+import { editRepo, live, type About, type Answer, type Command, type Computer, type Entry, type Issue, type NewAgent, type Request, type Thread, type Told, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR
@@ -213,7 +213,7 @@ export class MockWork implements WorkSource {
   constructor(mode: "live" | "empty" | "offline" = "live", private act?: (about: About, text: string) => { say: string; did?: { text: string; app: string }; todo?: string } | undefined) {
     const { work, entries } = seed(clock())
     this.log = entries
-    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [], adds: "now" } : { ...work, offline: mode === "offline" }
+    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [], adds: "now", tells: true } : { ...work, threads: work.threads.map(this.going), tells: true, offline: mode === "offline" }
     if (mode === "live") this.drift()
   }
 
@@ -252,8 +252,13 @@ export class MockWork implements WorkSource {
   dispose() { this.timers.forEach(clearTimeout) }
   setOffline(offline: boolean) { this.set({ offline }) }
 
+  /** Each time a conversation gets going again is other work. */
+  private going = (t: Thread): Thread => {
+    const on = live(t.state) && t.state !== "queued"
+    return on === Boolean(t.run) ? t : { ...t, run: on ? this.id("run") : undefined }
+  }
   private set(change: Partial<Work>) {
-    this.work = { ...this.work, ...change }
+    this.work = { ...this.work, ...change, ...(change.threads && { threads: change.threads.map(this.going) }) }
     this.listeners.forEach((l) => l())
   }
   private later(ms: number, fn: () => void) {
@@ -325,6 +330,23 @@ export class MockWork implements WorkSource {
           this.thread(t.id, { state: was === "running" ? "running" : "done", step: was === "running" ? "Picking up where it was" : undefined })
         })
         return {}
+      }
+      case "tell": {
+        if (this.work.told?.some((t) => t.id === command.key)) return { id: command.key }
+        const targets = command.runs.map((run): Told["targets"][number] => {
+          const t = this.work.threads.find((one) => one.run === run)
+          const reason = !t ? "It had already finished." : t.project !== command.project ? "It isn't in this project." : t.stopping ? "It's being stopped." : t.state === "needs_you" ? "It's waiting for your answer." : undefined
+          return { run, thread: t?.id, title: t?.title ?? "", ...(reason ? { state: "missed", reason } : { state: "waiting" }) }
+        })
+        this.set({ told: [{ id: command.key, at: now, text: command.text, targets }, ...(this.work.told ?? [])] })
+        targets.filter((t) => t.state === "waiting").forEach((target, i) => this.later(700 * (i + 1), () => {
+          const there = this.work.threads.some((t) => t.run === target.run && !t.stopping)
+          if (there) this.add(target.thread!, { kind: "you", text: command.text })
+          const stopped = this.work.threads.some((t) => t.id === target.thread && (t.stopping || t.state === "stopped"))
+          const now = there ? { state: "taken" as const } : { state: "missed" as const, reason: stopped ? "It was stopped." : "It had already finished." }
+          this.set({ told: this.work.told!.map((told) => told.id === command.key ? { ...told, targets: told.targets.map((t) => (t.run === target.run ? { ...t, ...now } : t)) } : told) })
+        }))
+        return { id: command.key }
       }
       case "stop": {
         const ids = new Set<string>()

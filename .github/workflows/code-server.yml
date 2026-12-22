@@ -9,6 +9,7 @@ on:
     paths:
       - 'vendor/**'
       - 'nodes/mac/CodeServer/**'
+      - 'runner/src/**'
       - 'nodes/mac/scripts/build-code-server.sh'
       - '.github/workflows/code-server.yml'
   push:
@@ -16,6 +17,7 @@ on:
     paths:
       - 'vendor/**'
       - 'nodes/mac/CodeServer/**'
+      - 'runner/src/**'
       - 'nodes/mac/scripts/build-code-server.sh'
       - '.github/workflows/code-server.yml'
   workflow_dispatch:
@@ -181,6 +183,12 @@ jobs:
         working-directory: vendor/t3code/apps/server
         run: PATH="$PWD/node_modules/.bin:$PATH" vp pack
       - run: npm ci
+      - name: The Brain's packages and the runner's, for the Brain's real core (test/core.e2e.test.mjs)
+        run: |
+          echo "COREPACK_HOME=$RUNNER_TEMP/corepack" >> "$GITHUB_ENV"
+          export COREPACK_HOME="$RUNNER_TEMP/corepack"
+          (cd ../../../brain && corepack pnpm install --frozen-lockfile)
+          (cd ../../../runner && npm ci)
       - run: npm run typecheck
       - run: npm run build
       - name: Unit and end-to-end tests against the real T3 server and replayed Codex

@@ -35,7 +35,7 @@ grep -q "rust-v$CODEX_VERSION/codex-package-$codex_target.tar.gz" "$ROOT/vendor/
     grep -q "$codex_sha" "$ROOT/vendor/t3code/apps/server/src/provider/CodexInstallation.ts" ||
     { echo "build-code-server: T3 no longer pins Codex $CODEX_VERSION for $codex_target; move this pin with it" >&2; exit 1; }
 
-INPUTS=(vendor/t3code vendor/scripts/stage-code-server.mjs vendor/scripts/check-helper-bundle.mjs nodes/mac/CodeServer nodes/mac/scripts/build-code-server.sh)
+INPUTS=(vendor/t3code vendor/scripts/stage-code-server.mjs vendor/scripts/check-helper-bundle.mjs nodes/mac/CodeServer runner/src nodes/mac/scripts/build-code-server.sh)
 # Each git call runs on its own, so set -e stops the build when one fails.
 tracked="$(git -C "$ROOT" ls-files -s -- "${INPUTS[@]}")"
 changed="$(git -C "$ROOT" diff --no-ext-diff HEAD -- "${INPUTS[@]}")"

@@ -33,3 +33,15 @@ it("leaves out what a computer reported without naming the conversation, because
   expect(spent([pc(used("a", 20, 10)), pc(used("b", 30, 15, "talk"))])).toEqual({ tokens: 45, runs: 2, reported: 1 })
   expect(spent([pc(used("a", 20, 10)), pc(used("b", 30, 15))])).toEqual({ tokens: 0, runs: 2, reported: 0 })
 })
+
+it("names the work a message reaches now, not what starts after it or what is stopping", () => {
+  const going: Run = { ...original, id: "going", state: "running", sent: true }
+  const next: Run = { ...original, id: "next", state: "queued", created_at: 0 }
+  expect(project(going, next).run).toBe("going")
+  const helper: Run = { ...going, id: "helper", created_at: 2 }
+  expect(project(helper, going).run).toBe("helper")
+  expect(project(going, helper).run).toBe("helper")
+  expect(project({ ...going, stopping: true }).run).toBeUndefined()
+  expect(project(next).run).toBeUndefined()
+  expect(project(original).run).toBeUndefined()
+})

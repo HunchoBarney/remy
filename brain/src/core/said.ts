@@ -7,7 +7,7 @@ import { scheduleThread } from "./agents.ts";
 import { inbound } from "./commands.ts";
 import type { Core, Listener } from "./core.ts";
 import { CoreError } from "./store.ts";
-import { ALOUD, BRAIN_RUNNER, isActive, tookBy, type Work } from "./work.ts";
+import { BRAIN_RUNNER, isActive, tookBy, type Work } from "./work.ts";
 
 /** Where what he says goes: the thread on his screen, or what a new one is about; null for a new one about nothing. */
 export type Talk = string | About | null;
@@ -46,6 +46,8 @@ const FINISHED = "That had already finished.";
 const GONE = "That conversation is gone.";
 const LONGEST = 1200;
 const YES = /^(?:(?:ok(?:ay)?|um+|uh+|well|hey remy|remy)[, ]+)*(?:yes|yeah|yep|yup|sure|absolutely|of course|sounds good|please do|go ahead|go for it|do it|send it|allow|i approve|approved?|confirm(?:ed)?)\b/i;
+/** Put before what he says to work on a device, since that may ask for his yes before it reads this. The Brain's own runs know (`VOICE_NOTE`). */
+const ALOUD = "[He said this out loud. It isn't a yes to anything that waits for his approval: only his tap is.]\n";
 /** Words that sound like a yes, however they go on. */
 const saysYes = (text: string) => affirmative(text) || YES.test(text.trim());
 

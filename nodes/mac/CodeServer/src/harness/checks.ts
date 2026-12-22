@@ -68,6 +68,10 @@ export class Checks {
     return run !== undefined;
   }
 
+  async stopOn(threadId: string) {
+    await Promise.all([...this.runs].filter(([, run]) => run.threadId === threadId).map(([runId]) => this.stop(runId)));
+  }
+
   async close() {
     await Promise.all([...this.runs.keys()].map((runId) => this.stop(runId)));
   }

@@ -20,6 +20,7 @@ A socket that must prove a device key to approve (`DEVICE_KEYS`) must prove it h
 | `request` | One approval or question. Answered once, from any device |
 | `result` | A draft, diff, pull request, file, call or note a run made |
 | `runner` | Where runs execute: the Brain, a Mac, a PC, later the cloud |
+| `instruction` | One thing he told several runs of a project at once, and what became of it at each: `waiting`, `taken`, or `missed` or `unconfirmed` with a `reason` |
 
 A thread or an issue also has a **log** of events, named by its id. Files, full diffs and terminal output stay on the runner.
 
@@ -47,7 +48,7 @@ The brain also sends, with no `id`:
 
 ## Keeping a copy
 
-1. On connect, send `core.get {op: "open"}`. It returns the agents, projects, runners, open requests, active runs, the 60 latest threads and up to 200 open issues. `more: true` means `list` has older ones.
+1. On connect, send `core.get {op: "open"}`. It returns the agents, projects, runners, open requests, active runs, the 60 latest threads, up to 200 open issues and the last 10 instructions. `more: true` means `list` has older ones.
 2. For each change, keep the copy with the higher `revision`. `{kind, gone, revision}` means it was deleted.
 3. After a reconnect, first send `core.get {op: "sync", revision}`. `reset: true` means open again. The revision to send is the last one that came with `open`, `sync` or `core.changed`. Don't count the one in the answer to `core.change`: it may be ahead of changes from elsewhere that you haven't received.
 4. To show a thread, send `core.watch` with its id, then `core.get {op: "read", kind: "thread", id}`, which returns its runs, open requests, results and last page of events in one answer.
@@ -73,6 +74,8 @@ A window that also takes speech (docs/node-protocol.md, "Talking in the app") sa
 - A question request has one or more `questions`. `request.answer {request, answers}` answers all of them at once, by question id. An approval takes `yes`.
 - An approval to send an email has `mail`: `about` is the conversation it answers, `names` what that conversation calls the people it goes to, and `edit` the label in `details` of the words he may change. A yes with `text` sends exactly that in their place, and `details` then has it. `text` is refused with a no, and on a request without `mail.edit`.
 - `run.stop` takes a run, a thread or `all: true`, and reaches every run underneath. A run nothing has started ends at once. Others get `stopping: true` and are listed in `unconfirmed` until whoever runs them confirms.
+- `run.tell {project, runs, text}` says one thing to each of up to 24 runs, and to nothing else. A client offers it when `features.types` has `run.tell`. `made` is the `instruction`, which says what became of it at each run. A run that hasn't started, has ended, is stopping, waits for his answer, is on a phone call or belongs to another project misses it at once, and the others still get it.
+  One on its way to a device is `waiting` until the device accepts it, and only then is it in the thread. If the run ends or is stopped first, the device may still have it, so it stays `waiting`. Once the run is over the brain sends the same command again, and the answer says which: accepted is `taken`, an `error` is `missed`. If the device was removed, or connects again without the run in `runner.hello`, it is `unconfirmed`, and only an acceptance can still change that. Until the device has answered or was removed, the thread can't move to another project. It never goes to a later run in the thread, starts nothing, and answers no request. Agents don't have this command.
 - `issue.import` brings in up to 100 issues from another app in one change, all or none, and answers `imported: [{issue, new}]` in the order sent. An issue already here from the same `source` is left as it is, with whatever he changed since, so sending a batch again, today or next month, never makes a copy. One he deleted here comes in again.
   `parent` and `blocked_by` are the other app's ids: send those issues first, or earlier in the same batch. Issues keep their `key` unless something else here has it, their times and up to 200 comments. Importing starts no work. Keep each message under 1 MB.
 - `thread.import` brings in up to 100 threads from another app, with up to 200 messages each and 1,000 in all, in one change, all or none. It answers `imported_threads: [{thread, new}]` in the order sent. They arrive archived, with their old times, and nothing starts. Agents don't have this command.
@@ -103,11 +106,11 @@ A device that executes runs, such as the Mac's coding helper, adds `runner.v1` t
 
 What a runner must do:
 
-1. **Save before sending.** Save a command's id before accepting it and a report before sending it. Accept a command seen before again, and do nothing.
+1. **Save before sending.** Save a command's id before accepting it and a report before sending it. Give a command seen before the same answer again, and do nothing, also when its run has ended since.
 2. **After `runner.ready`, in this order:** drop reports up to `acked`, accept each of `commands`, send each unanswered `runner.begin`, then the reports that are left. Send no report before `runner.ready`.
 3. **List honestly.** An active run the brain knows and `runs` leaves out ends as failed. An active run the brain doesn't want gets a `stop`.
 4. **Stop completely.** Report `stopped` only when the run's processes are gone. For a run it never heard of, report `stopped` and refuse that run from then on.
-5. **Refuse late messages.** Accept a `message` for a run that ended with an `error`. The brain then starts a new run with it.
+5. **Refuse late messages.** Accept a `message` for a run that ended with an `error`. The brain then starts a new run with it, unless the message has an `instruction`: that was for this run only.
 6. **Never reuse a request `key`.** If the step went away or the runner restarted, report `request.closed` and ask again under a new key. A yes covers exactly what `details` showed, once.
 
 7. **Clear up on `close`.** The thread was deleted, so remove its copy. Answer with an `error` and keep it if something in it exists nowhere else, such as a commit nobody pushed.

@@ -297,6 +297,219 @@ test("what he says goes to the run at work, not to one he queued behind it", () 
   assert.equal(it.mac.started.at(-1)!.text, "Then the docs");
 });
 
+/** A project on the Mac with work going in each of `titles`. */
+const swarm = (it: Pair, titles: string[]) => {
+  const project = it.change({ op: "project.create", project: { name: "Remy", folders: [{ runner: MAC, folder: "f1", name: "remy" }] } }).made!;
+  return { project, going: titles.map((text) => start(it, text, { project })) };
+};
+const targets = (it: Pair, instruction: string) => it.object("instruction", instruction).targets.map(({ title, state, reason }) => [title, state, ...(reason ? [reason] : [])]);
+const messages = (it: Pair) => it.mac.told.flatMap((command) => (command.op === "message" ? [[command.run, command.text]] : []));
+
+test("one instruction goes once to each run he picked, and he sees which have it and which couldn't take it", () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const { project, going } = swarm(it, ["Login", "Search", "Finished", "Stopping", "Asking", "Unpicked"]);
+  const [login, search, finished, stopping, asking, unpicked] = going;
+  const other = start(it, "Elsewhere");
+  it.mac.report(finished.run, { type: "state", state: "done" });
+  it.mac.report(asking.run, { type: "request", key: "push", kind: "approval", title: "Push to main?" });
+  it.run();
+  it.mac.act = () => {};
+  it.change({ op: "run.stop", run: stopping.run });
+  const picked = [login, search, finished, stopping, asking, other].map(({ run }) => run);
+  const { made } = it.change({ op: "run.tell", project, runs: [...picked, login.run, "run_gone"], text: "Use tabs" });
+  const missed = [["Finished", "missed", "It had already finished."], ["Stopping", "missed", "It's being stopped."], ["Asking", "missed", "It's waiting for your answer."], ["Elsewhere", "missed", "It isn't in this project."], ["", "missed", "That task is gone."]];
+  assert.deepEqual(targets(it, made!), [["Login", "waiting"], ["Search", "waiting"], ...missed]);
+  assert.ok(!it.log(login.thread).some((body) => body.type === "message" && body.text === "Use tabs"), "it is in the thread once the run has it");
+  it.run();
+  assert.deepEqual(targets(it, made!), [["Login", "taken"], ["Search", "taken"], ...missed]);
+  assert.deepEqual(messages(it).map(([run]) => run), [login.run, search.run]);
+  assert.match(messages(it)[0][1], /isn't a yes[^]*\nUse tabs$/);
+  const said = (thread: string) => it.log(thread).filter((body) => body.type === "message" && body.text === "Use tabs").length;
+  assert.deepEqual([...going, other].map(({ thread }) => said(thread)), [1, 1, 0, 0, 0, 0, 0]);
+  assert.deepEqual([...going, other].map(({ thread }) => it.runs(thread).length), [1, 1, 1, 1, 1, 1, 1], "nothing started again");
+  assert.equal(it.core.store.all("request", { state: ["open"] })[0].run, asking.run, "his answer is still his to give");
+  assert.equal(it.object("run", unpicked.run).state, "running");
+});
+
+test("an instruction a run ends or is stopped before taking is missed, and starts nothing", () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const { project, going } = swarm(it, ["Ends", "Stopped", "Goes on"]);
+  it.drop();
+  const { made } = it.change({ op: "run.tell", project, runs: going.map(({ run }) => run), text: "Use tabs" });
+  it.change({ op: "run.stop", run: going[1].run });
+  it.mac.report(going[0].run, { type: "state", state: "done" });
+  assert.deepEqual(targets(it, made!), [["Ends", "waiting"], ["Stopped", "waiting"], ["Goes on", "waiting"]], "the Mac may have it, so nothing is said yet");
+  it.connect();
+  it.run();
+  assert.deepEqual(targets(it, made!), [["Ends", "missed", "That work already ended."], ["Stopped", "missed", "It was stopped."], ["Goes on", "taken"]]);
+  assert.deepEqual(messages(it).map(([run]) => run).filter((run) => it.object("run", run).state === "running"), [going[2].run]);
+  assert.deepEqual(going.map(({ thread }) => it.runs(thread).length), [1, 1, 1]);
+  assert.equal(it.mac.started.length, 3);
+  it.change({ op: "thread.send", thread: going[0].thread, text: "Next" });
+  it.run();
+  assert.equal(it.mac.started.at(-1)!.text, "Next", "the next run in that thread isn't given it either");
+});
+
+test("an instruction the Mac has is never called missed, though a stop, the end or a lost connection came before its answer", () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const { project, going } = swarm(it, ["Stopped", "Ends", "Cut off"]);
+  const [stopped, ends, cut] = going;
+  const said = (thread: string) => it.log(thread).filter((body) => body.type === "message" && body.text === "Use tabs").length;
+  const { made } = it.change({ op: "run.tell", project, runs: going.map(({ run }) => run), text: "Use tabs" });
+  for (const _ of going) it.step();
+  assert.equal(messages(it).length, 3, "the Mac has it, and its answers are on the way");
+  it.change({ op: "run.stop", run: stopped.run });
+  it.drop();
+  it.mac.report(ends.run, { type: "state", state: "done" });
+  assert.deepEqual(targets(it, made!), [["Stopped", "waiting"], ["Ends", "waiting"], ["Cut off", "waiting"]]);
+  it.restart();
+  it.connect();
+  it.run();
+  assert.deepEqual(going.map(({ run }) => it.object("run", run).state), ["stopped", "done", "running"]);
+  assert.deepEqual(targets(it, made!), [["Stopped", "taken"], ["Ends", "taken"], ["Cut off", "taken"]]);
+  assert.deepEqual(going.map(({ thread }) => said(thread)), [1, 1, 1]);
+  assert.equal(messages(it).length, 3, "each run got it once");
+  assert.deepEqual(it.core.store.orders(MAC), []);
+
+  const second = it.change({ op: "run.tell", project, runs: [cut.run], text: "Use spaces" }).made!;
+  it.step();
+  it.core.runners.removed(MAC);
+  assert.deepEqual(targets(it, second), [["Cut off", "unconfirmed", "Studio Mac was removed."]]);
+  assert.deepEqual(it.core.store.orders(MAC), []);
+});
+
+test("an instruction to work its computer lost can't be confirmed, and one to work that has to start over isn't given to what replaces it", () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const agent = it.change({ op: "agent.create", agent: { name: "Coder", instructions: "Be brief", tools: ["code"] } }).made!;
+  const { project, going } = swarm(it, ["Lost"]);
+  it.drop();
+  const { made } = it.change({ op: "run.tell", project, runs: [going[0].run], text: "Use tabs" });
+  it.mac.runs.clear();
+  it.connect();
+  it.run();
+  assert.equal(it.object("run", going[0].run).state, "failed");
+  assert.deepEqual(targets(it, made!), [["Lost", "unconfirmed", "Studio Mac no longer has this work."]]);
+
+  const thread = it.change({ op: "thread.create", text: "Fix it", agent, project, runner: MAC }).made!;
+  const [run] = it.runs(thread);
+  assert.deepEqual([run.state, run.sent], ["queued", true]);
+  const second = it.change({ op: "run.tell", project, runs: [run.id], text: "Use tabs" }).made!;
+  it.drop();
+  it.change({ op: "agent.update", agent, set: { instructions: "Be thorough" } });
+  it.connect();
+  it.run();
+  assert.deepEqual(targets(it, second), [["Fix it", "missed", "It had to start over."]]);
+  assert.deepEqual([it.runs(thread).length, it.mac.started.at(-1)!.text], [2, "Fix it"]);
+});
+
+test("an instruction can't be confirmed when the Mac took it, stopped, and lost that work before it was asked again", () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const { project, going } = swarm(it, ["Login"]);
+  const [{ run }] = going;
+  const { made } = it.change({ op: "run.tell", project, runs: [run], text: "Use tabs" });
+  it.step();
+  it.change({ op: "run.stop", run });
+  while (it.object("run", run).state !== "stopped") it.step();
+  assert.deepEqual([messages(it).length, targets(it, made!)], [1, [["Login", "waiting"]]]);
+  it.drop();
+  it.mac.runs.clear();
+  it.mac.forget();
+  it.connect();
+  it.run();
+  assert.deepEqual(targets(it, made!), [["Login", "unconfirmed", "Studio Mac no longer has this work."]]);
+  assert.deepEqual(it.core.store.orders(MAC), []);
+});
+
+test("a task he stopped stays in its project until its Mac said whether it had the instruction", () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const { project, going } = swarm(it, ["Login"]);
+  const other = it.change({ op: "project.create", project: { name: "Site" } }).made!;
+  const [{ thread, run }] = going;
+  const move = () => it.core.handle({ type: "core.change", id: "1", key: crypto.randomUUID(), command: { op: "thread.update", thread, set: { project: other } } }, "app").type;
+  const { made } = it.change({ op: "run.tell", project, runs: [run], text: "Use tabs" });
+  it.step();
+  it.change({ op: "run.stop", run });
+  assert.equal(move(), "error", "its stop is on the way");
+  while (it.object("run", run).state !== "stopped") it.step();
+  assert.equal(move(), "error", "it is over, but the answer isn't here");
+  it.run();
+  assert.deepEqual(targets(it, made!), [["Login", "taken"]]);
+  assert.equal(move(), "core");
+});
+
+test("a task stays in its project while an instruction is on its way to it", () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const { project, going } = swarm(it, ["Login"]);
+  const other = it.change({ op: "project.create", project: { name: "Site" } }).made!;
+  const [{ thread, run }] = going;
+  const move = () => it.core.handle({ type: "core.change", id: "1", key: crypto.randomUUID(), command: { op: "thread.update", thread, set: { project: other } } }, "app");
+  it.drop();
+  const { made } = it.change({ op: "run.tell", project, runs: [run], text: "Use tabs" });
+  assert.equal(move().type, "error");
+  it.change({ op: "thread.update", thread, set: { title: "Sign in" } });
+  it.connect();
+  it.run();
+  assert.deepEqual(targets(it, made!), [["Login", "taken"]]);
+  assert.equal(move().type, "core");
+});
+
+test("an instruction sent again, or with the Mac away, reaches each run once, and a run that was replaced misses it", () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const { project, going } = swarm(it, ["Login", "Search"]);
+  it.drop();
+  const press = { type: "core.change", id: "1", key: "press-0001", command: { op: "run.tell", project, runs: going.map(({ run }) => run), text: "Use tabs" } } as const;
+  const [first, again] = [it.core.handle(press, "app"), it.core.handle(press, "app")] as Extract<CoreOutbound, { type: "core" }>[];
+  assert.equal(first.made, again.made);
+  assert.deepEqual(targets(it, first.made!), [["Login", "waiting"], ["Search", "waiting"]]);
+  it.restart();
+  it.connect();
+  it.step();
+  it.step();
+  it.drop();
+  it.connect();
+  it.run();
+  assert.deepEqual(targets(it, first.made!), [["Login", "taken"], ["Search", "taken"]]);
+  assert.deepEqual(messages(it).map(([run]) => run), going.map(({ run }) => run));
+  assert.equal(it.core.store.all("instruction").length, 1);
+
+  it.mac.report(going[0].run, { type: "state", state: "done" });
+  it.run();
+  it.change({ op: "thread.send", thread: going[0].thread, text: "Carry on" });
+  it.run();
+  const { made } = it.change({ op: "run.tell", project, runs: [going[0].run], text: "Use spaces" });
+  it.run();
+  assert.deepEqual(targets(it, made!), [["Login", "missed", "It had already finished."]]);
+  assert.equal(messages(it).length, 2, "the run that came after it was never picked");
+});
+
+test("a run still waiting for its turn is given no instruction, then or when it starts", () => {
+  const it = online(new RunnerStandIn("Studio Mac", 1));
+  const { project, going } = swarm(it, ["Login", "Search"]);
+  const { made } = it.change({ op: "run.tell", project, runs: going.map(({ run }) => run), text: "Use tabs" });
+  it.run();
+  assert.deepEqual(targets(it, made!), [["Login", "taken"], ["Search", "missed", "It hasn't started yet."]]);
+  it.mac.report(going[0].run, { type: "state", state: "done" });
+  it.run();
+  assert.equal(it.mac.started.at(-1)!.text, "Search");
+});
+
+test("an instruction is refused whole for no project or too many runs, and goes with the threads it was for", () => {
+  const it = online(new RunnerStandIn("Studio Mac", 9));
+  const { project, going } = swarm(it, ["Login", "Search"]);
+  const refused = (command: object) => it.core.handle({ type: "core.change", id: "1", key: crypto.randomUUID(), command } as never, "app");
+  for (const command of [{ project: "prj_none", runs: [going[0].run] }, { project, runs: [] }, { project, runs: Array.from({ length: 25 }, (_, i) => `run_${i}`) }]) assert.equal(refused({ op: "run.tell", text: "Use tabs", ...command }).type, "error");
+  assert.deepEqual([it.core.store.all("instruction"), it.mac.told.length], [[], 2]);
+  const { made } = it.change({ op: "run.tell", project, runs: going.map(({ run }) => run), text: "Use tabs" });
+  it.run();
+  for (const [i, { thread, run }] of going.entries()) {
+    it.mac.report(run, { type: "state", state: "done" });
+    it.run();
+    it.change({ op: "thread.delete", thread });
+    assert.deepEqual(it.core.store.get("instruction", made!)?.targets.map(({ title }) => title), i ? undefined : ["Search"]);
+  }
+  assert.equal(it.core.store.body(made!), "");
+});
+
 test("a run ends even when its bot was paused, and what he said too late waits until the bot goes on", () => {
   const it = online();
   const agent = it.change({ op: "agent.create", agent: { name: "Coder", instructions: "", tools: ["code"] } }).made!;

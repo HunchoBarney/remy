@@ -187,7 +187,7 @@ export function checkSpec(input: unknown): RunSpec {
     ...(spec.context !== undefined && { context: text(spec.context, "context", 400_000) }),
     ...(spec.instructions !== undefined && { instructions: text(spec.instructions, "instructions", 100_000) }),
     ...(spec.model !== undefined && { model: text(spec.model, "model", 100) }),
-    ...(spec.effort !== undefined && { effort: ["low", "medium", "high"].includes(spec.effort as string) ? (spec.effort as RunSpec["effort"]) : bad("effort") }),
+    ...(spec.effort !== undefined && { effort: ["low", "medium", "high"].includes(spec.effort as string) ? (spec.effort as NonNullable<RunSpec["effort"]>) : bad("effort") }),
     ...(spec.workspace !== undefined && { workspace: checkRunId(spec.workspace) }),
     access: spec.access as RunSpec["access"],
     ...(spec.setup !== undefined && { setup: text(spec.setup, "setup", 4_000) }),

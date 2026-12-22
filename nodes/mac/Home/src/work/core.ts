@@ -10,6 +10,7 @@ import type { WorkSource } from "./store"
 
 export const CORE = "core.v1"
 const RUNNERS = "runners"
+const TELL = "run.tell"
 type Reply = Extract<CoreOutbound, { type: "core" }>
 type Failure = Extract<CoreOutbound, { type: "error" }>
 /** Adding and removing computers is asked beside the core, on the same connection (docs/core-protocol.md). */
@@ -140,6 +141,8 @@ export class CoreSource implements WorkSource {
       adds: this.adds(),
       invite: this.code,
       joined: this.joined,
+      tells: state.features.includes(TELL),
+      told: copy.all("instruction").sort((a, b) => b.created_at - a.created_at).map(from.told),
       offline: state.connection !== "online",
     }
   }
@@ -251,6 +254,12 @@ export class CoreSource implements WorkSource {
       case "thread.say":
         this.saved(undefined, copy.get("thread", command.thread)?.issue)
         await this.change({ op: "thread.send", thread: command.thread, text: command.text }, command.key); return {}
+      case "tell": {
+        if (!this.client.state.features.includes(TELL)) throw new Refused("Remy can’t message several tasks right now.", "unsent")
+        for (const run of command.runs) this.saved(undefined, copy.get("run", run)?.issue)
+        const { made } = await this.change({ op: "run.tell", project: command.project, runs: command.runs, text: command.text }, command.key)
+        return { id: made }
+      }
       case "stop": {
         const { unconfirmed = [] } = await this.change(command.thread ? { op: "run.stop", thread: command.thread } : { op: "run.stop", all: true })
         const left = await this.stopped(unconfirmed)
@@ -475,6 +484,8 @@ export class CoreSource implements WorkSource {
       this.bodies.clear()
       this.shown.clear()
       this.told = undefined
+      // Where his words went was the last home's.
+      if (this.to !== undefined) this.to = null
       this.code = this.joined = undefined
       this.unused = false
       this.revision = this.past = undefined
@@ -529,9 +540,13 @@ export class CoreSource implements WorkSource {
       this.seen.begin(this.copy.all("thread").map((t) => t.last_at))
       this.changed()
       void this.count()
+      // A brain without it would turn down what the last one may have done.
+      if (!this.client.state.features.includes(TELL)) this.drop(({ message }) => message.type === "core.change" && message.command.op === "run.tell", UNSURE)
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
       for (const log of this.shown.keys()) void this.load(log)
-      if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 })])
+      if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 }),
+        // His latest chat with Remy may be older than everything opened.
+        ...(reply.more ? [this.list({ op: "list", kind: "thread", agent: "remy", project: "", limit: 20 })] : [])])
     } catch {
       if (turn === this.starting && this.ready && !this.loaded) this.timers.set("retry", setTimeout(() => void this.begin(), RETRY_MS))
     }

@@ -10,6 +10,8 @@ export interface Task {
   /** The person's own folder this task started from. */
   readonly root: string;
   readonly commonDir: string;
+  /** The repository it was given for (`repositoryAt`). Its folder is made in no other one. */
+  readonly repository?: string;
   readonly path: string;
   readonly branch: string;
   readonly base: string;
