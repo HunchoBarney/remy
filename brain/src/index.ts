@@ -3716,7 +3716,7 @@ export class Home extends DurableObject<Env> {
         if (action.tool === REMY_CORE) return actOnCore(this.core(), job, action.arguments as unknown as CoreCommand);
         if (action.tool === MAIL_SEND) {
           const { home } = await this.coreSeat();
-          const desk = this.mailDeskFor(home);
+          const desk = await this.homeMailDesk();
           if (!desk) return { ok: false, text: "Failed: Mail is off." };
           const result = await sendApproved(desk, may(job.agent, "mail") && !job.readOnly ? job.agent.connections : [], action.arguments);
           const { to, subject } = action.arguments as { to?: string[]; subject?: string };

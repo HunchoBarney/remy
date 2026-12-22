@@ -29,7 +29,7 @@ const ACCOUNTS = [
 export function lab(t: { after(run: () => void): void }, answer: (ask: Ask) => Item | Item[] | Response | Promise<Item | Item[] | Response>, env: Record<string, unknown> = {}) {
   const db = new DatabaseSync(":memory:");
   const sql: Sql = { exec: (query, ...bindings) => { const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[]; return { toArray: () => rows }; } };
-  const stored = new Map<string, unknown>();
+  const stored = new Map<string, unknown>([["homeName", "owner"]]);
   const asks: Ask[] = [];
   const ran: { tool: string; args: any; account?: string }[] = [];
   const work = new Set<Promise<unknown>>();
