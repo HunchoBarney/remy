@@ -25,12 +25,7 @@ export function useMailContext(): { account: string; id: string; subject: string
   return { account, id, subject }
 }
 
-let counted: { desk: MailDesk; list: unknown; mailbox: unknown; count: number } | undefined
-function waitingIn(desk: MailDesk) {
-  const { list, mailbox } = desk.snapshot()
-  if (counted?.desk !== desk || counted.list !== list || counted.mailbox !== mailbox) counted = { desk, list, mailbox, count: desk.sorting().find(({ id }) => id === "reply")?.count ?? 0 }
-  return counted.count
-}
+const waitingIn = (desk: MailDesk) => desk.sorting().find(({ id }) => id === "reply")?.count ?? 0
 
 /** How many conversations wait for an answer from him, as Mail counts them. */
 export const useMailWaiting = () => useStore(waitingIn) ?? 0

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react"
 import { Archive, BadgeAlert, CalendarRange, ChevronRight, CornerUpLeft, FileText, Inbox, Mails, Megaphone, PanelLeft, PenLine, Receipt, RefreshCw, Send, ShieldAlert, Star, Trash2, UsersRound, type LucideIcon } from "lucide-react"
 import { RemyMark } from "@/components/remy-mark"
 import { Button } from "@/components/ui/button"
@@ -102,7 +102,7 @@ export function MailSide({ kept }: { kept?: boolean }) {
   const mailbox = useMail((state) => state.mailbox)
   const list = useMail((state) => state.list)
   const [open, setOpen] = useState(more)
-  const sorting = useMemo(() => desk.sorting(), [desk, list, mailbox])
+  const sorting = useMail((_, desk) => desk.sorting())
   const read = useMail((state) => state.list.rows.length > 0)
   useEffect(() => { if (read) desk.readDrafts() }, [desk, read, mailbox])
   if (!on || !accounts?.length || (!shows && !kept)) return null

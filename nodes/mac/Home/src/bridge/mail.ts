@@ -179,6 +179,8 @@ export class MailDesk {
   private heard = false
   private sends = new Set<string>()
   private local = new Map<string, MailOut>()
+  /** The last count, the same list until a count in it changes. */
+  private sorted?: { revision: number; parts: { id: Sorted; count: number }[] }
   private saves = new Map<string, { account: string; next?: MailCompose; running: Promise<string | undefined> }>()
   /** Where he had scrolled each list to, by its key. */
   readonly scroll = new Map<string, number>()
@@ -686,8 +688,14 @@ export class MailDesk {
 
   /** How much of the inbox each part of Remy's sorting holds. */
   sorting() {
-    const rows = this.inbox(), waiting = this.waiting()
-    return (Object.keys(kinds) as Sorted[]).map((id) => ({ id, count: (id === "reply" ? waiting : rows).filter(kinds[id]).length })).filter((entry) => entry.count)
+    const { revision } = this.state
+    if (this.sorted?.revision !== revision) {
+      const rows = this.inbox(), waiting = this.waiting()
+      const parts = (Object.keys(kinds) as Sorted[]).map((id) => ({ id, count: (id === "reply" ? waiting : rows).filter(kinds[id]).length })).filter((entry) => entry.count)
+      const was = this.sorted?.parts
+      this.sorted = { revision, parts: was && JSON.stringify(was) === JSON.stringify(parts) ? was : parts }
+    }
+    return this.sorted.parts
   }
 
   /** The drafts waiting in Gmail, as far as they've been read; `more` when there are others. */

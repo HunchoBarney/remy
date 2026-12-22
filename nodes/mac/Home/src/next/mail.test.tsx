@@ -8,6 +8,7 @@ import { withMailDesk } from "@/bridge/mock-mail-desk"
 import type { Inbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { openCompose, takeMailIntent } from "@/lib/mail"
+import { unanswered } from "@/lib/mail-needs"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
@@ -53,6 +54,20 @@ it("reads his Gmail in the Mail area, with its folders in the sidebar the whole 
   await until(() => expect(el.querySelector("main [data-shell=mail]")!.textContent).toMatch(/^Inbox/))
   expect(button("Folders")).toBeUndefined()
   expect(button("Compose")).toBeDefined()
+}, 15_000)
+
+it("counts one less waiting as soon as he answers", async () => {
+  const { client, until, button, press } = await open()
+  const count = () => Number(/\d+/.exec(button(/^Mail$/)!.getAttribute("aria-description") ?? "")?.[0] ?? 0)
+  await until(() => expect(count()).toBeGreaterThan(1))
+  const before = count(), desk = client.mail.desk!
+  await press("Mail")
+  const reply = () => Number(document.querySelector('[title="Needs reply"]')?.getAttribute("aria-label")?.match(/\d+/)?.[0])
+  await until(() => expect(reply()).toBe(before))
+  const row = desk.waiting().find(unanswered)!
+  const thread = (await act(() => desk.thread(row.account, row.id)))!
+  await act(async () => { const key = desk.answer(thread, "reply")!; desk.composer(key, { text: "Yes." }); desk.submit(key) })
+  await until(() => { expect(count()).toBe(before - 1); expect(reply()).toBe(before - 1) })
 }, 15_000)
 
 it("keeps what isn't email one press from Home, and brings Mail forward to write to someone", async () => {
