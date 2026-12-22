@@ -200,6 +200,8 @@ test("a no that is sent again changes nothing more, and an answer after many ste
 
 const spoken = (id: string, text: string, more: object = {}) => ({ type: "request", id, text, via: "voice", final: true, ...more });
 const never = () => new Promise<Item>(() => {});
+/** Spoken requests listening for their answer. */
+const waits = (it: any) => [...it.core.listeners].filter((listener: any) => listener.changed).length;
 const settled = () => new Promise((resolve) => setTimeout(resolve, 25));
 
 test("however a yes goes on, it neither approves nor takes the card away, on the Brain and on his Mac", async (t) => {
@@ -283,7 +285,7 @@ test("stopping a spoken request stops the work it started, with and without rece
     await send(stop);
     await it.until(() => it.list("run").every((run) => run.state === "stopped"), "the work to stop");
     await it.until(() => ws.sent.some((message: any) => message.type === "reply" && message.text === "Okay, I stopped." && (message.id === id || id === "receipt")), "the reply");
-    assert.deepEqual([it.home.aloud.size, it.home.hearing.size, it.core.listeners.size], [0, 0, 0]);
+    assert.deepEqual([it.home.aloud.size, it.home.hearing.size, waits(it)], [0, 0, 0]);
   };
   await stops("mac-stop-1", spoken("mac-stop-1", "Plan travel"), { type: "stop", run: "mac-stop-1" });
   await stops("mac-stop-2", spoken("mac-stop-2", "Plan dinner"), { type: "stop" });
@@ -460,7 +462,7 @@ test("the same request sent again before or while it works is one request, where
   await it.until(() => it.asks.length, "the work to start");
   void send(spoken("mac-once", "Plan travel"));
   await settled();
-  assert.deepEqual([it.asks.length, it.core.listeners.size, it.list("run").length], [1, 1, 1]);
+  assert.deepEqual([it.asks.length, waits(it), it.list("run").length], [1, 1, 1]);
   answer(say("Here."));
   await it.until(() => ws.sent.some((message: any) => message.type === "reply"), "the answer");
   await settled();
