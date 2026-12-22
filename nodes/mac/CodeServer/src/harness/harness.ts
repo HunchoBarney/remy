@@ -11,7 +11,7 @@ import { Checks } from "./checks.ts";
 import { Commands, type Ran } from "./commands.ts";
 import { GitHub, type PullRequest } from "./pulls.ts";
 import { suggestSetup } from "./setup.ts";
-import { State, type Check, type Child, type Queued, type Task } from "./state.ts";
+import { State, type Check, type Child, type Left, type Queued, type Task } from "./state.ts";
 import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
 import { Watches } from "./watch.ts";
@@ -30,6 +30,10 @@ export interface Plan {
   readonly includeUncommitted: boolean;
   /** The remote's branch to bring up to date before the task starts from it. */
   readonly fetch?: string;
+  /** An earlier helper ended while making this task's worktree. */
+  readonly again?: boolean;
+  /** His uncommitted work, when that helper had already copied it. */
+  readonly copied?: string;
 }
 
 export type SetupStage = (stage: "worktree" | "uncommitted" | "install", status: "running" | "done" | "skipped" | "failed", detail?: string) => void;
@@ -180,10 +184,26 @@ export class Harness {
     }
   }
 
-  /** Undoes tasks an earlier helper died while preparing. Swift may not know them yet, so the same command starts afresh. */
+  /**
+   * Undoes the worktrees an earlier helper ended while making, unless one may hold more than Git's own work. A task whose
+   * first message still waits gets another folder when its turn comes: Git the old helper started may still be at the first.
+   */
   private recover(): Promise<void> {
     this.recovered ??= (async () => {
-      for (const task of this.state.tasks) if (!task.launched && !task.ready) await this.abandon(task.threadId, false);
+      for (const task of this.state.tasks) {
+        const left: Left[] = [];
+        const { copied: _, ...own } = task;
+        for (const place of task.left ?? []) if (!(await this.undo({ ...own, ...place }))) left.push(place);
+        // He may have stopped it meanwhile.
+        const now = this.state.task(task.threadId);
+        if (now && left.length !== (task.left?.length ?? 0)) this.state.saveTask({ ...now, left });
+      }
+      for (const task of this.state.tasks) {
+        if (made(task)) continue;
+        // One he stopped has nothing queued any more, and its start stays answered.
+        if (!waits(task)) await this.abandon(task.threadId, task.queue !== undefined);
+        else await this.moveOn(task, await this.undo(task));
+      }
     })();
     return this.recovered;
   }
@@ -604,9 +624,22 @@ export class Harness {
       launched: false,
       installs: true,
       lfs: plan.lfs,
+      ...(plan.includeUncommitted ? { includeUncommitted: true } : {}),
+      ...(plan.fetch === undefined ? {} : { fetch: plan.fetch }),
       ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
       ...(input.effort === undefined ? {} : { effort: input.effort }),
     });
+  }
+
+  /** What a task still needs made before a turn can run in it. Undefined once its worktree was made. */
+  unmade(task: Task): Plan | undefined {
+    if (made(task)) return undefined;
+    const { projectId, root, commonDir, path, branch, base, baseCommit, title, fetch } = task;
+    return {
+      ...{ projectId, root, commonDir, path, branch, base, baseCommit, title, lfs: task.lfs === true, includeUncommitted: task.includeUncommitted === true, again: true },
+      ...(fetch === undefined ? {} : { fetch }),
+      ...(task.copied === undefined ? {} : { copied: task.copied }),
+    };
   }
 
   /** The newest commit of the branch a task starts from. Undefined when the remote can't be asked. */
@@ -629,8 +662,17 @@ export class Harness {
     let at: "worktree" | "uncommitted" = "worktree";
     try {
       stage("worktree", "running");
+      const copy = (tree: string | undefined) => {
+        const task = this.state.tasks.find(({ path }) => path === plan.path);
+        if (!task) return tree;
+        const { includeUncommitted: _, ...looked } = task;
+        this.state.saveTask({ ...looked, ...(tree === undefined ? {} : { copied: tree }) });
+        return tree;
+      };
       // Read his folder at once: the copy is of the moment he asked.
-      const snapshot = plan.includeUncommitted ? this.ignores(plan.root).then((ignores) => snapshotUncommitted(this.git, plan.root, plan.baseCommit, ignores, signal)) : undefined;
+      const snapshot = plan.includeUncommitted
+        ? this.ignores(plan.root).then((ignores) => snapshotUncommitted(this.git, plan.root, plan.baseCommit, ignores, signal)).then(copy)
+        : plan.copied === undefined ? undefined : Promise.resolve(plan.copied);
       snapshot?.catch(() => {});
       const fresh = plan.fetch === undefined ? undefined : await this.freshBase(plan, plan.fetch, signal);
       const commit = fresh ?? plan.baseCommit;
@@ -648,15 +690,41 @@ export class Harness {
         stage("uncommitted", "skipped", "There was nothing uncommitted.");
         return commit;
       }
-      const made = this.state.tasks.find(({ path }) => path === plan.path);
-      if (made) this.state.saveTask({ ...made, copied: tree });
-      await applyUncommitted(this.git, plan.path, tree, signal);
-      stage("uncommitted", "done");
+      signal.throwIfAborted();
+      const absent = await applyUncommitted(this.git, plan.path, tree, plan.commonDir);
+      const late = plan.again && plan.includeUncommitted ? "Remy closed before it had copied them, so these are your changes as they were when it opened again." : undefined;
+      stage("uncommitted", "done", [late, absent].filter((note) => note !== undefined).join(" ") || undefined);
       return commit;
     } catch (error) {
       if (error instanceof GitError) this.log(`${at}: ${error.message}`);
       stage(at, "failed", signal.aborted ? "Stopped." : failureOf(at, error));
       throw error;
+    }
+  }
+
+  /** Undoes a task's worktree when it holds nothing but what was put there. */
+  private async undo(task: Task): Promise<boolean> {
+    try {
+      return existsSync(task.commonDir) ? await undoWorktree(this.git, { ...task, commit: task.baseCommit }) : !existsSync(task.path);
+    } catch (error) {
+      this.log(`undo failed: ${error instanceof Error ? error.message : "error"}`);
+      return false;
+    }
+  }
+
+  /** Gives a task that hasn't begun another folder and branch, and remembers the old ones while they are there. */
+  private async moveOn(task: Task, undone: boolean) {
+    const { path, branch, baseCommit, copied } = task;
+    try {
+      const place = await choosePlace(this.git, { root: task.root, projectId: task.projectId, worktrees: this.worktrees, title: task.title });
+      const left = undone ? [] : [{ path, branch, baseCommit, ...(copied === undefined ? {} : { copied }) }];
+      const now = this.state.task(task.threadId);
+      if (!now) return;
+      // Stopped meanwhile, it isn't made again.
+      if (!waits(now)) return await this.abandon(task.threadId);
+      this.state.saveTask({ ...now, ...place, left: [...(now.left ?? []), ...left] });
+    } catch (error) {
+      this.log(`another folder: ${error instanceof Error ? error.message : "error"}`);
     }
   }
 
@@ -667,14 +735,8 @@ export class Harness {
   async abandon(threadId: string, receipt = true) {
     const task = this.state.task(threadId);
     if (!task || task.launched) return;
-    let undone = false;
-    try {
-      undone = existsSync(task.commonDir) ? await undoWorktree(this.git, { ...task, commit: task.baseCommit }) : !existsSync(task.path);
-    } catch (error) {
-      this.log(`undo failed: ${error instanceof Error ? error.message : "error"}`);
-    }
-    if (undone) return this.state.dropTask(threadId, receipt);
-    const { queue, ...kept } = task;
+    if (await this.undo(task)) return this.state.dropTask(threadId, receipt);
+    const { queue, ...kept } = this.state.task(threadId) ?? task;
     const later = queue?.filter(({ turnId }) => turnId !== task.turnId);
     this.state.saveTask({ ...kept, ...(later?.length ? { queue: later } : {}), ready: true, launched: true, outcome: "stopped", updatedAt: new Date().toISOString() });
   }

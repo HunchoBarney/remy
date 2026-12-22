@@ -1,8 +1,8 @@
 import type { ActivityItem, ConnectedApp, Task, TaskList } from "@/bridge/types"
-import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Project as CoreProject, Request as CoreRequest, Result, Run, Thread as CoreThread } from "../../../../../brain/src/core-contract"
+import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
 import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
-import type { Agent, Connection, Did, Entry, Issue, IssueState, Project, Pull, Request, RequestKind, Thread } from "./model"
+import type { Agent, Computer, Connection, Did, Entry, Issue, IssueState, Project, Pull, Request, RequestKind, Thread } from "./model"
 
 export interface Lookup { get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined }
 /** What a run is doing this moment, which the brain sends and never stores. */
@@ -15,11 +15,18 @@ export const active = (run: Run) => run.state === "queued" || run.state === "run
 
 export const project = (p: CoreProject): Project => ({ id: p.id, name: p.name, key: p.prefix, repo: p.repos[0]?.repo, path: p.folders[0]?.name, folders: p.folders, branch: p.repos[0]?.default_branch ?? "main" })
 
+/** The start of the id of a computer that signed in for work alone. Every other one is a device of his, or the brain. */
+const ADDED = "rnr_"
+export const isAdded = (id: string) => id.startsWith(ADDED)
+export const computers = (runners: Runner[]): Computer[] => runners.filter((r) => isAdded(r.id)).sort((a, b) => a.created_at - b.created_at)
+  .map((r) => ({ id: r.id, name: r.name, kind: r.kind === "cloud" ? "cloud" : "pc", online: r.online, engines: r.engines, parallel: r.parallel, seen_at: r.seen_at, added_at: r.created_at }))
+
 export function agent(a: CoreAgent, from: Lookup): Agent {
   const kind = kindOf(a)
   return {
     id: a.id, name: a.name, face: kind === "lead" ? -1 : a.avatar % 6, kind, role: roleOf(kind, from.get("project", a.project)?.name), instructions: a.instructions,
     project: a.project, schedule: a.schedule, runner: a.runner && from.get("runner", a.runner)?.name, paused: a.paused,
+    asks: a.ask_always ? "always" : a.ask_first && "scheduled", read_only: a.read_only, sees: a.tools === "all" || a.tools.includes("tasks") || a.tools.includes("calendar") ? (a.glance ? "titles" : "all") : undefined,
   }
 }
 
@@ -46,7 +53,7 @@ export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<
 
 const kinds: Partial<Record<string, RequestKind>> = { send: "send", merge: "merge", delete: "delete", remove: "delete", buy: "spend", pay: "spend", call: "call", run: "command" }
 export const request = (r: CoreRequest, from: Lookup): Request => ({
-  id: r.id, agent: r.agent ?? from.get("thread", r.thread)?.agent ?? "remy", kind: r.kind === "question" ? "question" : kinds[r.yes?.split(" ")[0].toLowerCase() ?? ""] ?? "access",
+  id: r.id, agent: r.agent ?? from.get("thread", r.thread)?.agent ?? "remy", kind: r.kind === "question" ? "question" : r.id.startsWith(r.run + ":start") ? "access" : kinds[r.yes?.split(" ")[0].toLowerCase() ?? ""] ?? "access",
   title: r.title, facts: r.details, yes: r.yes ?? "Approve", questions: r.questions, at: r.created_at, expires_at: r.expires_at, thread: r.thread, issue: r.issue,
 })
 
