@@ -55,13 +55,14 @@ function Checks() {
   })}</>
 }
 
-function WaitingOn({ go, seeAll = "Inbox" }: { go: Navigate; seeAll?: string }) {
+/** Everything others owe him, so only today's app, where the Inbox has them too, links on. */
+function WaitingOn({ go, link }: { go: Navigate; link: boolean }) {
   const { feed, apps, waitingOn = [] }: RemyState & { waitingOn?: Tracked[] } = useRemyState()
   const tracked = new Set(waitingOn.map(w => w.item))
   const rows = feed.filter(item => theirs(item) && !tracked.has(item.id)).sort((a, b) => a.at - b.at)
   if (!waitingOn.length && !rows.length) return null
   return (
-    <Section title="Waiting on" action={<Button size="xs" variant="ghost" onClick={() => go("inbox")}>{seeAll} <ChevronRight /></Button>}>
+    <Section title="Waiting on" action={link && <Button size="xs" variant="ghost" onClick={() => go("inbox")}>Inbox <ChevronRight /></Button>}>
       {waitingOn.map(w => (
         <PressRow key={w.id} label={w.title} onPress={() => go("bots")} className="items-center">
           <Clock3 className="size-4 shrink-0 text-muted-foreground" />
@@ -120,7 +121,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, dec
         )}
         <StaleLine parts={["suggestions"]} />
         <Fresh parts={["suggestions"]}><Proactive ready={ready} skip={dated} limit={1} onChat={() => go("chat")} /></Fresh>
-        <Fresh parts={["feed"]}><WaitingOn go={go} seeAll={own ? "See all" : undefined} /></Fresh>
+        <Fresh parts={["feed"]}><WaitingOn go={go} link={!own} /></Fresh>
       </div>
     </>
   )

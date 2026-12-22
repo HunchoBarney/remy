@@ -3,7 +3,8 @@ import { act, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
-import type { Inbound } from "@/bridge/types"
+import { writeSnapshot } from "@/bridge/snapshot"
+import type { ConnectedApp, Inbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
@@ -61,15 +62,27 @@ it("counts what waits on him the same in the sidebar, on Home and on the Needs y
   }
 })
 
+it("keeps the total and the way to the page on Home when only request cards wait", async () => {
+  const el = await open(undefined, source, gmail, { type: "feed", items: [] })
+  const needs = el.querySelector('main section[aria-label="Needs you"]')!
+  expect(needs.textContent).toContain(source.read().requests.length + " total")
+  await act(async () => [...needs.querySelectorAll("button")].find((b) => b.textContent === "See all")!.click())
+  expect(el.querySelector('main section[aria-label="Waiting on you"]')).not.toBeNull()
+})
+
 it("says nothing needs him only once everything was read and no card waits", async () => {
   const says = async (from: MockWork, ...messages: object[]) => {
     const text = (await open("needs", from, ...messages)).querySelector("main")!.textContent!
     close()
     return /Nothing needs you|No items to show/.test(text)
   }
-  const none = new MockWork("empty")
+  const none = new MockWork("empty"), loading = new MockWork("empty")
+  loading.read = ((work) => () => work)({ ...none.read(), loading: true })
+  expect(await says(loading, gmail, { type: "feed", items: [] })).toBe(false)
   expect(await says(none, gmail)).toBe(false)
   expect(await says(none, gmail, { type: "feed", items: [], partial: ["gmail"] })).toBe(false)
   expect(await says(source, gmail, { type: "feed", items: [] })).toBe(false)
   expect(await says(none, gmail, { type: "feed", items: [] })).toBe(true)
+  writeSnapshot({ v: 2, key: "preview", feed: { at: Date.now() - 60_000, items: [], partial: [] }, apps: { at: Date.now() - 60_000, items: gmail.apps as ConnectedApp[] } })
+  expect(await says(none)).toBe(false)
 })

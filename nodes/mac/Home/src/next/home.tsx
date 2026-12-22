@@ -1,6 +1,7 @@
 import { ArrowRight, AudioLines, BellDot, History, ListTodo, Search, SquarePen, Sun } from "lucide-react"
 import { useEffect, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
 import { inboxItems } from "@/lib/inbox"
 import { useRemyState } from "@/state"
 import { Chat } from "@/views/chat"
@@ -72,9 +73,10 @@ function NewChat({ route }: { route: Route }) {
 
 function NeedsPage({ route }: { route: Route }) {
   const work = useWork()
+  const reading = work.loading && !work.offline
   return (
     <div className="@container/view h-full overflow-y-auto">
-      <Inbox onChat={() => route.go(placeFor("chat"))} decided={work.requests.length} decisions={work.requests.length ? <div className="space-y-2.5 px-3 pb-1">{work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : undefined} />
+      <Inbox onChat={() => route.go(placeFor("chat"))} decided={work.requests.length} decisions={work.requests.length || reading ? <div className="space-y-2.5 px-3 pb-1">{reading && <Skeleton className="h-[62px] rounded-row" />}{work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : undefined} />
     </div>
   )
 }
