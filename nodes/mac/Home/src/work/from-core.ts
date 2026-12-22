@@ -57,7 +57,7 @@ const newest = <T extends { updated_at: number }>(rows: T[]) => rows.reduce<T | 
 export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<string, Live>, from: Lookup, unread: boolean): Thread {
   const run = newest(runs.filter(active)) ?? runs.reduce<Run | undefined>((best, row) => best && best.created_at >= row.created_at ? best : row, undefined)
   const going = run && active(run)
-  const takes = runs.filter((r) => active(r) && !r.stopping).sort((a, b) => Number(!!b.sent) - Number(!!a.sent) || a.created_at - b.created_at)[0]
+  const takes = runs.filter((r) => active(r) && r.sent && !r.stopping).sort((a, b) => a.created_at - b.created_at)[0]
   const runner = from.get("runner", run?.runner ?? t.runner ?? t.workspace?.runner)
   const made = newest(results.filter((r) => r.kind === "pull_request"))
   const diff = newest(results.filter((r) => r.kind === "diff"))

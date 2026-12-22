@@ -253,7 +253,10 @@ export class MockWork implements WorkSource {
   setOffline(offline: boolean) { this.set({ offline }) }
 
   /** Each time a conversation gets going again is other work. */
-  private going = (t: Thread): Thread => live(t.state) === Boolean(t.run) ? t : { ...t, run: live(t.state) ? this.id("run") : undefined }
+  private going = (t: Thread): Thread => {
+    const on = live(t.state) && t.state !== "queued"
+    return on === Boolean(t.run) ? t : { ...t, run: on ? this.id("run") : undefined }
+  }
   private set(change: Partial<Work>) {
     this.work = { ...this.work, ...change, ...(change.threads && { threads: change.threads.map(this.going) }) }
     this.listeners.forEach((l) => l())

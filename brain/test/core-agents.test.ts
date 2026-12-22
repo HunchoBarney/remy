@@ -138,6 +138,10 @@ test("what he tells several agents at once reaches a bot's next step, and neithe
   await it.ended(thread);
   assert.equal(it.ran.length, 1);
   assert.deepEqual(it.log(thread).filter((body) => body.type === "message" && body.from === "me").map((body) => body.text), ["Write to Priya", "Yes, go ahead"]);
+  const asks = it.asks.length;
+  await it.change({ op: "thread.send", thread, text: "Did it go?" });
+  await it.until(() => it.asks.length > asks);
+  assert.match(it.asks[asks].all, /for the work each had then\. Don't act on it now:[\s\S]*Yes, go ahead/, "later work there is told whose it was");
 });
 
 test("a yes the Brain was cut off in the middle of is never sent again, and the bot is told it may have gone through", async (t) => {

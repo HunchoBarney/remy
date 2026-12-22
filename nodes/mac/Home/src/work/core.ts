@@ -252,6 +252,7 @@ export class CoreSource implements WorkSource {
         this.saved(undefined, copy.get("thread", command.thread)?.issue)
         await this.change({ op: "thread.send", thread: command.thread, text: command.text }, command.key); return {}
       case "tell": {
+        if (!this.client.state.features.includes(TELL)) throw new Refused("Remy can’t message several tasks right now.", "unsent")
         for (const run of command.runs) this.saved(undefined, copy.get("run", run)?.issue)
         const { made } = await this.change({ op: "run.tell", project: command.project, runs: command.runs, text: command.text }, command.key)
         return { id: made }
@@ -534,6 +535,8 @@ export class CoreSource implements WorkSource {
       this.seen.begin(this.copy.all("thread").map((t) => t.last_at))
       this.changed()
       if (fresh && this.copy.all("project").length) void this.list({ op: "list", kind: "run", limit: 200 }).catch(() => undefined)
+      // A brain without it would turn down what the last one may have done.
+      if (!this.client.state.features.includes(TELL)) this.drop(({ message }) => message.type === "core.change" && message.command.op === "run.tell", UNSURE)
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
       for (const log of this.shown.keys()) void this.load(log)
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 })])

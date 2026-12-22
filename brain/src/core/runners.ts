@@ -140,8 +140,9 @@ export class Runners {
         if (start) {
           // It goes out again below, as it was, unless that may not start any more.
           if (this.barred(run) || work.outdated(run, start)) work.again(run);
-        } else if (!store.ordersFor(run.id).some((command) => command.op === "stop")) {
-          work.moveRun(run.id, run.stopping ? "stopped" : "failed", { reason: run.stopping ? undefined : `${name} no longer has this work.` });
+        } else {
+          work.unconfirmed(({ id }) => id === run.id, `${name} no longer has this work.`);
+          if (!store.ordersFor(run.id).some((command) => command.op === "stop")) work.moveRun(run.id, run.stopping ? "stopped" : "failed", { reason: run.stopping ? undefined : `${name} no longer has this work.` });
         }
       }
       for (const [id, active] of held) {
@@ -183,10 +184,11 @@ export class Runners {
     const known = store.get("runner", runner);
     if (!known) return;
     this.hub.change((work) => {
-      for (const run of work.activeRuns()) if (run.runner === runner) work.untold(run.id, `${known.name} was removed.`);
+      work.unconfirmed((run) => run.runner === runner, `${known.name} was removed.`);
       // What he said last is in the thread. Nothing is left to start it on.
       store.dropOrdersTo(runner);
       for (const run of work.activeRuns()) if (run.runner === runner) work.moveRun(run.id, "failed", { reason: run.stopping ? `${known.name} was removed before it said that this had stopped.` : `${known.name} was removed.` });
+      store.dropOrdersTo(runner);
       work.dropFolders(runner);
       store.remove("runner", runner);
     });
@@ -203,7 +205,7 @@ export class Runners {
         if (command.op === "message" && command.instruction) work.told(run, command.instruction);
         return;
       }
-      if (command.op === "message" && command.instruction) work.missed(run.id, command.instruction, error);
+      if (command.op === "message" && command.instruction) work.missed(run, command.instruction, error);
       else if (command.op === "start") work.moveRun(run.id, "failed", { reason: error });
       else if (command.op === "stop") store.set("run", run, { reason: error });
       else if (command.op === "message" && !run.stopping && run.state !== "stopped") work.startRun(run.thread, { text: command.text, runner, owed: [id] });

@@ -12,7 +12,7 @@ export class RunnerStandIn {
   readonly runs = new Map<string, Held>();
   readonly started: Start[] = [];
   readonly told: RunnerCommand[] = [];
-  private readonly seen = new Set<string>();
+  private readonly seen = new Map<string, string | undefined>();
   /** What it does with a command it takes for the first time; the default starts, answers and stops at once. */
   act: (command: RunnerCommand) => void = (command) => {
     if (command.op === "start") this.report(command.run, { type: "state", state: "running" });
@@ -46,8 +46,8 @@ export class RunnerStandIn {
 
   private take(command: RunnerCommand) {
     if (!this.seen.has(command.command)) {
-      this.seen.add(command.command);
       const refused = command.op === "message" && !this.runs.get(command.run)?.active ? "That work already ended." : undefined;
+      this.seen.set(command.command, refused);
       if (command.op === "start" && !this.runs.has(command.run)) {
         this.runs.set(command.run, { active: true, next: 1, unacked: [] });
         this.started.push(command);
@@ -56,7 +56,7 @@ export class RunnerStandIn {
       this.told.push(command);
       this.link?.({ type: "runner.accept", command: command.command, ...(refused ? { error: refused } : {}) });
       if (!refused) this.act(command);
-    } else this.link?.({ type: "runner.accept", command: command.command });
+    } else this.link?.({ type: "runner.accept", command: command.command, ...(this.seen.get(command.command) ? { error: this.seen.get(command.command) } : {}) });
   }
 
   private acked(run: string, seq: number) {

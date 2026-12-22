@@ -64,24 +64,38 @@ it("sends his words to exactly the tasks he picked, in one project", async () =>
 })
 
 it("offers no task that couldn't take it, and says why", async () => {
-  const { press, button, el } = await open([task("a"), task("b"), task("asks", { state: "needs_you" }), task("stops", { stopping: true }), task("ended", { parent: "a", state: "done", run: undefined })])
+  const { press, button, el } = await open([task("a"), task("b"), task("asks", { state: "needs_you" }), task("stops", { stopping: true }), task("waits", { state: "queued", run: undefined }), task("ended", { parent: "a", state: "done", run: undefined })])
   await press("Message several")
   expect(button("Send to Task asks")!.disabled).toBe(true)
   expect(button("Send to Task stops")!.disabled).toBe(true)
+  expect(button("Send to Task waits")!.disabled).toBe(true)
+  expect(el.textContent).toContain("Hasn’t started yet")
   expect(button("Send to Task ended")).toBeUndefined()
   expect(el.textContent).toContain("Waiting for your answer")
   expect(button("Stop: Task a")).toBeUndefined()
 })
 
 it("shows before he sends which tasks changed, and leaves those out", async () => {
-  const { press, type, rows, sent, now } = await open([task("a"), task("b"), task("c"), task("d")])
+  const { press, type, rows, sent, now, run, button } = await open([task("a"), task("b"), task("c"), task("d")])
   await press("Message several")
   for (const id of ["a", "b", "c", "d"]) await press("Send to Task " + id)
   await type("Use the new names")
   await now({ threads: [task("a"), task("b", { state: "done", run: undefined }), task("c", { run: "run-later" }), task("d", { state: "needs_you" })] })
   expect(rows("Goes to")).toEqual(["Task a", "Task bDone · won’t get it", "Task cOn to other work now · won’t get it", "Task dWaiting for your answer · won’t get it"])
+  let answer = (_: Error) => {}
+  run.mockImplementationOnce(() => new Promise((_, fail) => { answer = fail }))
   await press("Send to 1 task")
   expect(sent()[0].runs).toEqual(["run-a"])
+  await now({ threads: [task("a", { state: "done", run: undefined }), task("b", { state: "done", run: undefined }), task("c", { run: "run-later" }), task("d")] })
+  const went = ["Task a", "Task bLeft out · won’t get it", "Task cLeft out · won’t get it", "Task dLeft out · won’t get it"]
+  expect(rows("Goes to")).toEqual(went)
+  await act(async () => answer(new Error("Remy didn’t answer.")))
+  expect(rows("Goes to")).toEqual(went)
+  await now({ tells: false })
+  expect(button("Send again")!.disabled).toBe(true)
+  await now({ tells: true })
+  await press("Send again")
+  expect(sent()[1]).toEqual(sent()[0])
 })
 
 it("sends a press the brain didn't answer again as the same press, and a refused one as a new one", async () => {
@@ -106,15 +120,17 @@ it("shows who has it, who is still to get it and who missed it and why", async (
     { run: "run-a", thread: "a", title: "Task a", state: "taken" },
     { run: "run-b", thread: "b", title: "Task b", state: "waiting" },
     { run: "run-c", thread: "c", title: "Task c", state: "missed", reason: "It had already finished." },
+    { run: "run-d", thread: "d", title: "Task d", state: "waiting" },
+    { run: "run-e", thread: "e", title: "Task e", state: "unconfirmed", reason: "Studio PC was removed." },
   ] }
-  const { press, type, rows, now, el, button } = await open([task("a"), task("b", { runner_id: "pc" }), task("c")], { coders: [{ id: "pc", name: "Studio PC", kind: "pc", online: false }] })
+  const { press, type, rows, now, el, button } = await open([task("a"), task("b", { runner_id: "pc" }), task("c"), task("d"), task("e")], { coders: [{ id: "pc", name: "Studio PC", kind: "pc", online: false }] })
   await press("Message several")
-  for (const id of ["a", "b", "c"]) await press("Send to Task " + id)
+  for (const id of ["a", "b", "c", "d", "e"]) await press("Send to Task " + id)
   await type("Use the new names")
-  await press("Send to 3 tasks")
-  await now({ told: [told] })
-  expect(el.textContent).toContain("1 of 3 got it")
-  expect(rows("Who got it")).toEqual(["Task aGot it", "Task bGoes when Studio PC is back online", "Task cDidn’t get it. It had already finished."])
+  await press("Send to 5 tasks")
+  await now({ told: [told], threads: [task("a"), task("b", { runner_id: "pc" }), task("c"), task("d", { stopping: true, run: undefined, runner_id: "pc" }), task("e")] })
+  expect(el.textContent).toContain("1 of 5 got it")
+  expect(rows("Who got it")).toEqual(["Task aGot it", "Task bGoes when Studio PC is back online", "Task cDidn’t get it. It had already finished.", "Task dNot confirmed yet", "Task eCan’t tell if it got this. Studio PC was removed."])
   await press("Close")
   expect(rows("Who got it")).toEqual([])
   expect(button("Message several")).toBeDefined()

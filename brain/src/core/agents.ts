@@ -312,9 +312,10 @@ export class Agents {
   private opening({ run, text }: Job): unknown[] {
     const { store } = this.hub;
     const said = store.events(run.thread, { limit: 200 }).events.flatMap(({ body, run: from }) => (body.type === "message" && from !== run.id ? [body] : []));
-    const own = said.map((body) => body.text === text).lastIndexOf(true);
+    const own = said.map((body) => body.text === text && !body.instruction).lastIndexOf(true);
     if (own >= 0) said.splice(own, 1);
-    const before = said.slice(-HISTORY).map(({ from, name, text }) => from === "agent" ? { role: "assistant", content: short(text) }
+    const before = said.slice(-HISTORY).map(({ from, name, text, instruction }) => from === "agent" ? { role: "assistant", content: short(text) }
+      : instruction ? developer(`He told this to several agents at once, for the work each had then. Don't act on it now:\n${quoted(short(text))}`)
       : from === "me" ? { role: "user", content: short(text) } : developer(`Someone else said:\n${quoted(`${name ? `${name}: ` : ""}${short(text)}`)}`));
     const issue = run.issue ? store.get("issue", run.issue) : undefined;
     const project = issue?.project ?? store.need("thread", run.thread).project;

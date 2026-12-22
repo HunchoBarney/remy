@@ -20,7 +20,7 @@ A socket that must prove a device key to approve (`DEVICE_KEYS`) must prove it h
 | `request` | One approval or question. Answered once, from any device |
 | `result` | A draft, diff, pull request, file, call or note a run made |
 | `runner` | Where runs execute: the Brain, a Mac, a PC, later the cloud |
-| `instruction` | One thing he told several runs of a project at once, and what became of it at each: `waiting`, `taken` or `missed` with a `reason` |
+| `instruction` | One thing he told several runs of a project at once, and what became of it at each: `waiting`, `taken`, or `missed` or `unconfirmed` with a `reason` |
 
 A thread or an issue also has a **log** of events, named by its id. Files, full diffs and terminal output stay on the runner.
 
@@ -74,8 +74,8 @@ A window that also takes speech (docs/node-protocol.md, "Talking in the app") sa
 - A question request has one or more `questions`. `request.answer {request, answers}` answers all of them at once, by question id. An approval takes `yes`.
 - An approval to send an email has `mail`: `about` is the conversation it answers, `names` what that conversation calls the people it goes to, and `edit` the label in `details` of the words he may change. A yes with `text` sends exactly that in their place, and `details` then has it. `text` is refused with a no, and on a request without `mail.edit`.
 - `run.stop` takes a run, a thread or `all: true`, and reaches every run underneath. A run nothing has started ends at once. Others get `stopping: true` and are listed in `unconfirmed` until whoever runs them confirms.
-- `run.tell {project, runs, text}` says one thing to each of up to 24 runs, and to nothing else. A client offers it when `features.types` has `run.tell`. `made` is the `instruction`, which says what became of it at each run. A run that has ended, is stopping, waits for his answer, is on a phone call or belongs to another project misses it at once, and the others still get it.
-  One on its way to a device is `waiting` until the device accepts it, and only then is it in the thread. If that run ends, is stopped or is replaced first, it is `missed`. It never goes to a later run in the thread, starts nothing, and answers no request. Agents don't have this command.
+- `run.tell {project, runs, text}` says one thing to each of up to 24 runs, and to nothing else. A client offers it when `features.types` has `run.tell`. `made` is the `instruction`, which says what became of it at each run. A run that hasn't started, has ended, is stopping, waits for his answer, is on a phone call or belongs to another project misses it at once, and the others still get it.
+  One on its way to a device is `waiting` until the device accepts it, and only then is it in the thread. If the run ends or is stopped first, the device may still have it, so it stays `waiting`. Once the run is over the brain sends the same command again, and the answer says which: accepted is `taken`, an `error` is `missed`. If the device lost the run or was removed, it is `unconfirmed`. Until it has arrived, the thread can't move to another project. It never goes to a later run in the thread, starts nothing, and answers no request. Agents don't have this command.
 - `issue.import` brings in up to 100 issues from another app in one change, all or none, and answers `imported: [{issue, new}]` in the order sent. An issue already here from the same `source` is left as it is, with whatever he changed since, so sending a batch again, today or next month, never makes a copy. One he deleted here comes in again.
   `parent` and `blocked_by` are the other app's ids: send those issues first, or earlier in the same batch. Issues keep their `key` unless something else here has it, their times and up to 200 comments. Importing starts no work. Keep each message under 1 MB.
 - `thread.import` brings in up to 100 threads from another app, with up to 200 messages each and 1,000 in all, in one change, all or none. It answers `imported_threads: [{thread, new}]` in the order sent. They arrive archived, with their old times, and nothing starts. Agents don't have this command.
@@ -106,7 +106,7 @@ A device that executes runs, such as the Mac's coding helper, adds `runner.v1` t
 
 What a runner must do:
 
-1. **Save before sending.** Save a command's id before accepting it and a report before sending it. Accept a command seen before again, and do nothing.
+1. **Save before sending.** Save a command's id before accepting it and a report before sending it. Give a command seen before the same answer again, and do nothing, also when its run has ended since.
 2. **After `runner.ready`, in this order:** drop reports up to `acked`, accept each of `commands`, send each unanswered `runner.begin`, then the reports that are left. Send no report before `runner.ready`.
 3. **List honestly.** An active run the brain knows and `runs` leaves out ends as failed. An active run the brain doesn't want gets a `stop`.
 4. **Stop completely.** Report `stopped` only when the run's processes are gone. For a run it never heard of, report `stopped` and refuse that run from then on.

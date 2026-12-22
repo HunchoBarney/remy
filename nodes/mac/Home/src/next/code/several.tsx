@@ -18,7 +18,7 @@ interface Kept {
   picked: Picked[]
   text: string
   sending?: boolean
-  /** A press the brain didn't answer, kept until he changes something, so sending it again is the same press. */
+  /** A press on its way, or one the brain didn't answer, kept until he changes something, so sending it again is the same press. */
   sent?: Tell
   /** What he sent last, until he closes it. */
   told?: string
@@ -29,7 +29,7 @@ const drafts = homeCache(() => new Map<string, Kept>())
 
 /** Why this task can't be told anything with others now. */
 export const unable = (t?: Thread) =>
-  !t ? "No longer here" : !live(t.state) ? stateWords[t.state ?? "done"] : t.stopping ? "Stopping" : t.state === "needs_you" ? "Waiting for your answer" : t.run ? undefined : "Can’t take messages"
+  !t ? "No longer here" : !live(t.state) ? stateWords[t.state ?? "done"] : t.stopping ? "Stopping" : t.state === "needs_you" ? "Waiting for your answer" : t.run ? undefined : t.state === "queued" ? "Hasn’t started yet" : "Can’t take messages"
 const now = (work: Work, picked: Picked) => {
   const t = work.threads.find((one) => one.id === picked.thread)
   return t?.run && t.run !== picked.run ? "On to other work now" : unable(t)
@@ -68,9 +68,9 @@ export function useSeveral(view: string) {
     drop: (thread: string) => edit({ picked: it.picked.filter((p) => p.thread !== thread) }),
     send: async () => {
       const text = it.text.trim()
-      if (!text || !able.length || it.sending || work.offline) return
+      if (!text || !able.length || it.sending || work.offline || !work.tells) return
       const command: Tell = it.sent ?? { type: "tell", project: project!, runs: able.map((p) => p.run), text, key: crypto.randomUUID() }
-      set({ sending: true })
+      set({ sending: true, sent: command })
       const answer = await run(command)
       if (answer) return set({ ...none, sending: false, sent: undefined, told: answer.id })
       const failure = store.failure(command)
@@ -124,7 +124,7 @@ export function TellSeveral({ several }: { several: Several }) {
       </div>
       {picked.length > 0 && <ul aria-label="Goes to" className="max-h-52 overflow-y-auto py-1">
         {picked.map((p) => {
-          const why = sent ? undefined : now(work, p)
+          const why = sent ? (able.includes(p) ? undefined : "Left out") : now(work, p)
           return (
             <Row key={p.thread} face={<Face agent={agentOf(work, p.agent)} size={18} />} title={p.title} tone={why && warn} note={why && <>{why} · won’t get it</>}>
               <Button size="icon-xs" variant="ghost" disabled={sending} aria-label={"Remove " + p.title} onClick={() => several.drop(p.thread)}><X /></Button>
@@ -143,9 +143,9 @@ export function TellSeveral({ several }: { several: Several }) {
           }}
           className="block min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint"
         />
-        <Button size="sm" className="mb-0.5 rounded-full" disabled={!text.trim() || !able.length || sending || work.offline} onClick={() => void several.send()}><ArrowUp />{sending ? "Sending…" : sent ? "Send again" : able.length ? `Send to ${count}` : "Send"}</Button>
+        <Button size="sm" className="mb-0.5 rounded-full" disabled={!text.trim() || !able.length || sending || work.offline || !work.tells} onClick={() => void several.send()}><ArrowUp />{sending ? "Sending…" : sent ? "Send again" : able.length ? `Send to ${count}` : "Send"}</Button>
       </div>
-      {sent && !sending && <p role="status" className="px-4 pb-2 text-small text-muted-foreground">Remy didn’t confirm this. Send again won’t reach a task twice.</p>}
+      {sent && !sending && <p role="status" className="px-4 pb-2 text-small text-muted-foreground">Remy didn’t confirm this. {work.tells ? "Send again won’t reach a task twice." : "Remy can’t message several tasks right now."}</p>}
     </section>
   )
 }
@@ -166,9 +166,10 @@ export function ToldSeveral({ told, route, close }: { told: Told; route: Route; 
           const t = work.threads.find((one) => one.id === target.thread)
           const away = work.coders.find((c) => c.id === t?.runner_id && !c.online)
           return (
-            <Row key={target.run} face={<Face agent={agentOf(work, t?.agent)} size={18} />} title={target.title || "A deleted task"} open={t && (() => route.open(t))} tone={target.state === "missed" ? warn : undefined} note={
+            <Row key={target.run} face={<Face agent={agentOf(work, t?.agent)} size={18} />} title={target.title || "A deleted task"} open={t && (() => route.open(t))} tone={target.state === "missed" || target.state === "unconfirmed" ? warn : undefined} note={
               target.state === "taken" ? <><Check className="size-3 text-event-green" />Got it</>
-                : target.state === "waiting" ? <><Clock className="size-3" />{away ? `Goes when ${away.name} is back online` : "On its way"}</>
+                : target.state === "waiting" ? <><Clock className="size-3" />{t?.run !== target.run ? "Not confirmed yet" : away ? `Goes when ${away.name} is back online` : "On its way"}</>
+                : target.state === "unconfirmed" ? <><CircleAlert className="size-3 shrink-0" />Can’t tell if it got this. {target.reason}</>
                   : <><CircleAlert className="size-3 shrink-0" />Didn’t get it. {target.reason}</>
             } />
           )
