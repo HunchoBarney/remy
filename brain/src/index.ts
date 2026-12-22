@@ -11,7 +11,8 @@ import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, 
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
-import { judgeMail, MailJudge } from "./mail-judge.ts";
+import { type Judged, judgeMail, MailJudge } from "./mail-judge.ts";
+import { triage } from "./triage.ts";
 import { type OpenMail, type RecentMail, RecentMails } from "./recent-mail.ts";
 import { MailNews } from "./mail-news.ts";
 import { ACCOUNT, type InstallAdmin, OWNER, route, sha256, SIGN_IN_TIMEOUT } from "./homes.ts";
@@ -24,7 +25,7 @@ import { body as agentBody, type Home as AgentHome } from "./core/body.ts";
 import { Core, CORE, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
 import { RUNNER } from "./core/runners.ts";
-import type { CoreCommand, CoreInbound, CoreOutbound, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
+import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
 import { cloudLabel, pays, remoteConfirm, remoteSendEffect, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
 import { ApprovalKeys, fingerprint, jcs } from "./approval-keys.ts";
@@ -66,7 +67,7 @@ import { forgetIn, forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.t
 import { actOnCore, type Asker, REMY_CORE, workTools } from "./tools/work.ts";
 import { REMY_AGENT } from "./core/work.ts";
 import { messagingNote } from "./tools/messages.ts";
-import { type Plans, planTools } from "./tools/plans.ts";
+import { type Plans, planReads, planTools } from "./tools/plans.ts";
 import { masked } from "./tools/phone.ts";
 import { tvAllowed } from "./tools/tv.ts";
 import { markdown, spoken, unfinished, written } from "./tools/web-search.ts";
@@ -1329,7 +1330,7 @@ export class Home extends DurableObject<Env> {
   private readonly transcript = new Transcript(this.ctx.storage.sql);
   private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
   private readonly mailJudge = new MailJudge(this.ctx.storage.sql);
-  private readonly recentMail = new RecentMails(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work), (id) => this.env.MAIL_JUDGE === "on" ? this.mailJudge.get(id) : undefined);
+  private readonly recentMail = new RecentMails(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work), this.feed.whole, (id) => this.env.MAIL_JUDGE === "on" ? this.mailJudge.get(id) : undefined);
   private readonly mailNews = new MailNews(this.ctx.storage.sql);
   private readonly mail = new MailActions(this.ctx.storage.sql);
   private mailDesk?: { home: string; desk: MailDesk };
@@ -1351,6 +1352,7 @@ export class Home extends DurableObject<Env> {
   private passportAsked?: { node?: string; at: number };
   private readonly calendar = new Calendar(this.ctx.storage.sql);
   private readonly tasks = new Tasks(this.ctx.storage.sql);
+  private readonly scopedPlans = new Map<string, { calendar: Calendar; tasks: Tasks }>();
   private readonly bots = new Bots(this.ctx.storage.sql);
   private readonly botSessions = new WeakMap<WebSocket, object>();
   private shared?: Core;
@@ -1773,6 +1775,8 @@ export class Home extends DurableObject<Env> {
       const incomplete = mailIncomplete || (scanMail && mailboxes.length < reads.gmail.length)
         || reads.calendarUnavailable === true || calendar?.incomplete === true;
       if (gmail.length < reads.gmail.length) mail.completeApps.delete("gmail");
+      const next = await this.feed.readFacts(gmail, timeZone, signal);
+      if (!await current() || !unchanged()) return { read: 0, found: 0, incomplete: true };
       const found = this.mail.candidates(this.feed.newMail(gmail), now, {}, { timeZone, localOnly: true })
         .filter(({ item }) => !item || !mail.answered.has(item));
       if (reads.google && calendar) found.push(...calendarConnectOffers(calendar.events, reads.google.key, now, timeZone));
@@ -1784,7 +1788,7 @@ export class Home extends DurableObject<Env> {
       }
       foundIds = new Set(found.map(({ suggestion }) => suggestion.id));
       if (gmail.length) {
-        this.ctx.waitUntil(this.ctx.storage.put("mailCheckAt", Date.now() + HOME_MAIL_REFRESH_MS)
+        this.ctx.waitUntil(this.ctx.storage.put("mailCheckAt", Math.min(Date.now() + HOME_MAIL_REFRESH_MS, next ?? Infinity))
           .then(() => this.schedule()).catch(() => {}));
       }
       for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home && (attached(ws).suggestions || this.connectScanCapable(attached(ws)))) {
@@ -2891,6 +2895,8 @@ export class Home extends DurableObject<Env> {
     const link = this.ctx.getWebSockets().filter((ws) => !this.prunedPushSockets.has(ws) && !(ws.readyState >= 2))
       .map(attached).find((node) => node.mailActions && node.install && node.home === home);
     if (link?.install && !options.alreadyScanned) await this.feed.scanMail(sources);
+    if (link?.install) this.mailNext = await this.feed.readFacts(sources, timeZone) ?? this.mailNext;
+    if (!unchanged()) return [];
     const items = this.feed.newMail(sources);
     this.followups.observe({ enabled: this.bots.snapshot().tracking, sources, mail: items });
     const local = this.mail.candidates(items, now, {}, { timeZone, localOnly: true });
@@ -2932,6 +2938,8 @@ export class Home extends DurableObject<Env> {
   }
 
   private refreshingMail?: Promise<void>;
+  /** When to come back for emails still to be read whole. */
+  private mailNext?: number;
 
   private async refreshMail(home: string | undefined, timeZone: string, ws: WebSocket, afterSignIn = false, localOnly = false): Promise<void> {
     if (afterSignIn && this.refreshingMail) await this.refreshingMail;
@@ -2970,7 +2978,8 @@ export class Home extends DurableObject<Env> {
     }).finally(async () => {
       try {
         if (hasMail === false) await this.ctx.storage.delete("mailCheckAt");
-        else await this.ctx.storage.put("mailCheckAt", Date.now() + HOME_MAIL_REFRESH_MS);
+        else await this.ctx.storage.put("mailCheckAt", Math.min(Date.now() + HOME_MAIL_REFRESH_MS, this.mailNext ?? Infinity));
+        this.mailNext = undefined;
         await this.schedule();
       } catch (error) {
         console.warn(JSON.stringify({ event: "mail_refresh_schedule_failed", ...feedFailure(error) }));
@@ -3719,6 +3728,15 @@ export class Home extends DurableObject<Env> {
     return { agent: this.core().store.need("agent", REMY_AGENT) };
   }
 
+  /** His calendar and tasks as `agent` may see them: one given only some accounts never gets what another account's read left behind. */
+  private plansFor({ connections }: CoreAgent): { calendar: Calendar; tasks: Tasks } {
+    if (connections === "all") return { calendar: this.calendar, tasks: this.tasks };
+    const scope = connections.map(({ app, key = "" }) => `${app}=${key}`).sort().join(",") || "none";
+    const found = this.scopedPlans.get(scope) ?? { calendar: new Calendar(this.ctx.storage.sql, Date.now, scope), tasks: new Tasks(this.ctx.storage.sql, Date.now, scope) };
+    this.scopedPlans.set(scope, found);
+    return found;
+  }
+
   /** What the shared core's agents get from this home: the same model client, memory, apps, calendar and tasks as Chat. */
   private agentHome(): AgentHome {
     const appsFor = async (job: Parameters<AgentHome["client"]>[0]) => {
@@ -3744,7 +3762,7 @@ export class Home extends DurableObject<Env> {
         turn.learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
         const apps = await appsFor(job);
         const plans: Plans = {
-          calendar: this.calendar, tasks: this.tasks, timeZone,
+          ...this.plansFor(agent), timeZone,
           cloud: async (calendar) => agent.connections === "all" ? (calendar ? this.cloudReads(home, true, undefined, turn.abort.signal) : this.cloud(home, undefined, turn.abort.signal))
             : apps ? { apps: (await apps.connected()).map(({ slug }) => slug), run: (tool, args) => apps.execute(tool, args, turn.abort.signal) } : { apps: [] },
           changed: (item, what) => {
@@ -3757,7 +3775,7 @@ export class Home extends DurableObject<Env> {
           askHimTool(ask),
           ...(may(agent, "memory") ? memoryTools(this.memoryFor(home), turn).filter(({ name }) => name === "recall" || (name === "remember" && !readOnly)) : []),
           ...(may(agent, "memory") && !readOnly ? [forgetTool(this.memoryFor(home), ask)] : []),
-          ...(readOnly ? [] : planTools(plans, turn).filter(({ name }) => may(agent, name === "add_event" ? "calendar" : "tasks"))),
+          ...[...(readOnly ? [] : planTools(plans, turn)), ...planReads(plans, turn, readOnly)].filter(({ name }) => may(agent, name === "add_event" || name === "agenda" ? "calendar" : "tasks")),
           ...(apps ? [appsTool(apps, turn, undefined)] : []),
           ...(mail ? [mail] : []),
           ...workTools(this.core(), job, ask),
@@ -4149,7 +4167,10 @@ export class Home extends DurableObject<Env> {
           }
           if (message.slug === "outlook" && home) await this.disconnectOutlookMail(home, disconnectAudit);
           if (apps && disconnectAudit) await apps.disconnect(String(message.slug ?? ""), disconnectAudit);
-          if (message.slug === "gmail") this.suggestions.found([], Date.now(), ["gmail"]);
+          if (message.slug === "gmail" || message.slug === "outlook") {
+            this.suggestions.removeConnection(message.slug);
+            for (const kept of [this.mail, this.mailJudge]) kept.removeConnection(`${message.slug}:`);
+          }
           if (message.slug === "googlecalendar") this.suggestions.clearCalendarConnect();
           this.feed.disconnect(String(message.slug ?? ""));
           this.followups.disconnect(String(message.slug ?? ""));
@@ -5811,9 +5832,18 @@ export class Home extends DurableObject<Env> {
   private judgeOpen(ws: WebSocket, open: OpenMail[], push: () => Promise<unknown>): void {
     const { install, home, timeZone = "America/Los_Angeles" } = attached(ws);
     if (this.env.MAIL_JUDGE !== "on" || !install || !open.length) return;
-    const client = keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { ...this.inLine(install, RANK.later), retry: false, ms: 20_000 });
     const today = localDay(Date.now(), timeZone);
-    this.ctx.waitUntil(this.mailJudge.check(open, (mails) => judgeMail(client, mails, today))
+    const connected = this.feed.current();
+    this.ctx.waitUntil(this.mailJudge.check(open, async (batch) => {
+      const whole = await this.recentMail.whole(batch);
+      const mails = whole.flatMap((mail, n) => mail && connected(batch[n].id) ? [{ mail, n }] : []);
+      const client = keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { ...this.inLine(install, RANK.later), retry: false, ms: 20_000,
+        dispatch: () => { if (!mails.every(({ n }) => connected(batch[n].id))) throw new Error("A mailbox was disconnected"); } });
+      const answers = await judgeMail(client, mails.map(({ mail }) => mail), today);
+      const judged: (Judged | undefined)[] = batch.map(() => undefined);
+      for (const [at, { mail, n }] of mails.entries()) if (answers[at]) judged[n] = batch[n].cut ? { ...answers[at], said: triage(mail) } : answers[at];
+      return judged;
+    })
       .then(async (judged) => { if (judged && !this.wiped && ws.readyState < 2) await push(); })
       .catch((error) => console.warn(JSON.stringify({ event: "mail_judge_failed", error: error instanceof Error ? error.name : "error" }))));
   }

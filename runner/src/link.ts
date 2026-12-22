@@ -3,7 +3,7 @@ import type { CoreWire } from "./core-wire.ts";
 import type { Down, Up } from "./protocol.ts";
 
 /** `token` is asked for on every connection, so a short-lived one is never stale. */
-export interface LinkOptions { url: string; token: () => string | Promise<string>; wire?: CoreWire }
+export interface LinkOptions { url: string; token: () => string | Promise<string>; wire?: CoreWire; /** Told when the Brain has answered hello, and when the connection is gone. */ online?: (is: boolean) => void }
 
 interface Handlers {
   hello(): Up;
@@ -15,6 +15,9 @@ interface Handlers {
 const BUSY_PING_MS = 15_000;
 const IDLE_PING_MS = 240_000;
 const PONG_MS = 10_000;
+/** The Brain closed this connection for a newer one, or because he removed this computer. Trying again at once won't help. */
+const TURNED_AWAY = [4000, 4001];
+const AWAY_MS = 30_000;
 
 /** The runner's one connection, always opened from its side, so a computer behind a home router needs no open port. */
 export class Link {
@@ -54,14 +57,16 @@ export class Link {
 
   private async keep(): Promise<void> {
     for (let wait = 250; !this.closed; wait = Math.min(wait * 2, 30_000)) {
-      if (await this.once()) wait = 125;
+      const ended = await this.once();
+      if (ended === "turned away") wait = AWAY_MS;
+      else if (ended) wait = 125;
       if (this.closed) return;
       await sleep(wait * (0.5 + Math.random()), undefined, { signal: this.waking.signal }).catch(() => {});
     }
   }
 
-  /** One connection, until it ends. True if it ever opened. */
-  private async once(): Promise<boolean> {
+  /** One connection, until it ends. False if it never opened. */
+  private async once(): Promise<boolean | "turned away"> {
     let token: string;
     try { token = await this.options.token(); } catch { return false; }
     if (this.closed) return false;
@@ -72,21 +77,22 @@ export class Link {
       const connecting = setTimeout(() => done(), 15_000);
       let ended = false;
       // A socket given up on can still report its end later, when the next one is in use.
-      const done = () => {
+      const done = (code?: number) => {
         if (ended) return;
         ended = true;
         clearTimeout(connecting);
         clearTimeout(this.timer);
         if (this.socket === socket) this.socket = undefined;
         socket.close();
-        resolve(opened);
+        if (opened) this.options.online?.(false);
+        resolve(TURNED_AWAY.includes(code!) ? "turned away" : opened);
       };
       this.beat = () => {
         clearTimeout(this.timer);
         this.pace = this.handlers.active() ? "busy" : "idle";
         this.timer = setTimeout(() => {
           this.pace = "pong";
-          this.timer = setTimeout(done, PONG_MS);
+          this.timer = setTimeout(() => done(), PONG_MS);
           socket.send("ping");
         }, this.pace === "busy" ? BUSY_PING_MS : IDLE_PING_MS);
       };
@@ -105,10 +111,13 @@ export class Link {
         try { message = JSON.parse(String(data)); } catch { return; }
         const { down, up } = this.options.wire?.down(message) ?? { down: [message as Down], up: [] };
         for (const said of up) socket.send(JSON.stringify(said));
-        for (const one of down) this.handlers.receive(one);
+        for (const one of down) {
+          if (one.type === "welcome") this.options.online?.(true);
+          this.handlers.receive(one);
+        }
       };
-      socket.onerror = done;
-      socket.onclose = done;
+      socket.onerror = () => done();
+      socket.onclose = ({ code }) => done(code);
     });
   }
 }

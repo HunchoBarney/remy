@@ -126,7 +126,7 @@ test("KAR-556: typed Chat offers Worker tools only, even after hibernation and a
     await settle(() => replies(sent).length > 0);
     assert.equal(replies(sent)[0].text, "Here's the plan.");
     assert.deepEqual(prompts[0].tools.map((tool: any) => tool.name ?? tool.type).sort(),
-      ["add_event", "add_task", "confirm_pending", "forget", "recall", "remember", "web_search"]);
+      ["add_event", "add_task", "agenda", "confirm_pending", "forget", "recall", "remember", "to_dos", "web_search"]);
     assert.doesNotMatch(JSON.stringify(prompts[0].input), /hands-free|SecretApp|OverheardWords|get_window_state/);
     assert.ok(!sent.some((frame) => frame.type === "call"));
   } finally { await fixture.done(); }
@@ -238,7 +238,7 @@ for (const [name, hello, env, on] of [
       assert.equal(replies(sent)[0].state, on ? "done" : "error");
       if (!on) return assert.equal(prompts.length, 0);
       assert.deepEqual(prompts[0].tools.map((tool: any) => tool.name ?? tool.type).sort(),
-        ["add_event", "add_task", "confirm_pending", "forget", "recall", "remember", "web_search"]);
+        ["add_event", "add_task", "agenda", "confirm_pending", "forget", "recall", "remember", "to_dos", "web_search"]);
       assert.match(JSON.stringify(prompts[0].input), /said this out loud/);
       assert.doesNotMatch(JSON.stringify(prompts[0].input), /SecretApp|OverheardWords/);
       assert.deepEqual(sent.filter((item) => item.type === "turn").map(({ turn }) => [turn.who, turn.via]), [["you", "voice"], ["remy", undefined]]);

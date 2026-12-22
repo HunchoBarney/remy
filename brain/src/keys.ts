@@ -265,10 +265,11 @@ async function whole(reply: Response, words: (text: string) => void): Promise<Re
  * `words` hears each answer's text as it is written; the call itself still returns the whole answer.
  *
  * A call jarvis-keys has no room for waits in `line`, in the order of its `rank`, for as long as it takes or until it is
- * stopped. `waiting` hears when that wait begins and ends, and `ms` limits the call itself, not the wait. A waiting call
+ * stopped. `dispatch` is called just before each time the call is sent, `again` after the first, and throwing keeps it
+ * from being sent. `waiting` hears when that wait begins and ends, and `ms` limits the call itself, not the wait. A waiting call
  * holds none of the budget: each time its turn comes the budget is asked again, and says what the call runs on.
  */
-export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { line?: ModelLine; rank?: Rank; ms?: number; waiting?: (on: boolean) => void; retry?: boolean; family?: string; dispatch?: () => void; settled?: () => void; words?: (text: string) => void }): OpenAI {
+export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { line?: ModelLine; rank?: Rank; ms?: number; waiting?: (on: boolean) => void; retry?: boolean; family?: string; dispatch?: (again: boolean) => void; settled?: () => void; words?: (text: string) => void }): OpenAI {
   const send = keysFetch(env);
   const line = options?.line ?? new ModelLine();
   let cacheCalls = 0;
@@ -358,7 +359,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
         clearTimeout(late);
         late = setTimeout(() => call.abort(new DOMException("The model call timed out.", "TimeoutError")), options?.ms ?? CALL_MS);
         const request = new Request(input as RequestInfo, { ...init, body, signal: call.signal });
-        if (!queued.dispatched) options?.dispatch?.();
+        options?.dispatch?.(queued.dispatched);
         queued.dispatched = true;
         queued.outstanding = !!options?.dispatch;
         let reply = await send(request);
