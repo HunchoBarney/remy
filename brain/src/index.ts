@@ -5985,11 +5985,16 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const answer = this.transcript.add({ who: "remy", text, ...(repeats && !changed ? { again: asked.id } : {}) });
       if (!changed) this.receiptDone(run, "error");
       const frames = [{ type: "turn", turn: answer }, { type: "reply", id: run, text, state: "error", ms: 0, actions: [] }].map((frame) => JSON.stringify(frame));
-      this.unheard.set(`${node}:${run}`, { node, at: now, turns: [asked.id, answer.id], asks: false, frames });
+      const kept: { node: string; conn?: string; at: number; turns: string[]; asks: boolean; frames: string[] } = { node, at: now, turns: [asked.id, answer.id], asks: false, frames };
+      this.unheard.set(`${node}:${run}`, kept);
       if (card) this.lostCards.add(card);
       for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === node && !(ws.readyState >= 2)) {
         if (card) ws.send(JSON.stringify({ type: "confirm.cleared", id: card, outcome: "expired" }));
         ws.send(frames[0]);
+        // A card's question already had its reply; anything else still shows as being worked on.
+        if (card) continue;
+        ws.send(frames[1]);
+        if (!isReceiptRun(run)) kept.conn = attached(ws).conn;
       }
     }
   }

@@ -11003,6 +11003,22 @@ test("without receipts a restart says the same, and a Mac still on 0.2.0 finds i
   assert.equal(back.last("reply")!.state, "error");
 });
 
+test("a Mac still connected when the Brain starts again gets the turn and its reply, so nothing goes on looking busy", async (t) => {
+  for (const receipts of [true, false]) {
+    const f = receipts ? droppedMac(t) : plainMac(t);
+    const ws = await f.mac();
+    const run = await f.ask(ws) ?? f.id;
+    const before = ws.sent.length;
+    kill(t, f);
+    const told = ws.sent.slice(before);
+    assert.deepEqual(told.map(({ type, state }) => [type, state]), [["turn", undefined], ["reply", "error"]]);
+    assert.deepEqual([told[1].id, told[1].text], [run, "I restarted before I could answer “Plan tomorrow”."]);
+    if (receipts) continue;
+    await f.frame(ws, "request.resume", { id: run });
+    assert.equal(ws.sent.filter(({ type }) => type === "reply").length, 1, "and isn't told twice");
+  }
+});
+
 test("a restart says a question still waiting its turn was cut off too", async (t) => {
   const f = droppedMac(t, false);
   f.env.RUN_LIMITS = JSON.stringify({ owner: 1, trial: 1, standard: 1, max: 1, pro: 1 });
