@@ -346,7 +346,7 @@ export class Agents {
     const said = thread ? work.readable(run, store.events(id, { limit: 20 }).events).flatMap(({ body }) => (body.type === "message" ? [`${speaker(body)}: ${short(body.text)}`] : [])).join("\n") : "";
     const how = kind === "mail" ? `an email conversation. Read it with ${account ? "the gmail tool, as given:1. Without that tool, use " : ""}the apps tool: run GMAIL_FETCH_MESSAGE_BY_THREAD_ID with thread_id "${id}"${account ? ` and account "${account}"` : ""}`
       : kind === "event" ? `a calendar event, id "${id}"` : `${kind === "agent" ? "a bot" : kind === "issue" ? "an issue" : "a thread"}, id "${id}"`;
-    return `He has this open, so "this" means it: ${how}.\n${quoted([!thread || work.named(run, id) ? label : "", said, kind === "issue" && store.get("issue", id) ? store.body(id) : ""].filter(Boolean).join("\n"))}`;
+    return `He has this open, so "this" means it: ${how}.\n${quoted([kind !== "thread" || work.named(run, id) ? label : "", said, kind === "issue" && store.get("issue", id) ? store.body(id) : ""].filter(Boolean).join("\n"))}`;
   }
 
   private async carryOut(job: Job, call: Call, signal: AbortSignal): Promise<void> {

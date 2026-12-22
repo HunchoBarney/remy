@@ -545,20 +545,20 @@ export class Work {
     return this.store.all("run", { state: ACTIVE, thread });
   }
 
-  /** Work that didn't start: it still waits, or he turned it down or stopped it first. */
+  /** Work that didn't start: it still waits, he turned it down or stopped it first, or its device went before he said yes. */
   private unbegun(run: Run): boolean {
-    return !run.started_at && (run.state === "stopped" || (run.state === "queued" && (!run.sent || Boolean(run.stopping))));
+    if (run.started_at) return false;
+    return run.state === "stopped" || (run.state === "queued" && (!run.sent || Boolean(run.stopping))) || (run.state === "failed" && !run.sent && this.start(run) !== "yes");
   }
 
   /**
-   * Whether `run` may not know of `other`, so it can't do what is another run's to do, or nobody's. In its own thread, and
-   * those of the runs it helps, that is all work that didn't start. Elsewhere it is what its own agent has no yes for.
+   * Whether `run` may not know of `other`, so it can't do what is another run's to do, or nobody's. That is all work that
+   * didn't start in its own thread, in those of the runs it helps, and in any other of the same agent.
    */
   withheld(run: Run, other: Run): boolean {
     if (other.id === run.id || !this.unbegun(other)) return false;
     for (let at: Run | undefined = run; at; at = at.parent ? this.store.get("run", at.parent) : undefined) if (at.thread === other.thread) return true;
-    if (other.agent !== run.agent) return false;
-    return isActive(other) ? this.start(other) !== "yes" : Boolean(this.store.get("agent", other.agent)?.ask_always || this.startRequest(other));
+    return other.agent === run.agent;
   }
 
   /** One page of a log without what was said to work that is `withheld` from `run`. */
@@ -571,8 +571,9 @@ export class Work {
     return page.filter(({ seq }) => !hidden.has(takers.get(seq) ?? ""));
   }
 
-  /** Whether `run` may read the title of `thread`. One that began with work it may not know of is named after that. */
+  /** Whether `run` may read the title of `thread`. One that began with work it may not know of is named after that, and nothing tells how a deleted one began. */
   named(run: Run, thread: string): boolean {
+    if (!this.store.get("thread", thread)) return false;
     const { events } = this.store.events(thread, { after: 0, limit: 1 });
     return this.readable(run, events).length === events.length;
   }

@@ -1120,6 +1120,43 @@ test("what he turned down after it was queued again isn't in what a later run re
   }
 });
 
+test("what waited for his yes when its Mac was removed isn't in what a later run reads, and work that needed none is", () => {
+  for (const [set, read] of [[{ ask_always: true }, ["List bills"]], [{}, ["Pay Bob", "And Cat", "List bills"]]] as const) for (const behind of [true, false]) {
+    const it = botPair(set);
+    it.drop();
+    const thread = it.change({ op: "thread.create", agent: it.bot, text: behind ? "Read my email" : "Pay Bob" }).made!;
+    if (behind) it.change({ op: "thread.send", thread, text: "Pay Bob", queue: true });
+    const waits = it.runs(thread).find(({ id }) => it.core.store.body(id) === "Pay Bob")!;
+    it.core.change((work) => work.steer(waits, "And Cat", work.say(thread, "And Cat", "me", waits)));
+    it.core.runners.removed(MAC);
+    assert.equal(it.object("run", waits.id).state, "failed");
+    it.change({ op: "thread.update", thread, set: { runner: "brain" } } as CoreCommand);
+    it.change({ op: "thread.send", thread, text: "List bills" });
+    const { store, work } = it.core;
+    const words = work.readable(work.activeRuns(thread)[0], store.events(thread, { limit: 200 }).events).flatMap(({ body }) => (body.type === "message" ? [body.text] : []));
+    assert.deepEqual(words.filter((text) => text !== "Read my email"), read);
+    if (set.ask_always) assert.deepEqual(words, read);
+  }
+});
+
+test("a bot at work can't read what waits its turn in another of its threads, though it needs no yes, until that starts", async () => {
+  const it = botPair();
+  const here = it.change({ op: "thread.create", agent: it.bot, text: "Look around" }).made!;
+  const there = it.change({ op: "thread.create", agent: it.bot, text: "Read my email" }).made!;
+  it.change({ op: "thread.send", thread: there, text: "Pay Bob", queue: true });
+  const { store, work } = it.core;
+  const seen = async () => {
+    const look = workTools(it.core, { agent: store.need("agent", it.bot), run: it.runs(here)[0] }, () => { throw new Error("asked"); }).find((tool: any) => tool.name === "look") as any;
+    return (await Promise.all([{ kind: "thread", id: there }, { kind: "thread" }].map((args) => look.invoke(new RunContext(), JSON.stringify(args))))).join("\n");
+  };
+  assert.match(await seen(), /He: Read my email/);
+  assert.doesNotMatch(await seen(), /Pay Bob/);
+  const next = it.runs(there).find(({ id }) => store.body(id) === "Pay Bob")!;
+  it.core.change(() => { store.set("run", store.need("run", next.id), { sent: true, started_at: 1 }); });
+  assert.equal(work.withheld(it.runs(here)[0], store.need("run", next.id)), false);
+  assert.match(await seen(), /He: Pay Bob/);
+});
+
 test("a helper takes the yes that the run it helps was given again", () => {
   const it = botPair({ ask_first: true });
   it.drop();

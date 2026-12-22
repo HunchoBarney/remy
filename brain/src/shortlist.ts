@@ -119,21 +119,18 @@ export function hisWords(store: CoreStore, run: Run, until = Infinity): string[]
   const waiting = store.ordersFor(run.id).filter(({ op }) => op === "message").length;
   const added = events.filter((event) => event.run === run.id && event.body.type === "message" && event.body.from === "me");
   const read = new Set(added.slice(0, added.length - waiting));
-  // What starts a run is its text. One that takes several messages has them all in it, the last one last.
-  let text = store.body(run.id);
-  const take = (said: string) => { const has = Boolean(said) && text.endsWith(said); if (has) text = text.slice(0, -said.length).trimEnd(); return has; };
-  for (const { body } of [...added].reverse()) if (body.type === "message") take(body.text);
-  const start: string[] = [];
-  for (let at = queued - 1; at >= 0 && text; at--) {
-    const { body } = events[at];
-    if (body.type !== "message" || body.from !== "me" || !take(body.text)) continue;
-    const asked = events.slice(0, at).filter((event) => event.body.type === "message").at(-1);
+  // What starts a run was said before it. One that takes several messages has them all.
+  const takers = store.takers(events);
+  const start = events.slice(0, Math.max(queued, 0)).filter(({ seq, body }) => body.type === "message" && takers.get(seq) === run.id);
+  for (const event of start) {
+    const { seq, body } = event;
+    if (body.type !== "message" || body.from !== "me") continue;
+    const asked = events.filter((other) => other.seq < seq && other.body.type === "message").at(-1);
     const question = asked?.body.type === "message" && asked.body.from === "agent" && asked.body.text.includes("?") ? asked.body.text : "";
-    start.unshift(answer(question, body.text));
-    const earlier = question && !text && asked?.run && asked.run !== run.id ? store.get("run", asked.run) : undefined;
-    if (earlier?.thread === run.thread && !store.all("result", { thread: run.thread }).some((card) => card.run === earlier.id && card.shortlist)) start.unshift(...hisWords(store, earlier));
+    const earlier = question && event === start[0] && asked?.run && asked.run !== run.id ? store.get("run", asked.run) : undefined;
+    if (earlier?.thread === run.thread && !store.all("result", { thread: run.thread }).some((card) => card.run === earlier.id && card.shortlist)) words.push(...hisWords(store, earlier));
+    words.push(answer(question, body.text));
   }
-  words.push(...start);
   let question = "";
   for (const event of events.slice(queued + 1)) {
     const { body, at } = event;

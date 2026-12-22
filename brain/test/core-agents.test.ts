@@ -269,6 +269,14 @@ test("the title, preview and search of a thread, and a thread about it, don't te
   await it.ended(about);
   assert.match(heard(0).join("\n"), /He has this open[^]*Read this/);
   assert.doesNotMatch(heard(0).join("\n"), /Pay Bob/);
+  // Nor once that thread is gone.
+  const gone = (await it.change({ op: "thread.create", agent, text: "Read it", about: { kind: "thread", id: thread, label: "Pay Bob" } })).made;
+  await it.change({ op: "thread.delete", thread });
+  assert.doesNotMatch(await work(it, agent, it.list("run", { thread: gone })[0].id)("look", { kind: "thread", id: gone }), /Pay Bob/);
+  await answer(true, gone);
+  await it.ended(gone);
+  assert.match(heard(1).join("\n"), /He has this open[^]*Read it/);
+  assert.doesNotMatch(heard(1).join("\n"), /Pay Bob/);
 });
 
 test("no means no, and writing instead of answering drops the question", async (t) => {

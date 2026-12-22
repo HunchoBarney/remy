@@ -139,7 +139,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     if (kind === "request" && isCallQuestion(rest.id)) return { ...rest, questions: undefined, answers: undefined };
     if (kind === "thread") {
       const { about } = rest;
-      return { ...rest, workspace: undefined, ...(named(rest.id) ? {} : { title: undefined }), ...(!run || core.work.previewed(run, rest.id) ? {} : { preview: undefined }), ...(about?.kind === "thread" && store.get("thread", about.id) && !named(about.id) ? { about: { ...about, label: undefined } } : {}) };
+      return { ...rest, workspace: undefined, ...(named(rest.id) ? {} : { title: undefined }), ...(!run || core.work.previewed(run, rest.id) ? {} : { preview: undefined }), ...(about?.kind === "thread" && !named(about.id) ? { about: { ...about, label: undefined } } : {}) };
     }
     return kind === "agent" && !all && rest.id !== agent.id ? { ...rest, instructions: undefined } : rest;
   };
