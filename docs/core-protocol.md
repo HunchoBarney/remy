@@ -51,10 +51,11 @@ The brain also sends, with no `id`:
 
 A window that also takes speech (docs/node-protocol.md, "Talking in the app") says where his words go with `talk` in `core.watch`: the thread he is looking at, an `about` for a new thread on what he has open, or null for a new thread. Left out, they go to Chat. `brain/src/core/said.ts` does the rest.
 
-- His words are sent as if typed there. A new thread is named `thr_said_` and the request's id, so the window that is talking can open it, and what he says next goes there too. The same request sent again starts nothing.
-- **A spoken yes approves nothing.** With an approval open in that thread, words that begin with a yes get him told to tap it, and it stays open. A spoken no turns it down when it is the only thing waiting there. A question isn't answered by voice: his words go in the thread like any others.
-- "Stop" stops what that thread runs and started, and the answer names it. "Stop everything" and "hang up" work as in Chat.
-  A `stop` or `request.stop` for the spoken request stops the run that took his words.
+- Which thread they go to is settled as they arrive, and so is what was waiting or going there: nothing that happens before they are handled changes what they mean. The same request sent again keeps its first answer and starts nothing.
+- His words are sent as if typed there. A new thread is named `thr_said_` and the request's id, so the window that is talking can open it, and what he says next goes there too.
+- **A spoken yes approves nothing.** While an approval waits in that thread, only a clear no gets past it, and it turns down only the approval that was there when he spoke, when nothing else waits. Anything else is answered with what to tap and goes nowhere, so it can't be taken as a yes. With work going and nothing waiting, words that begin with a yes aren't passed on either. A question isn't answered by voice: his words go in the thread like any others.
+- "Stop" stops what was going in that thread and what it started. He hears that it stopped, that it had already finished, or that it hasn't said so yet. "Stop everything" and "hang up" work as in Chat.
+  A `stop` or `request.stop` for the spoken request stops the run that took his words, also when they reached a run that ended first and another took them over.
 - The spoken `reply` is the last message of the run that took his words, a request that opened (`state: "confirm"` for an approval), or why it failed. After 45 seconds he hears that it goes on, and the answer is in the thread. If the Brain restarts first, the work goes on but no `reply` comes.
 
 ## Changing things

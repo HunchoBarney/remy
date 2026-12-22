@@ -25,7 +25,7 @@ const link = z.discriminatedUnion("kind", [
 ]);
 const about = z.strictObject({ kind: z.enum(["mail", "event", "thread", "issue", "agent"]), id: line(800), label: z.string().trim().max(500), account: line(200).optional() });
 /** Where a window says his spoken words go. */
-export const talk = z.union([id, about]).nullable().optional();
+const talk = z.union([id, about]).nullable().optional();
 const issue = z.strictObject({
   title: line(300),
   body: z.string().max(64_000).optional(),
