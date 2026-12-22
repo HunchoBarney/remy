@@ -22,12 +22,12 @@ type Place = { folderId?: string; threadId?: string; write?: boolean }
 const TaskList = memo(Projects)
 /** The list redraws when a task appears, moves or changes state, not on each word one of them writes. */
 function useListed(client: CodeClient) {
-  const listed = useCode(client, s => JSON.stringify(s.threads.filter(t => !t.parentId).map(({ id, folderId, title, status }) => ({ id, folderId, title, status }))))
+  const listed = useCode(client, s => JSON.stringify(s.threads.filter(t => !t.parentId).map(({ id, folderId, title, status, mode }) => ({ id, folderId, title, status, mode }))))
   const folders = useCode(client, s => s.folders)
   const offline = useCode(client, s => s.offline)
   return useMemo(() => ({
     ...client.getSnapshot(), folders, offline,
-    threads: (JSON.parse(listed) as { id: string; folderId: string; title: string; status: "running" }[]).map(t => ({ ...t, branch: "", steps: [] })),
+    threads: (JSON.parse(listed) as { id: string; folderId: string; title: string; status: "running"; mode?: "ask" }[]).map(t => ({ ...t, branch: "", steps: [] })),
   }), [client, listed, folders, offline])
 }
 

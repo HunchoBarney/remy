@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { CodeXml } from "lucide-react"
 import { toast } from "sonner"
-import { codeClient, type CodeThread } from "@/bridge/code"
+import { codeClient, onlyRead, type CodeThread } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
 import { PressRow, RowActions } from "@/components/press-row"
 
@@ -42,6 +42,7 @@ function Row({ thread, name, openCode, client = codeClient }: Props & { thread: 
     }
   }
   const label = thread.approval ? `Review ${thread.approval.kind === "command" ? "command" : "edit"}`
+    : onlyRead(thread, client.getSnapshot()) ? "Completed · Read-only"
     : thread.status === "completed" && !thread.diff ? "Completed" : labels[thread.status]
   const meta = `${name} · ${label}${client.getSnapshot().offline ? " · Offline" : ""}`
   return (

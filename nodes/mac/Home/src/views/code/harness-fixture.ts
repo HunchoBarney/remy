@@ -6,7 +6,7 @@ export const harnessScenarios = [
   "harness: new task", "harness: streaming six", "harness: many tasks", "harness: starting", "harness: waiting", "harness: question", "harness: approval",
   "harness: to commit", "harness: to open", "harness: github signed out", "harness: checks failing", "harness: fixing", "harness: ready to merge", "harness: merged",
   "harness: tests failed", "harness: failed", "harness: missing folder", "harness: unmerged work", "harness: loading", "harness: history", "harness: huge diff", "harness: long",
-  "harness: refused folder", "harness: parent folder", "harness: empty", "harness: offline", "harness: disconnected mid-action", "harness: signed out", "harness: earlier version",
+  "harness: refused folder", "harness: parent folder", "harness: empty", "harness: offline", "harness: disconnected mid-action", "harness: signed out", "harness: read-only", "harness: earlier version",
 ] as const
 export type HarnessScenario = typeof harnessScenarios[number]
 
@@ -124,6 +124,8 @@ export function createHarnessFixture(scenario: HarnessScenario = "harness: new t
   if (is("long")) selected = { ...task, title: "FixCheckoutAndRetainEveryLineItemIncludingDiscounts".repeat(4), branch: "remy/".repeat(30), changes: { ...changes, branch: "remy/".repeat(30), files: [
     { path: `packages/${"deeply/nested/".repeat(8)}AVeryLongComponentNameThatKeepsGoingUntilItCannotFit.test.tsx`, status: "renamed", oldPath: "packages/short.tsx", additions: 1200, deletions: 980, binary: false }, ...changes.files] },
     steps: [...steps, { kind: "tool", text: `pnpm vitest ${"--very-long-flag ".repeat(30)}\n${"output".repeat(400)}` }, { kind: "assistant", text: "A long answer. ".repeat(260) }], queue: [{ turnId: "later-1", text: "And then ".repeat(40) }] }
+  if (is("read-only")) selected = { ...task, mode: "ask", size: undefined, changes: { ...changes, files: [], uncommitted: 0 },
+    steps: [...steps.slice(0, 3), { kind: "assistant", text: "`total` fails on an empty list because `reduce` has no starting value. Giving it `0` fixes that." }] }
   if (is("earlier version")) selected = { ...task, readOnly: true, changes: undefined, size: undefined, title: "Task from before" }
 
   const streams: CodeThread[] = ["Fix the empty cart total", "Tidy the receipt email", "Speed up search", "Add gift cards", "Upgrade the test runner", "Sort the order history"].map((title, i) => ({
