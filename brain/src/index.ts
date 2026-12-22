@@ -25,7 +25,7 @@ import { body as agentBody, type Home as AgentHome } from "./core/body.ts";
 import { Core, CORE, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
 import { RUNNER } from "./core/runners.ts";
-import type { CoreCommand, CoreInbound, CoreOutbound, RunnerInbound } from "./core-contract.ts";
+import type { CoreCommand, CoreInbound, CoreOutbound, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
 import { cloudLabel, pays, remoteConfirm, remoteSendEffect, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
 import { ApprovalKeys, fingerprint, jcs } from "./approval-keys.ts";
@@ -60,6 +60,7 @@ import { SupermemoryMemory } from "./supermemory.ts";
 import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { appsTool } from "./tools/apps.ts";
 import { askHimTool } from "./tools/ask-him.ts";
+import { gmailTool, MAIL_SEND, type MailGiven, sendApproved } from "./tools/gmail.ts";
 import { forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.ts";
 import { actOnCore, type Asker, REMY_CORE, workTools } from "./tools/work.ts";
 import { REMY_AGENT } from "./core/work.ts";
@@ -2864,7 +2865,7 @@ export class Home extends DurableObject<Env> {
     if (!this.mailEnabled()) return [];
     const link = this.ctx.getWebSockets().filter((ws) => !this.prunedPushSockets.has(ws) && !(ws.readyState >= 2))
       .map(attached).find((node) => node.mailActions && node.install && node.home === home);
-    const expandedPartial = link?.install && !options.alreadyScanned ? await this.feed.scanMail(sources) : false;
+    if (link?.install && !options.alreadyScanned) await this.feed.scanMail(sources);
     if (link?.install) this.mailNext = await this.feed.readFacts(sources, timeZone) ?? this.mailNext;
     if (!unchanged()) return [];
     const items = this.feed.newMail(sources);
@@ -2879,7 +2880,8 @@ export class Home extends DurableObject<Env> {
     const fromCity = place?.city;
     const profile: TravelProfile = { ...(passport ? { passport } : {}), ...(fromCity ? { fromCity } : {}) };
     const ranked = (existing: Candidate[]) => [...new Map([...local, ...existing].map((candidate) => [candidate.suggestion.id, candidate])).values()];
-    if (link?.install && !options.legacyPartial && !expandedPartial) {
+    const sortable = options.alreadyScanned ? legacy : this.feed.repliesKnown(sources, legacy);
+    if (link?.install && !options.legacyPartial && sortable.length) {
       try {
         const client = keysClient(this.env, link.install, undefined, undefined, this.budget(home), undefined, { retry: false });
         const classifyBy = AbortSignal.timeout(20_000);
@@ -2890,7 +2892,7 @@ export class Home extends DurableObject<Env> {
               console.warn(JSON.stringify({ event: "mail_sources_failed", error: error instanceof Error ? error.name : "error" }));
               return targets.map((target) => composeMailFacts(target, consentedProfile));
             }),
-        }));
+        }, sortable));
       } catch (error) {
         console.warn(JSON.stringify({ event: "mail_intents_failed", error: error instanceof Error ? error.name : "error" }));
       }
@@ -3711,12 +3713,15 @@ export class Home extends DurableObject<Env> {
             for (const ws of this.ctx.getWebSockets()) if (this.reachable(ws)) this.ctx.waitUntil(this.changed(ws, home, timeZone, item, [what]));
           },
         };
+        const desk = may(agent, "mail") ? this.mailDeskFor(home) : undefined;
+        const mail = desk && gmailTool(desk, agent.connections, { given: this.handedMail(job.run), readOnly, ask, signal: turn.abort.signal, drafts: turn.drafts });
         return [
           askHimTool(ask),
           ...(may(agent, "memory") ? memoryTools(this.memoryFor(home), turn).filter(({ name }) => name === "recall" || (name === "remember" && !readOnly)) : []),
           ...(may(agent, "memory") && !readOnly ? [forgetTool(this.memoryFor(home), ask)] : []),
           ...(readOnly ? [] : planTools(plans, turn).filter(({ name }) => may(agent, name === "add_event" ? "calendar" : "tasks"))),
           ...(apps ? [appsTool(apps, turn, undefined)] : []),
+          ...(mail ? [mail] : []),
           ...workTools(this.core(), job, ask),
         ];
       },
@@ -3727,6 +3732,17 @@ export class Home extends DurableObject<Env> {
           return { ok: true, text: `Forgot ${gone.length}.` };
         }
         if (action.tool === REMY_CORE) return actOnCore(this.core(), job, action.arguments as unknown as CoreCommand);
+        if (action.tool === MAIL_SEND) {
+          const { home } = await this.coreSeat();
+          const desk = await this.homeMailDesk();
+          if (!desk) return { ok: false, text: "Failed: Mail is off." };
+          const result = await sendApproved(desk, may(job.agent, "mail") && !job.readOnly ? job.agent.connections : [], action.arguments, signal);
+          const { to, subject } = action.arguments as { to?: string[]; subject?: string };
+          this.agentActivity({ id: crypto.randomUUID(), at: Date.now(), app: "gmail", undoable: false, afterYes: true,
+            text: `${result.ok ? "Sent" : result.unsure ? "Not confirmed" : "Not sent"}: email to ${to?.join(", ")}${subject ? `, "${subject}"` : ""}` }, { agent: job.agent.id, thread: job.run.thread });
+          if (result.ok) this.ctx.waitUntil(this.lookForMail(home, true).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
+          return result;
+        }
         const apps = await appsFor(job);
         if (!apps) return { ok: false, text: `${job.agent.name} can't use his apps any more.` };
         const { home } = await this.coreSeat();
@@ -3746,6 +3762,16 @@ export class Home extends DurableObject<Env> {
         })());
       },
     };
+  }
+
+  /** The email conversations he handed to whoever does this run: the one its thread is about, then those linked to its issue. */
+  private handedMail(run: CoreRun): MailGiven[] {
+    const { store } = this.core();
+    const about = store.get("thread", run.thread)?.about;
+    const links = (run.issue ? store.get("issue", run.issue)?.links : undefined) ?? [];
+    const given = [...(about?.kind === "mail" && about.account ? [{ account: about.account, thread: about.id }] : []),
+      ...links.flatMap((link) => link.kind === "mail" ? [{ account: link.account, thread: link.thread }] : [])];
+    return given.filter((one, at) => given.findIndex((other) => other.account === one.account && other.thread === one.thread) === at);
   }
 
   /** An agent's change in one of his apps, done or not, for What Remy did. */

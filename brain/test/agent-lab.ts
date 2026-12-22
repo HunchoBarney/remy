@@ -26,10 +26,10 @@ const ACCOUNTS = [
 ];
 
 /** A home with a scripted model and Composio at the far end of its real clients. It can restart, losing everything but storage. */
-export function lab(t: { after(run: () => void): void }, answer: (ask: Ask) => Item | Item[] | Response | Promise<Item | Item[] | Response>) {
+export function lab(t: { after(run: () => void): void }, answer: (ask: Ask) => Item | Item[] | Response | Promise<Item | Item[] | Response>, env: Record<string, unknown> = {}) {
   const db = new DatabaseSync(":memory:");
   const sql: Sql = { exec: (query, ...bindings) => { const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[]; return { toArray: () => rows }; } };
-  const stored = new Map<string, unknown>();
+  const stored = new Map<string, unknown>([["homeName", "owner"]]);
   const asks: Ask[] = [];
   const ran: { tool: string; args: any; account?: string }[] = [];
   const work = new Set<Promise<unknown>>();
@@ -72,7 +72,7 @@ export function lab(t: { after(run: () => void): void }, answer: (ask: Ask) => I
       transactionSync: <T>(run: () => T): T => { db.exec("BEGIN"); try { const value = run(); db.exec("COMMIT"); return value; } catch (error) { db.exec("ROLLBACK"); throw error; } },
       put: async (key: string | object, value?: unknown) => { typeof key === "string" ? stored.set(key, value) : Object.entries(key).forEach(([k, v]) => stored.set(k, v)); },
     },
-  } as never, { CORE: "on", MODEL: "gpt-6.2-sol", KEYS: { fetch: keys }, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", COMPOSIO_API_KEY: "c", DIRECTORY: { idFromName: String, get: () => directory } } as never);
+  } as never, { CORE: "on", MODEL: "gpt-6.2-sol", KEYS: { fetch: keys }, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", COMPOSIO_API_KEY: "c", DIRECTORY: { idFromName: String, get: () => directory }, ...env } as never);
   let home: any;
   const it = {
     asks, ran, alarms,
