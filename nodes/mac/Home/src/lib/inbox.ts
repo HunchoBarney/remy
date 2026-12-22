@@ -16,7 +16,7 @@ const answering = (item: FeedItem, { writing }: RemyState) => item.kind === "inv
 /** Someone else owes the next step. What he promised is his own to do. */
 export const theirs = (item: FeedItem) => item.kind === "waiting"
 
-export function inboxItems(state: RemyState) {
+export function inboxItems(state: RemyState, judged = false) {
   /** An offer to answer an invite says nothing the invite itself doesn't. */
   const invites = new Set(state.feed.flatMap(({ id }) => ["calendar.connect:" + id, "calendar.rsvp:" + id]))
   const suggestions = state.proactive?.on === false ? [] : state.suggestions.filter((s) => !invites.has(s.id) &&
@@ -32,7 +32,7 @@ export function inboxItems(state: RemyState) {
   /** What he said needs him stays, even beside a card about the same email. */
   const taught = new Set(state.mail?.filter((row) => row.needed !== undefined).map(({ id }) => id))
   const now = clock()
-  const feed = state.feed.filter((item) => !state.snoozed[item.id] && !answering(item, state) && mailNeedsHim(item, state.mail, now)
+  const feed = state.feed.filter((item) => !state.snoozed[item.id] && !answering(item, state) && (!judged || mailNeedsHim(item, state.mail, now))
     && (!reviewMail(item) || taught.has(item.id) || state.replyEdits[item.id] !== undefined || !covered.has(item.id)))
   const count = feed.length + state.confirms.length + suggestions.filter((s) => s.kind !== "brief").length
   /** What waits on him alone: neither what others owe him, nor updates and offers he can leave. */
