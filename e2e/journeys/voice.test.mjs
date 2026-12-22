@@ -3,8 +3,9 @@ import { after, before, describe, test } from "node:test"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
 
-/** Receipts are off in today's wrangler.toml; the second pass runs the same journeys with them on. */
-for (const receipts of [false, true]) describe(receipts ? "with request receipts" : "as the Brain ships", () => {
+/** Receipts are off in today's wrangler.toml. voice-receipts.test.mjs runs the same journeys with them on. */
+const receipts = process.env.REMY_RIG_RECEIPTS === "on"
+describe(receipts ? "with request receipts" : "as the Brain ships", () => {
 let rig, me
 const mic = () => me.page.getByRole("button", { name: "Talk to Remy" })
 const off = () => me.page.getByRole("button", { name: "Stop talking" })
@@ -116,7 +117,7 @@ test("how long each spoken turn took, with a model that answers at once", (t) =>
 })
 })
 
-for (const [name, options] of [["today's Mac", {}], ["a Brain with voice off", { talk: true, brainVars: { APP_VOICE: "off" } }]]) {
+if (!receipts) for (const [name, options] of [["today's Mac", {}], ["a Brain with voice off", { talk: true, brainVars: { APP_VOICE: "off" } }]]) {
   test("no talk button, and nothing said aloud, with " + name, async () => {
     const plain = await startRig({ connected: ["googlecalendar"], ...options })
     const other = await person(plain)
