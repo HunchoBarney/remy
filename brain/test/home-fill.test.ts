@@ -391,6 +391,11 @@ test("an email that couldn't be read whole isn't judged on its preview, and one 
   assert.equal(leaving.mock.callCount(), 1);
   assert.equal(asked.length, 0);
   leaving.mock.restore();
+  const budget = inside.budget.bind(inside);
+  const late = t.mock.method(inside, "budget", (...args: any[]) => { const real = budget(...args); return { ...real, check: async (cents: number) => { const held = await real.check(cents); await inside.connectionRemoved("gmail", "ca_mail"); return held; } }; });
+  await look("late");
+  assert.deepEqual([late.mock.callCount() > 0, asked.length], [true, 0], "nor when he disconnects just before the call");
+  late.mock.restore();
   await look("again");
   assert.deepEqual([asked.length, rows()[0].ask], [1, "Wants the signed copy"]);
 });

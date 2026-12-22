@@ -169,15 +169,15 @@ export class RecentMails {
   /** The same emails with their whole text where only a preview was read, for the judge and never kept; undefined where it couldn't be read, so nobody judges a preview for good. */
   async whole(open: readonly OpenMail[]): Promise<(TriageMail | undefined)[]> {
     const found = new Map<string, string>();
-    const boxes = new Map<string, string[]>();
-    for (const { id, cut } of open) {
+    const boxes = new Map<string, { id: string; subject: string }[]>();
+    for (const { id, mail, cut } of open) {
       if (!cut) continue;
       const key = id.split(":", 2).join(":") + VERSION;
-      boxes.set(key, [...boxes.get(key) ?? [], id]);
+      boxes.set(key, [...boxes.get(key) ?? [], { id, subject: mail.subject }]);
     }
-    await Promise.all([...boxes].map(([key, ids]) => {
+    await Promise.all([...boxes].map(([key, mails]) => {
       const source = this.sources.get(key);
-      return source && this.mail.read(source, ids, (id, one) => { if (one) found.set(id, wholeWords(one.body)); }, AbortSignal.timeout(WHOLE_MS));
+      return source && this.mail.read(source, mails, (id, one) => { if (one) found.set(id, wholeWords(one.body)); }, AbortSignal.timeout(WHOLE_MS));
     }));
     return open.map(({ id, mail, cut }) => !cut ? mail : found.has(id) ? { ...mail, text: found.get(id) || mail.text } : undefined);
   }

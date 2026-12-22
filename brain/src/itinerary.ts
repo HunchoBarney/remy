@@ -324,7 +324,9 @@ function flights(text: string, source: string, sentAt: number): Segment[] {
 
 const NAME = "([A-Z][\\w'’&.-]*(?:[ \\t](?:[A-Z][\\w'’&.-]*|at|by|of|the|on|&)){0,6})";
 const label = (words: string) => new RegExp(`\\b(?:${words})\\s*(?:date|time|date and time)?\\s*(?::|on\\b|-|–)?\\s*`, "gi");
-const trimName = (name: string | undefined) => name?.replace(/\s+(?:on|at|for)\s+(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*)\b.*$/, "").replace(/(?<!\b(?:Dr|St|Mr|Mrs|Ms|Mt|Jr|Sr|Ste|Ave))\.\s.*$/, "").replace(/\s+(?:on|at|by|of|the|&)$/i, "").trim() || undefined;
+/** The day that follows a name in a sentence, which starts with a capital too: "with Dr. Maya Chen on January". */
+const DAY_AFTER = new RegExp(`\\s+(?:on|at)(?:\\s+(?:Mon(?:day)?|Tue(?:s(?:day)?)?|Wed(?:nesday)?|Thu(?:r(?:s(?:day)?)?)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?|${MONTH})\\.?)+$`);
+const trimName = (name: string | undefined) => name?.replace(DAY_AFTER, "").replace(/(?<!\b(?:Dr|St|Mr|Mrs|Ms|Mt|Jr|Sr|Ste|Ave))\.\s.*$/, "").replace(/\s+(?:on|at|by|of|the|&)$/i, "").trim() || undefined;
 const NAMED_ZONES: Record<string, string> = { P: "America/Los_Angeles", M: "America/Denver", C: "America/Chicago", E: "America/New_York", A: "America/Halifax" };
 /** The zone printed right after a clock time ("3:00 PM PST", "10 am (ET)"), when Remy knows it. */
 const statedZone = (text: string, end: number | undefined) => {

@@ -272,6 +272,9 @@ const answered = (data: unknown): Raw | undefined => {
   return [value, value?.message, value?.response_data, value?.data].find((one) => one && typeof one === "object" && messageId(one));
 };
 
+/** Gmail answered without the message, or without its words: that email is the trouble, not the mailbox. */
+export class NoWords extends Error { constructor() { super("Gmail did not return that message"); } }
+
 /** What a message is called, for telling its forward apart from other mail to the same person. */
 export async function mailSubject(run: MailRun, id: string): Promise<string> {
   const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "metadata" }));
@@ -283,7 +286,7 @@ export async function mailSubject(run: MailRun, id: string): Promise<string> {
 export async function mailBody(run: MailRun, id: string, signal?: AbortSignal): Promise<MailMessage> {
   const raw = answered(await run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", { message_id: id, format: "full" }, signal));
   const found = raw && message(raw, true);
-  if (!found || found.id !== id) throw new Error("Gmail did not return that message");
+  if (!found || found.id !== id) throw new NoWords();
   if (jsonBytes(found) <= FRAME_BYTES) return found;
   if (found.html !== undefined && found.text !== undefined) delete found.text;
   const key = found.html !== undefined ? "html" : "text";

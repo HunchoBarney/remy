@@ -31,19 +31,20 @@ export interface Judged extends Pick<Answer, "matters" | "reply" | "act"> { why?
 
 const COPIED = 4;
 const wordsOf = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-/** Whether a reason repeats a run of the email's own words, or a number only the email could have given. */
-function copies(why: string, mail: TriageMail): boolean {
-  const said = wordsOf(why), text = " " + wordsOf(mail.text).join(" ") + " ", subject = " " + wordsOf(mail.subject).join(" ") + " ";
+/** Whether a reason repeats a run of words from any email the model was given with this one, or a long number. */
+function copies(why: string, mail: TriageMail, asked: readonly TriageMail[]): boolean {
+  const said = wordsOf(why), subject = " " + wordsOf(mail.subject).join(" ") + " ";
   const runs = said.length < COPIED ? [] : said.slice(COPIED - 1).map((_, n) => " " + said.slice(n, n + COPIED).join(" ") + " ");
-  return /\d{4}/.test(why) || runs.some((run) => text.includes(run) && !subject.includes(run));
+  const own = runs.filter((run) => !subject.includes(run));
+  return /\p{Nd}{4}/u.test(why) || own.length > 0 && asked.some(({ text }) => { const words = " " + wordsOf(text).join(" ") + " "; return own.some((run) => words.includes(run)); });
 }
 
-/** What may be kept of the model's answer about one email. */
-export function keepable({ matters, reply, act, why, due }: Answer, mail: TriageMail): Judged {
+/** What may be kept of the model's answer about one email, asked together with `asked`. */
+export function keepable({ matters, reply, act, why, due }: Answer, mail: TriageMail, asked: readonly TriageMail[] = [mail]): Judged {
   const printed = due ? printedDays(mailBody(mail.text), mail.at) : [];
   const day = printed.length ? printedDays(due!, mail.at).find((one) => printed.includes(one)) : undefined;
   const line = why.replace(/\s+/g, " ").trim().slice(0, 90);
-  return { matters, reply, act, ...(line && !copies(line, mail) ? { why: line } : {}), ...(day === undefined ? {} : { day }) };
+  return { matters, reply, act, ...(line && !copies(line, mail, asked) ? { why: line } : {}), ...(day === undefined ? {} : { day }) };
 }
 
 const plain = (text: string) => text.replace(/\S+@\S+/g, "[address]").replace(/https?:\/\/\S+/g, "[link]");
@@ -70,7 +71,7 @@ export async function judgeMail(client: OpenAI, mails: readonly TriageMail[], to
     const read = answer.safeParse(entry);
     if (!read.success || read.data.n >= mails.length) continue;
     const { n, ...judged } = read.data;
-    found.set(n, found.has(n) ? undefined : keepable(judged, mails[n]));
+    found.set(n, found.has(n) ? undefined : keepable(judged, mails[n], mails));
   }
   return mails.map((_, n) => found.get(n));
 }
