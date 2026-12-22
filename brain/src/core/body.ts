@@ -1,7 +1,7 @@
 import { RunContext, type Tool } from "@openai/agents";
 import type OpenAI from "openai";
 import { type NodeLink, Turn } from "../agent.ts";
-import { type AppAction, appRead, settle } from "../apps.ts";
+import { type AccountRoute, type AppAction, appRead, settle } from "../apps.ts";
 import { type Bulk, isBulk } from "../bulk.ts";
 import type { Agent, Request, RequestMail } from "../core-contract.ts";
 import { failedReply, limitReply, MAX_OUTPUT_TOKENS, replyCents, transient } from "../keys.ts";
@@ -29,8 +29,8 @@ export interface Home {
   tools(job: Job, turn: Turn, ask: (ask: Ask) => never): Promise<Tool[]>;
   /** Runs an action he said yes to, checked again against what this agent may use. */
   act(job: Job, action: AppAction, signal: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean }>;
-  /** The email conversation an action answers, read with the account the action uses. Undefined when it can't be. */
-  answers(job: Job, action: AppAction, signal: AbortSignal): Promise<Pick<RequestMail, "about" | "names"> | undefined>;
+  /** The email conversation an action answers and the account it was read with. Undefined when it answers none. */
+  answers(job: Job, action: AppAction, signal: AbortSignal): Promise<(Pick<RequestMail, "about" | "names"> & { account?: AccountRoute }) | undefined>;
   wait(work: Promise<void>): void;
   wake(at: number): void;
   due(agent: Agent, at: number): void;
@@ -61,6 +61,8 @@ const YES: [RegExp, string][] = [[/SEND|REPLY|FORWARD/, "Send"], [/DELETE|TRASH|
 const yes = (action: AppAction) => { const tool = String(isBulk(action) ? action.arguments.tool : action.tool); return YES.find(([test]) => test.test(tool))?.[1]; };
 
 const LABELS: Record<string, string> = { recipient_email: "To", extra_recipients: "Also to", cc: "Cc", bcc: "Bcc", body: "Message", message_body: "Message", summary: "Title", start_datetime: "Starts", end_datetime: "Ends", attendees: "Guests" };
+const labelOf = (key: string) => LABELS[key] ?? capital(words(key));
+const blank = (value: unknown) => value === undefined || value === null || value === "";
 /** All of what a yes does, each part in full. */
 function details(action: AppAction): Request["details"] {
   if (isBulk(action)) {
@@ -72,16 +74,16 @@ function details(action: AppAction): Request["details"] {
   const given = action.arguments;
   /** The conversation a reply goes to and "me" tell him nothing the address doesn't. */
   const plain = (key: string) => (key === "thread_id" && Boolean(given.recipient_email)) || (key === "user_id" && given[key] === "me");
-  return Object.entries(given).filter(([key, value]) => value !== undefined && value !== null && value !== "" && !plain(key))
-    .map(([key, value]) => ({ label: LABELS[key] ?? capital(words(key)), value: typeof value === "string" ? value : JSON.stringify(value) }));
+  return Object.entries(given).filter(([key, value]) => !blank(value) && !plain(key))
+    .map(([key, value]) => ({ label: labelOf(key), value: typeof value === "string" ? value : JSON.stringify(value) }));
 }
 
 const MAILS = new Set(["GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD"]);
 /** The argument that is an email's words, when his card can let him change them: there is one, and it's what they'll read, not HTML. */
 const wordsOf = ({ tool, arguments: args }: AppAction) => {
   if (!MAILS.has(tool) || (args.is_html !== undefined && args.is_html !== false)) return undefined;
-  const all = ["body", "message_body"].filter((key) => args[key] !== undefined && args[key] !== null && args[key] !== "");
-  return all.length === 1 && typeof args[all[0]] === "string" ? all[0] : undefined;
+  const [key, ...more] = Object.keys(args).filter((key) => labelOf(key) === "Message" && !blank(args[key]));
+  return !more.length && key in LABELS && typeof args[key] === "string" ? key : undefined;
 };
 
 /** Remy and the bots as `Agents` runs them: the Chat agent's model, tools and approvals, cut to what each may use. */
@@ -143,9 +145,15 @@ export function body(home: Home): Body {
       });
       const action = turn.consentAction;
       if (action) {
-        const words = wordsOf(action);
-        const mail = MAILS.has(action.tool) ? { ...(words ? { edit: LABELS[words] } : {}), ...(await home.answers(job, action, signal).catch(() => undefined)) } : undefined;
-        asked = { title: isBulk(action) ? (turn.consent ?? "Change all of these?") : actionTitle(action), details: details(action), yes: yes(action), action, mail, words };
+        asked = { title: isBulk(action) ? (turn.consent ?? "Change all of these?") : actionTitle(action), details: details(action), yes: yes(action), action };
+        if (MAILS.has(action.tool)) {
+          const { include_signature: _, ...args } = action.arguments;
+          const words = wordsOf(action);
+          const { account = action.account, ...conversation } = (await home.answers(job, action, signal).catch(() => undefined)) ?? {};
+          // What goes is what he saw: from the mailbox his card names, and without the signature Gmail adds unless told not to.
+          asked = { ...asked, details: details({ ...action, arguments: args }), mail: { ...(words ? { edit: LABELS[words] } : {}), ...conversation }, words,
+            action: { ...action, arguments: { ...args, include_signature: false }, ...(account ? { account } : {}) } };
+        }
       }
       if (asked) return { text: "", ask: asked };
       const text = typeof said === "string" ? said : JSON.stringify(said);

@@ -83,6 +83,20 @@ it("keeps the words he changed on an email through updates and a failed send, an
   expect(store.read().requests.map((r) => r.id)).toEqual(["r1"])
 })
 
+it("keeps the words he changed on an email he turns down, until he drops them", async () => {
+  const { store, waiting, push } = setup()
+  store.subscribe(() => {})
+  push({ requests: [email] })
+  store.edit(email, "Hello Mike")
+  const no = store.run({ type: "request.answer", request: "m1", yes: false })
+  push({ requests: [], closed: [{ ...email, closed: "You said no" }] })
+  waiting[0].done({})
+  await no
+  expect(store.read().requests).toMatchObject([{ id: "m1", edited: "Hello Mike", closed: "You said no" }])
+  store.edit(store.read().requests[0])
+  expect(store.read().requests).toEqual([])
+})
+
 it("keeps his unsent words when an email stops waiting, until he drops them", () => {
   const { store, push } = setup()
   store.subscribe(() => {})

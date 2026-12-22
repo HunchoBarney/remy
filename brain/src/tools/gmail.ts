@@ -169,12 +169,12 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
   const question = async (args: Written): Promise<MailAsk> => {
     const { box, mail, its } = await written(args, false);
     if (mail.text.length > ASK_CHARS) throw new Refusal("That's too long for him to check. Leave a draft instead.");
-    const { address } = await mailSender(box.read, signal);
+    const { address, signature } = await mailSender(box.read, signal);
     if (!address) throw new Refusal("Gmail didn't say which address that mailbox is.");
     signal?.throwIfAborted();
     return {
       title: `${mail.thread ? "Reply" : "Send an email"} to ${mail.to.length > 2 ? `${mail.to[0]} and ${mail.to.length - 1} others` : mail.to.join(" and ")}`, yes: "Send",
-      details: [{ label: "From", value: address }, { label: "To", value: mail.to.join(", ") }, ...(mail.cc ? [{ label: "Cc", value: mail.cc.join(", ") }] : []), { label: "Subject", value: mail.subject || "(none)" }, { label: "Message", value: mail.text }],
+      details: [{ label: "From", value: address }, { label: "To", value: mail.to.join(", ") }, ...(mail.cc ? [{ label: "Cc", value: mail.cc.join(", ") }] : []), { label: "Subject", value: mail.subject || "(none)" }, { label: "Message", value: mail.text }, ...(signature ? [{ label: "Signature", value: signature }] : [])],
       mail: { edit: "Message", ...(mail.thread && its ? answersMail(box.key, mail.thread, its, [...mail.to, ...(mail.cc ?? [])]) : {}) }, words: "text",
       action: { tool: MAIL_SEND, arguments: { ...mail } },
     };

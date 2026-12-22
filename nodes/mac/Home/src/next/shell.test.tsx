@@ -127,6 +127,9 @@ it("shows who an email goes to and what it answers, and sends the words on the c
   await type(box(), "Yes, January 5.\n")
   const run = vi.spyOn(source, "run")
   const send = button("Send", card()!)
+  // The second click of a double-click, on the card that moved up under the pointer when the first was answered.
+  for (const name of ["Send", "Not now"]) await act(async () => void button(name, card()!).dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 })))
+  expect(run).not.toHaveBeenCalled()
   await act(async () => send.click())
   await act(async () => send.click())
   expect(card()).toBeNull()

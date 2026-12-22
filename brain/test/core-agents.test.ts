@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { connectionKey } from "../src/apps.ts";
+import { ComposioApps, connectionKey } from "../src/apps.ts";
 import { nextRun } from "../src/core/schedule.ts";
 import { type Item, lab, last, say, tools, use } from "./agent-lab.ts";
 
@@ -85,7 +85,7 @@ test("a yes runs exactly what he saw, once, long after the app closed and the Br
   await it.open();
   await it.change({ op: "request.answer", request: request.id, yes: true });
   await it.ended(thread);
-  assert.deepEqual(it.ran, [{ tool: "GMAIL_SEND_EMAIL", args: email, account: undefined }]);
+  assert.deepEqual(it.ran, [{ tool: "GMAIL_SEND_EMAIL", args: { ...email, include_signature: false }, account: undefined }]);
   assert.equal(it.said(thread).at(-1), "Sent to Priya.");
 });
 
@@ -504,17 +504,18 @@ const sends = (it: any) => it.ran.filter(({ tool }: any) => /SEND_EMAIL|REPLY/.t
 const press = (it: any, command: object) => it.core.handle({ type: "core.change", id: "press", key: crypto.randomUUID(), command: { op: "request.answer", ...command } }, "mac");
 
 for (const [way, call, env, words, account] of [
-  ["the apps tool", () => use("apps", { action: "run", tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "18t", recipient_email: "priya@acme.example", cc: ["sam@acme.example"], message_body: "Friday works." } }), {}, "message_body", undefined],
+  ["the apps tool", () => use("apps", { action: "run", tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "18t", recipient_email: "priya@acme.example", cc: ["sam@acme.example"], message_body: "Friday works.", include_signature: true } }), {}, "message_body", "ca_home"],
   ["the mail tool", () => use("gmail", { action: "send", id: "given:1", cc: "sam@acme.example", body: "Friday works." }), { MAIL_VIEW: "on" }, "message_body", "ca_home"],
 ] as const) test(`through ${way}, an email that waits names its conversation and people, and goes once with exactly the words he sent`, async (t) => {
   const key = await connectionKey("gmail", "ca_home");
   const it = lab(t, (ask) => /He said yes/.test(ask.all) ? say("Sent.") : ask.all.includes("He has been asked") ? say("Waiting for your yes.") : call(), env);
-  it.onApp((tool) => answered(tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? FRIDAY : tool === "GMAIL_GET_PROFILE" ? { emailAddress: "me@home.com" } : { id: "18b", threadId: "18t" }));
+  it.onApp((tool) => answered(tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? FRIDAY : tool === "GMAIL_GET_PROFILE" ? { emailAddress: "me@home.com" }
+    : tool === "GMAIL_LIST_SEND_AS" ? { sendAs: [{ sendAsEmail: "me@home.com", isPrimary: true, signature: "<div>Karan<br>Acme</div>" }] } : { id: "18b", threadId: "18t" }));
   await it.open();
   const thread = (await it.change({ op: "thread.create", text: "Answer this", about: { kind: "mail", id: "18t", label: "Friday?", account: key } })).made;
   const [request] = await it.asked();
   assert.deepEqual(request.mail, { edit: "Message", about: { kind: "mail", id: "18t", label: "Friday?", account: key }, names: { "priya@acme.example": "Priya Shah", "sam@acme.example": "Sam" } });
-  assert.equal(request.details.at(-1)!.value, "Friday works.");
+  assert.deepEqual(request.details.slice(way === "the apps tool" ? -1 : -2).map(({ label, value }) => [label, value]), [["Message", "Friday works."], ...(way === "the apps tool" ? [] : [["Signature", "Karan\nAcme"]])]);
   assert.equal(press(it, { request: request.id, yes: false, text: "No." }).code, "invalid");
   assert.equal(press(it, { request: request.id, yes: true, text: " \n" }).code, "invalid");
   assert.equal(press(it, { request: request.id, yes: true, text: "x".repeat(32_001) }).code, "invalid");
@@ -528,6 +529,7 @@ for (const [way, call, env, words, account] of [
   assert.equal(press(it, { request: request.id, yes: true, text: "Again" }).code, "conflict");
   await it.ended(thread);
   assert.deepEqual(sends(it).map(({ tool, args, account }: any) => [tool, args[words], args.thread_id, account]), [["GMAIL_REPLY_TO_THREAD", his, "18t", account]]);
+  assert.equal(sends(it)[0].args.include_signature, way === "the mail tool", "a signature goes only when his card shows it");
   assert.deepEqual(it.object("request", request.id).details, request.details.map((part) => part.label === "Message" ? { ...part, value: his } : part));
   assert.match(it.asks.at(-1)!.all, /He changed the message before he said yes/);
   assert.equal(it.said(thread).at(-1), "Sent.");
@@ -550,6 +552,23 @@ test("a card still shows when its conversation can't be read, and only an email'
   assert.equal(event.mail, undefined);
   for (const { id } of [html, event]) assert.equal(press(it, { request: id, yes: true, text: "Mine" }).code, "invalid");
   assert.deepEqual(it.ran.filter(({ tool }) => !/FETCH/.test(tool)), []);
+});
+
+test("a reply whose mailbox can't be found still opens its conversation, and a yes never puts another part of it in its message", async (t) => {
+  const it = lab(t, (ask) => ask.all.includes("He has been asked") ? say("Waiting.")
+    : use("apps", { action: "run", tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "18t", recipient_email: "priya@acme.example", message: "A note", message_body: "Friday works." } }));
+  it.onApp(() => answered({ id: "18b", threadId: "18t" }));
+  const real = ComposioApps.prototype.connectedAccount;
+  t.after(() => { ComposioApps.prototype.connectedAccount = real; });
+  ComposioApps.prototype.connectedAccount = async () => { throw new Error("down"); };
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Answer Priya" })).made;
+  const [request] = await it.asked();
+  assert.deepEqual(request.mail, { about: { kind: "mail", id: "18t", label: "" } });
+  assert.equal(press(it, { request: request.id, yes: true, text: "Mine" }).code, "invalid");
+  await it.change({ op: "request.answer", request: request.id, yes: true });
+  await it.ended(thread);
+  assert.deepEqual(sends(it).map(({ args }: any) => args.message_body), ["Friday works."]);
 });
 
 test("words he sends for an email that no longer waits go nowhere", async (t) => {

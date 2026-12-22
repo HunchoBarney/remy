@@ -32,7 +32,8 @@ export function RequestMail({ request }: { request: Request }) {
   const open = about && (() => about.account && hasMail(state)
     ? openMail({ account: about.account, thread: about.id })
     : openInGmail(about.id, state.apps.find((a) => a.slug === "gmail")?.accounts?.find((a) => a.key === about.account)?.account))
-  const rows = facts.filter((f) => f.label !== mail?.edit && !(about?.label && f.label === "Subject" && f.value === about.label))
+  const signature = mail?.edit && facts.find((f) => f.label === "Signature")?.value
+  const rows = facts.filter((f) => f.label !== mail?.edit && !(signature && f.label === "Signature") && !(about?.label && f.label === "Subject" && f.value === about.label))
   const words = wordsOf(request)
   return (
     <div className="mt-1.5 space-y-1.5">
@@ -42,7 +43,7 @@ export function RequestMail({ request }: { request: Request }) {
           return (
             <div key={i} className="contents">
               <dt className="text-muted-foreground">{f.label}</dt>
-              <dd className="max-h-48 overflow-y-auto whitespace-pre-wrap wrap-anywhere">{who.length ? who.map((address, n) => { const name = nameOf(address); return <span key={n} className="block">{name && <>{name} </>}<span className={name && "text-muted-foreground"}>{address}</span></span> }) : f.value}</dd>
+              <dd className="max-h-48 overflow-y-auto whitespace-pre-wrap wrap-anywhere">{who.length ? who.map((address, n) => { const name = nameOf(address); return <span key={n} className="block">{name && <><bdi>{name}</bdi> </>}<bdi dir="ltr" className={name && "text-muted-foreground"}>{address}</bdi></span> }) : f.value}</dd>
             </div>
           )
         })}
@@ -51,6 +52,7 @@ export function RequestMail({ request }: { request: Request }) {
       {words !== undefined && (closed
         ? <p className={box + " max-h-[50vh] overflow-y-auto whitespace-pre-wrap wrap-anywhere"}>{edited}</p>
         : <Textarea aria-label="Message" value={edited ?? words} onChange={(e) => store.edit(request, e.target.value)} className="max-h-[50vh] min-h-16 resize-none text-body!" />)}
+      {signature && !closed && <p className="px-2.5 text-body whitespace-pre-wrap wrap-anywhere text-faint">{signature}</p>}
     </div>
   )
 }

@@ -139,7 +139,7 @@ test("an email Remy asks to send says who it goes to and what it answers, and go
     assert.equal(await words.inputValue(), "Saturday works for two")
     await words.fill("Saturday works, but for three.\n\nSee you there.")
     await card.getByRole("button", { name: "Dinner Saturday?" }).click()
-    await me.sees(/They need a number by tonight/)
+    await me.page.getByRole("heading", { name: "Dinner Saturday?" }).waitFor()
     await me.page.keyboard.press("Escape")
     await me.page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name: "Home", exact: true }).click()
     await card.waitFor()

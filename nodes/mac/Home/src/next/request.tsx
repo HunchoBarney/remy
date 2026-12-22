@@ -73,8 +73,8 @@ export function RequestCard({ request, route, inThread }: { request: Request; ro
         </div>
       ) : (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-          <Button size="sm" variant={request.kind === "delete" ? "destructive" : "default"} disabled={request.edited?.trim() === ""} className="rounded-full px-3.5" onClick={() => say(true)}>{request.yes}</Button>
-          <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => say(false)}>Not now</Button>
+          <Button size="sm" variant={request.kind === "delete" ? "destructive" : "default"} disabled={request.edited?.trim() === ""} className="rounded-full px-3.5" onClick={(e) => { if (e.detail < 2) say(true) }}>{request.yes}</Button>
+          <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={(e) => { if (e.detail < 2) say(false) }}>Not now</Button>
           {open}
         </div>
       )}

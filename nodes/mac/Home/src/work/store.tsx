@@ -124,7 +124,7 @@ export class WorkStore {
     this.tell()
     try {
       const answer = await this.source.run(command)
-      if (command.type === "request.answer") this.edits.delete(command.request)
+      if (command.type === "request.answer" && "yes" in command && command.yes) this.edits.delete(command.request)
       const at = this.pending.indexOf(entry)
       this.pending = this.pending.flatMap((p, i) => { const left = i < at ? under(p.command, command) : p.command; return left ? [Object.assign(p, { command: left })] : [] })
       return answer
