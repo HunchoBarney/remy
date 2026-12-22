@@ -29,6 +29,10 @@ for (const what of ["reply", "accept"] as const) {
       : feed()?.items.some((item: any) => item.kind === "invite");
     await it.home.webSocketMessage(window, JSON.stringify({ type: "feed.get", id: "1", mail: true }));
     await it.until(waits, "it to wait for him");
+    for (let read = 0; read !== it.ran.length;) {
+      read = it.ran.length;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
     await it.change({ op: "thread.create", agent: "remy", text: "Answer it" });
     const [request] = await it.asked();
     assert.ok(waits());
