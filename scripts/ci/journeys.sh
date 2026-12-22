@@ -7,11 +7,14 @@ cp ../brain/pnpm-lock.yaml ../brain/node_modules/.rig-lock
 cp ../jarvis-keys/pnpm-lock.yaml ../jarvis-keys/node_modules/.rig-lock
 cp ../nodes/mac/Home/package-lock.json ../nodes/mac/Home/node_modules/.rig-lock
 node -e 'import("./rig.mjs").then((rig) => { rig.buildHome() })' build
+# Each journey starts from the Home just built, never one left from an earlier run.
+rm -rf .cache/journeys
 export REMY_RIG_NO_BUILD=1
 ls -S journeys/*.test.mjs | grep -v code.test | xargs -P 3 -I{} bash -c '
   name=$(basename "$1" .test.mjs)
-  export REMY_RIG_CACHE_LOCAL="$PWD/.cache/$name"
+  export REMY_RIG_CACHE_LOCAL="$PWD/.cache/journeys/$name"
   mkdir -p "$REMY_RIG_CACHE_LOCAL"
+  cp -R .cache/home "$REMY_RIG_CACHE_LOCAL/home"
   code=0; node --test --test-timeout=240000 "$1" > "$REMY_RIG_CACHE_LOCAL/output.log" 2>&1 || code=$?
   echo "== $1"; cat "$REMY_RIG_CACHE_LOCAL/output.log"
   exit $code' _ {}
