@@ -71,7 +71,7 @@ for (const [who, { device, hello }] of Object.entries(kinds)) {
   })
   socket.on("close", (at) => { closed = at })
   socket.on("error", (error) => trouble.push(who + ": " + error.message))
-  await new Promise((done) => socket.on("open", done))
+  if (!await new Promise((done) => { socket.on("open", () => done(true)); socket.on("close", () => done(false)) })) continue
   const say = async (message) => { socket.send(JSON.stringify(message)); await wait(700) }
   const until = async (test, what) => { for (let tries = 0; tries < 300; tries++) { if (frames.some(test)) return; await wait(50) } trouble.push(who + " never got " + what) }
   await say(hello)

@@ -23,7 +23,7 @@ const steps = [
 let failed = 0
 for (const [name, brain, home, ...does] of steps) {
   const done = spawnSync(process.execPath, [join(import.meta.dirname, "step.mjs"), dir, name, ...does], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 600_000,
-    env: { ...process.env, REMY_RIG_LIVE: "1", REMY_RIG_BRAIN: brain, REMY_RIG_KEYS: keys, REMY_RIG_HOME: home, REMY_RIG_CACHE_LOCAL: join(dir, "cache") } })
+    env: { ...process.env, REMY_RIG_LIVE: "1", REMY_RIG_BRAIN: brain, REMY_RIG_KEYS: keys, REMY_RIG_HOME: home, REMY_RIG_NO_BUILD: "", REMY_RIG_CACHE_LOCAL: join(dir, "cache") } })
   process.stdout.write(done.stdout)
   if (done.status !== 0) { failed++; if (!done.stdout) process.stdout.write("✖ " + name + "\n" + done.stderr.slice(-3000)) }
 }

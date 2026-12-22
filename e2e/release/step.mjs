@@ -30,13 +30,23 @@ const ask = async (message, limit = 20_000) => {
   }
   throw new Error("Nothing answered " + message.type)
 }
+/** The whole chat: the Brain gives at most 50 turns at a time. */
+const chat = async () => {
+  const turns = []
+  for (let more = true; more;) {
+    const page = await ask({ type: "history.get", ...(turns.length ? { before: turns[0].id } : {}) })
+    turns.unshift(...page.turns)
+    more = page.more && page.turns.length > 0
+  }
+  return turns
+}
 const tag = name.replace(/\W+/g, "-")
 
 async function look() {
   for (let tries = 0; !rig.mac.features && tries < 200; tries++) await wait(50)
   check(rig.mac.features, "never connected")
-  const history = await ask({ type: "history.get", limit: 200 })
-  for (const text of expected.said) check(history.turns.some((turn) => turn.text === text), "chat lost: " + text)
+  const history = await chat()
+  for (const text of expected.said) check(history.some((turn) => turn.text === text), "chat lost: " + text)
   const memory = await ask({ type: "memory.list" })
   for (const text of expected.facts) check(memory.facts.some((fact) => fact.text.includes(text)), "memory lost: " + text)
   const tasks = await ask({ type: "tasks.get" }, 15_000)
@@ -78,8 +88,8 @@ async function use() {
   check(rig.services.outbox.length === sent + 1, "sent after a no")
   await me.ask("yes")
   check(rig.services.outbox.length === sent + 1, "a later yes sent what he had turned down")
-  const history = await ask({ type: "history.get", limit: 200 })
-  expected.said = history.turns.map((turn) => turn.text)
+  const history = await chat()
+  expected.said = history.map((turn) => turn.text)
   expected.facts.push(fact)
   for (const [title, done] of [["Buy film " + tag, false], ["Return the drill " + tag, true]]) {
     const made = await ask({ type: "tasks.create", task: { list: "remy", title } }, 15_000)
