@@ -68,6 +68,7 @@ const startAdapter = ({ client, idleExitSeconds, signInHoldMs }) => {
     client,
     server: { stop: async () => true, killNow() {}, exited: new Promise(() => {}) },
     cancelAuthWatch: async () => {},
+    cancelThreadWatch: async () => {},
   };
   let nextId = 1;
   const request = async (method, params = {}) => {

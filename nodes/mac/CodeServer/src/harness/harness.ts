@@ -1,0 +1,530 @@
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
+import { Diffs, changesSize, changesStatus, commit, keptBecause, unmergedCount } from "./changes.ts";
+import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
+import { Git, GitError, engineGit, inside, real } from "./git.ts";
+import { Programs } from "./programs.ts";
+import { inspect, pushRemote, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
+import { fetchBranch, push } from "./push.ts";
+import { State, type Task } from "./state.ts";
+import { Tokens } from "./tokens.ts";
+import { findTools, type Tools } from "./tools.ts";
+import { applyUncommitted, choosePlace, createWorktree, removeWorktree, resolveBase, restoreWorktree, snapshotUncommitted, undoWorktree } from "./worktree.ts";
+
+export interface Plan {
+  readonly projectId: string;
+  readonly root: string;
+  readonly commonDir: string;
+  readonly path: string;
+  readonly branch: string;
+  readonly base: string;
+  readonly baseCommit: string;
+  readonly title: string;
+  readonly lfs: boolean;
+  readonly includeUncommitted: boolean;
+  /** The remote's branch to bring up to date before the task starts from it. */
+  readonly fetch?: string;
+}
+
+export type SetupStage = (stage: "worktree" | "uncommitted", status: "running" | "done" | "skipped" | "failed", detail?: string) => void;
+
+export type ThreadStatus = "idle" | "queued" | "running" | "waiting" | "completed" | "failed" | "stopped";
+
+const TITLE_LENGTH = 60;
+const MAX_BRANCHES = 200;
+const MAX_THREADS = 1_000;
+
+const text = (value: unknown, name: string): string | undefined => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || value.trim() === "" || value.includes("\0")) return fail("invalid", `${name} must be a string.`);
+  return value;
+};
+
+const quoteParameter = (entry: readonly [string, string]) => `'${entry.join("=").replaceAll("'", "'\\''")}'`;
+
+/**
+ * The coding harness (HARNESS.md): the person's repositories, and a worktree and branch per task.
+ * It never writes in his folder. A task's files are the agent's, so Git here runs nothing they name.
+ */
+export class Harness {
+  readonly tools: Tools;
+  private readonly worktrees: string;
+  private readonly git: Git;
+  private readonly state: State;
+  private readonly globalConfig: string;
+  private readonly projects = new Map<string, ProjectInfo>();
+  private readonly inFlight = new Map<string, Promise<Record<string, unknown>>>();
+  private recovered: Promise<void> | undefined;
+  private readonly log: (message: string) => void;
+  private readonly emit: (event: string, params: Record<string, unknown>) => void;
+  private readonly running: (threadId: string) => boolean;
+  private readonly userHome: string | undefined;
+  private readonly baseDir: string;
+  private readonly queues = new Map<string, Promise<unknown>>();
+  private readonly removing = new Set<string>();
+  private readonly diffs = new Diffs();
+  private readonly tokens: Tokens;
+  private readonly engineTools: string;
+
+  constructor(input: {
+    baseDir: string;
+    worktrees: string;
+    userHome: string | undefined;
+    path: string;
+    log: (message: string) => void;
+    emit?: (event: string, params: Record<string, unknown>) => void;
+    redact?: (secret: string) => void;
+    /** A turn is running on this thread, so its files may be changing. */
+    running?: (threadId: string) => boolean;
+  }) {
+    this.log = input.log;
+    this.emit = input.emit ?? (() => {});
+    this.running = input.running ?? (() => false);
+    this.userHome = input.userHome;
+    this.baseDir = input.baseDir;
+    this.tokens = new Tokens({ ask: (params) => this.emit("github.needed", params), redact: input.redact ?? (() => {}) });
+    this.tools = findTools(input.userHome, input.path);
+    mkdirSync(input.worktrees, { recursive: true, mode: 0o700 });
+    this.worktrees = real(input.worktrees);
+    const folder = join(input.baseDir, "harness");
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    this.globalConfig = join(folder, "gitconfig");
+    writeFileSync(this.globalConfig, "", { mode: 0o600 });
+    const programs = new Programs(join(folder, "programs.gitconfig"), this.tools.find("git-lfs"));
+    this.git = new Git({ path: this.tools.path, globalConfig: this.globalConfig, programs, home: input.baseDir });
+    this.state = new State(join(folder, "state.json"));
+    this.engineTools = join(folder, "bin");
+    mkdirSync(this.engineTools, { recursive: true, mode: 0o700 });
+    writeFileSync(join(this.engineTools, "git"), engineGit(this.worktrees, this.tools.find("git")), { mode: 0o700 });
+  }
+
+  /**
+   * What T3, Codex and its commands run with: the person's tools, and Git that starts nothing by
+   * itself. T3's and Codex's own Git stays out of task folders; the agent's commands get the person's.
+   */
+  get environment(): NodeJS.ProcessEnv {
+    return {
+      PATH: `${this.engineTools}${delimiter}${this.tools.path}`,
+      REMY_AGENT_PATH: this.tools.path,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: this.globalConfig,
+      GIT_CONFIG_PARAMETERS: this.git.config.map(quoteParameter).join(" "),
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_LFS_SKIP_SMUDGE: "1",
+    };
+  }
+
+  /** Runs an action once per `commandId`, whether it is repeated now or after a restart. */
+  async once<A extends { readonly result: Record<string, unknown> }>(
+    commandId: unknown,
+    run: () => Promise<A> | A,
+  ): Promise<A | { readonly result: Record<string, unknown> }> {
+    if (typeof commandId !== "string" || commandId === "" || commandId.length > 200) return fail("invalid", "commandId must be a short string.");
+    await this.recover();
+    const known = this.state.command(commandId);
+    if (known) return { result: known };
+    const running = this.inFlight.get(commandId);
+    if (running) return { result: await running };
+    const handled = Promise.resolve().then(run);
+    const result = handled.then((value) => value.result);
+    result.catch(() => {});
+    this.inFlight.set(commandId, result);
+    try {
+      const value = await handled;
+      if (this.state.command(commandId) === undefined) this.state.saveCommand(commandId, value.result);
+      return value;
+    } finally {
+      this.inFlight.delete(commandId);
+    }
+  }
+
+  /** Undoes tasks an earlier helper died while preparing. Nothing ran in them, so nothing is lost. */
+  private recover(): Promise<void> {
+    this.recovered ??= (async () => {
+      for (const task of this.state.tasks) if (!task.launched) await this.abandon(task.threadId);
+    })();
+    return this.recovered;
+  }
+
+  async handle(method: string, params: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
+    switch (method) {
+      case "project.open":
+        return this.open(params);
+      case "project.branches":
+        return this.branches(params);
+      case "tools.list":
+        return { tools: this.tools.list() };
+      case "changes.status":
+        return changesStatus(this.git, this.present(params));
+      case "changes.diff":
+        return this.diff(params);
+      case "changes.commit":
+        return this.alone(params, (task) => this.commit(task, params));
+      case "changes.push":
+        return this.alone(params, async (task) => push(this.git, task, await pushRemote(this.git, task.path), this.tokens));
+      case "workspace.remove":
+        return this.alone(params, (task) => this.remove(task, params.discard === true), true);
+      case "workspace.restore":
+        return this.alone(params, (task) => this.restore(task), true);
+      case "github.token":
+        this.tokens.give(params);
+        return {};
+      default:
+        return undefined;
+    }
+  }
+
+  /**
+   * What the person's own settings say to ignore: often keys and other private files, which must
+   * never come along with his uncommitted work.
+   */
+  private async ignores(root: string): Promise<Ignores> {
+    if (this.userHome === undefined) return [];
+    const his = new Git({ path: this.tools.path, home: this.userHome });
+    const { text, exitCode } = await his.run(root, ["config", "-z", "--path", "--get", "core.excludesFile"], { allow: [1] });
+    return ["-c", `core.excludesFile=${exitCode === 0 ? text.replace(/\0$/, "") : join(this.userHome, ".config", "git", "ignore")}`];
+  }
+
+  // ---- changes
+
+  private known(params: Record<string, unknown>): Task {
+    const task = typeof params.threadId === "string" ? this.state.task(params.threadId) : undefined;
+    return task?.launched ? task : fail("stale", "The code server does not know this thread.");
+  }
+
+  /** A task whose folder is there. */
+  private present(params: Record<string, unknown>): Task {
+    const task = this.known(params);
+    this.folder(task);
+    return task;
+  }
+
+  /** One change at a time to a task's branch and folder. */
+  private async alone<A>(params: Record<string, unknown>, run: (task: Task) => Promise<A>, missing = false): Promise<A> {
+    const { threadId } = missing ? this.known(params) : this.present(params);
+    const before = this.queues.get(threadId);
+    const mine = (async () => {
+      await before?.catch(() => {});
+      return run(missing ? this.known(params) : this.present(params));
+    })();
+    this.queues.set(threadId, mine);
+    try {
+      return await mine;
+    } catch (error) {
+      if (!(error instanceof GitError)) throw error;
+      this.log(error.message);
+      if (/index\.lock|cannot lock ref/i.test(error.stderr)) return fail("busy", "Git is busy in this task. Try again.", { reason: "gitBusy", detail: "Git is busy in this task. Try again in a moment." });
+      return fail("unavailable", "Git couldn't do this.", { reason: "gitFailed", detail: "Git couldn't do this. Nothing was lost." });
+    } finally {
+      if (this.queues.get(threadId) === mine) this.queues.delete(threadId);
+    }
+  }
+
+  private diff(params: Record<string, unknown>) {
+    const offset = params.offset ?? 0;
+    if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) return fail("invalid", "offset must be a position in the diff.");
+    return this.diffs.read(this.git, this.present(params), text(params.path, "path"), offset);
+  }
+
+  private async commit(task: Task, params: Record<string, unknown>) {
+    const message = text(params.message, "message") ?? fail("invalid", "message must be a string.");
+    const { paths } = params;
+    if (paths !== undefined && paths !== null && !(Array.isArray(paths) && paths.length > 0 && paths.every((path) => typeof path === "string" && path !== ""))) {
+      return fail("invalid", "paths must be a list of files.");
+    }
+    const [name, email] = await Promise.all([this.person(task.root, "user.name"), this.person(task.root, "user.email")]);
+    const result = await commit(this.git, task, { message, paths: (paths as string[] | null | undefined) ?? undefined, name, email });
+    void this.announceSize(task.threadId);
+    return result;
+  }
+
+  /** One of the person's own Git settings, as Git reads it in his folder. */
+  private person(root: string, key: string) {
+    return new Git({ path: this.tools.path, home: this.userHome ?? this.baseDir }).ask(existsSync(root) ? root : this.baseDir, ["config", "--get", key]);
+  }
+
+  /** Tells Swift how much a task has changed, when that is known. */
+  async announceSize(threadId: string) {
+    const task = this.state.task(threadId);
+    if (!task?.launched || !existsSync(join(task.path, ".git"))) return;
+    try {
+      this.emit("changes.updated", { threadId, ...(await changesSize(this.git, task)) });
+    } catch (error) {
+      this.log(`changes.updated: ${error instanceof Error ? error.message : "error"}`);
+    }
+  }
+
+  private async remove(task: Task, discard: boolean): Promise<Record<string, unknown>> {
+    const kept = (reason: string, detail: string) => ({ removed: false, branchDeleted: false, kept: { reason, detail } });
+    if (this.running(task.threadId)) return kept("running", "This task is still running. Stop it first.");
+    const there = existsSync(join(task.path, ".git"));
+    if (there && !discard) {
+      const reason = await keptBecause(this.git, task);
+      if (reason) return kept(reason.reason, reason.detail);
+    }
+    if (!there && existsSync(task.path)) return kept("uncommitted", "Git no longer knows this folder. Look inside it, then delete it in Finder.");
+    const tip = await this.git.ask(task.commonDir, ["--git-dir", task.commonDir, "rev-parse", "--verify", "--quiet", `refs/heads/${task.branch}`]);
+    const unmerged = tip === undefined ? 0 : await unmergedCount(this.git, task);
+    if (this.running(task.threadId)) return kept("running", "This task is still running. Stop it first.");
+    this.removing.add(task.threadId);
+    try {
+      // Whatever changed while this looked is his too.
+      const reason = there && !discard ? await keptBecause(this.git, task) : undefined;
+      if (reason) return kept(reason.reason, reason.detail);
+      const branchDeleted = await removeWorktree(this.git, task, unmerged);
+      if (tip !== undefined) this.state.saveTask({ ...task, tip });
+      return { removed: true, branchDeleted };
+    } finally {
+      this.removing.delete(task.threadId);
+    }
+  }
+
+  private async restore(task: Task): Promise<Record<string, unknown>> {
+    if (!existsSync(join(task.path, ".git"))) {
+      if (existsSync(task.path)) return refuse("folderInTheWay", "Something else is where this task's folder was. Move it away first.");
+      if (!existsSync(task.commonDir)) return refuse("notFound", "The project this task came from isn't there any more.");
+      const detail = await restoreWorktree(this.git, { ...task, lfs: this.tools.find("git-lfs") !== undefined && task.lfs === true }, task.tip ?? task.baseCommit);
+      void this.announceSize(task.threadId);
+      return { path: task.path, branch: task.branch, ...(detail === undefined ? {} : { detail }) };
+    }
+    return { path: task.path, branch: task.branch };
+  }
+
+  // ---- projects
+
+  private async open(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (!this.tools.find("git")) return refuse("gitMissing", "Git isn't installed on this Mac. Install Apple's command line tools, then try again.");
+    let project: ProjectInfo;
+    try {
+      project = await inspect(this.git, params.path, (id) => this.state.setup(id), () => this.tools.find("git-lfs") !== undefined, (root) => this.ignores(root));
+    } catch (error) {
+      if (!(error instanceof GitError)) throw error;
+      this.log(`project.open: ${error.message}`);
+      return refuse("unreadableRepository", "Git can't read this repository. Open it in Terminal and run git status to see why.");
+    }
+    if (inside(project.root, this.worktrees)) return refuse("taskWorktree", "This folder belongs to one of Remy's own tasks. Choose the project it came from.");
+    this.projects.set(project.projectId, project);
+    const { commonDir: _, ...shown } = project;
+    return shown;
+  }
+
+  private project(projectId: unknown): ProjectInfo {
+    const project = typeof projectId === "string" ? this.projects.get(projectId) : undefined;
+    return project ?? fail("stale", "Open this project first.", { reason: "projectClosed", detail: "This project isn't open. Open it again." });
+  }
+
+  private async branches(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const project = this.project(params.projectId);
+    const query = text(params.query, "query")?.toLowerCase();
+    const [current, refs] = await Promise.all([
+      this.git.ask(project.root, ["symbolic-ref", "--quiet", "--short", "HEAD"]),
+      this.git.run(project.root, ["for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/heads", "refs/remotes"]),
+    ]);
+    const branches = refs.text
+      .split("\n")
+      .filter((ref) => ref !== "" && !/^refs\/remotes\/[^/]+\/HEAD$/.test(ref))
+      .map((ref) => ({ remote: ref.startsWith("refs/remotes/"), name: ref.replace(/^refs\/(?:heads|remotes)\//, "") }))
+      .filter(({ name }) => query === undefined || name.toLowerCase().includes(query))
+      .map(({ name, remote }) => ({ name, remote, current: !remote && name === current, default: !remote && name === project.defaultBranch }));
+    branches.sort((a, b) => Number(b.current) - Number(a.current) || Number(b.default) - Number(a.default) || Number(a.remote) - Number(b.remote));
+    return { branches: branches.slice(0, MAX_BRANCHES) };
+  }
+
+  // ---- tasks
+
+  /** Checks everything a new task needs before anything is made. */
+  async plan(workspace: unknown, prompt: string, titled: unknown): Promise<Plan> {
+    await this.recover();
+    if (typeof workspace !== "object" || workspace === null || Array.isArray(workspace)) return fail("invalid", "workspace must be an object.");
+    const wanted = workspace as Record<string, unknown>;
+    const project = this.project(wanted.projectId);
+    if (!existsSync(project.root)) return refuse("notFound", "That folder isn't there any more.");
+    const title = (text(titled, "title") ?? prompt.split("\n").find((line) => line.trim())?.trim() ?? "Task").slice(0, TITLE_LENGTH).trim();
+    const fromOrigin = wanted.startFromOrigin === true;
+    const named = text(wanted.base, "workspace.base") ?? (fromOrigin ? project.defaultBranch : undefined);
+    const remoteBranch = fromOrigin ? named?.replace(/^origin\//, "") : undefined;
+    const { base, commit } = await resolveBase(this.git, project.root, remoteBranch === undefined ? named : `origin/${remoteBranch}`);
+    const includeUncommitted = wanted.includeUncommitted === true;
+    if (includeUncommitted && commit !== (await this.git.line(project.root, ["rev-parse", "HEAD"]))) {
+      return refuse("uncommittedNeedsCurrent", "Your uncommitted changes can only come along when the task starts from the commit you have open.");
+    }
+    const place = await choosePlace(this.git, { root: project.root, projectId: project.projectId, worktrees: this.worktrees, title });
+    return {
+      ...place,
+      projectId: project.projectId,
+      root: project.root,
+      commonDir: project.commonDir,
+      base,
+      baseCommit: commit,
+      title,
+      lfs: project.lfs === "ready",
+      includeUncommitted,
+      // His uncommitted work fits only the commit he has open, so that one stays.
+      ...(remoteBranch === undefined || includeUncommitted ? {} : { fetch: remoteBranch }),
+    };
+  }
+
+  /** Remembers a task before its worktree exists, so a helper that dies meanwhile can undo it. */
+  begin(
+    plan: Plan,
+    input: { threadId: string; turnId: string; commandId: string | undefined; mode: TurnMode; model: string; effort: string | undefined },
+  ) {
+    const now = new Date().toISOString();
+    this.state.saveTask({
+      threadId: input.threadId,
+      projectId: plan.projectId,
+      root: plan.root,
+      commonDir: plan.commonDir,
+      path: plan.path,
+      branch: plan.branch,
+      base: plan.base,
+      baseCommit: plan.baseCommit,
+      title: plan.title,
+      createdAt: now,
+      updatedAt: now,
+      turnId: input.turnId,
+      firstTurnId: input.turnId,
+      mode: input.mode,
+      model: input.model,
+      launched: false,
+      lfs: plan.lfs,
+      ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
+      ...(input.effort === undefined ? {} : { effort: input.effort }),
+    });
+  }
+
+  /** The newest commit of the branch a task starts from. Undefined when the remote can't be asked. */
+  private async freshBase(plan: Plan, branch: string, signal: AbortSignal): Promise<string | undefined> {
+    const stopped = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new Error("Stopped.")), { once: true }));
+    stopped.catch(() => {});
+    try {
+      const remote = await pushRemote(this.git, plan.root);
+      if (!remote) return undefined;
+      return await Promise.race([fetchBranch(this.git, plan.root, remote, branch, this.tokens, signal), stopped]);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      this.log(`fetch: ${error instanceof Error ? error.message : "error"}`);
+      return undefined;
+    }
+  }
+
+  /** Makes the worktree and brings uncommitted work along, reporting each stage. Returns the commit it starts from. */
+  async build(plan: Plan, signal: AbortSignal, stage: SetupStage): Promise<string> {
+    let at: "worktree" | "uncommitted" = "worktree";
+    try {
+      stage("worktree", "running");
+      // Read his folder at once: the copy is of the moment he asked.
+      const snapshot = plan.includeUncommitted ? this.ignores(plan.root).then((ignores) => snapshotUncommitted(this.git, plan.root, ignores, signal)) : undefined;
+      snapshot?.catch(() => {});
+      const fresh = plan.fetch === undefined ? undefined : await this.freshBase(plan, plan.fetch, signal);
+      const commit = fresh ?? plan.baseCommit;
+      const task = this.state.tasks.find(({ path }) => path === plan.path);
+      if (task && commit !== task.baseCommit) this.state.saveTask({ ...task, baseCommit: commit });
+      const incomplete = await createWorktree(this.git, { ...plan, commit, signal });
+      const stale = plan.fetch !== undefined && fresh === undefined ? "The remote couldn't be reached, so this started from the last copy fetched from it." : undefined;
+      const notes = [stale, incomplete].filter((note) => note !== undefined).join(" ");
+      stage("worktree", "done", notes || undefined);
+      if (!snapshot) return commit;
+      at = "uncommitted";
+      stage("uncommitted", "running");
+      const tree = await snapshot;
+      if (tree === undefined) {
+        stage("uncommitted", "skipped", "There was nothing uncommitted.");
+        return commit;
+      }
+      await applyUncommitted(this.git, plan.path, tree, signal);
+      stage("uncommitted", "done");
+      return commit;
+    } catch (error) {
+      if (error instanceof GitError) this.log(`${at}: ${error.message}`);
+      stage(at, "failed", signal.aborted ? "Stopped." : failureOf(at, error));
+      throw error;
+    }
+  }
+
+  /** Removes a task nothing ever ran in, with its worktree and branch. */
+  async abandon(threadId: string) {
+    const task = this.state.task(threadId);
+    if (!task || task.launched) return;
+    try {
+      if (existsSync(task.root)) await undoWorktree(this.git, { ...task, commit: task.baseCommit });
+    } catch (error) {
+      return this.log(`undo failed: ${error instanceof Error ? error.message : "error"}`);
+    }
+    this.state.dropTask(threadId);
+  }
+
+  update(threadId: string, change: { readonly launched?: true; readonly outcome?: TurnOutcome }) {
+    const task = this.state.task(threadId);
+    if (task) this.state.saveTask({ ...task, ...change, updatedAt: new Date().toISOString() });
+  }
+
+  /** A new turn began, so how the last one ended no longer describes the task. */
+  resumed(threadId: string, change: { turnId: string; mode: TurnMode; model: string; effort: string | undefined }) {
+    const task = this.state.task(threadId);
+    if (!task) return;
+    const { outcome: _, effort: __, ...kept } = task;
+    const { effort, ...rest } = change;
+    this.state.saveTask({ ...kept, ...rest, ...(effort === undefined ? {} : { effort }), updatedAt: new Date().toISOString() });
+  }
+
+  task(threadId: string): Task | undefined {
+    return this.state.task(threadId);
+  }
+
+  /** Where a task's next turn runs. */
+  folder(task: Task): string {
+    if (this.removing.has(task.threadId)) return fail("busy", "This task's folder is being removed.", { reason: "removing", detail: "This task's folder is being removed." });
+    if (existsSync(join(task.path, ".git"))) return task.path;
+    return fail("stale", "This task's folder is gone.", { reason: "workspaceMissing", detail: "This task's folder is gone. Restore it to go on." });
+  }
+
+  checkForgettable(threadId: string) {
+    const task = this.state.task(threadId);
+    if (task && existsSync(task.path)) fail("busy", "Remove this task's folder first.", { reason: "workspaceKept", detail: "Remove this task's folder first." });
+  }
+
+  forget(threadId: string) {
+    this.state.dropTask(threadId);
+  }
+
+  async threads(params: Record<string, unknown>, live: (threadId: string) => { status: ThreadStatus; turnId: string } | undefined) {
+    await this.recover();
+    const projectId = text(params.projectId, "projectId");
+    const tasks = this.state.tasks
+      .filter((task) => projectId === undefined || task.projectId === projectId)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return {
+      more: tasks.length > MAX_THREADS,
+      threads: tasks.slice(0, MAX_THREADS).map((task) => {
+        const now = live(task.threadId);
+        return {
+          threadId: task.threadId,
+          projectId: task.projectId,
+          title: task.title,
+          status: now?.status ?? ended(task.outcome),
+          branch: task.branch,
+          base: task.base,
+          path: task.path,
+          model: task.model,
+          ...(task.effort === undefined ? {} : { effort: task.effort }),
+          mode: task.mode,
+          createdAt: task.createdAt,
+          updatedAt: task.updatedAt,
+          workspaceMissing: task.launched && !existsSync(join(task.path, ".git")),
+          ...(now === undefined ? {} : { turnId: now.turnId }),
+        };
+      }),
+    };
+  }
+}
+
+const failureOf = (at: "worktree" | "uncommitted", error: unknown): string => {
+  if (error instanceof ProtocolError) return error.message;
+  if (error instanceof GitError && /No space left/i.test(error.stderr)) return "There isn't enough free space on this Mac for a copy of the project.";
+  return at === "worktree" ? "Git couldn't make a folder for this task." : "Your uncommitted changes couldn't be copied.";
+};
+
+/** Without an outcome the helper died in the middle of the turn, which stopped it. */
+const ended = (outcome: TurnOutcome | undefined): ThreadStatus =>
+  outcome === "completed" ? "completed" : outcome === undefined || outcome === "stopped" ? "stopped" : "failed";

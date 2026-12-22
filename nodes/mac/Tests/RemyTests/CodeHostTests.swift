@@ -192,12 +192,37 @@ final class CodeHostTests: XCTestCase {
         try host.attach(to: WKWebView(), account: owner)
         XCTAssertTrue(CodeHost.allowedWhileKept(.refresh))
         XCTAssertTrue(CodeHost.allowedWhileKept(.stop(threadId: "t")))
+        XCTAssertTrue(CodeHost.allowedWhileKept(.stopAll))
         XCTAssertFalse(CodeHost.allowedWhileKept(.chooseFolder))
         XCTAssertFalse(CodeHost.allowedWhileKept(.mode(folderId: "f", mode: .ask)))
         XCTAssertFalse(CodeHost.allowedWhileKept(.send(folderId: "f", threadId: nil, text: "x", context: nil)))
         XCTAssertFalse(CodeHost.allowedWhileKept(.answer(threadId: "t", approvalId: "a", allow: true)))
         XCTAssertFalse(CodeHost.allowedWhileKept(.review(threadId: "t")))
         XCTAssertFalse(CodeHost.allowedWhileKept(.forget(threadId: "t")))
+        await stops(host)
+    }
+
+    @MainActor func testStopEverythingStopsCodeAndOffersAnotherTryUntilConfirmed() async throws {
+        let (window, tally, directory) = try staged(0)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let nothing = await window.stopCode()
+        XCTAssertTrue(nothing, "with no Code open there is nothing to stop")
+        let host = window.codeHost
+        let page = WKWebView()
+        let owner = UUID()
+        try host.attach(to: page, account: owner)
+        var answers = [false, false, true]
+        host.stopAll = { _ in answers.removeFirst() }
+        tally.retry = true
+        let stopped = await window.stopCode()
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(tally.retries, 2)
+        XCTAssertTrue(host.serves(owner, on: page), "Code stays open")
+        answers = [false]
+        tally.retry = false
+        let declined = await window.stopCode()
+        XCTAssertFalse(declined, "a Stop that wasn't confirmed is never reported as done")
+        XCTAssertEqual(tally.closes, 0)
         await stops(host)
     }
 

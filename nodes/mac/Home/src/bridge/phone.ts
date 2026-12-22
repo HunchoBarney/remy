@@ -121,6 +121,11 @@ export class PhoneLine {
     return this.ask({ type: "phone.call.answer", call: call.id, yes, ...(call.action ? { action: call.action } : {}), ...(yes && consent ? { consent: true as const } : {}) }, `call-${call.id}`, call.id)
   }
 
+  /** Tells Remy this call is on screen, which starts the countdown to one that dials by itself. */
+  shown(call: string) {
+    return this.ask({ type: "phone.call.shown", call }, `shown-${call}`, call)
+  }
+
   stop(call: string) {
     return this.ask({ type: "phone.call.stop", call }, `call-${call}`, call)
   }

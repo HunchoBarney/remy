@@ -1728,6 +1728,24 @@ export const layerInProcessMcpServer = McpServer.middleware<{
   { global: true },
 ).pipe(Layer.provideMerge(McpServer.McpServer.layer));
 
+/**
+ * Holds every caller to the policy's `limits.agentTools`. A tool it leaves out is unlisted and
+ * calls to it fail as unknown, including calls made through `tool_call`. Anything else the server
+ * offers, such as events, is not a tool the policy named, so it is refused too.
+ */
+const layerAgentToolLimit = McpServer.visibility(
+  Effect.map(ServerSettings.ServerSettingsService, ({ managedPolicy }) => {
+    const agentTools = managedPolicy?.limits?.agentTools;
+    const allowed = agentTools === undefined ? undefined : new Set(agentTools);
+    return ({ method, target }: McpServer.MiddlewareOptions) =>
+      Effect.succeed(
+        allowed === undefined ||
+          ((method === "tools/list" || method === "tools/call") && allowed.has(target)),
+      );
+  }),
+  { global: true },
+);
+
 export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE, RR>) =>
   McpServer.layerHttp({
     name: REMY_PRODUCT_NAME,
@@ -1735,7 +1753,7 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     path: MCP_HTTP_PATH,
     protocols: mcpProtocols,
     allowSessionTermination: true,
-    registrations,
+    registrations: Layer.merge(registrations, layerAgentToolLimit),
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */

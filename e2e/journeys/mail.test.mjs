@@ -20,7 +20,7 @@ test("opening an email shows all of it", async () => {
   await me.page.keyboard.press("Escape")
 })
 
-test("an email that asks for an answer can be answered where it is read", { todo: "The reply box waits for the model to say a reply is expected, and for the Mac app the model is never asked" }, async () => {
+test("an email that asks for an answer can be answered where it is read", async () => {
   await me.page.getByRole("button", { name: /^Dana Wu: Contract/ }).first().click()
   try {
     const card = me.page.getByRole("dialog")
@@ -31,8 +31,14 @@ test("an email that asks for an answer can be answered where it is read", { todo
   } finally { await me.page.keyboard.press("Escape") }
 })
 
-test("people in Slack are shown by name, never by id", { todo: "Inbox rows end in the raw Slack user id" }, async () => {
+test("people in Slack are shown by name, never by id", async () => {
   assert.doesNotMatch(await me.text(), /\bU0[A-Z0-9]+\b/)
+})
+
+test("someone who needs an answer comes before someone who only shared photos", async () => {
+  const text = await me.text()
+  assert.ok(text.indexOf("Contract redlines, need your OK") >= 0)
+  assert.ok(text.indexOf("Contract redlines, need your OK") < text.indexOf("Photos from Tahoe"))
 })
 
 test("search finds an email", { todo: "Search covers memory, chats, contacts and the short Inbox list, not mail" }, async () => {
@@ -43,7 +49,7 @@ test("search finds an email", { todo: "Search covers memory, chats, contacts and
   } finally { await me.page.keyboard.press("Escape"); await me.page.keyboard.press("Escape") }
 })
 
-test("an email answered through Chat leaves the Inbox", { todo: "The answered email stays under Waiting on you" }, async () => {
+test("an email answered through Chat leaves the Inbox", async () => {
   const row = me.page.getByRole("button", { name: /^Jordan Lee: Dinner/ }).first()
   await row.waitFor()
   await me.go("Chat")
@@ -61,13 +67,13 @@ test("Activity says what Remy did without internal ids", { todo: "A sent reply i
   assert.doesNotMatch(await me.page.getByRole("main").innerText(), /thread id|[0-9a-f]{16}/)
 })
 
-test("a new email shows up within a minute", { todo: "Each app's list is reused for an hour" }, async () => {
+test("a new email shows up within a minute", async () => {
   await me.go("Inbox")
   rig.services.deliver({ from: "Priya Shah <priya.shah@acme.co>", subject: "Can you join the board call at 4 tomorrow?", body: "Sam, can you join? I need a yes or no today.\n\nPriya" })
   await me.sees(/board call at 4/, 60_000)
 })
 
-test("a new email is there after quitting and opening Remy again", { todo: "The hour-old list survives a restart" }, async () => {
+test("a new email is there after quitting and opening Remy again", async () => {
   await rig.restart()
   await me.reopen()
   await me.go("Inbox")

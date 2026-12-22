@@ -1,9 +1,9 @@
 import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
 import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
-import NumberFlow from "@number-flow/react"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
 import { BookUser, Bot, CalendarDays, CodeXml, Inbox, ListChecks, History, House, MessageCircle, MonitorSmartphone, NotebookText, PanelLeft, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
+import { Rolling } from "@/components/number"
 import { Button } from "@/components/ui/button"
 import { ContactSearch } from "@/components/contact-search"
 import { PaletteGroup } from "@/components/palette-group"
@@ -11,51 +11,46 @@ import { Kbd } from "@/components/ui/kbd"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { RemyMark } from "@/components/remy-mark"
 import { retryableLazy, ViewBoundary } from "@/components/view-boundary"
+import { later, loadAfterHome } from "@/components/later"
 import { StatusLine, StatusMark } from "@/components/status-line"
 import { BrokenApps, OfflineNotice } from "@/components/connection-notice"
-import { ConnectionProgress } from "@/components/app-browser"
+import { ConnectionProgress } from "@/components/connection-progress"
 import { LiveCalls } from "@/components/live-calls"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Home } from "@/views/home"
-import { Inbox as InboxView } from "@/views/inbox"
 import { inboxItems } from "@/lib/inbox"
-import { Chat } from "@/views/chat"
-import { Activity } from "@/views/activity"
 import type { SettingsSection } from "@/views/settings"
-import { FeedbackDialog } from "@/components/feedback"
-import { DetailHost } from "@/components/details"
-import { PlanEvents } from "@/components/plan-sheet"
 import { HomeDither } from "@/components/home-dither"
 import { useDither } from "@/lib/dither"
+import { useMailCheck } from "@/hooks/use-mail-check"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
+import { codeClient } from "@/bridge/code"
 import { acknowledgeNativeView } from "@/bridge/native"
 import type { Turn } from "@/bridge/types"
 import { openDetail } from "@/lib/detail"
 import { matchingNotes, noteTitle, useNotebook } from "@/bridge/notes"
 
-/** Views first paint never needs load on their own, then once the page is idle, so opening one never waits. */
-const later = {
-  calendar: () => import("@/views/calendar").then((m) => ({ default: m.CalendarView })),
-  devices: () => import("@/views/devices").then((m) => ({ default: m.DevicesView })),
-  memory: () => import("@/views/notes").then((m) => ({ default: m.NotesView })),
-  tasks: () => import("@/views/tasks").then((m) => ({ default: m.Tasks })),
-  settings: () => import("@/views/settings").then((m) => ({ default: m.SettingsView })),
-}
-const CalendarView = retryableLazy(later.calendar)
-const DevicesView = retryableLazy(later.devices)
-const Tasks = retryableLazy(later.tasks)
-const SettingsView = retryableLazy(later.settings)
+/** First paint is Home and this frame. Everything else loads right after it, in this order, so opening one never waits. */
+const ChatView = retryableLazy<{ openCode: () => void; target?: { id: string } }>(() => import("@/views/chat").then((m) => ({ default: m.Chat })))
+const DetailHost = later(() => import("@/components/details").then((m) => m.DetailHost))
+const InboxView = retryableLazy<{ onChat: () => void }>(() => import("@/views/inbox").then((m) => ({ default: m.Inbox })))
+const CalendarView = retryableLazy<object>(() => import("@/views/calendar").then((m) => ({ default: m.CalendarView })))
+const Tasks = retryableLazy<object>(() => import("@/views/tasks").then((m) => ({ default: m.Tasks })))
 const notes = Object.values(import.meta.glob<{ NotesView: ComponentType<{ openCode?: () => void; target?: { id: string } }> }>("./views/notes.tsx")).at(0)
 const code = Object.values(import.meta.glob<{ CodeView: ComponentType }>("./views/code.tsx")).at(0)
 const bots = Object.values(import.meta.glob<{ BotsView: ComponentType<{ openCode: () => void; openChat: () => void }> }>("./views/bots.tsx")).at(0)
 const contacts = Object.values(import.meta.glob<{ ContactsView: ComponentType }>("./views/contacts.tsx")).at(0)
-const Memory = retryableLazy<{ openCode?: () => void; target?: { id: string } }>(notes ? async () => ({ default: (await notes()).NotesView }) : later.memory)
+const Memory = notes && retryableLazy(async () => ({ default: (await notes()).NotesView }))
 const Code = code && retryableLazy(async () => ({ default: (await code()).CodeView }))
 const Bots = bots && retryableLazy(async () => ({ default: (await bots()).BotsView }))
 const Contacts = contacts && retryableLazy(async () => ({ default: (await contacts()).ContactsView }))
-const ChatView: ComponentType<{ openCode: () => void; target?: { id: string } }> = Chat
+const Activity = retryableLazy<object>(() => import("@/views/activity").then((m) => ({ default: m.Activity })))
+const DevicesView = retryableLazy<object>(() => import("@/views/devices").then((m) => ({ default: m.DevicesView })))
+const SettingsView = retryableLazy<{ section?: SettingsSection; go: (view: View) => void }>(() => import("@/views/settings").then((m) => ({ default: m.SettingsView })))
+const PlanEvents = later(() => import("@/components/plan-sheet").then((m) => m.PlanEvents))
+const FeedbackDialog = later(() => import("@/components/feedback").then((m) => m.FeedbackDialog))
 
 export type View = "home" | "calendar" | "tasks" | "inbox" | "chat" | "code" | "bots" | "contacts" | "devices" | "memory" | "activity" | "settings"
 
@@ -190,7 +185,7 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
               {view === v && <span className="nav-pill absolute inset-0 rounded-lg bg-sidebar-accent" />}
               <Icon className="relative size-4 shrink-0" strokeWidth={1.75} />
               <motion.span {...label} className="relative flex-1 text-left whitespace-nowrap">{name}</motion.span>
-              {count ? <motion.span {...label} className="relative text-[11px] text-muted-foreground tabular"><NumberFlow value={count} /></motion.span> : null}
+              {count ? <motion.span {...label} className="relative text-[11px] text-muted-foreground tabular"><Rolling value={count} /></motion.span> : null}
               {count ? <motion.span initial={false} animate={{ opacity: collapsed ? 1 : 0, scale: collapsed ? 1 : 0.5 }} transition={collapsed ? m.show : m.hide} className="absolute top-[7px] left-[25px] size-[7px] rounded-full bg-coral shadow-[0_0_0_1.5px_var(--sidebar)]" aria-hidden /> : null}
             </button>
           )
@@ -280,15 +275,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
     return () => trigger?.focus({ preventScroll: true })
   }, [overlay, root])
 
-  useEffect(() => {
-    const load = () => Object.values(later).forEach((view) => void view().catch(() => {}))
-    if (window.requestIdleCallback) {
-      const idle = window.requestIdleCallback(load, { timeout: 3000 })
-      return () => window.cancelIdleCallback(idle)
-    }
-    const timer = setTimeout(load, 2000)
-    return () => clearTimeout(timer)
-  }, [])
+  useEffect(loadAfterHome, [])
 
   useLayoutEffect(() => {
     if (!native) return
@@ -326,6 +313,8 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [sidebar, palette])
+
+  useMailCheck()
 
   useEffect(() => {
     const onFocus = () => { client.checkConnections(); client.refreshFeed() }
@@ -403,14 +392,14 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
               {view === "home" && <Home preview={native ? undefined : dayPreview} go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
               {view === "calendar" && <Suspense><CalendarView /></Suspense>}
               {view === "tasks" && <Suspense><Tasks /></Suspense>}
-              {view === "inbox" && <InboxView onChat={() => setView("chat")} />}
-              {view === "chat" && <ChatView openCode={openCode} target={chatTarget} />}
+              {view === "inbox" && <Suspense><InboxView onChat={() => setView("chat")} /></Suspense>}
+              {view === "chat" && <Suspense><ChatView openCode={openCode} target={chatTarget} /></Suspense>}
               {view === "code" && <Suspense>{Code ? <Code /> : unavailable}</Suspense>}
               {view === "bots" && <Suspense>{Bots ? <Bots openCode={openCode} openChat={() => setView("chat")} /> : unavailable}</Suspense>}
               {view === "contacts" && <Suspense>{Contacts ? <Contacts /> : unavailable}</Suspense>}
               {view === "devices" && <Suspense><DevicesView /></Suspense>}
-              {view === "memory" && <Suspense><Memory openCode={openCode} target={memoryTarget} /></Suspense>}
-              {view === "activity" && <Activity />}
+              {view === "memory" && <Suspense>{Memory ? <Memory openCode={openCode} target={memoryTarget} /> : unavailable}</Suspense>}
+              {view === "activity" && <Suspense><Activity /></Suspense>}
               {view === "settings" && <Suspense><SettingsView key={settingsOpen.n} section={settingsOpen.section} go={setView} /></Suspense>}
               </ViewBoundary>
             </div>
@@ -467,7 +456,10 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
           )}
           <CommandGroup heading="Actions">
             {!appOnly && <CommandItem value="Talk to Remy" disabled={paused || settings?.wake?.on === false} onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>}
-            <CommandItem value="Stop everything" onSelect={() => run(() => { void client.stopRun().then((ok) => { if (ok) toast("Stopped everything Remy was doing") }) })}>Stop everything</CommandItem>
+            <CommandItem value="Stop everything" onSelect={() => run(() => {
+              const stopped = Promise.allSettled([client.stopRun(), codeClient.send({ type: "stopAll" })])
+              import("@/lib/stop-everything").then((m) => m.sayStopped(toast, client, codeClient, stopped)).catch(() => toast.error("Remy couldn’t confirm everything stopped"))
+            })}>Stop everything</CommandItem>
             <CommandItem value={learning ? "Pause learning" : "Resume learning"} onSelect={() => run(() => client.send({ type: "memory.learning", on: !learning }, "learning"))}>{learning ? "Pause learning" : "Resume learning"}</CommandItem>
             <CommandItem value="Send feedback" onSelect={() => run(() => setFeedback(true))}>Send feedback</CommandItem>
             <CommandItem value="Toggle appearance dark light" onSelect={() => run(() => setTheme(resolvedTheme === "dark" ? "light" : "dark"))}>Switch to {resolvedTheme === "dark" ? "light" : "dark"} appearance</CommandItem>

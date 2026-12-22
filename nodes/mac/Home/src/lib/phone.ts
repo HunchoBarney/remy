@@ -41,7 +41,7 @@ export const onLine = (call: PhoneCall) => call.state === "dialing" || call.stat
 
 /** Who a call was with. A caller who never proved the PIN isn't him, so only their number is shown. */
 export const callTitle = (call: PhoneCall) =>
-  call.outcome === "wrong_pin" || (call.direction === "in" && call.outcome === "refused") ? `Call from ${showNumber(call.number)}` : call.kind !== "you" ? call.who : call.direction === "in" ? "You called Remy" : "Remy called you"
+  call.direction === "in" && (call.outcome === "wrong_pin" || call.outcome === "refused") ? `Call from ${showNumber(call.number)}` : call.kind !== "you" ? call.who : call.direction === "in" ? "You called Remy" : "Remy called you"
 
 const outcomes: Record<PhoneOutcome, string> = {
   answered: "Answered",

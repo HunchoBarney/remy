@@ -2,7 +2,7 @@
 // T3 server and a fake `codex` that replays T3's recorded Codex transcripts.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -81,14 +81,14 @@ const helperEnv = (scratch, extra) => ({
   ...extra,
 });
 
-export const startHelper = (scratch, { idleExitSeconds = 0, args = [], env = {} } = {}) => {
+export const startHelper = (scratch, { idleExitSeconds = 0, args = [], env = {}, server = serverEntry } = {}) => {
   const child = spawn(
     process.execPath,
     [
       adapterBundle,
       "--base-dir", scratch.base,
       "--allowed-root", scratch.roots,
-      "--server-entry", serverEntry,
+      "--server-entry", server,
       "--idle-exit-seconds", String(idleExitSeconds),
       ...args,
     ],
@@ -154,6 +154,60 @@ export const startHelper = (scratch, { idleExitSeconds = 0, args = [], env = {} 
     helper.waitFor((line) => line.event === name && filter(line.params), `event ${name}`, timeoutMs);
   helper.turnLines = (turnId) => helper.lines.filter((line) => line.params?.turnId === turnId);
   return helper;
+};
+
+/**
+ * The built T3 server with its built-in policy naming `agentTools`, which the shipped one leaves
+ * empty: a copy in the scratch folder, for testing the rules that must hold once a tool is allowed.
+ */
+export const serverAllowing = (scratch, agentTools) => {
+  const copy = join(scratch.root, "server");
+  const dist = dirname(serverEntry);
+  mkdirSync(copy);
+  symlinkSync(join(dist, "../node_modules"), join(scratch.root, "node_modules"));
+  cpSync(dist, join(copy, "dist"), { recursive: true, filter: (file) => !file.endsWith(".map") });
+  cpSync(join(dist, "../package.json"), join(copy, "package.json"));
+  const entry = join(copy, "dist");
+  const policies = readdirSync(entry).filter((name) => /^ManagedPolicy-.*\.mjs$/.test(name));
+  let changed = 0;
+  for (const name of policies) {
+    const file = join(entry, name);
+    const text = readFileSync(file, "utf8");
+    const allowed = text.replace(/\bagentTools:\[\]/, `agentTools:${JSON.stringify(agentTools)}`);
+    if (allowed === text) continue;
+    writeFileSync(file, allowed);
+    changed++;
+  }
+  if (changed !== 1) throw new Error("the built server's policy no longer has one empty agentTools list");
+  return join(entry, "bin.mjs");
+};
+
+/** The T3 MCP access Codex was given with its first thread, as a client bound to it; undefined when none. */
+export const agentTools = async (scratch) => {
+  const start = codexFrames(scratch).find((entry) => entry.direction === "in" && entry.frame.method === "thread/start");
+  const server = start.frame.params.config["mcp_servers.t3-code"];
+  if (!server) return undefined;
+  let session;
+  const send = async (method, params) => {
+    const response = await fetch(server.url, {
+      method: "POST",
+      headers: {
+        ...server.http_headers,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(session ? { "mcp-session-id": session, "mcp-protocol-version": "2025-06-18" } : {}),
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    session ??= response.headers.get("mcp-session-id");
+    const text = await response.text();
+    return JSON.parse(text.startsWith("{") ? text : text.split("\n").findLast((line) => line.startsWith("data:")).slice(5));
+  };
+  await send("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex", version: "1" } });
+  return {
+    list: async () => (await send("tools/list", {})).result.tools.map((tool) => tool.name),
+    call: (name, args) => send("tools/call", { name, arguments: args }),
+  };
 };
 
 /** `rootPid` and every process descended from it, from `ps`. */

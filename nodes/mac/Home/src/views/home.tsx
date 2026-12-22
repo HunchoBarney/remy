@@ -9,7 +9,8 @@ import { TextShimmer } from "@/components/ui/text-shimmer"
 import { Composer } from "@/components/composer"
 import { Section } from "@/components/cards"
 import { NextEvent, useNextEvent } from "@/components/next-up"
-import Counter from "@/vendor/react-bits/Counter"
+import type { CounterProps } from "@/vendor/react-bits/Counter"
+import { later } from "@/components/later"
 import { needsEmail } from "@/components/needs-you"
 import { HomeStream } from "./home-stream"
 import { WeatherChip } from "@/components/weather"
@@ -30,6 +31,8 @@ import { spring, useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import type { View } from "@/shell"
 import "./home.css"
+
+const Counter = later<CounterProps & { value: number }>(() => import("@/vendor/react-bits/Counter").then((m) => m.default), ({ value }) => value)
 
 export function useUndo() {
   const client = useClient()

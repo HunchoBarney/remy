@@ -1,10 +1,11 @@
-import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { AnimatePresence, motion, useIsPresent } from "motion/react"
 import { ArrowUpRight, Check, ListPlus, Phone, TriangleAlert } from "lucide-react"
 import type { PhoneCall, PhoneQuestion, PhoneRequest } from "@/bridge/types"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
+import { useShown } from "@/hooks/use-awake"
 import { usePhone, useSecond } from "@/hooks/use-phone"
 import { cardRef } from "@/lib/card-apply"
 import { morphId, openDetail } from "@/lib/detail"
@@ -144,7 +145,18 @@ const dots = { asking: "bg-coral", starting: "bg-coral", dialing: "bg-amber-500"
 
 export const callWho = (call: PhoneCall) => (call.kind === "you" ? "You" : call.who)
 
-/** What he can do about a call that isn't over: answer its question, say yes, cancel or hang up. */
+/** What Remy may ask and tell them, so his yes covers the whole call. */
+export function CallPlan({ call }: { call: PhoneCall }) {
+  const plan = [["To find out", call.find_out], ["May tell them", call.may_share]].filter(([, text]) => text)
+  if (!plan.length) return null
+  return (
+    <dl className="mt-1.5 space-y-1 text-small text-muted-foreground">
+      {plan.map(([label, text]) => <div key={label}><dt className="inline font-medium">{label}: </dt><dd className="inline whitespace-pre-line wrap-anywhere"><bdi>{text}</bdi></dd></div>)}
+    </dl>
+  )
+}
+
+/** What he can do about a call that isn't over: answer its question, say yes, cancel or hang up. It sits under the call's own details, so it also tells Remy when he can see them. */
 export function CallActions({ call, now }: { call: PhoneCall; now: number }) {
   const { line, busy, errors, ready, paused } = usePhone()
   const [pressed, setPressed] = useState<"yes" | "no" | "stop">()
@@ -154,6 +166,9 @@ export function CallActions({ call, now }: { call: PhoneCall; now: number }) {
   const working = busy[target]
   const waiting = call.state === "asking" || call.state === "starting"
   const consent = waiting && call.consent === "needed"
+  const visible = useShown()
+  const unseen = visible && ready && !paused && call.state === "starting" && !call.starts_at
+  useEffect(() => { if (unseen) void line.shown(call.id) }, [unseen, line, call.id])
   const answer = (yes: boolean) => {
     setPressed(yes ? "yes" : "no")
     void line.answer(call, yes, consent && ticked === shown)
@@ -194,7 +209,7 @@ export function CallCard({ call, now }: { call: PhoneCall; now: number }) {
   const { line } = usePhone()
   const left = call.state === "starting" && call.starts_at ? call.starts_at - now : undefined
   const who = callWho(call)
-  const status = call.state === "live" ? "On the phone" : call.state === "dialing" ? "Calling" : call.state === "starting" ? (left === undefined || left <= 0 ? "Calling now" : "Calling soon") : call.state === "asking" ? "Call? Needs your yes" : outcomeText(call)
+  const status = call.state === "live" ? "On the phone" : call.state === "dialing" ? "Calling" : call.state === "starting" ? (left !== undefined && left <= 0 ? "Calling now" : "Calling soon") : call.state === "asking" ? "Call? Needs your yes" : outcomeText(call)
   const elapsed = talked(call)
   return (
     <Frame label={`Phone call: ${who}`} step={`${call.state}:${call.questions?.filter((q) => q.answer).length ?? 0}`} status={`${status}: ${who}`}>
@@ -203,13 +218,14 @@ export function CallCard({ call, now }: { call: PhoneCall; now: number }) {
         late={left !== undefined}
         end={left !== undefined && left > 0 ? `Calling in ${countdown(call.starts_at!, now)}` : call.state === "live" && call.answered_at ? countdown(now, call.answered_at) : over(call) && elapsed ? duration(elapsed) : undefined}
       >
-        <span className="font-medium text-foreground/90">{call.state === "cancelled" ? "Call not made" : over(call) ? "Call finished" : call.state === "starting" && left !== undefined && left > 0 ? "Phone call" : call.state === "asking" ? "Needs your yes" : status}</span>{call.state === "asking" && " · Phone call"}
+        <span className="font-medium text-foreground/90">{call.state === "cancelled" ? "Call not made" : over(call) ? "Call finished" : call.state === "starting" && !(left !== undefined && left <= 0) ? "Phone call" : call.state === "asking" ? "Needs your yes" : status}</span>{call.state === "asking" && " · Phone call"}
       </Eyebrow>
       <p className="mt-2 text-[14px] leading-[19px] font-semibold wrap-anywhere"><bdi>{who}</bdi></p>
       {!over(call) && <CallParty call={call} />}
       {over(call) ? (
         <p className="mt-0.5 text-[13.5px] leading-[19px] whitespace-pre-line text-pretty wrap-anywhere">{call.outcome === "declined" ? outcomeText(call) : call.summary || outcomeText(call)}</p>
       ) : call.purpose && <p className="mt-1.5 text-[13.5px] leading-[19px] whitespace-pre-line text-pretty wrap-anywhere"><bdi>{says(call)}</bdi></p>}
+      {!over(call) && <CallPlan call={call} />}
       {over(call) && call.follow_ups?.length ? <div className="mt-1.5 border-t"><FollowUps call={call} /></div> : null}
       {over(call) ? (
         <div className="mt-2.5 flex flex-wrap gap-2">
@@ -283,7 +299,7 @@ function CallLine({ call, now }: { call: PhoneCall; now: number }) {
   const waiting = !onLine(call)
   const asked = call.state === "live" ? call.questions?.find((q) => !q.answer && q.expires_at > now) : undefined
   const left = call.state === "starting" && call.starts_at && call.starts_at > now ? countdown(call.starts_at, now) : undefined
-  const status = asked ? "Needs your answer" : call.state === "asking" ? "Needs your yes" : call.state === "live" ? "On the call" : left ? "Calling soon" : "Calling"
+  const status = asked ? "Needs your answer" : call.state === "asking" ? "Needs your yes" : call.state === "live" ? "On the call" : left || (waiting && !call.starts_at) ? "Calling soon" : "Calling"
   const time = asked ? countdown(asked.expires_at, now) : call.state === "live" && call.answered_at ? countdown(now, call.answered_at) : undefined
   const who = callWho(call)
   return (
