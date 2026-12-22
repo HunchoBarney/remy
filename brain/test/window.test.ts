@@ -5944,13 +5944,14 @@ test("an invite retains its source calendar when another calendar in the same ac
 async function invited(t: { after: (done: () => void) => void }, given: { start?: { date: string } | { dateTime: string }; end?: { date: string } | { dateTime: string }; zone?: string } = {}) {
   const at = (hours: number) => ({ dateTime: new Date(Date.now() + hours * HOUR).toISOString() });
   const event = { summary: "Board  prep", start: given.start ?? at(1), end: given.end ?? at(2), organizer: { email: "host@example.test" }, status: "needsAction" };
-  const google: { answers: boolean; down: boolean; silent: boolean; full?: boolean; says?: string; read?: () => void } = { answers: true, down: false, silent: false }, writes: Record<string, unknown>[] = [];
-  const provider = homeReadProvider((tool, args) => {
+  const google: { answers: boolean; down: boolean; silent: boolean; full?: boolean; says?: string; hold?: Promise<void>; read?: () => void } = { answers: true, down: false, silent: false }, writes: Record<string, unknown>[] = [];
+  const provider = homeReadProvider(async (tool, args) => {
     const done = (data: unknown) => Response.json({ result_type: "completed", data });
     if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
     if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "home-calendar", primary: true, accessRole: "owner" }] });
     if (tool === "GOOGLECALENDAR_PATCH_EVENT") {
       writes.push(args);
+      await google.hold;
       if (google.answers) event.status = String(args.rsvp_response);
       if (google.says) event.status = google.says;
       if (google.silent) return Response.json({}, { status: 504 });
@@ -6058,6 +6059,22 @@ test("an accepted invite leaves the other window even when its apps can't be che
   await accept({ answer: "yes", shown });
   assert.equal(sent.find((frame) => frame.id === "accept").accepted, invite.id);
   assert.ok(other.sent.slice(before).some((frame) => frame.type === "feed" && frame.accepted === invite.id));
+});
+
+test("an invite being accepted can't be answered from the calendar in another window meanwhile", async (t) => {
+  const { sent, other, invite, writes, shown, accept, google } = await invited(t);
+  await other.say({ type: "calendar.get", id: "calendar", from: Date.now(), to: Date.now() + DAY });
+  const release = Promise.withResolvers<void>();
+  t.after(release.resolve);
+  google.hold = release.promise;
+  const accepting = accept({ answer: "yes", shown });
+  while (!writes.length) await new Promise((done) => setTimeout(done, 1));
+  await other.say({ type: "event.rsvp", id: "decline", event: invite.id, answer: "no" });
+  assert.match(other.sent.find((frame) => frame.id === "decline").error, /already being answered/);
+  release.resolve();
+  await accepting;
+  assert.deepEqual(writes.map((args) => args.rsvp_response), ["accepted"]);
+  assert.equal(sent.find((frame) => frame.id === "accept").accepted, invite.id);
 });
 
 test("an accept that took too long to check isn't sent after Home has stopped waiting", async (t) => {

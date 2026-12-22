@@ -1101,7 +1101,7 @@ export class Feed {
     const read = await SOURCES.googlecalendar.read(run, this.now(), (_key, find) => find(), timeZone);
     const found = readItems(read).find((one) => one.ref?.event === item.ref?.event);
     if (!found && !Array.isArray(read) && read.incomplete) throw new Error("Google Calendar's list was cut short.");
-    return found;
+    return found && { ...found, id: item.id };
   }
 
   /** The event behind an invite as Google has it this moment, answered or not; undefined when Google doesn't show it. */
