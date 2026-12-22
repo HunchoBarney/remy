@@ -30,6 +30,8 @@ export interface Agent {
   no_code?: true
   /** How much of his to-dos and events it sees, if it sees them at all. */
   sees?: "all" | "titles"
+  /** Kept only to name it on the threads it worked in. */
+  deleted?: true
 }
 export interface Check { name: string; state: "pass" | "fail" | "running"; detail?: string }
 export interface Pull {
@@ -156,6 +158,8 @@ export interface Did { id: string; at: number; agent: string; text: string; app?
 
 export interface Work {
   agents: Agent[]
+  /** Deleted bots, who are in no list or picker. */
+  gone?: Agent[]
   threads: Thread[]
   requests: Request[]
   issues: Issue[]
@@ -208,7 +212,11 @@ export type Command =
   | { type: "issue.delete"; issue: string; undone?: Promise<boolean> }
   | { type: "issue.comment"; issue: string; text: string }
   | { type: "agent.create"; agent: NewAgent }
-  | { type: "agent.update"; agent: string; patch: Partial<Omit<Agent, "id">> }
+  /** `was` is what he started from, for words he was typing. */
+  | { type: "agent.update"; agent: string; patch: Partial<Omit<Agent, "id">>; was?: Partial<Omit<Agent, "id">> }
+  /** One run now. `id` answers with its thread, or with the question it asks first. */
+  | { type: "agent.run"; agent: string }
+  | { type: "agent.delete"; agent: string }
   | { type: "connection.allow"; connection: string; agent: string; access?: Access }
   /** Adds a repository to a project as owner/name, or removes it. */
   | { type: "project.repo"; project: string; repo: string; remove?: boolean }

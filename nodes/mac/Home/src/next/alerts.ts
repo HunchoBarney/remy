@@ -38,7 +38,8 @@ export function useAlerts(route: Route) {
     if (before === next || !before.agents.length) return
     const here = route.read()
     for (const alert of news(before, next)) {
-      if (here.area === alert.place.area && here.page === alert.place.page && here.id === alert.place.id) continue
+      // A conversation can be on screen in Bots, wherever its alert would open it.
+      if ((here.area === alert.place.area || here.page === "chat") && here.page === alert.place.page && here.id === alert.place.id) continue
       toast(alert.title, { id: alert.id, description: alert.detail, action: { label: "Open", onClick: () => route.go(alert.place) } })
     }
   })

@@ -895,3 +895,53 @@ it("says which bots can't code, and starts none of them on a project's issue", a
   expect(h.core.store.need("issue", issue).state).toBe("todo")
   expect(h.core.store.need("issue", issue).assignee).toBeUndefined()
 })
+
+/** A bot on both devices, and a way to have the other one change it before this one has heard. */
+async function sharedBot() {
+  const h = await open()
+  await h.connect()
+  const { made } = h.elsewhere({ op: "agent.create", agent: { name: "Scout", instructions: "Watch prices." } })
+  await settle()
+  const bot = () => h.read().agents.find((a) => a.id === made)!
+  return { ...h, id: made!, bot }
+}
+
+it("keeps a change another device made to the same bot while this one changes something else", async () => {
+  const h = await sharedBot()
+  h.before((message) => { if (message.type === "core.change") { h.before(() => {}); h.elsewhere({ op: "agent.update", agent: h.id, set: { instructions: "Watch flights." } }) } })
+  await h.store.run({ type: "agent.update", agent: h.id, patch: { name: "Hawk" }, was: { name: "Scout" } })
+  await settle()
+  expect(h.bot()).toMatchObject({ name: "Hawk", instructions: "Watch flights." })
+  expect(h.error).not.toHaveBeenCalled()
+})
+
+it("won't write over the same words another device changed meanwhile", async () => {
+  const h = await sharedBot()
+  h.before((message) => { if (message.type === "core.change") { h.before(() => {}); h.elsewhere({ op: "agent.update", agent: h.id, set: { instructions: "Watch flights." } }) } })
+  expect(await h.store.run({ type: "agent.update", agent: h.id, patch: { instructions: "Watch trains." }, was: { instructions: "Watch prices." } })).toBeUndefined()
+  await settle()
+  expect(h.bot().instructions).toBe("Watch flights.")
+  expect(h.error).toHaveBeenCalledWith("That was changed somewhere else, so nothing was written over.")
+})
+
+it("makes two changes pressed one after the other on this device", async () => {
+  const h = await sharedBot()
+  await Promise.all([true, false].map((paused) => h.store.run({ type: "agent.update", agent: h.id, patch: { paused } })))
+  await settle()
+  expect(h.bot().paused).toBeFalsy()
+  expect(h.error).not.toHaveBeenCalled()
+})
+
+it("runs a bot now once, and keeps a deleted one only to name it", async () => {
+  const h = await sharedBot()
+  const first = await h.store.run({ type: "agent.run", agent: h.id })
+  const again = await h.store.run({ type: "agent.run", agent: h.id })
+  await settle()
+  expect(again?.id).toBe(first?.id)
+  expect(h.core.store.all("run", { thread: first!.id })).toHaveLength(1)
+  await h.store.run({ type: "agent.delete", agent: h.id })
+  await settle()
+  expect(h.read().agents.map((a) => a.id)).not.toContain(h.id)
+  expect(h.read().gone).toMatchObject([{ id: h.id, name: "Scout", deleted: true }])
+  expect(h.read().threads.find((t) => t.id === first!.id)).toMatchObject({ agent: h.id })
+})

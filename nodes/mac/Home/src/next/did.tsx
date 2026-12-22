@@ -9,7 +9,7 @@ import { useClient } from "@/state"
 import type { Did } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { agentOf, AppMark, Face, useMinute } from "./bits"
-import { issuePlace, threadPlace, type Route } from "./route"
+import { issuePlace, type Route } from "./route"
 
 /** Where a row leads: its issue, its conversation, its bot, or the page it is about. Named for what each is, never for what he asked there. */
 function useLinks(did: Did, route: Route) {
@@ -21,7 +21,7 @@ function useLinks(did: Did, route: Route) {
   const url = item?.url?.startsWith("https://") ? item.url : undefined
   return [
     ...(issue ? [{ label: "Open issue", go: () => route.go(issuePlace(issue)) }] : []),
-    ...(id ? [{ label: "Open conversation", go: () => route.go(threadPlace(work.threads.find((t) => t.id === id) ?? { id })) }] : []),
+    ...(id ? [{ label: "Open conversation", go: () => route.open(work.threads.find((t) => t.id === id) ?? { id }) }] : []),
     ...(bot ? [{ label: "Open bot", go: () => route.go({ area: "bots", id: bot.id }) }] : []),
     ...(url && !did.undone ? [{ label: item?.kind === "pull_request" ? "Open pull request" : "Open", go: () => { client.send({ type: "open", target: url }) } }] : []),
   ]

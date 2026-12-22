@@ -22,7 +22,6 @@ import { Inbox as TodayInbox } from "@/views/inbox"
 import type { About } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { useAlerts } from "./alerts"
-import { agentOf } from "./bits"
 import { Bots, BotsSide } from "./bots"
 import { Bar } from "./bar"
 import { CodeOverview, Pulls } from "./code/overview"
@@ -81,7 +80,7 @@ function Title({ route }: { route: Route }) {
   const work = useWork()
   const place = usePlace(route)
   const project = useProject()
-  const page = place.area === "code" ? { issues: "Issues", pulls: "Pull requests" }[place.page ?? ""] ?? "" : place.area === "home" ? { needs: "Needs you", todos: "To-dos", did: "What Remy did", earlier: "Earlier chats", inbox: "Inbox" }[place.page ?? ""] ?? "" : place.area === "bots" ? (agentOf(work, place.id) ? "" : "Everyone") : place.area === "mail" ? "" : areaInfo(place.area).label
+  const page = place.area === "code" ? { issues: "Issues", pulls: "Pull requests" }[place.page ?? ""] ?? "" : place.area === "home" ? { needs: "Needs you", todos: "To-dos", did: "What Remy did", earlier: "Earlier chats", inbox: "Inbox" }[place.page ?? ""] ?? "" : place.area === "bots" ? (place.page === "chat" || work.agents.some((a) => a.id === place.id) ? "" : "Everyone") : place.area === "mail" ? "" : areaInfo(place.area).label
   return <h1 className="truncate text-body font-semibold">{page}{place.area === "code" && page && project && <span className="font-normal text-muted-foreground"> · {project.name}</span>}</h1>
 }
 

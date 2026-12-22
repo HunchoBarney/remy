@@ -16,17 +16,31 @@ Element.prototype.scrollIntoView ??= () => {}
 let root: Root | undefined
 afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = "" })
 
-async function open(id: string) {
+async function open(id: string, features: string[] = []) {
   const source = new MockWork("live"), route = new Route()
   route.go({ area: "bots", id })
-  const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  let receive: (message: never) => void = () => {}
+  const client = new RemyClient({ send: vi.fn(), subscribe: (l) => { receive = l; return () => {} } })
+  client.start()
+  receive({ type: "features", types: features } as never)
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
   await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}><Bots route={route} container={null} /></WorkProvider></RemyProvider></TooltipProvider>))
   const click = (at: Element | null | undefined) => act(async () => { at!.dispatchEvent(new MouseEvent("click", { bubbles: true })) })
   const limits = () => el.querySelector('section[aria-label="Limits"]')
+  const settle = () => act(async () => { await new Promise((done) => setTimeout(done, source.delay + 50)) })
+  const button = (name: string) => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === name || b.getAttribute("aria-label") === name)
+  const press = async (name: string) => { await click(button(name)); await settle() }
+  const type = (field: Element, value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value)
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const leave = async (field: Element) => { await act(async () => { field.dispatchEvent(new FocusEvent("focusout", { bubbles: true })) }); await settle() }
+  const enter = async (field: Element) => { await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) }); await settle() }
+  const part = (label: string) => el.querySelector(`section[aria-label="${label}"]`)
   return {
-    source, limits,
+    el, route, source, limits, button, press, type, leave, enter, part,
+    bot: () => source.read().agents.find((a) => a.id === id),
     pick: async (now: string, next: string) => {
       await click([...limits()!.querySelectorAll("button")].find((b) => b.textContent === now))
       const choices = [...document.querySelectorAll("[cmdk-item]")]
@@ -53,4 +67,73 @@ it("offers a bot only the limits that fit it, and Remy none", async () => {
   expect(await scout.pick("Never", "Every run")).toEqual(["Every run", "Never"])
   act(() => root?.unmount())
   expect((await open("remy")).limits()).toBeNull()
+})
+
+it("runs a bot now, once, and shows the run on its page", async () => {
+  const { source, press, button, el } = await open("scout")
+  await press("Run now")
+  await press("Run now")
+  expect(source.read().threads.filter((t) => t.id === "thr_scout")).toHaveLength(1)
+  expect(el.textContent).toContain("Run now")
+  expect(source.read().threads.find((t) => t.id === "thr_scout")?.state).toBe("running")
+  await press("Pause")
+  expect((button("Run now") as HTMLButtonElement).disabled).toBe(true)
+})
+
+it("takes a new time and says when it runs next", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 9, 14, 7, 0) })
+  const { bot, part, type, leave, el } = await open("juno", ["bots.schedule"])
+  expect(part("Runs")?.textContent).toContain("Next run today at 8:00")
+  const time = el.querySelector('input[aria-label="Time"]')!
+  await type(time, "06:15")
+  await leave(time)
+  expect(bot()?.schedule?.minute).toBe(6 * 60 + 15)
+  expect(part("Runs")?.textContent).toContain("Next run tomorrow at 6:15")
+  vi.useRealTimers()
+})
+
+it("promises no time while bot schedules are off", async () => {
+  const { part } = await open("juno")
+  expect(part("Runs")?.textContent).toContain("Bot schedules are off, so it only runs when you ask.")
+  expect(part("Runs")?.textContent).not.toContain("Next run")
+})
+
+it("renames a bot, and leaves Remy its name", async () => {
+  const scout = await open("scout")
+  await scout.press("Edit name")
+  const name = scout.el.querySelector('input[aria-label="Name"]')!
+  await scout.type(name, "Hawk")
+  await scout.enter(name)
+  expect(scout.bot()?.name).toBe("Hawk")
+  act(() => root?.unmount())
+  const remy = await open("remy")
+  expect(remy.button("Edit name")).toBeUndefined()
+  expect(remy.button("Run now")).toBeUndefined()
+  expect(remy.button("Delete bot")).toBeUndefined()
+})
+
+it("asks once before deleting a bot, then keeps only its name on its chats", async () => {
+  const { source, route, press, bot } = await open("atlas")
+  await press("Delete bot")
+  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("Its past chats stay, with its name.")
+  expect(bot()).toBeDefined()
+  await press("Delete")
+  expect(bot()).toBeUndefined()
+  expect(route.read()).toEqual({ area: "bots" })
+  act(() => route.go({ area: "bots", page: "chat", id: "day" }))
+  expect(document.body.textContent).toContain("Atlas was deleted. This chat takes no more messages.")
+  expect(document.querySelector('textarea[aria-label="Reply"]')).toBeNull()
+  expect(source.read().threads.find((t) => t.id === "day")?.agent).toBe("atlas")
+})
+
+it("keeps a conversation started on a bot's page in Bots, with the page behind it", async () => {
+  const { route, type, enter, el } = await open("scout")
+  const ask = el.querySelector('textarea[aria-label="Ask Scout"]')!
+  await type(ask, "What is cheap today?")
+  await enter(ask)
+  expect(route.read()).toMatchObject({ area: "bots", page: "chat" })
+  expect(document.body.textContent).toContain("What is cheap today?")
+  await act(async () => route.step(-1))
+  expect(route.read()).toEqual({ area: "bots", id: "scout" })
+  expect(el.textContent).toContain("What is cheap today?")
 })

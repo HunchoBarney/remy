@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import type { About } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
-import { threadPlace, usePlace, type Route } from "./route"
+import { usePlace, type Route } from "./route"
 
 const doing = { listening: "Listening", thinking: "Thinking", speaking: "Speaking" }
 /** The end of what he is saying, since the newest words are the ones to check. */
@@ -82,7 +82,7 @@ function useSpeech(route: Route) {
     setOpened(next.id)
     setAway(false)
     if (dock) dock.take(next.id)
-    else route.go(threadPlace(next))
+    else route.open(next)
   }, [next, dock, route])
 }
 

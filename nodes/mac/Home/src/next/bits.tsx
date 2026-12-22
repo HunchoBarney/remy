@@ -56,7 +56,8 @@ export function Priority({ level }: { level: number }) {
 
 export const AppMark = ({ slug, className }: { slug: string; className?: string }) => <SourceIcon source={slug} mac="Reminders" className={className} />
 
-export const agentOf = (work: Work, id?: string) => work.agents.find((a) => a.id === id)
+/** Who did it, a deleted bot included. To choose one, look in `work.agents`. */
+export const agentOf = (work: Work, id?: string) => work.agents.find((a) => a.id === id) ?? work.gone?.find((a) => a.id === id)
 export const nameOf = (work: Work, id?: string) => id === "me" ? "You" : agentOf(work, id)?.name ?? "Someone"
 
 /** Minutes first, seconds only in the first one: "42s", "18m", "2h". */

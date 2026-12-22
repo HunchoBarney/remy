@@ -115,8 +115,10 @@ export class CoreSource implements WorkSource {
     const group = <T extends { thread: string }>(rows: T[]) => rows.reduce((map, row) => map.set(row.thread, [...(map.get(row.thread) ?? []), row]), new Map<string, T[]>())
     const runs = group(copy.all("run")), results = group(copy.all("result"))
     const agents = copy.all("agent").sort((a, b) => Number(b.kind === "remy") - Number(a.kind === "remy") || a.created_at - b.created_at)
+    const named = agents.map((a) => from.agent(a, copy))
     return this.made = {
-      agents: agents.map((a) => from.agent(a, copy)),
+      agents: named.filter((a) => !a.deleted),
+      gone: named.filter((a) => a.deleted),
       projects: copy.all("project").filter((p) => !p.archived).sort((a, b) => a.name.localeCompare(b.name)).map(from.project),
       threads: copy.all("thread").filter((t) => !t.archived).sort((a, b) => b.last_at - a.last_at)
         .map((t) => from.thread(t, runs.get(t.id) ?? [], results.get(t.id) ?? [], this.lives, copy, !this.shown.has(t.id) && !t.active && this.seen.unread(t.id, t.last_at))),
@@ -125,7 +127,7 @@ export class CoreSource implements WorkSource {
         ...copy.all("issue").sort((a, b) => b.updated_at - a.updated_at).map((i) => from.issue(i, this.body(i), copy.logs.get(i.id)?.events)),
         ...(state.tasks?.tasks.map((t) => from.task(t, state.tasks!.lists)) ?? []),
       ],
-      connections: from.connections(state.apps, agents),
+      connections: from.connections(state.apps, agents.filter((a) => !a.deleted)),
       did: doneRows(state.did, state.activity, state.features, false).map((row) => ("did" in row ? from.record(row.did, agents) : from.did(row.item))),
       moreDid: state.did?.more,
       didError: state.errors["earlier-did"] ?? state.errors["load-did"],
@@ -270,14 +272,14 @@ export class CoreSource implements WorkSource {
         return { id: made }
       }
       case "agent.update": {
-        const { patch } = command
-        await this.change({ op: "agent.update", agent: command.agent, set: {
-          ...("name" in patch && { name: patch.name }), ...("instructions" in patch && { instructions: patch.instructions }), ...("face" in patch && { avatar: patch.face }),
-          ...("schedule" in patch && { schedule: patch.schedule ?? null }), ...("project" in patch && { project: patch.project ?? null }), ...("paused" in patch && { paused: patch.paused || null }),
-          ...("asks" in patch && { ask_always: patch.asks === "always" || null, ask_first: patch.asks === "scheduled" || null }), ...("read_only" in patch && { read_only: patch.read_only || null }), ...("sees" in patch && { glance: patch.sees === "titles" || null }),
-        } })
+        await this.inTurn(command.agent, () => this.updateAgent(command))
         return {}
       }
+      case "agent.run": {
+        const { made } = await this.change({ op: "agent.run", agent: command.agent })
+        return { id: made }
+      }
+      case "agent.delete": await this.change({ op: "agent.delete", agent: command.agent }); return {}
       case "connection.allow": {
         const access = () => this.read().connections.find((c) => c.id === command.connection)?.allowed[command.agent]
         const before = access()
@@ -316,6 +318,30 @@ export class CoreSource implements WorkSource {
         return {}
       }
     }
+  }
+
+  /** Writes only over what he started from, so a change made on another device to the same thing is never lost. */
+  private async updateAgent({ agent: id, patch, was }: Extract<Command, { type: "agent.update" }>) {
+    const now = () => {
+      const agent = this.copy.get("agent", id)
+      if (!agent) throw new Refused("That bot is gone.")
+      return { revision: agent.revision, fields: from.agent(agent, this.copy) }
+    }
+    const started = { ...now().fields, ...was }
+    const save = async () => {
+      const { revision, fields } = now()
+      const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+      if ((Object.keys(patch) as (keyof typeof patch)[]).some((key) => !same(fields[key], started[key]) && !same(fields[key], patch[key]))) {
+        throw new Refused("That was changed somewhere else, so nothing was written over.", "conflict")
+      }
+      await this.change({ op: "agent.update", agent: id, expect: revision, set: {
+        ...("name" in patch && { name: patch.name }), ...("instructions" in patch && { instructions: patch.instructions }), ...("face" in patch && { avatar: patch.face }),
+        ...("schedule" in patch && { schedule: patch.schedule ?? null }), ...("project" in patch && { project: patch.project ?? null }), ...("paused" in patch && { paused: patch.paused || null }),
+        ...("asks" in patch && { ask_always: patch.asks === "always" || null, ask_first: patch.asks === "scheduled" || null }), ...("read_only" in patch && { read_only: patch.read_only || null }), ...("sees" in patch && { glance: patch.sees === "titles" || null }),
+      } })
+    }
+    // A refusal for an old version brings the new one, to look at again.
+    await save().catch((error) => { if (error instanceof Refused && error.code === "conflict") return save(); throw error })
   }
 
   /** Refuses while his edits to this project's repositories or this issue's words are on their way, because work would start with ones he doesn't see. */
