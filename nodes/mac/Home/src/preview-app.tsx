@@ -16,6 +16,7 @@ import { useClientFor } from "@/lib/use-client-for"
 
 const mock = new MockBrain()
 const NextPreview = lazy(() => import("./preview/next-app"))
+const MailPreview = lazy(() => import("./preview-mail"))
 const DayPreview = import.meta.env.MODE === "day-strip" ? lazy(() => import("./day-preview")) : null
 
 /** The browser preview: Home against the synthetic MockBrain. Its own chunk, so the Mac's web view never loads it. */
@@ -54,6 +55,7 @@ function TodayPreview() {
     setHourState(next)
     setEpoch((e) => e + 1)
   }
+  if (params.has("desk")) return <Suspense><MailPreview /></Suspense>
   if (DayPreview) return <RemyProvider client={client}><Suspense><DayPreview /></Suspense></RemyProvider>
   const change = (next: MockMode) => {
     setMode(next)

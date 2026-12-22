@@ -8,7 +8,7 @@ import os
 /// `webkit.messageHandlers.remy` and hears back through `window.remy.receive`.
 /// Closing the window drops the web view, so nothing runs while it's shut.
 @MainActor
-final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "home")
     private static let scheme = "remy-home"
 
@@ -271,6 +271,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         installSavedHomeKey(config.userContentController)
         let webView = HomeWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
         self.webView = webView
         notes.webView = webView
@@ -575,6 +576,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         codeHost.retire()
         webView?.stopLoading()
         webView?.navigationDelegate = nil
+        webView?.uiDelegate = nil
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "remy")
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "remyNotes", contentWorld: .page)
         notes.webView = nil
@@ -612,14 +614,48 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         codeHost.documentChanged(webView)
     }
 
-    /// The page never navigates away: a web link opens in the browser.
+    /// The page never navigates away: a web link opens in the browser. A mail's own frame holds only the cleaned
+    /// message Home wrote into it, and nothing in it opens unless he clicks it.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         if surface != nil, action.request.url?.scheme == Self.scheme {
             return CodeHost.trusted(action.request.url) && action.targetFrame?.isMainFrame == true ? .allow : .cancel
         }
         guard let url = action.request.url, url.scheme != Self.scheme else { return .allow }
-        if ["http", "https", "mailto"].contains(url.scheme) { NSWorkspace.shared.open(url) }
+        let framed = action.targetFrame?.isMainFrame == false
+        if framed, url.absoluteString == "about:srcdoc" { return .allow }
+        if ["http", "https", "mailto"].contains(url.scheme), !framed || action.navigationType == .linkActivated { NSWorkspace.shared.open(url) }
         return .cancel
+    }
+
+    /// The Mac's own file picker, for a file he attaches.
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void) {
+        guard webView === self.webView, frame.isMainFrame, let window else { return completionHandler(nil) }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.canChooseDirectories = false
+        panel.beginSheetModal(for: window) { completionHandler($0 == .OK ? panel.urls : nil) }
+    }
+
+    /// Writes a file from a mail where he says, marked as one that came from somewhere else. Choosing nowhere is fine too.
+    func save(_ bytes: Data, name: String, done: @escaping @MainActor (Bool) -> Void) {
+        guard let window else { return done(false) }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = name.replacingOccurrences(of: "/", with: "-")
+        panel.canCreateDirectories = true
+        panel.beginSheetModal(for: window) { answer in
+            guard answer == .OK, var url = panel.url else { return done(true) }
+            guard (try? bytes.write(to: url, options: .atomic)) != nil else { return done(false) }
+            do {
+                var values = URLResourceValues()
+                values.quarantineProperties = [kLSQuarantineTypeKey as String: kLSQuarantineTypeEmailAttachment as String]
+                try url.setResourceValues(values)
+                done(true)
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                done(false)
+            }
+        }
     }
 
     func pageCrashed() {

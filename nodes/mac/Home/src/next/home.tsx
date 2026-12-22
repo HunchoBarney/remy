@@ -66,7 +66,7 @@ function NeedsPage({ route }: { route: Route }) {
 }
 
 /** Where a link from one of today's screens leads now. */
-export const placeFor = (view: View): Place => ({ home: { area: "home" }, chat: { area: "home", page: "new" }, code: { area: "code" }, tasks: { area: "home", page: "todos" }, inbox: { area: "mail" }, activity: { area: "home", page: "did" }, memory: { area: "notes" }, calendar: { area: "calendar" }, bots: { area: "bots" }, contacts: { area: "contacts" }, devices: { area: "devices" }, settings: { area: "settings" } } satisfies Record<View, Place>)[view]
+export const placeFor = (view: View): Place => ({ home: { area: "home" }, chat: { area: "home", page: "new" }, code: { area: "code" }, tasks: { area: "home", page: "todos" }, inbox: { area: "mail" }, mail: { area: "mail" }, activity: { area: "home", page: "did" }, memory: { area: "notes" }, calendar: { area: "calendar" }, bots: { area: "bots" }, contacts: { area: "contacts" }, devices: { area: "devices" }, settings: { area: "settings" } } satisfies Record<View, Place>)[view]
 
 export function HomeArea({ route, preview, container }: { route: Route; preview?: ReactNode; container: HTMLElement | null }) {
   const work = useWork()
