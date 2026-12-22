@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
-import NumberFlow from "@number-flow/react"
 import { Car, MapPin, Video } from "lucide-react"
+import { Rolling } from "@/components/number"
 import { Button } from "@/components/ui/button"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
@@ -64,12 +64,12 @@ function Starts({ e, now, leave }: { e: CalEvent; now: number; leave?: number })
   if (leave !== undefined && e.start > now) {
     const go = Math.ceil((leave - now) / MIN)
     if (go <= 0) return <span className="text-coral">Leave now</span>
-    if (go < 60) return <span className="text-blue">Leave in <NumberFlow value={go} /> min</span>
+    if (go < 60) return <span className="text-blue">Leave in <Rolling value={go} /> min</span>
   }
   const minutes = Math.ceil((e.start - now) / MIN)
   if (minutes <= 0) return <span className="text-coral">Now</span>
   if (minutes >= 60) return <span>{timeOf(e.start)}</span>
-  return <span className="text-blue">in <NumberFlow value={minutes} /> min</span>
+  return <span className="text-blue">in <Rolling value={minutes} /> min</span>
 }
 
 /** "Priya, Sam and 3 others": the people on the invite besides him, by first name. */

@@ -1,16 +1,20 @@
 import { Component, lazy, useLayoutEffect, type ComponentType, type ReactNode } from "react"
 import { RotateCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { afterHome } from "./later"
 
 const failed = new Set<() => void>()
 let landed: (() => void) | undefined
 
 /**
  * lazy(), except that a view whose chunk failed to load can ask for it again: React keeps a failed lazy() failed, so
- * Retry swaps in a fresh one for each view that failed.
+ * Retry swaps in a fresh one for each view that failed. Each loads once Home is on screen, and a loaded one opens at
+ * once: given a promise, even a settled one, React would show an empty view first and hold it for up to 300 ms.
  */
 export function retryableLazy<P extends object>(load: () => Promise<{ default: ComponentType<P> }>) {
-  const make = () => lazy(() => load().catch((error: unknown) => {
+  let ready: { default: ComponentType<P> } | undefined
+  const fetch = afterHome(async () => ready = await load())
+  const make = () => lazy(() => ready ? { then: (open: (view: typeof ready) => void) => open(ready) } as Promise<typeof ready> : fetch().catch((error: unknown) => {
     failed.add(reset)
     throw error
   }))
