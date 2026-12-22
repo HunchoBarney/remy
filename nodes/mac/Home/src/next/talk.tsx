@@ -68,19 +68,21 @@ function useSpeech(route: Route) {
 
   const speaks = Boolean(appOnly && settings?.talk)
   const to = JSON.stringify(away ? null : dock ? dock.thread ?? dock.about ?? null : place.page === "chat" && place.id ? place.id : null)
-  useEffect(() => { if (speaks) source.talk?.(JSON.parse(to)) }, [source, speaks, to])
+  // Said again as the microphone opens and closes: the brain sends his next words to a conversation he started by voice, which may not have reached this page.
+  useEffect(() => { if (speaks) source.talk?.(JSON.parse(to)) }, [source, speaks, to, talking])
 
   const known = useRef<Set<string>>(undefined)
   useEffect(() => {
     if (loading) return
     const said = threads.filter((thread) => thread.id.startsWith(SAID))
-    const started = known.current && talking ? said.find((thread) => !known.current!.has(thread.id) && thread.at > Date.now() - JUST_NOW) : undefined
+    // On a page that opens while he talks nothing is known yet, so the conversation he began with the window closed opens too.
+    const started = talking ? said.find((thread) => !known.current?.has(thread.id) && thread.at > Date.now() - JUST_NOW && source.spoke?.(thread.id) !== false) : undefined
     known.current = new Set([...(known.current ?? []), ...said.map((thread) => thread.id)])
     if (!started) return
     setAway(false)
-    if (dock && !away) dock.take(started.id)
+    if (dock) dock.take(started.id)
     else route.go(threadPlace(started))
-  }, [threads, loading, talking, dock, away, route])
+  }, [source, threads, loading, talking, dock, route])
 }
 
 /** The open microphone, first in the bar on every area: what it is doing, his words as he says them, and the way to close it. */

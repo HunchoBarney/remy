@@ -31,6 +31,8 @@ class Heard extends MockWork {
   private made?: { from: Work; work: Work }
   private told = new Set<() => void>()
   talk = (to: string | About | null) => { this.to.push(to) }
+  private elsewhere = new Set<string>()
+  spoke = (thread: string) => !this.elsewhere.has(thread)
   constructor() {
     super("live")
     const { read, subscribe } = this
@@ -41,7 +43,8 @@ class Heard extends MockWork {
     }
     this.subscribe = (listener) => { const off = subscribe(listener); this.told.add(listener); return () => { off(); this.told.delete(listener) } }
   }
-  start(id: string, at = Date.now()) {
+  start(id: string, at = Date.now(), here = true) {
+    if (!here) this.elsewhere.add(id)
     this.said = [{ ...this.read().threads.find((t) => t.agent === "remy")!, id, title: "Said", agent: "remy", at, project: undefined, about: undefined }, ...this.said]
     this.made = undefined
     this.told.forEach((l) => l())
@@ -50,10 +53,11 @@ class Heard extends MockWork {
 const look = (hidden: boolean) => { vi.spyOn(document, "hidden", "get").mockReturnValue(hidden); document.dispatchEvent(new Event("visibilitychange")) }
 
 const settings: Settings = { appOnly: true, talk: true, hotkey: "", apps: [] }
-async function open(work: MockWork = new MockWork("live")) {
+async function open(work: MockWork = new MockWork("live"), first: Inbound[] = []) {
   const sent: Outbound[] = [], listeners = new Set<(message: Inbound) => void>(), route = new Route()
   const client = new RemyClient({ send: (message) => { sent.push(message) }, subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener) } })
   client.start()
+  first.forEach((message) => listeners.forEach((listener) => listener(message)))
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
   await act(async () => {
@@ -159,4 +163,58 @@ it("starts a new conversation when he talks to it with the window closed, and go
   expect(work.to.at(-1)).toBeNull()
   await act(async () => look(false))
   expect(work.to.at(-1)).toBe("thr_said_away")
+}, 30_000)
+
+it("says again where his words go as the microphone opens and closes, since a conversation he started may not have arrived", async () => {
+  const work = new Heard()
+  const { route, push } = await open(work)
+  await push({ type: "settings", settings })
+  work.to = []
+  await push({ type: "voice", state: "listening", partial: "" })
+  expect(work.to).toEqual([null])
+  await push({ type: "voice", state: "thinking", partial: "" })
+  expect(work.to).toEqual([null])
+  await push({ type: "voice", state: "standby" })
+  expect(work.to).toEqual([null, null])
+  await act(async () => work.start("thr_said_late"))
+  expect(route.read()).toEqual({ area: "home" })
+  await push({ type: "voice", state: "listening", partial: "" })
+  expect(work.to).toEqual([null, null, null])
+})
+
+it("leaves a conversation he started on another Mac alone", async () => {
+  const work = new Heard()
+  const { route, push } = await open(work)
+  await push({ type: "settings", settings })
+  await push({ type: "voice", state: "listening", partial: "" })
+  await act(async () => work.start("thr_said_there", Date.now(), false))
+  expect(route.read()).toEqual({ area: "home" })
+  expect(work.to.at(-1)).toBeNull()
+  await act(async () => { work.start("thr_said_here"); await vi.dynamicImportSettled() })
+  expect(work.to.at(-1)).toBe("thr_said_here")
+}, 30_000)
+
+it("keeps one talk in one conversation with the window hidden and the Dock open", async () => {
+  const work = new Heard()
+  const { route, push, el } = await open(work)
+  await push({ type: "settings", settings })
+  await act(async () => { route.go({ area: "calendar" }); await vi.dynamicImportSettled() })
+  await act(async () => { [...el.querySelectorAll("button")].find((b) => b.title === "Remy (⌘J)")!.click() })
+  await push({ type: "voice", state: "listening", partial: "" })
+  await act(async () => work.start("thr_said_dock"))
+  await push({ type: "voice", state: "standby" })
+  await act(async () => look(true))
+  expect(work.to.at(-1)).toBeNull()
+  await push({ type: "voice", state: "listening", partial: "" })
+  await act(async () => { work.start("thr_said_hidden"); await vi.dynamicImportSettled() })
+  expect(work.to.at(-1)).toBe("thr_said_hidden")
+  expect(route.read()).toEqual({ area: "calendar" })
+}, 30_000)
+
+it("opens the conversation he is in when the window opens while he talks", async () => {
+  const work = new Heard()
+  work.start("thr_said_begun")
+  const { route } = await open(work, [{ type: "settings", settings }, { type: "voice", state: "listening", partial: "" }])
+  expect(route.read()).toEqual({ area: "home", page: "chat", id: "thr_said_begun" })
+  expect(work.to.at(-1)).toBe("thr_said_begun")
 }, 30_000)

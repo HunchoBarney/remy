@@ -278,8 +278,12 @@ final class HomeLink {
 
     /// The talk button's conversation: its phase, what he's saying as he says it, and why it ended if it failed.
     func show(_ talk: AppVoice.Shown) {
+        let opens = talking.phase == .standby && talk.phase != .standby
         talking = talk
         sendTalk()
+        // With no page to say where his words go, the brain would still use the last one's conversation.
+        guard opens, window.webView == nil, features?.contains(BrainLink.coreCapability) == true else { return }
+        forward(["type": "core.watch", "id": "core-talk-" + UUID().uuidString, "logs": [String](), "talk": NSNull()]) {}
     }
 
     private func sendTalk() {

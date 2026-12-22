@@ -12,6 +12,8 @@ export interface WorkSource {
   open(thread: string): () => void
   /** Where what he says out loud goes: the conversation in front of him, a new one about what he has open, or null for a new one. */
   talk?(to: string | About | null): void
+  /** Whether a conversation begun by voice can be this Mac's: false once it is known to have begun on another. */
+  spoke?(thread: string): boolean
   /** Loads what came before the first entry; undefined when there is nothing before it. */
   earlier?(thread: string): (() => Promise<void>) | undefined
   workspace(thread: string): Promise<Workspace>

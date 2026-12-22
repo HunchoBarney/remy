@@ -168,6 +168,23 @@ final class AppBridgeTests: XCTestCase {
         XCTAssertEqual(relayed[0]["command"] as? NSDictionary, ["op": "run.stop", "all": true])
     }
 
+    func testTalkingWithTheWindowClosedStartsANewConversationEachTime() {
+        var relayed: [[String: Any]] = []
+        let home = HomeLink(brain: BrainLink(), forward: { message, _ in relayed.append(message) })
+        home.show(AppVoice.Shown(phase: .listening))
+        home.show(AppVoice.Shown())
+        XCTAssertTrue(relayed.isEmpty, "nothing to tell a brain without shared work")
+        home.fromBrain(.object(["type": .string("features"), "types": .array([.string(BrainLink.coreCapability)])]))
+        for _ in 0..<2 {
+            home.show(AppVoice.Shown(phase: .listening))
+            home.show(AppVoice.Shown(phase: .thinking))
+            home.show(AppVoice.Shown(phase: .listening, partial: "And then"))
+            home.show(AppVoice.Shown())
+        }
+        XCTAssertEqual(relayed.map { $0["type"] as? String }, ["core.watch", "core.watch"])
+        XCTAssertTrue(relayed.allSatisfy { $0["talk"] is NSNull && ($0["logs"] as? [String]) == [] })
+    }
+
     func testUnacknowledgedReconnectCanCheckReceiptsButCannotReplayThem() throws {
         for state in ["reserved", "unsent"] {
             let brain = BrainLink()

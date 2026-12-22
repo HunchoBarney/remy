@@ -79,6 +79,8 @@ export class CoreSource implements WorkSource {
   private timers = new Map<"live" | "retry", ReturnType<typeof setTimeout>>()
   private seen: Seen
   private to?: string | About | null
+  /** Threads that began on another device: the brain sends a new thread's events only to the window he spoke or wrote in. */
+  private elsewhere = new Set<string>()
 
   constructor(private bridge: Bridge, private client: Pick<RemyClient, "state" | "subscribe" | "undo" | "completeTask">) {
     this.home = client.state.homeGeneration
@@ -339,6 +341,7 @@ export class CoreSource implements WorkSource {
       this.lives.clear()
       this.bodies.clear()
       this.shown.clear()
+      this.elsewhere.clear()
       this.code = this.joined = undefined
       this.unused = false
       this.revision = this.past = undefined
@@ -405,10 +408,10 @@ export class CoreSource implements WorkSource {
 
   talk = (to: string | Open | null) => {
     const next = to && typeof to === "object" && to.kind === "area" ? null : to as string | About | null
-    if (JSON.stringify(next) === JSON.stringify(this.to)) return
     this.to = next
     if (this.loaded) void this.watch()
   }
+  spoke = (thread: string) => !this.elsewhere.has(thread)
 
   /** Shows one log: watched first, so nothing falls between the read and the next event. */
   private async load(log: string) {
@@ -448,6 +451,7 @@ export class CoreSource implements WorkSource {
 
   private take({ changes = [], events = [] }: Pick<Reply, "changes" | "events">) {
     this.spend(changes, (id) => this.copy.has("runner", id))
+    for (const change of changes) if (change.kind === "thread" && "object" in change && !this.copy.has("thread", change.object.id) && !events.some(({ log }) => log === change.object.id)) this.elsewhere.add(change.object.id)
     this.copy.apply(changes)
     for (const change of changes) if (change.kind === "run" && ("gone" in change || !from.active(change.object as Run))) this.lives.delete("gone" in change ? change.gone : change.object.id)
     for (const change of changes) if (change.kind === "issue" && "object" in change) {

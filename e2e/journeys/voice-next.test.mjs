@@ -13,7 +13,7 @@ const mic = () => me.page.getByRole("button", { name: "Talk to Remy" }).first()
 const pill = () => me.page.getByRole("group", { name: "Microphone open" })
 const area = (name) => me.page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name, exact: true }).click()
 
-before(async () => { rig = await startRig({ core: true, connected: ["gmail", "googlecalendar"], talk: true }); me = await person(rig); await mic().waitFor() })
+before(async () => { rig = await startRig({ core: true, connected: ["gmail", "googlecalendar"], talk: true, keysVars: { RESPONSES_PER_MINUTE: "600" } }); me = await person(rig); await mic().waitFor() })
 after(async () => { await me?.close(); await rig?.stop() })
 
 test("what he says on Home starts a conversation that opens in front of him, and the answer is read out", async () => {
@@ -57,6 +57,47 @@ test("with the Dock open his words go there and he stays where he is, and closin
   await me.page.getByRole("button", { name: "Close microphone" }).click()
   await pill().waitFor({ state: "detached" })
   assert.equal(rig.mac.talking, false)
+})
+
+test("closing the microphone before the page hears of a new conversation doesn't send his next words there", async () => {
+  await me.page.getByTitle("Remy (⌘J)").click()
+  await me.page.getByRole("complementary", { name: "Remy" }).waitFor({ state: "detached" })
+  const before = (await threads()).map(({ id }) => id)
+  const send = rig.mac.send.bind(rig.mac), late = []
+  rig.mac.send = (message) => (message.type === "core.changed" ? late.push(message) : send(message))
+  rig.mac.talk("listening")
+  await pill().waitFor()
+  await rig.mac.speak("What's on my calendar tomorrow?")
+  await me.page.getByRole("button", { name: "Close microphone" }).click()
+  await pill().waitFor({ state: "detached" })
+  rig.mac.send = send
+  late.forEach(send)
+  rig.mac.talk("listening")
+  await pill().waitFor()
+  await rig.mac.speak("Find the parking permit email")
+  assert.equal((await threads()).filter(({ id }) => !before.includes(id)).length, 2)
+})
+
+test("with the window closed, each talk is a new conversation, and what he says in it stays there", async () => {
+  await me.page.getByRole("button", { name: "Close microphone" }).click()
+  await pill().waitFor({ state: "detached" })
+  const errors = me.errors
+  await me.close()
+  await until("the page never closed", () => !rig.mac.pages.size)
+  const before = (await threads()).map(({ id }) => id)
+  const fresh = async () => (await threads()).filter(({ id }) => !before.includes(id))
+  rig.mac.talk("listening")
+  await rig.mac.speak("What's on my calendar tomorrow?")
+  rig.mac.talk("standby")
+  assert.equal((await fresh()).length, 1)
+  rig.mac.talk("listening")
+  await rig.mac.speak("Find the parking permit email")
+  assert.equal((await fresh()).length, 2)
+  me = await person(rig)
+  await me.sees(/parking permit/i)
+  await rig.mac.speak("What's on my calendar tomorrow?")
+  assert.equal((await fresh()).length, 2)
+  assert.deepEqual(errors, [])
 })
 
 test("nothing in the page broke", () => assert.deepEqual(me.errors, []))

@@ -81,7 +81,7 @@ async function home() {
   const hold = () => { held = [] }
   const release = () => { const late = held; held = undefined; late?.forEach((deliver) => deliver()) }
   const runOf = (thread: string) => core.store.all("run", { thread }).at(0)!
-  return { core, mac, client, source, store, error, stop, push, connect, drop, start, elsewhere, hold, release, before: (then: typeof before) => { before = then }, runOf, read: store.read }
+  return { core, mac, window, client, source, store, error, stop, push, connect, drop, start, elsewhere, hold, release, before: (then: typeof before) => { before = then }, runOf, read: store.read }
 }
 /** Longer than the core holds changes to send them together. */
 const settle = () => new Promise((done) => setTimeout(done, 70))
@@ -461,7 +461,7 @@ it("tells the brain where his words go, again after a drop, and nothing until a 
   h.source.talk(id)
   h.source.talk(id)
   await settle()
-  expect(talks().filter((talk) => talk === id)).toHaveLength(1)
+  expect(talks().filter((talk) => talk === id)).toHaveLength(2)
   h.source.talk({ kind: "area", id: "calendar", label: "Calendar" })
   expect(talks().at(-1)).toBeNull()
   h.source.talk({ kind: "mail", id: "m1", label: "Lease", account: "a" })
@@ -473,6 +473,24 @@ it("tells the brain where his words go, again after a drop, and nothing until a 
   await settle()
   expect(talks().length).toBeGreaterThan(before)
   expect(talks().at(-1)).toBeNull()
+})
+
+it("knows a conversation begun by voice on another Mac from one begun here", async () => {
+  const h = await open()
+  await h.connect()
+  const begin = (id: string) => h.core.change((work) => { (work as unknown as { createThread(draft: object): void }).createThread({ id, text: "Plan my trip" }); work.say(id, "Plan my trip", "me") })
+  begin("thr_said_there")
+  await settle()
+  // As the brain does for the window he spoke in, before anything is in the thread.
+  h.window.logs = [...h.window.logs, "thr_said_here"]
+  begin("thr_said_here")
+  await settle()
+  h.drop()
+  begin("thr_said_dropped")
+  await h.connect()
+  await settle()
+  expect(h.read().threads.map(({ id }) => id).sort()).toEqual(["thr_said_dropped", "thr_said_here", "thr_said_there"])
+  expect(["thr_said_there", "thr_said_here", "thr_said_dropped"].map(h.source.spoke)).toEqual([false, true, true])
 })
 
 it("shows a code for a computer, keeps it while it is good, and makes another once a computer used it", async () => {

@@ -61,7 +61,13 @@ export class Mac {
   get talks() { return this.offersTalk && this.features?.includes("app-only.voice.v1") === true }
 
   /** The talk button's state, as `HomeLink.show` sends it. */
-  talk(state, partial = "") { this.talking = state !== "standby"; this.send({ type: "voice", state, partial }) }
+  talk(state, partial = "") {
+    const opens = !this.talking && state !== "standby"
+    this.talking = state !== "standby"
+    this.voice = { type: "voice", state, partial }
+    this.send(this.voice)
+    if (opens && !this.pages.size && this.features?.includes("core.v1")) this.write({ type: "core.watch", id: "core-talk-" + randomUUID(), logs: [], talk: null })
+  }
 
   /** He says `text` to an open microphone, and Live hands it over as a request (`AppVoice.wired`). Returns what is read out. */
   async speak(text, { wait = 30_000 } = {}) {
@@ -268,7 +274,7 @@ export class Mac {
   hello() {
     this.send(this.connection())
     if (this.features) this.send({ type: "features", types: this.features })
-    this.send({ type: "voice", state: "standby" })
+    this.send(this.voice ?? { type: "voice", state: "standby" })
     this.send({ type: "paused", paused: this.saved.paused === true })
     this.send({ type: "settings", settings: this.settings() })
     this.send({ type: "activity", items: this.activity })
