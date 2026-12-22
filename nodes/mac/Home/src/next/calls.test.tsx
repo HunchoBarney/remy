@@ -65,6 +65,8 @@ it("shows a call's card in every conversation and in Needs you, one line on the 
   for (const place of [{ area: "home", page: "chat", id: "ask" }, { area: "home", page: "chat", id: "thr_call_c1" }, { area: "home", page: "needs" }] as Place[]) {
     await app.go(place)
     expect([place.id ?? place.page, app.card(), app.line(), app.request()]).toEqual([place.id ?? place.page, 1, 0, 0])
+    // A narrow window hides the conversation behind the terminal or changes, and the card must stay.
+    expect(app.el.querySelector(".talk-grid [aria-label='Phone call: Juniper Room']")).toBeNull()
   }
   for (const place of [{ area: "home", page: "todos" }, { area: "home", page: "new" }, { area: "bots" }, { area: "mail" }] as Place[]) {
     await app.go(place)

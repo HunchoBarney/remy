@@ -86,6 +86,8 @@ export interface Inner {
   opened?: number;
   /** The call has been written up in the thread. */
   told?: boolean;
+  /** His home couldn't be told how this call stands, so it is told again. */
+  untold?: boolean;
 }
 export type Row = Call & { inner: Inner };
 export interface Line { who: "remy" | "you" | "them" | "note"; text: string; at: number }
@@ -162,10 +164,14 @@ export class PhoneStore {
     return true;
   }
 
-  /** The call `key` already made, "" when it was stopped before it made one, or undefined the first time. */
+  /** The call `key` already made, "" when it, or the run it is under, was stopped before it made one, or undefined the first time. */
   asked(key: string): string | undefined {
-    const row = this.sql.exec("SELECT call FROM phone_asked WHERE key = ?", key).toArray()[0];
+    const row = this.sql.exec("SELECT call FROM phone_asked WHERE key IN (?, ?) ORDER BY length(key) DESC", key, key.slice(0, key.lastIndexOf(":"))).toArray()[0];
     return row && String(row.call);
+  }
+  /** The calls made for `key` and for every request under it. */
+  made(key: string): string[] {
+    return this.sql.exec("SELECT call FROM phone_asked WHERE key = ? OR substr(key, 1, ?) = ?", key, key.length + 1, `${key}:`).toArray().map((row) => String(row.call));
   }
   /** One request makes at most one call, however often it arrives. */
   askOnce(key: string, call: string, now: number): void {
@@ -189,6 +195,11 @@ export class PhoneStore {
   /** Calls that ended without a write-up yet, so whether they asked not to be called isn't known, and deleted ones whose thread hasn't gone yet. */
   unsettled(): Row[] {
     return this.sql.exec("SELECT json FROM phone_calls WHERE state IN ('done', 'failed')").toArray().map((row) => JSON.parse(String(row.json)) as Row).filter((row) => row.inner.told && (!row.summary || row.inner.gone));
+  }
+
+  /** Calls of the last day his home doesn't know the state of. */
+  untold(now: number): Row[] {
+    return this.sql.exec("SELECT json FROM phone_calls WHERE at > ? AND json_extract(json, '$.inner.untold')", now - DAY_MS).toArray().map((row) => JSON.parse(String(row.json)) as Row);
   }
 
   /** Calls Twilio couldn't be told to end when everything else about them was wiped. */
@@ -216,10 +227,11 @@ export class PhoneStore {
     this.sql.exec("DELETE FROM phone_rings WHERE at <= ?", now);
     return due.filter((row) => Number(row.at) > now - 10 * 60_000).map((row) => ({ brief: String(row.brief), ...(row.key ? { key: String(row.key) } : {}) }));
   }
-  /** Drops the calls to him that were set for later: all of them, or the one a request set. */
+  /** Drops the calls to him that were set for later: all of them, or those of a request and of every one under it. */
   dropRings(key?: string): number[] {
-    const at = this.sql.exec("SELECT at FROM phone_rings WHERE ? IS NULL OR key = ? ORDER BY at", key ?? null, key ?? null).toArray().map((row) => Number(row.at));
-    this.sql.exec("DELETE FROM phone_rings WHERE ? IS NULL OR key = ?", key ?? null, key ?? null);
+    const [mine, values] = key ? ["key = ? OR substr(key, 1, ?) = ?", [key, key.length + 1, `${key}:`]] as const : ["1", []] as const;
+    const at = this.sql.exec(`SELECT at FROM phone_rings WHERE ${mine} ORDER BY at`, ...values).toArray().map((row) => Number(row.at));
+    this.sql.exec(`DELETE FROM phone_rings WHERE ${mine}`, ...values);
     return at;
   }
   nextRing(): number | undefined {

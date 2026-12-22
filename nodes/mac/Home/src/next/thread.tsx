@@ -119,7 +119,9 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
     requestAnimationFrame(() => { el.scrollTop = el.scrollHeight - from })
   }
   return (
-    <div className="talk h-full">
+    <div className="talk flex h-full flex-col">
+      {/* At the top, where no notice can cover Cancel or Hang up, and outside the conversation, which a narrow window hides behind the terminal or changes. */}
+      <div className="mx-auto max-h-1/2 w-full max-w-[720px] shrink-0 overflow-y-auto px-6 empty:hidden"><LiveCalls view="thread" /></div>
       <div className="talk-grid" data-pane={pane}>
         <section aria-label={thread.title} className="talk-main flex min-w-0 flex-col">
           <header className="mx-auto w-full max-w-[720px] shrink-0 px-6 pb-2">
@@ -137,8 +139,6 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
               </span>}
             </div>
           </header>
-          {/* At the top, where no notice can cover Cancel or Hang up. */}
-          <div className="mx-auto max-h-1/2 w-full max-w-[720px] shrink-0 overflow-y-auto px-6 empty:hidden"><LiveCalls view="thread" /></div>
           <div className="relative min-h-0 flex-1">
             <div ref={log} role="log" aria-label="Conversation" tabIndex={0} onScroll={({ currentTarget: el }) => { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; if (following.current) setBelow(false) }} className="h-full overflow-y-auto outline-none [overflow-anchor:none]">
               <div className="mx-auto w-full max-w-[720px] space-y-3.5 px-6 pt-3 pb-4">

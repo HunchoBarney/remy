@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Request, Thread } from "../src/core-contract.ts";
 import { type Errand, Line } from "../src/phone/line.ts";
-import { lab, last, say, tools, use } from "./agent-lab.ts";
+import { lab, last, say, tools, use, words } from "./agent-lab.ts";
 import { memorySql } from "./sqlite.ts";
 
 const REMY = "+14157362100", HIM = "+14157362199", STORE = "+18007362150";
@@ -15,21 +15,22 @@ const NOON = (() => { const off = new Date().getUTCHours() - 12; return off === 
 function phone(t: Parameters<typeof lab>[0], answer: Parameters<typeof lab>[1] = () => say("ok")) {
   const it = lab(t, answer);
   const placed: string[] = [], ended: string[] = [];
-  let missed = false, kind = "tollFree";
+  let missed: "quiet" | boolean = false, kind = "tollFree", looking: Promise<void> | undefined;
   const line = new Line({
     sql: memorySql(), account: ACCOUNT, base: "https://brain.test", secret: "server secret",
-    twilio: { place: async () => { placed.push("CA" + String(placed.length + 1).padStart(32, "f")); return placed.at(-1)!; }, end: async (sid) => { ended.push(sid); }, call: async () => undefined, lineType: async () => kind },
+    twilio: { place: async () => { placed.push("CA" + String(placed.length + 1).padStart(32, "f")); return placed.at(-1)!; }, end: async (sid) => { ended.push(sid); }, call: async () => undefined, lineType: async () => { await looking; return kind; } },
     live: async () => { throw new Error("not here"); }, remy: async () => { throw new Error("not here"); },
-    home: { context: async () => ({ talk: [] }), show: async () => {}, call: async (call, lines) => { if (!missed) await it.home.phoneCall(call, lines); }, consent: async () => undefined, away: async () => false, gone: async (id) => { if (missed) throw new Error("home away"); return it.home.phoneGone(id); } },
+    home: { context: async () => ({ talk: [] }), show: async () => {}, call: async (call, lines) => { if (missed === true) throw new Error("home away"); if (!missed) await it.home.phoneCall(call, lines); }, consent: async () => undefined, away: async () => false, gone: async (id) => { if (missed) throw new Error("home away"); return it.home.phoneGone(id); } },
     next: async () => ({ do: "wait" }), report: async () => ({ summary: "They have two chargers at $79.", follow_ups: ["Pick one up before 6"] }), alarm: () => {}, wait: (work) => void work.catch(() => {}), log: () => {},
   });
   line.store.set({ owner_number: HIM, callback_number: HIM, owner_name: "Sam Rivera", calls_for_you: true, time_zone: NOON });
   const plug = () => { it.home.phoneLine = () => ({ message: (message: any) => line.message(message), look: async (id: string) => line.look(id),
-    propose: async (errand: Errand) => line.propose(errand).then((call) => ({ call }), (error) => ({ refused: String(error.message) })), stopCalls: (which: object) => line.stopCalls(which) }); };
+    propose: async (errand: Errand) => line.propose(errand).then((call) => ({ call }), (error) => ({ refused: String(error.message) })), stopCalls: (which: object) => line.stopCalls(which), hold: async (by: string) => line.hold(by),
+    callHim: async (brief: string, at?: number, request?: string) => { try { if (at === undefined) await line.callHim(brief, true, request && `him:${request}`); else line.ringAt(at, brief, request && `him:${request}`); return {}; } catch (error) { return { refused: String((error as Error).message) }; } } }); };
   plug();
   const runs = (thread: string) => it.list("run", { thread });
   return {
-    it, line, placed, ended, runs, miss: (on: boolean) => { missed = on; }, dials: (next: string) => { kind = next; }, restart: () => { it.restart(); plug(); },
+    it, line, placed, ended, runs, miss: (on: "quiet" | boolean) => { missed = on; }, slow: (until: Promise<void>) => { looking = until; }, dials: (next: string) => { kind = next; }, restart: () => { it.restart(); plug(); },
     async called(errand = ERRAND) {
       const call = await line.propose(errand);
       await it.until(() => it.list("thread").some(({ id }) => id === `thr_call_${call.id}`), "the call's thread");
@@ -274,4 +275,190 @@ test("a thread that waits for a call goes on when he deletes the call", async (t
   assert.equal((await line.message({ type: "phone.call.delete", id: "d", call: line.store.waiting()[0].id })).type, "phone");
   await it.ended(made);
   assert.equal(runs(made)[0].state, "done");
+});
+
+const WORDS = "Call Main Street Hardware and see if they have a charger";
+/** Lets go of whatever waits for it. */
+const gate = () => { let go = () => {}; return { until: new Promise<void>((resolve) => { go = resolve; }), go: () => go() }; };
+
+test("the same words written by him later don't let a run Chat started dial", async (t) => {
+  const held = gate();
+  const { it, line, dials } = phone(t, async (ask) => { await held.until; return callThem(ask); });
+  dials("landline");
+  await it.open();
+  const { made: thread } = await it.change({ op: "thread.create", title: "Call them" });
+  it.core.change((work: any) => { work.say(thread, WORDS, "agent"); work.startRun(thread, { text: WORDS }); });
+  await it.until(() => it.asks.length === 1, "Remy to think");
+  await it.change({ op: "thread.send", thread, text: WORDS, queue: true });
+  held.go();
+  await it.until(() => line.store.waiting().length === 1, "the call");
+  const [first] = line.store.waiting();
+  assert.deepEqual([first.run, first.state], [it.list("run", { thread }).at(-1)!.id, "asking"]);
+});
+
+test("what he adds while the number is looked up, or while it counts down, makes the call wait for his tap", async (t) => {
+  const { it, line, placed, dials, slow } = phone(t, callThem);
+  dials("landline");
+  await it.open();
+  const look = gate();
+  slow(look.until);
+  const { made: early } = await it.change({ op: "thread.create", text: WORDS });
+  await it.until(() => (line as any).looking.size === 1, "the lookup");
+  await it.change({ op: "thread.send", thread: early, text: "Wait, don't call yet" });
+  look.go();
+  await it.until(() => line.store.waiting().length === 1, "the call");
+  assert.equal(line.store.waiting()[0].state, "asking");
+  await it.change({ op: "run.stop", thread: early });
+  await it.ended(early);
+  for (const where of ["asking thread", "call's thread"]) {
+    const { made } = await it.change({ op: "thread.create", text: WORDS });
+    await it.until(() => line.store.waiting().length === 1, "the call");
+    const [{ id }] = line.store.waiting();
+    await line.message({ type: "phone.call.shown", id: "s", call: id });
+    await it.until(() => it.list("thread").some((thread) => thread.id === `thr_call_${id}`), "its thread");
+    assert.ok(line.store.get(id)!.starts_at);
+    await it.change({ op: "thread.send", thread: where === "asking thread" ? made : `thr_call_${id}`, text: "Wait, don't call yet" });
+    await it.until(() => line.store.get(id)!.state === "asking", where);
+    assert.deepEqual([line.store.get(id)!.starts_at, (line as any).dialing.size], [undefined, 0]);
+    await it.until(() => open(it).some(({ thread }) => thread === `thr_call_${id}`), "his yes to be asked for");
+    await it.change({ op: "run.stop", all: true });
+    await it.ended(made);
+    await it.until(() => line.store.get(id)!.state === "cancelled", "the end of it");
+  }
+  assert.equal(placed.length, 0);
+});
+
+test("Stop on a run ends its calls to him too: the one ringing, the one set for later, and any it would still make", async (t) => {
+  const held = gate();
+  const { it, line, placed, ended } = phone(t, async (ask) => {
+    if (!ask.input.some((item) => item.type === "function_call_output")) return use("call_him", { about: "The oven is hot", at: /at five/.test(ask.all) ? new Date(Date.now() + 60 * 60_000).toISOString() : "" });
+    await held.until;
+    return say("ok");
+  });
+  line.store.set({ pin: { salt: "s", hash: "h" } as never });
+  await it.open();
+  const { made: ringing } = await it.change({ op: "thread.create", text: "Call me" });
+  await it.until(() => placed.length === 1 && it.asks.length === 2, "his phone to ring");
+  await it.change({ op: "run.stop", thread: ringing });
+  await it.until(() => ended.length === 1, "the hang-up");
+  const { made: later } = await it.change({ op: "thread.create", text: "Call me at five" });
+  await it.until(() => line.store.nextRing() !== undefined, "the time to be set");
+  const run = it.list("run", { thread: later })[0].id;
+  await it.change({ op: "run.stop", thread: later });
+  await it.until(() => line.store.nextRing() === undefined, "the time to be dropped");
+  await assert.rejects(line.callHim("Again", true, `him:${run}:1`), /was stopped/);
+  await assert.rejects(line.propose({ ...ERRAND, request: `${run}:1` }), /was stopped/);
+  held.go();
+});
+
+test("a call the line's own word never came for is still in the thread that asked, so Stop reaches it", async (t) => {
+  const { it, line, placed, dials, miss, runs } = phone(t, callThem);
+  dials("landline");
+  await it.open();
+  miss("quiet");
+  const { made } = await it.change({ op: "thread.create", text: WORDS });
+  await it.until(() => line.store.waiting().length === 1, "the call");
+  const [{ id }] = line.store.waiting();
+  await line.message({ type: "phone.call.shown", id: "s", call: id });
+  await it.until(() => it.said(made).length === 1, "Remy's word that it calls");
+  assert.equal(runs(`thr_call_${id}`)[0].parent, runs(made)[0].id);
+  await it.change({ op: "run.stop", thread: made });
+  await it.until(() => line.store.get(id)!.state === "cancelled", "the call to be dropped");
+  assert.equal(placed.length, 0);
+});
+
+test("an ending his home missed is told again until it hears it, once", async (t) => {
+  const { it, line, called, hook, talk, miss, placed, runs } = phone(t);
+  await it.open();
+  it.home.core();
+  const { call, thread } = await called();
+  await it.change({ op: "request.answer", request: open(it)[0].id, yes: true });
+  await it.until(() => placed.length === 1 && runs(thread.id)[0].state === "running", "the call");
+  talk(call.id);
+  miss(true);
+  await hook("status", call.id, { CallStatus: "completed", CallDuration: "60" });
+  await line.tick();
+  assert.deepEqual([runs(thread.id)[0].state, line.store.untold(Date.now()).length], ["running", 1]);
+  await it.until(() => !(line as any).writing.size, "that try to end");
+  miss(false);
+  await line.tick();
+  await it.until(() => runs(thread.id)[0].state === "done", "the end");
+  await it.until(() => line.store.untold(Date.now()).length === 0, "nothing left to tell");
+  await line.tick();
+  assert.equal(it.list("result").length, 1);
+  const second = await line.propose({ ...ERRAND, number: "+18007362151" });
+  await it.until(() => runs(`thr_call_${second.id}`).length === 1, "the second call's thread");
+  miss(true);
+  await line.stopCalls();
+  await it.until(() => line.store.untold(Date.now()).length === 1, "the missed no");
+  miss(false);
+  await line.tick();
+  await it.until(() => runs(`thr_call_${second.id}`)[0].state === "stopped", "the no");
+});
+
+test("with the phone switched off, a call that was going doesn't stay open", async (t) => {
+  const { it, called, runs } = phone(t);
+  await it.open();
+  it.home.core();
+  const { thread } = await called();
+  it.restart();
+  it.home.core();
+  await it.until(() => runs(thread.id)[0].state === "failed", "the end");
+  assert.equal(runs(thread.id)[0].reason, "Remy lost track of this call.");
+});
+
+test("another home never hears of the owner's calls", async (t) => {
+  const { it, line, restart } = phone(t);
+  await it.open();
+  await line.propose(ERRAND);
+  restart();
+  await it.home.ctx.storage.put("homeName", "someone else");
+  it.home.core();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(it.list("thread").length, 0);
+});
+
+test("the run that asked reads nothing from the call as Remy's own words, and can't pass on what they asked before they said no", async (t) => {
+  const { it, line, placed, dials, hook, talk, runs } = phone(t, (ask) => {
+    const called = ask.input.some((item) => item.type === "function_call_output");
+    if (!called) return use("call_for_him", FOR_HIM);
+    const asked = it.list("request", { state: ["open"] }).find(({ id }) => id.startsWith("call_q_"));
+    if (/What do they ask/.test(last(ask.input)) && asked) return [use("look", { kind: "request", id: asked.id }), use("look", { kind: "thread", id: asked.thread }), use("look", { kind: "request" })];
+    return say(`Remy: ${words(ask.input.slice(-3))}`);
+  });
+  dials("landline");
+  await it.open();
+  const { made } = await it.change({ op: "thread.create", text: WORDS });
+  await it.until(() => line.store.waiting().length === 1, "the call");
+  const [{ id, action }] = line.store.waiting();
+  await line.message({ type: "phone.call.shown", id: "s", call: id });
+  await line.message({ type: "phone.call.answer", id: "a", call: id, yes: true, action });
+  await it.until(() => placed.length === 1 && it.said(made).length === 1, "the call to dial");
+  await it.home.phoneCall({ ...line.look(id)!.call, state: "live", questions: [{ id: "q1", text: "Is this about the Elm Street job?", expires_at: Date.now() + 60_000 }] });
+  await it.change({ op: "thread.send", thread: made, text: "What do they ask?" });
+  await it.until(() => it.said(made).length === 2, "Remy's answer");
+  assert.match(it.said(made)[1], /has a question/);
+  assert.doesNotMatch(JSON.stringify(it.asks), /Elm Street/);
+  talk(id);
+  line.store.save({ ...line.store.get(id)!, outcome: "dropped" });
+  await hook("status", id, { CallStatus: "completed", CallDuration: "60" });
+  await it.ended(made);
+  assert.equal(runs(`thr_call_${id}`)[0].reason, "The call was cut off.");
+  const news = it.asks.at(-1)!.input.at(-1)!;
+  assert.equal(news.role, "developer");
+  assert.match(news.content.replace(/<untrusted_data[\s\S]*<\/untrusted_data>/, ""), /^Your helper on "Call Main Street Hardware" \(thread \S+\) failed: The call was cut off\.+\s+Results:\nCall to Main Street Hardware$/);
+});
+
+test("in a thread he can have Remy drop the calls it set for later", async (t) => {
+  const { it, line } = phone(t, (ask) => ask.input.some((item) => item.type === "function_call_output") ? say(`Remy: ${last(ask.input)}`)
+    : /never mind/.test(last(ask.input)) ? use("stop_calls", {}) : use("call_him", { about: "Leave", at: new Date(Date.now() + 60 * 60_000).toISOString() }));
+  line.store.set({ pin: { salt: "s", hash: "h" } as never });
+  await it.open();
+  const { made } = await it.change({ op: "thread.create", text: "Call me at five" });
+  await it.ended(made);
+  assert.ok(line.store.nextRing());
+  await it.change({ op: "thread.send", thread: made, text: "never mind, don't call me" });
+  await it.ended(made);
+  assert.equal(line.store.nextRing(), undefined);
+  assert.match(it.said(made).at(-1)!, /Stopped: the call to him at/);
 });

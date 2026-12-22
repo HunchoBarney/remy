@@ -157,6 +157,7 @@ export function body(home: Home): Body {
       if (name === "ask_him") return "Asked him";
       if (name === "call_for_him") return `Arranged a call to ${String(given.who ?? "someone").slice(0, 120)}`;
       if (name === "call_him") return "Arranged a call to him";
+      if (name === "stop_calls") return "Stopped his calls";
       if (name === "look") return given.id ? `Read ${given.id.length < 20 ? given.id : `a ${given.kind}`}` : `Looked at his ${given.kind === "agent" ? "bots" : `${given.kind}s`}`;
       if (given.change?.op) { const [kind, verb] = String(given.change.op).split("."); return `${capital(verb)} ${kind === "agent" ? "bot" : kind}${given.change[kind]?.title ?? given.change[kind]?.name ? `: ${given.change[kind].title ?? given.change[kind].name}` : typeof given.change[kind] === "string" && given.change[kind].length < 20 ? ` ${given.change[kind]}` : ""}`; }
       return given.title ? `${capital(words(name))}: ${String(given.title).slice(0, 120)}` : capital(words(name));

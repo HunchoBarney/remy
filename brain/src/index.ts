@@ -956,6 +956,10 @@ export class PhoneLine extends DurableObject<Env> {
     return this.line.stopCalls(which);
   }
 
+  async hold(by: string): Promise<void> {
+    this.line.hold(by);
+  }
+
   async propose(errand: PhoneErrand): Promise<{ call: PhoneCall } | { refused: string }> {
     try { return { call: await this.line.propose(errand) }; } catch (error) {
       if (error instanceof PhoneError) return { refused: error.message };
@@ -4073,17 +4077,19 @@ export class Home extends DurableObject<Env> {
         return ws !== undefined && this.pushToSocket(ws, JSON.stringify(message));
       },
     }, undefined, agentBody(this.agentHome()));
-    if (this.phoneLine()) {
-      this.callRecord = new CallRecord(this.shared, this.recordLine(), (work) => this.ctx.waitUntil(work.catch((error) => console.error(JSON.stringify({ event: "phone_record_failed", error: error instanceof Error ? error.name : "error" })))));
-      this.ctx.waitUntil(this.callRecord.catchUp().catch(() => console.warn(JSON.stringify({ event: "phone_record_late" }))));
-    }
+    // Also with the phone off, so a call that was going when it was switched off doesn't stay open for good.
+    this.callRecord = new CallRecord(this.shared, this.recordLine(), (work) => this.ctx.waitUntil(work.catch((error) => console.error(JSON.stringify({ event: "phone_record_failed", error: error instanceof Error ? error.name : "error" })))));
+    this.ctx.waitUntil(this.callRecord.catchUp().catch(() => console.warn(JSON.stringify({ event: "phone_record_late" }))));
     return this.shared;
   }
 
   /** The phone line as the shared record uses it, found again for each use so it stays right after the line restarts. */
   private recordLine(): RecordLine {
+    /** The line is the owner's, so no other home may hear of its calls. */
+    const line = async () => ((await this.ctx.storage.get<string>("homeName") ?? OWNER) === OWNER && !this.wiped ? this.phoneLine() : undefined);
+    const ask = async (message: Record<string, unknown>) => await (await line())?.message({ id: "record", ...message } as unknown as PhoneMessage) as Record<string, unknown> | undefined;
     const send = async (message: Record<string, unknown>) => {
-      const reply = await this.phoneLine()?.message({ id: "record", ...message } as unknown as PhoneMessage) as Record<string, unknown> | undefined;
+      const reply = await ask(message);
       return reply?.type === "error" ? String(reply.error) : undefined;
     };
     return {
@@ -4094,7 +4100,10 @@ export class Home extends DurableObject<Env> {
       },
       reply: async (call, question, text) => { await send({ type: "phone.call.reply", call, question, text }); },
       stop: async (call) => { await send({ type: "phone.call.stop", call }); },
-      look: async (call) => this.phoneLine()?.look(call),
+      stopRun: async (run) => { await (await line())?.stopCalls({ request: run }); },
+      hold: async (by) => { await (await line())?.hold(by); },
+      open: async () => ((await ask({ type: "phone.get" }))?.phone as { calls: PhoneCall[] } | undefined)?.calls.filter(({ state }) => ["asking", "starting", "dialing", "live"].includes(state)) ?? [],
+      look: async (call) => (await line())?.look(call),
     };
   }
 
@@ -4227,16 +4236,37 @@ export class Home extends DurableObject<Env> {
     const line = this.callsFor(job);
     if (!line) return [];
     const { run, text } = job;
-    const said = this.core().store.events(run.thread, { limit: 200 }).events.flatMap(({ body, run: to }) => (body.type === "message" ? [{ ...body, to }] : []));
-    const added = said.filter(({ from, to }) => from === "me" && to === run.id).length;
-    // What Chat or an agent wrote for this run isn't his word for a call, and neither is what he asked before he added something.
-    turn.tapOnly = added > 0 || said.filter((one) => one.text === text).at(-1)?.from !== "me";
+    const { store } = this.core();
+    // His message and the run it starts are saved as one, next to each other. What Chat or an agent wrote for this run isn't his word for a call.
+    const [start] = store.events(run.thread, { run: run.id, after: 0, limit: 1 }).events;
+    const [asked] = start ? store.events(run.thread, { before: start.seq, limit: 1 }).events : [];
+    const his = asked?.body.type === "message" && asked.body.from === "me" && asked.body.text === text;
+    const wrote = () => {
+      let count = 0;
+      for (let before: number | undefined; ;) {
+        const { events, more } = store.events(run.thread, { run: run.id, before, limit: 200 });
+        count += events.filter(({ body }) => body.type === "message" && body.from === "me").length;
+        if (!more) return count;
+        before = events[0].seq;
+      }
+    };
+    const added = wrote();
+    // Neither is what he asked before he added something.
+    turn.tapOnly = added > 0 || !his;
     turn.canDispatch = () => !turn.abort.signal.aborted;
     const request = `${run.id}:${added}`;
     turn.calls = {
-      propose: (errand) => line.propose({ ...errand, request, run: run.id }),
+      propose: async (errand) => {
+        const result = await line.propose({ ...errand, request, run: run.id, asked: errand.asked && wrote() === added });
+        if ("refused" in result) return result;
+        this.callRecord?.made(result.call);
+        if (wrote() === added || result.call.state !== "starting") return result;
+        await line.hold(request);
+        return { call: { ...result.call, state: "asking", starts_at: undefined } };
+      },
       callHim: (brief, at) => line.callHim(brief, at, request),
       stop: async () => { await line.stopCalls({ request }); },
+      stopAll: () => line.stopCalls({ later: true }),
     };
     return callTools(turn.calls, turn).filter(({ name }) => name !== "call_him" || !turn.tapOnly);
   }

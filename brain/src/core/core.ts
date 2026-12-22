@@ -21,6 +21,8 @@ export interface Listener {
   settled?(request: Request): void;
   /** Stop was pressed on a run that had started. May come again before it ends. Confirm with `moveRun(run, "stopped")` once it really has. */
   stopping?(run: Run): void;
+  /** He wrote something more to a run that is going. */
+  added?(run: Run): void;
 }
 
 const as = <K extends CoreKind>(kind: K, objects: CoreObjects[K][]) => objects.map((object) => ({ kind, object }) as unknown as CoreChange);
@@ -60,11 +62,15 @@ export class Core {
       try { this.runners.settle(); } finally { this.settling = false; }
     }
     if (changed.ordered || changed.changes.some(({ kind }) => kind === "run" || kind === "request" || kind === "agent")) this.agents?.pump(changed.changes);
-    this.tell(changed.changes);
+    this.tell(changed);
     return changed;
   }
 
-  private tell(changes: CoreChange[]): void {
+  private tell({ changes, events }: Changed): void {
+    for (const { run: id, body } of events) {
+      const run = id && body.type === "message" && body.from === "me" ? this.store.get("run", id) : undefined;
+      if (run) for (const listener of this.listeners) listener.added?.(run);
+    }
     for (const change of changes) {
       if ("gone" in change) continue;
       for (const listener of this.listeners) {

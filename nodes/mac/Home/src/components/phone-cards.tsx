@@ -168,7 +168,9 @@ export function CallActions({ call, now }: { call: PhoneCall; now: number }) {
   const consent = waiting && call.consent === "needed"
   const visible = useShown()
   const unseen = visible && ready && !paused && call.state === "starting" && !call.starts_at
-  useEffect(() => { if (unseen) void line.shown(call.id) }, [unseen, line, call.id])
+  const buttons = useRef<HTMLDivElement>(null)
+  // Something else on the page may hide the card, and then he hasn't seen it.
+  useEffect(() => { if (unseen && buttons.current?.checkVisibility?.() !== false) void line.shown(call.id) }, [unseen, line, call.id])
   const answer = (yes: boolean) => {
     setPressed(yes ? "yes" : "no")
     void line.answer(call, yes, consent && ticked === shown)
@@ -189,7 +191,7 @@ export function CallActions({ call, now }: { call: PhoneCall; now: number }) {
           <span className="min-w-0 wrap-anywhere"><bdi>{call.who}</bdi> said yes to a call from my AI assistant</span>
         </label>
       )}
-      <div className="mt-2.5 flex flex-wrap gap-2">
+      <div ref={buttons} className="mt-2.5 flex flex-wrap gap-2">
         {waiting ? (
           <>
             <Button key={`yes-${shown}`} size="sm" className={pill} disabled={!ready || paused || working || (consent && ticked !== shown)} onClick={() => answer(true)}>{working && pressed === "yes" ? "Calling…" : call.state === "starting" ? "Call now" : "Call"}</Button>

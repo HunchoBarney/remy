@@ -10,6 +10,8 @@ export interface Calls {
   callHim(brief: string, at?: number): Promise<{ refused?: string }>;
   /** Stops the call this request placed. */
   stop(): Promise<void>;
+  /** Stops every call for him, and drops those to him that were set for later. Says who they were to. */
+  stopAll?(): Promise<{ who: string; at?: number }[]>;
 }
 
 export const CALLS_GUIDE = "Phone calls: call_for_him has Remy phone a business or a person for him. Find the number yourself with web_search (the business's own site or listing, for the branch near him) and check it's open now, and ask him only when you can't tell which place he means. "
@@ -98,7 +100,7 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
         }
         const line = `${call.who} at ${shown(call.number)}, to ${call.purpose}`;
         turn.actions.push(`${call.state === "starting" ? "Calling" : "Waiting for your yes to call"} ${call.who}`);
-        return call.state === "starting" ? `Calling ${line}. It rings in a few seconds, and he can stop it in the app. What they say comes to this thread when the call ends.`
+        return call.state === "starting" ? `Calling ${line}. It rings in a few seconds, and he can stop it in the app. If he writes before then, it waits for his tap. What they say comes to this thread when the call ends.`
           : `Not dialed yet: it needs his tap in the Remy app, where it shows ${line}.${call.consent === "needed" ? " He also has to confirm they agreed to calls from his AI assistant." : ""}${call.warning ? ` Tell him why: ${call.warning}` : ""}`;
       },
     }),
@@ -119,6 +121,16 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
         if (refused) return `Not calling him: ${refused}`;
         turn.actions.push(at ? "Set a time to call you" : "Calling you");
         return at ? "Set. Remy will call him then." : "Calling him now.";
+      },
+    })] : []),
+    ...(calls.stopAll ? [tool({
+      name: "stop_calls",
+      description: "Hang up or drop every phone call Remy is making for him, and the calls to him set for later. Only when he says not to call any more.",
+      parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
+      strict: true,
+      execute: async () => {
+        const stopped = await calls.stopAll!();
+        return stopped.length ? `Stopped: ${stopped.map(({ who, at }) => (at ? `the call to him at ${new Date(at).toISOString()}` : `the call to ${who}`)).join(", ")}.` : "There was no call to stop.";
       },
     })] : []),
   ];
