@@ -6,9 +6,16 @@
 const NODE = 24
 const pnpm = { run: "corepack pnpm install --frozen-lockfile" }
 const npm = { run: "npm ci --no-audit --no-fund" }
+// Home's tests load the Brain's real core, and these are the files outside brain/src/core/ that it loads. check.test.mjs says when one is missing.
+const loadedByCore = [
+  "approval-keys", "apps", "bots", "bulk", "calendar", "contacts", "device-keys", "devices", "feed", "gmail-metadata",
+  "homes", "itinerary", "mail-contract", "mail-facts", "mail-judge", "mail-kind", "mail-read", "mail-scan", "mail-source",
+  "outlook-grants", "outlook-mail", "plans", "promises", "recent-mail", "remote-approval", "runs", "triage", "untrusted"
+].map((name) => `brain/src/${name}.ts`)
 const home = {
   inputs: ["nodes/mac/Home/", "nodes/mac/release-notes/", "nodes/mac/Resources/TVGuide/", "nodes/mac/Sources/Remy/HomeLink.swift",
-    "brain/src/bot-templates.ts", "brain/src/bot-contract.ts", "brain/src/core-contract.ts", "brain/package.json", "brain/tsconfig.json"],
+    "brain/src/bot-templates.ts", "brain/src/bot-contract.ts", "brain/src/core-contract.ts", "brain/package.json", "brain/tsconfig.json",
+    "brain/src/core/", ...loadedByCore],
   cwd: "nodes/mac/Home", node: NODE, install: npm,
 }
 
@@ -29,8 +36,7 @@ export const checks = {
     cwd: "admin", node: NODE, install: npm, cores: 2,
     steps: [["npm run build", { nodeTests: "test/*.test.ts" }]],
   },
-  // Its tests also run Home against the Brain's real core.
-  home: { ...home, inputs: [...home.inputs, "brain/src/core/"], cores: 4, steps: [["npm run build", "npx vitest run"]] },
+  home: { ...home, cores: 4, steps: [["npm run build", "npx vitest run"]] },
   "home-budget": {
     ...home, cores: 2,
     needs: { command: "google-chrome", why: "Google Chrome on Linux (it reads /proc)" },
