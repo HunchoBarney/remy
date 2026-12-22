@@ -123,11 +123,11 @@ import Testing
     #expect(await sessions.close())
 }
 
-@Test func questionsAreAnsweredAndCommandsLeavingTheSandboxStillNeedTheNativeYes() async throws {
+@Test func questionsAreAnsweredAndACommandLeavingTheSandboxTakesOneYesInThePage() async throws {
     for allow in [true, false] {
         let trial = try HarnessTrial()
         defer { trial.remove() }
-        let sessions = try trial.sessions(allow: allow)
+        let sessions = try trial.sessions()
         let folder = try await trial.ready(sessions)
         let task = try await trial.start(sessions, folder, "Fix the cart")
         let turn = trial.world.list[0]["turnId"]!
@@ -148,15 +148,15 @@ import Testing
         #expect((trial.world.calls("turn.answer").first?["answers"] as? Fields)?["currency"] as? [String] == ["Euro"])
         let waiting = try #require(await sessions.snapshot.thread(task.id))
         #expect(waiting.status == .waiting && waiting.questions == nil && waiting.approval?.detail.contains("npm publish") == true)
-        func answer() async throws { try await sessions.run(["type": "answer", "threadId": task.id, "approvalId": "c", "allow": true], turnId: waiting.turnId) }
-        if allow {
-            try await answer()
-            #expect(trial.world.calls("turn.answer").last?["allow"] as? Bool == true)
-            #expect(await sessions.snapshot.thread(task.id)?.status == .running)
-        } else {
-            await #expect(throws: CodeError.cancelled) { try await answer() }
-            #expect(trial.world.calls("turn.answer").count == 1, "without the native yes nothing is sent")
+        #expect(trial.world.calls("turn.answer").count == 1, "the command waits for its own yes")
+        try await sessions.run(["type": "answer", "threadId": task.id, "approvalId": "c", "allow": allow], turnId: waiting.turnId)
+        #expect(trial.world.calls("turn.answer").count == 2)
+        #expect(trial.world.calls("turn.answer").last?["approvalId"] as? String == "c" && trial.world.calls("turn.answer").last?["allow"] as? Bool == allow)
+        #expect(await sessions.snapshot.thread(task.id)?.status == .running)
+        await #expect(throws: CodeError.stale) {
+            try await sessions.run(["type": "answer", "threadId": task.id, "approvalId": "c", "allow": true], turnId: waiting.turnId)
         }
+        #expect(trial.world.calls("turn.answer").count == 2, "one press is one answer")
         #expect(await sessions.close())
     }
 }
@@ -393,7 +393,7 @@ import Testing
 @Test func aTaskThatOnlyReadsCanAskAndGoesOnWithTheAnswer() async throws {
     let trial = try HarnessTrial()
     defer { trial.remove() }
-    let sessions = try trial.sessions(allow: false)
+    let sessions = try trial.sessions()
     let folder = try await trial.ready(sessions)
     try await sessions.run(["type": "send", "folderId": folder, "text": "Plan the search", "mode": "ask"])
     try await sessions.until { $0.threads.first?.status == .running }
@@ -573,7 +573,7 @@ import Testing
     defer { trial.remove() }
     let noted = HarnessNotes()
     let link = HelperLink(log: noted.add) { [world = trial.world] in CodeHelper(channel: world.spawn(), log: noted.add) }
-    let sessions = try HarnessSessions(directory: trial.directory, account: trial.account, link: link, pick: { trial.project }, confirm: { _ in true }, log: noted.add)
+    let sessions = try HarnessSessions(directory: trial.directory, account: trial.account, link: link, pick: { trial.project }, log: noted.add)
     let told = Told()
     let listening = Task { for await _ in sessions.signedIn { await told.add() } }
     _ = try await trial.ready(sessions)

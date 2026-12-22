@@ -541,3 +541,34 @@ private func git(_ directory: URL, _ arguments: [String]) throws {
     #expect(await sessions.snapshot.thread(task.id)?.steps.map(\.text) == ["Fix the cart", "On it"], "his message shows once")
     #expect(await sessions.close())
 }
+
+@Test func aTaskTheHelperNoLongerHasIsNotShownAfterARestart() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let kept = try await trial.start(sessions, folder, "Fix the cart")
+    // It waited for a place, was stopped, and left nothing behind.
+    trial.world.helper.on("turn.start") { helper, id, _ in helper.reply(id, ["turnId": "never", "threadId": "gone"]) }
+    let state = try await sessions.run(["type": "send", "folderId": folder, "text": "Never"])
+    let never = try #require(state.threads.first { $0.id != kept.id }?.id)
+    try await eventually { trial.world.calls("turn.start").count == 2 }
+    trial.world.helper.event("turn.queued", ["turnId": "never", "position": 1, "why": "limit"])
+    try await sessions.until { $0.thread(never)?.waitingFor != nil }
+    trial.world.helper.event("turn.finished", ["turnId": "never", "outcome": "stopped"])
+    try await sessions.until { $0.thread(never)?.status == .interrupted }
+    let made = try #require(await sessions.snapshot.thread(never)?.createdAt)
+    #expect((try? Date(made, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))).map { abs($0.timeIntervalSinceNow) < 60 } == true)
+    trial.world.helper.on("turn.message") { helper, id, _ in helper.error(id, "stale") }
+    try await sessions.run(["type": "message", "threadId": never, "text": "After all", "delivery": "steer"])
+    try await sessions.until { $0.thread(never)?.status == .failed }
+    #expect(await sessions.snapshot.thread(never)?.error == "This task can’t go on. Start a new one.")
+    #expect(await sessions.close())
+
+    let again = try trial.sessions()
+    #expect(await again.snapshot.threads.count == 2, "until the helper has told, both may be there")
+    try await again.run(["type": "wake"])
+    #expect(await again.snapshot.threads.map(\.id) == [kept.id])
+    #expect(await again.close())
+    #expect(try await trial.sessions().snapshot.threads.map(\.id) == [kept.id], "and it is not saved any more")
+}

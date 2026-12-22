@@ -109,7 +109,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
             let browse: @Sendable (URL) async -> Void = { @MainActor url in _ = NSWorkspace.shared.open(url) }
             if place != nil {
                 let harness = try HarnessSessions(directory: directory, account: account, link: link, github: github,
-                                                  pick: pick, confirm: confirm, open: browse)
+                                                  pick: pick, open: browse)
                 pumpTerminals(harness)
                 sessions = harness
             } else {

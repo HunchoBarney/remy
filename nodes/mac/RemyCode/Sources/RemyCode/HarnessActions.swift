@@ -389,7 +389,8 @@ extension HarnessSessions {
                 // A turn may have begun and said so before its reply was lost.
                 if lives[id]?.turn == nil {
                     settle(id, Self.outcome(error))
-                    let detail = (error as? HelperError)?.detail ?? (error as? CodeRefusal)?.message
+                    let gone = (error as? HelperError)?.code == "stale" ? "This task can’t go on. Start a new one." : nil
+                    let detail = (error as? HelperError)?.detail ?? gone ?? (error as? CodeRefusal)?.message
                         ?? (error as? CodeError == .unconfirmed ? CodeError.unconfirmed.localizedDescription : nil)
                     if let detail { edit(id) { if $0.status == .failed { $0.error = detail } } }
                     await noticeMissingFolder(error)
@@ -555,12 +556,10 @@ extension HarnessSessions {
     private func answer(_ id: String, turnId: String?, approval: String, allow: Bool) async throws {
         let thread = try task(id)
         guard thread.turnId == turnId ?? "", let live = lives[id], !live.answering, let turn = live.turn,
-              let request = live.requests.first, request.approval.id == approval, let shown = thread.approval else { throw CodeError.stale }
+              let request = live.requests.first, request.approval.id == approval, let current else { throw CodeError.stale }
         if allow, !request.approval.allowable { throw CodeError.invalid }
         lives[id]?.answering = true
         defer { lives[id]?.answering = false }
-        if allow, !(await confirm(shown.detail)) { throw CodeError.cancelled }
-        guard !closed, lives[id]?.turn == turn, lives[id]?.requests.first?.approval.id == approval, let current else { throw CodeError.stale }
         let accepted = await current.answer(turn: turn, approval: approval, allow: allow)
         resolved(approval, turn: turn, on: id)
         guard accepted else { throw CodeError.unconfirmed }
@@ -589,12 +588,15 @@ extension HarnessSessions {
         guard !(try task(id).status.active) else { throw CodeError.stale }
         let thread = try helperId(id)
         guard try await act({ try await $0.forget(threadId: thread) }) else { throw CodeError.unavailable }
+        try drop(id)
+        publish()
+    }
+
+    func drop(_ id: String) throws {
         try store.forget(id)
         snapshot.threads.removeAll { $0.id == id }
-        lives[id] = nil
-        byThread[thread] = nil
+        if let thread = lives.removeValue(forKey: id)?.thread { byThread[thread] = nil }
         opened.removeAll { $0 == id }
-        publish()
     }
 
     // MARK: conversations

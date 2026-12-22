@@ -36,7 +36,6 @@ public actor HarnessSessions: CodeServing {
     let link: HelperLink
     let github: (any GitHubTokens)?
     let pick: CodeSessions.PickFolder
-    let confirm: CodeSessions.Confirm
     let open: @Sendable (URL) async -> Void
     let log: CodeLog
 
@@ -85,14 +84,13 @@ public actor HarnessSessions: CodeServing {
 
     public init(
         directory: URL, account: UUID, link: HelperLink, github: (any GitHubTokens)? = nil,
-        pick: @escaping CodeSessions.PickFolder, confirm: @escaping CodeSessions.Confirm,
+        pick: @escaping CodeSessions.PickFolder,
         open: @escaping @Sendable (URL) async -> Void = { _ in }, log: @escaping CodeLog = systemCodeLog
     ) throws {
         store = try HarnessStore(directory: directory, account: account)
         self.link = link
         self.github = github
         self.pick = pick
-        self.confirm = confirm
         self.open = open
         self.log = log
         (updates, changes) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -271,6 +269,10 @@ public actor HarnessSessions: CodeServing {
         guard fresh else { return }
         let listed = Set(records.map(\.threadId))
         for id in unclaimed where lives[id]?.thread.map(listed.contains) != true { settle(id, .crashed) }
+        // A task that ended before its agent began is gone at the helper. One made since this start keeps its words on screen.
+        for task in store.tasks where !listed.contains(task.threadId) {
+            if let i = position(task.id), snapshot.threads[i].createdAt == nil { try? drop(task.id) }
+        }
         snapshot.threads.sort { ($0.createdAt ?? "") < ($1.createdAt ?? "") }
     }
 
@@ -579,7 +581,7 @@ public actor HarnessSessions: CodeServing {
         }
     }
 
-    static func now() -> String { Date().ISO8601Format(.iso8601.time(includingFractionalSeconds: true)) }
+    static func now() -> String { Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(.now) }
 
     private func follow(_ child: HarnessChild) {
         let id = byThread[child.threadId] ?? child.threadId

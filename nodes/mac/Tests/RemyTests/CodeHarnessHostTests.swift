@@ -16,7 +16,9 @@ final class CodeHarnessHostTests: XCTestCase {
         *'"hello"'*) say "{\"id\":$id,\"result\":{\"protocol\":1,\"version\":\"1\",\"upstream\":\"t3\",\"auth\":{\"state\":\"connected\"},\"features\":[\"harness\"]}}";;
         *'"models.list"'*) say "{\"id\":$id,\"result\":{\"models\":[]}}";;
         *'"project.open"'*) say "{\"id\":$id,\"result\":{\"projectId\":\"p\",\"root\":\"/tmp/shop\",\"name\":\"shop\",\"branch\":\"main\",\"linkedWorktree\":false,\"dirty\":{\"staged\":0,\"unstaged\":0,\"untracked\":0},\"submodules\":0,\"lfs\":\"none\",\"hooks\":[],\"setup\":{},\"warnings\":[]}}";;
-        *'"thread.list"'*) say "{\"id\":$id,\"result\":{\"more\":false,\"threads\":[{\"threadId\":\"t\",\"projectId\":\"p\",\"title\":\"Fix the cart\",\"status\":\"running\",\"turnId\":\"u\",\"createdAt\":\"2026-12-21T10:00:00Z\",\"updatedAt\":\"2026-12-21T10:00:00Z\",\"workspaceMissing\":false}]}}";;
+        *'"thread.list"'*) say "{\"id\":$id,\"result\":{\"more\":false,\"threads\":[{\"threadId\":\"t\",\"projectId\":\"p\",\"title\":\"Fix the cart\",\"status\":\"running\",\"turnId\":\"u\",\"createdAt\":\"2026-12-21T10:00:00Z\",\"updatedAt\":\"2026-12-21T10:00:00Z\",\"workspaceMissing\":false}]}}"
+          [ -e "$2/asks" ] && say '{"event":"turn.approval","params":{"turnId":"u","approvalId":"a","kind":"command","command":"npm publish","cwd":"/tmp/shop"}}';;
+        *'"turn.answer"'*) printf '%s\n' "$line" >> "$2/answers"; say "{\"id\":$id,\"result\":{\"accepted\":true}}";;
         *'"thread.read"'*) say "{\"id\":$id,\"result\":{\"items\":[],\"more\":false}}"
           for word in One two three; do sleep 0.3; say "{\"event\":\"turn.delta\",\"params\":{\"turnId\":\"u\",\"text\":\"$word \"}}"; done;;
         *'"thread.stop"'*) say "{\"id\":$id,\"result\":{\"stopped\":true,\"unconfirmed\":[]}}";;
@@ -177,6 +179,35 @@ final class CodeHarnessHostTests: XCTestCase {
             heard = try await page.callAsyncJavaScript("return window.heard", arguments: [:], in: nil, contentWorld: .page) as? [String] ?? []
         }
         XCTAssertEqual(heard, ["One ", "One two ", "One two three "], "each piece shows when it comes, not at the end")
+        let stopped = await host.shutdown()
+        XCTAssertTrue(stopped)
+    }
+
+    @MainActor func testOneYesInThePageAnswersACommandWithNoPanel() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "CodeHarnessHostTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (host, account, base) = try made(directory, harness: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        try Data().write(to: base.appending(path: "asks"))
+        let page = try await open()
+        try host.attach(to: page, account: account)
+        _ = try await post("wake", to: page)
+        var waiting: [String: Any]?
+        for _ in 0..<250 where waiting?["approval"] is [String: Any] == false {
+            waiting = (try await post("refresh", to: page)["threads"] as? [[String: Any]])?.first
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(waiting?["status"] as? String, "waiting")
+        let reply = try await page.callAsyncJavaScript(
+            """
+            return await window.webkit.messageHandlers.remyCode.postMessage(
+                {command: {type: "answer", threadId: "t", approvalId: "a", allow: true}, revision: 0, turnId: "u"})
+            """, arguments: [:], in: nil, contentWorld: .page) as? [String: Any]
+        XCTAssertNotNil(reply)
+        XCTAssertNil(reply?["rejection"], "this page is in no window, so a panel could never get its yes")
+        let answers = try String(contentsOf: base.appending(path: "answers"), encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(answers.count, 1)
+        XCTAssertTrue(answers.first?.contains("\"allow\":true") == true)
         let stopped = await host.shutdown()
         XCTAssertTrue(stopped)
     }

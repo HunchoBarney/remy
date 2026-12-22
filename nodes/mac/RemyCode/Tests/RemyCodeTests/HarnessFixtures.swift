@@ -291,11 +291,11 @@ struct HarnessTrial {
         return url
     }
 
-    func sessions(pick: URL? = nil, allow: Bool = true, callLimit: Duration = .seconds(60),
+    func sessions(pick: URL? = nil, callLimit: Duration = .seconds(60),
                   prepare: @escaping @Sendable (FakeHarness) -> Void = { _ in }) throws -> HarnessSessions {
         let link = HelperLink { [world] in CodeHelper(channel: world.spawn(prepare), callLimit: callLimit) }
         return try HarnessSessions(directory: directory, account: account, link: link, github: github,
-                                   pick: { pick ?? project }, confirm: { _ in allow })
+                                   pick: { pick ?? project })
     }
 
     /// Sessions with the project added.

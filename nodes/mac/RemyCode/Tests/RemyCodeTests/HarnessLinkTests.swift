@@ -199,7 +199,7 @@ private func busyPage(_ tasks: Int, steps: Int) -> HarnessSnapshot {
             arguments: ["-c", script, "remy-code-server"] + CodeHelper.arguments(base: base, roots: [copies], harness: place),
             environment: ["PATH": "/usr/bin:/bin", "PROJECT": project1], directory: base))
     }
-    let sessions = try HarnessSessions(directory: base, account: UUID(), link: link, pick: { project }, confirm: { _ in true })
+    let sessions = try HarnessSessions(directory: base, account: UUID(), link: link, pick: { project })
     let folder = try #require(try await sessions.run(["type": "chooseFolder"]).folders.first?.id)
     // Longer than a socket takes at once, to a helper that is slow to read.
     try await sessions.run(["type": "send", "folderId": folder, "text": String(repeating: "word ", count: 6_500)])

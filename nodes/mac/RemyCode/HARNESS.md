@@ -21,6 +21,8 @@ Off for everyone. `defaults write <bundle id> code.harness -bool true` turns it 
 
 **Stop.** Stop on a task ends its turn and the agents that turn started (`turn.stop`), and holds what is queued behind it. An agent has no Stop or message box of its own. `stopAll`, for Stop everything and the menu bar, ends every task with its queue and children (`thread.stop`) and any test run.
 
+**Approvals.** A command that leaves the sandbox asks once, in the page. `HarnessSessions` has no way to open a panel of its own; the older mode still asks in one.
+
 **Size.** Six streaming tasks of 100 steps are a 586 KB snapshot. Sent whole 25 times a second that is over 14 MB; as updates it is about 27 KB (`sixStreamingTasksOfAHundredStepsSendOnlyWhatIsNew`). The eight conversations opened last stay in memory.
 
 **Tests.** `swift test` needs no helper: an in-memory one plays the contract, and one test talks to a real child process. With `nodes/mac/CodeServer` built, `REMY_REAL_HELPER="$(node Tests/real-helper.mjs)" swift test --filter RealHelper` runs the same client against the real helper and T3, with a stand-in for Codex.

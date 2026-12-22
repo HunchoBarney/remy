@@ -73,7 +73,7 @@ private let request = GitHubTokenRequest(host: "github.com", repository: "acme/s
     let brain = Brain()
     func made() throws -> HarnessSessions {
         try HarnessSessions(directory: trial.directory, account: UUID(), link: HelperLink { CodeHelper(channel: trial.world.spawn()) },
-                            github: brain.relay, pick: { nil }, confirm: { _ in false })
+                            github: brain.relay, pick: { nil })
     }
     let before = try made(), after = try made()
     #expect(brain.relay.news.count == 2)

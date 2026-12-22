@@ -25,7 +25,7 @@ console.log(JSON.stringify({
   environment: {
     PATH: `${join(server, "test/fake-codex")}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: run.home, LANG: "C.UTF-8",
     FAKE_CODEX_FIXTURES: join(server, "../../../vendor/t3code/apps/server/testkit/fixtures"),
-    FAKE_CODEX_SCENARIOS: "tool_call_read_only_on_request,turn_interrupt", FAKE_CODEX_LOG: join(run.root, "codex.ndjson"),
+    FAKE_CODEX_SCENARIOS: "simple,turn_interrupt,tool_call_read_only_on_request,message_steering,plan_questions,subagent_v2,subagent_v2_approval", FAKE_CODEX_LOG: join(run.root, "codex.ndjson"),
     NODE_USE_ENV_PROXY: "1", HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost",
   },
 }));

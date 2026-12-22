@@ -11,16 +11,16 @@ private struct RealHelper: Decodable {
 
     static var prepared: String? { ProcessInfo.processInfo.environment["REMY_REAL_HELPER"] }
 
-    func sessions(_ account: UUID) throws -> HarnessSessions {
+    func sessions(_ account: UUID, _ more: [String] = []) throws -> HarnessSessions {
         let place = HarnessPlace(worktrees: URL(fileURLWithPath: root + "/worktrees"), userHome: URL(fileURLWithPath: home))
         let link = HelperLink {
             CodeHelper(channel: try HelperProcess(
                 executable: URL(fileURLWithPath: executable),
-                arguments: arguments + CodeHelper.arguments(base: URL(fileURLWithPath: base), roots: [URL(fileURLWithPath: copies)], harness: place),
+                arguments: arguments + CodeHelper.arguments(base: URL(fileURLWithPath: base), roots: [URL(fileURLWithPath: copies)], harness: place) + more,
                 environment: environment, directory: URL(fileURLWithPath: root)))
         }
         return try HarnessSessions(directory: URL(fileURLWithPath: root), account: account, link: link,
-                                   pick: { URL(fileURLWithPath: repo) }, confirm: { _ in true })
+                                   pick: { URL(fileURLWithPath: repo) })
     }
 }
 
@@ -103,5 +103,139 @@ func stopOnTheRealHelperEndsATaskThatWaitsForAnAnswer() async throws {
     try await sessions.run(["type": "stop", "threadId": id], turnId: await sessions.snapshot.thread(id)?.turnId)
     #expect(await sessions.snapshot.thread(id)?.status == .interrupted)
     #expect(await sessions.snapshot.working.isEmpty)
+    #expect(await sessions.close())
+}
+
+private let runsOn = "[replay:turn_interrupt] Run sleep 30, then answer."
+
+/// Sessions on the real helper with the project added, for a test about its own tasks only.
+private struct RealTrial {
+    let real: RealHelper
+    let account = UUID()
+    let sessions: HarnessSessions
+    let folder: String
+
+    init(_ more: [String] = []) async throws {
+        real = try JSONDecoder().decode(RealHelper.self, from: Data(try #require(RealHelper.prepared).utf8))
+        sessions = try real.sessions(account, more)
+        folder = try #require(try await sessions.run(["type": "chooseFolder"]).folders.first?.id)
+    }
+
+    func start(_ text: String, mode: String = "edit") async throws -> String {
+        let known = Set(await sessions.snapshot.threads.map(\.id))
+        let state = try await sessions.run(["type": "send", "folderId": folder, "text": text, "mode": mode])
+        return try #require(state.threads.first { !known.contains($0.id) }?.id)
+    }
+
+    /// Waits until Codex itself was given a message starting with these words, this many times.
+    func reached(_ text: String, _ times: Int = 1) async throws {
+        let log = URL(fileURLWithPath: real.root + "/codex.ndjson")
+        for _ in 0..<1200 {
+            let frames = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n")
+            if frames.count(where: { $0.contains("turn/start") && $0.contains(text) && $0.contains("\"in\"") }) >= times { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        Issue.record("Codex never got \(text)")
+    }
+
+    func said(_ id: String) async throws -> [String] {
+        try await sessions.run(["type": "open", "threadId": id])
+        return await sessions.snapshot.thread(id)?.steps.filter { $0.kind == .user }.map(\.text) ?? []
+    }
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func aQuestionOnTheRealHelperIsAnsweredPartByPart() async throws {
+    let trial = try await RealTrial(), sessions = trial.sessions
+    let id = try await trial.start("[replay:plan_questions] Ask me.", mode: "ask")
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .waiting }
+    let task = try #require(await sessions.snapshot.thread(id)), questions = try #require(task.questions)
+    #expect(!questions.isEmpty && questions.allSatisfy { !$0.options.isEmpty })
+    await #expect(throws: CodeRefusal.self) {
+        try await sessions.run(["type": "answerQuestion", "threadId": id, "approvalId": try #require(task.approval?.id), "answers": ["other": ["x"]]])
+    }
+    let answers = Dictionary(uniqueKeysWithValues: questions.map { ($0.id, [$0.options[0].label]) })
+    try await sessions.run(["type": "answerQuestion", "threadId": id, "approvalId": try #require(task.approval?.id), "answers": answers])
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .completed }
+    #expect(await sessions.close())
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func messagesToARealTaskAreAddedQueuedTakenBackAndHeldByStop() async throws {
+    let trial = try await RealTrial(), sessions = trial.sessions
+    let steered = try await trial.start("[replay:message_steering] Begin.")
+    try await trial.reached("message_steering")
+    try await sessions.run(["type": "message", "threadId": steered, "text": "Say this instead.", "delivery": "steer"])
+    #expect(await sessions.snapshot.thread(steered)?.queue == nil)
+    try await sessions.until(seconds: 60) { $0.thread(steered)?.status == .completed }
+    #expect(try await trial.said(steered) == ["[replay:message_steering] Begin.", "Say this instead."])
+
+    let id = try await trial.start(write)
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .waiting }
+    let first = try #require(await sessions.snapshot.thread(id))
+    try await sessions.run(["type": "open", "threadId": id])
+    for text in [runsOn, "Third.", "Fourth."] { try await sessions.run(["type": "message", "threadId": id, "text": text, "delivery": "queue"]) }
+    let third = try #require(await sessions.snapshot.thread(id)?.queue?.first { $0.text == "Third." })
+    try await sessions.run(["type": "unqueue", "threadId": id, "turnId": third.turnId])
+    #expect(await sessions.snapshot.thread(id)?.queue?.map(\.text) == [runsOn, "Fourth."])
+    try await sessions.run(["type": "answer", "threadId": id, "approvalId": try #require(first.approval?.id), "allow": true], turnId: first.turnId)
+    try await sessions.until(seconds: 60) { $0.thread(id)?.queue?.map(\.text) == ["Fourth."] && $0.thread(id)?.status == .running }
+    try await trial.reached("sleep 30")
+    try await sessions.run(["type": "stop", "threadId": id], turnId: await sessions.snapshot.thread(id)?.turnId)
+    try await Task.sleep(for: .seconds(1))
+    let held = try #require(await sessions.snapshot.thread(id))
+    #expect(held.status == .interrupted && held.queue?.map(\.text) == ["Fourth."])
+    try await sessions.run(["type": "message", "threadId": id, "text": "Do this first.", "delivery": "steer"])
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .completed && $0.thread(id)?.queue == nil }
+    #expect(await sessions.snapshot.thread(id)?.steps.filter { $0.kind == .user }.map(\.text) == [write, runsOn, "Do this first.", "Fourth."])
+    #expect(try await trial.said(id) == [write, runsOn, "Do this first.", "Fourth."], "and the helper tells it the same way")
+    #expect(await sessions.close())
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func oneMoreRealTaskWaitsItsTurnAndGoesOnAfterRemyQuits() async throws {
+    let trial = try await RealTrial(["--max-running", "1"]), sessions = trial.sessions
+    let one = try await trial.start(runsOn)
+    try await sessions.until(seconds: 60) { $0.thread(one)?.status == .running }
+    let two = try await trial.start("Second."), three = try await trial.start("Never.")
+    try await sessions.until(seconds: 60) { $0.thread(two)?.waitingFor?.position == 1 && $0.thread(three)?.waitingFor?.position == 2 }
+    #expect(await sessions.snapshot.thread(two)?.waitingFor?.why == .limit)
+    try await sessions.run(["type": "stop", "threadId": three], turnId: await sessions.snapshot.thread(three)?.turnId)
+    #expect(await sessions.snapshot.thread(three)?.status.active != true)
+    try await sessions.run(["type": "message", "threadId": three, "text": "After all.", "delivery": "steer"])
+    try await sessions.until(seconds: 60) { $0.thread(three)?.error == "This task can’t go on. Start a new one." }
+    try await sessions.run(["type": "message", "threadId": one, "text": "Held.", "delivery": "queue"])
+    #expect(await sessions.close())
+
+    let again = try trial.real.sessions(trial.account, ["--max-running", "1"])
+    try await again.run(["type": "wake"])
+    try await again.until(seconds: 60) { $0.thread(two)?.status == .completed }
+    let back = await again.snapshot
+    #expect(back.thread(one)?.status == .interrupted && back.thread(one)?.queue?.map(\.text) == ["Held."])
+    #expect(back.thread(three) == nil, "a task nothing ran in leaves nothing")
+    try await again.run(["type": "open", "threadId": two])
+    #expect(await again.snapshot.thread(two)?.steps.filter { $0.kind == .user }.map(\.text) == ["Second."])
+    #expect(await again.stopAll())
+    #expect(await again.snapshot.thread(one)?.queue == nil)
+    #expect(await again.close())
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func stopEverythingReachesTheAgentARealTaskStarted() async throws {
+    let trial = try await RealTrial(), sessions = trial.sessions
+    let id = try await trial.start("[replay:subagent_v2_approval] Start one that asks.")
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .waiting && $0.threads.contains { $0.parentId == id } }
+    let child = try #require(await sessions.snapshot.threads.first { $0.parentId == id })
+    #expect(child.status.active && !child.title.isEmpty)
+    await #expect(throws: CodeRefusal.self) { try await sessions.run(["type": "message", "threadId": child.id, "text": "x", "delivery": "steer"]) }
+    #expect(await sessions.stopAll())
+    #expect(await sessions.snapshot.thread(id)?.status == .interrupted)
+    #expect(await sessions.snapshot.thread(child.id)?.status == .interrupted)
+
+    let done = try await trial.start("[replay:subagent_v2] Start one.")
+    try await sessions.until(seconds: 60) { $0.thread(done)?.status == .completed }
+    let agent = try #require(await sessions.snapshot.threads.first { $0.parentId == done })
+    try await sessions.run(["type": "open", "threadId": agent.id])
+    #expect(await sessions.snapshot.thread(agent.id)?.steps.contains { $0.kind == .assistant } == true)
     #expect(await sessions.close())
 }
