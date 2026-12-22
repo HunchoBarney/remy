@@ -51,12 +51,13 @@ export function who(row: MailRow): { text: string; face: MailAddress } {
   return { text, face: others.at(-1)! }
 }
 
+const PLANS = new Set(["travel", "event", "appointment", "invite"])
 /** The one thing worth a mark on the row: when it's due, or how long someone has waited for him. */
 export function evidence(row: MailRow, now: number): { text: string; soon: boolean; waits?: number } | undefined {
   const { sort } = row
   if (sort?.due !== undefined) {
     const ahead = -daysBack(sort.due, now)
-    if (ahead >= 0) return { text: "due " + (ahead === 0 ? "today" : ahead === 1 ? "tomorrow" : ahead < 7 ? weekday.format(sort.due) : near.format(sort.due)), soon: ahead <= 3 }
+    if (ahead >= 0) return { text: (PLANS.has(sort.kind) ? "" : "due ") + (ahead === 0 ? "today" : ahead === 1 ? "tomorrow" : ahead < 7 ? weekday.format(sort.due) : near.format(sort.due)), soon: ahead <= 3 }
   }
   if (sort?.reply === "yes") {
     const days = Math.floor((now - row.at) / DAY)
@@ -65,7 +66,7 @@ export function evidence(row: MailRow, now: number): { text: string; soon: boole
 }
 
 export const FOLDERS = [["INBOX", "Inbox"], ["STARRED", "Starred"], ["SENT", "Sent"], ["DRAFT", "Drafts"], ["", "All mail"], ["SPAM", "Spam"], ["TRASH", "Trash"]] as const
-export const SORTED = { reply: "To answer", matters: "Important", people: "People", plans: "Plans", bills: "Bills", updates: "Updates", promotions: "Promotions" } as const
+export const SORTED = { reply: "Needs reply", matters: "Important", people: "People", plans: "Plans", bills: "Bills", updates: "Updates", promotions: "Promotions" } as const
 
 /** Mailboxes are told apart by a colour that follows them from the sidebar to every row. */
 const colors = ["#507EEC", "#F4B242", "#60DAAE", "#B284FF", "#F784AA", "#4CCCE0"]

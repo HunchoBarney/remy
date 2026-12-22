@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 import { retryableLazy, ViewBoundary } from "@/components/view-boundary"
 import type { MailDesk } from "@/bridge/mail"
 import { type MailHandOff, type MailRow, takeMailIntent, useMailIntent } from "@/lib/mail"
+import { setMailRoom, useMailFolders } from "@/lib/mail-folders"
 import { mailKey } from "@/lib/mail-rows"
 import { useClient, useRemyState } from "@/state"
 
@@ -16,6 +17,7 @@ import { MailSide } from "@/components/mail/side"
 
 export { MailSide }
 export { useMailContext } from "@/lib/mail-context"
+export { useMailFolders } from "@/lib/mail-folders"
 
 const loadReader = () => import("@/components/mail/reader")
 const Reader = retryableLazy(loadReader)
@@ -136,11 +138,25 @@ function Desk(handOff: MailHandOff) {
   )
 }
 
-/** Mail as one area of Home: its sidebar and the mail itself. With little room the sidebar keeps only its icons, so there's still a list beside what he's reading. */
+const FOLDERS_WIDTH = 232
+
+/** Mail as one area of Home: its folders and the mail itself. */
 export function MailPage() {
+  const page = useRef<HTMLDivElement>(null)
+  const shown = useMailFolders()
+  const none = useMail((state) => state.accounts?.length === 0)
+  const folders = shown && !none
+  useLayoutEffect(() => {
+    const el = page.current!
+    const measure = () => setMailRoom(el.clientWidth >= FOLDERS_WIDTH + TWO_PANES)
+    const size = new ResizeObserver(measure)
+    size.observe(el)
+    measure()
+    return () => size.disconnect()
+  }, [])
   return (
-    <div className="flex h-full min-h-0">
-      <div className="w-16 shrink-0 @min-[940px]/view:w-[232px]"><MailSide /></div>
+    <div ref={page} className="flex h-full min-h-0">
+      {folders && <div className="shrink-0" style={{ width: FOLDERS_WIDTH }}><MailSide /></div>}
       <div className="min-w-0 flex-1"><MailView /></div>
     </div>
   )
