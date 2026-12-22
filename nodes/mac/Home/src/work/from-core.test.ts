@@ -16,3 +16,11 @@ it("uses only the current run's report even when an earlier run reports late", (
   expect(project(original, { ...followUp, usage: { input: 0, output: 0 } }).tokens).toBeUndefined()
   expect(project(original, { ...followUp, usage: { input: 240, output: 60, cached: 80 } }).tokens).toBe(300)
 })
+
+it("names the work a message reaches now, not what starts after it or what is stopping", () => {
+  const going: Run = { ...original, id: "going", state: "running", sent: true }
+  const next: Run = { ...original, id: "next", state: "queued", created_at: 0 }
+  expect(project(going, next).run).toBe("going")
+  expect(project({ ...going, stopping: true }).run).toBeUndefined()
+  expect(project(original).run).toBeUndefined()
+})

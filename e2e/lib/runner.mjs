@@ -6,6 +6,10 @@ import { bearer, join } from "../../runner/src/sign-in.ts"
 export class Runner {
   runs = new Map()
   started = []
+  /** What came for runs already going, once each. */
+  told = []
+  /** Runs whose work ends as a message reaches them. */
+  over = new Set()
   seen = new Set()
   name = "MacBook Pro"
   folders = [{ folder: "f1", name: "notes-api" }]
@@ -35,9 +39,12 @@ export class Runner {
   }
 
   take(command) {
-    this.write({ type: "runner.accept", command: command.command })
-    if (this.seen.has(command.command) || command.op !== "start") return
+    const late = command.op === "message" && this.over.has(command.run)
+    this.write({ type: "runner.accept", command: command.command, ...(late && { error: "That work already ended." }) })
+    if (this.seen.has(command.command)) return
     this.seen.add(command.command)
+    if (command.op === "message" && !late) this.told.push(command)
+    if (command.op !== "start") return
     this.runs.set(command.run, { active: true, next: 1, reports: [] })
     this.started.push(command)
     this.report(command.run, { type: "state", state: "running" })

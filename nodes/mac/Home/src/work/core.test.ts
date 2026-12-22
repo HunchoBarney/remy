@@ -598,6 +598,25 @@ it("sends a press again as the same press", async () => {
   vi.useRealTimers()
 })
 
+it("tells several tasks one thing as one press, and shows what became of it at each", async () => {
+  const h = await open()
+  await h.connect([CORE])
+  expect(h.read().tells).toBe(false)
+  await h.connect([CORE, "run.tell"])
+  expect(h.read().tells).toBe(true)
+  const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id
+  const ids = [await h.start("Write the plan", { project }), await h.start("Check the plan", { project }), await h.start("Something else", { project })]
+  await vi.waitFor(() => expect(h.read().threads.filter((t) => t.run)).toHaveLength(3))
+  const runs = ids.slice(0, 2).map((id) => h.read().threads.find((t) => t.id === id)!.run!)
+  expect(runs).toEqual(ids.slice(0, 2).map((id) => h.runOf(id).id))
+  h.core.change((work) => { work.moveRun(runs[1], "running"); work.moveRun(runs[1], "done") })
+  const tell = () => h.store.run({ type: "tell", project, runs, text: "Use the new names", key: "one-press" })
+  const { id } = (await tell())!
+  expect((await tell())!.id).toBe(id)
+  await vi.waitFor(() => expect(h.read().told).toMatchObject([{ id, text: "Use the new names", targets: [{ run: runs[0], thread: ids[0], title: "Write the plan", state: "taken" }, { run: runs[1], state: "missed", reason: "It had already finished." }] }]))
+  expect(h.core.store.all("run")).toHaveLength(3)
+})
+
 it("asks a new connection for nothing until that connection says it has the core", async () => {
   const h = await open()
   await h.connect()
