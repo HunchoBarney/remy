@@ -660,17 +660,17 @@ test("GitHub refusing the app's secret never ends a sign-out by itself, whether 
 
 /** A home whose requests wait at each gate before they reach GitHub, or before its answer comes back. */
 function gated(f: ReturnType<typeof setup>) {
-  const gate = () => { let open!: () => void; const opened = new Promise<void>((resolve) => { open = resolve; }); return { open, opened }; };
+  const gate = () => { const open = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>(); return { open: open.resolve, reached: reached.promise, pass: () => { reached.resolve(); return open.promise; } }; };
   const sending = gate(), answering = gate();
   const github = new GitHubApp({ sql: f.sql, base: BASE, key: KEY, changed: () => {}, now: () => f.hub.now, timeout: 5_000, fetch: async (url, init) => {
-    if (url.endsWith(RENEW)) await sending.opened;
+    if (url.endsWith(RENEW)) await sending.pass();
     const reply = await f.hub.fetch(url, init);
-    if (url.endsWith("/grant")) await answering.opened;
+    if (url.endsWith("/grant")) await answering.pass();
     return reply;
   } });
   return { github, sending, answering };
 }
-const soon = () => new Promise((resolve) => setTimeout(resolve, 20));
+const until = async (done: () => boolean) => { for (const end = Date.now() + 5_000; !done() && Date.now() < end;) await new Promise((resolve) => setTimeout(resolve, 5)); };
 
 test("nothing he or GitHub says ends a sign-in GitHub may still be making", async () => {
   for (const said of ["his word", "GitHub's notice", "an earlier sign-in ending"]) {
@@ -681,7 +681,7 @@ test("nothing he or GitHub says ends a sign-in GitHub may still be making", asyn
     answering.open();
     f.hub.fault = failing(RENEW, "lost");
     const coming = github.callback(allowed, f.browser);
-    await soon();
+    await sending.reached;
     if (said === "GitHub's notice") {
       const body = JSON.stringify({ action: "revoked", sender: { id: OWNER_ID } });
       await github.event({ event: "github_app_authorization", delivery: crypto.randomUUID(), signature: f.hub.signed(body) }, body);
@@ -820,11 +820,11 @@ test("a sign-in that came in after GitHub ended the last one is ended too", asyn
   await f.connect();
   const { github, sending, answering } = gated(f);
   const coming = github.callback(allowed, f.browser);
-  await soon();
+  await sending.reached;
   const gone = github.disconnect();
-  await soon();
+  await answering.reached;
   sending.open();
-  await soon();
+  await until(() => f.hub.refreshes.size === 1);
   assert.equal(f.hub.refreshes.size, 1);
   answering.open();
   await Promise.all([coming, gone]);
