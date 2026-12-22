@@ -516,17 +516,20 @@ export class GitHubApp {
 
   // Signing out
 
-  /** Remy stops using GitHub now, whatever GitHub says; the sign-in and every token made from it are revoked there, and tried again until they are. */
-  async disconnect(): Promise<GitHubStatus> {
+  /**
+   * Remy stops using GitHub now, whatever GitHub says; the sign-in and every token made from it are revoked there, and tried
+   * again until they are. `last` is for a home being deleted, which a token GitHub refuses to end mustn't hold up.
+   */
+  async disconnect(last = false): Promise<GitHubStatus> {
     this.cancelled++;
     const row = this.read<GrantOpen>("grant");
     const app = this.app();
     if (row && !row.open.ended && app && !app.gone) {
       const [held, { id, secret: clientSecret }] = await Promise.all([this.vault.open<GrantSealed>("grant", row.sealed), this.credentials()]);
       const current = this.read<GrantOpen>("grant");
-      if (current?.sealed !== row.sealed) return this.disconnect();
+      if (current?.sealed !== row.sealed) return this.disconnect(last);
       const sealed = await this.vault.seal("revoke", { ...held, accessExpires: row.open.accessExpires, clientId: id, clientSecret } satisfies RevokeSealed);
-      if (this.read<GrantOpen>("grant")?.sealed !== row.sealed) return this.disconnect();
+      if (this.read<GrantOpen>("grant")?.sealed !== row.sealed) return this.disconnect(last);
       this.owe("grant", id, sealed);
     }
     this.sql.exec("DELETE FROM github_state WHERE name = 'grant'");
@@ -537,11 +540,8 @@ export class GitHubApp {
       this.deps.changed(this.status());
     }
     await this.sweep();
-    if (!this.sql.exec("SELECT 1 FROM github_revoke WHERE kind = 'grant'").toArray().length) {
-      // Every token came from that sign-in and ended with it.
-      this.sql.exec("DELETE FROM github_revoke WHERE kind = 'given'");
-      return this.status();
-    }
+    if (last) this.sql.exec("DELETE FROM github_revoke WHERE kind = 'refused'");
+    if (!this.sql.exec("SELECT 1 FROM github_revoke WHERE kind = 'grant'").toArray().length) return this.status();
     return { ...this.status(), detail: "Remy stopped using GitHub, but GitHub hasn't confirmed it yet. Remy will keep trying." };
   }
 
@@ -560,7 +560,7 @@ export class GitHubApp {
     const app = this.app()?.clientId;
     // They are owed in the same breath as they are forgotten, so nothing that goes wrong later can lose one.
     for (const { id, sealed, expires } of this.sql.exec("DELETE FROM github_tokens WHERE node = ? RETURNING id, sealed, expires", node).toArray()) {
-      if (app && Number(expires) > this.now()) this.sql.exec("INSERT INTO github_revoke (id, kind, app, sealed, next) VALUES (?, 'given', ?, ?, ?)", String(id), app, String(sealed), this.now());
+      if (app && Number(expires) > this.now()) this.sql.exec("INSERT INTO github_revoke (id, kind, app, sealed, next) VALUES (?, 'given', ?, ?, ?)", String(id), app, JSON.stringify({ sealed, expires }), this.now());
     }
     if (this.nextSweep() === undefined) return;
     this.deps.schedule?.();
@@ -588,7 +588,7 @@ export class GitHubApp {
       const id = String(row.id);
       const tries = Number(row.tries) + 1;
       this.sql.exec("UPDATE github_revoke SET tries = ?, next = ? WHERE id = ?", tries, this.now() + Math.min(6 * HOUR, MINUTE * 2 ** Math.min(tries, 10)), id);
-      const done = await (row.kind === "given" ? this.revokeGiven(id, String(row.app), String(row.sealed)) : this.revoke(id, row.kind === "grant" ? "grant" : "token", String(row.sealed))).catch(() => false);
+      const done = await (row.kind === "given" || row.kind === "refused" ? this.revokeGiven(id, String(row.app), String(row.sealed)) : this.revoke(id, row.kind === "grant" ? "grant" : "token", String(row.sealed))).catch(() => false);
       if (done || tries >= REVOKE_TRIES) {
         this.sql.exec("DELETE FROM github_revoke WHERE id = ?", id);
         this.note("remy", `revoke_${row.kind === "grant" ? "grant" : "token"}`, undefined, done ? "ok" : "gave_up");
@@ -596,11 +596,14 @@ export class GitHubApp {
     }
   }
 
-  /** The same for a token as it was kept while an install held it. A refusal isn't a yes here: the token may still work. */
-  private async revokeGiven(id: string, client: string, sealed: string): Promise<boolean> {
-    const app = await this.credentials();
-    if (app.id !== client) return false;
-    return [204, 404].includes(await this.endAt(app, "token", await this.vault.open<string>(`token:${id}`, sealed)));
+  /** The same for a token as it was kept while an install held it. A refusal isn't a yes here: the token may work until it expires. */
+  private async revokeGiven(id: string, client: string, kept: string): Promise<boolean> {
+    const { sealed, expires } = JSON.parse(kept) as { sealed: string; expires: number };
+    if (expires <= this.now()) return true;
+    const app = await this.credentials().catch(() => undefined);
+    const status = app?.id === client ? await this.endAt(app, "token", await this.vault.open<string>(`token:${id}`, sealed)) : 401;
+    if (status === 401 || status === 422) this.sql.exec("UPDATE github_revoke SET kind = 'refused' WHERE id = ?", id);
+    return status === 204 || status === 404;
   }
 
   /** True once GitHub says it's gone, or that it no longer knows the token. */
@@ -616,7 +619,10 @@ export class GitHubApp {
       held = { ...held, ...next.sealed, accessExpires: next.accessExpires };
       this.sql.exec("UPDATE github_revoke SET sealed = ? WHERE id = ?", await this.vault.seal("revoke", held), id);
     }
-    return [204, 401, 404, 422].includes(await this.endAt(app, kind, held.access));
+    const status = await this.endAt(app, kind, held.access);
+    // Every token he was given came from that sign-in and ended with it.
+    if (kind === "grant" && (status === 204 || status === 404)) this.sql.exec("DELETE FROM github_revoke WHERE app = ? AND kind IN ('given', 'refused')", app.id);
+    return [204, 401, 404, 422].includes(status);
   }
 
   /** GitHub's answer to ending a token, or the whole sign-in it belongs to. */

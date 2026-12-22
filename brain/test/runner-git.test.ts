@@ -172,12 +172,42 @@ test("removing the computer ends its tokens with GitHub's switch off, and once G
     assert.equal(it.hub.tokens.has(token), false, String(trouble));
     assert.equal(it.github.nextSweep(), undefined);
   }
+});
+
+test("disconnecting GitHub forgets a removed computer's token only once GitHub ended it, except for a home being deleted", async () => {
+  for (const status of [401, 422, 500]) {
+    const it = await setup();
+    const { token } = await it.ask();
+    it.hub.fault = (method) => (method === "DELETE" ? { status } : undefined);
+    await it.say({ type: "runners.remove", id: "1", runner: RUNNER });
+    await it.github.disconnect();
+    assert.ok(it.github.nextSweep(), `still owed after ${status}`);
+    it.hub.now += 10 * 60_000;
+    await it.github.disconnect(true);
+    assert.equal(it.github.nextSweep() === undefined, status !== 500, "a home being deleted waits for a GitHub that is away, not for one that refuses");
+    if (status !== 500) continue;
+    it.hub.fault = () => undefined;
+    it.hub.now += 20 * 60_000;
+    await it.github.sweep();
+    assert.deepEqual([it.hub.tokens.has(token), it.github.nextSweep()], [false, undefined]);
+  }
   const it = await setup();
-  await it.ask();
-  it.hub.fault = (method, path) => (method === "DELETE" && path.endsWith("/token") ? { status: 401 } : undefined);
+  const { token } = await it.ask();
+  it.hub.fault = (method) => (method === "DELETE" ? { status: 422 } : undefined);
   await it.say({ type: "runners.remove", id: "1", runner: RUNNER });
   await it.github.disconnect();
-  assert.equal(it.github.nextSweep(), undefined, "disconnecting ended it too, so nothing keeps him from deleting his home");
+  it.hub.fault = () => undefined;
+  it.hub.now += 10 * 60_000;
+  await it.github.sweep();
+  assert.deepEqual([it.hub.tokens.has(token), it.github.nextSweep()], [false, undefined]);
+
+  const expired = await setup();
+  await expired.ask();
+  expired.hub.fault = (method) => (method === "DELETE" ? { status: 401 } : undefined);
+  await expired.say({ type: "runners.remove", id: "1", runner: RUNNER });
+  expired.hub.now += 9 * 60 * 60_000;
+  await expired.github.sweep();
+  assert.equal(expired.github.nextSweep(), undefined, "an expired one needs no answer");
 });
 
 test("the gateway has a sign-in of its own, which opens nothing else", async () => {

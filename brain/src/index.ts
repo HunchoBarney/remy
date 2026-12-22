@@ -2501,7 +2501,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     for (const run of this.runs.values()) run.turn.abort.abort();
     await (await this.apps(home, false))?.disconnectAll(audit);
     const github = this.gitHubKept(home);
-    await github?.disconnect();
+    await github?.disconnect(true);
     if (github?.nextSweep() !== undefined) throw new Error("GitHub sign-in not revoked yet");
     if (this.outlookRevocation || this.outlookLinkRequests.size || this.outlookLinks.list().length
         || await this.ctx.storage.get<string>(OUTLOOK_ENROLLED)) await this.disconnectOutlookMail(home, audit);
