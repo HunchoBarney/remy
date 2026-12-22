@@ -200,7 +200,10 @@ func oneMoreRealTaskWaitsItsTurnAndGoesOnAfterRemyQuits() async throws {
     let trial = try await RealTrial(["--max-running", "1"]), sessions = trial.sessions
     let one = try await trial.start(runsOn)
     try await sessions.until(seconds: 60) { $0.thread(one)?.status == .running }
-    let two = try await trial.start("Second."), three = try await trial.start("Never.")
+    // Two sent at the same moment may wait in either order.
+    let two = try await trial.start("Second.")
+    try await sessions.until(seconds: 60) { $0.thread(two)?.waitingFor?.position == 1 }
+    let three = try await trial.start("Never.")
     try await sessions.until(seconds: 60) { $0.thread(two)?.waitingFor?.position == 1 && $0.thread(three)?.waitingFor?.position == 2 }
     #expect(await sessions.snapshot.thread(two)?.waitingFor?.why == .limit)
     try await sessions.run(["type": "stop", "threadId": three], turnId: await sessions.snapshot.thread(three)?.turnId)
