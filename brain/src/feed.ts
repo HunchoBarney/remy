@@ -48,6 +48,9 @@ export interface FeedItem {
   snippet?: string;
   at: number;
   due_at?: number;
+  /** For an invite, when it ends. An all-day one keeps its dates at midnight UTC. */
+  end_at?: number;
+  all_day?: boolean;
   url?: string;
   /** One factual line on why it's here, from the rule that found it. */
   why?: string;
@@ -643,6 +646,8 @@ export const SOURCES: Record<string, {
           id: `googlecalendar:${event.id}`, app: "googlecalendar", kind: "invite",
           from: event.organizer ? sender({ name: String(event.organizer.displayName || event.organizer.email), handle: event.organizer.email }) : undefined,
           title: line(event.summary, 200) ?? "(no title)", at: time(event.created, now), due_at: time(event.start?.dateTime ?? event.start?.date, now),
+          ...(Number.isFinite(time(event.end?.dateTime ?? event.end?.date, NaN)) ? { end_at: time(event.end?.dateTime ?? event.end?.date, NaN) } : {}),
+          ...(event.start?.date && !event.start?.dateTime ? { all_day: true } : {}),
           url: event.htmlLink, ref: { event: String(event.id), calendar: "primary" }, ...(clash ? { clash: line(clash.summary, 80) ?? "(no title)" } : {}),
         };
       });
@@ -832,7 +837,7 @@ export class Feed {
   }
 
   /** Has the next read of a mailbox start over, once any read running now is done; the last one still shows until then. */
-  async mailMoved(app: MailProvider, key: string): Promise<void> {
+  async moved(app: MailProvider | "googlecalendar", key: string): Promise<void> {
     const name = feedKey(app, key);
     await this.reading.get(name);
     this.sql.exec("UPDATE feed_cache SET at = at - ? WHERE key = ?", FEED_CACHE_MS, name);
