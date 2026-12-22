@@ -206,8 +206,14 @@ test("a home that failed once is asked anew, and a sign-in can be tried without 
 });
 
 test("codes and removals need a device that proved its key, and all of it needs the switch", async () => {
-  const it = home();
-  assert.deepEqual(await it.say({ type: "runners.invite", id: "1" }), { type: "runners.invite", id: "1", code: "AAAA-BBBB-CCCC", expires: 1 });
+  const it = home({ BRAIN_URL: "https://brain/" });
+  const { command, ...invited } = await it.say({ type: "runners.invite", id: "1" });
+  assert.deepEqual(invited, { type: "runners.invite", id: "1", code: "AAAA-BBBB-CCCC", expires: 1 });
+  const on = { RUNNERS: "on", CORE: "on", RUNNER_GATE: { idFromName: String, get: () => ({}) }, DIRECTORY: { idFromName: String, get: () => ({}) } };
+  const typed = (method: string, url = "https://brain/") => worker.fetch(new Request(/^irm (\S+) \| iex$/.exec(command)![1]!, { method }), { ...on, BRAIN_URL: url } as never);
+  assert.equal(await (await typed("GET")).text(), "& {\n  $was = $env:REMY_BRAIN\n  try {\n    $env:REMY_BRAIN = 'https://brain'\n    irm https://raw.githubusercontent.com/HunchoBarney/remy/main/runner/pc/get.ps1 | iex\n  } finally { $env:REMY_BRAIN = $was }\n}\n");
+  assert.deepEqual([(await typed("POST")).status, (await typed("GET", "")).status], [405, 404]);
+  for (const url of [undefined, "", "brain", "localhost:8787"]) assert.equal((await home({ BRAIN_URL: url }).say({ type: "runners.invite", id: "1" })).error, "unavailable", "no code without a command that works");
   it.keyed = false;
   for (const type of ["runners.invite", "runners.remove"]) assert.equal((await it.say({ type, id: type, runner: RUNNER })).error, "device_key_required");
   for (const env of [{ RUNNERS: undefined }, { CORE: undefined }, { RUNNER_GATE: undefined }]) {
@@ -217,5 +223,6 @@ test("codes and removals need a device that proved its key, and all of it needs 
     await assert.rejects(off.home.runnerAdded(RUNNER, "His PC", "pc"));
     const reply = await worker.fetch(new Request("https://brain/v1/runner/join", { method: "POST" }), { RUNNERS: "on", CORE: "on", RUNNER_GATE: {}, DIRECTORY: { idFromName: String, get: () => ({}) }, ...env } as never);
     assert.equal(reply.status, 404);
+    assert.equal((await worker.fetch(new Request("https://brain/pc"), { ...on, ...env } as never)).status, 404);
   }
 });
