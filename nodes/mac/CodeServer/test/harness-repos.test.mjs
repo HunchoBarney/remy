@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -325,26 +325,6 @@ test("changes a helper died before copying are taken when the folder is made aga
   assert.equal(readFileSync(join(plan.path, "mine.txt"), "utf8"), "now\n");
 });
 
-test("Git that outlives its helper is ended before the folder is undone, and nothing else is", { timeout: 30_000 }, async () => {
-  const root = scratch();
-  const folder = plainRepo(root);
-  const first = makeHarness(root);
-  const { projectId } = await first.handle("project.open", { path: folder });
-  const { plan } = await startTask(first, projectId, { waits: true });
-  const left = spawn("git", ["-C", plan.path, "cat-file", "--batch"], { stdio: ["pipe", "ignore", "ignore"] });
-  const his = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", plan.path], { stdio: "ignore" });
-  const ended = new Promise((done) => left.once("exit", (_, signal) => done(signal)));
-  try {
-    await makeHarness(root).threads({}, () => undefined);
-    assert.equal(await ended, "SIGKILL");
-    assert.equal(his.exitCode ?? his.signalCode, null);
-    assert.equal(existsSync(plan.path), false);
-  } finally {
-    his.kill();
-    left.kill();
-  }
-});
-
 test("a task he stopped before a crash is gone, and its start stays answered", async () => {
   const root = scratch();
   const folder = plainRepo(root);
@@ -360,41 +340,71 @@ test("a task he stopped before a crash is gone, and its start stays answered", a
   }
 });
 
-test("a file Git was cut off in is not a change someone made, and anything else is", async () => {
-  const root = scratch();
-  const folder = plainRepo(root);
-  write(folder, { "mine.txt": "his own\nwords\n" });
-  for (const [files, undone] of [[{ "README.md": "" }, true], [{ "src/a.txt": "one\ntw" }, true], [{ "mine.txt": "his o" }, true], [{ "src/a.txt": "one\nTW" }, false], [{ "new.txt": "" }, false]]) {
+for (const [name, change] of Object.entries({
+  "holds someone's file": (path) => write(path, { "theirs.txt": "kept\n" }),
+  "has a file that is shorter": (path) => write(path, { "src/a.txt": "one\n" }),
+  "has a file that is empty": (path) => write(path, { "README.md": "" }),
+  "is one Git may still be writing in": (path) => write(git(path, "rev-parse", "--absolute-git-dir"), { "index.lock": "" }),
+  "was replaced by his own": (path) => (git(path, "worktree", "remove", "--force", path), git(join(path, "../../../repo"), "worktree", "add", "-q", "-b", "his", path), write(path, { "src/a.txt": "one\n" })),
+})) {
+  test(`a task goes on in another folder when its half-made one ${name}`, async () => {
+    const root = scratch();
+    const folder = plainRepo(root);
     const first = makeHarness(root);
     const { projectId } = await first.handle("project.open", { path: folder });
-    const { plan, threadId } = await startTask(first, projectId, { workspace: { includeUncommitted: true }, waits: true });
-    write(plan.path, files);
-    rmSync(git(plan.path, "rev-parse", "--git-path", "index"));
+    const { plan, threadId } = await startTask(first, projectId, { waits: true });
+    change(plan.path);
+    const before = fingerprint(plan.path);
+    const second = makeHarness(root);
+    const { threads: [task] } = await second.threads({}, () => undefined);
+    assert.deepEqual([task.status, task.queue.map(({ text }) => text), task.workspaceMissing], ["queued", ["Fix the thing"], false]);
+    assert.deepEqual(fingerprint(plan.path), before);
+    assert.notEqual(task.path, plan.path);
+    assert.notEqual(task.branch, plan.branch);
+    await second.build(second.unmade(second.task(threadId)), new AbortController().signal, () => {});
+    second.update(threadId, { ready: true });
+    assert.equal(git(task.path, "status", "--porcelain"), "");
     await makeHarness(root).threads({}, () => undefined);
-    assert.equal(existsSync(plan.path), !undone, JSON.stringify(files));
-    first.state.dropTask(threadId);
-  }
-});
+    assert.deepEqual([fingerprint(plan.path), existsSync(task.path)], [before, true]);
+  });
+}
 
-test("a half-made folder with something else in it stays, and the first message waits for him", async () => {
+test("a folder Git was still writing in is undone by a later helper once Git is done", async () => {
   const root = scratch();
   const folder = plainRepo(root);
-  write(folder, { "long.txt": "all of it\n" });
-  git(folder, "add", ".");
-  git(folder, "commit", "-qm", "second");
   const first = makeHarness(root);
   const { projectId } = await first.handle("project.open", { path: folder });
   const { plan, threadId } = await startTask(first, projectId, { waits: true });
-  write(plan.path, { "theirs.txt": "kept\n", "README.md": "changed\n", "long.txt": "all" });
-  rmSync(join(plan.path, "src"), { recursive: true });
-  const index = git(plan.path, "rev-parse", "--git-path", "index");
-  renameSync(index, `${index}.lock`);
+  const lock = join(git(plan.path, "rev-parse", "--absolute-git-dir"), "index.lock");
+  writeFileSync(lock, "");
   const second = makeHarness(root);
-  const { threads: [task] } = await second.threads({}, () => undefined);
-  assert.deepEqual([task.status, task.queue.map(({ text }) => text), task.workspaceMissing], ["stopped", ["Fix the thing"], false]);
-  assert.equal(second.unmade(second.task(threadId)), undefined);
-  assert.equal(readFileSync(join(plan.path, "theirs.txt"), "utf8"), "kept\n");
-  assert.equal(git(plan.path, "status", "--porcelain"), " M README.md\n?? theirs.txt", "what Git hadn't got to is there, and nothing of theirs is lost");
+  await second.threads({}, () => undefined);
+  assert.equal(second.task(threadId).left.length, 1);
+  rmSync(lock);
+  const third = makeHarness(root);
+  await third.threads({}, () => undefined);
+  assert.deepEqual([existsSync(plan.path), third.task(threadId).left], [false, []]);
+  assert.equal(git(folder, "for-each-ref", `refs/heads/${plan.branch}`), "");
+});
+
+test("a stop in the middle of a large checkout leaves nothing behind", async () => {
+  const root = scratch();
+  const folder = plainRepo(root);
+  write(folder, Object.fromEntries(Array.from({ length: 200 }, (_, n) => [`large-${n}.txt`, `${n} ${"x".repeat(200_000)}\n`])));
+  git(folder, "add", ".");
+  git(folder, "commit", "-qm", "large");
+  const harness = makeHarness(root);
+  const { projectId } = await harness.handle("project.open", { path: folder });
+  const plan = await harness.plan({ projectId }, "Stop me", undefined);
+  harness.begin(plan, { threadId: "stopped", turnId: "t", commandId: undefined, mode: "readOnly", model: "m", effort: undefined });
+  const abort = new AbortController();
+  const building = harness.build(plan, abort.signal, () => {});
+  building.catch(() => {});
+  while (!existsSync(plan.path) || readdirSync(plan.path).length < 20) await new Promise((done) => setTimeout(done, 1));
+  abort.abort();
+  await assert.rejects(building);
+  await harness.abandon("stopped");
+  assert.deepEqual([existsSync(plan.path), harness.task("stopped"), git(folder, "for-each-ref", "refs/heads/remy")], [false, undefined, ""]);
 });
 
 test("a repeated command runs once, a failed one may run again, and neither is forgotten by a restart", async () => {

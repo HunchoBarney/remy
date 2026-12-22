@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Diffs, changedFiles, changesSize, changesStatus, commit, keptBecause, remoteName, unmergedCount } from "./changes.ts";
 import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
-import { Git, GitError, endLeftovers, engineEnvironment, inside, isWorktree, real } from "./git.ts";
+import { Git, GitError, engineEnvironment, inside, isWorktree, real } from "./git.ts";
 import { Programs } from "./programs.ts";
 import { currentBranch, inspect, pushRemote, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
 import { fetchBranch, push } from "./push.ts";
@@ -11,11 +11,11 @@ import { Checks } from "./checks.ts";
 import { Commands, type Ran } from "./commands.ts";
 import { GitHub, type PullRequest } from "./pulls.ts";
 import { suggestSetup } from "./setup.ts";
-import { State, type Check, type Child, type Queued, type Task } from "./state.ts";
+import { State, type Check, type Child, type Left, type Queued, type Task } from "./state.ts";
 import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
 import { Watches } from "./watch.ts";
-import { applyUncommitted, choosePlace, completeWorktree, createWorktree, removeWorktree, resolveBase, restoreWorktree, snapshotUncommitted, undoWorktree } from "./worktree.ts";
+import { applyUncommitted, choosePlace, createWorktree, removeWorktree, resolveBase, restoreWorktree, snapshotUncommitted, undoWorktree } from "./worktree.ts";
 
 export interface Plan {
   readonly projectId: string;
@@ -184,13 +184,24 @@ export class Harness {
     }
   }
 
-  /** Undoes the worktrees an earlier helper ended while making. A task whose first message still waits is made again when its turn comes. */
+  /**
+   * Undoes the worktrees an earlier helper ended while making. A task whose first message still waits is made again when
+   * its turn comes, in another folder when the first can't be shown to hold nothing but Git's own work.
+   */
   private recover(): Promise<void> {
     this.recovered ??= (async () => {
-      const unmade = this.state.tasks.filter((task) => !made(task));
-      await endLeftovers(unmade.map(({ path }) => path));
-      // One he stopped has nothing queued any more, and its start stays answered.
-      for (const task of unmade) await this.abandon(task.threadId, task.queue !== undefined, waits(task));
+      for (const task of this.state.tasks) {
+        const left: Left[] = [];
+        const { copied: _, ...own } = task;
+        for (const place of task.left ?? []) if (!(await this.undo({ ...own, ...place }))) left.push(place);
+        if (left.length !== (task.left?.length ?? 0)) this.state.saveTask({ ...task, left });
+      }
+      for (const task of this.state.tasks) {
+        if (made(task)) continue;
+        // One he stopped has nothing queued any more, and its start stays answered.
+        if (!waits(task)) await this.abandon(task.threadId, task.queue !== undefined);
+        else if (!(await this.undo(task))) await this.moveOn(task);
+      }
     })();
     return this.recovered;
   }
@@ -677,7 +688,8 @@ export class Harness {
         stage("uncommitted", "skipped", "There was nothing uncommitted.");
         return commit;
       }
-      await applyUncommitted(this.git, plan.path, tree, signal);
+      signal.throwIfAborted();
+      await applyUncommitted(this.git, plan.path, tree);
       stage("uncommitted", "done", plan.again && plan.includeUncommitted ? "Remy closed before it had copied them, so these are your changes as they were when it opened again." : undefined);
       return commit;
     } catch (error) {
@@ -687,26 +699,38 @@ export class Harness {
     }
   }
 
+  /** Undoes a task's worktree when it holds nothing but what was put there. */
+  private async undo(task: Task): Promise<boolean> {
+    try {
+      return existsSync(task.commonDir) ? await undoWorktree(this.git, { ...task, commit: task.baseCommit }) : !existsSync(task.path);
+    } catch (error) {
+      this.log(`undo failed: ${error instanceof Error ? error.message : "error"}`);
+      return false;
+    }
+  }
+
+  /** Gives a task that hasn't begun another folder and branch, and leaves the old ones as they are. */
+  private async moveOn(task: Task) {
+    const { path, branch, baseCommit, copied } = task;
+    try {
+      const place = await choosePlace(this.git, { root: task.root, projectId: task.projectId, worktrees: this.worktrees, title: task.title });
+      this.state.saveTask({ ...task, ...place, left: [...(task.left ?? []), { path, branch, baseCommit, ...(copied === undefined ? {} : { copied }) }] });
+    } catch (error) {
+      this.log(`another folder: ${error instanceof Error ? error.message : "error"}`);
+    }
+  }
+
   /**
    * Removes a task nothing ever ran in, with its worktree and branch. One whose folder holds anything
    * but what was put there stays, as a stopped task. A repeated start is still told its ids, unless `receipt` is false.
-   * With `keep` only the worktree and branch go.
    */
-  async abandon(threadId: string, receipt = true, keep = false) {
+  async abandon(threadId: string, receipt = true) {
     const task = this.state.task(threadId);
     if (!task || task.launched) return;
-    let undone = false;
-    try {
-      undone = existsSync(task.commonDir) ? await undoWorktree(this.git, { ...task, commit: task.baseCommit }) : !existsSync(task.path);
-    } catch (error) {
-      this.log(`undo failed: ${error instanceof Error ? error.message : "error"}`);
-    }
-    if (undone) return keep ? undefined : this.state.dropTask(threadId, receipt);
-    await completeWorktree(this.git, { ...task, commit: task.baseCommit }).catch((error) => this.log(`complete failed: ${error instanceof Error ? error.message : "error"}`));
-    const { queue, ...kept } = this.state.task(threadId) ?? task;
-    const later = keep ? queue : queue?.filter(({ turnId }) => turnId !== task.turnId);
-    // Kept, its first message is held like any other after a stop, so nothing runs in that folder unasked.
-    this.state.saveTask({ ...kept, ...(keep ? { turnId: "" } : {}), ...(later?.length ? { queue: later } : {}), ready: true, launched: true, outcome: "stopped", updatedAt: new Date().toISOString() });
+    if (await this.undo(task)) return this.state.dropTask(threadId, receipt);
+    const { queue, ...kept } = task;
+    const later = queue?.filter(({ turnId }) => turnId !== task.turnId);
+    this.state.saveTask({ ...kept, ...(later?.length ? { queue: later } : {}), ready: true, launched: true, outcome: "stopped", updatedAt: new Date().toISOString() });
   }
 
   update(threadId: string, change: { readonly ready?: true; readonly launched?: true; readonly outcome?: TurnOutcome }) {

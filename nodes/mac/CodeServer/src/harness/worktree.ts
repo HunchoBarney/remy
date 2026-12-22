@@ -6,7 +6,6 @@ import { Git, GitError, claimOf, claimWorktree, copyIndex, isLinked, real, zeroS
 import { currentBranch, refuse, type Ignores } from "./projects.ts";
 
 const MAX_UNCOMMITTED_BYTES = 500 * 1024 * 1024;
-const MAX_COMPARED_BYTES = 512 * 1024 * 1024;
 const LETTERS = "abcdefghijkmnpqrstuvwxyz";
 
 const slug = (text: string, length: number) =>
@@ -97,8 +96,8 @@ export const snapshotUncommitted = async (git: Git, root: string, commit: string
 };
 
 /** Puts a snapshot into a fresh worktree as uncommitted changes. */
-export const applyUncommitted = async (git: Git, path: string, tree: string, signal?: AbortSignal) => {
-  await git.run(path, ["read-tree", "-m", "-u", "HEAD", tree], { timeoutMs: 300_000, ...(signal ? { signal } : {}) });
+export const applyUncommitted = async (git: Git, path: string, tree: string) => {
+  await git.run(path, ["read-tree", "-m", "-u", "HEAD", tree], { timeoutMs: 300_000 });
   await git.run(path, ["read-tree", "HEAD"]);
   await git.run(path, ["update-index", "-q", "--refresh"], { allow: [1] });
 };
@@ -114,6 +113,7 @@ const fillSubmodules = async (git: Git, commonDir: string, path: string, signal?
     const [key = "", folder = ""] = record.split("\n");
     const name = key.slice("submodule.".length, -".path".length);
     const source = join(commonDir, "modules", name);
+    signal?.throwIfAborted();
     if (name.split("/").includes("..") || !existsSync(source)) {
       missing.push(folder);
       continue;
@@ -123,38 +123,41 @@ const fillSubmodules = async (git: Git, commonDir: string, path: string, signal?
       await git.run(
         path,
         ["-c", "protocol.file.allow=always", "-c", `submodule.${name}.url=${source}`, "-c", `submodule.${name}.active=true`, "submodule", "update", "--init", "--checkout", "--", folder],
-        { timeoutMs: 600_000, ...(signal ? { signal } : {}) },
+        { timeoutMs: 600_000 },
       );
-    } catch (error) {
-      if (signal?.aborted) throw error;
+    } catch {
       missing.push(folder);
     }
   }
   return notReady(missing);
 };
 
-/** Creates the branch and its worktree. The answer is one sentence when something is incomplete. */
+/**
+ * Creates the branch and its worktree. The answer is one sentence when something is incomplete. A stop takes effect between
+ * Git's steps: a file it was cut off in couldn't be told from someone's edit, and the folder would have to stay.
+ */
 export const createWorktree = async (
   git: Git,
   input: Place & { threadId: string; root: string; commonDir: string; commit: string; lfs: boolean; signal?: AbortSignal },
 ): Promise<string | undefined> => {
-  const signal = input.signal ? { signal: input.signal } : {};
+  input.signal?.throwIfAborted();
   mkdirSync(dirname(input.path), { recursive: true, mode: 0o700 });
-  await git.run(input.root, ["worktree", "add", "--quiet", "--no-checkout", "--no-track", "-b", input.branch, "--", input.path, input.commit], { timeoutMs: 600_000, ...signal });
+  await git.run(input.root, ["worktree", "add", "--quiet", "--no-checkout", "--no-track", "-b", input.branch, "--", input.path, input.commit], { timeoutMs: 600_000 });
   claimWorktree(input);
+  input.signal?.throwIfAborted();
   return fill(git, input);
 };
 
 /** Puts the files into a new worktree, with large files and submodules from what is already on this Mac. */
 const fill = async (git: Git, input: { path: string; commonDir: string; lfs: boolean; signal?: AbortSignal }): Promise<string | undefined> => {
-  const signal = input.signal ? { signal: input.signal } : {};
   // Settings can depend on the branch or folder, so only the new folder says what a checkout would run.
   await git.guard(input.path);
-  await git.run(input.path, ["reset", "--quiet", "--hard"], { timeoutMs: 600_000, ...signal });
+  await git.run(input.path, ["reset", "--quiet", "--hard"], { timeoutMs: 600_000 });
+  input.signal?.throwIfAborted();
   const notes: string[] = [];
   if (input.lfs) {
-    await git.run(input.path, ["lfs", "checkout"], { allow: [1, 2], timeoutMs: 600_000, ...signal });
-    const files = await git.run(input.path, ["lfs", "ls-files"], { allow: [1, 2], ...signal });
+    await git.run(input.path, ["lfs", "checkout"], { allow: [1, 2], timeoutMs: 600_000 });
+    const files = await git.run(input.path, ["lfs", "ls-files"], { allow: [1, 2] });
     const absent = files.text.split("\n").filter((line) => /^[0-9a-f]+ - /.test(line)).length;
     if (absent > 0) notes.push(`${absent} large ${absent === 1 ? "file isn't" : "files aren't"} on this Mac yet, so the task sees small placeholders. Run git lfs pull in your folder to get them.`);
   }
@@ -223,32 +226,12 @@ const differing = async (git: Git, path: string, tree: string): Promise<Set<stri
   }
 };
 
-/** Whether a file is only the beginning of the one Git was writing there, which is how a killed checkout leaves it. */
-const cutOff = async (git: Git, path: string, name: string, trees: readonly string[]): Promise<boolean> => {
-  const file = join(path, name);
-  if (!lstatSync(file).isFile()) return false;
-  const there = readFileSync(file);
-  for (const tree of trees) {
-    const whole = await git.run(path, ["cat-file", "--filters", `${tree}:${name}`], { allow: [128], maxBytes: MAX_COMPARED_BYTES });
-    if (whole.exitCode === 0 && there.length < whole.stdout.length && whole.stdout.subarray(0, there.length).equals(there)) return true;
-  }
-  return false;
-};
-
-/** The files in a new worktree that are neither as in one of `trees` nor missing: those Git was cut off in, and those that are someone else's. */
-const strange = async (git: Git, path: string, trees: readonly string[]): Promise<{ cut: string[]; theirs: string[] }> => {
-  const [first, ...others] = await Promise.all(trees.map((tree) => differing(git, path, tree)));
-  const found = { cut: [] as string[], theirs: [] as string[] };
-  const names = [...first!].filter((name) => others.every((differ) => differ.has(name)));
-  if (names.length === 0) return found;
-  const known = new Set((await Promise.all(trees.map(async (tree) => zeroSplit((await git.run(path, ["ls-tree", "-r", "-z", "--name-only", tree])).text)))).flat());
-  for (const name of names) found[known.has(name) && (await cutOff(git, path, name, trees)) ? "cut" : "theirs"].push(name);
-  return found;
-};
-
-/** Whether someone staged anything: the index, once there is one, must have each file as in the commit or in his copied changes. */
+/** Whether someone staged anything, or may be about to: the index, once there is one, must have each file as in the commit or in his copied changes. */
 const staged = async (git: Git, path: string, trees: readonly string[]): Promise<boolean> => {
-  if (!existsSync(await git.line(path, ["rev-parse", "--path-format=absolute", "--git-path", "index"]))) return false;
+  const index = await git.line(path, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+  // Git is still at work there, or was cut off.
+  if (existsSync(`${index}.lock`)) return true;
+  if (!existsSync(index)) return false;
   const different = await Promise.all(
     trees.map(async (tree) => new Set(zeroSplit((await git.run(path, ["diff-index", "--cached", "--name-only", "--no-renames", "-z", tree, "--"])).text))),
   );
@@ -264,29 +247,17 @@ const untouched = async (git: Git, input: Place & { commonDir: string; commit: s
   const at = await Promise.all([git.ask(path, ["rev-parse", "HEAD"]), git.ask(path, ["symbolic-ref", "HEAD"])]);
   if (at[0] !== commit || at[1] !== `refs/heads/${input.branch}`) return false;
   // A copy that was cut off left some files as in the commit and some as in his folder.
-  const trees = copied === undefined ? [commit] : [commit, copied];
-  if ((await strange(git, path, trees)).theirs.length > 0 || (await staged(git, path, trees))) return false;
+  const [fromCommit, fromCopy] = await Promise.all([differing(git, path, commit), copied === undefined ? undefined : differing(git, path, copied)]);
+  if ([...fromCommit].some((name) => fromCopy === undefined || fromCopy.has(name))) return false;
+  if (await staged(git, path, copied === undefined ? [commit] : [commit, copied])) return false;
   for (const name of await git.submodules(path)) {
     const folder = join(path, name);
     if (!existsSync(folder) || readdirSync(folder).length === 0) continue;
     if (!existsSync(join(folder, ".git"))) return false;
     await git.guard(folder);
-    if ((await strange(git, folder, ["HEAD"])).theirs.length > 0 || (await staged(git, folder, ["HEAD"]))) return false;
+    if ((await git.run(folder, ["ls-files", "-z", "--modified", "--others"])).text !== "" || (await staged(git, folder, ["HEAD"]))) return false;
   }
   return true;
-};
-
-/** Puts the files a cut-off checkout didn't get to into a worktree that stays, and leaves every other file as it is. */
-export const completeWorktree = async (git: Git, input: Place & { commonDir: string; commit: string; copied?: string }): Promise<void> => {
-  const { path, commit, copied } = input;
-  if (!isLinked(input) || (await git.ask(path, ["rev-parse", "HEAD"])) !== commit) return;
-  await git.guard(path);
-  for (const name of (await strange(git, path, copied === undefined ? [commit] : [commit, copied])).cut) rmSync(join(path, name));
-  const index = await git.line(path, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
-  // Whoever held it is gone.
-  rmSync(`${index}.lock`, { force: true });
-  if (!existsSync(index)) await git.run(path, ["read-tree", "HEAD"]);
-  await git.run(path, ["checkout-index", "--all", "--index", "--quiet"], { allow: [1], timeoutMs: 600_000 });
 };
 
 /** Undoes a worktree nothing ever ran in. False when its folder holds anything of someone else's, and then it stays. */
