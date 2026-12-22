@@ -42,6 +42,17 @@ it("puts a request back and says why when the answer didn't go through", async (
   expect(error).toHaveBeenCalledWith("Remy is offline. Nothing was sent.")
 })
 
+it("lets a later change win over an earlier one that is still unanswered", async () => {
+  const { store, waiting, push } = setup()
+  store.subscribe(() => {})
+  void store.run({ type: "issue.update", issue: "i1", patch: { priority: 1, state: "doing" } })
+  const later = store.run({ type: "issue.update", issue: "i1", patch: { priority: 4 } })
+  push({ issues: [{ ...issue, priority: 4 }] })
+  waiting[1].done({})
+  await later
+  expect(store.read().issues[0]).toMatchObject({ priority: 4, state: "doing" })
+})
+
 it("takes back only the change that failed", async () => {
   const { store, waiting } = setup()
   const first = store.run({ type: "issue.update", issue: "i1", patch: { priority: 4 } })

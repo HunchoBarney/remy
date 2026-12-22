@@ -23,12 +23,18 @@ function words(tool: string, name?: string): { app: string; say: Words } {
   return { app: name || apps[slug] || slug[0].toUpperCase() + slug.slice(1), say: drafts ? draft : say }
 }
 
+/** Remy's own tools that arrive as their id, such as "add_task: done". */
+const own: Record<string, string> = { add_task: "Added a to-do", add_event: "Added to your calendar" }
+
 const TOOL = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/
 
 /** What Remy did, for the chip under an answer. Only a plain "done" reads as done: a step that stopped or got part of the way keeps the words that say so. */
 export function actionWords(summary: string): { app?: string; text: string } {
   const tool = TOOL.exec(summary)
-  if (!tool) return { text: summary.replace(/: done$/, "") }
+  if (!tool) {
+    const text = summary.replace(/: done$/, "")
+    return { text: own[text] ?? text.replace(/^[a-z]+(?:_[a-z]+)+(?=:|$)/, (id) => id[0].toUpperCase() + id.slice(1).replaceAll("_", " ")) }
+  }
   const before = summary.slice(0, tool.index).trim()
   const after = summary.slice(tool.index + tool[0].length)
   const { app, say } = words(tool[0], before.replace(/: asked to$/, "") || undefined)

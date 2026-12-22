@@ -1,0 +1,19 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Mon, 21 Dec 2026 23:55:03 +0000
+Subject: [PATCH 21/21] Fixed PATH: T3 keeps the PATH Remy started it with
+
+
+diff --git a/apps/server/src/os-jank.ts b/apps/server/src/os-jank.ts
+index 9717250..105f185 100644
+--- a/apps/server/src/os-jank.ts
++++ b/apps/server/src/os-jank.ts
+@@ -256,6 +256,8 @@ export const refreshPathFromLoginShell = Effect.fn("refreshPathFromLoginShell")(
+   const platform = yield* HostProcess.Platform;
+   if (platform !== "darwin" && platform !== "linux") return;
+   const env = yield* HostProcess.Environment;
++  // Remy chose this PATH and its order; a login shell puts its own folders first.
++  if (env.REMY_AGENT_PATH) return;
+   const [shell] = listLoginShellCandidates(platform, env.SHELL);
+   if (!shell) return;
+ 

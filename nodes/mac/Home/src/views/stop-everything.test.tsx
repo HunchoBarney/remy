@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client"
 import { toast } from "sonner"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
-import type { CodeSnapshot, CodeThread } from "@/bridge/code"
+import type { CodeSnapshot, CodeThread, CodeUpdate } from "@/bridge/code"
 import type { Inbound, Outbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { Shell } from "@/shell"
@@ -32,8 +32,8 @@ const snapshot = (...threads: CodeThread[]): CodeSnapshot =>
   ({ revision: ++revision, codex: "ready", claude: "missing", modes: ["ask"], folders: [], threads })
 
 /** Runs Stop everything from ⌘K. `code` is the Mac's answer about coding tasks; without one, Code isn't on this Mac. */
-async function stopEverything({ code, connection = "online", error }: {
-  code?: () => Promise<CodeSnapshot & { rejection?: string }>; connection?: "online" | "offline"; error?: string
+async function stopEverything({ code, connection = "online", error, chat }: {
+  code?: () => Promise<(CodeSnapshot | CodeUpdate) & { rejection?: string }>; connection?: "online" | "offline"; error?: string; /** What a request in Chat does once the Mac has passed Stop on. */ chat?: "ends" | "stays"
 }) {
   const post = vi.fn((_: { command: { type: string } }) => code!())
   if (code) Object.assign(window, { webkit: { messageHandlers: { remyCode: { postMessage: post } } } })
@@ -42,6 +42,8 @@ async function stopEverything({ code, connection = "online", error }: {
   const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (listener) => { receive = listener; return () => {} } })
   client.start()
   act(() => receive({ type: "connection", state: connection }))
+  const request = (state: "running" | "stopped") => act(() => receive({ type: "run", id: "chat", title: "Book a table", app: "", device: "Mac", state }))
+  if (chat) request("running")
   const el = document.body.appendChild(document.createElement("div"))
   const root = createRoot(el)
   act(() => root.render(<TooltipProvider><RemyProvider client={client}><Shell native={false} /></RemyProvider></TooltipProvider>))
@@ -52,7 +54,11 @@ async function stopEverything({ code, connection = "online", error }: {
   const stop = sent.find((m) => m.type === "stop") as { type: "stop"; id: string }
   expect(stop).not.toHaveProperty("run")
   await act(async () => receive(error ? { type: "error", id: stop.id, error } : { type: "ok", id: stop.id }))
-  await vi.waitFor(() => expect(vi.mocked(toast).mock.calls.length + vi.mocked(toast.error).mock.calls.length).toBe(1))
+  if (chat === "ends") {
+    expect(toast).not.toHaveBeenCalled()
+    request("stopped")
+  }
+  await vi.waitFor(() => expect(vi.mocked(toast).mock.calls.length + vi.mocked(toast.error).mock.calls.length).toBe(1), 6000)
   return post.mock.calls.map(([request]) => request.command.type)
 }
 
@@ -63,6 +69,19 @@ it("stops coding tasks too before saying it stopped everything", async () => {
 
 it("names the coding task that didn't confirm instead of saying everything stopped", async () => {
   await stopEverything({ code: async () => ({ ...snapshot(task("Cart", "interrupted"), task("Receipts", "stopping")), rejection: "Action not confirmed. Check Code." }) })
+  expect(toast).not.toHaveBeenCalled()
+  expect(toast.error).toHaveBeenCalledWith("The coding task “Receipts” may still be running. Open Code to check.")
+})
+
+const update = (...threads: CodeThread[]): CodeUpdate => ({ since: -1, revision: ++revision, harness: true, threads })
+
+it("says everything stopped when the harness answers with only what changed", async () => {
+  await stopEverything({ code: async () => update(task("Cart", "interrupted")) })
+  expect(toast).toHaveBeenCalledWith("Stopped everything Remy was doing")
+})
+
+it("names a harness task that didn't confirm", async () => {
+  await stopEverything({ code: async () => ({ ...update(task("Receipts", "stopping")), rejection: "Action not confirmed. Check Code." }) })
   expect(toast).not.toHaveBeenCalled()
   expect(toast.error).toHaveBeenCalledWith("The coding task “Receipts” may still be running. Open Code to check.")
 })
@@ -87,3 +106,14 @@ it("has nothing to say about coding where Code isn't on this Mac", async () => {
   await stopEverything({})
   expect(toast).toHaveBeenCalledWith("Stopped everything Remy was doing")
 })
+
+it("waits for what Chat is doing to end", async () => {
+  await stopEverything({ chat: "ends" })
+  expect(toast).toHaveBeenCalledWith("Stopped everything Remy was doing")
+})
+
+it("names what Chat is doing when it doesn't end", async () => {
+  await stopEverything({ chat: "stays" })
+  expect(toast).not.toHaveBeenCalled()
+  expect(toast.error).toHaveBeenCalledWith("Couldn’t confirm “Book a table” stopped.")
+}, 10_000)

@@ -34,6 +34,7 @@ import { useNativeViews } from "./native"
 import { Palette, type Found } from "./palette"
 import { Rail } from "./rail"
 import { Route, useAreaPlace, usePlace, type Area } from "./route"
+import { unstopped } from "./stop"
 import { ThreadView } from "./thread"
 import "./next.css"
 
@@ -120,7 +121,7 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
 
   const stop = useCallback(() => {
     const stopped = Promise.allSettled([client.stopRun(), codeClient.send({ type: "stopAll" })])
-    const shared = run({ type: "stop" }).then((answer) => answer && (answer.unconfirmed ?? []).map((id) => store.read().threads.find((t) => t.id === id)?.title ?? "one task"))
+    const shared = run({ type: "stop" }).then((answer) => answer && unstopped(store.read(), answer))
     import("@/lib/stop-everything").then((m) => m.sayStopped(toast, client, codeClient, stopped, shared)).catch(() => toast.error("Remy couldn’t confirm everything stopped"))
   }, [client, run, store])
 

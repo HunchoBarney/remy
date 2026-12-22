@@ -15,6 +15,7 @@ import { DidRow } from "./did"
 import { RequestCard } from "./request"
 import { issuePlace, threadPlace, useAreaPlace, type Route } from "./route"
 import { Side, SideItem } from "./side"
+import { useStopThread } from "./stop"
 import { UsersRound } from "lucide-react"
 
 /** What an agent is on right now: the thread that is live, or nothing. */
@@ -131,6 +132,7 @@ function Instructions({ agent }: { agent: Agent }) {
 function Room({ agent, route }: { agent: Agent; route: Route }) {
   const work = useWork()
   const run = useRun()
+  const stop = useStopThread()
   const now = useMinute()
   const { thread } = nowOf(work, agent)
   const requests = work.requests.filter((r) => r.agent === agent.id)
@@ -155,7 +157,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
               {busy ? <TextShimmer as="span" duration={2} className="block truncate text-small">{thread.step ?? "Working"}</TextShimmer> : <span className="block truncate text-small text-muted-foreground">{thread.step ?? stateWords[thread.state!]}</span>}
             </button>
             {thread.started_at && <Since from={thread.started_at} />}
-            {busy && <Button size="xs" variant="ghost" onClick={() => void run({ type: "stop", thread: thread.id })}><Square className="size-2.5! fill-current" /> Stop</Button>}
+            {busy && <Button size="xs" variant="ghost" onClick={() => void stop(thread.id)}><Square className="size-2.5! fill-current" /> Stop</Button>}
           </div>
         )}
         <Ask key={agent.id} place={"bot:" + agent.id} agent={agent.id} quiet placeholder={"Ask " + agent.name} onStarted={(t) => route.go(threadPlace(t))} />

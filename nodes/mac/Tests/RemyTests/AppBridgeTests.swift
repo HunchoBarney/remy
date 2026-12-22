@@ -144,6 +144,21 @@ final class AppBridgeTests: XCTestCase {
         XCTAssertEqual(sent, ["no", "stop", "edit"])
     }
 
+    func testStoppingFromTheMenuReachesSharedWorkWhenTheBrainHasIt() {
+        var relayed: [[String: Any]] = []
+        let home = HomeLink(brain: BrainLink(), forward: { message, _ in relayed.append(message) })
+        home.stopSharedWork()
+        home.fromBrain(.object(["type": .string("features"), "types": .array([.string("bots.v1")])]))
+        home.stopSharedWork()
+        XCTAssertTrue(relayed.isEmpty)
+        home.fromBrain(.object(["type": .string("features"), "types": .array([.string(BrainLink.coreCapability)])]))
+        home.stopSharedWork()
+        XCTAssertEqual(relayed.count, 1)
+        XCTAssertEqual(relayed[0]["type"] as? String, "core.change")
+        XCTAssertGreaterThanOrEqual((relayed[0]["key"] as? String ?? "").count, 8)
+        XCTAssertEqual(relayed[0]["command"] as? NSDictionary, ["op": "run.stop", "all": true])
+    }
+
     func testUnacknowledgedReconnectCanCheckReceiptsButCannotReplayThem() throws {
         for state in ["reserved", "unsent"] {
             let brain = BrainLink()

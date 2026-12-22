@@ -19,6 +19,7 @@ it.each([
 
 it("keeps what already reads well", () => {
   expect(actionWords("Adding Dentist to your calendar: done")).toEqual({ text: "Adding Dentist to your calendar" })
+  expect(["add_task: done", "add_event: done", "set_timer: done", "inbox_cleanup: failed"].map((summary) => actionWords(summary).text)).toEqual(["Added a to-do", "Added to your calendar", "Set timer", "Inbox cleanup: failed"])
   expect(actionWords("remembered a preference")).toEqual({ text: "remembered a preference" })
   expect(stepWords("Opening the renewal on dmv.ca.gov")).toBe("Opening the renewal on dmv.ca.gov")
   expect(stepWords("figuring it out")).toBe("figuring it out")

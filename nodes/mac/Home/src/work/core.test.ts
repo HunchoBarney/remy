@@ -38,6 +38,8 @@ async function home() {
   const transaction = <T>(work: () => T): T => { db.exec("BEGIN"); try { const value = work(); db.exec("COMMIT"); return value } catch (error) { db.exec("ROLLBACK"); throw error } }
 
   const listeners = new Set<(message: Inbound) => void>()
+  let held: (() => void)[] | undefined
+  let before: (message: CoreInbound) => void = () => {}
   const push = (message: unknown) => listeners.forEach((l) => l(message as Inbound))
   const window = { logs: [] as string[], send: (message: CoreOutbound) => { if (mac.online) push(message) } }
   /** The Mac between them: it can lose the connection, or lose only the answers. */
@@ -50,9 +52,14 @@ async function home() {
       if (!message.type.startsWith("core.")) return
       mac.sent.push(message)
       if (!mac.online) return queueMicrotask(() => push({ type: "error", id: message.id, error: "offline" }))
-      const reply = core.handle(message, "mac")
-      if (message.type === "core.watch") window.logs = message.logs
-      if (!mac.deaf) queueMicrotask(() => push(reply))
+      const deliver = () => {
+        before(message)
+        const reply = core.handle(message, "mac")
+        if (message.type === "core.watch") window.logs = message.logs
+        if (!mac.deaf) queueMicrotask(() => push(reply))
+      }
+      if (held) held.push(deliver)
+      else deliver()
     },
   })
   client.start()
@@ -63,8 +70,16 @@ async function home() {
   const connect = async (types = [CORE]) => { mac.online = true; mac.deaf = false; push({ type: "connection", state: "online" }); push({ type: "features", types }); await settle() }
   const drop = () => { mac.online = false; window.logs = []; push({ type: "connection", state: "offline" }) }
   const start = async (text: string, more: object = {}) => (await store.run({ type: "thread.start", text, agent: "remy", ...more }))!.id!
+  /** The same change made on another device. */
+  const elsewhere = (command: object) => {
+    const reply = core.handle({ type: "core.change", command, key: crypto.randomUUID(), id: "phone" }, "phone")
+    if (reply.type !== "core") throw new Error(JSON.stringify(reply))
+    return reply
+  }
+  const hold = () => { held = [] }
+  const release = () => { const late = held; held = undefined; late?.forEach((deliver) => deliver()) }
   const runOf = (thread: string) => core.store.all("run", { thread }).at(0)!
-  return { core, mac, client, source, store, error, stop, push, connect, drop, start, runOf, read: store.read }
+  return { core, mac, client, source, store, error, stop, push, connect, drop, start, elsewhere, hold, release, before: (then: typeof before) => { before = then }, runOf, read: store.read }
 }
 /** Longer than the core holds changes to send them together. */
 const settle = () => new Promise((done) => setTimeout(done, 70))
@@ -72,7 +87,7 @@ const said = (entries: Entry[] | undefined) => entries?.map((e) => (e.kind === "
 const stops: (() => void)[] = []
 const open = async (...args: Parameters<typeof home>) => { const h = await home(...args); stops.push(h.stop); return h }
 beforeEach(() => { const kept = new Map<string, string>(); vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) }) })
-afterEach(() => { stops.splice(0).forEach((stop) => stop()); vi.unstubAllGlobals() })
+afterEach(() => { vi.useRealTimers(); stops.splice(0).forEach((stop) => stop()); vi.unstubAllGlobals() })
 
 it("asks a brain without the core for nothing, and says so when a press can't be sent", async () => {
   const h = await open()
@@ -183,7 +198,33 @@ it("starts the bot he gives an issue to, and leaves the issue alone when the bot
   await h.store.run({ type: "issue.update", issue, patch: { assignee: bot, state: "doing" } })
   expect(h.core.store.all("thread")).toHaveLength(1)
   h.source.open(id!)
-  await vi.waitFor(() => expect(said(h.source.entries(id!))).toEqual(["Fix reconnect"]))
+  await vi.waitFor(() => expect(said(h.source.entries(id!))).toEqual(["Work on this issue."]))
+})
+
+it("gives a bot an issue's words as the issue, never as his", async () => {
+  const h = await open()
+  await h.connect()
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ title: "Review next month's expenses", source: { app: "tracker", id: "123" } }] }).imported![0].issue
+  await settle()
+  const id = (await h.store.run({ type: "issue.update", issue, patch: { assignee: "remy", state: "doing" } }))!.id!
+  h.source.open(id)
+  await vi.waitFor(() => expect(h.source.entries(id)).toMatchObject([{ kind: "you", text: "Work on this issue." }]))
+  expect(h.runOf(id)).toMatchObject({ issue, title: "Review next month's expenses" })
+})
+
+it("starts an issue once, however often and wherever Start is pressed", async () => {
+  const h = await open()
+  await h.connect()
+  const issue = (await h.store.run({ type: "issue.create", title: "Check docs" }))!.id!
+  const second = new CoreSource((h.client as unknown as { bridge: ConstructorParameters<typeof CoreSource>[0] }).bridge, h.client)
+  stops.push(second.start())
+  await settle()
+  await h.start("Something else")
+  const press = { type: "issue.update", issue, patch: { assignee: "remy", state: "doing" } } as const
+  const [one, two, three] = await Promise.all([h.store.run(press), h.store.run(press), second.run(press)])
+  expect(h.core.store.all("run", { issue })).toHaveLength(1)
+  expect([two, three]).toEqual([one, one])
+  expect(h.error).not.toHaveBeenCalled()
 })
 
 it("changes who may use an account without undoing a change made a moment before", async () => {
@@ -200,6 +241,22 @@ it("changes who may use an account without undoing a change made a moment before
   expect(h.core.store.need("agent", bot).connections).toEqual([{ app: "gmail", key: "home", access: "write" }, { app: "gmail", key: "work", access: "read" }, { app: "slack", access: "write" }])
   await h.store.run({ type: "connection.allow", connection: "gmail:home", agent: bot })
   expect(h.read().connections.map((c) => [c.id, c.allowed[bot], c.allowed.remy])).toEqual([["gmail:home", undefined, "act"], ["gmail:work", "read", "act"], ["slack", "act", "act"]])
+})
+
+it("asks him again when someone else changed the same account first", async () => {
+  const h = await open()
+  await h.connect()
+  h.push({ type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] })
+  const agent = (await h.store.run({ type: "agent.create", agent: { name: "Juno", face: 1, kind: "mail", role: "", instructions: "Read", connections: { gmail: "read" } } }))!.id!
+  await settle()
+  h.hold()
+  const late = h.store.run({ type: "connection.allow", connection: "gmail", agent, access: "act" })
+  h.elsewhere({ op: "agent.update", agent, set: { connections: [] } })
+  h.release()
+  expect(await late).toBeUndefined()
+  expect(h.error).toHaveBeenCalledWith("That changed since you opened it. Check it and try again.")
+  expect(h.core.store.need("agent", agent).connections).toEqual([])
+  expect(h.read().connections[0].allowed[agent]).toBeUndefined()
 })
 
 it("tells Remy what was on screen, apart from his words", async () => {
@@ -231,6 +288,112 @@ it("waits for Stop to be confirmed, and names what wasn't in time", async () => 
   await vi.advanceTimersByTimeAsync(5_000)
   vi.useRealTimers()
   expect(await late).toEqual({ unconfirmed: [stuck] })
+})
+
+it("doesn't call work stopped that it hasn't heard of yet, or that belongs to the home he left", async () => {
+  const h = await open()
+  await h.connect()
+  await h.start("Something else")
+  const id = h.elsewhere({ op: "thread.create", text: "Started on the phone" }).made!
+  h.core.change((work) => work.moveRun(h.runOf(id).id, "running"))
+  h.elsewhere({ op: "run.stop", thread: id })
+  const heard = h.store.run({ type: "stop" })
+  await settle()
+  h.core.change((work) => work.moveRun(h.runOf(id).id, "stopped"))
+  expect(await heard).toEqual({ unconfirmed: [] })
+
+  const left = await h.start("Still going")
+  h.core.change((work) => work.moveRun(h.runOf(left).id, "running"))
+  await settle()
+  vi.useFakeTimers()
+  const stopping = h.store.run({ type: "stop" })
+  await vi.advanceTimersByTimeAsync(100)
+  h.drop()
+  h.push({ type: "snapshot.clear" })
+  await vi.advanceTimersByTimeAsync(5_000)
+  vi.useRealTimers()
+  expect((await stopping)!.unconfirmed).toHaveLength(1)
+})
+
+it("keeps a message that lands while its conversation is being read", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Question")
+  await settle()
+  h.before((message) => { if (message.type === "core.get" && message.query.op === "list" && message.query.kind === "request") queueMicrotask(() => h.core.change((work) => work.say(id, "Final answer", "agent", h.runOf(id)))) })
+  h.source.open(id)
+  await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Question", "Final answer"]))
+})
+
+it("sends a press again as the same press", async () => {
+  const h = await open()
+  await h.connect()
+  vi.useFakeTimers()
+  h.mac.deaf = true
+  const press = () => h.store.run({ type: "thread.start", agent: "remy", text: "Book a table", key: "one-press" })
+  const first = press()
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(await first).toBeUndefined()
+  h.mac.deaf = false
+  expect((await press())?.id).toBe(h.core.store.all("thread")[0].id)
+  expect(h.core.store.all("run")).toHaveLength(1)
+  vi.useRealTimers()
+})
+
+it("asks a new connection for nothing until that connection says it has the core", async () => {
+  const h = await open()
+  await h.connect()
+  h.drop()
+  h.mac.sent.length = 0
+  h.mac.online = true
+  h.push({ type: "connection", state: "online" })
+  h.push({ type: "features", types: ["bots.v1"] })
+  await settle()
+  expect(h.mac.sent).toEqual([])
+})
+
+it("shows one comment for one press, and who wrote those from another app", async () => {
+  const h = await open()
+  await h.connect()
+  const comments = [{ from: "agent", name: "Tracker bot", text: "Checked", at: 1000 }, { from: "other", name: "Priya", text: "Looks right", at: 2000 }, { from: "me", text: "Thanks", at: 3000 }]
+  const issue = h.elsewhere({ op: "issue.import", issues: [{ title: "Example", source: { app: "tracker", id: "5" }, comments }] }).imported![0].issue
+  h.source.open(issue)
+  await settle()
+  expect(h.read().issues[0].comments!.map((c) => c.name ?? c.by)).toEqual(["Tracker bot", "Priya", "me"])
+  h.mac.deaf = true
+  const sent = h.store.run({ type: "issue.comment", issue, text: "Thanks" })
+  expect(h.read().issues[0].comments).toHaveLength(4)
+  await settle()
+  expect(h.read().issues[0].comments).toHaveLength(4)
+  h.drop()
+  await h.connect()
+  await sent
+  expect(h.read().issues[0].comments).toHaveLength(4)
+})
+
+it("keeps an open issue's whole description when it changes elsewhere", async () => {
+  const h = await open()
+  await h.connect()
+  const issue = (await h.store.run({ type: "issue.create", title: "Example", patch: { body: "First\nSecond" } }))!.id!
+  h.source.open(issue)
+  await vi.waitFor(() => expect(h.read().issues[0].body).toBe("First\nSecond"))
+  const body = "Updated ".repeat(30) + "end of description"
+  h.elsewhere({ op: "issue.update", issue, set: { body } })
+  await vi.waitFor(() => expect(h.read().issues[0].body).toBe(body))
+})
+
+it("finds and loads conversations older than the first ones", async () => {
+  const h = await open()
+  for (let n = 0; n < 270; n++) h.elsewhere({ op: "thread.create", title: "Chat " + n })
+  await settle()
+  await h.connect()
+  expect(h.read().threads).toHaveLength(60)
+  await h.source.find("chat 3")
+  expect(h.read().threads.map((t) => t.title)).toContain("Chat 3")
+  await h.source.older()!()
+  await h.source.older()!()
+  expect(h.read().threads).toHaveLength(270)
+  expect(h.source.older()).toBeUndefined()
 })
 
 it("shows a pull request and how much changed from what the run made", async () => {

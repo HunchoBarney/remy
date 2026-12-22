@@ -36,6 +36,8 @@ export const MAIL_DAY_MS = 86_400_000;
 export const MAIL_WINDOW_DAYS = 14;
 export const MAIL_HISTORY_DAYS = 180;
 export const MAIL_SCAN_MS = 35_000;
+/** Gmail's rate limit is counted by the minute, so a refused mail read waits longer each time, inside MAIL_SCAN_MS. */
+export const MAIL_RETRY_MS: readonly number[] = [1_000, 4_000, 12_000];
 export const OUTLOOK_MAIL_CAPABILITY = "mail.outlook.v1";
 
 /** The message's own words, without the quoted thread below them, line breaks kept. */

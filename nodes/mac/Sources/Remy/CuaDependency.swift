@@ -9,8 +9,8 @@ enum CuaDependency {
     static var hostBundleID: String { Bundle.main.bundleIdentifier ?? "com.karanvirkang.remy" }
     static let installedExecutable = URL(fileURLWithPath: "/Applications/CuaDriver.app/Contents/MacOS/cua-driver")
     /// `make app` embeds the pinned build at Contents/Resources/cua-driver so
-    /// spawned children inherit this app's TCC identity. Unpackaged runs
-    /// (swift run, tests) fall back to the installed driver.
+    /// spawned children inherit this app's TCC identity. An unpackaged
+    /// `swift run` falls back to the installed driver; tests never start it.
     static var bundledExecutable: URL? {
         AppBundleLayout.current?.appending(path: "Contents/Resources/cua-driver")
     }
@@ -43,6 +43,8 @@ enum CuaDependency {
     private static var untrustedBundle: DriverConnectionError {
         .refused("Remy's app seal could not be verified. Restore the original app before connecting to the embedded driver.")
     }
+
+    static let installedDriverInTests = DriverConnectionError.refused("Tests never start the Cua Driver installed on this Mac.")
 
     static func codeRequirement(_ text: String) -> SecRequirement? {
         var requirement: SecRequirement?
@@ -78,6 +80,7 @@ enum CuaDependency {
             try verify(file, expectedSHA256: sealed.sha256)
             return sealed.peerCheck
         }
+        guard !RequestLog.underTest else { throw installedDriverInTests }
         try verify(file, expectedSHA256: executableSHA256)
         return false
     }

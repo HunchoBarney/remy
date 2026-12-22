@@ -1,5 +1,5 @@
 import { ArrowRight, AudioLines, BellDot, History, ListTodo, Search, SquarePen, Sun } from "lucide-react"
-import { useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { ConfirmCard } from "@/components/cards"
 import { useRemyState } from "@/state"
@@ -7,7 +7,7 @@ import { Chat } from "@/views/chat"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { Home } from "@/views/home"
 import type { View } from "@/shell"
-import { useWork } from "@/work/store"
+import { useStore, useWork } from "@/work/store"
 import { live } from "@/work/model"
 import { Ask } from "./ask"
 import { Issues, matching } from "./code/issues"
@@ -15,7 +15,7 @@ import { agentOf, Dot, Face, Since } from "./bits"
 import { DidRow, DidView } from "./did"
 import { RequestCard } from "./request"
 import { threadPlace, useAreaPlace, type Place, type Route } from "./route"
-import { Side, SideGroup, SideItem, ThreadTree } from "./side"
+import { Older, Side, SideGroup, SideItem, ThreadTree } from "./side"
 import { ThreadView } from "./thread"
 
 export function HomeSide({ route }: { route: Route }) {
@@ -26,6 +26,12 @@ export function HomeSide({ route }: { route: Route }) {
   const [query, setQuery] = useState("")
   const [finding, setFinding] = useState(false)
   const q = query.trim().toLowerCase()
+  const { source } = useStore()
+  useEffect(() => {
+    if (!q) return
+    const timer = setTimeout(() => void source.find?.(q).catch(() => undefined), 200)
+    return () => clearTimeout(timer)
+  }, [source, q])
   const chats = work.threads.filter((t) => !t.project && (!q || (t.title + " " + agentOf(work, t.agent)?.name).toLowerCase().includes(q)))
   const today = work.did.filter((d) => d.at > new Date().setHours(0, 0, 0, 0)).length
   return (
@@ -37,6 +43,7 @@ export function HomeSide({ route }: { route: Route }) {
       <SideGroup title="Chats" action={<span className="flex"><Button size="icon-xs" variant="ghost" aria-label="Find a chat" aria-pressed={finding} onClick={() => { setFinding(!finding); setQuery("") }}><Search /></Button><Button size="icon-xs" variant="ghost" aria-label="New chat" title="New chat (⌘N)" onClick={() => route.go({ area: "home", page: "new" })}><SquarePen /></Button></span>}>
         {finding && <input autoFocus type="search" aria-label="Find a chat" placeholder="Find a chat" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { setFinding(false); setQuery("") } if (e.key === "Enter" && chats[0]) route.go(threadPlace(chats[0])) }} className="mb-1 h-7 w-full rounded-lg bg-foreground/[0.05] px-2.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/50" />}
         <ThreadTree threads={chats} place={place} route={route} />
+        {!q && <Older />}
         {turns.length > 0 && !q && <SideItem icon={AudioLines} label="Earlier chats" current={place.page === "earlier"} onClick={() => route.go({ area: "home", page: "earlier" })} />}
         {!chats.length && !work.loading && <p className="px-2.5 py-1 text-small text-sidebar-foreground/55">{q ? "No matches" : "No chats yet"}</p>}
       </SideGroup>

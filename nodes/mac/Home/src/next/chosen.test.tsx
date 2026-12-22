@@ -78,6 +78,28 @@ it("stops today's coding tasks too, and opens today's Chat for what a screen of 
   expect(el.querySelector("h1")!.textContent).toBe("Earlier chats")
 })
 
+it("starts another home with nothing he typed in the last one", async () => {
+  const { el, sent, push, online } = await open()
+  const connect = async () => {
+    await online(["core.v1"])
+    const { id } = sent.filter((m) => (m as { query?: { op: string } }).query?.op === "open").at(-1) as unknown as { id: string }
+    await push({ type: "core", id, revision: 1, changes: [{ kind: "agent", object: { kind: "remy", id: "remy", name: "Remy", instructions: "", avatar: 0, revision: 1, tools: "all", connections: "all" } }] })
+  }
+  await vi.waitFor(async () => { await connect(); expect(el.querySelector("header")).toBeTruthy() }, 5000)
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", metaKey: true, bubbles: true })) })
+  const box = () => el.querySelector<HTMLTextAreaElement>("main textarea")!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), "Only for the first home")
+    box().dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  expect(box().value).toBe("Only for the first home")
+  await push({ type: "connection", state: "offline" })
+  await push({ type: "snapshot.clear" })
+  await connect()
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", metaKey: true, bubbles: true })) })
+  expect(box().value).toBe("")
+})
+
 it("tells the Mac only about places it knows", () => {
   expect([viewOf({ area: "home" }), viewOf({ area: "home", page: "chat", id: "t" }), viewOf({ area: "home", page: "needs" }), viewOf({ area: "mail" }), viewOf({ area: "settings" })]).toEqual(["home", "chat", null, "inbox", "settings"])
 })

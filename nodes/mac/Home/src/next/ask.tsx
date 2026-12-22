@@ -1,15 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { ArrowUp, CircleDot, Folder, GitBranch, Square, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { homeCache } from "@/lib/home-cache"
 import { cn } from "@/lib/utils"
+import { useClient } from "@/state"
 import { closed, type About, type Agent, type Thread, type Work } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { agentChoices, agentOf, Face, IssueGlyph, Pick } from "./bits"
 
-type Kept = { text: string; agent?: string; project?: string | null; issue?: string }
-/** Unsent words by where they were typed, so moving around never loses them. */
-const kept = new Map<string, Kept>()
-export const keepDraft = (key: string, draft: Kept) => { kept.set(key, draft) }
+/** `key` is the press that got no answer, kept until he changes something, so sending it again can't do it twice. */
+type Kept = { text: string; agent?: string; project?: string | null; issue?: string; key?: string }
+/** Unsent words by where they were typed, so moving around never loses them. Another home starts with none. */
+const drafts = homeCache(() => new Map<string, Kept>())
 
 const codeWords = /\b(fix|bug|refactor|implement|build|code|branch|pull request|pr|tests?|repo|merge|ship|component|endpoint|crash)\b/i
 /** The project these words are probably about: one he names, or his main one when it reads like code. */
@@ -30,12 +32,13 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const work = useWork()
   const run = useRun()
   const store = useStore()
+  const kept = drafts(useClient())
   const [draft, setDraft] = useState<Kept>(() => kept.get(place) ?? { text: "" })
   const [sending, setSending] = useState(false)
   const [mention, setMention] = useState<{ query: string; from: number } | null>(null)
   const [at, setAt] = useState(0)
   const area = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => { if (draft.text || draft.agent || draft.project !== undefined || draft.issue) kept.set(place, draft); else kept.delete(place) }, [place, draft])
+  useEffect(() => { if (draft.text || draft.agent || draft.project !== undefined || draft.issue) kept.set(place, draft); else kept.delete(place) }, [kept, place, draft])
   useLayoutEffect(() => {
     const el = area.current
     if (!el) return
@@ -48,7 +51,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const project = work.projects.find((p) => p.id === draft.project) ?? (draft.project === undefined ? work.projects.find((p) => p.id === (agentOf(work, draft.agent ?? given)?.project ?? home)) : undefined)
   const agent = agentOf(work, draft.agent ?? given) ?? taker(work, project?.id)
   const issue = work.issues.find((i) => i.id === draft.issue)
-  const edit = (patch: Partial<Kept>) => setDraft((d) => ({ ...d, ...patch }))
+  const edit = (patch: Partial<Kept>) => setDraft((d) => ({ ...d, key: undefined, ...patch }))
 
   const matches = mention && !thread ? [
     ...work.agents.map((a) => ({ key: "a" + a.id, label: a.name, hint: a.role, icon: <Face agent={a} size={18} />, pick: { agent: a.id } as Partial<Kept> })),
@@ -65,10 +68,11 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const send = async () => {
     const words = text.trim()
     if (!words || sending || !agent && !thread) return
-    const before = draft
+    const key = draft.key ?? crypto.randomUUID()
+    const before = { ...draft, key }
     setSending(true)
     setDraft({ text: "" })
-    const answer = await run(thread ? { type: "thread.say", thread, text: words } : { type: "thread.start", text: words, agent: agent!.id, project: project?.id, issue: issue?.id, about })
+    const answer = await run(thread ? { type: "thread.say", thread, text: words, key } : { type: "thread.start", text: words, agent: agent!.id, project: project?.id, issue: issue?.id, about, key })
     setSending(false)
     if (!answer) return setDraft((now) => (now.text ? now : before))
     if (!thread && answer.id) onStarted?.(store.read().threads.find((t) => t.id === answer.id) ?? { id: answer.id, project: about ? undefined : project?.id })

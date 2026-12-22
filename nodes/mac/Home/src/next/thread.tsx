@@ -5,13 +5,14 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { cn } from "@/lib/utils"
 import { checksState, childrenOf, live, type Entry, type Thread } from "@/work/model"
-import { useEntries, useRun, useStore, useWork } from "@/work/store"
+import { useEntries, useStore, useWork } from "@/work/store"
 import { Ask } from "./ask"
 import { agentOf, Dot, Face, IssueGlyph, Since, stateWords } from "./bits"
 import { CheckMark, PullIcon, WorkPane, type Pane } from "./pane"
 import { Prose, WebLink } from "@/components/prose"
 import { RequestCard } from "./request"
 import { issuePlace, threadPlace, type Route } from "./route"
+import { useStopThread } from "./stop"
 
 function Steps({ entry }: { entry: Extract<Entry, { kind: "steps" }> }) {
   return (
@@ -83,7 +84,7 @@ export function Working({ thread, lead, helpers }: { thread: Thread; lead: boole
 
 export function ThreadView({ id, route }: { id: string; route: Route }) {
   const work = useWork()
-  const run = useRun()
+  const stop = useStopThread()
   const entries = useEntries(id)
   const { source } = useStore()
   const thread = work.threads.find((t) => t.id === id)
@@ -147,7 +148,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
             {below && <Button size="sm" variant="outline" className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full shadow-sm" onClick={latest}><ArrowDown /> Latest</Button>}
           </div>
           <div className="mx-auto w-full max-w-[720px] shrink-0 px-6 pt-1 pb-4">
-            <Ask key={id} place={"thread:" + id} thread={id} running={busy} onStop={() => void run({ type: "stop", thread: id })} placeholder={busy ? "Add something while " + (agent?.name ?? "it") + " works" : last?.kind === "request" ? "Or say it in your own words" : "Reply to " + (agent?.name ?? "Remy")} />
+            <Ask key={id} place={"thread:" + id} thread={id} running={busy} onStop={() => void stop(id)} placeholder={busy ? "Add something while " + (agent?.name ?? "it") + " works" : last?.kind === "request" ? "Or say it in your own words" : "Reply to " + (agent?.name ?? "Remy")} />
           </div>
         </section>
         {pane && project && <WorkPane thread={thread} pane={pane} show={setPane} close={() => setPane(undefined)} />}
