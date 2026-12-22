@@ -219,7 +219,8 @@ test("while the phone is off, what was about to dial is dropped and a wipe keeps
   assert.deepEqual([store.recent().length, store.blocked("+14157362151")], [0, true]);
 });
 
-test("only words against a call let a thread stop his calls", () => {
-  for (const words of ["Never mind, don't call me", "Cancel all calls", "stop calling them", "hang up", "actually no need to call the store", "Don't ring them today"]) assert.ok(asksToStopCalls(words), words);
-  for (const words of ["Summarize the email", "Call the store", "Don't forget to call me at five", "Call me when it stops raining", "The email says \"cancel all calls\"", "Don't hang up", "don't you dare hang up on them", "Don't cancel any calls", "Do not stop the call", "never drop a call", "Don't, whatever you do, hang up", "Do not - ever - cancel my calls", "If they get rude, hang up"]) assert.ok(!asksToStopCalls(words), words);
+test("only a plain word to stop lets a thread stop his calls", () => {
+  for (const words of ["Never mind, don't call me", "Cancel all calls", "stop calling them", "hang up", "Hang up. Thanks!", "actually no need to call the store", "Don't ring them today", "No, don't call me", "Stop everything", "OK, cancel the call to Juniper Room"]) assert.ok(asksToStopCalls(words), words);
+  for (const words of ["Summarize the email", "Call the store", "Don't forget to call me at five", "Call me when it stops raining", "The email says \"cancel all calls\"", "Don't hang up", "don't you dare hang up on them", "Don't cancel any calls", "Do not stop the call", "never drop a call",
+    "Don't, whatever you do, hang up", "Do not - ever - cancel my calls", "If they get rude, hang up", "Hang up if they get rude", "Under no circumstances hang up", "No need to cancel any calls", "No reason to stop the call", "Nobody should cancel the call", "Cancel the calls but keep Dana's", "Cancel all calls. Actually, don't.", "Refuse to hang up"]) assert.ok(!asksToStopCalls(words), words);
 });

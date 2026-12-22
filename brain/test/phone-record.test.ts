@@ -195,7 +195,7 @@ test("a home that has never used threads isn't given any by a call", async (t) =
   assert.equal(it.home.hasCore(), false);
 });
 
-const FOR_HIM = { who: "Main Street Hardware", kind: "business", number: "415 736 2150", source_url: "https://hardware.test/contact", purpose: "ask if you have a charger in stock", find_out: "In stock?", may_share: "" };
+const FOR_HIM = { who: "Main Street Hardware", kind: "business", number: "800 736 2150", source_url: "https://hardware.test/contact", purpose: "ask if you have a charger in stock", find_out: "In stock?", may_share: "" };
 const callThem = (ask: { input: Record<string, any>[] }) => (ask.input.some((item) => item.type === "function_call_output") ? say(`Remy: ${last(ask.input)}`) : use("call_for_him", FOR_HIM));
 
 test("a store he asks for in a thread is called once a window shows it, and the answer comes back to that thread", async (t) => {
@@ -208,7 +208,7 @@ test("a store he asks for in a thread is called once a window shows it, and the 
   assert.deepEqual([state, placed.length], ["starting", 0]);
   await line.message({ type: "phone.call.shown", id: "s", call: id });
   await it.until(() => it.said(made).length === 1, "Remy's word that it calls");
-  assert.match(it.said(made)[0], /Calling Main Street Hardware at \(415\) 736-2150/);
+  assert.match(it.said(made)[0], /Calling Main Street Hardware at \(800\) 736-2150/);
   const thread = `thr_call_${id}`;
   assert.deepEqual([it.object("thread", thread).parent, runs(thread)[0].parent, runs(made)[0].state], [made, runs(made)[0].id, "running"]);
   assert.match(it.asks[0].all, /call_for_him/);

@@ -3,6 +3,7 @@ import type { Turn } from "../agent.ts";
 import { shown } from "../phone/numbers.ts";
 import type { Errand } from "../phone/line.ts";
 import type { Call, Stopped } from "../phone/store.ts";
+import { stopsCalls } from "../runs.ts";
 
 /** What the home's phone line does for a run. Each answers with what happened or why not, in a sentence. */
 export interface Calls {
@@ -66,11 +67,17 @@ export function asksToBeCalled(request: string): boolean {
   const said = own(request);
   return !NOT_ME.test(said) && said.split(/[.!?;,]|\b(?:and|then)\b/i).some((part) => ASKED.test(part));
 }
-const NO_CALL = /\bhang\s+up\b|^\s*never\s?mind\b|\b(?:stop|cancel|drop|end|forget|skip|never\s?mind|no need|not|(?:don|won|shouldn)['’]?t)\b[^.!?;]{0,60}\b(?:call(?:s|ing)?|ring(?:ing)?|phon(?:e|ing))\b/i;
-/** "Don't hang up", "never, ever cancel a call": any no before the stop in the same sentence. Some real stops are missed that way, and Cancel, Hang up and Stop are still there. */
-const KEEP_CALL = /(?:n['’]?t|\b(?:not|never(?!\s?mind)|without|instead of|before|unless|if))\b[^.!?;]*\b(?:hang(?:ing)?\s+up|(?:stop|cancel|drop|end|skip|forget)(?:p?ing)?)\b/i;
-/** Whether he asks Remy to stop calling. */
-export const asksToStopCalls = (request: string): boolean => NO_CALL.test(own(request)) && !KEEP_CALL.test(own(request));
+const LEAD = /^(?:(?:never\s?mind|no(?=,)|ok(?:ay)?|hey|remy|please|actually|just|and|so|well)[, ]+)+/i;
+const NO_CALL = /^(?:(?:don['’]?t|do\s+not)\s+(?:call|phone|ring)\s+me|no\s+need\s+to\s+(?:call|phone|ring))\b/i;
+/** "Hang up if they're rude", "cancel the calls but keep Dana's". */
+const SOMETIMES = /\b(?:if|unless|when|whenever|once|after|before|until|keep|leave|except|but|only)\b/i;
+const NEGATED = /\b(?:no|not|never(?!\s?mind))\b|n['’]?t\b/i;
+/** Whether he plainly tells Remy to stop calling, in a sentence of its own, as Chat reads it. Doubt leaves it to Cancel, Hang up and Stop. */
+export function asksToStopCalls(request: string): boolean {
+  const said = own(request).split(/[.!?;\n]+/).map((part) => part.trim().replace(LEAD, "")).filter(Boolean);
+  const stops = (part: string) => stopsCalls(part) || NO_CALL.test(part);
+  return said.some(stops) && !said.some((part) => SOMETIMES.test(part) || (!stops(part) && NEGATED.test(part)));
+}
 const field = (description: string) => ({ type: "string" as const, description });
 
 export function callTools(calls: Calls, turn: Turn): Tool[] {
