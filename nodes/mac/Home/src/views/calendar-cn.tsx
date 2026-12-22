@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
+import { Dialog } from "@/components/ui/dialog"
 import { PanelLeftOpen } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -12,13 +13,13 @@ import { MonthView } from "@/components/month-view"
 import { AgendaView } from "@/components/agenda-view"
 import { YearView } from "@/components/year-view"
 import { MiniCalendar } from "@/components/mini-calendar"
-import { QuickEvent } from "@/components/quick-event"
+import { EventDraft, QuickEvent } from "@/components/quick-event"
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { getPeriodStart } from "@/lib/event-utils"
 import { askDay, useAskedDay } from "@/lib/show-day"
 import { isWeekend } from "date-fns"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
-import type { CalEvent, CalendarSource } from "@/bridge/types"
+import type { CalEvent, CalendarSource, NewEvent } from "@/bridge/types"
 import { calendarEventKey, colorName, conferenceProvider, draftEvent, editEvent, eventDeletion, href } from "@/lib/calendar-adapt"
 import { useClient, useRemyState } from "@/state"
 import type { ReactNode } from "react"
@@ -115,7 +116,13 @@ function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
 
 export function CalendarCN({ events, calendars, fallback, rail, filter }: { events: CalEvent[]; calendars: CalendarSource[]; fallback: string; rail: ReactNode; filter: ReactNode }) {
   const client = useClient()
-  const { settings } = useRemyState()
+  const { settings, connection, homeGeneration } = useRemyState()
+  // The Mac writes its own calendars without a connection
+  const offline = useCallback((event: object) => connection !== "online" && !((event as { calendarId?: string }).calendarId ?? fallback).startsWith("mac:"), [connection, fallback])
+  const home = `${homeGeneration}:${settings?.epoch}`
+  // An event drawn offline, waiting in the New event dialog for him to add
+  const [drawn, setDrawn] = useState<{ id: string; home: string; event: NewEvent }>()
+  const waiting = drawn?.home === home ? drawn : undefined
   const [range, setRange] = useState<{ start: Date; end: Date }>()
   useEffect(() => {
     if (!range) return
@@ -150,10 +157,16 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         eventColors={NO_EVENT_COLORS}
         defaultView="week"
         onVisibleRangeChange={setRange}
+        takeDraft={(e: DetailedCalendarEvent) => {
+          if (!offline(e)) return false
+          const calendar = e.calendarId ?? (calendars.length ? fallback : "")
+          setDrawn({ id: e.id, home, event: { ...draftEvent(e, fallback), calendar, title: e.title.trim() } })
+          return true
+        }}
         onEventCreate={(e) => client.send({ type: "calendar.create", event: draftEvent(e, fallback) }, "calendar-edit")}
         onEventUpdate={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit") }}
       >
-        <HomeEventDetails.Provider value={{ requestDelete }}>
+        <HomeEventDetails.Provider value={{ requestDelete, offline }}>
           <CalendarShortcuts enabled viewOnly />
           <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border focus-visible:outline-ring">
             <Sidebar rail={rail} />
@@ -161,6 +174,9 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
           </div>
         </HomeEventDetails.Provider>
       </CalendarProvider>
+      <Dialog open={!!waiting} onOpenChange={(open) => { if (!open) setDrawn(undefined) }}>
+        {waiting && <EventDraft key={waiting.id} drawn={waiting.event} close={() => setDrawn(undefined)} />}
+      </Dialog>
     </SidebarProvider>
   )
 }

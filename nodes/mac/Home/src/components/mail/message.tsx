@@ -11,6 +11,7 @@ import { clock } from "@/lib/clock"
 import type { MailAddress, MailFile, MailMessage, MailThread } from "@/lib/mail"
 import { dayAndTime, exactly, fileKind, fileSize, nameOf, when } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
+import { useRemyState } from "@/state"
 import { fileIcon } from "./file-icon"
 import { MessageBody } from "./message-body"
 import { openFile } from "./open-link"
@@ -64,13 +65,15 @@ export function Message({ thread, message, open, onToggle, mine, many }: { threa
   const now = clock()
   const name = message.from.you ? "Me" : nameOf(message.from)
   const missing = open && message.more === true
+  const { connection } = useRemyState()
+  const offline = connection !== "online"
   useEffect(() => {
-    if (!missing) return
+    if (!missing || offline) return
     let live = true
     setError(undefined)
     desk.body(thread.account, message.id).catch((reason: Error) => { if (live) setError(reason.message) })
     return () => { live = false }
-  }, [missing, tries, desk, thread.account, message.id])
+  }, [missing, tries, desk, thread.account, message.id, offline])
 
   if (!open) return (
     <button type="button" aria-expanded={false} onClick={onToggle} className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/50">
@@ -102,7 +105,8 @@ export function Message({ thread, message, open, onToggle, mine, many }: { threa
       </header>
       {details && <Details message={message} />}
       <div className="mt-3">
-        {missing ? error ? <InlineError message={error} onRetry={() => setTries(tries + 1)} /> : <div role="status" aria-label="Loading message" className="space-y-2"><Skeleton className="h-3 w-4/5" /><Skeleton className="h-3 w-3/5" /></div>
+        {missing && offline ? <><p dir="auto" className="text-body wrap-anywhere select-text">{message.snippet}</p><p role="status" className="mt-4 text-small text-muted-foreground">Offline. The rest of this message needs a connection.</p></>
+          : missing ? error ? <InlineError message={error} onRetry={() => setTries(tries + 1)} /> : <div role="status" aria-label="Loading message" className="space-y-2"><Skeleton className="h-3 w-4/5" /><Skeleton className="h-3 w-3/5" /></div>
           : <MessageBody message={message} account={thread.account} />}
         {message.clipped && <p className="mt-2 text-small text-muted-foreground">The rest is too long to show</p>}
       </div>

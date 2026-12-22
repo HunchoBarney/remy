@@ -1476,6 +1476,7 @@ export class MailDesk {
       this.composer(key, { drafting: false })
     } catch (error) {
       if ((error as MailError).kind !== "gone") this.composer(key, { drafting: false, trouble: (error as MailError).message })
+      return false
     }
   }
 

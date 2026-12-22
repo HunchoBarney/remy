@@ -6,14 +6,17 @@ import { useClient, useRemyState } from "@/state"
 
 export function CalendarView() {
   const client = useClient()
-  const { calendar, calendarGrid, errors } = useRemyState()
+  const { calendar, calendarGrid, errors, connection } = useRemyState()
+  const offline = connection === "offline"
   const calendars = (calendarGrid ?? calendar)?.calendars ?? []
   const writable = calendars.filter((c) => c.writable)
   const fallback = writable.find((c) => c.source !== "remy")?.id ?? writable[0]?.id ?? "remy"
   return (
     <div className="flex h-full min-h-0 flex-col px-6 pt-1 pb-6">
       <InlineError message={errors["calendar-edit"] ?? errors.calendar} onDismiss={() => { client.clearError("calendar-edit"); client.clearError("calendar") }} />
-      <InlineError message={errors["load-grid"]} onRetry={() => client.refreshCalendar()} />
+      {offline
+        ? <p role="status" className="pb-1 text-small text-muted-foreground">{calendarGrid?.unseen ? "Offline. Some of these days weren’t loaded before the connection dropped." : "Offline. These events are from before the connection dropped."}</p>
+        : <InlineError message={errors["load-grid"]} onRetry={() => client.refreshCalendar()} />}
       <CalendarOffer />
       <div className="min-h-0 flex-1">
         <CalendarCN events={calendarGrid?.events ?? []} calendars={calendars} fallback={fallback} rail={<CalendarRail />} filter={<CalendarFilter />} />

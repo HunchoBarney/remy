@@ -21,14 +21,17 @@ const AUTOSAVE = 1_500
 function RemyLine({ composer }: { composer: Composer }) {
   const desk = useDesk()
   const [note, setNote] = useState("")
-  const ask = () => { void desk.draftReply(composer.key, note); setNote("") }
+  const ask = async () => {
+    setNote("")
+    if ((await desk.draftReply(composer.key, note)) === false) setNote((now) => now || note)
+  }
   if (composer.drafting) return <div role="status" className="flex h-7 min-w-0 flex-1 items-center gap-2 px-1.5"><RemyMark size={16} /><TextShimmer as="span" className="text-small">Drafting</TextShimmer></div>
   return (
     <div className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-full bg-foreground/[0.05] pr-0.5 pl-2 focus-within:bg-foreground/[0.08]">
       <RemyMark size={16} blink={false} className="shrink-0" />
       <input aria-label="What Remy’s draft should say" placeholder="Draft with Remy" value={note} onChange={(e) => setNote(e.target.value)} className="h-full min-w-0 flex-1 bg-transparent text-small outline-none placeholder:text-muted-foreground"
-        onKeyDown={(e) => { if (e.key === "Enter" && !e.metaKey && !e.nativeEvent.isComposing) { e.preventDefault(); ask() } }} />
-      <Button size="icon-xs" variant="ghost" aria-label="Draft" className="rounded-full text-muted-foreground" onClick={ask}><ArrowUp /></Button>
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.metaKey && !e.nativeEvent.isComposing) { e.preventDefault(); void ask() } }} />
+      <Button size="icon-xs" variant="ghost" aria-label="Draft" className="rounded-full text-muted-foreground" onClick={() => void ask()}><ArrowUp /></Button>
     </div>
   )
 }

@@ -271,7 +271,7 @@ export function EventDetailPanel<
   TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
 >({
   event,
-  onEventChange,
+  onEventChange: change,
   onPrevWeek,
   onNextWeek,
   onCut,
@@ -284,6 +284,12 @@ export function EventDetailPanel<
   onTitleAutoFocused,
 }: EventDetailPanelProps<TEvent>) {
   const isHome = React.useContext(HomeEventDetails);
+  // Offline a change to a stored event would be lost, so none is taken
+  const readOnly = !onTitlePreview && Boolean(isHome?.offline(event));
+  const onEventChange = readOnly ? undefined : change;
+  /** The connection dropped with this event open, so what the title shows may never have arrived */
+  const missed = React.useRef<string | null>(null);
+  if (readOnly) missed.current = event.id;
   const kind = event.kind ?? "event";
   const [kindMenuOpen, setKindMenuOpen] = React.useState(false);
   const [hoveredOther, setHoveredOther] = React.useState(false);
@@ -336,7 +342,11 @@ export function EventDetailPanel<
   const title = useInlineEdit({
     inputRef: titleRef,
     value: event.title,
-    onInput: (text) => previewTitle?.({ ...event, title: text }),
+    // A keystroke sends the title itself, so nothing is left for Enter to send again
+    onInput: (text) => {
+      missed.current = null;
+      previewTitle?.({ ...event, title: text });
+    },
     onRestore: (text) => previewTitle?.({ ...event, title: text }),
     onCommit: (text, { textOnFocus, isEnter }) => {
       const trimmed = text.trim();
@@ -344,7 +354,10 @@ export function EventDetailPanel<
       // whole title still clears it.
       if (text && !trimmed) return null;
       if (!onTitlePreview) {
-        if (trimmed !== text) onEventChange?.({ ...event, title: trimmed });
+        // Enter also sends a title typed as the connection went, which never arrived
+        const resend = isEnter && missed.current === event.id && trimmed !== event.title;
+        if (resend) missed.current = null;
+        if (trimmed !== text || resend) onEventChange?.({ ...event, title: trimmed });
         return trimmed;
       }
       // A draft: leaving a title that was changed saves it, and so does
@@ -598,6 +611,11 @@ export function EventDetailPanel<
             EVENT_DETAIL_INPUT_CLASS,
           )}
         />
+        {readOnly && (
+          <p role="status" className="px-[7px] text-small text-muted-foreground">
+            Offline. Changes need a connection.
+          </p>
+        )}
       </div>
 
       <EventDetailDivider />
