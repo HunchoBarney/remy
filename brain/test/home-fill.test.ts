@@ -472,6 +472,18 @@ test("a person's long email still shows when Remy read only its start, whoever h
   assert.deepEqual(rows().map((row) => row.matters), [false, false, true, false, false]);
 });
 
+test("what he teaches from Needs you says which of two mailboxes it is for", async (t) => {
+  const from = (box: string) => [1, 2].map((n): FakeMail => ({ id: box + n, thread: box + n, from: "Kim Oduya <kim@studio.test>", subject: `Mural ${box} ${n}`, text: "Could you confirm the price?", at: Date.now() - n * HOUR, labels: ["INBOX", "UNREAD", "CATEGORY_PERSONAL"] }));
+  const { say, settle, sent, feeds, mail: rows } = await digest(t, [{ app: "gmail", id: "ca_one", mail: from("one") }, { app: "gmail", id: "ca_two", mail: from("two") }]);
+  const items = feeds().at(-1).items.filter(({ title }: any) => title.startsWith("Mural"));
+  assert.equal(items.length, 4);
+  for (const { id } of items) { await say({ type: "feed.act", id: "act", item: id, action: "teach", needs: false }); await settle(); }
+  await say({ type: "feed.mutes", id: "mutes" });
+  const { taught } = sent.findLast(({ type }) => type === "feed.mutes");
+  assert.deepEqual(taught.map((one: any) => one.connection_key).sort(), [...new Set(rows().map((row) => row.connection_key))].sort());
+  assert.equal(taught.length, 2);
+});
+
 const looks = (calls: { tool: string; arguments: any }[]) => calls.filter(({ arguments: args }) => args.ids_only === true).length;
 const titles = (feed: any) => feed.items.map((item: any) => item.title).sort();
 

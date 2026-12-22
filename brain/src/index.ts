@@ -4548,7 +4548,9 @@ export class Home extends DurableObject<Env> {
             const until = this.mailTaught.undo(listed.id);
             if (until !== undefined && until > Date.now()) this.feed.hide(listed.id, until);
           } else if (typeof message.needs !== "boolean") throw new Refusal("Say whether that email needs you.");
-          const taught = message.needs === null ? undefined : this.mailTaught.teach(listed, message.needs, message.needs ? this.feed.unhide(listed.id) : undefined);
+          const account = listed.gmailAccount ?? listed.outlookAccount;
+          const connection_key = listed.connection_key ?? (account && await connectionKey(listed.app, account));
+          const taught = message.needs === null ? undefined : this.mailTaught.teach({ ...listed, connection_key }, message.needs, message.needs ? this.feed.unhide(listed.id) : undefined);
           return send({ type: "feed", id: message.id, ...(await feedForWindow()), ...(taught ? { taught } : {}) });
         }
         if (message.action === "mute") {
