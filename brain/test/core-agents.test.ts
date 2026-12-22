@@ -421,3 +421,26 @@ test("one piece of work leaves at most ten drafts in his Gmail, however many cal
   assert.equal(it.said(thread).at(-1), "Ten drafts.");
   assert.equal(it.ran.filter(({ tool }) => tool === "GMAIL_CREATE_EMAIL_DRAFT").length, 10);
 });
+
+test("after his yes to the first email, the work goes on to the second by itself, and each is sent once", async (t) => {
+  const email = (to: string) => use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: `${to}@example.com`, subject: "Friday", body: "Dinner at 7?" } });
+  const it = lab(t, (ask) => {
+    if (last(ask.input).includes("He has been asked")) return say("Waiting for your OK.");
+    const done = it.ran.length;
+    return done === 0 ? email("ada") : done === 1 ? email("bea") : say("Both are sent.");
+  });
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Email Ada and then Bea about dinner on Friday" })).made;
+  const [ada] = await it.asked();
+  assert.match(ada.title, /ada@example\.com/);
+  await it.change({ op: "request.answer", request: ada.id, yes: true });
+  await it.until(() => it.list("request", { state: ["open"] }).length === 1, "the second email's request");
+  const [bea] = await it.asked();
+  assert.match(bea.title, /bea@example\.com/);
+  assert.deepEqual(it.ran.map(({ args }) => args.recipient_email), ["ada@example.com"], "the first yes covers only the first email");
+  assert.equal(it.object("thread", thread).state, "needs_you");
+  await it.change({ op: "request.answer", request: bea.id, yes: true });
+  await it.ended(thread);
+  assert.deepEqual(it.ran.map(({ args }) => args.recipient_email), ["ada@example.com", "bea@example.com"]);
+  assert.equal(it.said(thread).at(-1), "Both are sent.");
+});
