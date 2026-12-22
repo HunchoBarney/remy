@@ -838,7 +838,7 @@ final class BrainLink {
         if !canStartWork {
             switch message["type"] as? String {
             case "request", "request.reserve", "resume.run", "task.help": return failed()
-            case "feed.act" where !["done", "snooze", "mute"].contains(message["action"] as? String ?? ""): return failed()
+            case "feed.act" where !["done", "snooze", "mute", "teach"].contains(message["action"] as? String ?? ""): return failed()
             case "suggestion.act" where message["action"] as? String == "accept": return failed()
             case "confirm.answer" where message["yes"] as? Bool != false: return failed()
             case "core.change" where Self.startsCoreWork(message): return failed()
