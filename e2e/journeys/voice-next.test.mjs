@@ -35,7 +35,7 @@ test("what he says next goes on in the conversation he is looking at", async () 
 })
 
 test("an email waits for his tap: a spoken yes sends nothing, and a tap sends it once", async () => {
-  assert.equal((await rig.mac.speak("Reply to Dana saying Both changes are fine, please send it")).state, "confirm")
+  assert.match((await rig.mac.speak("Reply to Dana saying Both changes are fine, please send it")).answer, /needs your tap first/)
   for (const yes of ["yes", "yes, send it", "go ahead"]) assert.match((await rig.mac.speak(yes)).answer, /needs a tap/)
   assert.equal(rig.services.outbox.length, 0)
   await me.shot("voice-next-card")

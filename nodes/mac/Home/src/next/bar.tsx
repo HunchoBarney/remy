@@ -49,7 +49,7 @@ function Needs({ route }: { route: Route }) {
   if (!needs) return null
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild><button className={pill} aria-label={needs + " need you"}><BellDot className="size-3.5 text-coral" strokeWidth={2.25} /> {needs}<span className="max-[1000px]:hidden">{needs === 1 ? "needs you" : "need you"}</span></button></PopoverTrigger>
+      <PopoverTrigger asChild><button className={pill} aria-label={needs + " to answer"}><BellDot className="size-3.5 text-coral" strokeWidth={2.25} /> {needs}<span className="max-[1000px]:hidden">to answer</span></button></PopoverTrigger>
       <PopoverContent align="end" className="max-h-[min(560px,75vh)] w-[380px] gap-2 overflow-y-auto p-2" onClick={(e) => { if ((e.target as Element).closest("[data-goes]")) setOpen(false) }}>
         {confirms.map((c) => <ConfirmCard key={c.id} confirm={c} />)}
         {work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}
