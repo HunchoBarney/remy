@@ -1,4 +1,4 @@
-import type { CoreChange, CoreEvent, CoreInbound, CoreKind, CoreObjects, CoreOutbound, CoreQuery, Request, Run } from "../core-contract.ts";
+import type { CoreAlert, CoreChange, CoreEvent, CoreInbound, CoreKind, CoreObjects, CoreOutbound, CoreQuery, Request, Run } from "../core-contract.ts";
 import type { Sql } from "../memory.ts";
 import { Agents, type Body } from "./agents.ts";
 import { apply, inbound } from "./commands.ts";
@@ -7,6 +7,8 @@ import { type Devices, Runners } from "./runners.ts";
 import { ACTIVE, Work } from "./work.ts";
 
 export const CORE = "core.v1";
+/** A device that notifies him of what waits for him. */
+export const CORE_ALERTS = "core.alerts.v1";
 /** Changes that come faster than this travel together, so many runs at once cost one frame per window, not one per step. */
 export const FLUSH_MS = 50;
 const OPEN_THREADS = 60;
@@ -19,6 +21,8 @@ export type CoreAnswer = Omit<Extract<CoreOutbound, { type: "core" }>, "type" | 
 export interface Listener {
   /** A request left `open`: answered, expired or withdrawn. Once for each. */
   settled?(request: Request): void;
+  /** What waits for him changed: a request was made, answered, withdrawn, or expired. */
+  waiting?(): void;
   /** Stop was pressed on a run that had started. May come again before it ends. Confirm with `moveRun(run, "stopped")` once it really has. */
   stopping?(run: Run): void;
   /** He wrote something more to a run that is going. */
@@ -68,7 +72,17 @@ export class Core {
     return changed;
   }
 
+  /** Everything that waits for him, for `core.alerts`. */
+  alerts(): CoreAlert[] {
+    const { store } = this;
+    return store.all("request", { state: ["open"] }).filter(({ expires_at = Infinity }) => expires_at > store.now).map(({ id, kind, thread, agent, created_at }) => {
+      const name = store.get("agent", agent ?? "")?.name ?? "Remy";
+      return { id, thread, agent, text: kind === "question" ? `${name} has a question` : `${name} needs your OK`, at: created_at };
+    }).sort((a, b) => a.at - b.at);
+  }
+
   private tell({ changes, events }: Changed): void {
+    if (changes.some(({ kind }) => kind === "request")) for (const listener of this.listeners) listener.waiting?.();
     for (const { run: id, body } of events) {
       const run = id && body.type === "message" && body.from === "me" ? this.store.get("run", id) : undefined;
       if (run) for (const listener of this.listeners) listener.added?.(run);

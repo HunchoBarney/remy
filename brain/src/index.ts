@@ -6,7 +6,7 @@ import type { ContactWork } from "./contacts.ts";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, type Tool, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn, windowHint } from "./agent.ts";
-import { type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, unknownOutcome } from "./apps.ts";
+import { type AccountRoute, type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, unknownOutcome } from "./apps.ts";
 import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
@@ -23,7 +23,7 @@ import { type Errand, type ErrandTask, errand, taskNote, taskRequest } from "./e
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
 import { body as agentBody, type Home as AgentHome } from "./core/body.ts";
-import { Core, CORE, type Window as CoreWindow } from "./core/core.ts";
+import { Core, CORE, CORE_ALERTS, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
 import { RUNNER } from "./core/runners.ts";
 import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, Runner as CoreRunner, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
@@ -368,7 +368,7 @@ const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READB
 /** What an invite's row says when he presses Accept; `from` is its organizer's id. */
 interface InviteShown { title: string; start?: number; end?: number; all_day?: boolean; from?: string }
 /** `core`: it negotiated `core.v1`; `coreLogs`: the thread and issue logs its window shows; `runner`: its id as a runner, once it negotiated `runner.v1`; `line`: a phone call with Remy; `phoneWindow`: it asked about Remy's phone. */
-interface Attachment { device: string; line?: boolean; phoneWindow?: boolean; bots?: boolean; github?: boolean; partials?: boolean; /** Its Home lists recent mail, so every whole feed it gets carries it. */ digest?: boolean; core?: boolean; coreLogs?: string[]; runner?: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; fed?: { at: number; contacts: boolean; mail: boolean }; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; line?: boolean; phoneWindow?: boolean; bots?: boolean; github?: boolean; partials?: boolean; /** Its Home lists recent mail, so every whole feed it gets carries it. */ digest?: boolean; core?: boolean; /** It shows him what waits for him in the core. */ coreAlerts?: boolean; coreLogs?: string[]; runner?: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; fed?: { at: number; contacts: boolean; mail: boolean }; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 const APP_ONLY = {
   appOnly: true, screen: false, share: undefined, remote: false, remoteRequester: false, phone: false, tv: false, tvPaired: undefined,
@@ -726,6 +726,7 @@ const MAIL_READ_MS = 50_000;
 const AGENT_CALL_MS = 4 * 60 * 1000;
 /** How long one feed send, or one check of whether it posted, may take before its outcome counts as unknown. */
 const SEND_TIMEOUT_MS = 20_000;
+const GMAIL_GONE = "That Gmail mailbox isn't connected. Refresh Inbox to see mail from connected accounts.";
 const APP_NAMES: Record<string, string> = { gmail: "Gmail", outlook: "Outlook", slack: "Slack" };
 const ACCOUNT_SESSION = "composioAccountSession:";
 const SCAN_PROGRESS_CAPABILITY = "scan.progress";
@@ -791,6 +792,7 @@ const SCREEN_TURN = "screenTurn";
 /** A session as storage keeps it. */
 interface ScreenRecord { started: number; expires: number; turn: string[]; ended?: boolean }
 /** A device as screen setup names it: the first 16 hex characters of its install's SHA-256. */
+const sameKeys = (one: ReadonlySet<string>, other: ReadonlySet<string>) => one.size === other.size && [...one].every((key) => other.has(key));
 const deviceId = (node: string) => node.slice(0, 16);
 /** How long a usage read waits for jarvis-keys' Live minutes before going on without them. */
 const LIVE_MS = 2000;
@@ -1731,7 +1733,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     this.pushGitHub({ type: "github", ...status });
     this.feed.invalidate("github");
     const revision = ++this.connectionRevision;
-    const [listed, outlook] = await Promise.all([this.apps(home).then((apps) => apps?.list("accounts")), this.outlookAccounts(home)]);
+    const [listed, outlook] = await Promise.all([this.apps(home).then((apps) => apps?.list("accounts", this.mailboxCheck(home))), this.outlookAccounts(home)]);
     if (!listed || this.wiped || revision !== this.connectionRevision) return;
     for (const ws of this.ctx.getWebSockets()) {
       if (attached(ws).home === home) this.pushToSocket(ws, JSON.stringify({ type: "apps", apps: this.withOutlookMailStatus(ws, listed, outlook) }));
@@ -1776,7 +1778,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (!home) return;
     const apps = await this.apps(home);
     if (!apps) return;
-    const listed = await apps.list("accounts").catch(() => {
+    const listed = await apps.list("accounts", this.mailboxCheck(home)).catch(() => {
       console.warn(JSON.stringify({ event: "apps_callback_refresh_failed" }));
       return undefined;
     });
@@ -1796,6 +1798,15 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       this.ctx.waitUntil(this.refreshMail(home, timeZoneOf(attached(mail).timeZone) ?? "America/Los_Angeles", mail, true));
     }
     return verified ? "verified" : undefined;
+  }
+
+  /** Sends every window the apps as they are now, so a sign-in that ended while Home was open doesn't pass for a working one. */
+  private async pushApps(home: string | undefined): Promise<void> {
+    const revision = this.connectionRevision;
+    const listed = await (await this.apps(home))?.list("accounts", this.mailboxCheck(home));
+    const outlook = await this.outlookAccounts(home);
+    if (!listed || this.wiped || revision !== this.connectionRevision) return;
+    for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home) this.pushToSocket(ws, JSON.stringify({ type: "apps", apps: this.withOutlookMailStatus(ws, listed, outlook) }));
   }
 
   private connectScanCapable(node: Partial<Attachment>): boolean {
@@ -2018,6 +2029,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home && (attached(ws).suggestions || this.connectScanCapable(attached(ws)))) {
         this.pushToSocket(ws, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(ws) }));
       }
+      const sockets = this.ctx.getWebSockets().filter((ws) => attached(ws).home === home && attached(ws).digest);
+      if (gmail.length && sockets.length) {
+        this.ctx.waitUntil(this.pushMailFeed(sockets, home, timeZone, reads.gmail, [], true, this.updateAudience(), reads.gmailCurrent).catch(() => {}));
+      }
       const shown = this.openSuggestions().filter(({ id }) => foundIds.has(id));
       return { read: source === "gmail" ? mail.read : calendar?.read ?? 0, found: shown.length, foundBy: countByType(shown.map(({ rule }) => rule.id)), incomplete, capped: !calendar?.incomplete && !reads.calendarUnavailable && mailboxes.length === reads.gmail.length && mail.capped };
     }, (frame) => {
@@ -2099,11 +2114,15 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private async outlookSources(home: string | undefined, signal?: AbortSignal, canDispatch?: () => boolean, withSuspended = false): Promise<MailSource[]> {
     if (!home || !this.outlookMailEnabled()) return [];
     const suspended = this.removals.unresolved(home).links;
+    const kept = new Set<string>();
     const links = await Promise.all(this.outlookLinks.list().filter(({ id }) => withSuspended || !suspended.has(id)).map(async ({ id }) => {
+      const key = await sha256(id);
       const reader = await this.outlookReader(home, id, signal, canDispatch);
-      if (!reader || !await reader.verify().catch(() => false)) return;
-      return { app: "outlook" as const, account: id, key: await sha256(id), run: reader.run, allowed: reader.allowed };
+      const valid = await reader?.verify().catch(() => undefined);
+      if (valid !== false || !reader?.allowed()) kept.add(key);
+      return reader && valid ? { app: "outlook" as const, account: id, key, run: reader.run, allowed: reader.allowed } : undefined;
     }));
+    this.retireMailboxes(home, "outlook", kept);
     const active = links.filter((link) => link?.allowed());
     return active.flatMap((link) => link ? [{ ...link, multi: active.length > 1 }] : []);
   }
@@ -2180,8 +2199,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const unfinished = this.removals.list(home).filter(({ state, target }) => (state === "pending" || state === "absent") && target);
     const pending = unfinished.filter(({ state }) => state === "pending");
     const managed = unfinished.some(({ target }) => target?.link);
-    const inventory = pending.some(({ target }) => !target?.link) ? await apps.removalInventory() : undefined;
-    const listed = inventory?.apps ?? await apps.list("accounts");
+    const inventory = pending.some(({ target }) => !target?.link) ? await apps.removalInventory(this.mailboxCheck(home)) : undefined;
+    const listed = inventory?.apps ?? await apps.list("accounts", this.mailboxCheck(home));
     const enrolled = pending.some(({ target }) => target?.link) && await this.ctx.storage.get<string>(OUTLOOK_ENROLLED);
     const isolated = enrolled && this.outlookMailEnabled() && enrolled === await sha256(this.env.OUTLOOK_MAIL_COMPOSIO_API_KEY!)
       ? await this.outlookApps(home) : undefined;
@@ -3078,7 +3097,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, mailAt ?? Infinity,
       expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots, (await this.homeMailDesk())?.outbox.next() ?? Infinity, this.hasCore() ? this.core().agents!.next() : Infinity,
       this.gitHub(await this.ctx.storage.get<string>("homeName"))?.nextSweep() ?? Infinity);
-    if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
+    // What the core needs may have come sooner while this looked at the rest.
+    const at = Math.min(next, this.hasCore() ? this.core().agents!.next() : Infinity);
+    if (!Number.isFinite(at)) return;
+    this.coreWakeAt = at;
+    await this.ctx.storage.setAlarm(at);
   }
 
   private async scopeSuggestions(found: Candidate[], mail: readonly MailSource[], google?: GoogleCalendarRoute): Promise<string | undefined> {
@@ -3647,6 +3670,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           bots: device.kind === "mac" && capabilities.includes("bots.v1"),
           partials: capabilities.includes(PARTIALS),
           core: this.coreOn && Boolean(before.home && before.node) && capabilities.includes(CORE),
+          coreAlerts: this.coreOn && Boolean(before.home && before.node) && capabilities.includes(CORE) && capabilities.includes(CORE_ALERTS),
           runner: this.coreOn && before.home && before.node && (device.kind === "mac" || device.kind === "windows") && capabilities.includes(RUNNER) ? `dev_${before.node.slice(0, 16)}` : undefined,
           github: device.kind === "mac" && capabilities.includes("github.v1"),
           mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
@@ -3695,7 +3719,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const controls = appOnly ? ["app-only.v1", ...(attached(ws).appVoice ? [APP_VOICE_CAPABILITY] : []), ...(this.appTools(attached(ws)).length ? [APP_TOOLS_CAPABILITY] : [])] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
         if (attached(ws).github && this.gitHubMac(ws)) controls.push("github.app");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE] : []), ...(attached(ws).coreAlerts ? [CORE_ALERTS] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        this.tellWaiting(ws);
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -4149,6 +4174,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         return ws !== undefined && this.pushToSocket(ws, JSON.stringify(message));
       },
     }, undefined, agentBody(this.agentHome()), (work) => { if (copied(this.ctx.storage.sql)) this.oldBots(work); });
+    this.shared.listeners.add({ waiting: () => this.tellWaiting() });
+    // What came due while it was made was asked before that.
+    this.tellWaiting();
     // Also with the phone off, so a call that was going when it was switched off doesn't stay open for good.
     this.callRecord = new CallRecord(this.shared, this.recordLine(), (work) => this.ctx.waitUntil(work.catch((error) => console.error(JSON.stringify({ event: "phone_record_failed", error: error instanceof Error ? error.name : "error" })))));
     this.ctx.waitUntil(this.callRecord.catchUp().catch(() => console.warn(JSON.stringify({ event: "phone_record_late" }))));
@@ -4426,6 +4454,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   private coreSockets(): WebSocket[] {
     return this.wiped ? [] : this.ctx.getWebSockets().filter((ws) => attached(ws).core && this.mayApprove(ws) && this.reachable(ws));
+  }
+
+  /** Tells the devices that notify him, or just `to`, everything that waits for him. */
+  private tellWaiting(to?: WebSocket): void {
+    const sockets = this.coreSockets().filter((ws) => attached(ws).coreAlerts && (!to || ws === to));
+    if (!sockets.length) return;
+    const message = JSON.stringify({ type: "core.alerts", open: this.hasCore() ? this.core().alerts() : [] } satisfies CoreOutbound);
+    for (const ws of sockets) this.pushToSocket(ws, message);
   }
 
   private *coreWindows(): Iterable<CoreWindow> {
@@ -4885,8 +4921,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       }
       case "feed.detail": {
         const current = this.feed.current();
-        const item = this.feed.item(String(message.item ?? ""), true) ?? this.feed.listed(String(message.item ?? ""));
-        if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
+        const found = this.feed.item(String(message.item ?? ""), true) ?? this.feed.listed(String(message.item ?? ""));
+        if (!found) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
+        if (found.app === "gmail" && !this.gmailInventory) await this.cloudReads(home, false);
+        const item = this.scopedMail(found);
         const outlook = item.app === "outlook";
         let stillLinked: (() => boolean) | undefined;
         let run: Execute;
@@ -4907,13 +4945,20 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             });
             if (!active) {
               const key = await sha256(route.id);
-              try { this.feed.retireGmail(key); }
-              catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app: "gmail", stage: "invalidate", ...feedFailure(error) })); }
+              const known = this.gmailInventory?.keys.has(key);
+              if (known) await this.cloudReads(home, false).catch((error) => console.warn(JSON.stringify({ event: "apps_check_failed", ...feedFailure(error) })));
+              if (!known || this.gmailInventory?.keys.has(key)) this.feed.retireMailbox("gmail", key);
               console.log(JSON.stringify({ event: "feed_detail_unavailable", app: item.app, reason: "mailbox_not_active" }));
-              throw new Refusal("That Gmail mailbox isn't connected. Refresh Inbox to see mail from connected accounts.");
+              throw new Refusal(GMAIL_GONE);
             }
+            const mailbox = item.id.split(":")[1];
+            stillLinked = () => !this.gmailInventory || this.gmailInventory.keys.has(mailbox);
           }
-          run = (tool, args) => apps.execute(tool, args, undefined, item.gmailAccount);
+          run = async (tool, args) => {
+            const found = await apps.execute(tool, args, undefined, item.gmailAccount);
+            if (stillLinked?.() === false) throw new Refusal(GMAIL_GONE);
+            return found;
+          };
         }
         if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
         const detail = await this.feed.detail(item, run, timeZone).catch((error) => {
@@ -4921,7 +4966,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           throw error instanceof Refusal ? error : new Refusal(`Couldn't open this ${APP_NAMES[item.app] ?? "app"} item. Try again.`);
         });
         if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
-        if (stillLinked?.() === false) throw new Refusal("That Outlook mailbox or link isn't connected. Refresh Inbox.");
+        if (stillLinked?.() === false) throw new Refusal(outlook ? "That Outlook mailbox or link isn't connected. Refresh Inbox." : GMAIL_GONE);
         if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
         console.log(JSON.stringify({ event: "feed_detail_read", app: item.app }));
         return send({ type: "feed.detail", id: message.id, item: mailActions ? this.withMailReply(detail) : detail });
@@ -5726,7 +5771,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }> {
     const current = this.feed.current();
     const unchanged = () => current();
-    const read = ++this.gmailInventoryRead;
+    const check = this.mailboxCheck(home);
+    const read = this.gmailInventoryRead;
     const generation = this.updateGeneration;
     const client = await this.apps(home, true, canDispatch);
     if (!client) return { apps: [], feedApps: [], gmail: [], gmailCurrent: () => generation === this.updateGeneration && read >= (this.gmailInventory?.read ?? 0) };
@@ -5745,12 +5791,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       return source;
     }));
     const keys = new Set(gmail.map((source) => source.key));
-    const previous = this.gmailInventory?.keys;
-    const revision = previous && keys.size === previous.size && [...keys].every((key) => previous.has(key)) ? previous : keys;
-    if (generation === this.updateGeneration && !this.gmailUnlinks && read > (this.gmailInventory?.read ?? 0)) {
-      for (const old of this.gmailInventory?.keys ?? []) if (!keys.has(old)) this.feed.invalidateGmail(old);
-      this.gmailInventory = { read, keys: revision };
-    }
+    await check(active);
+    const known = this.gmailInventory?.keys;
+    const revision = known && sameKeys(known, keys) ? known : keys;
     const gmailCurrent = () => !this.gmailUnlinks && generation === this.updateGeneration && this.gmailInventory?.keys === revision;
     for (const source of gmail) source.allowed = () => gmailCurrent() && !this.wiped && current(`gmail:${source.key}:`);
     const defaultId = checkCalendar && calendars.length
@@ -6449,7 +6492,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   /** The item behind an id he answers from: a card, or any email in his list that a person wrote. */
   private answerable(id: string): Kept | undefined {
     const listed = this.feed.item(id, true) ?? this.feed.listed(id);
-    return listed && "mail_kind" in listed && !(listed as { can_reply?: true }).can_reply ? undefined : listed;
+    return !listed || ("mail_kind" in listed && !(listed as { can_reply?: true }).can_reply) ? undefined : this.scopedMail(listed);
   }
 
   private readonly lateFeeds = new WeakSet<WebSocket>();
@@ -6492,10 +6535,49 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private async refeed(home: string | undefined, at: number): Promise<void> {
     await Promise.all(this.ctx.getWebSockets().map(async (ws) => {
       const { home: theirs, fed } = attached(ws);
-      if (theirs !== home || !fed || fed.at > at) return;
-      const feed = await this.pushFeed(ws, at);
-      if (feed?.reading) await this.lateFeed(ws, async () => await this.pushFeed(ws, at) ?? {});
+      if (theirs === home && fed && fed.at <= at) await this.replaceFeed(ws, at);
     }));
+  }
+
+  /** Sends a window its whole feed again, and once more as each app still being read lands. */
+  private async replaceFeed(ws: WebSocket, since: number): Promise<void> {
+    const feed = await this.pushFeed(ws, since);
+    if (feed?.reading) await this.lateFeed(ws, async () => await this.pushFeed(ws, since) ?? {});
+  }
+
+  /**
+   * Every read of the connected accounts tells this which Gmail accounts work now, and it alone decides which are gone.
+   * It counts from when it is made, so an older read never brings a mailbox back.
+   */
+  private mailboxCheck(home: string | undefined): (active: AccountRoute[]) => Promise<void> {
+    const read = ++this.gmailInventoryRead;
+    const generation = this.updateGeneration;
+    return async (active) => {
+      const keys = new Set(await Promise.all(active.filter(({ app }) => app === "gmail").map(({ id }) => sha256(id))));
+      if (generation !== this.updateGeneration || this.gmailUnlinks || read <= (this.gmailInventory?.read ?? 0)) return;
+      const known = this.gmailInventory?.keys;
+      this.gmailInventory = { read, keys: known && sameKeys(known, keys) ? known : keys };
+      this.retireMailboxes(home, "gmail", keys, known);
+    };
+  }
+
+  /** Stops every read of the mailboxes of `app` that aren't among `kept`, and tells the windows when there are any. */
+  private retireMailboxes(home: string | undefined, app: "gmail" | "outlook", kept: ReadonlySet<string>, known: ReadonlySet<string> = new Set()): void {
+    const gone = new Set([...this.mailNews.lost(app, kept), ...known].filter((key) => !kept.has(key)));
+    for (const key of gone) this.feed.retireMailbox(app, key);
+    if (gone.size) this.ctx.waitUntil(this.mailboxLost(home));
+  }
+
+  /** A mailbox's sign-in ended or it was removed: every window hears which, and gets a list without its mail. */
+  private async mailboxLost(home: string | undefined): Promise<void> {
+    await this.pushApps(home).catch((error) => console.warn(JSON.stringify({ event: "apps_check_failed", ...feedFailure(error) })));
+    await Promise.all(this.ctx.getWebSockets().filter((ws) => attached(ws).home === home).map((ws) => this.replaceFeed(ws, Date.now())
+      .catch((error) => console.warn(JSON.stringify({ event: "feed_replace_failed", ...feedFailure(error) })))));
+  }
+
+  /** `item` without links into Gmail when more than one mailbox is connected now, since those open whichever account the browser has first. */
+  private scopedMail<T extends Kept>(item: T): T {
+    return item.app === "gmail" && (this.gmailInventory?.keys.size ?? 0) > 1 ? { ...item, gmailMulti: true, url: undefined } : item;
   }
 
   /** An invite he answered leaves every open window now, whether or not their feeds can be read again, and so does a question still open about it. */
@@ -6572,7 +6654,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
-  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false, retry = false, bots = false, includeContacts = false, digest = false): Promise<{ items: unknown[]; mail?: RecentMail[]; open?: OpenMail[]; at: number; partial?: string[]; reading?: string[]; checks?: ReadCheck[]; updates?: string[]; updates_discarded?: true; gmailCurrent?: () => boolean; contacts?: ContactWork[]; waitingOn?: Followup[]; botRevision?: number }> {
+  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false, retry = false, bots = false, includeContacts = false, digest = false): Promise<{ items: unknown[]; mail?: RecentMail[]; mail_more?: true; open?: OpenMail[]; at: number; partial?: string[]; reading?: string[]; checks?: ReadCheck[]; updates?: string[]; updates_discarded?: true; gmailCurrent?: () => boolean; contacts?: ContactWork[]; waitingOn?: Followup[]; botRevision?: number }> {
     const { feedApps, run, gmail, gmailCurrent, outlook = [], google, calendarUnavailable } = await this.cloudReads(home, !kinds?.length || kinds.includes("invite")).catch((error) => {
       console.error(JSON.stringify({ event: "feed_inventory_failed", ...feedFailure(error) }));
       if (error instanceof Refusal || (error instanceof ComposioError && error.refusedRemy)) throw error;
@@ -6580,7 +6662,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     });
     if (!run) return { items: [], ...(digest ? { mail: [] } : {}), at: Date.now(), gmailCurrent, ...(bots ? { waitingOn: [], botRevision: this.bots.snapshot().revision } : {}), ...(includeContacts ? { contacts: [] } : {}) };
     const mailboxes = [...gmail, ...outlook].map((source) => ({ ...source, run: retrying(source.run, this.mailWaits) }));
-    const recents = digest ? this.recentMail.get(mailboxes, this.feed.wait, retry, timeZone) : undefined;
+    const recents = digest ? this.recentMail.get(mailboxes, this.feed.wait, retry, timeZone, () => this.feed.newMail(mailboxes)) : undefined;
     const { items, partial, failed, checks, contacts } = await this.feed.get(feedApps, run, kinds, timeZone, false, this.promiseReader(home), mailboxes, google?.writable ? google : undefined, retry, includeContacts).catch((error) => {
       console.error(JSON.stringify({ event: "feed_assembly_failed", ...feedFailure(error) }));
       throw new Refusal("Couldn't load the feed. Try again.");
@@ -6625,7 +6707,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const kept = items.flatMap(({ id, app }) => app === "gmail" || app === "outlook" ? this.feed.item(id, true) ?? [] : []);
       this.followups.observe({ enabled: true, sources, items: kept, mail: this.feed.newMail(sources) });
     }
-    return { items: shown.filter((item) => item.kind !== "reply" || !answered.has(item.id)), ...(mail ? { mail: mail.rows, open: mail.open } : {}), at: Date.now(), gmailCurrent, ...(discarded ? { updates_discarded: true as const } : {}), ...(updates.length ? { updates } : {}), ...(partial.length ? { partial } : {}), ...(reading.length ? { reading } : {}), ...(checks.length ? { checks } : {}),
+    return { items: shown.filter((item) => item.kind !== "reply" || !answered.has(item.id)), ...(mail ? { mail: mail.rows, ...(mail.more ? { mail_more: true as const } : {}), open: mail.open } : {}), at: Date.now(), gmailCurrent, ...(discarded ? { updates_discarded: true as const } : {}), ...(updates.length ? { updates } : {}), ...(partial.length ? { partial } : {}), ...(reading.length ? { reading } : {}), ...(checks.length ? { checks } : {}),
       ...(contacts ? { contacts } : {}), ...(bots ? { waitingOn: tracking ? this.followups.list(sources) : [], botRevision: revision } : {}) };
   }
 

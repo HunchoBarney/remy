@@ -10,6 +10,8 @@ const RECENT_PAGES = 40;
 const OLDER_PAGES = 10;
 /** A connect scan with more than one page of mail reads this many equal stretches of the window at once. */
 const STRETCHES = 5;
+/** Pages the older stretches leave for the newest until it is done, so a mailbox too big for one scan still gets its last days read. */
+const NEWEST_PAGES = 10;
 const BOOKING_SEARCH = "subject:flight subject:itinerary subject:reservation subject:booking";
 
 type GmailRow = Record<string, any>;
@@ -80,13 +82,19 @@ export async function scanHomeMail(run: ScanRead, now: number,
     const first = await read(window(from, until), 1, progress);
     if (first.stopped !== "limit") return first;
     const size = (until - from) / STRETCHES;
-    let pages = 0;
+    let pages = 0, kept = NEWEST_PAGES;
+    const spend = (newest: boolean) => {
+      if (newest && kept) kept--;
+      if (pages >= RECENT_PAGES - STRETCHES - (newest ? 0 : kept)) return false;
+      pages++;
+      return true;
+    };
     const counts = Array<number>(STRETCHES).fill(0);
     const stretches = await Promise.all(counts.map((_, n) => read(window(from + Math.floor(n * size), n === STRETCHES - 1 ? until : from + Math.floor((n + 1) * size) + 1),
       RECENT_PAGES, (count) => {
         counts[n] = count;
         progress(Math.max(first.scanned, counts.reduce((sum, one) => sum + one, 0)));
-      }, () => ++pages <= RECENT_PAGES - STRETCHES)));
+      }, () => spend(n === STRETCHES - 1)).finally(() => { if (n === STRETCHES - 1) kept = 0; })));
     const items = [...new Map([first, ...stretches].flatMap((one) => one.items).map((row) => [id(row), row])).values()];
     return { ...first, items, scanned: items.length, pages: stretches.reduce((sum, { pages }) => sum + pages, first.pages),
       partial: stretches.some(({ partial }) => partial), capped: stretches.some(({ capped }) => capped) && stretches.every(({ partial, capped }) => !partial || capped) };

@@ -67,6 +67,7 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
   const webURL = "http://127.0.0.1:" + web.address().port
   const opened = []
   const listeners = new Set()
+  const quitting = new Set()
   const open = (target) => {
     const url = String(target).replace("https://connect.composio.dev", webURL)
     opened.push(url)
@@ -90,7 +91,9 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
     dir, cloud, services, model, opened, panel, invite, phone, makeMac, get mac() { return mac }, get url() { return mac.url },
     onOpen: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
     fault: (match, options) => { const one = { match, ...options }; services.faults.push(one); return () => services.faults.splice(services.faults.indexOf(one), 1) },
-    async restart() { await mac.stop(); mac = await makeMac("mac", { port: mac.port }).start(); return mac },
+    /** Called before the Mac app quits, which takes its window with it. */
+    onQuit: (listener) => { quitting.add(listener) },
+    async restart() { await Promise.all([...quitting].map((listener) => listener())); await mac.stop(); mac = await makeMac("mac", { port: mac.port }).start(); return mac },
     async stop() { await mac.stop(); web.closeAllConnections(); web.close(); await cloud.stop(); services.save(); phone?.live.stop() },
   }
   if (signIn && !mac.saved.signedIn) {
