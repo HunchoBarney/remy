@@ -1607,6 +1607,7 @@ describe("reservations", () => {
     const perInstall = await h.request("/v1/responses", { token: a.token, body: terra });
     expect(perInstall.status).toBe(429);
     expect((await body(perInstall)).error.code).toBe("too_many_in_flight");
+    expect([perInstall.headers.get("x-remy-places"), perInstall.headers.get("x-remy-per-minute")]).toEqual(["2", "20"]);
     held.push(h.request("/v1/responses", { token: b.token, body: terra }));
     await until(() => h.calls.length === 3);
     const global = await h.request("/v1/responses", { token: c.token, body: terra });
@@ -1614,7 +1615,9 @@ describe("reservations", () => {
     expect((await body(global)).error.code).toBe("service_busy");
     expect((await h.request("/v1/jev", { token: c.token, body: jev })).status).toBe(200);
     release();
-    expect((await Promise.all(held)).map((response) => response.status)).toEqual([200, 200, 200]);
+    const answered = await Promise.all(held);
+    expect(answered.map((response) => response.status)).toEqual([200, 200, 200]);
+    expect(answered.map((response) => response.headers.get("x-remy-places"))).toEqual(["2", "2", "2"]);
 
     expect((await h.request("/v1/responses", { token: c.token, body: terra })).status).toBe(200);
 

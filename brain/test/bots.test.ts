@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
 import { memorySql } from "./sqlite.ts";
-import { Bots, botInput } from "../src/bots.ts";
+import { botAnswer, Bots, botInput, type BotUsage } from "../src/bots.ts";
 import { BOT_TEMPLATES, NO_SEND } from "../src/bot-templates.ts";
 import { Calendar } from "../src/calendar.ts";
+import { keysClient } from "../src/keys.ts";
 import { Tasks } from "../src/tasks.ts";
 
 registerHooks({
@@ -134,6 +135,44 @@ test("requiring approval for a run holds even a source-free scheduled job before
   change({ op: "visit" });
   assert.equal(work.length, 0);
   assert.equal(store.snapshot().history[0].state, "waiting");
+});
+
+/** The bot's model call through a jarvis-keys that answers `reply`. */
+const throughKeys = (reply: () => Response) => (_: unknown, request: string, signal: AbortSignal, usage: BotUsage) =>
+  botAnswer(keysClient({ KEYS: { fetch: async () => reply() }, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t" } as never, "t", undefined, undefined, undefined, undefined, { retry: false, ...usage }), "test", request, signal);
+const full = (code: string, after: number) => Response.json({ error: { code } }, { status: 429, headers: { "retry-after": String(after) } });
+
+test("Stop ends a bot whose call was turned away and waits for its turn, and it can run again at once", async () => {
+  const { ctx, change, store, work } = fixture();
+  let sent = 0;
+  ctx.answer = throughKeys(() => { sent++; return full("rate_limited", 60); });
+  change({ op: "save", bot: { ...draft, tasks: "off" } });
+  const { id, version } = store.snapshot().bots.at(-1)!;
+  change({ op: "run", bot: id, version });
+  while (!sent) await new Promise((resolve) => setImmediate(resolve));
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+  change({ op: "stop", run: store.snapshot().history[0].id });
+  await work[0];
+  assert.deepEqual([sent, store.snapshot().history[0].state], [1, "stopped"]);
+  change({ op: "run", bot: id, version });
+  assert.equal(store.snapshot().history[0].state, "running");
+  change({ op: "stop", run: store.snapshot().history[0].id });
+  await work[1];
+});
+
+test("a bot that jarvis-keys has no place for waits as long as it takes, however short each wait is", async (t) => {
+  const { ctx, change, store, work } = fixture();
+  let sent = 0;
+  ctx.answer = throughKeys(() => ++sent <= 300 ? full("too_many_in_flight", 1)
+    : Response.json({ id: "r", object: "response", status: "completed", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Done.", annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }));
+  change({ op: "save", bot: { ...draft, tasks: "off" } });
+  const { id, version } = store.snapshot().bots.at(-1)!;
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-21T10:00:00Z") });
+  change({ op: "run", bot: id, version });
+  let over = false;
+  void work[0].then(() => { over = true; });
+  for (let i = 0; i < 5000 && !over; i++) { await new Promise((resolve) => setImmediate(resolve)); t.mock.timers.tick(100); }
+  assert.deepEqual([sent, store.snapshot().history[0].state, store.snapshot().history[0].result], [301, "done", "Done."]);
 });
 
 test("Stop everything and sign-out retire the node's pending approvals, including after restart", () => {
