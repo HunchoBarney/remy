@@ -184,6 +184,47 @@ struct VoiceTimingTests {
         #expect(VoiceTimingLog.percentile([5], 0.9) == 5)
     }
 
+    /// Live talks from 1 s, in 10 ms buffers, until `end`; the first interruption it reports.
+    private func interruption(liveUntil end: Double, pause: ClosedRange<Double>? = nil, his: [ClosedRange<Double>]) -> Int? {
+        var meter = InterruptionMeter()
+        var heard = SpeechTimeline()
+        for run in his { heard.heard(from: run.lowerBound, to: run.upperBound) }
+        for tick in 100...1200 {
+            let now = Double(tick) / 100
+            let loud = now <= end && !(pause?.contains(now) ?? false)
+            if let ms = meter.voice(level: loud ? 0.1 : 0, at: now)?.interrupted(by: heard) { return ms }
+        }
+        return nil
+    }
+
+    @Test func talkingOverRemyIsTimedFromHisFirstWordToQuiet() {
+        #expect(interruption(liveUntil: 4.4, his: [4.0...5.0]) == 400)
+        #expect(interruption(liveUntil: 4.6, his: [3.8...4.1, 4.45...5.0]) == 800)
+        #expect(interruption(liveUntil: 5.0, pause: 4.2...4.6, his: [4.0...5.5]) == 1000)
+    }
+
+    @Test func onlyTalkingOverRemyIsAnInterruption() {
+        #expect(interruption(liveUntil: 4, his: []) == nil)
+        #expect(interruption(liveUntil: 4, his: [4.5...5.5]) == nil)
+        #expect(interruption(liveUntil: 4, his: [0.2...0.9]) == nil)
+        #expect(interruption(liveUntil: 4, his: [3.6...3.7]) == nil)
+        #expect(interruption(liveUntil: 9, his: [4.0...4.5]) == nil)
+        #expect(interruption(liveUntil: 7, his: [4.0...4.5]) == 3000)
+    }
+
+    @Test func interruptionsHaveTheirOwnLineInTheReadout() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "voice-timing-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = VoiceTimingLog(directory: directory)
+        log.write(["path": "live", "heard_ms": 900, "within_budget": true, "marks": ["first_audio": 900]])
+        for ms in [300, 500, 900] { log.write(["path": "interrupt", "interrupt_ms": ms]) }
+        log.flush()
+        let readout = try String(contentsOf: log.readout, encoding: .utf8)
+        #expect(readout.contains("the latest 1 turns"))
+        #expect(readout.contains("Quiet after he talked over Remy: p50 500, p90 900, n 3"))
+        #expect(VoiceTimingLog.line(["path": "interrupt", "interrupt_ms": 300]) == "path=interrupt interrupt=300")
+    }
+
     @Test func theQuickAckLandsInsideTheTarget() {
         #expect(abs(QuickAck.delay(lastWord: 10, now: 10.7) - (QuickAck.after - 0.7)) < 1e-9)
         #expect(QuickAck.delay(lastWord: 10, now: 11.5) == QuickAck.grace)

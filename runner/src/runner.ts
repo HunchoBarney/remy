@@ -95,6 +95,7 @@ export class Runner {
         };
       },
       receive: (message) => this.receive(message),
+      removed: () => { for (const live of this.live.values()) live.abort.abort(new Stopped("stop")); },
       active: () => this.live.size > 0 || [...this.runs.values()].some((run) => run.saved.seen < run.seq),
     });
     for (const journal of this.runs.values()) {
@@ -414,12 +415,15 @@ export class Runner {
         }
         journal.update({ from });
       }
+      const { session, gave } = this.conversation(journal);
       const summary = journal.saved.summary ?? (await this.options.engines[spec.engine]!.run({
         spec, cwd, env, as, signal,
-        session: journal.saved.session ?? this.earlier(spec),
+        session,
+        ...(spec.context !== gave && { context: spec.context }),
         again: journal.saved.session !== undefined,
         said: live.said,
         saveSession: (session) => journal.update({ session }),
+        gaveContext: () => { if (spec.context !== undefined) journal.update({ gave: spec.context }); },
         emit: (kind, data) => this.emit(journal, kind, data),
         ask: (question) => this.ask(live, question),
         onSay: (heard) => {
@@ -450,9 +454,12 @@ export class Runner {
     }
   }
 
-  /** The conversation of the last run in this one's workspace. */
-  private earlier(spec: RunSpec): string | undefined {
-    return this.sharing(spec).findLast((run) => run.id !== spec.runId && run.saved.session && run.saved.spec.engine === spec.engine)?.saved.session;
+  /** The conversation a run goes on in, its own or the last one in its workspace, and the context that was given there last. A run that ended early may not have given its own. */
+  private conversation(run: Journal): { session?: string; gave?: string } {
+    const { spec } = run.saved;
+    const all = [...this.sharing(spec).filter((one) => one !== run && one.saved.spec.engine === spec.engine), run].map(({ saved }) => saved);
+    const session = all.findLast((saved) => saved.session)?.session;
+    return { session, gave: all.findLast((saved) => saved.session === session && saved.gave !== undefined)?.gave };
   }
 
   private async deliver(live: Live, from: string, summary: string): Promise<void> {

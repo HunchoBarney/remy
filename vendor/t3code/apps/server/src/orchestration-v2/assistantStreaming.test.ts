@@ -38,7 +38,7 @@ const shown = (event: ProviderAdapter.ProviderAdapterEvent | null) =>
 
 const paragraphCases: ReadonlyArray<{
   readonly name: string;
-  readonly mode?: "turn";
+  readonly mode?: "turn" | "live";
   readonly steps: ReadonlyArray<Step>;
 }> = [
   {
@@ -183,6 +183,22 @@ const paragraphCases: ReadonlyArray<{
     name: "turn mode",
     mode: "turn",
     steps: [{ at: 0, text: "A\n\nB", shows: null }, { dueAt: null }],
+  },
+  {
+    name: "live mode, which shows text wherever it ends",
+    mode: "live",
+    steps: [
+      { at: 0, text: "", shows: null },
+      { at: 10, text: "Half a sen", shows: "Half a sen" },
+      { at: 100, text: "Half a sentence", shows: null },
+      { dueAt: 350 },
+      { at: 260, text: "Half a sentence, then\n\n```ts\nx(", shows: "Half a sentence, then\n\n```ts\nx(" },
+      { at: 300, text: "Half a sentence, then\n\n```ts\nx()", shows: null },
+      { idle: 549, shows: [] },
+      { idle: 550, shows: ["Half a sentence, then\n\n```ts\nx()"] },
+      { at: 560, final: "Half a sentence, then\n\n```ts\nx()\n```" },
+      { dueAt: null },
+    ],
   },
 ];
 it.each(paragraphCases)("paragraph streaming holds and idle-delivers $name", ({ mode, steps }) => {

@@ -4,6 +4,7 @@ import { stepWords } from "@/lib/tool-words"
 import type { BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
 import { MailLoader } from "./mail-loader"
+import { PHONE_FEATURE, PhoneLine } from "./phone"
 import { toast } from "sonner"
 import type { SourceCheck } from "./types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
@@ -223,6 +224,7 @@ function billingUrl(action: BillingAction, url: string): boolean {
 export class RemyClient {
   readonly contacts = new ContactDirectory((message) => this.send(message))
   readonly mail = new MailLoader((message) => this.bridge.send(message))
+  readonly phone = new PhoneLine((message) => this.send(message), () => this.key)
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
@@ -401,6 +403,7 @@ export class RemyClient {
     this.resetConnections()
     this.contacts.clear(true)
     this.mail.clear()
+    this.phone.clear()
     this.mailboxes.clear()
     this.waitingRevision = -1
     this.cancelReads("load-feed")
@@ -531,6 +534,10 @@ export class RemyClient {
     this.historyUpdates = new Set()
     if (this.state.loadingHistory) this.set({ loadingHistory: false })
     this.send({ type: "history.get", limit: 20 }, "load-history")
+  }
+
+  private loadPhone() {
+    if (this.state.connection === "online" && this.state.features.includes(PHONE_FEATURE)) this.phone.load()
   }
 
   loadMemory() {
@@ -843,6 +850,7 @@ export class RemyClient {
     clearTimeout(this.connectTimer)
     this.contacts.clear()
     this.mail.clear()
+    this.phone.clear()
     this.unsubscribe()
     clearTimeout(this.connectionTimer)
   }
@@ -1413,6 +1421,7 @@ export class RemyClient {
 
   private receive(message: Inbound) {
     if (this.mail.receive(message)) return
+    if (this.phone.receive(message)) return
     if ("id" in message && (message.id?.startsWith("devices-list-") || message.id?.startsWith("device-link-")) && !this.pending.has(message.id)) return
     const filtered = withoutRemoved(message, this.removed, message.type === "calendar" && !this.state.apps.some(a => a.slug === "gmail" && a.status === "connected"))
     if (!filtered) return
@@ -1546,6 +1555,7 @@ export class RemyClient {
         this.loadMemory()
         this.loadApps()
         this.loadDevices()
+        this.loadPhone()
         this.refreshCalendar()
         this.refreshTasks()
         this.refreshSuggestions()
@@ -1579,6 +1589,7 @@ export class RemyClient {
             this.scanStatus()
             this.refreshTasks()
             this.refreshCalendar()
+            this.loadPhone()
             this.send({ type: "weather.get" })
           }
           return
@@ -1590,6 +1601,7 @@ export class RemyClient {
           this.pending.delete(id)
         }
         this.cancelReads("load-devices", "device-link")
+        this.phone.disconnected()
         this.billingPending.clear()
         for (const [slug, attempt] of Object.entries(s.connectingApps)) {
           if (attempt.phase === "opening") errors[`connect-${slug}`] = "Remy lost its connection before the sign-in page opened. Try again once it's back."
@@ -1751,6 +1763,7 @@ export class RemyClient {
       case "features": {
         const scans = !s.features.includes("scan.connect")
         this.set({ features: list(message.types, s.features) })
+        if (!s.features.includes(PHONE_FEATURE)) this.loadPhone()
         if (this.state.features.includes("billing.test")) this.loadUsage()
         if (scans) this.scanStatus()
         return
@@ -1932,7 +1945,7 @@ export class RemyClient {
         const current = message.id ? (this.pending.delete(message.id) || this.writes.has(message.id)) && !this.priorUpdateRequests.has(message.id)
           : message.updates_for === this.updateInventory || !message.updates
         const allowed = current && !message.updates_discarded && !this.updatesBlocked && s.connection === "online"
-        const receiptOnly = !message.items && !message.updates && (message.sent || message.failed)
+        const receiptOnly = !message.items && !message.updates && (message.sent || message.failed || message.accepted)
         const updates = allowed && !receiptOnly ? list(message.updates, []) : s.updates
         if (!message.items && message.updates) {
           if (!allowed) return
@@ -1955,7 +1968,7 @@ export class RemyClient {
         for (const failure of message.failed ?? []) {
           if (failure.maybe_sent && !this.sentReplies.has(failure.item)) this.unsureReplies.add(failure.item)
         }
-        const feed = this.feedWithReceipts(list(message.items, s.feed).filter(item => this.contacts.mailVisible(item.id)))
+        const feed = this.feedWithReceipts(list(message.items, s.feed).filter(item => item.id !== message.accepted && this.contacts.mailVisible(item.id)))
         const mail = message.mail ? message.mail.filter(row => this.contacts.mailVisible(row.id)) : s.mail
         const unavailableFeedDetails = { ...s.unavailableFeedDetails }
         if (Array.isArray(message.items)) {
@@ -2005,7 +2018,7 @@ export class RemyClient {
         }
         if (message.id?.startsWith(FEED_CHECK_PREFIX)) return
         if (message.id?.startsWith(FEED_DETAIL_PREFIX) && !this.pending.has(message.id)) return
-        if (message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
+        if (message.id?.startsWith("core-") || message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return
         const target = this.pending.get(message.id) ?? "global"
         if (target === "tv" && message.error === "TV control is off on this Mac." && s.settings?.tv) {

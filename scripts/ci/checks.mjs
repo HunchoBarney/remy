@@ -6,16 +6,22 @@
 const NODE = 24
 const pnpm = { run: "corepack pnpm install --frozen-lockfile" }
 const npm = { run: "npm ci --no-audit --no-fund" }
+// Home's tests load the Brain's real core, and these are the files outside brain/src/core/ that it loads. check.test.mjs says when one is missing.
+const loadedByCore = [
+  "approval-keys", "apps", "bots", "bulk", "calendar", "contacts", "device-keys", "devices", "feed", "gmail-metadata",
+  "homes", "itinerary", "mail-contract", "mail-facts", "mail-judge", "mail-kind", "mail-read", "mail-scan", "mail-source",
+  "outlook-grants", "outlook-mail", "plans", "promises", "recent-mail", "remote-approval", "runs", "triage", "untrusted"
+].map((name) => `brain/src/${name}.ts`)
 const home = {
   inputs: ["nodes/mac/Home/", "nodes/mac/release-notes/", "nodes/mac/Resources/TVGuide/", "nodes/mac/Sources/Remy/HomeLink.swift",
-    "brain/src/mail-contract.ts",
-    "brain/src/bot-templates.ts", "brain/src/bot-contract.ts", "brain/package.json", "brain/tsconfig.json"],
+    "brain/src/bot-templates.ts", "brain/src/bot-contract.ts", "brain/src/core-contract.ts", "brain/package.json", "brain/tsconfig.json",
+    "brain/src/core/", ...loadedByCore],
   cwd: "nodes/mac/Home", node: NODE, install: npm,
 }
 
 export const checks = {
   brain: {
-    inputs: ["brain/"],
+    inputs: ["brain/", "jarvis-keys/wrangler.toml"],
     cwd: "brain", node: NODE, install: pnpm, cores: 4,
     steps: [
       ["corepack pnpm typecheck", {
@@ -36,6 +42,13 @@ export const checks = {
     needs: { command: "google-chrome", why: "Google Chrome on Linux (it reads /proc)" },
     steps: [["npm run build"], ['CHROME="$(command -v google-chrome)" npm run bench:load -- --guard --no-build']],
   },
+  journeys: {
+    // The real Brain, jarvis-keys and Home together, used as a person would, with stand-ins for everything outside.
+    inputs: ["e2e/", "scripts/ci/journeys.sh", "brain/", "jarvis-keys/", ...home.inputs, "nodes/mac/Sources/Remy/BrainLink.swift", "nodes/mac/.gitignore"],
+    cwd: "e2e", node: NODE, uses: ["brain", "jarvis-keys", "home"], cores: 4,
+    needs: { command: "google-chrome", why: "Google Chrome" },
+    steps: [["../scripts/ci/journeys.sh"]],
+  },
   "mac-evals": { inputs: ["nodes/mac/evals/"], cwd: "nodes/mac/evals", node: NODE, cores: 1, steps: [["npm test"]] },
   "jarvis-keys": {
     inputs: ["jarvis-keys/"],
@@ -54,7 +67,7 @@ export const checks = {
   "test-isolation": {
     inputs: ["", "!vendor/t3code/", "!vendor/t3code-patches/"],
     inPlan: true, cores: 1,
-    steps: [["python3 -I -B scripts/ci/test-test-isolation.py", "python3 -I -B scripts/ci/check-test-isolation.py", "node --test scripts/ci/check.test.mjs"]],
+    steps: [["python3 -I -B scripts/ci/test-test-isolation.py", "python3 -I -B scripts/ci/check-test-isolation.py", "node --test scripts/ci/check.test.mjs scripts/ci/land.test.mjs"]],
   },
   remycode: {
     inputs: ["nodes/mac/RemyCode/"],

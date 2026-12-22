@@ -164,6 +164,8 @@ export class Work {
   /** What he adds to a run that is going. One nothing has started takes it with the rest of its text. */
   steer(run: Run, text: string): void {
     if (run.state === "queued" && !run.sent) this.store.setBody(run.id, [this.store.body(run.id), text].filter(Boolean).join("\n\n"));
+    // A phone call takes no messages, so Remy goes on with it when the call ends.
+    else if (!run.sent && run.runner) this.store.order(run.runner, { command: crypto.randomUUID(), run: run.id, op: "message", text });
     else this.order(run, { op: "message", text });
   }
 
@@ -234,6 +236,11 @@ export class Work {
 
   activeRuns(thread?: string): Run[] {
     return this.store.all("run", { state: ACTIVE, thread });
+  }
+
+  /** The run at work on `issue`, other than `except`. An issue has one at a time. */
+  worker(issue: string, except?: string): Run | undefined {
+    return this.store.all("run", { state: ACTIVE, issue }).find((run) => run.id !== except);
   }
 
   /** The run that takes what is said in `thread`: the one at work, else the next to start. */

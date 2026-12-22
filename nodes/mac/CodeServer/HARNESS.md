@@ -39,7 +39,7 @@ More turn events, each with `turnId`:
 - `turn.step` and `turn.output` add `id`, the same as in `thread.read`: an output's is its step's followed by `:output`.
 - No `turn.diff`: T3 and Codex run no Git of their own in a task's folder. What a task changed comes from Changes below.
 - `turn.workspace {threadId, path, branch, base, baseCommit}` once the worktree exists.
-- `turn.setup {stage:"worktree"|"uncommitted"|"install", status:"running"|"done"|"skipped"|"failed", detail:String?}`. A failed install doesn't stop the task: the agent is told.
+- `turn.setup {stage:"worktree"|"uncommitted"|"install", status:"running"|"done"|"skipped"|"failed", detail:String?}`. A failed install doesn't stop the task: the agent is told. `install` comes after `turn.workspace`, runs the saved command in Codex's sandbox with the network on, and only before the agent's first turn: later its scripts could be the agent's. Downloads are kept for the project's next task, apart from his own. It sees none of his registry sign-ins, so private packages fail.
 - `turn.approval` with `kind:"question"` adds `questions:[{id, header, question, options:[{label, description}], multiple:Bool, freeText:Bool}]`.
 - `turn.child {threadId, parentThreadId, title, status:"queued"|"running"|"waiting"|"completed"|"failed"|"stopped"}` whenever a child agent of this thread changes. A child's own turns, and queued and auto-fix turns when they begin, send the ordinary turn events with their own `turnId`, starting with `turn.thread`.
 
@@ -77,8 +77,8 @@ The person's own shell in the task's worktree. It is his, not the agent's: it ru
 
 ### Tests
 
-- `checks.run {threadId, scope:"affected"|"all", commandId}` → `{runId}`, then `checks.output {runId, text}` and `checks.finished {runId, threadId, outcome:"passed"|"failed"|"stopped"|"noCommand", exitCode:Int?, command, ms, scopeUsed:"affected"|"all", why}`. Runs in the task's sandbox, without network.
-- `checks.stop {runId}` → `{stopped:Bool}`.
+- `checks.run {threadId, scope:"affected"|"all", commandId}` → `{runId}`, then `checks.output {runId, text}` and `checks.finished {runId, threadId, outcome:"passed"|"failed"|"stopped"|"noCommand", exitCode:Int?, command, ms, scopeUsed:"affected"|"all", why}`. Runs the saved command in the task's sandbox, without network, one at a time in each task (`busy`, `reason:"testing"`). `affected` runs only the tests that import the changed files when the command comes down to Vitest or Jest and only source files changed; otherwise, or when no test imports them, everything runs, and `why` says so in one sentence. A pass with `scopeUsed:"affected"` isn't a pass of everything, so show `why` with it. `command` is what really ran. While tests run, `workspace.remove` keeps the folder with `running`.
+- `checks.stop {runId}` → `{stopped:Bool}`. Every run gets one `checks.finished`: a run the helper died in is `stopped`, told after the first `thread.list` reply, and a repeated `commandId` is told again how its run ended.
 
 ### GitHub
 
