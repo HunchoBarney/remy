@@ -32,6 +32,7 @@ export interface Home {
   wait(work: Promise<void>): void;
   wake(at: number): void;
   due(agent: Agent, at: number): void;
+  schedules: boolean;
 }
 
 type FunctionTool = Extract<Tool, { type: "function" }>;
@@ -189,5 +190,6 @@ export function body(home: Home): Body {
     over: (run) => void kept.delete(run),
     wake: home.wake,
     due: home.due,
+    schedules: home.schedules,
   };
 }

@@ -117,7 +117,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     const parsed = ops.includes(args.change?.op) ? changeSchema(args.change.op).safeParse(args.change) : undefined;
     if (!parsed?.success) return `Not done: ${parsed ? z.prettifyError(parsed.error).slice(0, 600) : `op must be one of ${ops.join(", ")}`}.`;
     const command = parsed.data as unknown as CoreCommand;
-    if (command.op === "agent.create" && store.all("agent").some((other) => other.name.toLowerCase() === command.agent.name.toLowerCase())) return "Not done: a bot already has that name.";
+    if (command.op === "agent.create" && store.all("agent").some((other) => !other.deleted && other.name.toLowerCase() === command.agent.name.toLowerCase())) return "Not done: a bot already has that name.";
     const links = command.op === "issue.create" ? command.issue.links : command.op === "issue.update" ? command.set.links : undefined;
     if (links && !handed(links, [run?.issue, command.op === "issue.update" ? command.issue : undefined])) return "Not done: only he can link that email to an issue.";
     const asked = question(core, command);
@@ -153,7 +153,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     const objects: CoreObjects[CoreKind][] = [];
     for (let cursor: string | undefined; ;) {
       const page = store.list(kind as CoreKind, { ...filter, cursor });
-      objects.push(...page.objects.filter((object) => visible(kind, object)));
+      objects.push(...page.objects.filter((object) => visible(kind, object) && !("deleted" in object)));
       cursor = page.cursor;
       if (!cursor || objects.length >= filter.limit) break;
     }
@@ -191,7 +191,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     const text = String(args.text ?? "").trim(), title = String(args.title ?? "").trim().slice(0, 200);
     if (!text || !title) throw new CoreError("invalid", "Give it a title and say what to do in text.");
     const wanted = String(args.agent ?? "").trim().toLowerCase();
-    const who = !wanted ? agent : store.all("agent").find((other) => other.id === args.agent || other.name.toLowerCase() === wanted);
+    const who = !wanted ? agent : store.all("agent").find((other) => !other.deleted && (other.id === args.agent || other.name.toLowerCase() === wanted));
     if (!who) throw new CoreError("not_found", `There's no bot called ${args.agent}.`);
     if (who.id !== agent.id && who.id === REMY_AGENT) throw new CoreError("refused", "A bot can't start Remy, which may use more than the bot may.");
     if (args.code === true && (!may(agent, "code") || !may(who, "code"))) throw new CoreError("refused", `${may(agent, "code") ? who.name : agent.name} isn't allowed to work on code.`);

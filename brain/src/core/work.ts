@@ -93,6 +93,13 @@ export class Work {
     else if (brain.parallel !== BRAIN_PARALLEL) store.set("runner", brain, { parallel: BRAIN_PARALLEL });
   }
 
+  /** The agent, unless he deleted it. */
+  agent(name: string): Agent {
+    const agent = this.store.need("agent", name);
+    if (agent.deleted) throw new CoreError("refused", `${agent.name} was deleted.`);
+    return agent;
+  }
+
   private current<K extends "thread" | "issue" | "agent" | "project">(kind: K, name: string, expect?: number): CoreObjects[K] {
     const object = this.store.need(kind, name);
     if (expect !== undefined && object.revision > expect) {
@@ -110,7 +117,7 @@ export class Work {
 
   createThread(draft: Partial<Pick<Thread, "title" | "agent" | "project" | "issue" | "parent" | "about" | "runner" | "base" | "include_uncommitted" | "read_only" | "model" | "effort">> & { id?: string; text?: string }): Thread {
     const { store } = this;
-    store.need("agent", draft.agent ?? REMY_AGENT);
+    this.agent(draft.agent ?? REMY_AGENT);
     if (draft.project) store.need("project", draft.project);
     if (draft.runner) store.need("runner", draft.runner);
     const issue = draft.issue ? store.need("issue", draft.issue) : undefined;
@@ -126,7 +133,7 @@ export class Work {
   updateThread(name: string, set: Cleared<Pick<Thread, "title" | "agent" | "project" | "issue" | "runner" | "base" | "read_only" | "model" | "effort" | "pinned" | "archived">>, expect?: number): Thread {
     const thread = this.current("thread", name, expect);
     const changed = cleared<Thread>(set);
-    if ("agent" in changed) this.store.need("agent", (changed.agent ??= REMY_AGENT));
+    if ("agent" in changed) this.agent((changed.agent ??= REMY_AGENT));
     if ("title" in changed) changed.title ||= "New thread";
     if (changed.project) this.store.need("project", changed.project);
     if (changed.runner) this.store.need("runner", changed.runner);
@@ -185,7 +192,7 @@ export class Work {
   startRun(name: string, { agent, title, text = "", parent, issue, runner, begun, access, owed }: NewRun = {}): Run {
     const { store } = this;
     const thread = store.need("thread", name);
-    const who = store.need("agent", agent ?? thread.agent);
+    const who = this.agent(agent ?? thread.agent);
     if (who.paused && !owed) throw new CoreError("refused", `${who.name} is paused. Resume it first.`);
     const above = parent ? store.need("run", parent) : undefined;
     if (begun && who.ask_always && above?.agent !== who.id) throw new CoreError("refused", `${who.name} asks before each run. Start it in Remy.`);
@@ -586,7 +593,7 @@ export class Work {
   /** Work on an issue began, so it is in progress and someone has it. */
   private taken(name: string, agent: string): void {
     const issue = this.store.get("issue", name);
-    if (!issue || !(issue.state === "todo" || issue.state === "backlog" || (issue.state === "in_review" && !underReview(issue)))) return;
+    if (!issue || this.store.need("agent", agent).deleted || !(issue.state === "todo" || issue.state === "backlog" || (issue.state === "in_review" && !underReview(issue)))) return;
     this.updateIssue(name, { state: "in_progress", ...(issue.assignee ? {} : { assignee: { agent } }) });
   }
 
@@ -648,7 +655,7 @@ export class Work {
   }
 
   private checkAssignee(assignee?: Assignee | null): void {
-    if (assignee && assignee !== "me") this.store.need("agent", assignee.agent);
+    if (assignee && assignee !== "me") this.agent(assignee.agent);
   }
 
   private blockers(name: string, blockers: readonly string[]): string[] {
@@ -677,6 +684,7 @@ export class Work {
   }
 
   updateAgent(name: string, set: Cleared<AgentDraft & { paused: true }>, expect?: number): Agent {
+    this.agent(name);
     const agent = this.current("agent", name, expect);
     const changed = listed(cleared<Agent>(set), "tools", "connections");
     if (agent.kind === "remy" && Object.keys(changed).some((key) => key !== "instructions" && key !== "model" && key !== "effort")) {
@@ -695,18 +703,20 @@ export class Work {
   private checkAgent({ name, project, runner }: Partial<Agent>, self?: string): void {
     if (project) this.store.need("project", project);
     if (runner) this.store.need("runner", runner);
-    if (name && this.store.all("agent").some((agent) => agent.id !== self && agent.name.toLowerCase() === name.toLowerCase())) {
+    if (name && this.store.all("agent").some((agent) => agent.id !== self && !agent.deleted && agent.name.toLowerCase() === name.toLowerCase())) {
       throw new CoreError("invalid", "Choose a different name. That one is taken.");
     }
   }
 
   deleteAgent(name: string): void {
     const { store } = this;
-    if (store.need("agent", name).kind === "remy") throw new CoreError("refused", "Remy can't be deleted.");
-    if (store.list("run", { state: ACTIVE, agent: name, limit: 1 }).objects.length) throw new CoreError("refused", "Stop its work before deleting this bot.");
+    const agent = this.agent(name);
+    if (agent.kind === "remy") throw new CoreError("refused", "Remy can't be deleted.");
+    this.stopRuns(this.activeRuns().flatMap((run) => (run.agent === name ? [run.id] : [])));
+    // What it asks without a run, such as whether to run at all.
+    for (const request of store.all("request", { state: ["open"], agent: name })) this.withdraw(request.id);
     for (const issue of store.all("issue", { agent: name })) store.set("issue", issue, { assignee: undefined });
-    for (const thread of store.all("thread", { agent: name })) store.set("thread", thread, { agent: REMY_AGENT });
-    store.remove("agent", name);
+    store.set("agent", agent, { deleted: true, schedule: undefined });
   }
 
   /** A folder `runner` lists for the first time joins the project with its repository, or gets a project of its own. */

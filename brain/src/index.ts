@@ -4647,6 +4647,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         })());
       },
       due: ({ old_bot, schedule }, at) => { if (old_bot && schedule) ranHere(this.ctx.storage.sql, old_bot, this.bots.ran(old_bot, localDay(at, schedule.time_zone))); },
+      schedules: this.env.BOT_SCHEDULES === "on",
     };
   }
 
