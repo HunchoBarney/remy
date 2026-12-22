@@ -6230,6 +6230,26 @@ test("a second status check with receipts on never repeats a reply its connectio
   });
 });
 
+test("a request that hadn't started yet ends with the words for what ended it", async (t) => {
+  for (const [how, expected] of [["a late Stop everything from its own connection", "Okay, I stopped."],
+    ["its device's key was reset", "Your Mac lost its connection to Remy, so I didn't finish that. Check what already happened before asking again."]] as const) await t.test(how, async (t) => {
+    const { frame, drain, mac, drop, access, models, said } = plainMac(t);
+    const ws = await mac();
+    const plan = Promise.withResolvers<string>(), looking = Promise.withResolvers<void>();
+    access().tier = () => { looking.resolve(); return plan.promise; };
+    await frame(ws, "request", { id: "early", text: "Plan tomorrow", via: "typed" });
+    await looking.promise;
+    drop(ws);
+    if (how.startsWith("its")) await access().reverify(ws.attachment.node);
+    const back = await mac();
+    if (how.startsWith("a late")) await frame(ws, "stop");
+    plan.resolve("pro");
+    await drain();
+    assert.equal(back.last("reply")?.text, expected);
+    assert.deepEqual([models(), said()], [0, []]);
+  });
+});
+
 test("a question that has expired is not asked again after a reconnect", async (t) => {
   const f = await mailFixture(t, undefined, [PIPELINE]);
   const mac = () => f.connect("mac-9", { kind: "mac", appOnly: true, runs: true, tools: [] });

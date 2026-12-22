@@ -225,7 +225,8 @@ type RequestContext = {
     resolve?: (results: Map<StopAction, StopAction | undefined>) => Map<Run | SendApproval, StopAction | undefined>;
     release?(): void;
   };
-  admission?: { live(): boolean; finish(): void }; started?: boolean;
+  /** `left`: its device is gone, so it ended without him stopping it. */
+  admission?: { live(): boolean; left(): boolean; finish(): void }; started?: boolean;
 };
 function sameClarificationScope(a: ClarificationScope | null, b: ClarificationScope | null): boolean {
   return a !== null && b !== null && a.install === b.install && a.conn === b.conn && a.generation === b.generation;
@@ -1288,7 +1289,7 @@ export class Home extends DurableObject<Env> {
   private calls = new Map<string, { conn?: string; node?: string; resolve: (result: NodeResult) => void; lost: (error: string) => NodeResult; asking: (message: Asking) => void; remote?: true }>();
   private remoteHolds = new Map<string, RemoteHold>();
   private remoteWrites = new Map<CloudHold, AbortController>();
-  private readonly localWork = new Set<{ node: string; run?: string }>();
+  private readonly localWork = new Set<{ node: string; run?: string; conn?: string; left?: true }>();
   private readonly tappedSends = new Set<SendApproval>();
   private readonly remoteUsage = new RemoteUsage(this.ctx.storage.sql);
   /** Feed items whose reply is being sent, so a second tap can't send it again. */
@@ -2478,7 +2479,10 @@ export class Home extends DurableObject<Env> {
       this.cancelReceipt(run);
       work.abort.abort();
     }
-    for (const work of this.localWork) if (theirs(work.node)) this.localWork.delete(work);
+    for (const work of this.localWork) if (theirs(work.node)) {
+      work.left = true;
+      this.localWork.delete(work);
+    }
     for (const [key, kept] of this.unheard) if (theirs(kept.node)) this.unheard.delete(key);
   }
 
@@ -3189,8 +3193,8 @@ export class Home extends DurableObject<Env> {
       clarificationScope,
       prompt: clarificationScope ? this.clarifications.get(ws) : undefined,
       confirmation: message.type === "request" && this.waiting(ws) ? this.pendingConfirm?.id : undefined,
-      admission: message.type === "request" && !requestReceipts ? this.trackLocal(node, message.id)
-        : message.type === "calendar.delete" || (message.type === "feed.act" && message.action === "rsvp") ? this.trackLocal(node) : undefined,
+      admission: message.type === "request" && !requestReceipts ? this.trackLocal(node, message.id, conn)
+        : message.type === "calendar.delete" || (message.type === "feed.act" && message.action === "rsvp") ? this.trackLocal(node, undefined, conn) : undefined,
     };
     if (message.type === "bots.change" || message.type === "bots.get") ingress.botLive = this.botLive(ws);
     if (message.type === "request" && !Object.hasOwn(message, "clarification")) {
@@ -3404,7 +3408,7 @@ export class Home extends DurableObject<Env> {
           if (pending && this.pendingNode === node && this.pendingRun) this.cancelReceipt(this.pendingRun.id);
         }
         const stops = (owner: string | undefined, run?: string) => node === owner && (message.run === undefined || message.run === run);
-        if (installWide) for (const work of this.localWork) if (stops(work.node, work.run)) this.localWork.delete(work);
+        for (const work of this.localWork) if ((installWide || (conn !== undefined && work.conn === conn)) && stops(work.node, work.run)) this.localWork.delete(work);
         if (current) {
           if (message.run === undefined) {
             this.botSessions.delete(ws);
@@ -5454,11 +5458,11 @@ export class Home extends DurableObject<Env> {
     this.pendingContested = false;
   }
 
-  private trackLocal(node?: string, run?: string) {
+  private trackLocal(node?: string, run?: string, conn?: string) {
     if (!node || (run && isReceiptRun(run))) return;
-    const work = { node, run };
+    const work: { node: string; run?: string; conn?: string; left?: true } = { node, run, conn };
     this.localWork.add(work);
-    return { live: () => this.localWork.has(work), finish: () => this.localWork.delete(work) };
+    return { live: () => this.localWork.has(work), left: () => work.left === true, finish: () => this.localWork.delete(work) };
   }
 
   private messageSend(action?: AppAction, tier?: NodeResult["consent_tier"], prompt?: unknown): boolean {
@@ -7260,7 +7264,8 @@ export class Home extends DurableObject<Env> {
     if (clarificationScope && !sameClarificationScope(clarificationScope, this.clarificationScope(ws))) return;
     const stoppedBeforeRun = (): undefined => {
       const to = this.outlives(ws) ? this.reach(ws) : ws;
-      if (to && !(to.readyState >= 2)) to.send(JSON.stringify({ type: "reply", id, text: "Okay, I stopped.", state: "done", ms: 0, actions: [], history: false }));
+      const left = ingress?.admission?.left() === true;
+      if (to && !(to.readyState >= 2)) to.send(JSON.stringify({ type: "reply", id, text: left ? leftReply(attached(ws).kind) : "Okay, I stopped.", state: left ? "error" : "done", ms: 0, actions: [], history: false }));
     };
     if (ingress?.admission?.live() === false) return stoppedBeforeRun();
     /** The socket itself, for whatever asks which connection this is; `ws` later only sends. */
