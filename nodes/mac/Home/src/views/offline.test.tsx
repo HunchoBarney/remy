@@ -1,12 +1,17 @@
 // @vitest-environment happy-dom
+import { MotionConfig } from "motion/react"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { CalEvent, Inbound, Outbound } from "@/bridge/types"
 import { CalendarRail } from "@/components/calendar-rail"
+import { DetailHost } from "@/components/details"
+import { Message } from "@/components/mail/message"
+import { TooltipProvider } from "@/components/ui/tooltip"
 import { CalendarProvider, useCalendar, useCalendarEventDraft } from "@/components/calendar-provider"
 import type { HeldEventDraft } from "@/components/calendar-types"
+import { openDetail } from "@/lib/detail"
 import { useLine } from "@/next/bits"
 import { RemyProvider } from "@/state"
 
@@ -94,6 +99,35 @@ it("keeps both lines when a second is sent before the first is refused", async (
   expect(line[0]).toBe("First")
   send()
   expect(line[0]).toBe("Second")
+})
+
+it("shows what it has of an open message offline, and reads the rest once the connection is back", async () => {
+  const { client, push, sent } = home()
+  const message = { id: "m1", thread: "t1", at: day(15), from: { name: "Jo", email: "jo@example.com" }, to: [], cc: [], snippet: "The first lines of it", more: true, files: [], labels: [] }
+  const thread = { id: "t1", account: "a1", subject: "Plans", messages: [message] }
+  push({ type: "features", types: ["mail.v1"] })
+  push({ type: "connection", state: "offline" })
+  const { el } = mount(<RemyProvider client={client}><Message thread={thread as never} message={message as never} open mine={[]} many={false} /></RemyProvider>)
+  expect(el.textContent).toContain("The first lines of it")
+  expect(el.textContent).toContain("Offline. The rest of this message needs a connection.")
+  expect(sent.filter(m => m.type === "mail.body")).toHaveLength(0)
+  push({ type: "connection", state: "online" })
+  expect(sent.filter(m => m.type === "mail.body")).toHaveLength(1)
+})
+
+it("asks for the rest of a Home email only with a connection", () => {
+  const { client, push, sent } = home()
+  const reads = () => sent.filter(m => m.type === "feed.detail")
+  const row = { id: "gmail:1", app: "gmail", kind: "email", at: day(15), title: "Plans", from: { name: "Jo" } }
+  push({ type: "features", types: ["feed.detail"] })
+  push({ type: "feed", items: [row] } as Inbound)
+  push({ type: "connection", state: "offline" })
+  mount(<TooltipProvider><MotionConfig reducedMotion="always"><RemyProvider client={client}><DetailHost container={document.body} go={() => {}} /></RemyProvider></MotionConfig></TooltipProvider>)
+  cleanup.push(() => openDetail(null))
+  act(() => openDetail({ kind: "feed", id: row.id }))
+  expect(reads()).toHaveLength(0)
+  push({ type: "connection", state: "online" })
+  expect(reads()).toHaveLength(1)
 })
 
 it("says Find needs a connection instead of looking", () => {
