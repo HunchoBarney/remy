@@ -90,7 +90,7 @@ export function errandStart(row: Row, name: string, lines: Line[], resumed: bool
   return {
     instructions: errandInstructions(row, name),
     input: [
-      message("developer", `The task: ${row.purpose ?? ""}\nWhat to find out: ${row.inner.brief ?? row.purpose ?? ""}\nWhat you may share: ${row.inner.may_share || "nothing beyond his first name"}`),
+      message("developer", `The task: ${row.purpose ?? ""}\nWhat to find out: ${row.find_out ?? row.purpose ?? ""}\nWhat you may share: ${row.may_share || "nothing beyond his first name"}`),
       ...said,
       message("developer", resumed ? "The line dropped for a moment and is back. Apologise briefly and carry on." : "The other side has just heard your opening line. Wait for them to answer, then ask."),
     ],
