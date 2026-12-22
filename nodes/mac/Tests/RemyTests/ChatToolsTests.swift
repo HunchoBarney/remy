@@ -359,7 +359,8 @@ struct ChatToolsTests {
         let tools = tools()
         let args: [String: JSONValue] = ["id": .string("e1"), "start": .string("2026-12-24T15:00:00Z")]
         func move(_ minutes: Double, _ approval: String? = nil) throws -> NodeResult? {
-            let (start, end) = try #require(CalendarTool.moveTimes(args, lasting: minutes * 60))
+            let was = Date(timeIntervalSince1970: 1_800_000_000)
+            let (start, end) = try #require(CalendarTool.moveTimes(args, from: was, to: was.addingTimeInterval(minutes * 60), allDay: false))
             let ask = try #require(CalendarTool.moveAsk("Gym", args, start, end, allDay: false, guests: 0, alwaysAsk: true))
             return tools.confirm(ask.question, step: NodeTools.digest(ask.step), approval: approval, run: "tap")
         }
@@ -383,6 +384,45 @@ struct ChatToolsTests {
         let after = Calendar.current.date(byAdding: .day, value: 2, to: start)!
         #expect(CalendarTool.span(start, after, allDay: true) == "\(day) to \(CalendarTool.when(next, allDay: true)), all day")
         #expect(CalendarTool.span(start, next.addingTimeInterval(3600), allDay: false).hasSuffix(CalendarTool.when(next.addingTimeInterval(3600), allDay: false)))
+    }
+
+    private static func losAngeles() throws -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        return calendar
+    }
+
+    /// The clocks go forward on March 14, 2027 and back on November 7, so those days are 23 and 25 hours long.
+    @Test(arguments: [("2027-03-10", "2027-03-14", 1), ("2027-03-10", "2027-03-13", 3), ("2027-11-07", "2027-11-10", 1),
+                      ("2027-03-14", "2027-03-20", 2), ("2027-06-01", "2027-11-07", 1)], [0, 1])
+    func anAllDayEventKeepsItsNumberOfDays(_ move: (was: String, to: String, days: Int), _ short: Double) throws {
+        let calendar = try Self.losAngeles()
+        let days = Date.ISO8601FormatStyle(timeZone: calendar.timeZone).year().month().day()
+        let was = try days.parse(move.was), to = try days.parse(move.to)
+        func midnight(_ count: Int, after day: Date) throws -> Date { try #require(calendar.date(byAdding: .day, value: count, to: day)) }
+        let args: [String: JSONValue] = ["start": .string(to.formatted(.iso8601))]
+        let moved = try #require(CalendarTool.moveTimes(args, from: was, to: midnight(move.days, after: was).addingTimeInterval(-short), allDay: true, calendar: calendar))
+        #expect(moved.start == to)
+        #expect(try moved.end == midnight(move.days, after: to).addingTimeInterval(-1))
+        let last = CalendarTool.when(moved.end, allDay: true, calendar: calendar)
+        #expect(CalendarTool.span(moved.start, moved.end, allDay: true, calendar: calendar).hasSuffix("\(last), all day"))
+        #expect(CalendarTool.span(moved.start, moved.end, allDay: true, calendar: calendar).contains(" to ") == (move.days > 1))
+    }
+
+    @Test func onlyAMoveAcrossAClockChangeNamesTheZones() throws {
+        let calendar = try Self.losAngeles()
+        func span(_ start: String, minutes: Double) throws -> String {
+            let start = try Date.ISO8601FormatStyle().parse(start)
+            return CalendarTool.span(start, start.addingTimeInterval(minutes * 60), allDay: false, calendar: calendar)
+        }
+        func zones(_ said: String) -> [String] { said.matches(of: #/P[DS]T|GMT.\d/#).map { String($0.output) } }
+        let back = try span("2027-11-07T08:45:00Z", minutes: 30)
+        #expect(Set(zones(back)).count == 2, "\(back)")
+        #expect(back.contains("1:45") && back.contains("1:15"))
+        #expect(try zones(span("2027-03-14T09:45:00Z", minutes: 30)).count == 2, "the clocks go forward")
+        #expect(try zones(span("2027-11-06T20:00:00Z", minutes: 24 * 60)).count == 2, "into the next day")
+        #expect(try zones(span("2027-11-07T09:45:00Z", minutes: 30)).isEmpty, "after the change")
+        #expect(try zones(span("2027-11-06T20:00:00Z", minutes: 30)).isEmpty)
     }
 
     /// A request can wait its turn, or be answered without touching the card: only the brain knows when the card goes.
