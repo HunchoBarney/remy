@@ -5,7 +5,7 @@ import { useWork } from "@/work/store"
 import { Pick } from "../bits"
 import { projectChoice } from "../nav"
 import { useAreaPlace, type Route } from "../route"
-import { Side, SideGroup, SideItem, ThreadTree } from "../side"
+import { Older, Side, SideGroup, SideItem, ThreadTree } from "../side"
 
 export function useProject() {
   const work = useWork()
@@ -38,6 +38,7 @@ export function CodeSide({ route }: { route: Route }) {
       <SideItem icon={CircleDot} label="Issues" count={open.length} current={place.page === "issues"} onClick={() => route.go({ area: "code", page: "issues" })} />
       <SideItem icon={GitPullRequest} label="Pull requests" count={pulls.length} current={place.page === "pulls"} onClick={() => route.go({ area: "code", page: "pulls" })} />
       {shown.map((p) => <SideGroup key={p.id} title={project ? "Threads" : p.name}><ThreadTree threads={threads.filter((t) => t.project === p.id)} place={place} route={route} /></SideGroup>)}
+      <Older />
       {project && !threads.length && <p className="px-2.5 pt-4 text-small text-sidebar-foreground/55">No threads yet</p>}
     </Side>
   )

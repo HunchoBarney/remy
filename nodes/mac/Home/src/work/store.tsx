@@ -13,14 +13,32 @@ export interface WorkSource {
   /** Loads what came before the first entry; undefined when there is nothing before it. */
   earlier?(thread: string): (() => Promise<void>) | undefined
   workspace(thread: string): Promise<Workspace>
+  /** Brings conversations whose title has these words into `read`. */
+  find?(text: string): Promise<void>
+  /** Loads conversations older than those in `read`; undefined when all are there. */
+  older?(): (() => Promise<void>) | undefined
+}
+
+interface Pending { command: Command; at: number; /** The issue's last comment when he added one. */ last?: string }
+/** What is left to show of `older` once `newer`, pressed after it, is confirmed. */
+function under(older: Command, newer: Command): Command | undefined {
+  const rest = <T extends object>(patch: T, over: object) => Object.fromEntries(Object.entries(patch).filter(([key]) => !(key in over))) as T
+  if (older.type === "issue.update" && newer.type === "issue.update" && older.issue === newer.issue) return { ...older, patch: rest(older.patch, newer.patch) }
+  if (older.type === "agent.update" && newer.type === "agent.update" && older.agent === newer.agent) return { ...older, patch: rest(older.patch, newer.patch) }
+  if (older.type === "connection.allow" && newer.type === "connection.allow" && older.agent === newer.agent && older.connection === newer.connection) return undefined
+  return older
 }
 
 /** Applies what a command will do before the answer arrives, so a click never waits for the network. */
-export function ahead(work: Work, command: Command, now: number): Work {
+export function ahead(work: Work, { command, at: now, last }: Pending): Work {
   const patchIssue = (id: string, change: (issue: Issue) => Issue) => ({ ...work, issues: work.issues.map((i) => (i.id === id ? change(i) : i)) })
   switch (command.type) {
     case "issue.update": return patchIssue(command.issue, (i) => ({ ...i, ...command.patch }))
-    case "issue.comment": return patchIssue(command.issue, (i) => ({ ...i, comments: [...(i.comments ?? []), { id: "sending", by: "me", at: now, text: command.text }] }))
+    case "issue.comment": return patchIssue(command.issue, (i) => {
+      const comments = i.comments ?? []
+      const here = comments.slice(comments.findIndex((c) => c.id === last) + 1).some((c) => c.by === "me" && c.text === command.text)
+      return here ? i : { ...i, comments: [...comments, { id: "sending", by: "me", at: now, text: command.text }] }
+    })
     case "request.answer": return { ...work, requests: work.requests.filter((r) => r.id !== command.request) }
     case "agent.update": return { ...work, agents: work.agents.map((a) => (a.id === command.agent ? { ...a, ...command.patch } : a)) }
     case "connection.allow": return { ...work, connections: work.connections.map((c) => {
@@ -34,8 +52,7 @@ export function ahead(work: Work, command: Command, now: number): Work {
 }
 
 export class WorkStore {
-  private pending: { key: number; command: Command; at: number }[] = []
-  private seq = 0
+  private pending: Pending[] = []
   private listeners = new Set<() => void>()
   private base?: Work
   private shown: Work = emptyWork
@@ -57,18 +74,21 @@ export class WorkStore {
     const base = this.source.read()
     if (base !== this.base) {
       this.base = base
-      this.shown = this.pending.reduce((work, { command, at }) => ahead(work, command, at), base)
+      this.shown = this.pending.reduce(ahead, base)
     }
     return this.shown
   }
 
   run = async (command: Command): Promise<Answer | undefined> => {
-    const entry = { key: ++this.seq, command, at: this.now() }
+    const entry: Pending = { command, at: this.now(), ...(command.type === "issue.comment" && { last: this.source.read().issues.find((i) => i.id === command.issue)?.comments?.at(-1)?.id }) }
     this.pending.push(entry)
     this.base = undefined
     this.tell()
     try {
-      return await this.source.run(command)
+      const answer = await this.source.run(command)
+      const at = this.pending.indexOf(entry)
+      this.pending = this.pending.flatMap((p, i) => { const left = i < at ? under(p.command, command) : p.command; return left ? [Object.assign(p, { command: left })] : [] })
+      return answer
     } catch (error) {
       this.onError(error instanceof Error && error.message ? error.message : "That didn’t go through. Try again.")
       return undefined

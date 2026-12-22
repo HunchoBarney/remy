@@ -65,7 +65,7 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
         </form>}
       </section>
       <section aria-label="Comments" className="mt-5 border-t pt-4">
-        {issue.comments?.map((c) => <div key={c.id} className="mb-3 flex gap-2.5"><span className="mt-px">{c.by === "me" ? <span className="grid size-5 place-items-center rounded-full bg-foreground/80 text-[9px] font-semibold text-background">You</span> : <Face agent={agentOf(work, c.by)} size={20} />}</span><div className="min-w-0 flex-1"><p className="text-small text-muted-foreground"><span className="font-medium text-foreground">{nameOf(work, c.by)}</span> · {ago(c.at, now)}</p><p className="text-body text-pretty wrap-anywhere">{c.text}</p></div></div>)}
+        {issue.comments?.map((c) => <div key={c.id} className="mb-3 flex gap-2.5"><span className="mt-px">{c.by === "me" ? <span className="grid size-5 place-items-center rounded-full bg-foreground/80 text-[9px] font-semibold text-background">You</span> : <Face agent={agentOf(work, c.by)} size={20} />}</span><div className="min-w-0 flex-1"><p className="text-small text-muted-foreground"><span className="font-medium text-foreground">{c.name ?? nameOf(work, c.by)}</span> · {ago(c.at, now)}</p><p className="text-body text-pretty wrap-anywhere">{c.text}</p></div></div>)}
         <form onSubmit={(e) => { e.preventDefault(); if (!text.trim()) return; void run({ type: "issue.comment", issue: issue.id, text: text.trim() }); setText("") }}>
           <input aria-label="Comment" placeholder="Comment" value={text} onChange={(e) => setText(e.target.value)} className="h-9 w-full rounded-full border bg-card px-3.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
         </form>

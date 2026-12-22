@@ -337,7 +337,7 @@ export class MockWork implements WorkSource {
         const { assignee } = command.patch
         const busy = this.work.threads.some((t) => (t.issue === before.id || before.threads.includes(t.id)) && live(t.state))
         if (assignee && assignee !== "me" && (assignee !== before.assignee || command.patch.state === "doing") && before.state !== "done" && !busy) {
-          const { id } = await this.run({ type: "thread.start", text: before.title, agent: assignee, project: before.project, issue: before.id })
+          const { id } = await this.run({ type: "thread.start", text: "Work on this issue.", agent: assignee, project: before.project, issue: before.id })
           return { id }
         }
         return {}

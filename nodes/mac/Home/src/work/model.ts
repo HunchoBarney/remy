@@ -103,7 +103,8 @@ export interface Issue {
   at: number
   /** Where a personal to-do lives, such as todoist. Its own app stays the owner. */
   source?: string
-  comments?: { id: string; by: string; at: number; text: string }[]
+  /** `name` is what another app called whoever wrote it. */
+  comments?: { id: string; by?: string; name?: string; at: number; text: string }[]
 }
 export interface Project { id: string; name: string; key: string; repo?: string; path?: string; branch: string }
 export interface Connection {
@@ -139,8 +140,9 @@ export type NewAgent = Omit<Agent, "id"> & { connections: Record<string, Access>
 /** What was on screen when he asked, so "this" means something. */
 export interface About { kind: "mail" | "thread" | "issue" | "agent" | "event" | "area"; id: string; label: string; account?: string }
 export type Command =
-  | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; about?: About }
-  | { type: "thread.say"; thread: string; text: string }
+  /** The same `key` again is the same press, so trying again never does it twice. */
+  | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; about?: About; key?: string }
+  | { type: "thread.say"; thread: string; text: string; key?: string }
   | { type: "stop"; thread?: string }
   | { type: "request.answer"; request: string; yes: boolean }
   | { type: "request.answer"; request: string; answers: Record<string, string[]> }
