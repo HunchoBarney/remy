@@ -748,15 +748,15 @@ export class Harness {
   }
 
   /** A turn begins, ahead of any queue, so how the last one ended no longer describes the task. */
-  resumed(threadId: string, change: { turnId: string; prompt?: string; messageId?: string | undefined; mode: TurnMode; model: string; effort: string | undefined }, commandId?: string) {
+  resumed(threadId: string, change: { turnId: string; prompt?: string; messageId?: string | undefined; from?: readonly string[] | undefined; mode: TurnMode; model: string; effort: string | undefined }, commandId?: string) {
     const task = this.state.task(threadId);
     if (!task) return;
     const { outcome: _, effort: __, ...kept } = task;
-    const { effort, prompt, messageId, ...rest } = change;
+    const { effort, prompt, messageId, from, ...rest } = change;
     const later = (task.queue ?? []).filter(({ turnId }) => turnId !== change.turnId);
-    const queue = prompt === undefined ? later : [{ turnId: change.turnId, text: prompt, ...(messageId === undefined ? {} : { messageId }) }, ...later];
+    const queue = prompt === undefined ? later : [{ turnId: change.turnId, text: prompt, ...(messageId === undefined ? {} : { messageId }), ...(from === undefined ? {} : { from }) }, ...later];
     // Without a prompt the engine has the message already, now for this turn.
-    const sent = kept.sent && { sent: kept.sent.map((message) => (prompt === undefined && message.messageId === messageId ? { ...message, turnId: change.turnId } : message)) };
+    const sent = kept.sent && { sent: kept.sent.map((message) => (prompt === undefined && message.messageId === messageId ? { ...message, from: [...(message.from ?? []), message.turnId], turnId: change.turnId } : message)) };
     this.state.saveTask({ ...kept, ...sent, ...rest, queue, ...(effort === undefined ? {} : { effort }), updatedAt: new Date().toISOString() }, { commandId, turnId: change.turnId });
   }
 
@@ -787,13 +787,15 @@ export class Harness {
   sending(threadId: string, message: Sent) {
     const task = this.state.task(threadId);
     if (!task) return;
+    const from = task.queue?.find(({ turnId }) => turnId === message.turnId)?.from;
     const queue = task.queue && { queue: task.queue.filter(({ turnId }) => turnId !== message.turnId) };
-    this.state.saveTask({ ...task, ...queue, sent: [...(task.sent ?? []).filter(({ messageId }) => messageId !== message.messageId), message] });
+    const others = (task.sent ?? []).filter(({ messageId }) => messageId !== message.messageId);
+    this.state.saveTask({ ...task, ...queue, sent: [...others, { ...message, ...(from === undefined ? {} : { from }) }] });
   }
 
   renamed(threadId: string, from: string, to: string) {
     const task = this.state.task(threadId);
-    if (task?.sent) this.state.saveTask({ ...task, sent: task.sent.map((message) => (message.messageId === from ? { ...message, messageId: to } : message)) });
+    if (task?.sent) this.state.saveTask({ ...task, replaced: [...(task.replaced ?? []), from], sent: task.sent.map((message) => (message.messageId === from ? { ...message, messageId: to } : message)) });
   }
 
   /** Messages the engine was given are never to run: one of them, or all of a turn's or of the task's. */
@@ -806,19 +808,25 @@ export class Harness {
 
   /**
    * What became of these messages. Those the agent never got run next, ahead of any queue, unless he stopped them meanwhile.
-   * False when none is left to run.
+   * With `hold` they wait until he does something. False when none is left to run by itself.
    */
-  settle(threadId: string, messages: ReadonlyArray<Sent & { readonly next?: Queued }>): boolean {
+  settle(threadId: string, messages: ReadonlyArray<Sent & { readonly next?: Queued }>, hold: boolean): boolean {
     const task = this.state.task(threadId);
     if (!task) return false;
     const runs = ({ messageId }: Sent) => task.sent?.some((message) => message.messageId === messageId && !message.over) === true;
     const next = messages.flatMap((message) => (message.next && runs(message) ? [message.next] : []));
+    const replaced = messages.flatMap((message) => (message.next && runs(message) && message.next.messageId === undefined ? [message.messageId] : []));
     const { outcome, ...rest } = without(task, ({ messageId }) => messages.some((message) => message.messageId === messageId));
     this.state.saveTask(
-      { ...rest, ...(next[0] ? { turnId: next[0].turnId, queue: [...next, ...(task.queue ?? [])] } : outcome === undefined ? {} : { outcome }) },
+      { ...rest, ...(replaced.length > 0 ? { replaced: [...(task.replaced ?? []), ...replaced] } : {}), ...(next.length > 0 ? { queue: [...next, ...(task.queue ?? [])] } : {}), ...(next[0] && !hold ? { turnId: next[0].turnId } : outcome === undefined ? {} : { outcome }) },
       ...messages.map((message) => ({ commandId: message.commandId, turnId: message.next && runs(message) ? message.next.turnId : message.turnId })),
     );
-    return next.length > 0;
+    return next.length > 0 && !hold;
+  }
+
+  /** The turns that the messages of this one have now. */
+  carried(turnId: string): { threadId: string; turnId: string }[] {
+    return this.state.tasks.flatMap(({ threadId, queue, sent }) => [...(queue ?? []), ...(sent ?? [])].flatMap((message) => (message.from?.includes(turnId) ? [{ threadId, turnId: message.turnId }] : [])));
   }
 
   /** Takes a message out of the queue, or the whole queue. False when there was nothing to take. */
@@ -879,7 +887,7 @@ export class Harness {
         updatedAt: task.updatedAt,
         workspaceMissing: made(task) && !isWorktree(task),
         ...(now !== undefined || waits(task) ? { turnId: now?.turnId ?? task.turnId } : {}),
-        ...(task.queue?.length ? { queue: task.queue } : {}),
+        ...(task.queue?.length ? { queue: task.queue.map(({ turnId, text }) => ({ turnId, text })) } : {}),
         ...(task.watching ? { watching: { autoFix: task.watching.autoFix } } : {}),
       };
       const { turnId: _, queue: __, watching: ___, ...shared } = own as typeof own & { turnId?: string; queue?: unknown; watching?: unknown };

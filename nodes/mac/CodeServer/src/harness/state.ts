@@ -48,6 +48,8 @@ export interface Task {
   readonly queue?: readonly Queued[];
   /** Messages given to the engine, until the turn they are for has ended. One its agent never got still has to run. */
   readonly sent?: readonly Sent[];
+  /** What T3 called messages that Codex never took and that were given to it again under another name. */
+  readonly replaced?: readonly string[];
 }
 
 export interface Sent {
@@ -56,6 +58,8 @@ export interface Sent {
   readonly turnId: string;
   readonly text: string;
   readonly commandId?: string;
+  /** The turns it had before, any of which he may have been told of. */
+  readonly from?: readonly string[];
   /** He stopped it, so it never runs. */
   readonly over?: true;
 }
@@ -67,6 +71,8 @@ export interface Queued {
   readonly text: string;
   /** What T3 already calls it, when it was first meant for an earlier turn. */
   readonly messageId?: string;
+  /** The turns it had before, any of which he may have been told of. */
+  readonly from?: readonly string[];
 }
 
 /** An agent that a task's agent started. */

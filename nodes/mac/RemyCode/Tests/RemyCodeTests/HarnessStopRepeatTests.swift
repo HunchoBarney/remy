@@ -260,28 +260,134 @@ private func aStopWhoseHelperIsLostNeverReachesWhatTheNextOneBrings(_ kind: Kind
     }
 }
 
-@Test(arguments: ["removeWorkspace", "forget"])
-func takingATaskAwayIsNotRepeatedOnceItWorkedAgain(_ command: String) async throws {
-    for new in [false, true] {
-        let stage = try await Stage()
-        let id = stage.task.id, method = command == "forget" ? "thread.forget" : "workspace.remove", held = Held()
-        try await stage.end()
-        held.hold(stage.helper, method)
-        let pressed = Task { [sessions = stage.sessions] in
-            try await sessions.run(command == "forget" ? ["type": command, "threadId": id] : ["type": command, "threadId": id, "discard": true])
+private enum Delete: CaseIterable {
+    case remove, discard, forget
+    var method: String { self == .forget ? "thread.forget" : "workspace.remove" }
+    func command(_ id: String) -> Fields {
+        switch self {
+        case .remove: ["type": "removeWorkspace", "threadId": id]
+        case .discard: ["type": "removeWorkspace", "threadId": id, "discard": true]
+        case .forget: ["type": "forget", "threadId": id]
         }
-        try await eventually { held.ids.count == 1 }
-        if new {
-            try await stage.next()
-            try await stage.end()
-        }
-        stage.helper.on(method, nil)
-        await stage.expire(held.ids[0])
-        if new { await #expect(throws: CodeError.stale) { try await pressed.value } } else { _ = try await pressed.value }
-        #expect(stage.helper.calls(method).count == (new ? 1 : 2))
-        #expect((await stage.sessions.snapshot.thread(id) != nil) == (new || command != "forget"))
-        await stage.finish("\(command), new: \(new)")
     }
+}
+/// How the answer to a delete is lost.
+private enum Lost: CaseIterable { case time, helper }
+
+extension Stage {
+    /// Presses a delete on a task that is over, lets this happen, and loses the answer.
+    fileprivate func lose(_ delete: Delete, _ lost: Lost, ended: Bool = false, _ meanwhile: () async throws -> Void) async throws -> Result<Void, any Error> {
+        if !ended { try await end() }
+        let held = Held()
+        held.hold(helper, delete.method)
+        let pressed = Task { [sessions, id = task.id] in _ = try await sessions.run(delete.command(id)) }
+        try await eventually { held.ids.count == 1 }
+        try await meanwhile()
+        helper.on(delete.method, nil)
+        if lost == .time { await expire(held.ids[0]) } else { helper.crash() }
+        return await pressed.result
+    }
+}
+
+@Test(arguments: Delete.allCases, New.allCases)
+private func whatDeletesIsNeverSentTwice(_ delete: Delete, _ new: New) async throws {
+    for lost in Lost.allCases {
+        let comment: Comment = "\(delete), lost: \(lost), new: \(new)"
+        let stage = try await Stage(), id = stage.task.id
+        let result = try await stage.lose(delete, lost) { try await stage.begin(new) }
+        #expect(throws: CodeError.unconfirmed, comment) { try result.get() }
+        #expect(stage.trial.world.calls(delete.method).count == 1, comment)
+        let thread = await stage.sessions.snapshot.thread(id)
+        #expect(thread != nil && thread?.workspaceMissing == nil && thread?.busy == nil, comment)
+        if lost == .time { await stage.untouched(new, comment) }
+
+        // Pressed again, it is a new question about what is there now.
+        if new == .nothing {
+            try await stage.sessions.run(delete.command(id))
+            #expect(stage.trial.world.calls(delete.method).count == 2, comment)
+        }
+        await stage.finish(comment)
+    }
+}
+
+@Test(arguments: Delete.allCases)
+private func aDeleteWhoseAnswerWasLostIsDoneOnceTheHelperSaysItIsGone(_ delete: Delete) async throws {
+    enum Says: CaseIterable { case gone, more, nothing }
+    for lost in Lost.allCases {
+        for says in Says.allCases {
+            let comment: Comment = "\(delete), lost: \(lost), the list: \(says)"
+            let stage = try await Stage(), id = stage.task.id, world = stage.trial.world
+            let result = try await stage.lose(delete, lost) {
+                if delete == .forget { world.forget(stage.task.thread) } else { world.record(stage.task.thread, ["workspaceMissing": true]) }
+                if says == .more {
+                    world.record("other", ["status": "completed"])
+                    world.listed = 0
+                }
+                if says == .nothing {
+                    func refuse(_ helper: FakeHarness) { helper.on("thread.list") { helper, id, _ in helper.error(id, "busy") } }
+                    refuse(stage.helper)
+                    world.prepare = refuse
+                }
+            }
+            if says == .gone { _ = try result.get() } else { #expect(throws: CodeError.unconfirmed, comment) { try result.get() } }
+            #expect(world.calls(delete.method).count == 1, comment)
+            let thread = await stage.sessions.snapshot.thread(id)
+            if delete == .forget {
+                #expect((thread == nil) == (says == .gone), comment)
+            } else {
+                #expect(thread?.workspaceMissing == (says == .gone ? true : nil), comment)
+            }
+            #expect(await stage.sessions.close(), comment)
+            stage.trial.remove()
+        }
+    }
+}
+
+// He moved the folder away and put another project in its place, so its tasks belong to a project no folder has now.
+
+@Test(arguments: Delete.allCases)
+private func aDeleteOnATaskOfTheProjectBeforeIsNotTakenAsDone(_ delete: Delete) async throws {
+    for lost in Lost.allCases {
+        for (gone, more) in [(false, false), (false, true), (true, false)] {
+            let comment: Comment = "\(delete), lost: \(lost), gone: \(gone), more: \(more)"
+            let stage = try await Stage(), id = stage.task.id, world = stage.trial.world
+            try await stage.end()
+            world.add(project: stage.trial.project.path, id: "p2")
+            stage.helper.exitIdle()
+            while await stage.sessions.current != nil { try await Task.sleep(for: .milliseconds(5)) }
+            try await stage.sessions.run(["type": "wake"])
+            #expect(await stage.sessions.snapshot.folders.first?.project?.projectId == "p2", comment)
+            let result = try await stage.lose(delete, lost, ended: true) {
+                if gone, delete == .forget { world.forget(stage.task.thread) }
+                if gone, delete != .forget { world.record(stage.task.thread, ["workspaceMissing": true]) }
+                if more { world.listed = 0 }
+            }
+            if gone { _ = try result.get() } else { #expect(throws: CodeError.unconfirmed, comment) { try result.get() } }
+            #expect(world.calls(delete.method).count == 1, comment)
+            let thread = await stage.sessions.snapshot.thread(id)
+            #expect((thread == nil) == (gone && delete == .forget), comment)
+            #expect(thread?.workspaceMissing == (gone && delete != .forget ? true : nil), comment)
+            #expect(await stage.sessions.close(), comment)
+            stage.trial.remove()
+        }
+    }
+}
+
+@Test func aStopOnATaskOfTheProjectBeforeIsNotTakenAsDone() async throws {
+    let stage = try await Stage()
+    try await stage.agent("agent", "running")
+    stage.trial.world.add(project: stage.trial.project.path, id: "p2")
+    try await stage.sessions.run(["type": "chooseFolder"])
+    stage.hold()
+    let pressed = try await stage.press(.everything)
+    try await stage.end()
+    try await stage.next()
+    stage.obey()
+    await stage.expire(stage.asked.ids[0])
+    #expect(await pressed.value == false)
+    #expect(stage.sent == 1)
+    #expect(await stage.sessions.snapshot.thread("agent")?.status != .interrupted, "it still runs")
+    await stage.finish("a later Stop takes it all")
 }
 
 @Test func onlyHisLatestChoiceAboutWatchingIsSentAgain() async throws {

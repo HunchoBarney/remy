@@ -2,10 +2,11 @@ import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentT
 import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
-import { BookUser, Bot, CalendarDays, CodeXml, Inbox, ListChecks, History, House, MessageCircle, MonitorSmartphone, NotebookText, PanelLeft, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
+import { BookUser, Bot, CalendarDays, CodeXml, Inbox, ListChecks, History, House, Mail, MessageCircle, MonitorSmartphone, NotebookText, PanelLeft, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
 import { Rolling } from "@/components/number"
 import { Button } from "@/components/ui/button"
 import { ContactSearch } from "@/components/contact-search"
+import { MailSearch } from "@/components/mail-search"
 import { PaletteGroup } from "@/components/palette-group"
 import { Kbd } from "@/components/ui/kbd"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
@@ -30,12 +31,14 @@ import { codeClient } from "@/bridge/code"
 import { acknowledgeNativeView } from "@/bridge/native"
 import type { Turn } from "@/bridge/types"
 import { openDetail } from "@/lib/detail"
+import { MAIL_CAPABILITY, MAIL_EVENT } from "@/lib/mail"
 import { matchingNotes, noteTitle, useNotebook } from "@/bridge/notes"
 
 /** First paint is Home and this frame. Everything else loads right after it, in this order, so opening one never waits. */
 const ChatView = retryableLazy<{ openCode: () => void; target?: { id: string } }>(() => import("@/views/chat").then((m) => ({ default: m.Chat })))
 const DetailHost = later(() => import("@/components/details").then((m) => m.DetailHost))
 const InboxView = retryableLazy<{ onChat: () => void }>(() => import("@/views/inbox").then((m) => ({ default: m.Inbox })))
+const MailPage = retryableLazy<object>(() => import("@/views/mail").then((m) => ({ default: m.MailPage })))
 const CalendarView = retryableLazy<object>(() => import("@/views/calendar").then((m) => ({ default: m.CalendarView })))
 const Tasks = retryableLazy<object>(() => import("@/views/tasks").then((m) => ({ default: m.Tasks })))
 const notes = Object.values(import.meta.glob<{ NotesView: ComponentType<{ openCode?: () => void; target?: { id: string } }> }>("./views/notes.tsx")).at(0)
@@ -52,9 +55,9 @@ const SettingsView = retryableLazy<{ section?: SettingsSection; go: (view: View)
 const PlanEvents = later(() => import("@/components/plan-sheet").then((m) => m.PlanEvents))
 const FeedbackDialog = later(() => import("@/components/feedback").then((m) => m.FeedbackDialog))
 
-export type View = "home" | "calendar" | "tasks" | "inbox" | "chat" | "code" | "bots" | "contacts" | "devices" | "memory" | "activity" | "settings"
+export type View = "home" | "calendar" | "tasks" | "inbox" | "mail" | "chat" | "code" | "bots" | "contacts" | "devices" | "memory" | "activity" | "settings"
 
-const nav: { view: View; label: string; icon: LucideIcon }[] = [
+const today: { view: View; label: string; icon: LucideIcon }[] = [
   { view: "home", label: "Home", icon: House },
   { view: "chat", label: "Chat", icon: MessageCircle },
   { view: "code", label: "Code", icon: CodeXml },
@@ -68,6 +71,11 @@ const nav: { view: View; label: string; icon: LucideIcon }[] = [
   { view: "devices", label: "Devices", icon: MonitorSmartphone },
   { view: "settings", label: "Settings", icon: Settings2 },
 ]
+
+const inboxEntry = today.find(({ view }) => view === "inbox")!
+/** Once the brain offers Mail it takes Inbox's place. Inbox, with what isn't email, stays a step from Home and in search. */
+const withMail = today.map((entry) => entry === inboxEntry ? { view: "mail" as const, label: "Mail", icon: Mail } : entry)
+const useNav = () => useRemyState().features.includes(MAIL_CAPABILITY) ? withMail : today
 
 function Unavailable({ name, back }: { name: string; back: () => void }) {
   return (
@@ -145,6 +153,7 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
   const client = useClient()
   const state = useRemyState()
   const { confirms, stale } = state
+  const nav = useNav()
   const m = useMotions(Boolean(useReducedMotionConfig()))
   const inbox = inboxItems(state)
   const decisions = confirms.length + inbox.suggestions.filter((s) => s.kind !== "brief").length
@@ -165,7 +174,7 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
       </div>
       <nav className="flex min-h-0 flex-col gap-0.5 overflow-y-auto px-2" aria-label="Sections">
         {nav.map(({ view: v, label: name, icon: Icon }, i) => {
-          const count = v === "inbox" ? decisions : 0
+          const count = v === (nav === withMail ? "home" : "inbox") ? decisions : 0
           const shortcut = i < 9 ? `⌘${i + 1}` : ""
           const item = (
             <button
@@ -204,7 +213,7 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
   )
 }
 
-const titles = Object.fromEntries(nav.map(({ view, label }) => [view, label]))
+const titles = Object.fromEntries([...today, ...withMail].map(({ view, label }) => [view, label]))
 
 function NoteResults({ query, select }: { query: string; select: (id: string) => void }) {
   const { notes } = useNotebook()
@@ -218,18 +227,27 @@ function NoteResults({ query, select }: { query: string; select: (id: string) =>
 export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: ReactNode }) {
   const client = useClient()
   const { learning, link, quick, settings, paused, facts, turns, feed, stale, appOnly, homeGeneration } = useRemyState()
+  const nav = useNav()
+  const mail = nav === withMail
   const { resolvedTheme, setTheme } = useTheme()
   const [view, setView] = useState<View>(() => !native && new URLSearchParams(location.search).get("gallery") === "notes" ? "memory" : "home")
   const [memoryTarget, setMemoryTarget] = useState<{ tab?: "notes"; id: string; query?: string }>()
   useEffect(() => {
     const lookup = (event: Event) => {
       event.preventDefault()
-      setMemoryTarget({ tab: "notes", id: "", query: (event as CustomEvent<string>).detail })
+      const { detail } = event as CustomEvent<string | { id: string } | { fact: string }>
+      setMemoryTarget(typeof detail === "string" ? { tab: "notes", id: "", query: detail } : "fact" in detail ? { id: detail.fact } : { tab: "notes", id: detail.id })
       setView("memory")
     }
     window.addEventListener("remy:find-note", lookup)
     return () => window.removeEventListener("remy:find-note", lookup)
   }, [])
+  useEffect(() => {
+    if (!mail) return
+    const show = () => setView("mail")
+    window.addEventListener(MAIL_EVENT, show)
+    return () => window.removeEventListener(MAIL_EVENT, show)
+  }, [mail])
   const [nativeViewRevision, setNativeViewRevision] = useState<number>()
   const sidebar = useSidebar()
   const [settingsOpen, setSettingsOpen] = useState<{ section?: SettingsSection; n: number }>({ n: 0 })
@@ -284,14 +302,14 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
       const { detail } = event as CustomEvent<{ type: "navigate"; view: View; section?: string; offer?: string; revision?: number }>
       if (detail?.type !== "navigate") return
       if (detail.view === "settings") openSettings(detail.section as SettingsSection | undefined)
-      else if (nav.some(item => item.view === detail.view)) setView(detail.view)
+      else if (detail.view === "inbox" || nav.some(item => item.view === detail.view)) setView(detail.view)
       else return
       if (detail.view === "home" && typeof detail.offer === "string") openDetail({ kind: "suggestion", id: detail.offer })
       setNativeViewRevision(detail.revision)
     }
     window.addEventListener("remy:navigate", navigate)
     return () => window.removeEventListener("remy:navigate", navigate)
-  }, [native])
+  }, [native, nav])
 
   useLayoutEffect(() => {
     if (native) acknowledgeNativeView(view, nativeViewRevision)
@@ -313,7 +331,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [sidebar, palette])
+  }, [sidebar, palette, nav])
 
   useMailCheck()
 
@@ -347,7 +365,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
       if (matches(turn.text)) conversations.set(turn.conversation, turn)
     }
   }
-  const threads = needle && stale.feed === undefined ? feed.filter((item) =>
+  const threads = needle && stale.feed === undefined ? feed.filter((item) => !(item.kind === "reply" && (item.app === "gmail" || item.app === "outlook"))).filter((item) =>
     matches(item.title) || matches(item.from?.name) || matches(item.snippet) || item.thread?.some((message) => matches(message.text))
   ) : []
   const openCode = () => setView("code")
@@ -388,7 +406,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
             <div
               key={view}
               ref={viewSlot}
-              className={cn("@container/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
+              className={cn("@container/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "mail" ? "overflow-hidden" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
               <ViewBoundary onRetry={holdFocus} onLoaded={landFocus}>
               {view === "home" && <Home preview={native ? undefined : dayPreview} go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
@@ -396,6 +414,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
               {view === "tasks" && <Suspense><Tasks /></Suspense>}
               {view === "inbox" && <Suspense><InboxView onChat={() => setView("chat")} /></Suspense>}
               {view === "chat" && <Suspense><ChatView openCode={openCode} target={chatTarget} /></Suspense>}
+              {view === "mail" && (mail ? <Suspense><MailPage /></Suspense> : unavailable)}
               {view === "code" && <Suspense>{Code ? <Code /> : unavailable}</Suspense>}
               {view === "bots" && <Suspense>{Bots ? <Bots openCode={openCode} openChat={() => setView("chat")} /> : unavailable}</Suspense>}
               {view === "contacts" && <Suspense>{Contacts ? <Contacts /> : unavailable}</Suspense>}
@@ -411,12 +430,13 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
       <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
 
-      <CommandDialog open={palette} onOpenChange={setPalette} title="Search Remy" description="Search memory, conversations and Inbox, or run an action">
+      <CommandDialog open={palette} onOpenChange={setPalette} title="Search Remy" description="Search mail, memory, conversations and Inbox, or run an action">
         <Command filter={(value, search, keywords) => (keywords?.length ? 1 : value.startsWith("ask ") ? 0.01 : value.toLowerCase().includes(search.trim().toLowerCase()) ? 0.5 : 0)}>
         <CommandInput placeholder="Search or ask Remy…" value={query} onValueChange={setQuery} />
         <CommandList className="max-h-[min(320px,55vh)]">
           <CommandEmpty>No matches.</CommandEmpty>
           {query.trim() && <ContactSearch query={query} openContacts={contacts && ((id) => run(() => { client.contacts.select(id); setView(contacts.view) }))} />}
+          {palette && <MailSearch query={query} run={run} />}
           <PaletteGroup heading="Memory" items={memories}>
             {(fact) => (
               <CommandItem key={fact.id} value={`fact:${fact.id}`} keywords={[fact.text]} onSelect={() => run(() => { setMemoryTarget({ id: fact.id }); setView("memory") })}>
@@ -448,6 +468,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
                 <Icon /> {label} {i < 9 && <CommandShortcut>⌘{i + 1}</CommandShortcut>}
               </CommandItem>
             ))}
+            {mail && <CommandItem value="Inbox" onSelect={() => run(() => setView("inbox"))}><Inbox /> Inbox</CommandItem>}
           </CommandGroup>
           {quick.length > 0 && (
             <CommandGroup heading="You ask often">

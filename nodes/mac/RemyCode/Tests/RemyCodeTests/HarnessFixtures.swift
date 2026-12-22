@@ -53,6 +53,9 @@ final class HarnessWorld: @unchecked Sendable {
         }
     }
 
+    /// The helper has it no more.
+    func forget(_ id: String) { sync { records.removeAll { $0["threadId"] as? String == id } } }
+
     func say(_ thread: String, _ kind: String, _ text: String) {
         sync { items[thread, default: []].append(["id": "i\(next("n"))", "at": "2026-12-21T10:00:00.000Z", "kind": kind, "text": text]) }
     }

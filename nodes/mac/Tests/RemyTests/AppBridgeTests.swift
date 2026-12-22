@@ -168,6 +168,89 @@ final class AppBridgeTests: XCTestCase {
         XCTAssertEqual(relayed[0]["command"] as? NSDictionary, ["op": "run.stop", "all": true])
     }
 
+    func testTalkingWithTheWindowClosedStartsANewConversationEachTime() {
+        var relayed: [[String: Any]] = []
+        let home = HomeLink(brain: BrainLink(), forward: { message, _ in relayed.append(message) })
+        home.show(AppVoice.Shown(phase: .listening))
+        home.show(AppVoice.Shown())
+        XCTAssertTrue(relayed.isEmpty, "nothing to tell a brain without shared work")
+        home.fromBrain(.object(["type": .string("features"), "types": .array([.string(BrainLink.coreCapability)])]))
+        for _ in 0..<2 {
+            home.show(AppVoice.Shown(phase: .listening))
+            home.show(AppVoice.Shown(phase: .thinking))
+            home.show(AppVoice.Shown(phase: .listening, partial: "And then"))
+            home.show(AppVoice.Shown())
+        }
+        XCTAssertEqual(relayed.map { $0["type"] as? String }, ["core.watch", "core.watch"])
+        XCTAssertTrue(relayed.allSatisfy { $0["talk"] is NSNull && ($0["logs"] as? [String]) == [] })
+        relayed = []
+        home.window.onMessage?(["type": "core.watch", "id": "1", "logs": [String](), "talk": "thr_1"])
+        home.show(AppVoice.Shown(phase: .listening))
+        home.show(AppVoice.Shown())
+        XCTAssertEqual(relayed.compactMap { $0["id"] as? String }, ["1"], "a page that said where his words go says it again itself")
+        home.window.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        home.show(AppVoice.Shown(phase: .listening))
+        XCTAssertTrue(relayed.last?["talk"] is NSNull)
+    }
+
+    func testWordsHeldThroughADropGoWhereHeWasLookingWhenHeSaidThem() {
+        let brain = BrainLink()
+        brain.offerVoice = true
+        let home = HomeLink(brain: brain)
+        var sent: [[String: Any]] = []
+        brain.frames = { sent.append($0) }
+        brain.onHome = { home.fromBrain($0) }
+        brain.onConnected = { home.connected($0) }
+        brain.onSpoken = { home.spoke(id: $0, as: $1) }
+        let types = ["app-only.v1", AppVoice.capability, BrainLink.coreCapability, BrainLink.receiptsCapability, BrainLink.pipelineCapability]
+        func connect() {
+            brain.handle(.object(["type": .string("ready")]))
+            brain.handle(.object(["type": .string("features"), "types": .array(types.map(JSONValue.string))]))
+        }
+        func look(_ id: String, _ thread: String) {
+            home.window.onMessage?(["type": "core.watch", "id": id, "logs": [String](), "talk": thread])
+        }
+        func say(_ id: String) {
+            home.requested(id: id, text: id)
+            brain.request(id: id, text: id, speech: .final(quiet: true, confirmation: nil))
+        }
+        connect()
+        look("1", "thr_a")
+        home.show(AppVoice.Shown(phase: .listening))
+        brain.disconnect(message: "lost", closeSocket: false, reconnecting: true)
+        say("still here")
+        look("2", "thr_b")
+        say("the first there")
+        say("the second there")
+        look("3", "thr_c")
+        say("and here")
+        sent = []
+        connect()
+        XCTAssertEqual(sent.compactMap { $0["talk"] as? String ?? $0["text"] as? String },
+                       ["still here", "thr_b", "the first there", "the second there", "thr_c", "and here"])
+        sent = []
+        look("4", "thr_c")
+        say("now")
+        XCTAssertEqual(sent.compactMap { $0["talk"] as? String ?? $0["text"] as? String }, ["thr_c", "now"])
+    }
+
+    func testAPageHearsWhatHeAskedForInThisTalkOnly() {
+        let home = HomeLink(brain: BrainLink())
+        home.requested(id: "typed", text: "Before")
+        home.show(AppVoice.Shown(phase: .listening))
+        home.requested(id: "a", text: "What's on tomorrow?")
+        home.spoke(id: "a", as: "r1")
+        home.spoke(id: "typed", as: "r0")
+        XCTAssertEqual(home.said, ["r1"])
+        home.show(AppVoice.Shown(phase: .thinking))
+        home.show(AppVoice.Shown())
+        XCTAssertEqual(home.said, ["r1"])
+        home.show(AppVoice.Shown(phase: .listening))
+        XCTAssertEqual(home.said, [])
+        home.spoke(id: "a", as: "r1")
+        XCTAssertEqual(home.said, [], "words held back until the next talk aren't part of it")
+    }
+
     func testUnacknowledgedReconnectCanCheckReceiptsButCannotReplayThem() throws {
         for state in ["reserved", "unsent"] {
             let brain = BrainLink()
@@ -211,6 +294,208 @@ final class AppBridgeTests: XCTestCase {
             home.window.onMessage?(["type": "confirm.answer", "id": id, "yes": true])
         }
         XCTAssertEqual(answers, ["a"])
+    }
+
+    /// Home with a live connection, what it sent, and what the page was shown about cards.
+    @MainActor private final class Cards {
+        let brain = BrainLink()
+        var answers: [(yes: Bool, request: String, failed: () -> Void)] = []
+        var shown: [String] = []
+        /// Whether an answer fails before Home hands it over.
+        var unsendable = false
+        private(set) var home: HomeLink!
+
+        init() {
+            brain.handle(.object(["type": .string("ready")]))
+            home = HomeLink(brain: brain, forward: { [unowned self] message, failed in
+                guard message["type"] as? String == "confirm.answer" else { return }
+                if unsendable { return failed() }
+                answers.append((message["yes"] as? Bool == true, message["request"] as? String ?? "", failed))
+            })
+            home.showCard = { [unowned self] in shown.append($0["error"] as? String ?? $0["type"] as? String ?? "") }
+        }
+
+        func ask(_ id: String, _ fields: [String: JSONValue], for seconds: Double = 60) {
+            let card: [String: JSONValue] = ["type": .string("confirm"), "id": .string(id), "prompt": .string("Gmail: send email. Should I go ahead?"),
+                                             "expires_at": .number(Date.now.addingTimeInterval(seconds).timeIntervalSince1970 * 1000)]
+            home.fromBrain(.object(card.merging(fields) { $1 }))
+        }
+        func tap(_ id: String, yes: Bool = true) { home.window.onMessage?(["type": "confirm.answer", "id": id, "yes": yes]) }
+        func stop(_ run: String? = nil) {
+            var message = ["type": "stop", "id": "stop"]
+            message["run"] = run
+            home.window.onMessage?(message)
+        }
+        func drop() {
+            home.connected(false)
+            home.connected(true)
+        }
+    }
+    private static let gmail: [String: JSONValue] = ["kind": .string("send"), "app": .string("Gmail")]
+    private static let alreadySent = "Your answer to that was already sent. Check whether it went through before asking again."
+
+    /// The brain takes a connected app's send down before it runs, so one it sends again was never answered.
+    func testALostYesToAGmailSendCanBeTappedAgainAndSendsOnce() {
+        let cards = Cards()
+        cards.ask("mail", Self.gmail)
+        cards.tap("mail")
+        cards.tap("mail")
+        cards.ask("mail", Self.gmail)
+        cards.tap("mail")
+        XCTAssertEqual(cards.answers.count, 1, "on its way")
+        XCTAssertEqual(cards.shown.last, Self.alreadySent)
+        cards.drop()
+        cards.tap("mail")
+        XCTAssertEqual(cards.answers.count, 1, "only the brain knows whether it arrived")
+        cards.ask("mail", Self.gmail)
+        XCTAssertEqual(cards.shown.last, "confirm")
+        cards.tap("mail")
+        XCTAssertEqual(cards.answers.map(\.yes), [true, true])
+        XCTAssertNotEqual(cards.answers.first?.request, cards.answers.last?.request)
+        cards.drop()
+        cards.home.fromBrain(.object(["type": .string("confirm.cleared"), "id": .string("mail"), "outcome": .string("yes")]))
+        cards.ask("mail", Self.gmail)
+        cards.answers.last?.failed()
+        cards.tap("mail")
+        XCTAssertEqual(cards.answers.count, 2, "used")
+    }
+
+    func testAFailedSendBringsAGmailCardBackAndAnOldFailureUndoesNothing() {
+        let cards = Cards()
+        cards.ask("mail", Self.gmail)
+        cards.tap("mail")
+        let lost = cards.answers.last?.failed
+        lost?()
+        XCTAssertEqual(cards.shown.last, "confirm")
+        cards.tap("mail", yes: false)
+        lost?()
+        cards.ask("mail", Self.gmail)
+        cards.tap("mail")
+        XCTAssertEqual(cards.answers.map(\.yes), [true, false], "his no stands, whatever became of the older yes")
+        cards.home.fromBrain(.object(["type": .string("confirm.cleared"), "id": .string("mail"), "outcome": .string("no")]))
+        lost?()
+        cards.ask("mail", Self.gmail)
+        cards.tap("mail")
+        XCTAssertEqual(cards.answers.count, 2)
+    }
+
+    /// The brain can send these again while the first answer is still at work.
+    func testAnAnsweredMacStepOrCleanupStaysClosedAfterADrop() {
+        let rows: JSONValue = .array([.object(["label": .string("Shop"), "count": .number(9)])])
+        let kinds: [[String: JSONValue]] = [
+            ["kind": .string("send"), "app": .string("Mail"), "question": .string("token")],
+            ["kind": .string("delete"), "app": .string("Calendar"), "question": .string("token"), "run": .string("rr_1")],
+            ["kind": .string("other"), "app": .string("Gmail"), "breakdown": rows],
+            ["kind": .string("other"), "app": .string("Gmail")],
+            ["kind": .string("other")], [:],
+        ]
+        for fields in kinds {
+            for yes in [true, false] {
+                let cards = Cards()
+                cards.ask("card", fields)
+                cards.tap("card", yes: yes)
+                cards.drop()
+                cards.ask("card", fields)
+                XCTAssertEqual(cards.shown.last, Self.alreadySent)
+                cards.tap("card", yes: !yes)
+                cards.tap("card")
+                XCTAssertEqual(cards.answers.map(\.yes), [yes], "\(fields)")
+
+                let failed = Cards()
+                failed.ask("card", fields)
+                failed.tap("card", yes: yes)
+                failed.answers.last?.failed()
+                XCTAssertEqual(failed.shown.last, Self.alreadySent, "it may have arrived")
+                failed.tap("card")
+                XCTAssertEqual(failed.answers.count, 1)
+
+                let unsent = Cards()
+                unsent.ask("card", fields)
+                unsent.unsendable = true
+                unsent.tap("card", yes: yes)
+                unsent.unsendable = false
+                unsent.tap("card", yes: yes)
+                XCTAssertEqual(unsent.answers.count, 1, "the first never left this Mac")
+            }
+        }
+    }
+
+    func testStopRetiresTheCardsOfWhatItStoppedAndNoOther() {
+        let reply = "Gmail: send email. Should I go ahead?"
+        for (stopped, retired) in [(nil, true), ("mine", true), ("other", false)] as [(String?, Bool)] {
+            let answered = Cards()
+            answered.ask("mail", Self.gmail)
+            answered.home.replied(id: "mine", text: reply, state: "confirm")
+            answered.tap("mail")
+            answered.stop(stopped)
+            answered.answers.last?.failed()
+            answered.tap("mail")
+            XCTAssertEqual(answered.answers.count, retired ? 1 : 2, "\(stopped ?? "all"), in the gap before the failure")
+
+            let offline = Cards()
+            offline.ask("mail", Self.gmail)
+            offline.home.replied(id: "mine", text: reply, state: "confirm")
+            offline.home.connected(false)
+            offline.stop(stopped)
+            offline.home.connected(true)
+            offline.ask("mail", Self.gmail)
+            offline.tap("mail")
+            XCTAssertEqual(offline.answers.count, retired ? 0 : 1, "\(stopped ?? "all"), before the Stop reached the brain")
+        }
+        let named = Cards()
+        named.ask("step", ["kind": .string("send"), "question": .string("token"), "run": .string("mine")])
+        named.stop("mine")
+        named.ask("step", ["kind": .string("send"), "question": .string("token"), "run": .string("mine")])
+        named.tap("step")
+        XCTAssertEqual(named.answers.count, 0, "a card that names its run")
+        let step = Cards()
+        step.ask("step", ["kind": .string("send"), "question": .string("token"), "prompt": .string("Send it to Sam?")])
+        step.home.replied(id: "mine", text: "Send it to Sam. Tap Approve on the Mac to continue.", state: "confirm")
+        step.stop("mine")
+        step.ask("step", ["kind": .string("send"), "question": .string("token"), "prompt": .string("Send it to Sam?")])
+        step.tap("step")
+        XCTAssertEqual(step.answers.count, 0, "a step on this Mac")
+    }
+
+    /// Without request receipts a card doesn't say whose it is until its reply comes, right behind it.
+    func testStoppingARequestBeforeItsReplyRetiresItsCard() {
+        for answered in [false, true] {
+            for replied in [false, true] {
+                let cards = Cards()
+                cards.home.requested(id: "mine", text: "Email Ada")
+                cards.ask("mail", Self.gmail)
+                if answered { cards.tap("mail") }
+                cards.stop("mine")
+                if replied { cards.home.replied(id: "mine", text: "Gmail: send email. Should I go ahead?", state: "confirm") }
+                cards.drop()
+                cards.ask("mail", Self.gmail)
+                cards.tap("mail")
+                XCTAssertEqual(cards.answers.count, answered ? 1 : 0)
+            }
+        }
+    }
+
+    /// The brain counts messages before it looks at them, so this one refusal says the answer was never read.
+    func testOnlyTheRateLimitUnlocksAnAnsweredCard() {
+        for fields in [Self.gmail, ["kind": .string("send"), "question": .string("token")]] {
+            for (error, unlocked) in [("Too many requests at once. Try again in a moment.", true), ("tap_required", false), ("Something went wrong.", false)] {
+                let cards = Cards()
+                cards.ask("card", fields)
+                cards.tap("card")
+                cards.home.fromBrain(.object(["type": .string("error"), "id": .string("card"), "error": .string(error)]))
+                cards.tap("card")
+                XCTAssertEqual(cards.answers.count, unlocked ? 2 : 1, error)
+            }
+        }
+    }
+
+    func testALateFailureNeverShowsAnExpiredCard() async throws {
+        let cards = Cards()
+        cards.ask("mail", Self.gmail, for: 0.2)
+        cards.tap("mail")
+        try await Task.sleep(for: .milliseconds(300))
+        cards.answers.last?.failed()
+        XCTAssertEqual(cards.shown, ["confirm", "confirm.cleared"])
     }
 
     func testClosingDeviceSetupRetiresMintAndTVSearch() throws {

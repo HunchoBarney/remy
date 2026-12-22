@@ -463,7 +463,8 @@ describe("Code with the harness: day to day", () => {
     }
     await c.choose(folder)
   }
-  const begun = (words) => JSON.stringify(c.rig.mac.code.codexFrames().filter(({ frame }) => frame?.method === "turn/start")).includes(words)
+  /** How many turns Codex was given with these words. */
+  const begun = (words) => c.rig.mac.code.codexFrames().filter(({ direction, frame }) => direction === "in" && frame.method === "turn/start" && JSON.stringify(frame.params.input).includes(words)).length
 
   for (const [ends, end] of [["crashed", () => c.rig.mac.code.kill("bridge")], ["was quit", () => {}]]) test("a task goes on by itself when Remy " + ends + " before its folder was ready", async () => {
     const words = "Explain the docs slowly, first try " + (ends === "crashed" ? "one" : "two")
@@ -520,6 +521,42 @@ describe("Code with the harness: day to day", () => {
     await kept.click()
     await c.finish()
     await c.until("Its conversation", async () => /Explain the seed script slowly[^]*Code stopped while this task was running/.test(await c.log()))
+  })
+
+  /** Codex reads what is said into a turn before its next step, so not while it writes its answer. */
+  const sayUnread = async (task, words) => {
+    await c.start(task)
+    await c.until("Codex answering", async () => ANSWER.test(await c.log()))
+    await c.message().fill(words)
+    await c.message().press("Enter")
+    await c.until("His message", async () => (await c.log()).includes(words))
+  }
+
+  test("a message Codex hadn't read when Remy was quit runs once after that, and shows once", async () => {
+    const words = "Describe the backup script too"
+    await sayUnread("Explain the license slowly", words)
+    assert.equal(begun(words), 0)
+    await c.restart()
+    await c.list().getByRole("button", { name: /^Explain the license slowly/ }).click()
+    await c.until("Codex being given it", () => begun(words))
+    await c.until("Its turn ending", async () => /^Done$/m.test(await c.status()))
+    await c.until("His message", async () => (await c.log()).includes(words))
+    await c.me.page.waitForTimeout(3_000)
+    assert.equal(begun(words), 1)
+    assert.equal((await c.log()).split(words).length - 1, 1)
+  })
+
+  test("Stop is confirmed although Code's engine crashes with it, and the task goes on after that", async () => {
+    const words = "Describe the release script too"
+    await sayUnread("Explain the tests slowly", words)
+    await c.button("Stop").click()
+    await c.rig.mac.code.kill("t3")
+    await c.until("Stop", async () => /^Stopped$/m.test(await c.status()))
+    await c.say("Describe the router instead")
+    await c.finish()
+    assert.match(await c.status(), /^Done$/m)
+    assert.doesNotMatch(await c.text(), /not confirmed/i)
+    assert.equal(begun(words), 0, "Codex was given a message he stopped")
   })
 
   test("a command outside the sandbox waits for one yes", async () => {

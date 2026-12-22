@@ -195,8 +195,7 @@ extension HarnessSessions {
     /// It wasn't sent, or not again, so nobody answers for it: what is left of what he pressed it for is what the helper lists.
     private func look(_ pressed: Pressed, whole: Bool) async -> Bool {
         let id = pressed.id
-        guard let helper = current, let key = lives[id]?.thread, let folder = position(id).map({ snapshot.threads[$0].folderId }),
-              let all = try? await helper.threads(project: store.folder(folder)?.projectId) else { return answered(pressed, nil, whole: whole) }
+        guard let helper = current, let key = lives[id]?.thread, let all = try? await helper.threads() else { return answered(pressed, nil, whole: whole) }
         func record(_ thread: String) -> HarnessRecord? { all.threads.first { $0.threadId == thread } }
         guard let own = record(key) else { return answered(pressed, all.more ? nil : .init(stopped: true, unconfirmed: []), whole: whole) }
         let running = own.status.page.active ? own.turnId : nil

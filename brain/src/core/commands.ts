@@ -1,12 +1,12 @@
 import { z } from "zod";
 import type { CoreCommand, CoreInbound, CoreKind, CoreQuery, Run } from "../core-contract.ts";
 import { CoreError } from "./store.ts";
-import { MAX_FOLDERS, type Work } from "./work.ts";
+import { MAX_FOLDERS, MAX_WORDS, type Work } from "./work.ts";
 
 /** A request's or result's id is its run's and the runner's key for it. */
 const id = z.string().min(1).max(120);
 const line = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\p{Cc}]+$/u);
-const words = z.string().trim().min(1).max(32_000);
+const words = z.string().trim().min(1).max(MAX_WORDS);
 const expect = z.number().int().nonnegative().optional();
 const on = z.literal(true);
 const when = z.number().int().nonnegative().optional();
@@ -46,6 +46,16 @@ const imported = issue.omit({ parent: true, blocked_by: true }).extend({
   blocked_by: z.array(line(200)).max(50).optional(),
   created_at: when, updated_at: when, closed_at: when,
   comments: z.array(z.strictObject({ from: z.enum(["me", "agent", "other"]), name: line(80).optional(), text: words, at: z.number().int().nonnegative() })).max(200).optional(),
+});
+/** As another app has it, untrimmed, and longer than a thread here takes: `importThread` makes it fit. */
+const long = z.string().max(1_000_000);
+const importedThread = z.strictObject({
+  source: imported.shape.source,
+  title: long,
+  project: id.optional(),
+  issue: id.optional(),
+  created_at: z.number().int().nonnegative(),
+  messages: z.array(z.strictObject({ id: z.string().max(200).regex(/^\P{Cs}+$/u), from: z.enum(["me", "agent", "other"]).optional(), name: line(80).optional(), text: long.min(1), at: z.number().int().nonnegative() })).max(200),
 });
 const agent = z.strictObject({
   name: line(48),
@@ -99,6 +109,7 @@ export const changeSchema = (op: string) => changes.options.find((option) => opt
 const command = z.union([
   changes,
   z.strictObject({ op: z.literal("issue.import"), issues: z.array(imported).min(1).max(100) }),
+  z.strictObject({ op: z.literal("thread.import"), threads: z.array(importedThread).min(1).max(100).refine((threads) => threads.reduce((sum, { messages }) => sum + messages.length, 0) <= 1000) }),
   z.strictObject({ op: z.literal("run.stop"), run: id }),
   z.strictObject({ op: z.literal("run.stop"), thread: id }),
   z.strictObject({ op: z.literal("run.stop"), all: on }),
@@ -126,7 +137,7 @@ export const inbound = z.discriminatedUnion("type", [
 ]) satisfies z.ZodType<Exclude<CoreInbound, { type: "core.fetch" }>>;
 
 /** What a command made or touched, and the runs its Stop is still waiting for. */
-export interface Outcome { made?: string; unconfirmed?: string[]; imported?: { issue: string; new: boolean }[] }
+export interface Outcome { made?: string; unconfirmed?: string[]; imported?: { issue: string; new: boolean }[]; imported_threads?: { thread: string; new: boolean }[] }
 
 /** `run`: the agent's run that asks, when it isn't him. */
 export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | "agent" = "me"): Outcome {
@@ -150,6 +161,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
       else work.startRun(command.thread, { text: command.text });
       return { made: command.thread };
     }
+    case "thread.import": return { imported_threads: command.threads.map((thread) => work.importThread(thread)) };
     case "run.stop": {
       /** A thread's finished runs count too: what they started may still be going. */
       const runs = "run" in command ? [command.run] : ("thread" in command ? work.store.all("run", { thread: command.thread }) : work.activeRuns()).map((run) => run.id);

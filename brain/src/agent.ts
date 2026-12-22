@@ -195,7 +195,8 @@ export class Turn {
   midStep?: string;
   releasedMac?: { action: AppAction; result: NodeResult };
   recipient?: { args: Record<string, unknown>; question: string; final?: boolean };
-  canDispatch?: () => boolean;
+  /** Whether a step may still go out; `read` says it changes nothing. */
+  canDispatch?: (read?: boolean) => boolean;
   preparingConnector?: (action: AppAction) => void;
   finishApproval?: (confirmed: boolean, data?: unknown) => Promise<string | undefined>;
   outlookSource?: { content: { subject: string; from?: string; text: string }; fingerprint: string; stillLinked: () => boolean };
@@ -315,7 +316,7 @@ export class Turn {
   async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node, final = false, draftForSend?: boolean): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
     if ((this.node.appOnly || node.appOnly) && !(node === this.node && node.appTools?.includes(tool))) return { ok: false, error: "Device control is unavailable in app-only mode." };
-    if (this.mailScope?.app === "outlook" && (!this.outlookSource?.stillLinked() || this.canDispatch?.() === false || tool === "new_event")) {
+    if (this.mailScope?.app === "outlook" && (!this.outlookSource?.stillLinked() || this.canDispatch?.(true) === false || tool === "new_event")) {
       return { ok: false, error: "That Outlook action is no longer available. Nothing was changed." };
     }
     this.openItemBatch = undefined;

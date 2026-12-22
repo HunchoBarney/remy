@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, describe, test } from "node:test";
+import { afterEach, describe, test } from "node:test";
 import { agentTools, codexFrames, codexPids, descendants, isAlive, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
 import { plainRepo } from "./repos.mjs";
 
@@ -13,10 +13,11 @@ const SCENARIOS = "simple,turn_interrupt,tool_call_read_only_on_request,message_
 
 const scratches = [];
 const helpers = [];
-after(async () => {
+// Each test's engines go with it: together they take more memory than a computer has.
+afterEach(async () => {
   for (const helper of helpers) helper.child.stdin.end();
-  await Promise.all(helpers.map((helper) => helper.exited));
-  scratches.forEach(removeScratch);
+  await Promise.all(helpers.splice(0).map((helper) => helper.exited));
+  scratches.splice(0).forEach(removeScratch);
 });
 const scratch = () => {
   const run = makeScratch();
@@ -39,6 +40,11 @@ const start = async (run, args = [], options = {}) => {
 };
 const received = (run, method) => codexFrames(run).filter(({ direction, frame }) => direction === "in" && frame.method === method).map(({ frame }) => frame.params);
 const inputs = (run) => received(run, "turn/start").map(({ input }) => input.map(({ text }) => text).join(""));
+/** Codex has said that it began, and T3 has had time to hear it. */
+const underWay = async (run) => {
+  await until(() => codexFrames(run).some(({ direction, frame }) => direction === "out" && frame.method === "turn/started"), "the turn to begin");
+  await sleep(1_000);
+};
 const reached = (run, text) => until(() => inputs(run).includes(text), `${text} at Codex`);
 const until = async (ready, label) => {
   for (const end = Date.now() + 60_000; Date.now() < end; await sleep(50)) if (ready()) return;
@@ -120,6 +126,31 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     await helper.exited;
   };
 
+  test("a message the agent hadn't read when Remy was closed is shown once while it waits for a place", async () => {
+    const run = scratch();
+    let helper = await start(run);
+    const again = `${RUNS_ON} Again.`;
+    await unread(run, helper, again);
+    const { turnId, threadId } = await helper.task(RUNS_ON);
+    await until(() => received(run, "turn/start").length === 2, "the second turn at Codex");
+    await helper.say(threadId, again, "steer");
+    await helper.ok("shutdown", {}, 60_000);
+    await helper.exited;
+
+    helper = await start(run, ["--max-running", "1"]);
+    await helper.ok("thread.list", {}, 60_000);
+    await until(() => received(run, "turn/start").length === 3, "the first message at Codex");
+    const { threads } = await helper.ok("thread.list", {});
+    assert.deepEqual(threads.map(({ status }) => status).sort(), ["queued", "running"]);
+    const [waits, runs] = ["queued", "running"].map((status) => threads.find((thread) => thread.status === status));
+    const said = async () => (await helper.ok("thread.read", { threadId: waits.threadId })).items.filter(({ kind }) => kind === "user").map(({ text }) => text);
+    assert.deepEqual([waits.queue.map(({ text }) => text), await said()], [[again], [RUNS_ON]]);
+    await helper.ok("turn.stop", { turnId: runs.turnId }, 60_000);
+    await until(() => received(run, "turn/start").length === 4, "the waiting message at Codex");
+    assert.deepEqual(await said(), [RUNS_ON, again]);
+    await helper.ok("turn.stop", { turnId: waits.turnId }, 60_000);
+  });
+
   test("Stop together with the first list after a crash leaves nothing to run", async () => {
     const run = scratch();
     let helper = await start(run);
@@ -167,7 +198,7 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     const run = scratch();
     let helper = await start(run);
     const { turnId, threadId } = await helper.task(RUNS_ON);
-    await until(() => received(run, "turn/start").length === 1, "the turn at Codex");
+    await underWay(run);
     const all = [...descendants(helper.pid), ...codexPids(run)];
     for (const pid of codexPids(run).filter(isAlive)) process.kill(pid, "SIGSTOP");
     const behind = await helper.say(threadId, "Behind.", "queue");
@@ -196,7 +227,7 @@ describe("adding to a task", { timeout: 900_000 }, () => {
       const run = scratch();
       let helper = await start(run);
       const { threadId } = await helper.task(RUNS_ON);
-      await until(() => received(run, "turn/start").length === 1, "the turn at Codex");
+      await underWay(run);
       freeze(run);
       await helper.say(threadId, "A.", "steer");
       await sleep(1_000);
@@ -228,6 +259,8 @@ describe("adding to a task", { timeout: 900_000 }, () => {
       assert.equal(await helper.ended(later.turnId), "completed");
       assert.equal(await helper.ended(behind.turnId), "completed");
       assert.deepEqual(inputs(run), ["Begin.", "Next.", "Behind.", "Go on."]);
+      const { items } = await helper.ok("thread.read", { threadId });
+      assert.deepEqual(items.filter(({ kind }) => kind === "user").map(({ text }) => text), ["Begin.", "Next.", "Behind.", "Go on."]);
     });
   }
 
@@ -235,7 +268,7 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     const run = scratch();
     const helper = await start(run);
     const { turnId, threadId } = await helper.task(RUNS_ON);
-    await until(() => received(run, "turn/start").length === 1, "the turn at Codex");
+    await underWay(run);
     freeze(run);
     await helper.say(threadId, "A.", "steer");
     await sleep(1_000);
@@ -291,21 +324,42 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     });
   }
 
-  test("messages outlast a T3 that doesn't answer for a while after a crash", async () => {
+  for (const queued of [true, false]) {
+    test(`messages outlast a T3 that doesn't answer for a while after a crash${queued ? "" : ", also with nothing behind them"}`, async () => {
+      const run = scratch();
+      let helper = await start(run);
+      const { threadId } = await unread(run, helper, "A.", "B.");
+      if (queued) await helper.say(threadId, "Behind.", "queue");
+      await crash(helper);
+      helper = await start(run);
+      const t3 = t3Of(helper);
+      const listed = helper.ok("thread.list", {}, 60_000);
+      process.kill(t3, "SIGSTOP");
+      await sleep(12_000);
+      process.kill(t3, "SIGCONT");
+      await listed;
+      const last = queued ? "Behind." : "B.";
+      await reached(run, last);
+      assert.deepEqual(inputs(run), [RUNS_ON, "A.", "B.", ...(queued ? ["Behind."] : [])]);
+    });
+  }
+
+  test("a message T3 crashed on before it could answer runs once", async () => {
     const run = scratch();
-    let helper = await start(run);
-    const { threadId } = await unread(run, helper, "A.", "B.");
-    const behind = await helper.say(threadId, "Behind.", "queue");
-    await crash(helper);
-    helper = await start(run);
-    const t3 = t3Of(helper);
-    const listed = helper.ok("thread.list", {}, 60_000);
-    process.kill(t3, "SIGSTOP");
-    await sleep(12_000);
-    process.kill(t3, "SIGCONT");
-    await listed;
-    assert.equal(await helper.ended(behind.turnId), "completed");
-    assert.deepEqual(inputs(run), [RUNS_ON, "A.", "B.", "Behind."]);
+    const helper = await start(run);
+    const { turnId, threadId } = await helper.task("Begin.");
+    assert.equal(await helper.ended(turnId), "completed");
+    freeze(run);
+    const { turnId: cut } = await helper.say(threadId, "Next.", "steer");
+    const file = join(run.base, "harness", "state.json");
+    while (!JSON.parse(readFileSync(file, "utf8")).tasks[threadId].sent?.some((message) => message.turnId === cut)) await sleep(1);
+    process.kill(t3Of(helper), "SIGKILL");
+    endCodex(run);
+    assert.equal(await helper.ended(cut), "crashed");
+    await reached(run, "Next.");
+    const { turnId: later } = await helper.say(threadId, "Go on.", "queue");
+    assert.equal(await helper.ended(later), "completed");
+    assert.deepEqual(inputs(run), ["Begin.", "Next.", "Go on."]);
   });
 
   test("a message the agent hadn't read when only T3 crashed runs by itself", async () => {
@@ -322,30 +376,43 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     assert.deepEqual(inputs(run), [RUNS_ON, "A.", "Go on."]);
   });
 
-  test("a message T3 crashes on twice waits for him", async () => {
-    const run = scratch();
-    // Codex is still starting each time, so it never has the message.
-    const helper = await start(run, [], { env: { FAKE_CODEX_START_MS: "4000" } });
-    const { turnId, threadId } = await helper.task("Begin.");
-    assert.equal(await helper.ended(turnId), "completed");
-    freeze(run);
-    const { turnId: once } = await helper.say(threadId, "Next.", "steer");
-    await sleep(1_000);
-    const crashT3 = async (turn) => {
-      process.kill(t3Of(helper), "SIGKILL");
-      endCodex(run);
-      assert.equal(await helper.ended(turn), "crashed");
-    };
-    await crashT3(once);
-    const { params } = await helper.event("turn.thread", (event) => event.threadId === threadId && ![turnId, once].includes(event.turnId), 60_000);
-    await sleep(1_000);
-    await crashT3(params.turnId);
-    await sleep(5_000);
-    assert.equal(helper.events("turn.thread").length, 3);
-    const { turnId: later } = await helper.say(threadId, "Go on.", "queue");
-    assert.equal(await helper.ended(later), "completed");
-    assert.equal(inputs(run).at(-1), "Go on.");
-  });
+  for (const [stops, reopened] of [[undefined, false], ["first", false], ["second", false], ["first", true]]) {
+    test(`a message T3 crashes on twice waits for him${stops ? `, who can stop it by its ${stops} turn` : ""}${reopened ? ", also after Remy was opened again" : ""}`, async () => {
+      const run = scratch();
+      // Codex is still starting each time, so it never has the message.
+      const slow = { env: { FAKE_CODEX_START_MS: "4000" } };
+      let helper = await start(run, [], slow);
+      const { turnId, threadId } = await helper.task("Begin.");
+      assert.equal(await helper.ended(turnId), "completed");
+      freeze(run);
+      const { turnId: once } = await helper.say(threadId, "Next.", "steer");
+      await sleep(1_000);
+      const crashT3 = async (turn) => {
+        process.kill(t3Of(helper), "SIGKILL");
+        endCodex(run);
+        assert.equal(await helper.ended(turn), "crashed");
+      };
+      await crashT3(once);
+      const { params } = await helper.event("turn.thread", (event) => event.threadId === threadId && ![turnId, once].includes(event.turnId), 60_000);
+      await sleep(1_000);
+      await crashT3(params.turnId);
+      await sleep(5_000);
+      const { status, queue } = await helper.thread(threadId);
+      assert.deepEqual([status, queue.map(({ text }) => text)], ["failed", ["Next."]]);
+      await sleep(3_000);
+      assert.equal(helper.events("turn.thread").length, 3);
+      if (reopened) {
+        await helper.ok("shutdown", {}, 60_000);
+        await helper.exited;
+        helper = await start(run, [], slow);
+        assert.deepEqual((await helper.thread(threadId)).queue, queue);
+      }
+      if (stops) assert.equal((await helper.ok("turn.stop", { turnId: stops === "first" ? once : params.turnId }, 60_000)).stopped, true);
+      const { turnId: later } = await helper.say(threadId, "Go on.", "queue");
+      assert.equal(await helper.ended(later), "completed");
+      assert.deepEqual(inputs(run), ["Begin.", ...(stops ? [] : ["Next."]), "Go on."]);
+    });
+  }
 
   test("the first list and repeats of a message at the same moment agree on its turn", async () => {
     const run = scratch();
@@ -372,6 +439,21 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     assert.notEqual(next.turnId, turnId);
     assert.equal(await helper.ended(next.turnId), "completed");
     assert.deepEqual(inputs(run), [RUNS_ON, "Go on."]);
+  });
+
+  test("Stop is confirmed when T3 crashes during it", async () => {
+    for (const wait of [0, 300]) {
+      const run = scratch();
+      const helper = await start(run);
+      const { turnId, threadId } = await unread(run, helper, "A.");
+      const stop = helper.ok("turn.stop", { turnId }, 60_000);
+      await sleep(wait);
+      process.kill(t3Of(helper), "SIGKILL");
+      assert.equal((await stop).stopped, true);
+      const { turnId: next } = await helper.say(threadId, "Go on.", "steer");
+      assert.equal(await helper.ended(next), "completed");
+      assert.deepEqual(inputs(run), [RUNS_ON, "Go on."]);
+    }
   });
 
   test("a message into a turn he then stops is over with it", async () => {

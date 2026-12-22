@@ -10,12 +10,12 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 
 const TO_BRAIN = new Set(["core.get", "core.change", "core.watch", "core.fetch", "bots.get", "bots.change", "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
   "apps.list", "apps.connect", "apps.remove", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send", "feed.mutes", "feed.unmute", "quick.pin", "quick.remove",
-  "place.set", "suggestions.get", "suggestion.act", "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "event.rsvp",
+  "place.set", "suggestions.get", "suggestion.act", "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "feed.find", "event.rsvp",
   "run.review", "usage.get", "devices.link", "devices.list", "device.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry",
   "phone.get", "phone.set", "phone.ring", "phone.call.shown", "phone.call.get", "phone.call.answer", "phone.call.stop", "phone.call.delete", "phone.call.reply", "phone.request.answer"])
 /** A change to the shared core that sets an agent going, which a paused Mac refuses. */
 const startsCoreWork = ({ type, command }) => type === "core.change" && ((command?.op === "thread.create" && command.text != null) || command?.op === "thread.send" || (command?.op === "request.answer" && command.yes !== false))
-const LOADS = new Set(["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get", "phone.get"])
+const LOADS = new Set(["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "feed.find", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get", "phone.get"])
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json", ".woff2": "font/woff2", ".wasm": "application/wasm" }
 
 const INJECTED = `(() => {
@@ -56,6 +56,7 @@ export class Mac {
     this.reset()
     this.frames = []
     this.pageFrames = []
+    this.movedFor = new Map()
     /** What Live would have read out, with when each request went and its answer came. */
     this.said = []
   }
@@ -63,7 +64,14 @@ export class Mac {
   get talks() { return this.offersTalk && this.features?.includes("app-only.voice.v1") === true }
 
   /** The talk button's state, as `HomeLink.show` sends it. */
-  talk(state, partial = "") { this.talking = state !== "standby"; this.send({ type: "voice", state, partial }) }
+  talk(state, partial = "") {
+    const opens = !this.talking && state !== "standby"
+    this.talking = state !== "standby"
+    if (opens) this.spoken = []
+    this.voice = { type: "voice", state, partial, said: this.spoken }
+    this.send(this.voice)
+    if (opens && !this.aimed && this.features?.includes("core.v1")) this.write({ type: "core.watch", id: "core-talk-" + randomUUID(), logs: [], talk: null })
+  }
 
   /** He says `text` to an open microphone, and Live hands it over as a request (`AppVoice.wired`). Returns what is read out. */
   async speak(text, { wait = 30_000 } = {}) {
@@ -75,6 +83,7 @@ export class Mac {
     const turn = { id, text, at: Date.now() }
     this.said.push(turn)
     this.asked.set(id, { text, at: turn.at })
+    if (!this.features && this.moved) this.movedFor.set(id, this.moved)
     this.update(id, { title: text, state: "running", started_at: turn.at })
     this.sent.set(id, turn.at)
     this.submit(id, { type: "request", id, text, via: "voice", final: true })
@@ -211,7 +220,8 @@ export class Mac {
       response.write(":\n\n")
       const id = url.searchParams.get("page")
       this.pages.set(id, response)
-      request.on("close", () => this.pages.delete(id))
+      this.aimed = false
+      request.on("close", () => { this.pages.delete(id); if (!this.pages.size) this.aimed = false })
       this.code?.documentChanged()
       if (this.code) response.write("event: code-ready\ndata: {}\n\n")
       return
@@ -272,9 +282,9 @@ export class Mac {
   hello() {
     this.send(this.connection())
     if (this.features) this.send({ type: "features", types: this.features })
-    this.send({ type: "voice", state: "standby" })
     this.send({ type: "paused", paused: this.saved.paused === true })
     this.send({ type: "settings", settings: this.settings() })
+    this.send(this.voice ?? { type: "voice", state: "standby" })
     this.send({ type: "activity", items: this.activity })
     if (this.place) this.send(this.place)
     for (const card of this.confirms.values()) if (card.expires_at > Date.now()) this.send(card)
@@ -290,6 +300,7 @@ export class Mac {
     const { type, id = "" } = message
     const fail = (error) => this.send({ type: "error", id, error })
     const ok = (extra = {}) => this.send({ type: "ok", id, ...extra })
+    if (type === "core.watch" && message.talk !== undefined) { this.aimed = true; this.moved = this.features ? undefined : message }
     if (type === "confirm.answer") {
       const card = this.confirms.get(id)
       if (!this.saved.paused) this.confirms.delete(id)
@@ -348,6 +359,8 @@ export class Mac {
       case "account.sign_out": return void this.signOut(id, fail, ok)
       case "travel.get": return this.send({ type: "travel", id, event: message.event, unavailable: "location" })
       case "contacts.mac": return this.send({ type: "contacts.mac", id, status: "denied" })
+      case "contacts.photo": return this.send({ type, id })
+      case "contacts.messages": return this.send({ type, id, messages: [] })
       case "apps.disconnect": return fail("Choose one account in Settings to remove.")
       case "update.check": return fail("This copy of Remy can't check for updates.")
       case "undo": return fail("Remy can't undo that yet.")
@@ -522,9 +535,18 @@ export class Mac {
       setTimeout(() => this.held.has(id) && this.settle(id, "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."), 20_000).unref()
       return
     }
-    if (!this.features.includes("request.receipts.v1")) return this.write(message)
+    const spoke = (request) => {
+      if (message.via !== "voice" || !this.voice) return
+      const place = this.movedFor.get(id)
+      this.movedFor.delete(id)
+      if (place && place.id !== this.movedLast) { this.movedLast = place.id; this.write(place) }
+      this.spoken.push(request)
+      this.send(this.voice)
+    }
+    if (!this.features.includes("request.receipts.v1")) { spoke(id.toLowerCase()); return this.write(message) }
     const request = randomUUID()
     this.localOf.set(request, id)
+    spoke(request)
     if (this.features.includes("request.receipts.pipeline.v1")) {
       this.receipts.set(id, { request, frame: { ...message, id: request }, pending: false, sent: true })
       this.write({ ...message, id: request, reserve: true })

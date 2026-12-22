@@ -10958,6 +10958,197 @@ for (const [body, reminder] of [["I got an email from Ada", "get milk"], ["Hi", 
   }
 }
 
+const cutOff = (f: { access(): any }) => f.access().transcript.page({ limit: 20 }).turns.filter((turn: any) => turn.who === "remy" && /^I (restarted|lost)/.test(turn.text)).map(({ text, again }: any) => ({ text, again }));
+/** Restarts the Brain, and ends what the old one still ran once the test is over, which a real restart does by itself. */
+const kill = (t: TestContext, f: { access(): any; restart(): void }) => {
+  const old = f.access();
+  f.restart();
+  t.after(() => { for (const run of old.runs.values()) run.turn.abort.abort(); });
+};
+const questionOf = (f: { access(): any }, text: string) => f.access().transcript.page({ limit: 20 }).turns.find((turn: any) => turn.who === "you" && turn.text === text)?.id;
+
+test("a question the Brain was answering when it restarted is said to be cut off, once, with receipts on", async (t) => {
+  const f = droppedMac(t);
+  const ws = await f.mac();
+  const run = await f.ask(ws);
+  ws.readyState = 3;
+  kill(t, f);
+  const back = await f.mac();
+  await f.frame(back, "request.status", { request: f.request });
+  assert.deepEqual(back.sent.slice(-3).map((message) => message.type), ["request.receipt", "turn", "reply"]);
+  assert.deepEqual(receipt(back), { type: "request.receipt", request: f.request, run, state: "accepted" });
+  const text = "I restarted before I could answer “Plan tomorrow”.";
+  assert.deepEqual({ id: back.last("reply")!.id, state: back.last("reply")!.state, text: back.last("reply")!.text }, { id: run, state: "error", text });
+  const told = [{ text, again: questionOf(f, "Plan tomorrow") }];
+  assert.ok(told[0].again);
+  assert.deepEqual(cutOff(f), told);
+  kill(t, f);
+  assert.deepEqual(cutOff(f), told);
+  await f.frame(back, "stop");
+});
+
+test("without receipts a restart says the same, and a Mac still on 0.2.0 finds it in the chat", async (t) => {
+  const f = plainMac(t);
+  const ws = await f.mac();
+  await f.ask(ws);
+  ws.readyState = 3;
+  kill(t, f);
+  const back = await f.mac();
+  await f.frame(back, "history.get", { id: "h", limit: 20 });
+  const { turns } = back.last("history")!;
+  assert.deepEqual(turns.map(({ who, text }: any) => [who, text]), [["you", "Plan tomorrow"], ["remy", "I restarted before I could answer “Plan tomorrow”."]]);
+  assert.equal(turns[1].again, turns[0].id);
+  await f.frame(back, "request.resume", { id: f.id });
+  assert.equal(back.last("reply")!.id, f.id);
+  assert.equal(back.last("reply")!.state, "error");
+});
+
+test("a Mac still connected when the Brain starts again gets the turn and its reply, so nothing goes on looking busy", async (t) => {
+  for (const receipts of [true, false]) {
+    const f = receipts ? droppedMac(t) : plainMac(t);
+    const ws = await f.mac();
+    const run = await f.ask(ws) ?? f.id;
+    const before = ws.sent.length;
+    kill(t, f);
+    const told = ws.sent.slice(before);
+    assert.deepEqual(told.map(({ type, state }) => [type, state]), [["turn", undefined], ["reply", "error"]]);
+    assert.deepEqual([told[1].id, told[1].text], [run, "I restarted before I could answer “Plan tomorrow”."]);
+    if (receipts) continue;
+    await f.frame(ws, "request.resume", { id: run });
+    assert.equal(ws.sent.filter(({ type }) => type === "reply").length, 1, "and isn't told twice");
+  }
+});
+
+test("a restart says a question still waiting its turn was cut off too", async (t) => {
+  const f = droppedMac(t, false);
+  f.env.RUN_LIMITS = JSON.stringify({ owner: 1, trial: 1, standard: 1, max: 1, pro: 1 });
+  const ws = await f.mac();
+  for (const text of ["First question", "Second question"]) void f.frame(ws, "request", { id: crypto.randomUUID(), text, via: "typed" });
+  await f.asked;
+  while (!questionOf(f, "Second question")) await new Promise((done) => setTimeout(done, 1));
+  assert.ok([...f.access().runs.values()].some((run: any) => run.queued), "one waits");
+  ws.readyState = 3;
+  kill(t, f);
+  assert.deepEqual(cutOff(f), ["First question", "Second question"].map((text) => ({ text: `I restarted before I could answer “${text}”.`, again: questionOf(f, text) })));
+});
+
+test("a restart says nothing about a question he stopped, had answered or deleted", async (t) => {
+  for (const how of ["stopped", "answered", "deleted"]) {
+    const f = droppedMac(t);
+    const ws = await f.mac();
+    await f.ask(ws);
+    if (how === "stopped") await f.frame(ws, "stop");
+    if (how === "answered") { f.held.resolve("Lunch at noon."); await f.drain(); }
+    if (how === "deleted") await f.frame(ws, "history.delete", { id: "d", turns: [questionOf(f, "Plan tomorrow")] });
+    kill(t, f);
+    assert.deepEqual(cutOff(f), [], how);
+  }
+});
+
+test("a card lost by a restart, or while the Brain slept, is said to be neither approved nor sent, and its question can be asked again", async (t) => {
+  const f = await mailFixture(t);
+  const card = await f.ask();
+  kill(t, f);
+  assert.deepEqual(cutOff(f), [{ text: "I lost the card for “Email Ada”. It wasn’t approved, so nothing on it was sent or changed.", again: questionOf(f, "Email Ada") }]);
+  assert.deepEqual(f.ws.sent.slice(-2).map(({ type, id, outcome, turn }) => [type, id ?? turn.who, outcome]), [["confirm.cleared", card, "expired"], ["turn", "remy", undefined]], "a Mac still connected sees it at once");
+  await f.frame(f.ws, "confirm.answer", { id: card, source: "tap", yes: true });
+  await f.drain();
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.ws.last("confirm.cleared")!.outcome, "expired");
+  assert.equal(f.ws.sent.filter(({ type, turn }) => type === "turn" && turn.who === "remy").length, 2, "his press doesn't say it again");
+});
+
+for (const how of ["a tap", "a yes"]) test(`a send a restart cut off after ${how} may already have gone through, and says so`, async (t) => {
+  const dispatched = Promise.withResolvers<void>(), killed = Promise.withResolvers<void>();
+  t.after(() => killed.resolve());
+  const f = await mailFixture(t, () => { dispatched.resolve(); return killed.promise; });
+  const card = await f.ask();
+  if (how === "a tap") void f.frame(f.ws, "confirm.answer", { id: card, source: "tap", yes: true });
+  else void f.frame(f.ws, "request", { id: "yes", text: "Yes", via: "typed" });
+  await dispatched.promise;
+  assert.deepEqual(f.sent, ["Ada@example.test"]);
+  kill(t, f);
+  assert.deepEqual(cutOff(f), [{ text: "I restarted while I was working on “Email Ada”. A change may already have gone through, so check before asking again.", again: undefined }]);
+  if (how === "a yes") return;
+  await f.frame(f.ws, "confirm.answer", { id: card, source: "tap", yes: true });
+  assert.equal(f.access().transcript.page({ limit: 20 }).turns.some((turn: any) => /did nothing/.test(turn.text)), false, "a second press isn't told it did nothing");
+});
+
+const macModel = (f: { hooks: any; models(): number }, ...steps: [name: string, args: Record<string, unknown>][]) => {
+  f.hooks.model = async () => {
+    const n = f.models(), [name, args] = steps[Math.min(n, steps.length) - 1];
+    return name === "apps" ? appsCall(args, n) : modelReply([{ type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name, status: "completed", arguments: JSON.stringify(args) }], n);
+  };
+};
+const macAnswers = (f: { ws: any; frame: any }, answer: (args: any) => Record<string, unknown> | undefined) => {
+  const send = f.ws.send.bind(f.ws);
+  f.ws.send = (raw: string) => {
+    send(raw);
+    const call = JSON.parse(raw);
+    const result = call.type === "call" && answer(call.args);
+    if (result) queueMicrotask(() => void f.frame(f.ws, "result", { id: call.id, ...result }));
+  };
+};
+const sendToAda = { ok: false, consent: "Send the email to Ada?", consent_tier: "spoken", consent_token: "ada" };
+
+for (const how of ["a tap", "a typed yes"]) test(`a Mac card approved by ${how} is never told as lost or not approved`, async (t) => {
+  const f = await mailFixture(t), approved = Promise.withResolvers<void>();
+  macModel(f, ["mail", { action: "send", draft_id: 1 }]);
+  macAnswers(f, (args) => {
+    if (args.approval !== "ada") return sendToAda;
+    approved.resolve();
+  });
+  await f.say("a", "Send the draft to Ada");
+  const card = f.ws.last("confirm")!.id;
+  void (how === "a tap" ? f.frame(f.ws, "confirm.answer", { id: card, yes: true, source: "tap" }) : f.frame(f.ws, "request", { id: "approve", text: "Yes", via: "typed" }));
+  await approved.promise;
+  kill(t, f);
+  assert.deepEqual(cutOff(f), [{ text: "I restarted while I was working on “Send the draft to Ada”. A change may already have gone through, so check before asking again.", again: undefined }]);
+});
+
+test("a Mac card he never answered is told as lost, with nothing sent", async (t) => {
+  const f = await mailFixture(t);
+  macModel(f, ["mail", { action: "send", draft_id: 1 }]);
+  macAnswers(f, () => sendToAda);
+  await f.say("a", "Send the draft to Ada");
+  kill(t, f);
+  assert.deepEqual(cutOff(f), [{ text: "I lost the card for “Send the draft to Ada”. It wasn’t approved, so nothing on it was sent or changed.", again: questionOf(f, "Send the draft to Ada") }]);
+});
+
+test("a lost card says so when something before it may already have gone through, and offers nothing to press", async (t) => {
+  const text = (asked: string) => [{ text: `I lost the card for “${asked}”. It wasn’t approved, so nothing on it was sent or changed. Something I did before it may already have gone through, so check before asking again.`, again: undefined }];
+  await t.test("a reminder, then an email", async (t) => {
+    const f = await mailFixture(t);
+    macModel(f, ["reminders", { action: "add", title: "milk" }], ["apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "ada@example.test", body: "Hi" } }]);
+    macAnswers(f, () => ({ ok: true, text: "Added." }));
+    await f.say("a", "Remind me to get milk and email Ada");
+    assert.equal(f.ws.last("reply")!.state, "confirm");
+    kill(t, f);
+    assert.deepEqual(cutOff(f), text("Remind me to get milk and email Ada"));
+  });
+  await t.test("one email approved, then a second card", async (t) => {
+    const f = await mailFixture(t);
+    macModel(f, ["mail", { action: "send", draft_id: 1 }], ["mail", { action: "send", draft_id: 2 }]);
+    macAnswers(f, (args) => args.approval === "ada" ? { ok: true, text: "Sent." } : args.draft_id === 2 || args.draft === 2 ? { ok: false, consent: "Send the email to Bea?", consent_tier: "spoken", consent_token: "bea" } : sendToAda);
+    await f.say("a", "Send the draft to Ada and then the one to Bea");
+    await f.say("approve", "Yes");
+    assert.match(f.ws.last("reply")!.text, /Bea/);
+    kill(t, f);
+    assert.deepEqual(cutOff(f), text("Send the draft to Ada and then the one to Bea"));
+  });
+});
+
+test("a card he declined or that ran leaves nothing for a restart to say", async (t) => {
+  for (const yes of [true, false]) {
+    const f = await mailFixture(t);
+    await f.frame(f.ws, "confirm.answer", { id: await f.ask(), source: "tap", yes });
+    await f.drain();
+    assert.equal(f.sent.length, yes ? 1 : 0);
+    kill(t, f);
+    assert.deepEqual(cutOff(f), []);
+  }
+});
+
 test("pressing yes on a card that is gone says so in the chat, and Not now stays quiet", async (t) => {
   for (const yes of [true, false]) {
     const { ws, frame, ask, drain, sent, access } = await mailFixture(t);

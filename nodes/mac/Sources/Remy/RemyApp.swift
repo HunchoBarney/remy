@@ -458,6 +458,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return paused ? "Resume Remy to talk." : nil
         }
         talk.onRequested = { [weak self] id, text in self?.home.requested(id: id, text: text) }
+        brain.onSpoken = { [weak self] id, request in self?.home.spoke(id: id, as: request) }
         talk.onShown = { [weak self] in self?.home.show($0) }
         home.talk = (available: { talk.available }, press: { on in
             if on { return await talk.start() }

@@ -490,7 +490,8 @@ for (const [name, change] of Object.entries({
 }
 
 test("a folder a helper died in before it noted whose it is goes, unless he put something there", async () => {
-  for (const [change, gone] of [[() => {}, true], [(path) => write(path, { "theirs.txt": "kept\n" }), false], [(path) => void git(path, "read-tree", "HEAD"), false], [(path) => void git(path, "worktree", "lock", path), false]]) {
+  for (const [change, gone] of [[() => {}, true], [(path) => write(path, { "theirs.txt": "kept\n" }), false], [(path) => void git(path, "read-tree", "HEAD"), false], [(path) => (git(path, "config", "extensions.worktreeConfig", "true"), git(path, "config", "--worktree", "user.name", "his")), false],
+    [(path) => void git(path, "update-ref", "refs/worktree/saved", git(path, "commit-tree", "-m", "his", "HEAD^{tree}")), false], [(path) => (git(path, "update-ref", "HEAD", git(path, "commit-tree", "-p", "HEAD", "-m", "his", "HEAD^{tree}")), git(path, "update-ref", "HEAD", "HEAD^")), false], [(path) => void git(path, "worktree", "lock", path), false]]) {
     const root = scratch();
     const folder = plainRepo(root);
     const first = makeHarness(root);

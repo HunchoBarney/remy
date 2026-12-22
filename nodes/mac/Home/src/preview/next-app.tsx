@@ -4,10 +4,12 @@ import { toast } from "sonner"
 import { MockBrain } from "@/bridge/mock"
 import { withBotFixtures } from "@/bridge/mock-bots"
 import { withContactFixtures } from "@/bridge/mock-contacts"
+import { type DeskScene, deskScenes, withMailDesk } from "@/bridge/mock-mail-desk"
 import { RemyClient } from "@/bridge/client"
 import type { Bridge } from "@/bridge/types"
 import { setHour } from "@/lib/clock"
 import { useClientFor } from "@/lib/use-client-for"
+import { mailSlot } from "@/next/mail"
 import { codeClient } from "@/bridge/code"
 import { CodeHere } from "@/next/code/here"
 import { codeHere } from "./code-here"
@@ -17,10 +19,12 @@ import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { MailMain, MailSide } from "./mail"
-import { actOnMail, inBox, mailOf, newest, onSent, reply, show, startMail, useMail } from "./mail-store"
+import { actOnMail, inBox, mailOf, newest, onSent, reply, startMail, useMail } from "./mail-store"
 
 const params = new URLSearchParams(location.search)
 const state = params.get("state")
+/** `?desk=busy`, or another scene by name, puts the real Mail screen over a stand-in Gmail in the Mail area. */
+const desk = deskScenes.find(([id]) => id === params.get("desk"))?.[0] as DeskScene | undefined
 // A morning by default: the day has the most in it.
 if (params.get("hour") !== "now") setHour(Number(params.get("hour") ?? 8))
 
@@ -31,8 +35,8 @@ const mail: MailSlot = {
     const open = mails.find((m) => m.id === place.id) ?? mails.filter(inBox(place.box, place.account)).sort((a, b) => newest(b) - newest(a))[0]
     return open && { id: open.id, label: open.subject }
   },
-  useUnread: () => useMail().mails.filter((m) => m.box === "inbox" && m.unread).length,
-  find: (q, go) => ["kitchen", "lease", "alex", "dmv", "stripe", "sam", "united", "github", "keyboard", "mum", "apple", "blue", "stratechery", "figma", "lumber"].flatMap((id) => mailOf(id) ?? []).filter((m) => (m.subject + m.messages.map((x) => x.from + " " + x.text).join(" ")).toLowerCase().includes(q)).map((m) => ({ id: m.id, title: m.subject, hint: m.messages.find((x) => !x.you)?.from ?? "", open: () => { show({ box: "inbox", account: "", id: m.id }); go() } })),
+  useOn: () => true,
+  useWaiting: () => useMail().mails.filter((m) => m.box === "inbox" && m.reply === "yes").length,
 }
 
 /** The work model carries what runs and what needs a yes, so today's stand-ins for those stay out. */
@@ -63,7 +67,8 @@ export default function NextPreview() {
   const client = useClientFor(() => {
     const mock = new MockBrain()
     mock.setMode(state === "empty" ? "empty" : state === "offline" ? "offline" : "live")
-    return new RemyClient(withoutWork(withBotFixtures(withContactFixtures(mock, state === "empty" ? "empty" : "default"), state === "empty")))
+    const bridge = withoutWork(withBotFixtures(withContactFixtures(mock, state === "empty" ? "empty" : "default"), state === "empty"))
+    return new RemyClient(desk ? withMailDesk(bridge, desk) : bridge)
   }, [])
   const [code] = useState(() => (import.meta.env.DEV && codeHere(params.get("code") ?? "")) || codeClient)
   return (
@@ -71,7 +76,7 @@ export default function NextPreview() {
       <RemyProvider client={client}>
         <WorkProvider store={store}><CodeHere value={code}>
           <div className="grid h-dvh place-items-center bg-[var(--desk)] p-0 min-[1100px]:p-5">
-            <div className="h-full max-h-[1040px] w-full max-w-[1680px] overflow-hidden min-[1100px]:rounded-[12px] min-[1100px]:shadow-[var(--window-shadow)]"><NextShell native={false} mail={mail} route={route} /></div>
+            <div className="h-full max-h-[1040px] w-full max-w-[1680px] overflow-hidden min-[1100px]:rounded-[12px] min-[1100px]:shadow-[var(--window-shadow)]"><NextShell native={false} mail={desk ? mailSlot : mail} route={route} /></div>
           </div>
         </CodeHere></WorkProvider>
       </RemyProvider>
