@@ -12,13 +12,15 @@ export type Step =
   | { ask: string }
   /** Waits for a message from the person and writes it to this file. */
   | { hear: string }
+  /** Writes every message from the person that came so far, or comes within half a second. */
+  | { heard: string }
   | { fail: string }
   /** On the first attempt, saves a session and waits for the runner to be killed. Later ones write what was saved. */
   | { crash: string };
 
 /** Stands in for a model: the prompt is the list of steps to take. */
 export const scripted: Engine = {
-  async run({ spec, cwd, env, signal, session, saveSession, emit, ask, onSay }) {
+  async run({ spec, cwd, env, signal, session, again, said, saveSession, emit, ask, onSay }) {
     for (const step of JSON.parse(spec.prompt) as Step[]) {
       signal.throwIfAborted();
       if ("write" in step) {
@@ -36,9 +38,15 @@ export const scripted: Engine = {
         const { promise, resolve, reject } = Promise.withResolvers<string>();
         signal.addEventListener("abort", () => reject(signal.reason), { once: true });
         onSay(resolve);
+        if (said.length) resolve(said.shift()!);
         writeFileSync(join(cwd, step.hear), await promise);
+      } else if ("heard" in step) {
+        const all = [...said];
+        onSay((text) => all.push(text));
+        await sleep(500, undefined, { signal });
+        writeFileSync(join(cwd, step.heard), JSON.stringify(all));
       } else if ("fail" in step) throw new Error(step.fail);
-      else if (session) writeFileSync(join(cwd, step.crash), session);
+      else if (again) writeFileSync(join(cwd, step.crash), session!);
       else {
         saveSession(`session of ${spec.runId}`);
         emit("step", { title: "Saved a session" });

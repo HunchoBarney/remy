@@ -13,27 +13,40 @@ It has no runtime dependencies and needs Node 24. An `Engine` (`src/engine.ts`) 
 | Request | A `request` event, answered once with `run.answer` |
 | Result | `commit`, `push` and `check` events. Diffs and output stay on the runner until `run.read` |
 
-The names follow `brain/src/core-contract.ts` (remy#491). A home can store these events as its own:
+### Speaking to the Brain's core
 
-| Runner event | Core event |
+With `RunnerOptions.core` set, the runner speaks `runner.v1`, the protocol in docs/core-protocol.md. `src/core-wire.ts` translates, and nothing else changes. Each event becomes one report with the same number.
+
+| Runner event | Report |
 | --- | --- |
-| `state {state, reason?}` | `run` |
-| `text {text}` | `message` from the agent |
-| `step {title, …}`, `check {name, ok, ms}` | `step` |
-| `request`, `answered` | `request`, kept as a Request |
-| `commit {files, added, removed}`, `push` | `result` with `stats`, and the thread's `workspace.branch` |
-| `usage {input, cached, output}` | the Run's `usage` |
+| `state queued` | `workspace`, with the task branch the runner chose |
+| other `state` | `state`. A question is what makes a run wait for him, so `needs_you` adds nothing |
+| `text` | `message` |
+| `step`, `check`, `push` | `step` |
+| `request`, `answered` | `request`, `request.closed` |
+| `commit` | the result `changes`, with `stats`, whose diff the Brain reads with `runner.fetch` |
+| `usage` | `usage` |
+
+A project's `setup` and `checks` come with each run. When he deletes a thread, `close` clears its clone, unless something in it was never pushed.
+
+A run with a `workspace` goes on in that clone, as that user, and that Codex conversation, including edits nobody committed.
+
+What the core doesn't have yet, and what happens until it does:
+
+- The Brain takes runners only from a signed-in Mac or Windows device. A cloud runner or a Linux computer needs a way in, and its own `kind`.
+
+### The runner's own messages
 
 The protocol is `src/protocol.ts`. The runner opens one WebSocket to the Brain, so a computer at home needs no open port.
 
 1. The runner sends `hello` with what it is and every run it holds.
-2. The Brain answers `welcome` with the last event it has stored for each run. The runner sends only what is missing, then new events as they happen.
+2. The Brain answers `welcome` with the last event it has stored for each run. The runner first answers the commands that came with it, then sends only what is missing, then new events as they happen.
 3. The Brain sends commands. Each has a `key`, and a repeat of the same key gets the first answer and does nothing twice. The Brain repeats a command after every `welcome` until it has its reply.
 
 What the Brain has to do, as `test/brain.ts` does in memory:
 
 - Store an event only when its `seq` is one more than the last, ignore one it has, and answer `seen`.
-- Treat a run missing from `hello` as lost, and say so.
+- Treat a run as `lost` while its runner is away, and as failed if the runner returns without it.
 - Send `run.close` once a run's events are stored and its work is pushed. Until then the runner keeps everything.
 - Answer the text `ping` with `pong`. A Durable Object can do that without waking.
 
@@ -42,7 +55,7 @@ What the Brain has to do, as `test/brain.ts` does in memory:
 - **Workspace.** One bare copy of each repository, and a clone and branch for each run, which borrows the copy's objects instead of downloading them again.
 - **Finish.** The checks run at the same time. The work is committed and pushed to the task branch, never forced and never to the base branch. Failing checks fail the run, but the branch is still pushed.
 - **Lost connection.** The run carries on. Its events are on disk before they are sent.
-- **Runner killed.** On its next start it ends what the old process left behind, then carries on in the same clone with the engine's saved session. After three attempts the run fails and says why.
+- **Runner killed.** On its next start it ends what the old process left behind, then carries on in the same clone with the engine's saved session and what he added meanwhile. If the engine was done, only what is left of the checks and the push happens. After three attempts the run fails and says why.
 - **Stop.** Stops the run and its children on this runner. `stopped` is true only when their processes are gone.
 
 ## Codex
@@ -100,3 +113,5 @@ npm test
 The tests use a real WebSocket, real Git repositories and real processes, with a stand-in Brain (`test/brain.ts`) and a scripted engine in place of a model (`test/scripted.ts`). With `CODEX_DIR` set to an unpacked Codex package they also run the real Codex against a stand-in for OpenAI's API (`test/model.ts`), with no account.
 
 With `REMY_IMAGE` set to the built image, `test/sandbox.test.ts` runs a whole job in the real sandbox, cuts its network, kills its container, stops it, and has an agent try to reach what isn't its own.
+
+`test/core.test.ts` runs the runner against the Brain's real core (`brain/src/core`) with SQLite in memory. It is skipped where that folder isn't there; `REMY_BRAIN` can name another copy of `brain/`.
