@@ -21,7 +21,9 @@ const NEXT: Record<RunState, readonly RunState[]> = {
 };
 const STATE_NAMES: Record<IssueState, string> = { backlog: "Backlog", todo: "To do", in_progress: "In progress", in_review: "In review", done: "Done", canceled: "Canceled" };
 
-/** The request for his yes before `run` starts. */
+/** What decides what an agent does and sees. */
+const REACH = ["ask_always", "instructions", "tools", "connections", "read_only", "glance"] as const;
+/** The first request for his yes before `run` starts. When the work changes, the next one gets a number. */
 export const startOf = (run: Run) => `${run.id}:start`;
 
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
@@ -128,6 +130,8 @@ export class Work {
     const who = store.need("agent", agent ?? thread.agent);
     if (who.paused && !owed) throw new CoreError("refused", `${who.name} is paused. Resume it first.`);
     const above = parent ? store.need("run", parent) : undefined;
+    if (begun && who.ask_always && above?.agent !== who.id) throw new CoreError("refused", `${who.name} asks before each run. Start it in Remy.`);
+    if (access === "write" && who.read_only) throw new CoreError("refused", `${who.name} may not change anything.`);
     const where = runner ?? thread.runner ?? thread.workspace?.runner ?? who.runner ?? BRAIN_RUNNER;
     store.need("runner", where);
     const run = begun ?? id("run");
@@ -273,18 +277,41 @@ export class Work {
     return asked;
   }
 
-  /** Whether `run` has the yes its agent needs before each run, or needs none. */
-  mayStart(run: Run): boolean {
-    const asked = this.store.get("request", startOf(run));
-    return asked ? asked.state === "approved" : !this.store.need("agent", run.agent).ask_always;
+  /** The last request for his yes before `run` starts. */
+  startRequest(run: Run): Request | undefined {
+    return this.store.all("request", { thread: run.thread }).filter((request) => request.id.startsWith(startOf(run))).sort((a, b) => a.id.length - b.id.length || (a.id < b.id ? -1 : 1)).at(-1);
   }
 
-  /** Asks him for that yes, once. */
+  /** Whether `run` may start, still waits for the yes its agent needs before each run, or has to ask for it. A yes counts for exactly what he was shown. What an agent hands to itself is part of the run he said yes to. */
+  start(run: Run): "yes" | "waits" | "ask" {
+    const agent = this.store.need("agent", run.agent);
+    if (!agent.ask_always || (run.parent && this.store.get("run", run.parent)?.agent === agent.id)) return "yes";
+    const asked = this.startRequest(run);
+    if (!asked || JSON.stringify(asked.details) !== JSON.stringify(this.startDetails(run, agent))) return "ask";
+    return asked.state === "approved" ? "yes" : "waits";
+  }
+
   askToStart(run: Run): void {
-    const { store } = this;
-    if (store.get("request", startOf(run))) return;
-    const { name, instructions } = store.need("agent", run.agent);
-    this.ask({ id: startOf(run), kind: "approval", title: `Run ${name} now?`, yes: "Run", run: run.id, details: [{ label: "What it does", value: instructions }, { label: "What it was asked", value: store.body(run.id) || run.title }] });
+    const agent = this.store.need("agent", run.agent);
+    const before = this.startRequest(run);
+    this.dropStart(run);
+    this.ask({ id: before ? `${startOf(run)}:${Number(before.id.slice(startOf(run).length + 1) || 1) + 1}` : startOf(run), kind: "approval", title: `Run ${agent.name} now?`, yes: "Run", run: run.id, details: this.startDetails(run, agent) });
+  }
+
+  /** Takes back the question whether `run` may start, but not the run. */
+  dropStart(run: Run): void {
+    const asked = this.startRequest(run);
+    if (asked?.state !== "open") return;
+    this.store.set("request", asked, { state: "canceled", answered_at: this.store.now });
+    this.store.append(run.thread, { type: "request", request: asked.id, state: "canceled" }, run.id);
+  }
+
+  private startDetails(run: Run, { instructions, tools, connections }: Agent): Request["details"] {
+    const apps = connections === "all" ? ["all his apps"] : connections.map(({ app, access }) => `${app}${access === "write" ? " (can change things)" : ""}`);
+    return [
+      { label: "What it does", value: instructions }, { label: "What it was asked", value: this.store.body(run.id) || run.title },
+      { label: "What it may use", value: tools === "all" ? "Everything" : [...tools, ...apps].join(", ") || "Nothing" },
+    ];
   }
 
   /** His one answer. A second one, or one after it expired, is refused with what already happened. */
@@ -321,7 +348,7 @@ export class Work {
     const settled = store.set("request", request, { state, answers, answered_at: store.now });
     if (request.thread) store.append(request.thread, { type: "request", request: request.id, state }, request.run);
     const run = request.run ? store.get("run", request.run) : undefined;
-    if (run && request.id === startOf(run) && state !== "approved") this.moveRun(run.id, "stopped", { reason: state === "declined" ? "You said no, so it didn't start." : "It didn't start." });
+    if (run?.state === "queued" && request.id.startsWith(startOf(run)) && state !== "approved") this.moveRun(run.id, "stopped", { reason: state === "declined" ? "You said no, so it didn't start." : "It didn't start." });
     if (run?.state === "needs_you" && !run.stopping && !store.all("request", { state: ["open"], thread: run.thread }).some((other) => other.run === run.id)) {
       this.moveRun(run.id, "running");
     }
@@ -506,7 +533,10 @@ export class Work {
     if ("instructions" in changed) changed.instructions ??= "";
     this.checkAgent(changed, name);
     if (changed.schedule) this.store.setFired(name, this.store.now);
-    return this.store.set("agent", agent, changed);
+    const now = this.store.set("agent", agent, changed);
+    // What is going had his yes for the agent as it was.
+    if (now.ask_always && REACH.some((key) => JSON.stringify(now[key]) !== JSON.stringify(agent[key]))) this.stopRuns(this.activeRuns().flatMap((run) => (run.agent === name && run.sent ? [run.id] : [])));
+    return now;
   }
 
   private checkAgent({ name, project, runner }: Partial<Agent>, self?: string): void {

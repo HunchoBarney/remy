@@ -26,7 +26,7 @@ export interface Home {
   act(job: Job, action: AppAction, signal: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean }>;
   wait(work: Promise<void>): void;
   wake(at: number): void;
-  due(agent: Agent): void;
+  due(agent: Agent, at: number): void;
 }
 
 type FunctionTool = Extract<Tool, { type: "function" }>;
