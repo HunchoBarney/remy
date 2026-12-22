@@ -73,7 +73,7 @@ import { type Admit, caps, type CallRefusal, INGEST_CENTS_PER_CHAR, landed, type
 import { isPlan, LIGHT_MODEL, NOTICE_PERCENT, type Plan, SPOKEN_ALERTS_PER_DAY, TASK_STEPS } from "./plans.ts";
 import { itemText, type Memory, mentionsForgotten, saved, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
-import { hisWords, shortlist, shortlistTool } from "./shortlist.ts";
+import { hisWords, namesStore, shortlist, shortlistTool } from "./shortlist.ts";
 import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { appsTool } from "./tools/apps.ts";
 import { askHimTool } from "./tools/ask-him.ts";
@@ -4697,7 +4697,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         work.store.append(thread, { type: "result", result: id }, run.id);
       }),
       made: () => this.core().store.get("result", id)?.shortlist,
-      said: async () => [agent.instructions, ...hisWords(this.core().store, run), ...(may(agent, "memory") ? (await this.memoryFor(home).recall("Amazon store", 40).catch(() => [])).filter((fact) => !fact.fromNote).map(({ text }) => text) : [])],
+      his: async (store) => {
+        const facts = may(agent, "memory") ? await this.memoryFor(home).recall("Amazon store", 40).catch(() => []) : [];
+        return namesStore(store, hisWords(this.core().store, run), agent.instructions, facts.filter((fact) => !fact.fromNote).map(({ text }) => text));
+      },
     });
   }
 

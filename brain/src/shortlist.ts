@@ -1,7 +1,7 @@
 import { tool, type Tool } from "@openai/agents";
 import type OpenAI from "openai";
 import { object } from "./agent.ts";
-import type { Run, Shortlist, ShortlistOption } from "./core-contract.ts";
+import type { CoreEvent, Run, Shortlist, ShortlistOption } from "./core-contract.ts";
 import type { CoreStore } from "./core/store.ts";
 import { limitReply, MAX_OUTPUT_TOKENS } from "./keys.ts";
 import { MAX_SEARCHES, page, pagesOf, SEARCH_SOURCES_INCLUDE } from "./sources.ts";
@@ -98,28 +98,61 @@ function isMenuOf(restaurant: string, place: string, url: string): boolean {
   return parts.some((part) => part === name || (telling(name) && (part.startsWith(name) || part.endsWith(name))) || (first !== undefined && spells(part)) || (!hosted && part === initials));
 }
 
-/** What he wrote, said or answered in this run's conversation, and in the ones it helps. Never what an agent wrote. */
-export function hisWords(store: CoreStore, run: Run): string[] {
-  const words: string[] = [];
-  /** "Canada" names a store only as the answer to which one. */
-  const answer = (question: string, text: string) => words.push(text, ...(/amazon|\b(?:store|marketplace)\b/i.test(question) ? [`Amazon ${text.replace(/^(?:(?:i|we)\s+)?(?:use|shop\s+(?:on|at|in)|on|from|at)\s+/i, "")}`] : []));
-  for (let at: Run | undefined = run; at; at = at.parent ? store.get("run", at.parent) : undefined) {
-    const messages: { from: string; text: string }[] = [];
-    for (let before: number | undefined, more = true; more;) {
-      const page = store.events(at.thread, { before, limit: 200 });
-      messages.unshift(...page.events.flatMap(({ body }) => (body.type === "message" ? [body] : [])));
-      more = page.more;
-      before = page.events[0]?.seq;
-    }
-    messages.forEach(({ from, text }, index) => {
-      const asked = messages[index - 1];
-      if (from === "me") answer(asked?.from === "agent" && asked.text.includes("?") ? asked.text : "", text);
-    });
-    for (const { questions, answers } of store.all("request", { thread: at.thread, state: ["answered"] })) {
-      for (const { id, text } of questions ?? []) for (const one of answers?.[id] ?? []) answer(text, one);
-    }
+/**
+ * His own words for what `run` is doing, oldest first: the message that started it, what he added and answered since, and the
+ * same of the run it helps. A message that answers Remy's question goes on with that request until it has its card. Left out:
+ * what an agent wrote, his other requests, and what the run hasn't read yet.
+ */
+export function hisWords(store: CoreStore, run: Run, until = Infinity): string[] {
+  const above = run.parent ? store.get("run", run.parent) : undefined;
+  const words = above ? hisWords(store, above, run.created_at) : [];
+  const events: CoreEvent[] = [];
+  for (let before: number | undefined, more = true; more;) {
+    const page = store.events(run.thread, { before, limit: 200 });
+    events.unshift(...page.events);
+    more = page.more;
+    before = page.events[0]?.seq;
   }
-  return words.some((text) => /amazon/i.test(text)) ? words : [];
+  /** "Canada" names a store only as the answer to which one. */
+  const answer = (question: string, text: string) => /amazon|\b(?:store|marketplace)\b/i.test(question) ? `Amazon ${text.replace(/^(?:(?:i|we)\s+)?(?:use|shop\s+(?:on|at|in)|on|from|at)\s+/i, "")}` : text;
+  const queued = events.findIndex((event) => event.run === run.id && event.body.type === "run");
+  const waiting = store.ordersFor(run.id).filter(({ op }) => op === "message").length;
+  const added = events.filter((event) => event.run === run.id && event.body.type === "message" && event.body.from === "me");
+  const read = new Set(added.slice(0, added.length - waiting));
+  // What starts a run is its text. One that takes several messages has them all in it, the last one last.
+  let text = store.body(run.id);
+  const take = (said: string) => { const has = Boolean(said) && text.endsWith(said); if (has) text = text.slice(0, -said.length).trimEnd(); return has; };
+  for (const { body } of [...added].reverse()) if (body.type === "message") take(body.text);
+  const start: string[] = [];
+  for (let at = queued - 1; at >= 0 && text; at--) {
+    const { body } = events[at];
+    if (body.type !== "message" || body.from !== "me" || !take(body.text)) continue;
+    const asked = events.slice(0, at).filter((event) => event.body.type === "message").at(-1);
+    const question = asked?.body.type === "message" && asked.body.from === "agent" && asked.body.text.includes("?") ? asked.body.text : "";
+    start.unshift(answer(question, body.text));
+    const earlier = question && !text && asked?.run && asked.run !== run.id ? store.get("run", asked.run) : undefined;
+    if (earlier?.thread === run.thread && !store.all("result", { thread: run.thread }).some((card) => card.run === earlier.id && card.shortlist)) start.unshift(...hisWords(store, earlier));
+  }
+  words.push(...start);
+  let question = "";
+  for (const event of events.slice(queued + 1)) {
+    const { body, at } = event;
+    if (event.run !== run.id || at > until) continue;
+    if (body.type === "message") {
+      if (body.from === "agent" && body.text.includes("?")) question = body.text;
+      if (read.has(event)) {
+        words.push(answer(question, body.text));
+        question = "";
+      }
+    }
+    if (body.type !== "request") continue;
+    const { questions, answers } = store.get("request", body.request) ?? {};
+    // He can write in the conversation instead of answering on the card.
+    if (body.state === "open") question = (questions ?? []).map(({ text }) => text).join("\n");
+    if (body.state !== "answered") continue;
+    words.push((questions ?? []).flatMap(({ id, text }) => (answers?.[id] ?? []).map((one) => answer(text, one))).join("\n"));
+  }
+  return words;
 }
 
 /** What may follow a country when it names the store: "Amazon US please", not "Amazon US plug". */
@@ -128,16 +161,41 @@ const ENDS = String.raw`(?=\s*(?:$|[.,;:!?)\n"”]|(?:store|site|website|account
 const NOT_BEFORE = /\b(?:not|never|no|avoid|except|without|isn['’]?t|don['’]?t|doesn['’]?t|won['’]?t|can['’]?t|instead of|rather than|other than|than|stop|no longer|(?:moved|switched|changed) from)(?:\s+[\w'’]+){0,3}\s*$/i;
 const NOT_AFTER = /^\s*(?:\)\s*)?(?:is\s+not|isn['’]?t|doesn['’]?t|does\s+not|won['’]?t|can['’]?t|never)\b/i;
 
-/** Whether one of `said`, his own words, names `store`: by its address, or as "Amazon Canada". */
-export function namesStore(store: string, said: string[]): boolean {
-  const [, , called] = STORES[store];
-  const named = [
-    new RegExp(`(?<![\\w.-])(?:www\\.)?${store.replaceAll(".", "\\.")}(?![\\w-]|\\.\\w)`, "gi"),
-    new RegExp(`\\bamazon(?:['’]s)?[\\s,:(-]+(?:(?:the|in)\\s+){0,2}(?:${called}${store === "amazon.com" ? "|us" : ""})(?!\\w)${ENDS}`, "gi"),
-    new RegExp(`(?<!\\w)(?:${called})\\s+amazon\\b`, "gi"),
-  ];
-  return said.map((text) => text.replace(/\s+dot\s+/gi, ".").replace(/\bUS\b/g, "usa")).some((text) => named.some((name) =>
-    [...text.matchAll(name)].some((match) => !NOT_BEFORE.test(text.slice(0, match.index)) && !NOT_AFTER.test(text.slice(match.index + match[0].length)))));
+/** The stores a text of his names, by their address or as "Amazon Canada", and the ones it rules out. */
+function storesIn(said: string): { his: string[]; not: string[] } {
+  const text = said.replace(/\s+dot\s+/gi, ".").replace(/\bUS\b/g, "usa");
+  const his: string[] = [], not: string[] = [];
+  for (const [store, [, , called]] of Object.entries(STORES)) {
+    const found = [
+      new RegExp(`(?<![\\w.-])(?:www\\.)?${store.replaceAll(".", "\\.")}(?![\\w-]|\\.\\w)`, "gi"),
+      new RegExp(`\\bamazon(?:['’]s)?[\\s,:(-]+(?:(?:the|in)\\s+){0,2}(?:${called}${store === "amazon.com" ? "|us" : ""})(?!\\w)${ENDS}`, "gi"),
+      new RegExp(`(?<!\\w)(?:${called})\\s+amazon\\b`, "gi"),
+    ].flatMap((name) => [...text.matchAll(name)]);
+    const out = (match: RegExpExecArray) => NOT_BEFORE.test(text.slice(0, match.index)) || NOT_AFTER.test(text.slice(match.index + match[0].length));
+    if (found.some(out)) not.push(store);
+    if (found.some((match) => !out(match))) his.push(store);
+  }
+  return { his, not };
+}
+
+/**
+ * Whether `store` is the one he wants for this request: the last he named in it. A request that only says Amazon falls back to the
+ * agent's instructions, then to what he had Remy remember, as long as that names a single store.
+ */
+export function namesStore(store: string, request: string[], instructions = "", facts: string[] = []): boolean {
+  const out = new Set<string>();
+  for (const text of [...request].reverse()) {
+    const { his, not } = storesIn(text);
+    for (const one of not) out.add(one);
+    const left = his.filter((one) => !out.has(one));
+    if (left.length) return left.includes(store);
+    if (!not.length && /\bamazon\b/i.test(text)) break;
+  }
+  if (out.has(store)) return false;
+  const told = storesIn(instructions).his;
+  if (told.length) return told.includes(store);
+  const kept = new Set(facts.flatMap((fact) => storesIn(fact).his));
+  return kept.size === 1 && kept.has(store);
 }
 
 export interface Wanted {
@@ -283,11 +341,11 @@ export interface ShortlistHome {
   keep(title: string, found: Shortlist): void;
   /** The card this same call already made, when a restart runs it again. */
   made(): Shortlist | undefined;
-  /** What he said himself, here or before, that may name the store he uses. */
-  said(): Promise<string[]>;
+  /** Whether he named this Amazon store himself, for this request or as the one he uses. */
+  his(store: string): Promise<boolean>;
 }
 
-export function shortlistTool({ look, keep, made, said }: ShortlistHome): Tool {
+export function shortlistTool({ look, keep, made, his }: ShortlistHome): Tool {
   return tool({
     name: "shortlist",
     description: "Compare up to three things he could buy on Amazon, or meals he could order on DoorDash, from public web pages, on a card in this conversation. Use it, not web_search, when he wants help choosing one of those. "
@@ -309,7 +367,7 @@ export function shortlistTool({ look, keep, made, said }: ShortlistHome): Tool {
       const asked = wanted(args ?? {});
       if ("missing" in asked) return asked.missing;
       const before = made();
-      if (!before && asked.store && !namesStore(asked.store, await said())) return NO_STORE;
+      if (!before && asked.store && !(await his(asked.store))) return NO_STORE;
       const found = before ?? await look(asked).catch((error: unknown) => ({ failed: limitReply(error) ?? "The search didn't finish." }));
       if (found && "failed" in found) return `Failed: ${found.failed} There is no card.`;
       if (!found) return "No page this search read backs an option, so there is no card. Tell him you found nothing you can stand behind, and name nothing from memory. Offer one way to widen it.";

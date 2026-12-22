@@ -174,6 +174,8 @@ test("he asks, gets a card in the conversation, and a later message knows what w
 });
 
 const CARD = [searched([DP]), say(JSON.stringify({ labels: [], options: [option()] }))];
+/** The same, from the store the lookup is for. */
+const CARD_IN = (ask: any) => { const url = /products he could buy on amazon\.com,/.test(ask.instructions) ? US : DP; return [searched([url]), say(JSON.stringify({ labels: [], options: [option({ url, price: null })] }))]; };
 const cards = (it: any, thread: string) => it.list("result", { thread }).map((card: any) => card.shortlist.store);
 
 test("a store the model picks by itself is asked about, and his answer or what he had Remy remember settles it", async (t) => {
@@ -216,6 +218,95 @@ test("a country is a store when it answers which one, however Remy asked", async
   await it.change({ op: "thread.send", thread, text: "Canada" });
   await it.ended(thread);
   assert.deepEqual([it.asks.filter(looksUp).length, cards(it, thread)], [1, ["amazon.ca"]]);
+});
+
+/** He sends each message in one conversation, and the model picks the store beside it. What each came to: the store on its card, or none. */
+const sends = async (t: any, turns: [text: string, picks: string, says?: string][], facts: string[] = []) => {
+  const it = lab(t, (ask) => {
+    if (looksUp(ask)) return CARD_IN(ask);
+    const said = last(ask.input), turn = turns.find(([text]) => text === said);
+    if (turn?.[2]) return say(turn[2]);
+    return turn ? use("shortlist", { ...amazon, store: turn[1] }) : say(/isn't known/.test(said) ? "I need to know the store." : "Done.");
+  }, { WEB_SEARCH_SOURCES: "on" });
+  await it.open();
+  for (const fact of facts) await it.home.facts.remember(fact, "preference");
+  const came: (string | undefined)[] = [];
+  let thread = "";
+  for (const [text] of turns) {
+    if (thread) await it.change({ op: "thread.send", thread, text });
+    else thread = (await it.change({ op: "thread.create", text })).made;
+    await it.ended(thread);
+    came.push(it.list("result", { thread }).find((card: any) => it.object("run", card.run).title === text)?.shortlist!.store);
+  }
+  assert.equal(it.asks.filter(looksUp).length, came.filter(Boolean).length);
+  return came;
+};
+
+test("a store he named for an earlier request never settles a later one", async (t) => {
+  assert.deepEqual(await sends(t, [["Find a charger on Amazon.com", "amazon.com"], ["Find a cable. Use Amazon.ca not Amazon.com", "amazon.com"]]), ["amazon.com", undefined]);
+  assert.deepEqual(await sends(t, [["Find a charger on Amazon.com", "amazon.com"], ["Find a cable. Use Amazon.ca not Amazon.com", "amazon.ca"], ["Find a desk lamp on Amazon", "amazon.com"], ["Find a desk fan on Amazon", "amazon.ca"], ["Find a stapler", "amazon.com"]]),
+    ["amazon.com", "amazon.ca", undefined, undefined, undefined]);
+});
+
+test("a request goes on through what Remy asks about it, until it has its card or he starts another", async (t) => {
+  assert.deepEqual(await sends(t, [["Find a charger on Amazon.ca", "", "How many watts?"], ["65", "amazon.ca"]]), [undefined, "amazon.ca"]);
+  assert.deepEqual(await sends(t, [["Find a charger on Amazon.ca", "", "How many watts?"], ["65", "amazon.com"]]), [undefined, undefined]);
+  assert.deepEqual(await sends(t, [["Find a charger on Amazon.com", "", "How many watts?"], ["Never mind. Find a lamp on Amazon", "amazon.com"]]), [undefined, undefined]);
+});
+
+test("what he names now comes before what Remy remembers, which counts only when it names one store", async (t) => {
+  const kept = ["He shops on Amazon.com."];
+  assert.deepEqual(await sends(t, [["Find a cable on Amazon.ca", "amazon.com"], ["Find a lamp on Amazon", "amazon.com"], ["Find a fan, not on Amazon.com", "amazon.com"]], kept), [undefined, "amazon.com", undefined]);
+  assert.deepEqual(await sends(t, [["Find a lamp on Amazon", "amazon.com"]], [...kept, "He likes gifts from Amazon.ca."]), [undefined]);
+});
+
+test("what he sends while a lookup is being decided doesn't settle its store, whether it waits its turn or not", async (t) => {
+  for (const queue of [{ queue: true as const }, {}]) {
+    let sent = false;
+    const it: any = lab(t, async (ask) => {
+      if (looksUp(ask)) return CARD_IN(ask);
+      if (last(ask.input) !== "Find a charger on Amazon") return say("Done.");
+      if (!sent) { sent = true; await it.change({ op: "thread.send", thread: it.list("thread")[0].id, text: "Find a cable on Amazon.com", ...queue }); }
+      return use("shortlist", { ...amazon, store: "amazon.com" });
+    }, { WEB_SEARCH_SOURCES: "on" });
+    await it.open();
+    const thread = (await it.change({ op: "thread.create", text: "Find a charger on Amazon" })).made;
+    await it.ended(thread);
+    assert.deepEqual([sent, it.asks.filter(looksUp).length, cards(it, thread)], [true, 0, []], JSON.stringify(queue));
+  }
+});
+
+test("a country written in the conversation answers the store question that waits there", async (t) => {
+  const it = lab(t, (ask) => {
+    if (looksUp(ask)) return CARD_IN(ask);
+    const said = last(ask.input);
+    if (said === "Canada") return use("shortlist", amazon);
+    return /^Find/.test(said) ? use("ask_him", { questions: [{ text: "Which store?", options: ["Canada", "US"] }] }) : say("Done.");
+  }, { WEB_SEARCH_SOURCES: "on" });
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Find a charger on Amazon" })).made;
+  await it.asked();
+  await it.change({ op: "thread.send", thread, text: "Canada" });
+  await it.ended(thread);
+  assert.deepEqual(cards(it, thread), ["amazon.ca"]);
+});
+
+test("a helper has the store of the request it helps, not one he named before it", async (t) => {
+  let store = "amazon.ca";
+  const it = lab(t, (ask) => {
+    if (looksUp(ask)) return CARD_IN(ask);
+    const said = last(ask.input);
+    if (/^Find a charger/.test(said)) return use("start_work", { work: [{ title: "Compare chargers", text: "Compare them." }] });
+    return said === "Compare them." ? use("shortlist", { ...amazon, store }) : say("Done.");
+  }, { WEB_SEARCH_SOURCES: "on" });
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Find a charger on Amazon.ca" })).made;
+  await it.ended(thread);
+  const all = () => it.list("result").map((card: any) => card.shortlist.store);
+  assert.deepEqual(all(), ["amazon.ca"]);
+  await it.change({ op: "thread.send", thread, text: "Find a charger on Amazon.com" });
+  await it.ended(thread);
+  assert.deepEqual(all(), ["amazon.ca"]);
 });
 
 test("a restart after the card was kept gives neither a second card nor a second search", async (t) => {
