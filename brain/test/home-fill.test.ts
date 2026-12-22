@@ -46,6 +46,7 @@ async function window(t: TestContext, accounts: FakeAccount[], env: Record<strin
   const inside = instance as any;
   inside.admitted = async () => true;
   inside.feed.wait = WAIT;
+  inside.mailWaits = [WAIT / 4, WAIT];
   const sent: any[] = [];
   let attachment: unknown = { home: "owner", install: "device", node: "node", conn: "conn" };
   const ws = {
@@ -131,6 +132,14 @@ test("a rate-limited mailbox says so, keeps the mail it had, and recovers", asyn
   assert.equal((await read()).partial, undefined);
 });
 
+test("a mailbox that is rate limited for a moment is asked again and fills Home, without ever being called broken", async (t) => {
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()], fail: 429 }];
+  const { feeds, mail: rows } = await digest(t, accounts, {}, () => setTimeout(() => { accounts[0].fail = undefined; }, WAIT / 2));
+  assert.ok(feeds().every(({ checks }: any) => checks.every(({ status }: any) => status !== "failed")));
+  assert.deepEqual(rows().map((row) => row.title), ["Contract question"]);
+  assert.deepEqual([feeds().at(-1).partial, feeds().at(-1).reading], [undefined, undefined]);
+});
+
 test("a disconnected mailbox's late mail never reaches Home", async (t) => {
   const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()], delay: 3 * WAIT }];
   const { say, answered, settle, feeds, inside } = await window(t, accounts);
@@ -142,8 +151,9 @@ test("a disconnected mailbox's late mail never reaches Home", async (t) => {
   assert.ok(feeds().every(({ items }: any) => !items.length));
 });
 
-const digest = async (t: TestContext, accounts: FakeAccount[], env?: Record<string, unknown>) => {
+const digest = async (t: TestContext, accounts: FakeAccount[], env?: Record<string, unknown>, before = () => {}) => {
   const home = await window(t, accounts, env);
+  before();
   await home.say({ type: "feed.get", id: "first", mail: true });
   await home.settle();
   return { ...home, mail: () => home.feeds().at(-1).mail as any[] };
@@ -444,4 +454,26 @@ test("the preview line is the message's own first words", () => {
   assert.equal(gist("<html><head><style>p{color:red}</style></head><body><p>Your order&nbsp;shipped.</p></body></html>"), "Your order shipped.");
   assert.equal(gist("\u034f\u200c\u00ad\u034f View in browser | Sale ends soon"), "Sale ends soon");
   assert.ok(gist("word ".repeat(200)).length <= 161);
+});
+
+test("with thousands of emails, the model still sorts the newest ones he hasn't answered", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const sorted: string[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    const { input } = await request.json() as { input: string };
+    const rows = JSON.parse(input.split("\n")[2]) as { n: number; subject: string }[];
+    sorted.push(...rows.map(({ subject }) => subject));
+    return Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "o1", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: JSON.stringify({ emails: rows.map(({ n }) => ({ n, intent: "request", actions: [], reply_expected: true, summary: "Needs an answer." })) }), annotations: [] }] }] });
+  } };
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask(),
+    mail("done", "Omar <omar@studio.test>", "Lunch on Friday?", "Are you free?", 3 * HOUR),
+    { ...mail("reply", "me@example.test", "Re: Lunch on Friday?", "Yes.", HOUR, ["SENT"]), thread: "done", to: "omar@studio.test" },
+    ...Array.from({ length: 2_500 }, (_, n) => mail("bulk" + n, "Store <news@store.test>", "Sale " + n, "Shop now", 4 * HOUR + n * 7 * 60_000, ["INBOX", "CATEGORY_PROMOTIONS"])),
+  ] }];
+  const { inside, stored } = await digest(t, accounts, { KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "fixture" });
+  stored.set("timeZone", "UTC");
+  await inside.suggest();
+  assert.ok(sorted.includes("Contract question"));
+  assert.ok(!sorted.includes("Lunch on Friday?"));
 });

@@ -1,18 +1,20 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import {
+  assertEngineGit,
   codexFrames,
   codexPids,
   descendants,
   isAlive,
   makeScratch,
   removeScratch,
+  seedManagedCodex,
   sleep,
   startHelper,
 } from "./harness.mjs";
+import { git, installPrograms, plantRepository } from "./repos.mjs";
 
 const APPROVAL = "[replay:tool_call_read_only_on_request] Create .codex-probe-write-action.txt.";
 const INTERRUPT = "[replay:turn_interrupt] Run sleep 30, then answer.";
@@ -109,7 +111,7 @@ describe("a Swift session against the real T3 server and replayed Codex", { time
     assert.equal(stale.error.code, "stale");
   });
 
-  test("a turn runs, asks for approval, applies Swift's one-shot allow, diffs and completes", async () => {
+  test("a turn runs, asks for approval, applies Swift's one-shot allow and completes", async () => {
     const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "workspaceWrite" });
     const thread = await helper.event("turn.thread", (params) => params.turnId === turnId);
     approvalThread = thread.params.threadId;
@@ -135,10 +137,6 @@ describe("a Swift session against the real T3 server and replayed Codex", { time
     assert.ok(names.indexOf("turn.delta") > 0);
     assert.ok(names.indexOf("turn.approval") < names.indexOf("turn.resolved"));
     assert.ok(names.lastIndexOf("turn.delta") > names.indexOf("turn.resolved"), "the final answer streams after approval");
-    assert.equal(names.indexOf("turn.diff"), names.length - 2, "turn.diff comes right before turn.finished");
-    const diff = helper.events("turn.diff", turnId)[0].params.diff;
-    assert.match(diff, /\+\+\+ b\/\.codex-probe-write-action\.txt/);
-    assert.match(diff, /\+codex app-server approval fixture/);
     assert.equal(readFileSync(join(run.workspace, ".codex-probe-write-action.txt"), "utf8"), "codex app-server approval fixture");
 
     const again = await helper.ok("turn.answer", { turnId, approvalId: approval.params.approvalId, allow: true });
@@ -447,35 +445,58 @@ describe("sandbox per turn", { timeout: 180_000 }, () => {
   });
 });
 
-describe("turn diff", { timeout: 120_000 }, () => {
-  test("edits inside a submodule reach turn.diff beside the working copy's own, under the submodule's folder", async () => {
+describe("Git in a working copy", { timeout: 240_000 }, () => {
+  const turnWith = async (helper, run, name, threadId) => {
+    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "workspaceWrite", ...(threadId && { threadId }) });
+    const thread = await helper.event("turn.thread", (params) => params.turnId === turnId);
+    const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
+    assert.equal(run.ran(), false, "nothing ran between the last turn and this one's question");
+    plantRepository(run.root, run.workspace, name);
+    rmSync(join(run.root, "hook-ran"), { force: true });
+    await helper.ok("turn.answer", { turnId, approvalId: approval.params.approvalId, allow: true });
+    assert.equal((await helper.event("turn.finished", (params) => params.turnId === turnId)).params.outcome, "completed");
+    await sleep(1_000);
+    return thread.params.threadId;
+  };
+  const prepared = () => {
     const run = scratch();
-    const git = (cwd, ...args) =>
-      execFileSync("git", ["-c", "user.name=Replay", "-c", "user.email=replay@example.invalid", "-c", "protocol.file.allow=always", ...args], {
-        cwd,
-        env: { PATH: process.env.PATH, HOME: run.home, GIT_CONFIG_GLOBAL: "/dev/null" },
-      });
-    const origin = join(run.root, "lib-origin");
-    mkdirSync(origin);
-    git(origin, "init", "-q");
-    writeFileSync(join(origin, "lib.c"), "int x;\n");
-    git(origin, "add", ".");
-    git(origin, "commit", "-qm", "lib");
-    git(run.workspace, "submodule", "add", "-q", origin, "lib");
-    git(run.workspace, "commit", "-qm", "lib");
+    installPrograms(run.root, run.workspace);
+    run.ran = () => existsSync(join(run.root, "hook-ran"));
+    return run;
+  };
+
+  test("the engine starts no program that a repository in a working copy names", async () => {
+    const run = prepared();
     const helper = start(run);
     await greet(helper);
-    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: APPROVAL, mode: "workspaceWrite" });
-    const approval = await helper.event("turn.approval", (params) => params.turnId === turnId);
-    writeFileSync(join(run.workspace, "lib", "lib.c"), "int x;\nint y;\n");
-    await helper.ok("turn.answer", { turnId, approvalId: approval.params.approvalId, allow: true });
-    await helper.event("turn.finished", (params) => params.turnId === turnId);
-    const [diff] = helper.events("turn.diff", turnId);
-    assert.match(diff.params.diff, /\+\+\+ b\/\.codex-probe-write-action\.txt/);
-    assert.match(diff.params.diff, /diff --git a\/lib\/lib\.c b\/lib\/lib\.c\n[^]*\n\+int y;/);
-    assert.equal(diff.params.truncated, undefined);
-    assert.deepEqual(await helper.ok("shutdown"), { stopped: true });
-    assert.deepEqual(await helper.exited, { code: 0, signal: null });
+    const threadId = await turnWith(helper, run, "during");
+    assert.equal(run.ran(), false);
+    await turnWith(helper, run, "again", threadId);
+    assert.equal(run.ran(), false);
+    assertEngineGit(run, join(run.base, "bin"));
+    assert.deepEqual(helper.events("turn.diff"), []);
+    git(join(run.workspace, "again"), "status", "--porcelain");
+    assert.equal(run.ran(), true, "a plain Git runs it");
+  });
+
+  test("signing out and in again changes nothing about that, whatever the login shell's PATH", async () => {
+    const run = prepared();
+    const shells = join(run.root, "shells");
+    mkdirSync(shells);
+    writeFileSync(
+      join(shells, "bash"),
+      `#!/bin/sh\ntouch '${run.root}/shell-read'\nPATH="/usr/bin:/bin:$PATH"; export PATH\nfor last; do :; done\nexec /bin/sh -c "$last"\n`,
+      { mode: 0o755 },
+    );
+    const helper = start(run, { env: { SHELL: join(shells, "bash") } });
+    await greet(helper);
+    assert.deepEqual(await helper.ok("auth.disconnect"), { state: "signedOut" });
+    seedManagedCodex(run.base);
+    for (let attempt = 0; attempt < 50 && (await helper.ok("auth.status")).state !== "connected"; attempt++) await sleep(200);
+    await turnWith(helper, run, "later");
+    assert.equal(run.ran(), false);
+    assertEngineGit(run, join(run.base, "bin"));
+    assert.equal(existsSync(join(run.root, "shell-read")), false);
   });
 });
 

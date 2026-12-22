@@ -108,9 +108,9 @@ export function Engine({ state, refresh, busy, connect, disconnect, signingIn, w
         </div>
         <div className="flex items-center gap-2"><Check className="size-4" /> Codex <span className="ml-auto">{engines[state.codex]}</span></div>
         {state.codex === "signedOut" && <>
-          <Button size="sm" disabled={busy || signingIn || !!state.offline} onClick={connect}>Connect ChatGPT</Button>
+          <Button size="sm" disabled={busy || !!state.offline} onClick={connect}>Connect ChatGPT</Button>
           <p role="status" className="text-muted-foreground">
-            {signingIn ? "Finish signing in in your browser." : "Uses your ChatGPT plan. Prompts, files and tool output go to OpenAI."}
+            {signingIn ? "Finish signing in in your browser. If you closed or declined that page, connect again." : "Uses your ChatGPT plan. Prompts, files and tool output go to OpenAI."}
           </p>
         </>}
         {connected && <>
