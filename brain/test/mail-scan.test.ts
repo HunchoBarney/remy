@@ -81,7 +81,7 @@ test("the 14-day mail read follows cursors after empty pages and reports a repea
     if (!args.page_token) return { messages: [], nextPageToken: "second" };
     return { messages: [message("flight", "Flight confirmed", 9, "no-reply@airline.test")], next_page_token: "second" };
   }, NOW);
-  assert.equal(found.partial, true);
+  assert.deepEqual([found.partial, found.capped], [true, false]);
   assert.equal(found.pages, 3);
   assert.equal(found.requests, 3);
   assert.equal(found.cutoff, NOW - 14 * DAY);
@@ -117,7 +117,7 @@ test("a busy mailbox's first scan reads the whole window in stretches at once, m
   assert.deepEqual([uneven.read, uneven.partial], [430, false]);
   requests = 0;
   const huge = await scanHomeMail(run(Array.from({ length: 4_000 }, (_, n) => message("h" + n, "Note", n * 14 / 4_000, "lee@example.test"))), NOW, { recentOnly: true });
-  assert.equal(huge.partial, true);
+  assert.deepEqual([huge.partial, huge.capped], [true, true], "more than one scan reads is not a failure");
   assert.ok(huge.read >= 1_900 && requests <= 41, `${huge.read} read in ${requests} requests`);
   requests = 0;
   const quiet = await scanHomeMail(run(all.slice(0, 20)), NOW, { recentOnly: true });

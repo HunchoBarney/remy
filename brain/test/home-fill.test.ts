@@ -46,6 +46,7 @@ async function window(t: TestContext, accounts: FakeAccount[], env: Record<strin
   const inside = instance as any;
   inside.admitted = async () => true;
   inside.feed.wait = WAIT;
+  inside.mailWaits = [WAIT / 4, WAIT];
   const sent: any[] = [];
   let attachment: unknown = { home: "owner", install: "device", node: "node", conn: "conn" };
   const ws = {
@@ -131,6 +132,14 @@ test("a rate-limited mailbox says so, keeps the mail it had, and recovers", asyn
   assert.equal((await read()).partial, undefined);
 });
 
+test("a mailbox that is rate limited for a moment is asked again and fills Home, without ever being called broken", async (t) => {
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()], fail: 429 }];
+  const { feeds, mail: rows } = await digest(t, accounts, {}, () => setTimeout(() => { accounts[0].fail = undefined; }, WAIT / 2));
+  assert.ok(feeds().every(({ checks }: any) => checks.every(({ status }: any) => status !== "failed")));
+  assert.deepEqual(rows().map((row) => row.title), ["Contract question"]);
+  assert.deepEqual([feeds().at(-1).partial, feeds().at(-1).reading], [undefined, undefined]);
+});
+
 test("a disconnected mailbox's late mail never reaches Home", async (t) => {
   const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()], delay: 3 * WAIT }];
   const { say, answered, settle, feeds, inside } = await window(t, accounts);
@@ -142,8 +151,9 @@ test("a disconnected mailbox's late mail never reaches Home", async (t) => {
   assert.ok(feeds().every(({ items }: any) => !items.length));
 });
 
-const digest = async (t: TestContext, accounts: FakeAccount[], env?: Record<string, unknown>) => {
+const digest = async (t: TestContext, accounts: FakeAccount[], env?: Record<string, unknown>, before = () => {}) => {
   const home = await window(t, accounts, env);
+  before();
   await home.say({ type: "feed.get", id: "first", mail: true });
   await home.settle();
   return { ...home, mail: () => home.feeds().at(-1).mail as any[] };
