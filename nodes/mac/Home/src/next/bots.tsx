@@ -12,6 +12,7 @@ import { Ask } from "./ask"
 import { AppMark, Dot, Face, Since, Pick, stateWords, useMinute } from "./bits"
 import { draftBot } from "./bot-draft"
 import { DidRow } from "./did"
+import { PullIcon } from "./pane"
 import { RequestCard } from "./request"
 import { issuePlace, threadPlace, useAreaPlace, type Route } from "./route"
 import { Side, SideItem } from "./side"
@@ -58,10 +59,12 @@ function Everyone({ route }: { route: Route }) {
   const work = useWork()
   const now = useMinute()
   const midnight = new Date(now).setHours(0, 0, 0, 0)
+  const coming = work.agents.flatMap((agent) => { const at = !agent.paused && agent.schedule && nextAt(agent.schedule, now); return at ? [{ agent, at }] : [] }).sort((a, b) => a.at - b.at)
+  const finished = work.threads.filter((t) => t.state && !live(t.state)).sort((a, b) => b.at - a.at).slice(0, 6)
   return (
     <div className="@container h-full overflow-y-auto px-6 pb-10">
       <div className="mx-auto grid max-w-[1080px] gap-x-8 gap-y-8 @min-[820px]:grid-cols-[minmax(0,1fr)_320px]">
-        <ul aria-label="Everyone">
+        <div className="min-w-0"><ul aria-label="Everyone">
           {work.agents.map((a) => {
             const { thread, more } = nowOf(work, a)
             const kids = thread ? childrenOf(work, thread.id).filter((c) => live(c.state)) : []
@@ -89,10 +92,34 @@ function Everyone({ route }: { route: Route }) {
             )
           })}
         </ul>
-        <section aria-label="Today">
+        {finished.length > 0 && <section aria-label="Finished" className="mt-6">
+          <h3 className="mb-1 text-small font-semibold">Finished</h3>
+          {finished.map((t) => (
+            <button key={t.id} onClick={() => route.go(threadPlace(t))} className="-mx-2 flex h-9 w-[calc(100%+16px)] items-center gap-2.5 rounded-row px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
+              <Face agent={work.agents.find((a) => a.id === t.agent)} size={22} />
+              <span className="min-w-0 truncate font-medium">{t.title}</span>
+              <span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{t.state === "done" ? t.step : t.step ?? stateWords[t.state!]}</span>
+              {t.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
+              {t.state !== "done" && <Dot state={t.state!} />}
+              <span className="shrink-0 text-small text-faint tabular">{ago(t.at, now)}</span>
+            </button>
+          ))}
+        </section>}</div>
+        <div className="space-y-6">
+        {coming.length > 0 && <section aria-label="Coming up">
+          <h3 className="mb-1 px-2 text-small font-semibold">Coming up</h3>
+          {coming.map(({ agent, at }) => (
+            <button key={agent.id} onClick={() => route.go({ area: "bots", id: agent.id })} className="flex h-9 w-full items-center gap-2.5 rounded-row px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
+              <Face agent={agent} size={22} /><span className="min-w-0 flex-1 truncate"><span className="font-medium">{agent.name}</span> <span className="text-small text-muted-foreground">{scheduleWords(agent.schedule!)}</span></span>
+              <span className="shrink-0 text-small text-faint tabular">{dayLabel(at, now) === "Today" ? timeOf(at) : dayLabel(at, now)}</span>
+            </button>
+          ))}
+        </section>}
+        <section aria-label="Lately">
           <h3 className="mb-1 px-2 text-small font-semibold">Lately</h3>
           {work.did.slice(0, 9).map((d) => <DidRow key={d.id} did={d} route={route} />)}
         </section>
+        </div>
       </div>
     </div>
   )

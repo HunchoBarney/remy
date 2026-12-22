@@ -41,9 +41,9 @@ import "./next.css"
 
 const TodayCode = retryableLazy<object>(() => import("@/views/code").then((m) => ({ default: m.CodeView })))
 const CalendarView = retryableLazy<object>(() => import("@/views/calendar").then((m) => ({ default: m.CalendarView })))
-const ContactsView = retryableLazy<object>(() => import("@/views/contacts").then((m) => ({ default: m.ContactsView })))
+const People = retryableLazy<{ route: Route }>(() => import("./person").then((m) => ({ default: m.People })))
 const NotesView = retryableLazy<{ openCode?: () => void; target?: { tab?: "notes"; id: string; query?: string } }>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
-const DevicesView = retryableLazy<object>(() => import("@/views/devices").then((m) => ({ default: m.DevicesView })))
+const Devices = retryableLazy<{ route: Route }>(() => import("./device").then((m) => ({ default: m.Devices })))
 const SettingsView = retryableLazy<{ go?: (view: View) => void; apps?: ReactNode }>(() => import("@/views/settings").then((m) => ({ default: m.SettingsView })))
 
 /** What the mail area brings: its sidebar, its view, what it has open, and its search. */
@@ -166,9 +166,9 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
       case "bots": return <Bots route={route} container={root} />
       case "mail": return mail ? <mail.Main active={() => route.read().area === "mail"} /> : <div className="h-full overflow-y-auto"><TodayInbox onChat={() => route.go(placeFor("chat"))} /></div>
       case "calendar": return <CalendarView />
-      case "contacts": return <ContactsView />
+      case "contacts": return <People route={route} />
       case "notes": return <NotesArea route={route} />
-      case "devices": return <DevicesView />
+      case "devices": return <Devices route={route} />
       case "settings": return <div className="h-full overflow-y-auto"><SettingsView apps={<Connections />} go={(v) => route.go(placeFor(v))} /></div>
     }
   }

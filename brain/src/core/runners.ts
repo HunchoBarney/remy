@@ -159,6 +159,27 @@ export class Runners {
     });
   }
 
+  /** A computer joined that only runs work. False when it was known already. */
+  added(runner: string, name: string, kind: Runner["kind"]): boolean {
+    const { store } = this.hub;
+    if (store.get("runner", runner)) return false;
+    this.hub.change(() => store.add("runner", { id: runner, name, kind, engines: [], parallel: 1, online: false }));
+    return true;
+  }
+
+  /** He took it away for good, so nothing will come back from it. */
+  removed(runner: string): void {
+    const { store } = this.hub;
+    const known = store.get("runner", runner);
+    if (!known) return;
+    this.hub.change((work) => {
+      // What he said last is in the thread. Nothing is left to start it on.
+      store.dropOrdersTo(runner);
+      for (const run of work.activeRuns()) if (run.runner === runner) work.moveRun(run.id, "failed", { reason: run.stopping ? `${known.name} was removed before it said that this had stopped.` : `${known.name} was removed.` });
+      store.remove("runner", runner);
+    });
+  }
+
   private accept(runner: string, { command: id, waiting, error }: Extract<Sent, { type: "runner.accept" }>): void {
     const { store } = this.hub;
     this.hub.change((work) => {
