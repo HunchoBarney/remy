@@ -3,8 +3,9 @@ import { isNative } from "@/bridge/native"
 
 const inline = /\*\*([^*\n]+)\*\*|`([^`\n]+)`|!?\[([^\]\n]+)\]\(((?:https:\/\/|mailto:)(?:[^\s()]|\([^\s()]*\))+)\)|(https:\/\/(?:[^\s<>"'()\]]|\([^\s<>"'()]*\))*(?:[^\s<>"'()\].,;:!?]|\([^\s<>"'()]*\)))/g
 /** The Mac app hands any link to his browser, so its own page never leaves Remy. */
+export const away = (url: string) => ({ href: url, target: isNative() ? undefined : "_blank", rel: "noopener noreferrer", referrerPolicy: "no-referrer" } as const)
 export function WebLink({ url, children }: { url: string; children: ReactNode }) {
-  return <a href={url} title={url} target={isNative() ? undefined : "_blank"} rel="noopener noreferrer" referrerPolicy="no-referrer" className="rounded underline decoration-foreground/30 underline-offset-2 outline-none hover:decoration-current focus-visible:ring-2 focus-visible:ring-ring/50">{children}</a>
+  return <a {...away(url)} title={url} className="rounded underline decoration-foreground/30 underline-offset-2 outline-none hover:decoration-current focus-visible:ring-2 focus-visible:ring-ring/50">{children}</a>
 }
 function words(text: string): ReactNode[] {
   const out: ReactNode[] = []

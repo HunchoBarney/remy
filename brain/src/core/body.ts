@@ -3,7 +3,7 @@ import type OpenAI from "openai";
 import { type NodeLink, Turn } from "../agent.ts";
 import { type AccountRoute, type AppAction, appRead, settle } from "../apps.ts";
 import { type Bulk, isBulk } from "../bulk.ts";
-import type { Agent, Request, RequestMail } from "../core-contract.ts";
+import type { Agent, Request, RequestMail, Usage } from "../core-contract.ts";
 import { failedReply, limitReply, MAX_OUTPUT_TOKENS, replyCents, transient } from "../keys.ts";
 import { CALLS_GUIDE } from "../tools/calls.ts";
 import { MEMORY_GUIDE } from "../tools/memory.ts";
@@ -45,7 +45,7 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const parsed = (args: string): any => { try { return JSON.parse(args) ?? {}; } catch { return {}; } };
 
 /** Reads and the brain's own lists: running one twice changes nothing. */
-const REPEATABLE = new Set(["recall", "look"]);
+const REPEATABLE = new Set(["recall", "look", "shortlist"]);
 
 function actionTitle({ tool, arguments: args }: AppAction): string {
   const to = [args.recipient_email ?? args.to ?? []].flat().join(", ");
@@ -87,6 +87,11 @@ const wordsOf = ({ tool, arguments: args }: AppAction) => {
   return !more.length && key in LABELS && typeof args[key] === "string" ? key : undefined;
 };
 
+/** What one model reply took. */
+export const usageOf = (model: string, reply: OpenAI.Responses.Response): Usage => ({
+  input: reply.usage?.input_tokens ?? 0, output: reply.usage?.output_tokens ?? 0, cached: reply.usage?.input_tokens_details?.cached_tokens ?? 0, cents: replyCents(model, reply),
+});
+
 /** Remy and the bots as `Agents` runs them: the Chat agent's model, tools and approvals, cut to what each may use. */
 export function body(home: Home): Body {
   const turnFor = (job: Job, signal?: AbortSignal) => {
@@ -123,19 +128,20 @@ export function body(home: Home): Body {
         ],
       }, { signal });
       if (response.status === "failed") throw Object.assign(new Error("model failed"), { status: 500, code: response.error?.code });
-      const { usage, output } = response;
+      const { output } = response;
       const calls = output.flatMap((item) => (item.type === "function_call" ? [{ id: item.call_id, name: item.name, args: item.arguments }] : []));
       if (!output.length) throw Object.assign(new Error(`empty reply for ${run.id}`), { status: 500 });
       return {
         items: output, calls,
         text: output.flatMap((item) => (item.type === "message" ? item.content.map((part) => (part.type === "output_text" ? part.text : part.refusal)) : [])).join("\n").trim(),
         searches: output.flatMap((item) => (item.type === "web_search_call" && item.action?.type === "search" ? [item.action.query ?? "the web"] : [])),
-        usage: { input: usage?.input_tokens ?? 0, output: usage?.output_tokens ?? 0, cached: usage?.input_tokens_details?.cached_tokens ?? 0, cents: replyCents(job.model ?? home.model, response) },
+        usage: usageOf(job.model ?? home.model, response),
       };
     },
 
     async use(job, call, signal): Promise<Done> {
       const turn = turnFor(job, signal);
+      turn.callId = call.id;
       let asked: Ask | undefined;
       const tools = await home.tools(job, turn, (ask) => { asked = ask; return never(); });
       const tool = tools.find((tool): tool is FunctionTool => tool.type === "function" && tool.name === call.name);
@@ -184,6 +190,7 @@ export function body(home: Home): Body {
       if (name === "tell_work") return "Wrote to a helper";
       if (name === "stop_work") return "Stopped a helper";
       if (name === "ask_him") return "Asked him";
+      if (name === "shortlist") return `Compared ${given.service === "doordash" ? "menus" : "products"}: ${String(given.want ?? "").slice(0, 120)}`;
       if (name === "call_for_him") return `Arranged a call to ${String(given.who ?? "someone").slice(0, 120)}`;
       if (name === "call_him") return "Arranged a call to him";
       if (name === "stop_calls") return "Stopped his calls";

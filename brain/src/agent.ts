@@ -152,6 +152,8 @@ export interface ForgetTarget { ids: number[]; about?: string }
 /** One run's shared state: the node, the abort switch and a consent question if one stopped it. */
 export class Turn {
   location?: Location;
+  /** The id of the tool call an agent's run is carrying out, the same when a restart runs it again. */
+  callId?: string;
   /** Calendar events and reminders this email offer's press has added; the press is the one yes for them. */
   mailWrites = 0;
   /** Called when a calendar event or reminder this email offer's press asked for may have been saved, so the press can't add it again. */
