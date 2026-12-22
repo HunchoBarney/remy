@@ -1493,6 +1493,8 @@ export class Home extends DurableObject<Env> {
   private cardAwake?: ReturnType<typeof setTimeout>;
   /** Cards he has been told were lost, so pressing one doesn't say it again. */
   private readonly lostCards = new Set<string>();
+  /** Cards he said yes to: a second press on one did nothing, but what he approved went ahead, so it isn't told as gone. */
+  private readonly approvedCards = new Set<string>();
   private pendingRecipient?: RecipientQuestion;
   private readonly clarifications = new WeakMap<WebSocket, ClarificationPrompt>();
   /** Handles already said on a socket: a new question never reuses one, so a late reply can't name it. */
@@ -4889,8 +4891,9 @@ export class Home extends DurableObject<Env> {
         const decline = withdrawal?.send;
         const expired = () => {
           if (this.waiting(ws) && this.pendingConfirm?.id !== message.id) return send({ type: "error", id: message.id, error: "confirmation_changed" });
+          const elsewhere = this.pendingConfirm?.id === message.id && this.cleanupLive();
+          if (message.yes === true && !this.wiped && !elsewhere && !this.approvedCards.has(message.id) && !this.lostCards.has(message.id)) send({ type: "turn", turn: this.transcript.add({ who: "remy", text: CARD_GONE }) });
           send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
-          if (message.yes === true && !this.wiped && !this.lostCards.has(message.id)) send({ type: "turn", turn: this.transcript.add({ who: "remy", text: CARD_GONE }) });
         };
         if (decline) {
           const admitted = decline.receipt ? await this.receiptAdmission(ws) : await this.admitted(ws, true);
@@ -5001,6 +5004,7 @@ export class Home extends DurableObject<Env> {
         if (this.outlives(ws)) ws = this.outliving(ws);
         if (approval) this.tappedSends.add(approval);
         const approved = this.pendingRun;
+        this.approvedCards.add(message.id);
         this.clearConfirm(true);
         if (approved?.asked && node) this.openChats.put({ run: approved.id, node, ...approved.asked, state: "changing", at: Date.now() });
         const remoteAllowed = () => !cloud || remoteYesHome(this.env.REMOTE_YES_HOMES, cloud.step.home);
@@ -7253,6 +7257,7 @@ export class Home extends DurableObject<Env> {
         const held = confirm && this.remoteHolds.get(confirm);
         if (!held) return;
         this.remoteHolds.delete(held.step.confirm);
+        if (outcome === "yes") this.approvedCards.add(held.step.confirm);
         if (outcome !== "yes" && held.checks.size) closing = held.checks;
         try { origin && origin.send(JSON.stringify({ type: "confirm.cleared", id: confirm, outcome })); } catch {}
       };
@@ -8159,7 +8164,10 @@ export class Home extends DurableObject<Env> {
     const matched = !tapOnly && liveApproval() && admittedCard?.mac ? admittedCard : undefined;
     const freshScreen = matched && legacyRepeat && heldMac && screenWrite(heldMac.tool, heldMac.args);
     const replay = matched && !freshScreen && (affirmative(text) || legacyRepeat) ? matched : undefined;
-    if (replay) replay.busy = true;
+    if (replay) {
+      replay.busy = true;
+      this.approvedCards.add(replay.id);
+    }
     mailScope ??= replay?.mac?.mailScope;
     let approvedBudget = replay ? this.pendingRun?.budget : undefined;
     const original = this.pendingRun && !isReceiptRun(this.pendingRun.id) ? this.pendingRun.id : undefined;
@@ -8170,6 +8178,7 @@ export class Home extends DurableObject<Env> {
       const outcome = expired || freshScreen ? "expired" : cleanupPending ? approvedCleanup ? "yes" : "no" : !affirmative(text) ? "no" : unkeyed ? "refused" : "yes";
       const answered = this.pendingConfirm.id;
       if (outcome === "yes") {
+        this.approvedCards.add(answered);
         approvedBudget = this.pendingRun?.budget;
         if (this.pendingAction) approvalFor = original;
         if (this.pendingConfirm === admittedCard && admittedAction === this.pendingAction) approval = this.pendingSend(requester);
