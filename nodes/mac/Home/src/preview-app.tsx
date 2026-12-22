@@ -4,6 +4,7 @@ import { RemyClient } from "@/bridge/client"
 import { MockBrain, scanScenes, type MockMode } from "@/bridge/mock"
 import { withBotFixtures } from "@/bridge/mock-bots"
 import { contactScenes, withContactFixtures } from "@/bridge/mock-contacts"
+import { withDidFixtures } from "@/bridge/mock-did"
 import { mailScenes, mockMailOffers } from "@/bridge/mock-mail"
 import { phoneScenes, withPhoneFixtures } from "@/bridge/mock-phone"
 import { RemyProvider } from "@/state"
@@ -54,7 +55,7 @@ function TodayPreview() {
     mock.setMode(mode, mail, scan)
     const scene = params.get("contacts")
     const contacts = withContactFixtures(mock, contactScenes.find(id => id === scene) ?? (mode === "worst" ? "long" : mode === "empty" ? "empty" : "default"))
-    return new RemyClient(withPhoneFixtures(withBotFixtures(contacts, mode === "empty", params.get("schedules") !== "off"), phone, () => mock.failWrites))
+    return new RemyClient(withDidFixtures(withPhoneFixtures(withBotFixtures(contacts, mode === "empty", params.get("schedules") !== "off"), phone, () => mock.failWrites), mode === "empty"))
   }, [epoch])
   const changeHour = (next: string) => {
     setHourState(next)
