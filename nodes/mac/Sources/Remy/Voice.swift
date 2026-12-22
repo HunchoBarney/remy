@@ -176,7 +176,10 @@ final class Voice {
     /// The wake engine couldn't load; the watchdog loads a new one.
     private var wakeFailed = false
     /// A failure is showing, cleared once the microphone runs and the wake engine is loaded.
-    private(set) var faulted = false
+    private var faulted = false
+    /// The wake word would be heard now: nothing failed, and the detector runs again after a talk.
+    var hearsWake: Bool { !faulted && wakeWord.isListening }
+    var onHearsWake: (() -> Void)?
     private static let recoverEvery: TimeInterval = 30
     /// The current speech turn and pending delegations, written as `turn` rows.
     private var turns = TurnLog()
@@ -496,6 +499,7 @@ final class Voice {
                 self.wake(at: moment, confirmed: true)
             }
         }
+        onHearsWake?()
     }
 
     /// The checker already hears "Hey Remy": in the 0.7 s before it confirms
@@ -963,14 +967,18 @@ final class Voice {
         }
         let generation = armLifetime.generation
         onState?(state)
-        // Closing can take seconds, and the window already says it's listening for him.
-        if inApp, armLifetime.accepts(generation) { try? listenForWake() }
+        if inApp { closing?.silence() }
         Task { [weak self] in
             _ = await closing?.close()
-            guard let self, self.armLifetime.accepts(generation), self.session == nil, !self.reopening else { return }
+            guard let self, self.armLifetime.accepts(generation) else { return }
+            guard self.session == nil, !self.reopening else {
+                // He pressed Talk meanwhile. The closed call stopped the microphone, and the new one may not run it yet.
+                if self.inApp, !self.sessionReady { try? self.microphone.start() }
+                return
+            }
             do {
                 try self.microphone.start()
-                if !self.inApp || !self.wakeWord.isListening { try self.listenForWake() }
+                try self.listenForWake()
             } catch {
                 self.microphoneFailed(error)
             }

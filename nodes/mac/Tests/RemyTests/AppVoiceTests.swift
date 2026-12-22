@@ -10,7 +10,8 @@ final class AppVoiceTests: XCTestCase {
         var instructions = ""
         var inApp = false
         var armed = false
-        var faulted = false
+        var hearsWake = true
+        var onHearsWake: (() -> Void)?
         var hears = true
         var onRequest: ((String, String, String, SpeechTrust) -> Void)?
         var onState: ((RemyState) -> Void)?
@@ -282,6 +283,19 @@ final class AppVoiceTests: XCTestCase {
         rig.brain.stop()
     }
 
+    func testAfterATalkItSaysItListensOnlyOnceItDoes() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.setWake(true)
+        _ = await rig.talk.start()
+        rig.engine.hearsWake = false
+        rig.talk.stop()
+        XCTAssertEqual(rig.talk.waiting, .starting)
+        rig.engine.hearsWake = true
+        rig.engine.onHearsWake?()
+        XCTAssertEqual(rig.talk.waiting, .on)
+    }
+
     func testATalkThatFailsWithTheBrainGoneDoesNotGoBackToWaiting() async {
         let rig = Rig()
         rig.connect()
@@ -300,16 +314,16 @@ final class AppVoiceTests: XCTestCase {
         let rig = Rig()
         rig.connect()
         _ = await rig.talk.setWake(true)
-        rig.engine.faulted = true
+        rig.engine.hearsWake = false
         rig.engine.onState?(.error("The microphone stopped."))
-        XCTAssertEqual(rig.talk.waiting, .failing)
+        XCTAssertEqual(rig.talk.waiting, .starting)
         XCTAssertEqual(rig.talk.shown.error, "The microphone stopped.")
         rig.engine.hears = false
         let pressed = await rig.talk.start()
         XCTAssertEqual(pressed, "The microphone isn't ready. Try again.")
         XCTAssertEqual(rig.talk.shown.phase, .standby)
         XCTAssertTrue(rig.engine.armed, "it is still being started again")
-        rig.engine.faulted = false
+        rig.engine.hearsWake = true
         rig.engine.onState?(.idle)
         XCTAssertEqual(rig.talk.waiting, .on)
         XCTAssertNil(rig.talk.shown.error)

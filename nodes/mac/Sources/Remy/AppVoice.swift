@@ -9,8 +9,9 @@ protocol TalkEngine: AnyObject {
     var instructions: String { get set }
     var inApp: Bool { get set }
     var armed: Bool { get }
-    /// Waiting for the wake word, but the microphone or the wake engine failed and is being started again.
-    var faulted: Bool { get }
+    /// The wake word would be heard now, and a call each time that starts.
+    var hearsWake: Bool { get }
+    var onHearsWake: (() -> Void)? { get set }
     var onRequest: ((_ id: String, _ text: String, _ aside: String, _ trust: SpeechTrust) -> Void)? { get set }
     var onState: ((RemyState) -> Void)? { get set }
     var onHeard: ((_ delta: LiveTranscriptDelta, _ taken: Bool) -> Void)? { get set }
@@ -59,7 +60,8 @@ final class AppVoice {
     var onShown: ((Shown) -> Void)?
     var onRequested: ((_ id: String, _ text: String) -> Void)?
     /// Whether this Mac waits for "Hey Remy", as it is and not as he set it.
-    enum Waiting: Equatable { case off, failing, on }
+    /// `starting`: a talk just closed, or the microphone failed and is being started again.
+    enum Waiting: Equatable { case off, starting, on }
     var onWaiting: ((Waiting) -> Void)?
     /// Something he asked for in a talk he can have started with the window closed waits for a tap.
     var onNeedsTap: (() -> Void)?
@@ -171,7 +173,7 @@ final class AppVoice {
     }
 
     private func noteWaiting() {
-        let now: Waiting = if let engine, engine.armed, engine.wakes { engine.faulted && shown.phase == .standby ? .failing : .on } else { .off }
+        let now: Waiting = if let engine, engine.armed, engine.wakes { engine.hearsWake || shown.phase != .standby ? .on : .starting } else { .off }
         guard now != waiting else { return }
         waiting = now
         onWaiting?(now)
@@ -240,6 +242,7 @@ final class AppVoice {
             default: break
             }
         }
+        engine.onHearsWake = { [weak self] in self?.noteWaiting() }
         brain.onRequestSent = { [weak engine] id in engine?.timeSent(id) }
         brain.onBrainMarks = { [weak engine] id, marks in engine?.timeBrain(id, marks) }
         self.engine = engine
