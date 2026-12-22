@@ -779,7 +779,13 @@ export class Adapter {
     // From here the engine may work in the worktree, so it is never undone again.
     harness.update(threadId, { launched: true });
     try {
-      await this.call(async (client) => this.continueThread(client, turn, await this.ensureProject(client, turn.cwd), modelSelection, text), "Could not start the turn.");
+      await this.call(async (client) => {
+        const projectId = await this.ensureProject(client, turn.cwd);
+        // It may have waited a long time for its place, so its folder is looked at once more.
+        const task = harness.task(threadId);
+        if (task) harness.folder(task);
+        return this.continueThread(client, turn, projectId, modelSelection, text);
+      }, "Could not start the turn.");
     } catch (error) {
       this.diagnostics.log(`launch failed: ${messageOf(error)}`);
       harness.unqueue(threadId, turnId);
