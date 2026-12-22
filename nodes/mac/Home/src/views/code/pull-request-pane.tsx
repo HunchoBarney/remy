@@ -67,14 +67,15 @@ export function ConnectGitHub({ client }: { client: CodeClient }) {
   const [sent, setSent] = useState(false)
   if (github?.state === "connected") return null
   if (github?.state !== "signedOut") return <p className="text-muted-foreground">{github?.detail ?? "GitHub isn’t available here yet"}</p>
+  const { unconfirmedId } = github
   return (
     <div>
       <Button disabled={offline || actions.pending("github")}
         onClick={() => void actions.run("github", { type: "connectGitHub" }).then(setSent)}>Connect GitHub</Button>
       {(sent || github.detail || github.unconfirmed) && <p role="status" className="mt-2 text-small text-muted-foreground">
         {github.detail ?? (github.unconfirmed ? "GitHub hasn’t confirmed the sign-out." : "Finish connecting in your browser.")}</p>}
-      {github.unconfirmed && <Button size="sm" variant="outline" className="mt-2" disabled={offline || actions.pending("github")}
-        onClick={() => void actions.run("github", { type: "gitHubRemoved" })}>I removed it on GitHub</Button>}
+      {github.unconfirmed && unconfirmedId && <Button key={unconfirmedId} size="sm" variant="outline" className="mt-2" disabled={offline || actions.pending("github")}
+        onClick={() => void actions.run("github", { type: "gitHubRemoved", unconfirmedId })}>I removed it on GitHub</Button>}
       {actions.error("github") && <p role="alert" className="mt-2 text-destructive">{actions.error("github")}</p>}
     </div>
   )

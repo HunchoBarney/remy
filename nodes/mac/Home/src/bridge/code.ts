@@ -103,8 +103,8 @@ export type CodeSnapshot = {
   harness?: boolean
   models?: CodeModel[]
   defaultModel?: string
-  /** `unconfirmed`: GitHub never confirmed a sign-out, and Remy can't check it. */
-  github?: { state: "connected" | "signedOut" | "unavailable"; login?: string; detail?: string; unconfirmed?: boolean }
+  /** `unconfirmed`: GitHub never confirmed a sign-out, and Remy can't check it. `unconfirmedId` comes with it and says which one. */
+  github?: { state: "connected" | "signedOut" | "unavailable"; login?: string; detail?: string; unconfirmed?: boolean; unconfirmedId?: string }
   open?: { threadId?: string; draft?: string; nonce: number }
 }
 /** Whether a task finished in a sandbox that let Codex read and nothing more, so it can't have changed a file. */
@@ -144,7 +144,7 @@ export type HarnessCommand =
   | { type: "branches"; folderId: string; query?: string }
   | { type: "openRepository"; folderId: string; path: string }
   | { type: "removeFolder"; folderId: string }
-  | { type: "connectGitHub" } | { type: "gitHubRemoved" }
+  | { type: "connectGitHub" } | { type: "gitHubRemoved"; unconfirmedId: string }
   | { type: "terminalOpen"; threadId: string; cols: number; rows: number; terminalId?: string }
   | { type: "terminalWrite"; terminalId: string; data: string }
   | { type: "terminalResize"; terminalId: string; cols: number; rows: number }

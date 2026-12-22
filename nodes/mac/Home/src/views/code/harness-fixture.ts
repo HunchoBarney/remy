@@ -139,7 +139,7 @@ export function createHarnessFixture(scenario: HarnessScenario = "harness: new t
 
   let state: CodeSnapshot = {
     harness: true, revision: 1, modes: ["ask", "edit"], codex: is("signed out") ? "signedOut" : "ready", codexAccount: is("signed out") ? undefined : "ChatGPT Plus",
-    claude: "unavailable", offline: is("offline"), github: is("sign-out unconfirmed") ? { state: "signedOut", detail: "GitHub didn’t confirm that Remy signed out. Remove Remy in GitHub’s settings.", unconfirmed: true } :
+    claude: "unavailable", offline: is("offline"), github: is("sign-out unconfirmed") ? { state: "signedOut", detail: "GitHub didn’t confirm that Remy signed out. Remove Remy in GitHub’s settings.", unconfirmed: true, unconfirmedId: "sign-out-1" } :
       { state: is("github signed out") ? "signedOut" : "connected", login: "alex-example" },
     models: [
       { id: "gpt-5.5-codex", name: "GPT-5.5 Codex", efforts: ["low", "medium", "high"], defaultEffort: "medium" },

@@ -293,11 +293,11 @@ it("offers “I removed it on GitHub” only beside a sign-out GitHub never conf
   const detail = "GitHub didn’t confirm that Remy signed out."
   mount("PullRequest", { changes: committed }, { github: { state: "signedOut", detail } })
   expect(v.find("I removed it on GitHub")).toBeUndefined()
-  await act(async () => v.push({ github: { state: "signedOut", detail, unconfirmed: true } }))
+  await act(async () => v.push({ github: { state: "signedOut", detail, unconfirmed: true, unconfirmedId: "first" } }))
   expect(v.text()).toContain(detail)
   v.on("gitHubRemoved", () => { throw new Error("Remy couldn’t reach GitHub. Try again.") })
   await v.click("I removed it on GitHub")
-  expect(v.asked()).toEqual([{ type: "gitHubRemoved" }])
+  expect(v.asked()).toEqual([{ type: "gitHubRemoved", unconfirmedId: "first" }])
   expect(v.text()).toContain("Remy couldn’t reach GitHub. Try again.")
   v.on("gitHubRemoved", () => v.push({ github: { state: "signedOut" } }))
   await v.click("I removed it on GitHub")
@@ -305,8 +305,19 @@ it("offers “I removed it on GitHub” only beside a sign-out GitHub never conf
   expect(v.text()).not.toContain("Remy couldn’t reach GitHub")
 })
 
+it("names the sign-out warning he saw, when another has taken its place", async () => {
+  const warn = (unconfirmedId: string) => ({ github: { state: "signedOut" as const, unconfirmed: true, unconfirmedId } })
+  mount("PullRequest", { changes: committed }, warn("first"))
+  const first = v.button("I removed it on GitHub")
+  await act(async () => v.push(warn("second")))
+  await act(async () => first.click())
+  expect(v.asked()).toEqual([])
+  await v.click("I removed it on GitHub")
+  expect(v.asked()).toEqual([{ type: "gitHubRemoved", unconfirmedId: "second" }])
+})
+
 it("shows that warning over a pull request it already has", () => {
-  mount("PullRequest", { changes: pushed, comments: [], pullRequest: pr() }, { github: { state: "signedOut", unconfirmed: true } })
+  mount("PullRequest", { changes: pushed, comments: [], pullRequest: pr() }, { github: { state: "signedOut", unconfirmed: true, unconfirmedId: "first" } })
   expect(v.text()).toContain("GitHub hasn’t confirmed the sign-out.")
   expect(v.button("I removed it on GitHub").disabled).toBe(false)
   expect(v.text()).toContain(pullRequest.title)
