@@ -1,9 +1,9 @@
 import { type MouseEvent, type ReactNode, useEffect, useState } from "react"
 import { tinykeys } from "tinykeys"
 import { AnimatePresence, motion } from "motion/react"
-import NumberFlow from "@number-flow/react"
 import { ChevronRight, CloudOff, Mail, Paperclip } from "lucide-react"
 import { toast } from "sonner"
+import { Rolling } from "@/components/number"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
@@ -436,10 +436,10 @@ function ActionQueue({ title = "Needs you", limit = 5, onMore, onSeeAll, onConne
           {tab === "you" && drafts.length > 1 && <Button disabled={!current} size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={draftAll}>{drafts.slice(0, DRAFT_BATCH).every(i => i.draft || replyEdits[i.id]) ? "Review drafts" : `Draft ${Math.min(DRAFT_BATCH, drafts.length)} replies`}</Button>}
           {loaded.feed && waiting.length > 0 ? (
             <ToggleGroup data-live type="single" size="sm" spacing={0} value={tab} onValueChange={(v) => v && setTab(v as "you" | "waiting")} variant="outline" aria-label="Direction">
-              <ToggleGroupItem value="you" className="h-6 gap-1.5 px-2.5 text-[12px]">For you <span className="tabular opacity-60"><NumberFlow value={count} /></span></ToggleGroupItem>
-              <ToggleGroupItem value="waiting" className="h-6 gap-1.5 px-2.5 text-[12px]">Waiting on <span className="tabular opacity-60"><NumberFlow value={waiting.length} /></span></ToggleGroupItem>
+              <ToggleGroupItem value="you" className="h-6 gap-1.5 px-2.5 text-[12px]">For you <span className="tabular opacity-60"><Rolling value={count} /></span></ToggleGroupItem>
+              <ToggleGroupItem value="waiting" className="h-6 gap-1.5 px-2.5 text-[12px]">Waiting on <span className="tabular opacity-60"><Rolling value={waiting.length} /></span></ToggleGroupItem>
             </ToggleGroup>
-          ) : !stream && loaded.feed && count > 0 && <span className="tabular"><NumberFlow value={count} /></span>}
+          ) : !stream && loaded.feed && count > 0 && <span className="tabular"><Rolling value={count} /></span>}
           {onSeeAll && inboxCount > 0 && <span className="tabular">{inboxCount} total</span>}
           {onSeeAll && <Button data-live size="xs" variant="ghost" onClick={onSeeAll}>Open Inbox</Button>}
         </span>
