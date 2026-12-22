@@ -45,20 +45,19 @@ test("a question that expires is taken away without anyone answering", async (t)
 
 test("a request that expires soon is taken away in time, whatever the alarm was set for before, and one that already expired is never shown", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-21T20:00:00Z") });
-  const it = lab(t, () => new Promise(() => {}));
+  const it = lab(t, () => say(""));
   const ws = await it.open(MAC);
-  const [run] = it.list("run", { thread: (await it.change({ op: "thread.create", text: "Go" })).made });
-  const ask = (seconds: number) => it.core.change((work: any) => work.ask({ kind: "approval", title: "Go on?", run: run.id, expires_at: Date.now() + seconds * 1000 })).value.id;
+  const ask = (seconds: number) => it.core.change((work: any) => work.ask({ kind: "approval", title: "Go on?", agent: "remy", expires_at: Date.now() + seconds * 1000 })).value;
   const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
-  it.core.change((work: any) => work.moveRun(run.id, "running"));
   ask(-1);
   assert.ok(lists(ws).every((open) => !open.length));
-  it.core.agents.end();
+  await it.home.alarm();
   const first = ask(60);
   await settled();
-  it.core.change((work: any) => work.withdraw(first));
+  it.core.change((work: any) => work.withdraw(first.id));
   await it.home.schedule();
+  assert.ok(it.alarms.at(-1)! > first.expires_at);
   const second = ask(120);
   await settled();
-  assert.ok(it.alarms.at(-1)! <= it.object("request", second).expires_at!);
+  assert.equal(it.alarms.at(-1), second.expires_at);
 });
