@@ -2486,7 +2486,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private async hangUp(ws: WebSocket, later: boolean): Promise<string> {
     const { home, timeZone } = attached(ws);
     const line = home === OWNER ? this.phoneLine() : undefined;
-    const calls = await line?.stopCalls({ later }).catch(() => undefined);
+    const calls = line && await (async () => line.stopCalls({ later }))().catch(() => undefined);
     if (line && !calls) return "I couldn't reach the phone line, so a call may still be going. Press Hang up on it.";
     const clock = (at: number) => new Date(at).toLocaleString("en-US", { timeZone: timeZoneOf(timeZone) ?? "America/Los_Angeles", weekday: "short", hour: "numeric", minute: "2-digit" });
     return (calls ?? []).map(({ who, dialed, at }) => at ? `I won't call you ${clock(at)}.` : dialed ? `I hung up the call to ${who}.` : `I won't call ${who}.`).join(" ");
@@ -7762,7 +7762,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** "Stop everything" while a card waits in Chat reaches the threads and calls too. */
   private async stopsRest(ws: WebSocket, text: string): Promise<string> {
-    return stopsEverything(text) ? [this.stopThreads(ws), await this.hangUp(ws, false)].filter(Boolean).join(" ") : "";
+    return stopsEverything(text) && this.mayApprove(ws) ? [this.stopThreads(ws), await this.hangUp(ws, false)].filter(Boolean).join(" ") : "";
   }
 
   /** A spoken stop or progress question about the runs going now, answered from their state. */
@@ -7830,8 +7830,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const requester = ws;
     const captured = ingress?.voiceConfirmation;
     const staleSocket = () => captured != null && (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester));
-    const confirmationChanged = () => {
-      const reply = "That confirmation changed. Answer the current question.";
+    const confirmationChanged = async () => {
+      const reply = ["That confirmation changed. Answer the current question.", await this.stopsRest(ws, text)].filter(Boolean).join(" ");
       if (captured === undefined) return this.say(ws, id, text, via, reply);
       this.receiptDone(id, "error");
       if (!(ws.readyState >= 2)) ws.send(JSON.stringify({ type: "reply", id, text: reply, state: "error", ms: 0, actions: [], history: false }));
@@ -8101,6 +8101,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }
     if (confirmId && !resuming && !tappedMac && (!approveArchive || archive.id !== confirmId)) return void await archiveGone();
     if (!archive && archiveAnswer === "yes") return void await this.say(ws, id, text, via, "I'm already running that Gmail cleanup.");
+    if (archive && stopsEverything(text)) {
+      const kept = "Okay, I didn't archive anything.";
+      this.clearConfirm();
+      ws.send(JSON.stringify({ type: "confirm.cleared", id: archive.id, outcome: "no" }));
+      const runs = steerable().map((run) => run.id);
+      if (runs.length) return void await this.steer(ws, id, text, via, { kind: "stop", runs }, `${kept} `);
+      return void await this.say(ws, id, text, via, [kept, await this.stopsRest(ws, text)].filter(Boolean).join(" "));
+    }
     if (archive && archiveAnswer) {
       if (!this.cleanupLive()) {
         this.clearConfirm();
