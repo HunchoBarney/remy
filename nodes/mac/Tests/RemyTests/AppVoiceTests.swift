@@ -11,6 +11,7 @@ final class AppVoiceTests: XCTestCase {
         var inApp = false
         var armed = false
         var faulted = false
+        var hears = true
         var onRequest: ((String, String, String, SpeechTrust) -> Void)?
         var onState: ((RemyState) -> Void)?
         var onHeard: ((LiveTranscriptDelta, Bool) -> Void)?
@@ -24,8 +25,9 @@ final class AppVoiceTests: XCTestCase {
             armed = true
         }
         func listenNow() -> Bool {
-            if armed { onState?(.listening) }
-            return armed
+            guard armed, hears else { return false }
+            onState?(.listening)
+            return true
         }
         func hush() { onState?(.idle) }
         func disarm() { armed = false }
@@ -280,6 +282,20 @@ final class AppVoiceTests: XCTestCase {
         rig.brain.stop()
     }
 
+    func testATalkThatFailsWithTheBrainGoneDoesNotGoBackToWaiting() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.setWake(true)
+        _ = await rig.talk.start()
+        rig.brain.disconnect(message: "lost", reconnecting: true)
+        XCTAssertTrue(rig.engine.armed)
+        rig.engine.onState?(.error("Remy's voice dropped."))
+        XCTAssertFalse(rig.engine.armed)
+        XCTAssertEqual(rig.talk.waiting, .off)
+        XCTAssertEqual(rig.talk.shown, AppVoice.Shown(error: "Remy's voice dropped."))
+        rig.brain.stop()
+    }
+
     func testAMicrophoneThatFailsWhileWaitingIsNotSaidToListen() async {
         let rig = Rig()
         rig.connect()
@@ -288,6 +304,11 @@ final class AppVoiceTests: XCTestCase {
         rig.engine.onState?(.error("The microphone stopped."))
         XCTAssertEqual(rig.talk.waiting, .failing)
         XCTAssertEqual(rig.talk.shown.error, "The microphone stopped.")
+        rig.engine.hears = false
+        let pressed = await rig.talk.start()
+        XCTAssertEqual(pressed, "The microphone isn't ready. Try again.")
+        XCTAssertEqual(rig.talk.shown.phase, .standby)
+        XCTAssertTrue(rig.engine.armed, "it is still being started again")
         rig.engine.faulted = false
         rig.engine.onState?(.idle)
         XCTAssertEqual(rig.talk.waiting, .on)

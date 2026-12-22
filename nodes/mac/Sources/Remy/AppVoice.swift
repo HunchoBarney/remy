@@ -107,7 +107,7 @@ final class AppVoice {
         if engine?.armed != true, let reason = arm(wakes: wake) { return reason }
         guard shown.phase == .standby else { return nil }
         guard engine?.listenNow() == true else {
-            close()
+            if waiting == .off { close() }
             return "The microphone isn't ready. Try again."
         }
         return nil
@@ -125,12 +125,12 @@ final class AppVoice {
         if shown.phase != .standby { engine.hush() }
     }
 
-    /// Closes the microphone, whatever it was open for.
-    func close() {
+    /// Closes the microphone, whatever it was open for. `problem` stays on screen.
+    func close(_ problem: String? = nil) {
         starts += 1
         guard let engine, engine.armed else { return }
         engine.disarm()
-        ended()
+        ended(problem)
     }
 
     /// Listen for "Hey Remy".
@@ -149,9 +149,9 @@ final class AppVoice {
     /// Waits for "Hey Remy" wherever he left it on and nothing rules it out, and closes the microphone once something does.
     /// A talk already open outlasts a short drop of the connection.
     @discardableResult
-    func listen() -> String? {
+    func listen(after problem: String? = nil) -> String? {
         if let reason = refusal {
-            if !available || blocked() != nil || shown.phase == .standby { close() }
+            if !available || blocked() != nil || shown.phase == .standby { close(problem) }
             return reason
         }
         guard wake, engine?.armed != true, allowed() else { return nil }
@@ -171,7 +171,7 @@ final class AppVoice {
     }
 
     private func noteWaiting() {
-        let now: Waiting = if let engine, engine.armed, engine.wakes { engine.faulted ? .failing : .on } else { .off }
+        let now: Waiting = if let engine, engine.armed, engine.wakes { engine.faulted && shown.phase == .standby ? .failing : .on } else { .off }
         guard now != waiting else { return }
         waiting = now
         onWaiting?(now)
@@ -230,7 +230,7 @@ final class AppVoice {
             switch state {
             case .error(let message):
                 ended(message)
-                if !engine.armed { listen() }
+                listen(after: message)
             case .idle, .done:
                 ended()
                 listen()
@@ -250,8 +250,8 @@ final class AppVoice {
         settling?.cancel()
         keep(exchange.end())
         working = []
-        noteWaiting()
         show(Shown(error: problem))
+        noteWaiting()
     }
 
     /// Once nobody has spoken for a moment: an exchange Live answered itself joins the chat, and the window shows what's next.
@@ -274,6 +274,7 @@ final class AppVoice {
         guard next != shown else { return }
         shown = next
         onShown?(next)
+        noteWaiting()
     }
 
     static func instructions(wakes: Bool) -> String { """

@@ -142,6 +142,8 @@ final class Voice {
     /// Prepared on the listener's hit, not yet created: the checker hasn't
     /// confirmed the wake, and an unconfirmed wake must not bill.
     private var awaitingConfirm = false
+    /// The first try to connect failed and a second is about to start. No session is open, but he is still being heard.
+    private var reopening = false
     /// `start` has been called on the session.
     private var starting = false
     /// Connected in Standby but not hearing the room: only the wake word listens.
@@ -225,7 +227,7 @@ final class Voice {
                     }
                     continue
                 }
-                guard self.session == nil else { continue }
+                guard self.session == nil, !self.reopening else { continue }
                 if let problem = self.health.withLock({ $0.problem(at: now) }) {
                     self.recoverMicrophone(problem.rawValue, silence: problem == .digitalSilence)
                 } else if self.wakeFailed || now - self.wakeWord.spottedAt > Self.wakeStalledFor {
@@ -312,6 +314,7 @@ final class Voice {
         record(turns.end())
         let closing = session
         session = nil
+        reopening = false
         closing?.silence()
         Task { _ = await closing?.close() }
     }
@@ -401,6 +404,12 @@ final class Voice {
     /// conversation already open keeps going.
     func listenNow() -> Bool {
         guard armed else { return false }
+        if micFailed {
+            do { try microphone.start() } catch { return false }
+            micFailed = false
+            faulted = wakeFailed
+            health.withLock { $0.restarted(at: ProcessInfo.processInfo.systemUptime) }
+        }
         if onMac == nil, session == nil || awaitingConfirm || gated {
             wake(at: ProcessInfo.processInfo.systemUptime)
         }
@@ -524,7 +533,7 @@ final class Voice {
         let generation = armLifetime.generation
         Task { [weak self] in
             _ = await session.close()
-            guard let self, self.armLifetime.accepts(generation), self.session == nil else { return }
+            guard let self, self.armLifetime.accepts(generation), self.session == nil, !self.reopening else { return }
             do {
                 try self.microphone.start()
             } catch {
@@ -541,6 +550,7 @@ final class Voice {
         wakeWord.stop()
         wakeRevision += 1
         awaitingConfirm = false
+        reopening = false
         gated = false
         pauseHold.release()
         microphone.relay.capture(since: moment)
@@ -692,6 +702,7 @@ final class Voice {
         let session = LiveSession(transport: WebRTCLiveTransport(), broker: broker,
                                   config: LiveSessionConfig(instructions: instructions, idleTimeoutS: 5))
         self.session = session
+        reopening = false
         requests = VoiceRequestQueue()
         sessionReady = false
         starting = false
@@ -727,6 +738,7 @@ final class Voice {
                 self.retriedStart = true
                 let generation = self.armLifetime.generation
                 self.session = nil
+                self.reopening = true
                 Task { _ = await session.close() }
                 do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
                 guard self.armLifetime.accepts(generation), self.session == nil, self.wokeAt == woke else { return }
@@ -918,6 +930,7 @@ final class Voice {
         onMac?.cancel()
         onMac = nil
         session = nil
+        reopening = false
         sessionReady = false
         awaitingConfirm = false
         gated = false
@@ -950,12 +963,14 @@ final class Voice {
         }
         let generation = armLifetime.generation
         onState?(state)
+        // Closing can take seconds, and the window already says it's listening for him.
+        if inApp, armLifetime.accepts(generation) { try? listenForWake() }
         Task { [weak self] in
             _ = await closing?.close()
-            guard let self, self.armLifetime.accepts(generation), self.session == nil else { return }
+            guard let self, self.armLifetime.accepts(generation), self.session == nil, !self.reopening else { return }
             do {
                 try self.microphone.start()
-                try self.listenForWake()
+                if !self.inApp || !self.wakeWord.isListening { try self.listenForWake() }
             } catch {
                 self.microphoneFailed(error)
             }
@@ -1120,6 +1135,7 @@ final class Voice {
         if wokeAt != nil {
             // A connection being tried again would open unseen behind the error.
             wokeAt = nil
+            reopening = false
             microphone.relay.stop()
         }
         onState?(.error(message))
