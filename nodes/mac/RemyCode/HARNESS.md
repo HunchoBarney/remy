@@ -15,6 +15,12 @@ Off for everyone. `defaults write <bundle id> code.harness -bool true` turns it 
 
 **GitHub.** `GitHubTokens` is what the app implements with the Brain. A token goes from it to the helper and is not kept, saved or logged here; it must name the host and repository that were asked for. Signing out of GitHub makes the helper forget every token.
 
+`GitHubRelay` is that connection over the Brain's socket. The Mac offers `github.v1` only with the harness on, and asks nothing until the Brain lists `github.app`. `BrainLink` hands it every GitHub frame before anything else, so none reaches the page.
+
+**The window.** Closing Home detaches the page and tasks go on; the next window for the same account shows them. While any task or test run is at work, `CodingTasksItem` shows it in the menu bar, with a way to stop it. Quit, sign-out and removal stop everything first, as before.
+
+**Stop.** Stop on a task ends its turn and the agents that turn started (`turn.stop`), and holds what is queued behind it. An agent has no Stop or message box of its own. `stopAll`, for Stop everything and the menu bar, ends every task with its queue and children (`thread.stop`) and any test run.
+
 **Size.** Six streaming tasks of 100 steps are a 586 KB snapshot. Sent whole 25 times a second that is over 14 MB; as updates it is about 27 KB (`sixStreamingTasksOfAHundredStepsSendOnlyWhatIsNew`). The eight conversations opened last stay in memory.
 
 **Tests.** `swift test` needs no helper: an in-memory one plays the contract, and one test talks to a real child process. With `nodes/mac/CodeServer` built, `REMY_REAL_HELPER="$(node Tests/real-helper.mjs)" swift test --filter RealHelper` runs the same client against the real helper and T3, with a stand-in for Codex.

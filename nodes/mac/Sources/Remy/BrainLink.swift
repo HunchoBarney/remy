@@ -1,5 +1,6 @@
 import AppKit
 import os
+import RemyCode
 
 /// The Mac's one outbound WebSocket to its home's brain. It says hello with
 /// the tools this Mac offers, forwards each spoken request, runs the tool
@@ -67,6 +68,8 @@ final class BrainLink {
     var onHome: ((JSONValue) -> Void)?
     /// The extra features this brain turns on for this Mac, such as "eyes".
     var onFeatures: (([String]) -> Void)?
+    /// GitHub for Code, once the coding harness wants it. Its frames stop here: one can hold a token.
+    private(set) var github: GitHubRelay?
     /// The brain's progress on a request, for Home's Working on.
     var onRunStatus: ((JSONValue) -> Void)?
     /// Each screenshot a tool call takes, base64 PNG, and the run that took it, for Home's live thumbnail.
@@ -253,6 +256,7 @@ final class BrainLink {
         if closeSocket { socket?.cancel(with: .goingAway, reason: nil) }
         socket = nil
         connected = false
+        github?.disconnected()
         readsUnsure = false
         negotiated = false
         acknowledgedAppOnly = false
@@ -694,7 +698,15 @@ final class BrainLink {
                 + (requiresReceipts ? [Self.requiredReceiptsCapability] : [])
                 + (offerVoice ? [AppVoice.capability, Self.pipelineCapability] : [])
         }
+        if github != nil { frame["capabilities"] = (frame["capabilities"] as? [String] ?? []) + [GitHubRelay.capability] }
         return frame
+    }
+
+    /// Offers this link to GitHub, from its next connection on.
+    func offerGitHub() -> GitHubRelay {
+        let relay = github ?? GitHubRelay { [weak self] in self?.send($0) }
+        github = relay
+        return relay
     }
 
     private func connect(_ generation: Int) async {
@@ -776,6 +788,7 @@ final class BrainLink {
     }
 
     func handle(_ message: JSONValue) {
+        if let github, message["type"]?.string.map({ $0 == "error" || $0.hasPrefix("github") }) == true, let frame = try? JSONEncoder().encode(message), github.receive(frame) { return }
         var message = message
         if case .object(var fields) = message, !localOf.isEmpty || !reviewable.isEmpty, fields["type"]?.string != "request.receipt" {
             for key in ["id", "run"] {
@@ -894,6 +907,7 @@ final class BrainLink {
             voiceConfirmations = !appOnly && types.contains(SpokenConfirmations.capability)
             clarificationReplies = offerClarification && receipts && types.contains(ClarificationPrompt.capability)
             if !clarificationReplies { onClarificationRetired?(nil) }
+            github?.connected(features: types)
             onFeatures?(types)
             onHome?(message)
             resume()

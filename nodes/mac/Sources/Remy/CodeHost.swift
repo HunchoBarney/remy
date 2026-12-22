@@ -6,7 +6,9 @@ import WebKit
 final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     static let channel = "remyCode"
     private weak var page: WKWebView?
-    private var sessions: (any CodeServing)?
+    private var sessions: (any CodeServing)? {
+        didSet { if sessions !== oldValue { tasks = [] } }
+    }
     private(set) var account: UUID?
     private var generation: UUID?
     /// Minted on every attach: a sheet or reply that outlives its attachment is dropped.
@@ -37,6 +39,11 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     /// A coding task is running, by the sessions' latest word.
     var working: Bool { sessions != nil && tasksRunning }
     private var tasksRunning = false
+    /// Those tasks by title. The harness's go on without a window, so the menu bar shows them.
+    private(set) var tasks: [String] = [] {
+        didSet { if tasks != oldValue { tasksChanged(tasks) } }
+    }
+    var tasksChanged: ([String]) -> Void = { _ in }
     /// The person's own Claude Code CLI in a native terminal, opened on a
     /// verified working copy. Its Stop is part of every confirmed close.
     var terminal: (any ClaudeTerminal)?
@@ -158,7 +165,10 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         Task { [weak self] in
             for await update in sessions.updates {
                 guard let self else { break }
-                if self.sessions === sessions { self.tasksRunning = !update.working.isEmpty }
+                if self.sessions === sessions {
+                    self.tasksRunning = !update.working.isEmpty
+                    self.tasks = update.working
+                }
                 // A reply may have carried this state already.
                 guard self.sessions === sessions, let page = self.page, Self.trusted(page.url), self.admits,
                       !(update is HarnessSnapshot) || update.revision > (self.sent?.revision ?? -1),
@@ -359,6 +369,12 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
             self?.closing = nil
             return stopped && ended
         }
+    }
+
+    /// The page went away with its window. The harness's tasks go on, for the
+    /// same account's next page to show; anything else stops as it always has.
+    func pageClosed() {
+        if sessions is HarnessSessions, !kept, !sealed, closing == nil { detach() } else { retire() }
     }
 
     private func detach() {

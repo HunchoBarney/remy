@@ -47,8 +47,12 @@ extension HelperError {
 /// Everything the harness tells Swift on its own.
 enum HarnessEvent: Sendable, Equatable {
     case turn(String, CodexEvent)
+    /// A step and what its command printed, with the helper's item when it names one.
+    case step(String, String?, String)
+    case output(String, String?, String)
     case question(String, CodexApproval, [HarnessQuestion])
-    case queued(String, HarnessWait)
+    /// Waiting for a place, or nil once it has one.
+    case queued(String, HarnessWait?)
     case workspace(String, HarnessWorkspace)
     case setup(String, HarnessStage)
     case child(HarnessChild)
@@ -65,7 +69,7 @@ enum HarnessEvent: Sendable, Equatable {
     /// The turn an event belongs to, for the events of one turn.
     var turn: String? {
         switch self {
-        case .turn(let turn, _), .question(let turn, _, _), .queued(let turn, _), .workspace(let turn, _), .setup(let turn, _): turn
+        case .turn(let turn, _), .step(let turn, _, _), .output(let turn, _, _), .question(let turn, _, _), .queued(let turn, _), .workspace(let turn, _), .setup(let turn, _): turn
         default: nil
         }
     }
@@ -82,8 +86,16 @@ enum HarnessEvent: Sendable, Equatable {
         func field(_ key: String) -> String? { params[key]?.string.flatMap { $0.isEmpty ? nil : $0 } }
         switch name {
         case "turn.queued":
-            guard let turn = field("turnId"), let wait = try? params.decoded(HarnessWait.self) else { return nil }
-            self = .queued(turn, wait)
+            guard let turn = field("turnId") else { return nil }
+            if params["position"]?.int == 0 {
+                self = .queued(turn, nil)
+            } else {
+                guard let wait = try? params.decoded(HarnessWait.self) else { return nil }
+                self = .queued(turn, wait)
+            }
+        case "turn.step", "turn.output":
+            guard let turn = field("turnId"), let text = params["text"]?.string else { return nil }
+            self = name == "turn.step" ? .step(turn, field("id"), text) : .output(turn, field("id"), text)
         case "turn.workspace":
             guard let turn = field("turnId"), let place = try? params.decoded(HarnessWorkspace.self) else { return nil }
             self = .workspace(turn, place)
@@ -154,7 +166,7 @@ extension CodeHelper {
     struct Commit: Decodable, Sendable { let commit: String; let files: Int; let skippedHooks: [String] }
     struct Pushed: Decodable, Sendable { let branch, commit: String }
     struct Removal: Decodable, Sendable { let removed, branchDeleted: Bool; let kept: HarnessKept? }
-    struct Restored: Decodable, Sendable { let path, branch: String }
+    struct Restored: Decodable, Sendable { let path, branch: String; let detail: String? }
     struct Terminal: Decodable, Sendable { let terminalId, history: String; let running: Bool }
     struct Tools: Decodable, Sendable {
         struct Tool: Decodable, Equatable, Sendable { let name: String; let path: String? }
@@ -226,6 +238,10 @@ extension CodeHelper {
         try await ask("thread.read", ["threadId": .string(thread), "before": JSON(before), "limit": .number(Double(limit))])
     }
 
+    /// Ends one turn. What waits behind it is held.
+    func halt(turn: String) async throws -> Bool { (try await ask("turn.stop", ["turnId": .string(turn)]) as Halted).stopped }
+
+    /// Ends everything on a task: its turn, what waits behind it and its children.
     func stop(thread: String) async throws -> Stopped { try await ask("thread.stop", ["threadId": .string(thread)]) }
 
     func changes(thread: String) async throws -> HarnessChanges { try await ask("changes.status", ["threadId": .string(thread)]) }

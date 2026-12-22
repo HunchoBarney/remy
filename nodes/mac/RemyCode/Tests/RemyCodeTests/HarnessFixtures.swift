@@ -145,6 +145,11 @@ final class FakeHarness: HelperChannel, @unchecked Sendable {
             done(["turnId": world.next("turn"), "threadId": thread])
         case "turn.unqueue": reply(id, ["removed": true])
         case "turn.answer": reply(id, ["accepted": true])
+        case "turn.stop":
+            guard let record = world.list.first(where: { $0["turnId"] as? String == params["turnId"] as? String }) else { return reply(id, ["stopped": false]) }
+            world.record(record["threadId"] as! String, ["status": "stopped"])
+            event("turn.finished", ["turnId": params["turnId"]!, "outcome": "stopped"])
+            reply(id, ["stopped": true])
         case "thread.stop":
             for record in world.list where record["threadId"] as? String == thread || record["parentThreadId"] as? String == thread {
                 let key = record["threadId"] as! String
@@ -241,16 +246,14 @@ final class FakeHarness: HelperChannel, @unchecked Sendable {
 /// GitHub as the app would reach it through the Brain.
 final class FakeGitHub: GitHubTokens, @unchecked Sendable {
     static let secret = "ghs_not-a-real-token"
-    let updates: AsyncStream<GitHubUpdate>
-    let sink: AsyncStream<GitHubUpdate>.Continuation
+    let sink = GitHubNews()
     private let lock = NSLock()
     private var asked: [GitHubTokenRequest] = []
     var delay: Duration = .milliseconds(30)
     var result: Result<GitHubToken, GitHubTokenRefusal> =
         .success(GitHubToken(host: "github.com", repository: "acme/shop", token: FakeGitHub.secret, expiresAt: "2026-12-21T11:00:00Z", login: "sam"))
 
-    init() { (updates, sink) = AsyncStream.makeStream() }
-
+    func updates() -> AsyncStream<GitHubUpdate> { sink.listen() }
     var requests: [GitHubTokenRequest] { lock.withLock { asked } }
     func status() async -> GitHubAccount { GitHubAccount(state: .connected, login: "sam") }
     func connect() async throws -> URL { URL(string: "https://github.com/login")! }

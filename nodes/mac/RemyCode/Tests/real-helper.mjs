@@ -3,7 +3,7 @@
 //   REMY_REAL_HELPER="$(node Tests/real-helper.mjs)" swift test --filter RealHelper
 // REMY_CODE_SERVER names another checkout's nodes/mac/CodeServer.
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,6 +15,10 @@ mkdirSync(repo);
 const git = (...args) => execFileSync("git", ["-c", "user.name=Replay", "-c", "user.email=replay@example.invalid", ...args], { cwd: repo });
 git("init", "-q", "-b", "main");
 git("commit", "-q", "--allow-empty", "-m", "first");
+execFileSync("git", ["init", "-q", "--bare", "-b", "main", join(run.root, "remote.git")]);
+git("remote", "add", "origin", join(run.root, "remote.git"));
+git("push", "-q", "origin", "main");
+writeFileSync(join(run.home, ".gitconfig"), "[user]\n\tname = Replay\n\temail = replay@example.invalid\n");
 console.log(JSON.stringify({
   root: run.root, base: run.base, home: run.home, copies: run.roots, repo,
   executable: process.execPath, arguments: [adapterBundle, "--server-entry", serverEntry],

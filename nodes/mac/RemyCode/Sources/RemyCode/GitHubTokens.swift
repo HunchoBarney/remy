@@ -65,9 +65,33 @@ public enum GitHubUpdate: Sendable, Equatable {
     case reconnected
 }
 
+/// Sends each piece of news to everyone who listens.
+final class GitHubNews: @unchecked Sendable {
+    private let lock = NSLock()
+    private var listeners: [UUID: AsyncStream<GitHubUpdate>.Continuation] = [:]
+
+    func listen() -> AsyncStream<GitHubUpdate> {
+        let (stream, sink) = AsyncStream<GitHubUpdate>.makeStream()
+        let id = UUID()
+        lock.withLock { listeners[id] = sink }
+        sink.onTermination = { [weak self] _ in
+            guard let self else { return }
+            _ = lock.withLock { listeners.removeValue(forKey: id) }
+        }
+        return stream
+    }
+
+    func yield(_ update: GitHubUpdate) {
+        for sink in lock.withLock({ Array(listeners.values) }) { sink.yield(update) }
+    }
+
+    var count: Int { lock.withLock { listeners.count } }
+}
+
 /// The person's one GitHub connection. The app implements it with the Brain.
 public protocol GitHubTokens: Sendable {
-    var updates: AsyncStream<GitHubUpdate> { get }
+    /// News from now on, for this listener alone: the sessions of the account before may still be listening.
+    func updates() -> AsyncStream<GitHubUpdate>
     func status() async -> GitHubAccount
     /// The page to open in the person's browser.
     func connect() async throws -> URL

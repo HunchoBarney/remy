@@ -70,6 +70,8 @@ public actor HarnessSessions: CodeServing {
     var handed: [String: ContinuousClock.Instant] = [:]
     /// Counts sign-outs of GitHub: a token asked for before one is worth nothing after it.
     var signOuts = 0
+    /// Listens for news about GitHub until these sessions close.
+    private var news: Task<Void, Never>?
 
     var terminalOutput: [String: String] = [:]
     var terminalExits: [String: Int?] = [:]
@@ -114,9 +116,15 @@ public actor HarnessSessions: CodeServing {
             for await auth in link.authUpdates { await self?.follow(auth) }
         }
         if let github {
-            Task { [weak self] in
-                for await update in github.updates { await self?.follow(update) }
-            }
+            let updates = github.updates()
+            Task { [weak self] in await self?.listen(updates) }
+        }
+    }
+
+    private func listen(_ updates: AsyncStream<GitHubUpdate>) {
+        guard !closed else { return }
+        news = Task { [weak self] in
+            for await update in updates { await self?.follow(update) }
         }
     }
 
@@ -295,14 +303,25 @@ public actor HarnessSessions: CodeServing {
         if fresh, live.begin == nil {
             live.turn = nil
             live.requests = []
-            live.messages = []
+            // One still being sent stays: its request is repeated, or its reply is on the way.
+            live.messages = (record.queue ?? []).map { Message(id: $0.turnId, text: $0.text, steer: false, turn: $0.turnId) }
+                + live.messages.filter { $0.turn == nil }
+            for message in live.messages { if let turn = message.turn { byTurn[turn] = id } }
+            // A turn that had no place yet when the helper ended was called stopped, and begins again under the same id.
+            let known = Set(live.messages.compactMap(\.turn) + [record.turnId].compactMap(\.self))
+            ended.removeAll(where: known.contains)
             thread.approval = nil
             thread.questions = nil
-            thread.queue = nil
+            thread.queue = Self.waiting(live.messages)
             thread.status = record.status.page
             thread.error = nil
             if record.status.page.active {
-                live.turn = record.turnId
+                // A turn without its place yet shows as waiting, and begins like any other queued one.
+                if let first = record.queue?.first, first.turnId == record.turnId {
+                    if let last = thread.steps.last, last.kind == .user, first.text.hasPrefix(last.text) { thread.steps.removeLast() }
+                } else {
+                    live.turn = record.turnId
+                }
                 live.mixed = thread.loaded
                 thread.turnId = record.turnId ?? ""
                 if let turn = record.turnId { byTurn[turn] = id }
@@ -440,8 +459,13 @@ public actor HarnessSessions: CodeServing {
     }
 
     func showQueue(_ id: String) {
-        let waiting = lives[id]?.messages.filter { !$0.steer }.map { HarnessQueued(turnId: $0.id, text: $0.text) } ?? []
-        edit(id) { $0.queue = waiting.isEmpty ? nil : waiting }
+        let waiting = Self.waiting(lives[id]?.messages ?? [])
+        edit(id) { $0.queue = waiting }
+    }
+
+    private static func waiting(_ messages: [Message]) -> [HarnessQueued]? {
+        let waiting = messages.filter { !$0.steer }.map { HarnessQueued(turnId: $0.id, text: $0.text) }
+        return waiting.isEmpty ? nil : waiting
     }
 
     private func apply(_ event: HarnessEvent, turn: String, to id: String) {
@@ -451,6 +475,9 @@ public actor HarnessSessions: CodeServing {
             if case .turn(_, .finished) = event {
                 lives[id]?.messages.removeAll { $0.turn == turn }
                 end(turn)
+                // It never got its place, so nothing else says the task is over.
+                if case .turn(_, .finished(let outcome)) = event, live.turn == nil, live.begin == nil,
+                   position(id).map({ snapshot.threads[$0].status.active }) == true { settle(id, outcome) }
                 return showQueue(id)
             }
             // A queued turn may announce itself while the one before it still runs.
@@ -469,20 +496,21 @@ public actor HarnessSessions: CodeServing {
             snapshot.threads[i].status = .running
             snapshot.threads[i].waitingFor = nil
         }
-        func add(_ kind: CodeThread.Step.Kind, _ text: String, continuing: Bool = false) {
+        func add(_ change: (inout HarnessThread) -> Void) {
             if lives[id]?.requests.isEmpty != false { running() }
-            if snapshot.threads[i].loaded { snapshot.threads[i].append(kind, text, continuing: continuing) }
+            if snapshot.threads[i].loaded { change(&snapshot.threads[i]) }
         }
         switch event {
         case .turn(_, .thread): if snapshot.threads[i].status == .starting { running() }
-        case .turn(_, .delta(let text)): add(.assistant, text, continuing: true)
-        case .turn(_, .step(let text)): add(.tool, text)
-        case .turn(_, .output(let text)): add(.tool, text, continuing: true)
+        case .turn(_, .delta(let text)): add { $0.append(.assistant, text, continuing: true) }
+        case .step(_, let item, let text): add { $0.append(step: text, item: item) }
+        case .output(_, let item, let text): add { $0.append(output: text, id: item) }
         case .turn(_, .diff): refreshChanges(id)
         case .turn(_, .approval(let approval)): request(approval, [], on: id)
         case .question(_, let approval, let questions): request(approval, questions, on: id)
         case .turn(_, .resolved(let approval)): resolve(approval, on: id)
         case .queued(_, let wait):
+            guard let wait else { return add { _ in } }
             snapshot.threads[i].status = .starting
             snapshot.threads[i].waitingFor = wait
         case .workspace(_, let place):
@@ -645,6 +673,7 @@ public actor HarnessSessions: CodeServing {
             kept = true
             return false
         }
+        news?.cancel()
         changes.finish()
         terminalSink.finish()
         signedInSink.finish()
@@ -698,7 +727,7 @@ extension HarnessEvent {
     /// Running text, which can be read back later.
     var bulk: Bool {
         switch self {
-        case .turn(_, .delta), .turn(_, .step), .turn(_, .output), .checkOutput: true
+        case .turn(_, .delta), .step, .output, .checkOutput: true
         default: false
         }
     }

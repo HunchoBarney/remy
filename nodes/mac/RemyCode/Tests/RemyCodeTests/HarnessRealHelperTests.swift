@@ -55,6 +55,25 @@ func tasksOnTheRealHelperRunAndComeBackAfterARestart() async throws {
     let kinds = await again.snapshot.thread(task.id)?.steps.map(\.kind)
     #expect(kinds == [.user, .assistant, .tool, .assistant])
     #expect(await again.snapshot.thread(task.id)?.steps.first?.text == write)
+
+    try await again.run(["type": "changes", "threadId": task.id])
+    let file = try #require(await again.snapshot.thread(task.id)?.changes?.files.first?.path)
+    try await again.run(["type": "diff", "threadId": task.id, "path": file])
+    #expect(await again.snapshot.thread(task.id)?.diffs?[file]?.diff.contains("+") == true)
+    try await again.run(["type": "removeWorkspace", "threadId": task.id])
+    #expect(await again.snapshot.thread(task.id)?.kept?.reason == .uncommitted)
+    try await again.run(["type": "commit", "threadId": task.id, "message": "Add the probe"])
+    #expect(await again.snapshot.thread(task.id)?.changes.map { $0.uncommitted == 0 && $0.ahead == 1 && !$0.pushed } == true)
+    try await again.run(["type": "push", "threadId": task.id])
+    #expect(await again.snapshot.thread(task.id)?.changes?.pushed == true)
+    try FileManager.default.removeItem(atPath: try #require(task.path))
+    await #expect(throws: CodeRefusal.self) { try await again.run(["type": "changes", "threadId": task.id]) }
+    #expect(await again.snapshot.thread(task.id)?.workspaceMissing == true)
+    try await again.run(["type": "restoreWorkspace", "threadId": task.id])
+    try await again.run(["type": "changes", "threadId": task.id])
+    #expect(await again.snapshot.thread(task.id)?.changes?.files.map(\.path) == [file])
+    try await again.run(["type": "removeWorkspace", "threadId": task.id])
+    #expect(await again.snapshot.thread(task.id)?.workspaceMissing == true && FileManager.default.fileExists(atPath: task.path ?? "") == false)
     #expect(await again.close())
 }
 
@@ -70,5 +89,19 @@ func aKilledRealHelperLeavesOneTaskThatSaysWhatHappened() async throws {
     try await sessions.until(seconds: 60) { $0.thread(id)?.status == .interrupted }
     let after = await sessions.snapshot.threads.filter { !known.contains($0.id) }
     #expect(after.map(\.id) == [id])
+    #expect(await sessions.close())
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func stopOnTheRealHelperEndsATaskThatWaitsForAnAnswer() async throws {
+    let real = try JSONDecoder().decode(RealHelper.self, from: Data(try #require(RealHelper.prepared).utf8))
+    let sessions = try real.sessions(UUID())
+    let folder = try #require(try await sessions.run(["type": "chooseFolder"]).folders.first?.id)
+    let known = Set(await sessions.snapshot.threads.map(\.id))
+    let id = try #require(try await sessions.run(["type": "send", "folderId": folder, "text": write]).threads.first { !known.contains($0.id) }?.id)
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .waiting }
+    try await sessions.run(["type": "stop", "threadId": id], turnId: await sessions.snapshot.thread(id)?.turnId)
+    #expect(await sessions.snapshot.thread(id)?.status == .interrupted)
+    #expect(await sessions.snapshot.working.isEmpty)
     #expect(await sessions.close())
 }

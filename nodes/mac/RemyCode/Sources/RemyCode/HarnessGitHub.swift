@@ -136,7 +136,11 @@ extension HarnessSessions {
 
     func connectGitHub() async throws {
         guard let github else { throw CodeRefusal("GitHub isn’t available in this version of Remy.") }
-        guard let page = try? await github.connect(), page.scheme == "https", page.host?.isEmpty == false, page.user == nil
+        let page: URL
+        do { page = try await github.connect() } catch {
+            throw CodeRefusal((error as? GitHubTokenRefusal)?.detail ?? "Remy couldn’t open GitHub’s sign-in. Try again.")
+        }
+        guard page.scheme == "https", page.host?.isEmpty == false, page.user == nil
         else { throw CodeRefusal("Remy couldn’t open GitHub’s sign-in. Try again.") }
         guard !closed else { throw CodeError.stale }
         await open(page)

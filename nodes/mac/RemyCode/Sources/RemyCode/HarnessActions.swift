@@ -19,8 +19,18 @@ extension HarnessSessions {
             default: throw CodeError.unavailable
             }
         }
-        do { try await run(request) } catch is HelperFailure { throw CodeError.unavailable }
+        do { try await run(request) } catch let error as HelperError {
+            await noticeMissingFolder(error)
+            throw error
+        } catch is HelperFailure { throw CodeError.unavailable }
         return snapshot
+    }
+
+    /// A task's folder was deleted by hand: the list says whose, so the page can offer to put it back.
+    private func noticeMissingFolder(_ error: any Error) async {
+        guard (error as? HelperError)?.reason == "workspaceMissing", let current else { return }
+        await list(on: current, fresh: false)
+        publish()
     }
 
     static func plain(_ error: HelperError) -> any Error {
@@ -149,7 +159,10 @@ extension HarnessSessions {
             let place = try await acting(id, "restoreWorkspace") { sessions, thread in
                 try await sessions.act { try await $0.restoreWorkspace(thread: thread) }
             }
-            edit(id) { ($0.path, $0.branch, $0.workspaceMissing) = (place.path, place.branch, nil) }
+            edit(id) {
+                ($0.path, $0.branch, $0.workspaceMissing) = (place.path, place.branch, nil)
+                if let detail = place.detail { $0.append(.notice, detail) }
+            }
             publish()
         case .saveSetup(let id, let install, let test):
             let (folder, project) = try await project(id)
@@ -206,6 +219,13 @@ extension HarnessSessions {
             throw CodeRefusal("This task is from before Code worked in your project’s folder. You can read and compare it. Start a new task to continue.")
         }
         return snapshot.threads[i]
+    }
+
+    /// An agent another task started ends with that task and takes no messages of its own.
+    private func own(_ id: String) throws -> HarnessThread {
+        let thread = try task(id)
+        guard thread.parentId == nil else { throw CodeRefusal("Another task started this agent. Stop or message that task instead.") }
+        return thread
     }
 
     private func helperId(_ id: String) throws -> String {
@@ -313,7 +333,7 @@ extension HarnessSessions {
         guard options?.mode != .auto, !authChanging else { throw CodeError.unavailable }
         let prompt = text + (context.map { "\n\nSelected context:\n" + $0 } ?? "")
         if let id {
-            let thread = try task(id)
+            let thread = try own(id)
             guard thread.turnId == turnId ?? "" else { throw CodeError.stale }
             if thread.status.active { return try await message(id, prompt, steer: false) }
         }
@@ -372,6 +392,7 @@ extension HarnessSessions {
                     let detail = (error as? HelperError)?.detail ?? (error as? CodeRefusal)?.message
                         ?? (error as? CodeError == .unconfirmed ? CodeError.unconfirmed.localizedDescription : nil)
                     if let detail { edit(id) { if $0.status == .failed { $0.error = detail } } }
+                    await noticeMissingFolder(error)
                 }
             }
             await settled(id)
@@ -390,12 +411,14 @@ extension HarnessSessions {
     }
 
     private func message(_ id: String, _ text: String, steer: Bool) async throws {
-        _ = try task(id)
+        _ = try own(id)
         await lives[id]?.begin?.value
         guard !authChanging else { throw CodeRefusal("Wait until ChatGPT has finished connecting or disconnecting.") }
         let thread = try helperId(id)
         edit(id) { $0.kept = nil }
-        guard try task(id).status.active else {
+        // With messages held after a Stop, one more joins them, and they go on.
+        let held = !steer && lives[id]?.messages.isEmpty == false
+        guard try task(id).status.active || held else {
             return begin(id, text: text) { try await $0.message(thread: thread, text: text, steer: steer, commandId: $1) }
         }
         guard try task(id).status != .stopping else { throw CodeError.stale }
@@ -407,7 +430,9 @@ extension HarnessSessions {
         do {
             let reply = try await once { try await $0.message(thread: thread, text: text, steer: steer, commandId: $1) }
             // Gone means its turn already began.
-            guard let i = waiting() else { return }
+            // Listed by a new helper before its reply was repeated: it is the same message.
+            lives[id]?.messages.removeAll { $0.id != message.id && $0.turn == reply.turnId }
+            guard let i = waiting() else { return showQueue(id) }
             if reply.turnId == lives[id]?.turn {
                 lives[id]?.messages.remove(at: i)
                 edit(id) { if $0.loaded { $0.append(.user, text) } }
@@ -434,46 +459,88 @@ extension HarnessSessions {
         publish()
     }
 
-    /// Stops a task, what waits behind it and its children. Only what the
-    /// helper confirmed counts as stopped.
-    private func stop(_ id: String, turnId: String?) async throws {
-        let thread = try task(id)
-        guard thread.status.active, thread.turnId == turnId ?? "" else { throw CodeError.stale }
+    private func active(_ id: String) -> Bool { position(id).map { snapshot.threads[$0].status.active } == true }
+
+    /// Shows that a task is being stopped, and lets a start under way settle first.
+    private func stopping(_ id: String) async {
         lives[id]?.requests = []
         edit(id) { ($0.status, $0.approval, $0.questions, $0.context, $0.waitingFor, $0.error) = (.stopping, nil, nil, nil, nil, nil) }
         publish()
         await lives[id]?.begin?.value
-        func unconfirmed(_ id: String) { edit(id) { if $0.status.active { ($0.status, $0.error) = (.stopping, "Stop not confirmed.") } } }
-        guard position(id).map({ snapshot.threads[$0].status.active }) == true else { return }
+    }
+
+    private func unconfirmed(_ id: String) { edit(id) { if $0.status.active { ($0.status, $0.error) = (.stopping, "Stop not confirmed.") } } }
+
+    /// Stops what a task is doing, and the helper the agents that turn started. Messages waiting behind it are held until
+    /// the person sends something or takes them back. Only what the helper
+    /// confirmed counts as stopped.
+    private func stop(_ id: String, turnId: String?) async throws {
+        let thread = try own(id)
+        guard thread.status.active, thread.turnId == turnId ?? "" else { throw CodeError.stale }
+        await stopping(id)
         defer { publish() }
-        guard let key = lives[id]?.thread, let reply = try? await act({ try await $0.stop(thread: key) }) else {
+        guard active(id) else { return }
+        guard let turn = lives[id]?.turn ?? lives[id]?.messages.first(where: { !$0.steer })?.turn else {
+            guard await end(id) else { throw CodeError.unconfirmed }
+            return
+        }
+        let stopped = try? await act { try await $0.halt(turn: turn) }
+        // It may have ended by itself meanwhile, and the next one begun.
+        guard active(id), lives[id]?.turn ?? turn == turn else { return }
+        guard stopped == true else {
             unconfirmed(id)
             throw CodeError.unconfirmed
         }
-        for other in snapshot.threads.map(\.id) where other == id || descends(other, from: id) {
-            guard position(other).map({ snapshot.threads[$0].status.active }) == true else { continue }
+        lives[id]?.messages.removeAll { $0.turn == turn }
+        settle(id, .stopped)
+        showQueue(id)
+    }
+
+    /// Stops every task, what waits behind it and its children: true once nothing is left running.
+    public func stopAll() async -> Bool {
+        if current != nil { await attaching?.value }
+        func busy(_ thread: HarnessThread) -> Bool { thread.working || lives[thread.id]?.messages.isEmpty == false }
+        let all = snapshot.threads.filter(busy).map(\.id)
+        // An agent may outlive the turn that started it, and only its task's Stop reaches it.
+        await withTaskGroup(of: Void.self) { group in
+            for id in Set(all.map(root)) { group.addTask { _ = await self.end(id) } }
+        }
+        for id in all { await stopTests(id) }
+        publish()
+        return !snapshot.threads.contains(where: busy)
+    }
+
+    private func stopTests(_ id: String) async {
+        guard let i = position(id), let tests = snapshot.threads[i].tests, tests.state == .running,
+              (try? await act({ try await $0.stopChecks(run: tests.runId) })) == true else { return }
+        edit(id) { if $0.tests?.runId == tests.runId, $0.tests?.state == .running { $0.tests?.state = .stopped } }
+    }
+
+    /// Ends everything on a task and its children.
+    private func end(_ id: String) async -> Bool {
+        if active(id) { await stopping(id) }
+        func running() -> [String] { snapshot.threads.map(\.id).filter { active($0) && ($0 == id || descends($0, from: id)) } }
+        guard !running().isEmpty || lives[id]?.messages.isEmpty == false else { return true }
+        guard let key = lives[id]?.thread, let reply = try? await act({ try await $0.stop(thread: key) }) else {
+            running().forEach(unconfirmed)
+            return running().isEmpty
+        }
+        for other in running() {
             if reply.unconfirmed.contains(lives[other]?.thread ?? other) || (other == id && !reply.stopped) {
                 unconfirmed(other)
             } else if other == id || reply.stopped {
                 settle(other, .stopped)
             }
         }
-        lives[id]?.messages = []
-        showQueue(id)
-        guard reply.stopped else { throw CodeError.unconfirmed }
+        if reply.stopped {
+            lives[id]?.messages = []
+            showQueue(id)
+        }
+        return reply.stopped
     }
 
-    /// Stops every task: true once none is left running.
-    public func stopAll() async -> Bool {
-        if current != nil { await attaching?.value }
-        let all = snapshot.threads.filter(\.status.active)
-        await withTaskGroup(of: Void.self) { group in
-            for thread in all where !all.contains(where: { $0.id != thread.id && descends(thread.id, from: $0.id) }) {
-                group.addTask { try? await self.stop(thread.id, turnId: thread.turnId) }
-            }
-        }
-        return snapshot.working.isEmpty
-    }
+    /// The task that started this one, or itself.
+    private func root(_ id: String) -> String { snapshot.threads.first { $0.parentId == nil && descends(id, from: $0.id) }?.id ?? id }
 
     private func descends(_ id: String, from parent: String) -> Bool {
         var seen: Set<String> = []

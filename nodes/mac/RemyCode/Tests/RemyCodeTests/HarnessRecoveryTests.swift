@@ -452,3 +452,92 @@ private func git(_ directory: URL, _ arguments: [String]) throws {
     #expect(trial.world.spawned.count == 4, "three tries after the first helper, then it waits for the person")
     #expect(await sessions.close())
 }
+
+@Test func messagesThatWaitedAreThereAfterARestartAndGoOn() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    trial.world.record("a", ["status": "queued", "turnId": "q1", "queue": [["turnId": "q1", "text": "Fix the cart"], ["turnId": "q2", "text": "Then docs"]]])
+    trial.world.record("b", ["status": "stopped", "turnId": NSNull(), "queue": [["turnId": "q3", "text": "Later"]]])
+    let sessions = try trial.sessions()
+    _ = try await trial.ready(sessions)
+    try await sessions.until { $0.threads.count == 2 }
+    try await sessions.run(["type": "open", "threadId": "a"])
+    #expect(await sessions.snapshot.thread("a")?.status == .starting)
+    #expect(await sessions.snapshot.thread("a")?.queue?.map(\.text) == ["Fix the cart", "Then docs"])
+    #expect(await sessions.snapshot.thread("b")?.status == .interrupted)
+    #expect(await sessions.snapshot.thread("b")?.queue?.map(\.text) == ["Later"], "held, and nothing says it runs")
+
+    trial.world.helper.event("turn.thread", ["turnId": "q1", "threadId": "a"])
+    try await sessions.until { $0.thread("a")?.status == .running }
+    #expect(await sessions.snapshot.thread("a")?.steps.map(\.text) == ["Fix the cart"])
+    #expect(await sessions.snapshot.thread("a")?.queue?.map(\.text) == ["Then docs"])
+    try await sessions.run(["type": "unqueue", "threadId": "b", "turnId": "q3"])
+    #expect(trial.world.calls("turn.unqueue").first?["turnId"] as? String == "q3")
+    #expect(await sessions.snapshot.thread("b")?.queue == nil)
+    #expect(await sessions.close())
+}
+
+@Test func aTaskStillWaitingAfterARestartCanBeStopped() async throws {
+    for ending in ["reply", "event"] {
+        let trial = try HarnessTrial()
+        defer { trial.remove() }
+        trial.world.record("a", ["status": "queued", "turnId": "q1", "queue": [["turnId": "q1", "text": "Fix the cart"], ["turnId": "q2", "text": "Then docs"]]])
+        let sessions = try trial.sessions()
+        _ = try await trial.ready(sessions)
+        try await sessions.until { $0.threads.first?.status == .starting }
+        if ending == "reply" {
+            trial.world.helper.on("turn.stop") { helper, id, _ in helper.reply(id, ["stopped": true]) }
+            try await sessions.run(["type": "stop", "threadId": "a"], turnId: "q1")
+            #expect(trial.world.calls("turn.stop").first?["turnId"] as? String == "q1")
+        } else {
+            trial.world.helper.event("turn.finished", ["turnId": "q1", "outcome": "failed"])
+            try await sessions.until { $0.threads.first?.status == .failed }
+        }
+        #expect(await sessions.snapshot.thread("a")?.status == (ending == "reply" ? .interrupted : .failed))
+        #expect(await sessions.snapshot.thread("a")?.queue?.map(\.text) == ["Then docs"])
+        #expect(await sessions.close())
+    }
+}
+
+@Test func aQueuedMessageWhoseReplyWasLostIsShownOnce() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Fix the cart")
+    // It was taken, and the helper died before saying so.
+    trial.world.helper.on("turn.message") { helper, _, params in
+        trial.world.remember(params["commandId"] as! String, ["turnId": "q9", "threadId": task.thread])
+        trial.world.record(task.thread, ["queue": [["turnId": "q9", "text": "Then docs"]]])
+        helper.crash()
+    }
+    try await sessions.run(["type": "message", "threadId": task.id, "text": "Then docs", "delivery": "queue"])
+    #expect(trial.world.spawned.count == 2)
+    #expect(await sessions.snapshot.thread(task.id)?.queue?.map(\.text) == ["Then docs"])
+    #expect(await sessions.lives[task.id]?.messages.map(\.turn) == ["q9"])
+    #expect(await sessions.close())
+}
+
+@Test func aTurnThatWaitedWhenItsHelperEndedBeginsAgainUnderTheSameId() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Fix the cart")
+    let turn = trial.world.list[0]["turnId"] as! String
+    trial.world.helper.event("turn.queued", ["turnId": turn, "position": 1, "why": "memory"])
+    try await sessions.until { $0.thread(task.id)?.waitingFor != nil }
+    trial.world.helper.event("turn.finished", ["turnId": turn, "outcome": "stopped"])
+    try await sessions.until { $0.thread(task.id)?.status == .interrupted }
+    trial.world.record(task.thread, ["status": "queued", "queue": [["turnId": turn, "text": "Fix the cart"]]])
+    trial.world.helper.exitIdle()
+    try await sessions.until { _ in trial.world.helper.calls("hello").count == 1 }
+    try await sessions.run(["type": "wake"])
+    try await sessions.until { $0.thread(task.id)?.status == .starting }
+    trial.world.helper.event("turn.thread", ["turnId": turn, "threadId": task.thread])
+    trial.world.helper.event("turn.delta", ["turnId": turn, "text": "On it"])
+    try await sessions.until { $0.thread(task.id)?.status == .running && $0.thread(task.id)?.steps.last?.text == "On it" }
+    #expect(await sessions.snapshot.thread(task.id)?.queue == nil)
+    #expect(await sessions.snapshot.thread(task.id)?.steps.map(\.text) == ["Fix the cart", "On it"], "his message shows once")
+    #expect(await sessions.close())
+}
