@@ -1386,6 +1386,8 @@ export class Home extends DurableObject<Env> {
   private readonly unheard = new Map<string, { node: string; conn?: string; at: number; turns: string[]; asks: boolean; frames: string[] }>();
   /** Each install's newest connection, open or not. In memory only: what a late Stop could reach is too. */
   private readonly newest = new Map<string, string>();
+  /** The connection last told which run a receipt's request became, while that run may still reply. In memory only. */
+  private readonly toldRun = new Map<string, string>();
   private memory?: { home: string; store: Memory };
   /** Supermemory writes still running after their reply, which a wipe waits for before it erases the namespace. */
   private readonly memoryWrites = new Set<Promise<unknown>>();
@@ -3061,6 +3063,7 @@ export class Home extends DurableObject<Env> {
   private finishReceiptWork(run: string, work: ReceiptWork): void {
     if (this.receiptWork.get(run) !== work) return;
     this.receiptWork.delete(run);
+    this.toldRun.delete(run);
     const going = this.runs.get(run);
     if (going?.turn.abort !== work.abort) return;
     clearTimeout(going.alone);
@@ -3093,7 +3096,7 @@ export class Home extends DurableObject<Env> {
     }
   }
 
-  /** Sends a reply its install may not get, and keeps it with the turns it belongs to, so it goes when he deletes either. Only the connection that asked surely knows a receipt's run, so any other is told again when it asks. */
+  /** Sends a reply its install may not get, and keeps it with the turns it belongs to, so it goes when he deletes either. Only a connection that asked, or was told a receipt's run, surely knows that run, so any other is told again when it asks. */
   private replyKept(ws: WebSocket, id: string, reply: Record<string, unknown>, question?: string, answer?: { id: string }): void {
     const { node, conn } = attached(ws);
     const frame = JSON.stringify({ type: "reply", id, ...reply });
@@ -3103,7 +3106,8 @@ export class Home extends DurableObject<Env> {
       const theirs = [...this.unheard].filter(([, kept]) => kept.node === node);
       if (theirs.length >= UNHEARD_REPLIES) this.unheard.delete(theirs[0][0]);
       const reached = attached(this.reach(ws) ?? ws).conn;
-      this.unheard.set(`${node}:${id}`, { node, conn: reached === conn || !isReceiptRun(id) ? reached : undefined, at: now,
+      const heard = reached === conn || !isReceiptRun(id) || this.toldRun.get(id) === reached;
+      this.unheard.set(`${node}:${id}`, { node, conn: heard ? reached : undefined, at: now,
         turns: [question, answer.id], asks: reply.state === "confirm", frames: [JSON.stringify({ type: "turn", turn: answer }), frame] });
     }
     ws.send(frame);
@@ -3150,6 +3154,8 @@ export class Home extends DurableObject<Env> {
     if (message.type === "request.reserve" && status.state === "reserved") this.ctx.waitUntil(this.schedule());
     if (message.type === "request.result_ack" && status.run && message.run === status.run) this.unheard.delete(`${install}:${status.run}`);
     if (message.type === "request.status" && this.retell(ws, install, request, status)) return;
+    const { conn } = attached(ws);
+    if (message.type === "request.status" && status.state === "accepted" && status.run && conn) this.toldRun.set(status.run, conn);
     ws.send(JSON.stringify({ type: "request.receipt", ...(typeof message.id === "string" && message.id.length <= 80 ? { id: message.id } : {}), request, ...status }));
   }
 

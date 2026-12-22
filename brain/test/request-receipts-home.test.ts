@@ -6206,6 +6206,30 @@ test("a receipt's answer that beat the Mac's question about it is given again wh
   assert.equal(back.sent.length, before + 4);
 });
 
+test("a second status check with receipts on never repeats a reply its connection already had", async (t) => {
+  for (const when of ["finished while offline", "finished after the Mac asked", "finished before the Mac asked", "never dropped"]) await t.test(when, async (t) => {
+    const { frame, drain, held, mac, request, ask, drop, said } = droppedMac(t);
+    let ws = await mac();
+    const run = await ask(ws);
+    const finish = async () => { held.resolve("Lunch with Jordan at noon."); await drain(); };
+    if (when !== "never dropped") {
+      drop(ws);
+      if (when === "finished while offline") await finish();
+      ws = await mac();
+      if (when === "finished before the Mac asked") await finish();
+      await frame(ws, "request.status", { request });
+    }
+    await finish();
+    for (let n = 0; n < 3; n++) await frame(ws, "request.status", { request });
+    const replies = ws.sent.filter((message) => message.type === "reply" && message.id === run).length;
+    const turns = ws.sent.filter((message) => message.type === "turn" && message.turn.who === "remy").length;
+    assert.equal(receipt(ws).state, "completed");
+    // A connection that heard the reply before it knew which request it answers needs it once more.
+    const times = when === "finished before the Mac asked" ? 2 : 1;
+    assert.deepEqual([replies, turns, said().length], [times, times, 1]);
+  });
+});
+
 test("a question that has expired is not asked again after a reconnect", async (t) => {
   const f = await mailFixture(t, undefined, [PIPELINE]);
   const mac = () => f.connect("mac-9", { kind: "mac", appOnly: true, runs: true, tools: [] });
