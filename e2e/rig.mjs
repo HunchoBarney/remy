@@ -5,7 +5,7 @@ import { createServer as createSocket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { install, repo, startCloud } from "./lib/cloud.mjs"
+import { cache, from, install, repo, startCloud } from "./lib/cloud.mjs"
 import { ME, macPlanner } from "./lib/life.mjs"
 import { Mac } from "./lib/mac.mjs"
 import { makeModel } from "./lib/model.mjs"
@@ -14,8 +14,8 @@ import { makeServices } from "./lib/services.mjs"
 const freePort = () => new Promise((done) => { const server = createSocket().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => done(port)) }) })
 
 export function buildHome() {
-  const root = join(repo, "nodes/mac/Home")
-  const out = join(repo, "e2e/.cache/home")
+  const root = join(from.home, "nodes/mac/Home")
+  const out = join(cache, "home")
   const done = spawnSync(process.execPath, ["node_modules/vite/bin/vite.js", "build", "--outDir", out, "--emptyOutDir", "--logLevel", "error"], { cwd: root, encoding: "utf8" })
   if (done.status !== 0) throw new Error("Home didn't build\n" + done.stdout + done.stderr)
   return out
@@ -32,10 +32,10 @@ async function prepareCode({ folder, ...options }, dir) {
 }
 
 /** Remy, whole: the real Brain and jarvis-keys, the real Home page, a stand-in for the Mac around it, and invented accounts. */
-export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, core = process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, model: modelOptions, brainVars, keysVars } = {}) {
+export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, core = process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, model: modelOptions, brainVars, keysVars, owner = false } = {}) {
   install()
   mkdirSync(dir, { recursive: true })
-  const pages = home ?? (existsSync(join(repo, "e2e/.cache/home/index.html")) && process.env.REMY_RIG_NO_BUILD ? join(repo, "e2e/.cache/home") : buildHome())
+  const pages = home ?? (existsSync(join(cache, "home/index.html")) && process.env.REMY_RIG_NO_BUILD ? join(cache, "home") : buildHome())
   const model = makeModel({ file: join(dir, "model.jsonl"), ...modelOptions })
   const services = await makeServices({ model, mailbox, file: join(dir, "services.json"), log: (line) => log("net " + line) })
   const cloudPort = await freePort()
@@ -57,6 +57,7 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
   const panel = { folder: coding?.folder, allow: true, asked: [] }
   const makeMac = (name = "mac", options = {}) => new Mac({ core, dir: join(dir, name), home: pages, brain: cloudURL, keys: cloud.keys, WebSocket, open, panel, code: coding && ((settings) => coding.start({ ...settings, onOpen: open })), local: macPlanner(), log, ...options })
   const invite = async (name = ME.name) => {
+    if (owner) return { code: (await cloud.admin("/admin/owner-code", { method: "POST" })).json.code, account: { id: "owner" } }
     const made = await cloud.admin("/admin/invites", { method: "POST", body: { name } })
     if (made.status !== 201) throw new Error("no invite: " + made.text)
     return made.json

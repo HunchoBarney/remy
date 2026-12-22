@@ -5,6 +5,8 @@ import { join, resolve } from "node:path"
 
 export const repo = resolve(import.meta.dirname, "../..")
 export const cache = process.env.REMY_RIG_CACHE_LOCAL ?? join(repo, "e2e/.cache")
+/** The checkout each part comes from: this one, unless REMY_RIG_BRAIN, REMY_RIG_KEYS or REMY_RIG_HOME names another. */
+export const from = { brain: resolve(process.env.REMY_RIG_BRAIN ?? repo), "jarvis-keys": resolve(process.env.REMY_RIG_KEYS ?? repo), home: resolve(process.env.REMY_RIG_HOME ?? repo) }
 
 const run = (command, args, cwd) => {
   const done = spawnSync(command, args, { cwd, encoding: "utf8", env: { ...process.env, CI: "1", COREPACK_ENABLE_DOWNLOAD_PROMPT: "0", WRANGLER_SEND_METRICS: "false" } })
@@ -12,9 +14,9 @@ const run = (command, args, cwd) => {
 }
 
 export function install() {
-  if (!existsSync(join(repo, "brain/node_modules"))) run("corepack", ["pnpm", "install", "--frozen-lockfile"], join(repo, "brain"))
-  if (!existsSync(join(repo, "jarvis-keys/node_modules"))) run("corepack", ["pnpm", "install", "--frozen-lockfile"], join(repo, "jarvis-keys"))
-  if (!existsSync(join(repo, "nodes/mac/Home/node_modules"))) run("npm", ["ci"], join(repo, "nodes/mac/Home"))
+  for (const root of new Set([repo, from.brain])) if (!existsSync(join(root, "brain/node_modules"))) run("corepack", ["pnpm", "install", "--frozen-lockfile"], join(root, "brain"))
+  for (const root of new Set([repo, from["jarvis-keys"]])) if (!existsSync(join(root, "jarvis-keys/node_modules"))) run("corepack", ["pnpm", "install", "--frozen-lockfile"], join(root, "jarvis-keys"))
+  for (const root of new Set([repo, from.home])) if (!existsSync(join(root, "nodes/mac/Home/node_modules"))) run("npm", ["ci"], join(root, "nodes/mac/Home"))
 }
 
 const wrangler = () => realpathSync(join(repo, "brain/node_modules/wrangler"))
@@ -26,7 +28,7 @@ const varsOf = (text) => {
 
 const bundle = async (name, exportsFrom) => {
   const { readFileSync } = await import("node:fs")
-  const root = join(repo, name)
+  const root = join(from[name], name)
   const out = join(cache, name)
   mkdirSync(out, { recursive: true })
   const entry = join(out, "entry.ts")
@@ -51,7 +53,7 @@ export async function startCloud({ dir, outbound, port = 0, log = () => {}, brai
     workers: [
       {
         ...worker, name: "brain", scriptPath: brain.script, modulesRoot: join(cache, "brain/dist"),
-        bindings: { ...brain.vars, COMPOSIO_API_KEY: "rig-composio", KEYS_TOKEN: "jv1_" + "r".repeat(43), CLI_TOKEN: "rig-cli", ADMIN_OWNER_GRANT: "on", ACCOUNT_SIGN_OUT: "on", ...brainVars },
+        bindings: { ...brain.vars, COMPOSIO_API_KEY: "rig-composio", KEYS_TOKEN: "jv1_" + "r".repeat(43), CLI_TOKEN: "rig-cli", ADMIN_OWNER_GRANT: "on", ...(process.env.REMY_RIG_LIVE ? { WEB_SEARCH_SOURCES: "on" } : { ACCOUNT_SIGN_OUT: "on" }), ...brainVars },
         durableObjects: { HOME: { className: "Home", useSQLite: true }, DIRECTORY: { className: "Directory", useSQLite: true } },
         serviceBindings: { KEYS: "keys", KEYS_ADMIN: { name: "keys", entrypoint: "InstallAdmin" } },
         ratelimits: { ADMIN_RATE: { namespace_id: "1", simple: { limit: 1000, period: 60 } } },
