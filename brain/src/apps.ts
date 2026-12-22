@@ -499,6 +499,8 @@ export interface SessionStore {
   suspended?: () => { accounts: Set<string>; apps: Set<string> };
   /** Hears of the accounts that work, whenever any are read. */
   working?: (accounts: AccountRoute[]) => void;
+  /** Hears of an account as soon as its delete is confirmed, whatever is read after it. */
+  removed?: (account: AccountRoute) => void;
 }
 
 /** A connected account's display name, only when it reads as a person's name, email or handle: never an id, a URL or anything long. */
@@ -995,6 +997,7 @@ export class ComposioApps implements Apps {
     const outcome = reply.ok ? "deleted" : reply.status === 404 ? "not_found" : "failed";
     console.log(JSON.stringify({ ...entry, outcome, status: reply.status }));
     if (outcome === "failed") throw this.refused(reply.status, "/connected_accounts", "Could not remove the app connection.");
+    if (row.toolkit?.slug) this.store.removed?.({ app: row.toolkit.slug, id: row.id });
   }
 
   /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */

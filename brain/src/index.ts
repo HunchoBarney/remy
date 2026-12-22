@@ -1731,6 +1731,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       },
       suspended: () => this.removals.unresolved(home),
       working: (accounts) => this.recorded((record) => record.connected(accounts)),
+      removed: ({ app, id }) => this.recorded((record) => record.forgetAccount(app, id)),
     }, metered ? this.metered("composio", home, canDispatch, false, undefined, send) : undefined, callback);
     const github = this.gitHub(home);
     return github ? withGitHub(apps, github, this.gitHubGuard(canDispatch, send)) : apps;
@@ -1766,6 +1767,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return this.gitHubApp ??= new GitHubApp({
       sql: this.ctx.storage.sql, base: this.env.BRAIN_URL, key: this.env.GITHUB_APP_KEY,
       changed: (status) => this.ctx.waitUntil(this.gitHubChanged(home, status).catch((error) => console.error(JSON.stringify({ event: "github_push_failed", error: error instanceof Error ? error.name : "error" })))),
+      leaving: () => this.recorded((record) => {
+        if (!record.connections("github").length) return;
+        record.forgetAccount("github");
+        record.account(rows.removed("github"));
+      }),
       hint: (changes, reviews) => {
         if (reviews) this.feed.invalidate("github");
         for (const change of changes) this.pushGitHub({ type: "github.changed", ...change });
@@ -1971,8 +1977,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   private async connectionRemoved(slug: string, account: string): Promise<void> {
     const [hash, key] = await Promise.all([sha256(account), connectionKey(slug, account)]);
-    this.recorded((record) => record.forgetAccount(slug, account === GITHUB_ACCOUNT ? undefined : account));
-    this.recorded((record) => record.account(rows.removed(slug, key)));
+    if (account !== GITHUB_ACCOUNT) {
+      this.recorded((record) => record.forgetAccount(slug, account));
+      this.recorded((record) => record.account(rows.removed(slug, key)));
+    }
     if (slug === "gmail") await (await this.homeMailDesk())?.removed(key);
     this.feed.removeConnection(slug, hash);
     if (slug === "gmail" || slug === "outlook") this.followups.disconnect(slug, hash);
@@ -2135,6 +2143,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const callback = key && this.env.BRAIN_URL ? `${this.env.BRAIN_URL}/v1/apps/connected?home=${encodeURIComponent(home)}&key=${encodeURIComponent(key)}` : undefined;
     return new ComposioApps(apiKey, user, {
       get: async () => undefined, put: async () => {},
+      removed: ({ id }) => { for (const link of this.outlookLinks.list()) if (link.account === id) this.recorded((record) => record.forgetAccount("outlook", link.id)); },
     }, canDispatch ? this.metered("composio", home, canDispatch, true, verifyDispatch) : undefined, callback);
   }
 
@@ -2940,20 +2949,24 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return gone;
   }
 
-  /** Where an action's words are from, as it was when it was prepared. */
-  private async from({ account, from }: AppAction): Promise<string[] | undefined> {
-    return account && account.id !== GITHUB_ACCOUNT ? [await sha256(account.id)] : from;
+  /** The connections an action may reach now. GitHub's App has the same account id at every sign-in, so it goes by the sign-in. */
+  private reaches({ tool, account }: AppAction): string[] {
+    return this.record.reach(account?.id === GITHUB_ACCOUNT ? { tool } : { tool, account });
+  }
+
+  /** Where an action's words are from, as it was when it was prepared; empty when that wasn't noted and its account doesn't say. */
+  private from(action: AppAction): string[] {
+    return action.from ?? (action.account && action.account.id !== GITHUB_ACCOUNT ? this.reaches(action) : []);
   }
 
   /** An app action that ran, unless it was stopped before it was sent. */
   private async didAct(id: string, action: AppAction, app: App | undefined, result: { ok: boolean; text: string; data?: unknown; unsure?: boolean }, by: rows.By): Promise<void> {
     if (/^Stopped before/.test(result.text)) return;
-    const from = await this.from(action);
-    if (!from?.length && !this.record.connections(undefined, action.tool).length) {
+    const from = this.from(action);
+    if (!from.length && !this.record.connections(undefined, action.tool).length) {
       try { await (await this.apps(await this.ctx.storage.get<string>("homeName")))?.connected(); } catch {}
     }
-    const entry = rows.acted(id, { ...action, from }, app, result);
-    this.did(entry, by);
+    this.did(rows.acted(id, { ...action, from }, app, result), by);
   }
 
   /** A security notice for every device connected here, in its Activity. */
@@ -4520,7 +4533,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         turn.learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
         const apps = await appsFor(job);
         const by = { ...rows.coreBy(agent, job.run, this.core().store), gone: this.gone() };
-        turn.reaches = (tool) => this.record.connections(undefined, tool);
+        turn.reaches = (action) => this.reaches(action);
         turn.acted = (action, app, result, id = crypto.randomUUID()) => { if (app) this.agentDid(id, action, app, result, by); };
         const plans: Plans = {
           ...this.plansFor(agent), timeZone,
@@ -4534,7 +4547,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         };
         const desk = may(agent, "mail") ? this.mailDeskFor(home) : undefined;
         const mail = desk && gmailTool(desk, agent.connections, { given: this.handedMail(job.run), readOnly, ask, signal: turn.abort.signal, drafts: turn.drafts,
-          drafted: ({ account, to, subject }) => this.did(rows.acted(crypto.randomUUID(), { tool: "GMAIL_CREATE_EMAIL_DRAFT", arguments: { to, subject } }, undefined, { ok: true }), { ...by, from: [account] }) });
+          drafted: ({ account, to, subject }) => this.did(rows.acted(crypto.randomUUID(), { tool: "GMAIL_CREATE_EMAIL_DRAFT", arguments: { to, subject } }, undefined, { ok: true }), { ...by, from: [account], key: undefined }) });
         return [
           askHimTool(ask),
           ...(may(agent, "memory") ? memoryTools(this.memoryFor(home), turn).filter(({ name }) => name === "recall" || (name === "remember" && !readOnly)) : []),
@@ -4560,7 +4573,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           const mail = action.arguments as Partial<MailOut>;
           const { key = crypto.randomUUID(), account = "", to = [], subject = "" } = mail;
           const by = rows.coreBy(job.agent, job.run, this.core().store);
-          this.recorded((record) => record.claim(`mail:${key}`, by));
+          this.recorded((record) => record.claim(`mail:${key}`, { ...by, key: rows.keyOf({ ...mail, key: action.tool }) }));
           const result = await sendApproved(desk, may(job.agent, "mail") && !job.readOnly ? job.agent.connections : [], action.arguments, signal);
           if (!result.ok && !result.unsure && !signal?.aborted) this.did(rows.mailed({ ...mail, key, account, to, subject, at: Date.now(), state: "failed" }), { ...by, gone: this.gone() });
           this.agentActivity({ id: `mail:${key}`, at: Date.now(), app: "gmail", undoable: false, afterYes: true,
@@ -5137,7 +5150,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           }
           if (message.slug === "googlecalendar") this.suggestions.clearCalendarConnect();
           this.recorded((record) => {
-            record.forgetAccount(String(message.slug ?? ""));
+            if (message.slug !== "github" || !this.gitHub(home)) record.forgetAccount(String(message.slug ?? ""));
             record.account(rows.removed(String(message.slug ?? "")));
           });
           this.feed.disconnect(String(message.slug ?? ""));
@@ -6591,7 +6604,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   private ask(ws: WebSocket, ask: Ask): void {
-    ask.action.from ??= this.record.connections(undefined, ask.action.tool);
+    ask.action.from ??= this.reaches(ask.action);
     const confirm: NonNullable<typeof this.pendingConfirm> = { id: crypto.randomUUID(), at: Date.now() };
     this.noteQuestion(attached(ws).node, confirm);
     const contested = this.waiting(ws);
@@ -6859,7 +6872,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const item = kept && activity(kept);
     const ended = asked && actions.find((line) => line.startsWith(`${asked.tool}: `))?.slice(asked.tool.length + 2);
     const state = approved ? "done" as const : ended?.startsWith("failed") ? "failed" as const : ended?.startsWith("unconfirmed") ? "unconfirmed" as const : undefined;
-    if (item && state) this.did({ ...rows.fromReceipt(item, "event", { state, from: undefined, why: rows.YES }), from: item.app === "remy" ? null : await this.from(asked!) ?? [] });
+    if (item && state) this.did({ ...rows.fromReceipt(item, "event", { state, from: undefined, why: rows.YES }), from: item.app === "remy" ? null : this.from(asked!) });
     const receipt = approved && kept;
     if (receipt && approved.account?.app === "googlecalendar" && approved.tool === "GOOGLECALENDAR_PATCH_EVENT") {
       this.inviteAnswered(home, googleEventId(`googlecalendar:${await sha256(approved.account.id)}:`, String(approved.arguments.event_id)));
@@ -8947,7 +8960,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const goalText = replay?.mac?.request ?? text;
     const quietly = () => !!mailScope || passportPrivate || turn.private || !this.transcript.get(said.id);
     const gone = this.gone();
-    turn.reaches = (tool) => this.record.connections(undefined, tool);
+    turn.reaches = (action) => this.reaches(action);
     const by = () => ({ gone, turn: quietly() ? undefined : said.id, why: affirmative(goalText) ? rows.YES : rows.ASKED });
     let steps = 0;
     turn.acted = (action, app, result, did = crypto.randomUUID()) => this.ctx.waitUntil(this.didAct(did, action, app, result, by()));

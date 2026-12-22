@@ -632,6 +632,34 @@ test("an account removed while something waits for his yes leaves none of its wo
   assert.deepEqual(leaked, []);
 });
 
+test("an agent's email that was refused and then sent as it was is one row, and another email leaves the failure", async (t) => {
+  const work = await connectionKey("gmail", "ca_work");
+  const byApps = (subject: string) => use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "ana@b.c", subject, body: "Hello" } });
+  const byGmail = (subject: string) => use("gmail", { action: "send", to: "ana@b.c", subject, body: "Hello" });
+  for (const send of [byApps, byGmail]) {
+    const next = [send("One"), send("Two"), send("One")];
+    const it = lab(t, (ask) => /He said yes/.test(last(ask.input)) || ask.all.includes("He has been asked") ? say("OK.") : next.shift()!, { MAIL_VIEW: "on" });
+    let refuse = true;
+    it.onApp((tool) => Promise.resolve(tool === "GMAIL_SEND_EMAIL" && refuse ? Response.json({ error: { message: "no" } }, { status: 400 })
+      : Response.json({ result_type: "completed", data: { data: tool === "GMAIL_GET_PROFILE" ? { emailAddress: "me@work.com" } : { id: "18b", threadId: "18t" }, successful: true } })));
+    await it.open();
+    const agent = (await it.change({ op: "agent.create", agent: { name: "Mailer", instructions: "", tools: ["mail"], connections: [{ app: "gmail", key: work, access: "write" }] } })).made;
+    const rows = () => it.home.record.page().items.filter((row: any) => row.app === "gmail").map((row: any) => [row.about, row.state]).sort();
+    const approve = async () => {
+      const thread = (await it.change({ op: "thread.create", agent, text: "Email Ana" })).made;
+      const [request] = await it.asked();
+      await it.change({ op: "request.answer", request: request.id, yes: true });
+      await it.ended(thread);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return rows();
+    };
+    assert.deepEqual(await approve(), [["One", "failed"]]);
+    refuse = false;
+    assert.deepEqual(await approve(), [["One", "failed"], ["Two", "done"]]);
+    assert.deepEqual(await approve(), [["One", "done"], ["Two", "done"]]);
+  }
+});
+
 test("no row holds what he asked an agent for, and once its thread is deleted its rows lead nowhere", async (t) => {
   const it = lab(t, (ask) => ask.input.some((item) => item.type === "function_call_output") ? say("Done.") : use("add_task", { title: "Buy stamps" }));
   const ws = await it.open();

@@ -261,8 +261,8 @@ export class Turn {
   receipted?: (action: AppAction) => boolean;
 
   /** Hear how each app action that ran and each step a device answered ended, for the record of what Remy did (did.ts). */
-  /** The connections `tool` may reach, as far as they are known, for an action that names no account. */
-  reaches?: (tool: string) => string[];
+  /** The connections an action may reach, as far as they are known. */
+  reaches?: (action: AppAction) => string[];
   acted?: (action: AppAction, app: App | undefined, result: { ok: boolean; text: string; data?: unknown; unsure?: boolean }, id?: string) => void;
   stepped?: (tool: string, args: Record<string, unknown>, result: NodeResult) => void;
 

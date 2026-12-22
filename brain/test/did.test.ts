@@ -439,27 +439,41 @@ test("an action prepared before any of its app's connections was known has its n
   assert.deepEqual(rows().map((row) => [row.id, JSON.stringify(row).includes("Marzipan"), /removed/.test(row.why ?? "")]), [["removed", false, true], ["nobody knows", false, false], ["known", true, false]]);
 });
 
-test("GitHub's own sign-in and an Outlook mailbox count as connections too, each new one apart from the last", async (t) => {
+test("titles go as soon as the app says an account is deleted, also when what comes after fails", async (t) => {
+  for (const type of ["apps.remove", "apps.disconnect"]) {
+    const { start, composio } = home(t, [BOX, { app: "gmail", id: "second" }]);
+    const send = composio.send;
+    let deleted = "";
+    t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) => {
+      if (init?.method === "DELETE") return deleted ? Response.json({}, { status: 500 }) : (deleted = new URL(String(url)).pathname.split("/").at(-1)!, new Response(null, { status: 204 }));
+      return deleted && String(url).includes("/connected_accounts") ? Response.json({}, { status: 500 }) : send(url, init);
+    }) as typeof fetch);
+    const { instance, open } = start();
+    const window = open();
+    await window.say({ type: "apps.list", id: "list" });
+    const mail = (id: string) => instance.did(replied(id, { id: `gmail:${hash(id)}:m1`, app: "gmail", kind: "reply", from: { name: "Dana Wu" }, title: `Marzipan ${id}` }, "Yes", "done"), { gone: instance.gone() });
+    for (const { id } of [BOX, { id: "second" }]) mail(id);
+    assert.equal((await window.say({ type, id: "remove", slug: "gmail", key: hash(JSON.stringify(["gmail", "box"])) })).type, "error");
+    assert.equal(deleted, "box", type);
+    mail("box");
+    assert.doesNotMatch(JSON.stringify(kept(instance.record.sql)), /Marzipan box/, type);
+    assert.match(JSON.stringify(kept(instance.record.sql)), /Marzipan second/, type);
+  }
+});
+
+test("an Outlook mailbox counts as a connection too, each new one apart from the last", async (t) => {
   const { instance, open } = home(t, []).start();
-  const issue = async (id: string, from?: string[]) => instance.didAct(id, { tool: "GITHUB_CREATE_AN_ISSUE", arguments: { owner: "o", repo: "r", title: "Marzipan" }, from, account: from && { app: "github", id: "github-app" } }, { slug: "github", name: "GitHub" }, { ok: true }, { gone: instance.gone() });
-  const mail = (link: string) => instance.did(replied(link, { id: `outlook:${hash(link)}:m1`, app: "outlook", kind: "reply", from: { name: "Dana Wu" }, title: "Marzipan" }, "Yes", "done"), { gone: instance.gone() });
+  const mail = (id: string, link: string) => instance.did(replied(id, { id: `outlook:${hash(link)}:m1`, app: "outlook", kind: "reply", from: { name: "Dana Wu" }, title: "Marzipan" }, "Yes", "done"), { gone: instance.gone() });
   const link = (id: string) => { instance.outlookLinks.list = () => [{ id }]; };
-  instance.gitHubApp = { signIn: "one" };
   link("first");
-  const from = instance.record.connections(undefined, "GITHUB_CREATE_AN_ISSUE");
-  await issue("before", from);
-  mail("first");
-  assert.equal(JSON.stringify(instance.record.page()).match(/Marzipan”|"about":"Marzipan"/g)?.length, 2);
-  await instance.connectionRemoved("github", "github-app");
+  mail("before", "first");
+  assert.match(JSON.stringify(instance.record.page()), /Marzipan/);
   await instance.connectionRemoved("outlook", "first");
   assert.doesNotMatch(JSON.stringify(instance.record.page()), /Marzipan/);
-  instance.gitHubApp = { signIn: "two" };
   link("second");
-  await issue("waited", from);
-  await issue("after");
-  mail("second");
-  const named = (await open().did()).filter((row) => JSON.stringify(row).includes("Marzipan")).map(({ id }) => id);
-  assert.deepEqual(named.sort(), ["after", "second"]);
+  mail("late", "first");
+  mail("after", "second");
+  assert.deepEqual((await open().did()).filter((row) => JSON.stringify(row).includes("Marzipan")).map(({ id }) => id), ["after"]);
 });
 
 test("removing an account takes its names, titles and links out, and leaves the other account's", () => {

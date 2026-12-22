@@ -229,7 +229,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, und
           }
         }
         const read = appRead(action.tool, action.arguments);
-        if (!read && !account && turn.reaches) action.from = turn.reaches(action.tool);
+        if (!read && turn.reaches) action.from = turn.reaches(action);
         if (!read) turn.preparingConnector?.(action);
         const app = await apps.appOf(action.tool);
         if (!app) return "Run takes a tool name from find.";

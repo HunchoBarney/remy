@@ -120,7 +120,7 @@ const fromIn = (...ids: unknown[]): string[] | undefined => {
   return found ? [found] : undefined;
 };
 /** An action and everything it was given, however its fields are ordered: only the very same again is another try at it. */
-const keyOf = (action: object) => hashed(jcs(JSON.parse(JSON.stringify(action))));
+export const keyOf = (action: object) => hashed(jcs(JSON.parse(JSON.stringify(action))));
 
 /** A calendar or to-do receipt as a row. `about` is the event or to-do he changed, when its id is known. */
 export function fromReceipt(item: Omit<ActivityItem, "at">, kind: "event" | "task", { state = "done", about, ...extra }: { state?: DidState; about?: unknown } & Pick<Row, "from" | "why" | "key">): Row {
@@ -257,7 +257,7 @@ export function acted(id: string, action: AppAction, app: App | undefined, resul
   const mail = /^(?:GMAIL|OUTLOOK)_/.test(tool) && /EMAIL|MESSAGE|MAIL|DRAFT|THREAD|REPLY/.test(tool);
   const from = TITLES.find(([titled]) => titled.test(tool))?.[1];
   const title = from && plain(args[from], 100);
-  const common = { id, app: slug, from: action.from, state };
+  const common = { id, app: slug, from: action.from, state, key: keyOf({ tool, arguments: args, account: action.account }) };
   if (mail && /SEND|REPLY|FORWARD|DRAFT/.test(tool)) {
     const to = plain(first(args.recipient_email ?? args.to ?? args.to_email ?? args.to_recipients ?? args.recipients), 60);
     const subject = plain(args.subject);
@@ -487,6 +487,11 @@ export class DidLog {
   connections(app?: string, tool = "", ever = false): string[] {
     const rows = this.keeps.exec("SELECT app, account FROM did_connections WHERE gone <= ?", ever ? 1 : 0).toArray();
     return rows.filter((row) => row.app === app || tool.startsWith(String(row.app).toUpperCase().replace(/[^A-Z0-9]/g, "_") + "_")).map(({ account }) => String(account));
+  }
+
+  /** Where an action goes: its account, or any of its app's when it names none. */
+  reach({ tool, account }: Pick<AppAction, "tool" | "account">): string[] {
+    return account ? [hashed(account.id)] : this.connections(undefined, tool);
   }
 
   /** The connections removed so far, for work that begins now. */

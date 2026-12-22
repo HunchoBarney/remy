@@ -34,7 +34,7 @@ function setup(env: Record<string, unknown> = ON, name = "owner") {
   hub.now = Date.now();
   hub.items = [PULL];
   const stored = new Map<string, unknown>(), work: Promise<unknown>[] = [], sockets: any[] = [];
-  const composio = { github: true, ran: [] as string[], deleted: 0 };
+  const composio = { github: true, ran: [] as string[], deleted: 0, /** Its account list stops answering once something was deleted. */ breaks: false };
   globalThis.fetch = (async (to: string | URL | Request, init: RequestInit = {}) => {
     const url = String(to instanceof Request ? to.url : to);
     if (/^https:\/\/(api\.)?github\.com\//.test(url)) return hub.fetch(url, init);
@@ -42,7 +42,9 @@ function setup(env: Record<string, unknown> = ON, name = "owner") {
     const path = url.replace(/^https:\/\/backend\.composio\.dev\/api\/v[\d.]+/, "");
     const row = { id: "ca_old", user_id: name, toolkit: { slug: "github" }, status: "ACTIVE", state: { val: { displayName: "old-login" } } };
     if (init.method === "DELETE") { composio.github = false; composio.deleted++; return new Response(null, { status: 204 }); }
+    if (composio.breaks && composio.deleted && path.startsWith("/connected_accounts")) return Response.json({ error: { message: "down" } }, { status: 500 });
     if (path.startsWith("/connected_accounts")) return Response.json({ items: composio.github ? [row] : [] });
+    if (path.startsWith("/tools/")) return Response.json({ toolkit: { slug: "github", name: "GitHub" } });
     if (path.endsWith("/session")) return Response.json({ session_id: "trs_1" }, { status: 201 });
     if (path.includes("/toolkits")) return Response.json({ items: [{ slug: "github", name: "GitHub", connected_account: composio.github ? { id: "ca_old" } : null }] });
     if (path.endsWith("/execute")) {
@@ -51,11 +53,12 @@ function setup(env: Record<string, unknown> = ON, name = "owner") {
     }
     return Response.json({}, { status: 500 });
   }) as typeof fetch;
-  const directory = { home: async () => name, kindOf: async (_: string, said: string) => said, milestone: async () => {}, homeInstalls: async () => [], callsTake: async (_h: string, _s: string, count: number) => ({ granted: count }), deviceRemove: async () => "removed" };
+  const directory = { home: async () => name, kindOf: async (_: string, said: string) => said, milestone: async () => {}, homeInstalls: async () => [], callsTake: async (_h: string, _s: string, count: number) => ({ granted: count }), deviceRemove: async () => "removed", spendCheck: async () => ({ held: 0 }), spendCharge: async () => {} };
   let alarm: number | null = null;
   const home = new Home({
     storage: {
-      sql: memorySql(),
+      sql: memorySql(), transactionSync: <T>(run: () => T): T => run(),
+      kv: { get: (key: string) => structuredClone(stored.get(key)), put: (key: string, value: unknown) => void stored.set(key, structuredClone(value)) },
       get: async (key: string) => structuredClone(stored.get(key)),
       put: async (key: string | Record<string, unknown>, value?: unknown) => { for (const [k, v] of typeof key === "string" ? [[key, value] as const] : Object.entries(key)) stored.set(k, structuredClone(v)); },
       delete: async (keys: string | string[]) => { for (const key of [keys].flat()) stored.delete(key); },
@@ -352,4 +355,72 @@ test("a bot uses the same connection only as far as he let it, and never the old
   assert.equal((await apps.run({ ...write, account: { app: "github", id: "ca_old" } })).ok, false);
   assert.equal(f.hub.seen("/repos/octo-owner/first/issues/1/comments"), 0);
   assert.deepEqual(f.composio.ran, []);
+});
+
+/** The same once Remy has its app and he only signs in. */
+async function signInAgain(f: Setup, ws: any) {
+  const { url } = await f.say(ws, { type: "github.connect" });
+  const first = await f.visit(url);
+  const { code, state } = f.hub.allow(first.headers.get("location")!);
+  await f.visit(`/v1/github/callback?code=${code}&state=${state}`, { headers: { cookie: first.headers.get("set-cookie")!.split(";")[0] } });
+  await f.settle();
+  assert.equal((await f.say(ws, { type: "github.status" })).state, "connected");
+}
+
+/** Every column of the record, in every table of it. */
+const recorded = (f: Setup) => JSON.stringify(["did", "did_by", "did_connections"].map((table) => f.home.ctx.storage.sql.exec(`SELECT * FROM ${table}`).toArray()));
+const FILE = (title: string) => ({ tool: "GITHUB_CREATE_AN_ISSUE", arguments: { owner: "octo-owner", repo: "first", title } });
+
+test("an issue a bot asked about before GitHub was removed has no title once he signs in again and says yes, and a new one does", async () => {
+  let title = "Marzipan";
+  const item = (body: object) => Response.json({ id: "r", object: "response", status: "completed", usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 }, output: [body] });
+  const KEYS = { fetch: async (request: Request) => {
+    const said = JSON.stringify((await request.json() as any).input.slice(-1));
+    return /He said yes|He has been asked|it's done/.test(said) ? item({ type: "message", id: crypto.randomUUID(), role: "assistant", status: "completed", content: [{ type: "output_text", text: "ok", annotations: [] }] })
+      : item({ type: "function_call", id: crypto.randomUUID(), call_id: crypto.randomUUID(), name: "apps", arguments: JSON.stringify({ action: "run", ...FILE(title) }), status: "completed" });
+  } };
+  for (const granted of [true, false]) {
+    const f = setup({ ...ON, CORE: "on", MODEL: "test", KEYS, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t" });
+    const mac = f.connect();
+    await f.say(mac, { ...hello, capabilities: ["github.v1", "core.v1"], appOnly: false });
+    await signIn(f, mac);
+    const key = (await f.say(mac, { type: "apps.list" })).apps[0].accounts[0].key;
+    const change = (command: object) => f.say(mac, { type: "core.change", key: crypto.randomUUID(), command });
+    const agent = (await change({ op: "agent.create", agent: { name: "Filer", instructions: "", tools: ["apps"], connections: [{ app: "github", access: "write", ...(granted ? { key } : {}) }] } })).made;
+    const until = async (ready: () => any) => { for (let i = 0; i < 1000; i++) { const found = ready(); if (found) return found; await new Promise((resolve) => setTimeout(resolve, 2)); } assert.fail(`waited too long for ${ready}`); };
+    const asked = async () => { await change({ op: "thread.create", agent, text: "File it" }); return until(() => f.home.core().store.all("request", { state: ["open"] })[0]); };
+    const approve = async (id: string, rows: number) => { await change({ op: "request.answer", request: id, yes: true }); await until(() => f.home.record.page().items.filter((row: any) => row.item?.kind === "issue" || /issue/.test(row.text)).length === rows); };
+    title = "Marzipan";
+    const old = await asked();
+    assert.equal((await f.say(mac, { type: "apps.remove", slug: "github", key })).type, "apps");
+    await signInAgain(f, mac);
+    await approve(old.id, 1);
+    assert.doesNotMatch(recorded(f), /Marzipan/);
+    title = "Nougat";
+    await approve((await asked()).id, 2);
+    assert.match(recorded(f), /Nougat/);
+    f.home.core().agents.end();
+  }
+});
+
+test("titles go with his GitHub sign-in, whichever way it was ended and whatever fails after it", async () => {
+  for (const type of ["github.disconnect", "apps.disconnect", "apps.remove"]) for (const breaks of [false, true]) {
+    const f = setup();
+    const mac = f.connect();
+    await f.say(mac, hello);
+    await signIn(f, mac);
+    const key = (await f.say(mac, { type: "apps.list" })).apps[0].accounts[0].key;
+    const file = async (id: string, title: string) => f.home.didAct(id, { ...FILE(title), from: f.home.record.connections("github") }, { slug: "github", name: "GitHub" }, { ok: true }, { gone: f.home.gone() });
+    await file("one", "Marzipan");
+    assert.match(recorded(f), /Marzipan/);
+    f.composio.breaks = breaks;
+    await f.say(mac, { type, slug: "github", key });
+    const what = `${type}${breaks ? ", with the account list down" : ""}`;
+    assert.doesNotMatch(recorded(f), /Marzipan/, what);
+    assert.equal(f.home.record.page().items.filter(({ text }: any) => text === "Removed GitHub").length, 1, what);
+    f.composio.breaks = false;
+    await signInAgain(f, mac);
+    await file("two", "Nougat");
+    assert.match(recorded(f), /Nougat/, what);
+  }
 });
