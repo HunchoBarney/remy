@@ -106,13 +106,15 @@ const sender = (raw: Raw): MailAddress => addresses(raw.sender ?? raw.from ?? he
   ?? { name: headerText(raw.sender ?? raw.from ?? header(raw, "from")).slice(0, 200) || "Unknown", email: "" };
 const recipients = (raw: Raw, name: "to" | "cc" | "bcc" | "reply-to") => addresses(header(raw, name) ?? raw[name === "reply-to" ? "replyTo" : name]);
 
-/** Everyone a To-style field names. Unlike `addresses`, one it can't read is kept as it's written, so it never passes for nobody. */
+/** Everyone a To-style field names. Unlike `addresses`, whatever it can't read is kept as it's written, so it never passes for nobody. */
 function named(value: unknown): string[] {
   if (Array.isArray(value)) return value.flatMap(named);
-  if (value && typeof value === "object") return named((value as Raw).email ?? JSON.stringify(value) + "@");
-  // A quoted name or a comment can look like an address or hold a comma.
-  return text(value).replace(/"(?:[^"\\]|\\.)*"\s*(?=<)/g, "").replace(/\([^()]*\)/g, "").split(/[,;]/).filter((part) => part.includes("@"))
-    .map((part) => (/^[^<>]*<([^<>]*)>\s*$/.exec(part)?.[1] ?? part.replace(/^[^":<>@]*:/, "")).trim().replace(/^'(.*)'$/, "$1"));
+  if (value && typeof value === "object") return named((value as Raw).email || JSON.stringify(value) + "@");
+  // Quoted names and comments can hold anything, even addresses: a comment goes, and a quoted name leaves a backslash, which no address has.
+  const field = text(value).replace(/\s+/g, " ").replace(/"(?:[^"\\]|\\.)*"|\((?:[^()\\]|\\.)*\)|\\./g, (one) => one[0] === "(" ? " " : one[0] === '"' ? "\\" : one);
+  if (/["()]/.test(field)) return [field];
+  return field.split(/[,;]/).filter((part) => /[<>@\\]/.test(part))
+    .map((part) => (/^[^<>]*<([^<>]*)> *$/.exec(part)?.[1] ?? part.replace(/^[^:<>@]*:/, "")).trim().replace(/^'(.*)'$/, "$1"));
 }
 
 /** Everyone in a message's To, Cc or Bcc, from every place Gmail's answer names them. */
