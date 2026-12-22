@@ -72,3 +72,21 @@ yours, add the test to `quarantine.json`:
 A quarantined test still runs and is reported, but can't fail the check. The entry stops working after `until`, at
 most 14 days on, so the test has to be fixed, and a check with a quarantined test is never reused. For Swift, leave out
 `file`; `test` is a pattern `swift test --filter` accepts.
+
+## Landing several pull requests at once
+
+```sh
+scripts/land --dry-run 512 515 518   # what would go in, and why something wouldn't
+scripts/land 512 515 518             # build the batch and open its pull request
+```
+
+This merges each one's exact head, in the order given, into a new `land/…` branch from main and opens a pull request for
+it. CI checks the combination once, including the Mac checks, so ten changes to the Mac app need one Mac run instead of
+ten. One that conflicts, fails CI, is a draft or doesn't go into main is left out and named.
+
+Land the batch with **Create a merge commit**. GitHub then marks each one merged, and main reuses the batch's results.
+Squashing it would leave them all open. If the batch fails though each one passed alone, two of them don't work
+together: make two smaller batches to find which.
+
+This is what a merge queue does, by hand. GitHub's own queue needs the repository to belong to an organization,
+and `ci.yml` would then also have to run on `merge_group`.
