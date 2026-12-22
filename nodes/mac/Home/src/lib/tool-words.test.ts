@@ -1,5 +1,5 @@
 import { expect, it } from "vitest"
-import { actionWords, stepWords } from "./tool-words"
+import { actionWords, missingApp, stepWords } from "./tool-words"
 
 it.each([
   ["Google Calendar GOOGLECALENDAR_EVENTS_LIST: done", "Google Calendar", "Checked Google Calendar"],
@@ -29,4 +29,15 @@ it("says a connector's step in plain words", () => {
   expect(stepWords("Reading gmail fetch emails")).toBe("Checking Gmail")
   expect(stepWords("gmail send email")).toBe("Sending from Gmail")
   expect(stepWords("System: GMAIL_FETCH_EMAILS")).toBe("System: Checking Gmail")
+})
+
+it("knows which app an answer couldn't reach", () => {
+  const failed = (summary: string) => missingApp({ text: "I couldn't check.", actions: [{ summary }] })
+  expect(failed("Google Calendar GOOGLECALENDAR_EVENTS_LIST: failed (No connected account found for user u1)")).toEqual({ slug: "googlecalendar", name: "Google Calendar" })
+  expect(failed("Acme ACME_LIST: failed (401 Unauthorized)")).toEqual({ slug: "acme", name: "Acme" })
+  expect(failed("Gmail GMAIL_FETCH_EMAILS: failed (503)")).toBeUndefined()
+  expect(failed("Gmail GMAIL_FETCH_EMAILS: done")).toBeUndefined()
+  expect(missingApp({ text: "Slack isn’t connected yet. Connect it in Settings." })?.slug).toBe("slack")
+  expect(missingApp({ text: "Neither Slack nor Gmail is connected, so connect your accounts." })).toBeUndefined()
+  expect(missingApp({ text: "Priya wrote in Slack that the deck is done." })).toBeUndefined()
 })
