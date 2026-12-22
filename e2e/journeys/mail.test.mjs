@@ -41,6 +41,19 @@ test("someone who needs an answer comes before someone who only shared photos", 
   assert.ok(text.indexOf("Contract redlines, need your OK") < text.indexOf("Photos from Tahoe"))
 })
 
+test("an accepted invite is answered on one press and leaves the Inbox at once", async () => {
+  const row = me.page.locator("[data-item]").filter({ hasText: "All hands" })
+  await row.waitFor()
+  await me.shot("invite")
+  assert.match(await row.innerText(), /[A-Z][a-z]{2} \d{1,2}, 12:30.*1:00.PM/)
+  await row.hover()
+  await row.getByRole("button", { name: "Accept" }).click()
+  await row.waitFor({ state: "detached", timeout: 2_000 })
+  await me.sees("Accepted “All hands”")
+  assert.equal(await me.page.getByRole("button", { name: "Allow" }).count(), 0)
+  assert.deepEqual(rig.services.calls.filter(({ tool }) => tool === "GOOGLECALENDAR_PATCH_EVENT").map(({ args }) => args.rsvp_response), ["accepted"])
+})
+
 test("search finds an email", { todo: "Search covers memory, chats, contacts and the short Inbox list, not mail" }, async () => {
   await me.page.getByRole("button", { name: /^Search/ }).first().click()
   try {
