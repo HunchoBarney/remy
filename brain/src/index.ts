@@ -704,7 +704,8 @@ const everyRunner = (env: Env) => env.RUNNER_GATE?.get(env.RUNNER_GATE.idFromNam
 /** What he types in PowerShell on a PC, and the script it gets: the runner's setup from GitHub, told which Brain his code is for. */
 function pcSetup(env: Env): { command: string; script: string } | undefined {
   if (!env.BRAIN_URL || !URL.canParse(env.BRAIN_URL)) return undefined;
-  const { origin } = new URL(env.BRAIN_URL);
+  const { origin, protocol } = new URL(env.BRAIN_URL);
+  if (protocol !== "https:" && protocol !== "http:") return undefined;
   return { command: `irm ${origin}/pc | iex`, script: `$env:REMY_BRAIN = '${origin}'\nirm https://raw.githubusercontent.com/HunchoBarney/remy/main/runner/pc/get.ps1 | iex\n` };
 }
 const runnerGate = (env: Env) => (env.RUNNERS === "on" && env.CORE === "on" ? everyRunner(env) : undefined);

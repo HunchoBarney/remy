@@ -213,7 +213,7 @@ test("codes and removals need a device that proved its key, and all of it needs 
   const typed = (method: string, url = "https://brain/") => worker.fetch(new Request(/^irm (\S+) \| iex$/.exec(command)![1]!, { method }), { ...on, BRAIN_URL: url } as never);
   assert.equal(await (await typed("GET")).text(), "$env:REMY_BRAIN = 'https://brain'\nirm https://raw.githubusercontent.com/HunchoBarney/remy/main/runner/pc/get.ps1 | iex\n");
   assert.deepEqual([(await typed("POST")).status, (await typed("GET", "")).status], [405, 404]);
-  for (const url of [undefined, "", "brain"]) assert.equal((await home({ BRAIN_URL: url }).say({ type: "runners.invite", id: "1" })).error, "unavailable", "no code without a command that works");
+  for (const url of [undefined, "", "brain", "localhost:8787"]) assert.equal((await home({ BRAIN_URL: url }).say({ type: "runners.invite", id: "1" })).error, "unavailable", "no code without a command that works");
   it.keyed = false;
   for (const type of ["runners.invite", "runners.remove"]) assert.equal((await it.say({ type, id: type, runner: RUNNER })).error, "device_key_required");
   for (const env of [{ RUNNERS: undefined }, { CORE: undefined }, { RUNNER_GATE: undefined }]) {
