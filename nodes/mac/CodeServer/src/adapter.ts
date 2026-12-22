@@ -152,6 +152,7 @@ export class Adapter {
         emit: this.emit,
         redact: (secret) => this.diagnostics.redact(secret),
         running: (threadId) => this.activeByThread.has(threadId) || this.straysOf(threadId).length > 0 || (this.children?.active(threadId).length ?? 0) > 0,
+        idle: () => this.armIdle(),
       });
       this.children = new Children({
         state: this.harness.state,
@@ -286,6 +287,7 @@ export class Adapter {
           after: () => {
             this.queuesResumed = true;
             this.resumeQueues(harness);
+            harness.resumeWatches();
           },
         };
       case "thread.read":
@@ -306,7 +308,7 @@ export class Adapter {
   // ---- idle
 
   private get busy() {
-    return this.inFlight > 0 || this.activeByThread.size > 0 || this.signIn !== undefined || this.strays().length > 0;
+    return this.inFlight > 0 || this.activeByThread.size > 0 || this.signIn !== undefined || this.strays().length > 0 || this.harness?.watches.busy === true;
   }
 
   /** Threads T3 is working on that are no running turn of Swift's, such as a child run. */
@@ -436,6 +438,7 @@ export class Adapter {
 
   private async stopEverything(): Promise<boolean> {
     this.disarmIdle();
+    this.harness?.watches.close();
     this.releaseSignIn();
     const turns = await Promise.all([...this.activeByThread.values()].map((turn) => this.stopTurn(turn)));
     const connection = this.connection ?? (await this.connecting?.catch(() => undefined));

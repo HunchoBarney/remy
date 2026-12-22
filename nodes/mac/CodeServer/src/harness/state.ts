@@ -33,6 +33,8 @@ export interface Task {
   readonly copied?: string;
   /** Where its branch was when its folder was removed. */
   readonly tip?: string;
+  /** Its pull request is being watched. */
+  readonly watching?: { readonly autoFix: boolean };
   /** Messages the engine doesn't have yet, in order. One a turn has begun with is `turnId`'s, and first. */
   readonly queue?: readonly Queued[];
 }

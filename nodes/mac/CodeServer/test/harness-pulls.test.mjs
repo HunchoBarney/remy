@@ -1,0 +1,199 @@
+// A task's pull request, against a stand-in for GitHub's API and real Git.
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Harness } from "../src/harness/harness.ts";
+import { cleanup, onServer } from "./task.mjs";
+import { git, write } from "./repos.mjs";
+
+const until = async (ready, label) => {
+  for (const end = Date.now() + 10_000; Date.now() < end; await new Promise((done) => setTimeout(done, 20))) if (ready()) return;
+  assert.fail(`timed out waiting for ${label}`);
+};
+
+/** A task on a server whose API knows one repository. `hub` is what GitHub has. */
+const onHub = async () => {
+  const run = await onServer();
+  const hub = { pulls: [], comments: [], reviews: [], threads: [], squash: true, merge: true, rebase: false, calls: [], reads: 0, refuse: undefined };
+  const node = (pull) => ({ url: `http://github.test/${pull.number}`, isDraft: false, isCrossRepository: false, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null, reviewRequests: { totalCount: 0 }, reviewThreads: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: pull.checks ?? null } }] }, ...pull });
+  run.server.api = async (method, path, body) => {
+    if (path === "/graphql") {
+      hub.reads++;
+      assert.deepEqual([body.variables.owner, body.variables.name], ["someone", "thing"]);
+      if (body.variables.number !== undefined) return [200, { data: { repository: { pullRequest: { comments: { nodes: hub.comments }, reviews: { nodes: hub.reviews }, reviewThreads: { nodes: hub.threads } } } } }];
+      const nodes = hub.pulls.filter(({ headRefName }) => headRefName === body.variables.branch).map(node).reverse();
+      return [200, { data: { repository: { defaultBranchRef: { name: "main" }, squashMergeAllowed: hub.squash, mergeCommitAllowed: hub.merge, rebaseMergeAllowed: hub.rebase, pullRequests: { nodes } } } }];
+    }
+    hub.calls.push([method, path, body]);
+    if (hub.refuse) return hub.refuse;
+    if (method === "POST") {
+      hub.pulls.push({ number: hub.pulls.length + 1, title: body.title, isDraft: body.draft, headRefName: body.head, headRefOid: git(run.bare, "rev-parse", body.head), baseRefName: body.base });
+      return [201, {}];
+    }
+    Object.assign(hub.pulls.at(-1), { state: "MERGED" });
+    return [200, { sha: "merge-commit", merged: true }];
+  };
+  await run.call("github.token", { host: run.server.host, repository: "someone/thing", token: run.server.token });
+  run.hub = hub;
+  run.pushed = async () => {
+    write(run.path, { "x.txt": `${Math.random()}\n` });
+    const { commit } = await run.call("changes.commit", { message: "x" });
+    await run.call("changes.push");
+    return commit;
+  };
+  run.updates = () => run.events.filter(({ event }) => event === "pr.updated").map(({ params }) => params.pullRequest);
+  cleanup.push(() => run.harness.watches.close());
+  return run;
+};
+
+test("a pull request opens once, for pushed commits, to the branch the task began from", async () => {
+  const run = await onHub();
+  assert.deepEqual(await run.call("pr.get"), {});
+  assert.deepEqual(await run.call("pr.comments"), { comments: [] });
+  write(run.path, { "x.txt": "x\n" });
+  await run.call("changes.commit", { message: "x" });
+  assert.equal((await run.refuses("pr.open", { title: "Fix it" })).reason, "notPushed");
+  await run.call("changes.push");
+  const opened = await run.call("pr.open", { title: "Fix it", body: "Why", draft: true });
+  assert.deepEqual([opened.number, opened.title, opened.state, opened.head, opened.base, opened.checks.state], [1, "Fix it", "draft", run.plan.branch, "main", "none"]);
+  assert.deepEqual(run.hub.calls, [["POST", "/repos/someone/thing/pulls", { title: "Fix it", body: "Why", draft: true, head: run.plan.branch, base: "main" }]]);
+  assert.equal((await run.call("pr.open", { title: "Again" })).number, 1);
+  assert.equal(run.hub.calls.length, 1, "the open one is returned, not a second one made");
+  assert.deepEqual((await run.call("pr.get")).pullRequest, opened);
+});
+
+test("a pull request GitHub refuses says why", async () => {
+  const run = await onHub();
+  await run.pushed();
+  const refused = async (message, extra = {}) => {
+    run.hub.refuse = [422, { message: "Validation Failed", errors: [{ message, ...extra }] }];
+    return (await run.refuses("pr.open", { title: "Fix it" })).reason;
+  };
+  assert.equal(await refused("No commits between main and x"), "nothingToOpen");
+  assert.equal(await refused("invalid", { field: "base" }), "unknownBase");
+  assert.equal(await refused("Draft pull requests are not supported in this repository."), "draftUnsupported");
+  assert.equal(await refused("Something else"), "pullRequestRefused");
+  run.hub.refuse = [403, { message: "Resource not accessible by integration" }];
+  assert.equal((await run.refuses("pr.open", { title: "Fix it" })).reason, "github");
+  run.hub.refuse = [403, { message: "API rate limit exceeded" }];
+  assert.equal((await run.refuses("pr.open", { title: "Fix it" })).reason, "rateLimited");
+});
+
+test("a pull request reads with its checks, review and comments", async () => {
+  const run = await onHub();
+  const head = await run.pushed();
+  await run.call("pr.open", { title: "Fix it" });
+  const mine = run.hub.pulls[0];
+  run.hub.pulls.push({ ...mine, number: 9, isCrossRepository: true });
+  Object.assign(mine, {
+    mergeStateStatus: "BLOCKED", reviewDecision: "CHANGES_REQUESTED", reviewThreads: { nodes: [{ isResolved: true }, { isResolved: false }] },
+    checks: { state: "FAILURE", contexts: { nodes: [
+      { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://ci.test/1" },
+      { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SKIPPED", detailsUrl: "javascript:x" },
+      { __typename: "CheckRun", name: "build", status: "IN_PROGRESS", conclusion: null, detailsUrl: null },
+      { __typename: "StatusContext", context: "deploy", state: "SUCCESS", targetUrl: null },
+    ] } },
+  });
+  const { pullRequest } = await run.call("pr.get");
+  assert.deepEqual(pullRequest, {
+    number: 1, url: "http://github.test/1", title: "Fix it", state: "open", head: run.plan.branch, headCommit: head, base: "main", mergeable: "blocked", review: "changesRequested", unresolved: 1,
+    checks: { state: "failing", items: [{ name: "test", state: "failing", url: "https://ci.test/1" }, { name: "lint", state: "passing" }, { name: "build", state: "pending" }, { name: "deploy", state: "passing" }] },
+  });
+
+  const said = (id, body, minute) => ({ id, author: { login: "someone" }, body, url: `https://github.test/${id}`, createdAt: `2026-01-01T00:${minute}:00Z` });
+  run.hub.comments = [said("b", "Second <!-- a tool's note -->", "02"), said("note", "<!-- only a note -->", "03")];
+  run.hub.reviews = [{ ...said("c", "Third", "04"), author: null }, said("empty", "", "05")];
+  run.hub.threads = [{ isResolved: true, path: "a.txt", line: 3, comments: { nodes: [said("a", "First", "01")] } }];
+  const { comments } = await run.call("pr.comments");
+  assert.deepEqual(comments.map(({ id, author, body, path, line, resolved }) => [id, author, body, path, line, resolved]), [
+    ["a", "someone", "First", "a.txt", 3, true],
+    ["b", "someone", "Second", undefined, undefined, false],
+    ["c", "ghost", "Third", undefined, undefined, false],
+  ]);
+  run.hub.comments = Array.from({ length: 100 }, (_, i) => said(`${i}`, "\u0001".repeat(60_000), "06"));
+  const long = await run.call("pr.comments");
+  assert.ok(Buffer.byteLength(JSON.stringify(long)) < 1024 * 1024);
+  assert.equal(long.comments.at(-1).id, "99", "the newest are kept");
+});
+
+test("a merge happens only at the commit he looked at, and in a way the repository allows", async () => {
+  const run = await onHub();
+  assert.equal((await run.refuses("pr.merge", { expectedHead: "x" })).reason, "noPullRequest");
+  const first = await run.pushed();
+  await run.call("pr.open", { title: "Fix it" });
+  const mine = run.hub.pulls[0];
+  run.hub.calls.length = 0;
+  mine.headRefOid = await run.pushed();
+  assert.equal((await run.refuses("pr.merge", { expectedHead: first })).reason, "headMoved");
+  const merge = { expectedHead: mine.headRefOid };
+  const refused = async (state) => {
+    const before = { ...mine };
+    Object.assign(mine, state);
+    const { reason } = await run.refuses("pr.merge", merge);
+    Object.assign(mine, { isDraft: false, mergeable: "MERGEABLE", state: "OPEN" }, before);
+    return reason;
+  };
+  assert.equal(await refused({ isDraft: true }), "draft");
+  assert.equal(await refused({ mergeable: "CONFLICTING" }), "conflicts");
+  assert.equal(await refused({ state: "CLOSED" }), "closed");
+  assert.deepEqual((await run.refuses("pr.merge", { ...merge, method: "rebase" })).allowed, ["squash", "merge"]);
+  assert.deepEqual(run.hub.calls, [], "nothing reached GitHub");
+  run.hub.refuse = [405, { message: "Required status check is expected." }];
+  assert.equal((await run.refuses("pr.merge", merge)).reason, "mergeRefused");
+  run.hub.refuse = [409, { message: "Head branch was modified." }];
+  assert.equal((await run.refuses("pr.merge", merge)).reason, "headMoved");
+  run.hub.refuse = undefined;
+  run.hub.calls.length = 0;
+  assert.deepEqual(await run.call("pr.merge", merge), { merged: true, commit: "merge-commit" });
+  assert.deepEqual(run.hub.calls, [["PUT", "/repos/someone/thing/pulls/1/merge", { sha: mine.headRefOid, merge_method: "squash" }]]);
+  assert.deepEqual(await run.call("pr.merge", merge), { merged: true }, "asking again does nothing more");
+  assert.equal(run.hub.calls.length, 1);
+});
+
+test("a token GitHub no longer takes is replaced once", async () => {
+  const run = await onHub();
+  run.server.token = "second-token";
+  run.onEvent = (event, params) => event === "github.needed" && setImmediate(() => run.call("github.token", { ...params, token: run.server.token }));
+  assert.deepEqual(await run.call("pr.get"), {});
+  assert.deepEqual(run.events.filter(({ event }) => event === "github.needed").map(({ params }) => params.reason), ["refused"]);
+  run.onEvent = (event, params) => event === "github.needed" && setImmediate(() => run.call("github.token", { ...params, token: "wrong" }));
+  run.server.token = "third-token";
+  assert.equal((await run.refuses("pr.get")).reason, "github");
+});
+
+test("a watched pull request is told about when it changes, goes on after a restart, and ends when it merges", async () => {
+  const run = await onHub();
+  await run.pushed();
+  await run.call("pr.open", { title: "Fix it" });
+  assert.equal((await run.refuses("pr.watch", { autoFix: true })).reason, "autoFix");
+  assert.deepEqual(await run.call("pr.watch", { autoFix: false }), { watching: true });
+  await until(() => run.updates().length === 1, "the first reading");
+  assert.equal(run.harness.watches.busy, false);
+  const hint = (params = {}) => run.call("github.changed", { host: run.server.host, repository: "Someone/Thing", ...params });
+  const reads = run.hub.reads;
+  await hint();
+  await until(() => run.hub.reads > reads, "another reading");
+  await hint({ number: 42 });
+  await run.call("github.changed", { host: run.server.host, repository: "someone/else" });
+  assert.equal(run.updates().length, 1, "nothing changed, so nothing is said");
+
+  const mine = run.hub.pulls[0];
+  mine.checks = { state: "PENDING", contexts: { nodes: [] } };
+  await hint({ number: 1 });
+  await until(() => run.updates().length === 2, "the pending checks");
+  assert.equal(run.harness.watches.busy, true, "the helper stays up while checks run");
+  run.harness.watches.close();
+
+  mine.checks = { state: "SUCCESS", contexts: { nodes: [] } };
+  const events = [];
+  const again = new Harness({ baseDir: join(run.root, "base"), worktrees: join(run.root, "worktrees"), userHome: run.home, path: process.env.PATH, running: () => false, log: () => {}, emit: (event, params) => events.push({ event, params }) });
+  cleanup.push(() => again.watches.close());
+  await again.handle("github.token", { host: run.server.host, repository: "someone/thing", token: run.server.token });
+  assert.deepEqual((await again.threads({}, () => undefined, () => false)).threads[0].watching, { autoFix: false });
+  again.resumeWatches();
+  await until(() => events.some(({ event, params }) => event === "pr.updated" && params.pullRequest.checks.state === "passing"), "the passing checks");
+  await again.handle("pr.merge", { threadId: "task", expectedHead: mine.headRefOid });
+  await until(() => events.at(-1).params.pullRequest?.state === "merged", "the merge");
+  await until(() => !again.watches.has("task"), "the end of watching");
+  assert.equal(again.state.task("task").watching, undefined);
+});

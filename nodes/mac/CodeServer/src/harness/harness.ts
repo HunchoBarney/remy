@@ -6,9 +6,11 @@ import { Git, GitError, engineGit, inside, real } from "./git.ts";
 import { Programs } from "./programs.ts";
 import { currentBranch, inspect, pushRemote, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
 import { fetchBranch, push } from "./push.ts";
+import { GitHub, type PullRequest } from "./pulls.ts";
 import { State, type Child, type Queued, type Task } from "./state.ts";
 import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
+import { Watches } from "./watch.ts";
 import { applyUncommitted, choosePlace, createWorktree, removeWorktree, resolveBase, restoreWorktree, snapshotUncommitted, undoWorktree } from "./worktree.ts";
 
 export interface Plan {
@@ -65,6 +67,7 @@ export class Harness {
   private readonly diffs = new Diffs();
   private readonly tokens: Tokens;
   private readonly engineTools: string;
+  readonly watches: Watches;
 
   constructor(input: {
     baseDir: string;
@@ -76,6 +79,8 @@ export class Harness {
     redact?: (secret: string) => void;
     /** A turn is running on this thread, so its files may be changing. */
     running?: (threadId: string) => boolean;
+    /** Nothing here needs the helper to stay up any more. */
+    idle?: () => void;
   }) {
     this.log = input.log;
     this.emit = input.emit ?? (() => {});
@@ -93,6 +98,19 @@ export class Harness {
     const programs = new Programs(join(folder, "programs.gitconfig"), this.tools.find("git-lfs"));
     this.git = new Git({ path: this.tools.path, globalConfig: this.globalConfig, programs, home: input.baseDir });
     this.state = new State(join(folder, "state.json"));
+    this.watches = new Watches({
+      read: async (threadId) => {
+        const task = this.state.task(threadId) ?? fail("stale", "The code server does not know this thread.");
+        return this.pullRequest(task);
+      },
+      changed: (threadId, pullRequest) => this.emit("pr.updated", { threadId, pullRequest }),
+      ended: (threadId) => {
+        const { watching: _, ...task } = this.state.task(threadId) ?? {};
+        if ("threadId" in task) this.state.saveTask(task as Task);
+      },
+      log: this.log,
+      idle: input.idle ?? (() => {}),
+    });
     this.engineTools = join(folder, "bin");
     mkdirSync(this.engineTools, { recursive: true, mode: 0o700 });
     writeFileSync(join(this.engineTools, "git"), engineGit(this.worktrees, this.tools.find("git")), { mode: 0o700 });
@@ -162,6 +180,32 @@ export class Harness {
         return this.alone(params, (task) => this.commit(task, params));
       case "changes.push":
         return this.alone(params, async (task) => push(this.git, task, await pushRemote(this.git, task.path), this.tokens));
+      case "pr.open":
+        return this.alone(params, async (task) => ({
+          ...(await (await this.github(task)).open(this.git, task, {
+            title: text(params.title, "title") ?? fail("invalid", "title must be a string."),
+            body: typeof params.body === "string" ? params.body : "",
+            draft: params.draft === true,
+            base: text(params.base, "base"),
+          })),
+        }));
+      case "pr.get": {
+        const pullRequest = await this.pullRequest(this.known(params));
+        return pullRequest ? { pullRequest } : {};
+      }
+      case "pr.comments": {
+        const task = this.known(params);
+        const github = await this.github(task);
+        const { pullRequest } = await github.find(task.branch);
+        return { comments: pullRequest ? await github.comments(pullRequest.number) : [] };
+      }
+      case "pr.merge":
+        return this.alone(params, async (task) => this.merge(task, params), true);
+      case "pr.watch":
+        return this.watch(this.known(params), params);
+      case "github.changed":
+        await this.hinted(params);
+        return {};
       case "workspace.remove":
         return this.alone(params, (task) => this.remove(task, params.discard === true), true);
       case "workspace.restore":
@@ -236,6 +280,61 @@ export class Harness {
     const result = await commit(this.git, task, { message, paths: (paths as string[] | null | undefined) ?? undefined, name, email });
     void this.announceSize(task.threadId);
     return result;
+  }
+
+  // ---- pull requests
+
+  /** Where a task's repository is on GitHub. His own folder knows, even when the task's is gone. */
+  private async github(task: Task): Promise<GitHub> {
+    const folder = [task.path, task.root].find((path) => existsSync(join(path, ".git"))) ?? refuse("notFound", "The project this task came from isn't there any more.");
+    return new GitHub(await pushRemote(this.git, folder), this.tokens);
+  }
+
+  private async pullRequest(task: Task): Promise<PullRequest | undefined> {
+    return (await (await this.github(task)).find(task.branch)).pullRequest;
+  }
+
+  private async merge(task: Task, params: Record<string, unknown>) {
+    const expectedHead = text(params.expectedHead, "expectedHead") ?? fail("invalid", "expectedHead must be a commit.");
+    const { method } = params;
+    if (method !== undefined && method !== null && method !== "squash" && method !== "merge" && method !== "rebase") return fail("invalid", "method must be squash, merge or rebase.");
+    const result = await (await this.github(task)).merge(task.branch, expectedHead, method ?? undefined);
+    this.watches.hint(task.threadId, {});
+    return result;
+  }
+
+  private watch(task: Task, params: Record<string, unknown>) {
+    if (typeof params.autoFix !== "boolean") return fail("invalid", "autoFix must be a boolean.");
+    if (params.autoFix) return fail("unsupported", "Remy can't fix failed checks by itself yet.", { reason: "autoFix", detail: "Remy can't fix failed checks by itself yet." });
+    this.state.saveTask({ ...task, watching: { autoFix: false } });
+    this.watches.start(task.threadId);
+    return { watching: true };
+  }
+
+  /** Follows the pull requests an earlier helper followed. */
+  resumeWatches() {
+    for (const { threadId, watching } of this.state.tasks) if (watching && !this.watches.has(threadId)) this.watches.start(threadId);
+  }
+
+  /** GitHub changed something in a repository. The hint only says where to look. */
+  private async hinted(params: Record<string, unknown>) {
+    const { host, repository, number, head } = params;
+    if (typeof host !== "string" || typeof repository !== "string") return fail("invalid", "host and repository are required.");
+    for (const task of this.state.tasks) {
+      if (!task.watching) continue;
+      const remote = await this.remoteOf(task);
+      if (remote?.toLowerCase() !== `${host}/${repository}`.toLowerCase()) continue;
+      this.watches.hint(task.threadId, { number: typeof number === "number" ? number : undefined, head: typeof head === "string" ? head : undefined });
+    }
+  }
+
+  private async remoteOf(task: Task): Promise<string | undefined> {
+    try {
+      const remote = await pushRemote(this.git, existsSync(join(task.path, ".git")) ? task.path : task.root);
+      return remote && `${remote.host}/${remote.owner}/${remote.repo}`;
+    } catch {
+      return undefined;
+    }
   }
 
   /** One of the person's own Git settings, as Git reads it in his folder. */
@@ -535,6 +634,7 @@ export class Harness {
   }
 
   forget(threadId: string) {
+    this.watches.stop(threadId);
     this.state.dropTask(threadId);
   }
 
@@ -562,8 +662,9 @@ export class Harness {
         workspaceMissing: made(task) && !existsSync(join(task.path, ".git")),
         ...(now === undefined ? {} : { turnId: now.turnId }),
         ...(task.queue?.length ? { queue: task.queue } : {}),
+        ...(task.watching ? { watching: task.watching } : {}),
       };
-      const { turnId: _, queue: __, ...shared } = own as typeof own & { turnId?: string; queue?: unknown };
+      const { turnId: _, queue: __, watching: ___, ...shared } = own as typeof own & { turnId?: string; queue?: unknown; watching?: unknown };
       const children = this.state.children(task.threadId).map(([threadId, child]) => ({
         ...shared,
         threadId,
