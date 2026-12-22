@@ -1124,7 +1124,9 @@ export class Feed {
     const [app, key] = id.split(":");
     const found = recentItem(this.sql, id);
     if (found || app !== "gmail") return found;
-    const mail = this.scannedMail(key)?.value.mail?.find((one) => one.id === id && one.account);
+    const read = this.scannedMail(key);
+    if (read?.name === feedKey("gmail", key) && this.hidden(id)) return undefined;
+    const mail = read?.value.mail?.find((one) => one.id === id && one.account);
     const shown = mail && { mail_kind: scannedTriage(mail).kind, ...(personLike(mail) ? { can_reply: true as const } : {}) };
     return mail && { ...shown, id, app, kind: "reply", from: mail.from, title: mail.subject, snippet: gist(mail.body ?? mail.text) || undefined, at: mail.at, ...(mail.multi ? {} : { url: `https://mail.google.com/mail/u/0/#inbox/${mail.thread}` }),
       ref: { message: id.split(":")[2], thread: mail.thread }, gmailAccount: mail.account, ...(mail.multi ? { gmailMulti: true as const } : {}) };

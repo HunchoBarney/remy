@@ -4740,7 +4740,10 @@ export class Home extends DurableObject<Env> {
               throw error instanceof Refusal ? error : new Refusal("Couldn't check the Gmail connection. Try again.");
             });
             if (!active) {
-              await this.cloudReads(home, false).catch((error) => console.warn(JSON.stringify({ event: "apps_check_failed", ...feedFailure(error) })));
+              const key = await sha256(route.id);
+              const known = this.gmailInventory?.keys.has(key);
+              if (known) await this.cloudReads(home, false).catch((error) => console.warn(JSON.stringify({ event: "apps_check_failed", ...feedFailure(error) })));
+              if (!known || this.gmailInventory?.keys.has(key)) this.feed.retireMailbox("gmail", key);
               console.log(JSON.stringify({ event: "feed_detail_unavailable", app: item.app, reason: "mailbox_not_active" }));
               throw new Refusal(GMAIL_GONE);
             }
