@@ -3643,6 +3643,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const ws = this.runnerSocket(runner);
         return ws !== undefined && this.pushToSocket(ws, JSON.stringify(message));
       },
+      placed: (run, workspace) => {
+        this.runnerPlaced(run, workspace);
+      },
     }, undefined, agentBody(this.agentHome()));
   }
 
@@ -3768,7 +3771,6 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (message.type === "runner.hello") this.ctx.storage.kv.put(RUNNERS_CONNECTED, { ...this.gated(), [runner]: crypto.randomUUID() });
     else if (!this.gated()[runner]) return false;
     this.core().runners.handle(runner, kind, message);
-    if (message.type === "runner.report") this.runnerPlaced(runner, message);
     return true;
   }
 
@@ -3782,13 +3784,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return run?.runner === runner && run.sent && isActive(run) && !run.stopping ? run : undefined;
   }
 
-  private runnerPlaced(runner: string, { run: id, reports }: { run: string; reports: unknown }): void {
-    if (!Array.isArray(reports)) return;
-    const said = reports.find((report) => report?.type === "workspace" && [report.repo, report.branch, report.base].every((one) => typeof one === "string" && one));
+  private runnerPlaced({ id, runner }: CoreRun, { repo, branch, base }: { repo?: string; branch?: string; base?: string }): void {
+    if (!runner?.startsWith(GATED) || !repo || !branch || !base) return;
     const places = this.runnerPlaces();
-    if (!said || places[id] || !this.runnerWorks(runner, id)) return;
+    if (places[id] || !this.runnerWorks(runner, id)) return;
     const going = Object.entries(places).filter(([other]) => { const run = this.core().store.get("run", other); return run && isActive(run); });
-    this.ctx.storage.kv.put(RUNNER_PLACES, { ...Object.fromEntries(going), [id]: { repo: said.repo, branch: said.branch, base: said.base } });
+    this.ctx.storage.kv.put(RUNNER_PLACES, { ...Object.fromEntries(going), [id]: { repo, branch, base } });
   }
 
   /** What the home has on record for one run's Git, or why it gets none. The branch is the runner's word, and never one that work starts from. */

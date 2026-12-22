@@ -121,6 +121,12 @@ test("a run stays where it began, whatever its computer says later, and the proj
   await tell(run, 2, { type: "workspace", id: "w1", repo: "octo-owner/second", branch: "remy/other", base: "main" });
   const grant = await ask();
   assert.deepEqual([grant.repo, grant.branch], ["octo-owner/first", "remy/fix"]);
+  const early = begin();
+  await tell(early, 2, { type: "workspace", id: "w4", repo: "octo-owner/first", branch: "remy/later", base: "main" });
+  assert.equal((await ask(early)).status, 503, "a report that came before its turn doesn't count");
+  await tell(early, 1, { type: "workspace", id: "w4", repo: "octo-owner/first", branch: "remy/early", base: "main" });
+  assert.equal((await ask(early)).branch, "remy/early");
+  await tell(early, 2, { type: "state", state: "running" }, { type: "state", state: "done" });
   const release = begin({ base: "release" });
   await tell(release, 1, { type: "workspace", id: "w3", repo: "octo-owner/first", branch: "release", base: "main" });
   assert.equal((await ask(release)).status, 403, "the branch he chose to start from");
@@ -150,22 +156,28 @@ test("a token GitHub refused is never given again, also when there is no new one
 });
 
 test("removing the computer ends its tokens with GitHub's switch off, and once GitHub is back if it was away", async () => {
-  for (const trouble of ["off", "away"]) {
+  for (const trouble of ["off", 500, 401, 422] as const) {
     const it = await setup();
     const { token } = await it.ask();
     if (trouble === "off") it.it.home.env = { ...it.it.home.env, GITHUB_APP: undefined, GITHUB_APP_KEY: "k".repeat(40) };
-    else it.hub.fault = (method) => (method === "DELETE" ? { status: 500 } : undefined);
+    else it.hub.fault = (method) => (method === "DELETE" ? { status: trouble } : undefined);
     await it.say({ type: "runners.remove", id: "1", runner: RUNNER });
-    if (trouble === "away") {
+    if (trouble !== "off") {
       assert.equal(it.hub.tokens.has(token), true);
       assert.ok(it.github.nextSweep(), "it is still owed");
       it.hub.fault = () => undefined;
       it.hub.now += 10 * 60_000;
       await it.github.sweep();
     }
-    assert.equal(it.hub.tokens.has(token), false, trouble);
+    assert.equal(it.hub.tokens.has(token), false, String(trouble));
     assert.equal(it.github.nextSweep(), undefined);
   }
+  const it = await setup();
+  await it.ask();
+  it.hub.fault = (method, path) => (method === "DELETE" && path.endsWith("/token") ? { status: 401 } : undefined);
+  await it.say({ type: "runners.remove", id: "1", runner: RUNNER });
+  await it.github.disconnect();
+  assert.equal(it.github.nextSweep(), undefined, "disconnecting ended it too, so nothing keeps him from deleting his home");
 });
 
 test("the gateway has a sign-in of its own, which opens nothing else", async () => {

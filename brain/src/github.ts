@@ -537,7 +537,11 @@ export class GitHubApp {
       this.deps.changed(this.status());
     }
     await this.sweep();
-    if (!this.sql.exec("SELECT 1 FROM github_revoke WHERE kind = 'grant'").toArray().length) return this.status();
+    if (!this.sql.exec("SELECT 1 FROM github_revoke WHERE kind = 'grant'").toArray().length) {
+      // Every token came from that sign-in and ended with it.
+      this.sql.exec("DELETE FROM github_revoke WHERE kind = 'given'");
+      return this.status();
+    }
     return { ...this.status(), detail: "Remy stopped using GitHub, but GitHub hasn't confirmed it yet. Remy will keep trying." };
   }
 
@@ -592,12 +596,11 @@ export class GitHubApp {
     }
   }
 
-  /** The same for a token as it was kept while an install held it. */
+  /** The same for a token as it was kept while an install held it. A refusal isn't a yes here: the token may still work. */
   private async revokeGiven(id: string, client: string, sealed: string): Promise<boolean> {
-    const app = this.app();
-    // With the app gone or replaced, GitHub ended what it had given.
-    if (!app || app.gone || app.clientId !== client) return true;
-    return this.endAt(await this.credentials(), "token", await this.vault.open<string>(`token:${id}`, sealed));
+    const app = await this.credentials();
+    if (app.id !== client) return false;
+    return [204, 404].includes(await this.endAt(app, "token", await this.vault.open<string>(`token:${id}`, sealed)));
   }
 
   /** True once GitHub says it's gone, or that it no longer knows the token. */
@@ -613,12 +616,13 @@ export class GitHubApp {
       held = { ...held, ...next.sealed, accessExpires: next.accessExpires };
       this.sql.exec("UPDATE github_revoke SET sealed = ? WHERE id = ?", await this.vault.seal("revoke", held), id);
     }
-    return this.endAt(app, kind, held.access);
+    return [204, 401, 404, 422].includes(await this.endAt(app, kind, held.access));
   }
 
-  private async endAt(app: { id: string; secret: string }, kind: "grant" | "token", access: string): Promise<boolean> {
+  /** GitHub's answer to ending a token, or the whole sign-in it belongs to. */
+  private async endAt(app: { id: string; secret: string }, kind: "grant" | "token", access: string): Promise<number> {
     const { status } = await this.call("DELETE", `${GITHUB_API}/applications/${encodeURIComponent(app.id)}/${kind}`, { basic: { id: app.id, secret: app.secret }, body: { access_token: access } });
-    return [204, 401, 404, 422].includes(status);
+    return status;
   }
 
   // Tokens for his Mac
