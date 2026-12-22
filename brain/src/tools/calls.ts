@@ -88,7 +88,7 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
       execute: async (args: any) => {
         const { kind, ...errand } = args as Record<string, string>;
         if (turn.canDispatch?.() === false) return "Stopped before calling.";
-        const asked = asksForCall(turn.request, errand.who ?? "") && hisWords(errand.may_share ?? "", turn.request) && !saysMore(`${errand.purpose} ${errand.find_out}`, turn.request);
+        const asked = !turn.tapOnly && asksForCall(turn.request, errand.who ?? "") && hisWords(errand.may_share ?? "", turn.request) && !saysMore(`${errand.purpose} ${errand.find_out}`, turn.request);
         const result = await calls.propose({ ...errand, kind: kind === "person" ? "contact" : "business", asked } as Errand);
         if ("refused" in result) return `Not calling: ${result.refused}`;
         const { call } = result;

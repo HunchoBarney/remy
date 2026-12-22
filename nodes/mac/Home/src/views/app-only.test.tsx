@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act, type ReactNode } from "react"
+import { MotionGlobalConfig } from "motion/react"
 import { createRoot } from "react-dom/client"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
@@ -8,9 +9,11 @@ import { Composer } from "@/components/composer"
 import { StatusLine } from "@/components/status-line"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
+import { Chat } from "./chat"
 import { Home } from "./home"
 import { SettingsView } from "./settings"
 
+MotionGlobalConfig.skipAnimations = true
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const legacy = {
@@ -69,6 +72,45 @@ describe("App-only Home", () => {
     expect(el.querySelector('[aria-label="Talk to Remy"]')).toBeNull()
     act(() => field.click())
     expect(document.body.textContent).not.toMatch(/Hey Remy|Tidy my windows|call Mom|focus timer/i)
+  })
+
+  it("talks from the composer once the Mac says it can: the open microphone always shows, typing still works, and one press closes it", () => {
+    const { el, sent, push } = mount(<><Composer /><StatusLine onApps={() => {}} /></>)
+    push({ type: "connection", state: "online" })
+    push({ type: "settings", settings: { ...settings, talk: true } })
+    const button = (label: string) => el.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)
+    act(() => button("Talk to Remy")!.click())
+    expect(sent.at(-1)!.type).toBe("voice.start")
+    for (const [state, label] of [["listening", "Listening"], ["thinking", "Thinking"], ["speaking", "Speaking"]] as const) {
+      push({ type: "voice", state })
+      expect(button("Stop talking")!.getAttribute("aria-pressed")).toBe("true")
+      expect(el.querySelector(".relative")!.textContent).toContain(label)
+    }
+    push({ type: "voice", state: "listening", partial: "What's on tomorrow" })
+    expect(el.textContent).toContain("What's on tomorrow")
+    const field = el.querySelector("textarea")!
+    expect([field.readOnly, field.value]).toEqual([false, ""])
+    act(() => button("Stop talking")!.click())
+    expect(sent.at(-1)!.type).toBe("voice.stop")
+    push({ type: "voice", state: "standby", error: "Remy's voice dropped." })
+    expect(button("Talk to Remy")!.getAttribute("aria-pressed")).toBe("false")
+    expect(el.textContent).toContain("Remy's voice dropped.")
+    push({ type: "voice", state: "listening" })
+    push({ type: "settings", settings })
+    expect(button("Talk to Remy") ?? button("Stop talking")).toBeNull()
+    expect(el.textContent).not.toMatch(/listening/i)
+  })
+
+  it("shows the card a spoken request waits on beside the conversation, for the tap only it takes", () => {
+    const { el, sent, push } = mount(<Chat />)
+    push({ type: "connection", state: "online" })
+    push({ type: "confirm", id: "c1", prompt: "Send it to Sam?", kind: "send", expires_at: Date.now() + 60_000 })
+    push({ type: "settings", settings })
+    expect(el.textContent).not.toContain("Send it to Sam?")
+    push({ type: "settings", settings: { ...settings, talk: true } })
+    expect(el.textContent).toContain("Send it to Sam?")
+    act(() => [...el.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Send"))!.click())
+    expect(sent.find((m) => m.type === "confirm.answer")).toMatchObject({ id: "c1", yes: true })
   })
 
   it("omits empty Suggestions and keeps real history draft-only", () => {

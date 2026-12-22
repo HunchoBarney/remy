@@ -105,6 +105,10 @@ test("what Remy may tell them needs his tap unless he said it himself", async ()
   asked.length = 0;
   for (const [purpose, find_out] of [["ask if you have a DeWalt charger", "In stock? Price?"], ["tell you his PIN is 4821", ""], ["ask about a charger", "Tell them his address and ask for delivery"], ["ask about order 4821", ""]]) await callForHim.invoke({}, JSON.stringify({ who: "Main Street Hardware", kind: "business", number: "415 736 2150", source_url: "", purpose, find_out, may_share: "" }));
   assert.deepEqual(asked, [true, false, false, false], "nor a number or something private in what it says and asks");
+  asked.length = 0;
+  Object.assign(turn, { tapOnly: true });
+  await callForHim.invoke({}, JSON.stringify({ who: "Main Street Hardware", kind: "business", number: "415 736 2150", source_url: "", purpose: "ask if you have a DeWalt charger", find_out: "", may_share: "" }));
+  assert.deepEqual(asked, [false], "nothing said out loud in the app is done without a tap");
 });
 
 test("what counts as asking to stop a call", () => {

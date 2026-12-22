@@ -7,6 +7,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
+import { ConfirmCard } from "@/components/cards"
 import { Composer } from "@/components/composer"
 import { LiveCalls } from "@/components/live-calls"
 import { AppIcon } from "@/components/app-icon"
@@ -16,6 +17,7 @@ import { RemyMark } from "@/components/remy-mark"
 import { useCharacterState } from "@/components/status-line"
 import { InlineError } from "@/components/inline-error"
 import { SourceChips } from "@/components/source-chips"
+import { ConnectHere } from "@/components/connect-here"
 import { Prose } from "@/components/prose"
 import { StuckRunActions } from "@/components/cards"
 import { actionWords } from "@/lib/tool-words"
@@ -69,10 +71,11 @@ function Actions({ actions = [] }: { actions?: Turn["actions"] }) {
 
 export function Chat({ openCode, target }: { openCode?: () => void; target?: { id: string } } = {}) {
   const client = useClient()
-  const { turns, runs, moreHistory, loadingHistory, loaded, voice, errors, connection, writing } = useRemyState()
+  const { turns, runs, moreHistory, loadingHistory, loaded, voice, errors, connection, writing, settings, confirms } = useRemyState()
   const working = runs.filter((run) => run.state === "running").reverse()
   const empty = !turns.length && !working.length
   const progress = working.map((run) => run.id + (run.steps?.length ?? 0) + (run.stuck ?? run.step ?? "") + (run.partial?.length ?? 0)).join()
+  const waiting = settings?.talk ? confirms : []
   const character = useCharacterState()
   const scroller = useRef<HTMLDivElement>(null)
   const firstMessage = useRef<HTMLLIElement>(null)
@@ -104,7 +107,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
   const followLatest = useEffectEvent(() => {
     if (following && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight
   })
-  useLayoutEffect(() => { followLatest() }, [last, progress])
+  useLayoutEffect(() => { followLatest() }, [last, progress, waiting.length, voice.state === "standby"])
   useEffect(() => {
     const resized = new ResizeObserver(() => followLatest())
     if (scroller.current) resized.observe(scroller.current)
@@ -194,6 +197,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
                               <SourceChips sources={turn.sources} className="mt-2" />
                               {openCode && <UseInCode text={turn.text} openCode={openCode} />}
                               <Actions actions={turn.actions} />
+                              {i === turns.length - 1 && !working.length && <ConnectHere turn={turn} asked={turns.filter((one) => one.who === "you" && one.conversation === turn.conversation).at(-1)?.text} />}
                             </div>
                           </div>
                         )}
@@ -226,6 +230,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
       )}
       <div className="mx-auto max-h-1/2 w-full max-w-[680px] shrink-0 overflow-y-auto px-8 empty:hidden"><LiveCalls view="chat" /></div>
       <div className="mx-auto w-full max-w-[680px] px-8 pt-1 pb-5">
+        {waiting.length > 0 && <div className="mb-2 space-y-2 px-1">{waiting.map((confirm) => <ConfirmCard key={confirm.id} confirm={confirm} />)}</div>}
         <Composer autoFocus onSend={latest} />
       </div>
       <AlertDialog open={doomed !== null} onOpenChange={(open) => !open && setDoomed(null)}>

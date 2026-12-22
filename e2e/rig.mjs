@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { createServer as createSocket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { install, repo, startCloud, wranglerRequire } from "./lib/cloud.mjs"
+import { cache, from, install, repo, startCloud, wranglerRequire } from "./lib/cloud.mjs"
 import { ME, macPlanner } from "./lib/life.mjs"
 import { Mac } from "./lib/mac.mjs"
 import { makeModel } from "./lib/model.mjs"
@@ -15,8 +15,8 @@ import { makeServices } from "./lib/services.mjs"
 const freePort = () => new Promise((done) => { const server = createSocket().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => done(port)) }) })
 
 export function buildHome() {
-  const root = join(repo, "nodes/mac/Home")
-  const out = join(repo, "e2e/.cache/home")
+  const root = join(from.home, "nodes/mac/Home")
+  const out = join(cache, "home")
   const done = spawnSync(process.execPath, ["node_modules/vite/bin/vite.js", "build", "--outDir", out, "--emptyOutDir", "--logLevel", "error"], { cwd: root, encoding: "utf8" })
   if (done.status !== 0) throw new Error("Home didn't build\n" + done.stdout + done.stderr)
   return out
@@ -45,17 +45,20 @@ async function prepareCode({ folder, ...options }, dir) {
   return { folder: folder === undefined ? project : folder, start: (settings) => startCode({ ...options, ...settings }) }
 }
 
+/** What is finished in the Brain but still switched off in brain/wrangler.toml. Nothing here spends or schedules by itself. */
+const NEXT = { CORE: "on", MAIL_VIEW: "on", MAIL_JUDGE: "on" }
+
 /** Remy, whole: the real Brain and jarvis-keys, the real Home page, a stand-in for the Mac around it, and invented accounts. */
-export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, core = process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, model: modelOptions, phone: phoneOptions, brainVars, keysVars } = {}) {
+export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, next = process.env.REMY_RIG_NEXT === "on", core = next || process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, talk = false, model: modelOptions, phone: phoneOptions, brainVars, keysVars, owner = Boolean(phoneOptions) } = {}) {
   install()
   mkdirSync(dir, { recursive: true })
-  const pages = home ?? (existsSync(join(repo, "e2e/.cache/home/index.html")) && process.env.REMY_RIG_NO_BUILD ? join(repo, "e2e/.cache/home") : buildHome())
+  const pages = home ?? (existsSync(join(cache, "home/index.html")) && process.env.REMY_RIG_NO_BUILD ? join(cache, "home") : buildHome())
   const model = makeModel({ file: join(dir, "model.jsonl"), ...modelOptions })
   const cloudPort = await freePort()
   const cloudURL = "http://127.0.0.1:" + cloudPort
   const phone = phoneOptions && await startPhone(cloudURL, phoneOptions === true ? {} : phoneOptions, log)
   const services = await makeServices({ model, phone, mailbox, file: join(dir, "services.json"), log: (line) => log("net " + line) })
-  const cloud = await startCloud({ dir: join(dir, "cloud"), port: cloudPort, outbound: services.outbound, log: (line) => log("worker " + line), brainVars: { BRAIN_URL: cloudURL, ...(core ? { CORE: "on" } : {}), ...phone?.brainVars, ...brainVars }, keysVars: { ...(phone ? { PHONE_LIVE: "on", LIVE_PER_MINUTE: "60" } : {}), ...keysVars }, ...(phone ? { brainTier: "developer" } : {}) })
+  const cloud = await startCloud({ dir: join(dir, "cloud"), port: cloudPort, outbound: services.outbound, log: (line) => log("worker " + line), brainVars: { BRAIN_URL: cloudURL, ...(core ? { CORE: "on" } : {}), ...(next ? NEXT : {}), ...phone?.brainVars, ...brainVars }, keysVars: { ...(phone ? { PHONE_LIVE: "on", LIVE_PER_MINUTE: "60" } : {}), ...keysVars }, phone: Boolean(phone) })
   const web = createServer(services.browser)
   await new Promise((done) => web.listen(0, "127.0.0.1", done))
   const webURL = "http://127.0.0.1:" + web.address().port
@@ -70,17 +73,14 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
   const { WebSocketServer, WebSocket } = cloud.require("ws")
   const coding = code && await prepareCode(code === true ? {} : code, dir)
   const panel = { folder: coding?.folder, allow: true, asked: [] }
-  const makeMac = (name = "mac", options = {}) => new Mac({ core, dir: join(dir, name), home: pages, brain: cloudURL, keys: cloud.keys, WebSocket, open, panel, code: coding && ((settings) => coding.start({ ...settings, onOpen: open })), local: macPlanner(), log, ...options })
+  // An app from before 0.2.1 doesn't say which card a typed yes is for.
+  const namesCard = readFileSync(join(from.home, "nodes/mac/Sources/Remy/BrainLink.swift"), "utf8").includes('frame["card"]')
+  const makeMac = (name = "mac", options = {}) => new Mac({ next, namesCard, dir: join(dir, name), home: pages, brain: cloudURL, keys: cloud.keys, WebSocket, open, panel, code: coding && ((settings) => coding.start({ ...settings, onOpen: open })), local: macPlanner(), talk, log, ...options })
   const invite = async (name = ME.name) => {
+    if (owner) return { code: (await cloud.admin("/admin/owner-code", { method: "POST" })).json.code, account: { id: "owner" } }
     const made = await cloud.admin("/admin/invites", { method: "POST", body: { name } })
     if (made.status !== 201) throw new Error("no invite: " + made.text)
     return made.json
-  }
-  /** The phone line is the owner's alone, so a rig with a phone signs in as him. */
-  const ownerCode = async () => {
-    const made = await cloud.admin("/admin/owner-code", { method: "POST", body: {} })
-    if (!made.json?.code) throw new Error("no owner code: " + made.text)
-    return { code: made.json.code, account: { id: "owner" } }
   }
   let mac = makeMac("mac", { port })
   const rig = {
@@ -91,7 +91,7 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
     async stop() { await mac.stop(); web.closeAllConnections(); web.close(); await cloud.stop(); services.save(); phone?.live.stop() },
   }
   if (signIn && !mac.saved.signedIn) {
-    const { code: ticket, account } = await (phone ? ownerCode() : invite())
+    const { code: ticket, account } = await invite()
     await mac.signIn(ticket)
     rig.account = account.id
   } else rig.account = mac.saved.accountID
@@ -104,7 +104,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2)
   const value = (name) => { const at = args.indexOf("--" + name); return at < 0 ? undefined : args[at + 1] }
   const code = args.includes("--code") && { signedIn: args.includes("--code-signed-in"), editing: args.includes("--code-editing"), folder: value("folder") }
-  const rig = await startRig({ code, dir: value("dir"), port: Number(value("port") ?? 4870), connected: value("connected")?.split(",") ?? [], core: args.includes("--core"), log: args.includes("--quiet") ? undefined : console.log })
+  const rig = await startRig({ code, dir: value("dir"), port: Number(value("port") ?? 4870), connected: value("connected")?.split(",") ?? [], core: args.includes("--core"), next: args.includes("--next"), log: args.includes("--quiet") ? undefined : console.log })
   if (code) rig.onOpen((url) => url.startsWith("https://auth.openai.com/") && void rig.mac.code.signIn())
   console.log("\nRemy is running: " + rig.url + "\nState: " + rig.dir + (code ? "\nCode's folder panel returns " + rig.panel.folder : "") + "\nPress Control-C to stop.")
   process.on("SIGINT", async () => { await rig.stop(); process.exit() })

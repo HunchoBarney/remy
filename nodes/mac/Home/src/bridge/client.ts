@@ -478,6 +478,12 @@ export class RemyClient {
     }, CONNECT_MS)
   }
 
+  /** Try again while Remy's servers are out of reach: the Mac connects now and starts its waits over. */
+  reconnect() {
+    this.set({ retryAt: Date.now() })
+    this.send({ type: "reconnect" })
+  }
+
   /** Asks for a fresh code to add a device with; the answer replaces the last one. */
   linkDevice() {
     if (this.state.connection !== "online" || !this.state.features.includes("devices.link")) return
@@ -669,7 +675,11 @@ export class RemyClient {
     const hidden = before.hiddenNotices.filter(k => !/^[a-f0-9]{64}$/.test(k) || stopped.has(k))
     if (hidden.length !== before.hiddenNotices.length) this.keepHidden(hidden)
     this.clearError("load-apps")
-    this.set({ apps, loaded: { ...this.state.loaded, apps: true } })
+    const swapped = (slug: string) => {
+      const [was, now] = [before.apps, apps].map(list => active(list.find(a => a.slug === slug)).join())
+      return was !== "" && was !== now
+    }
+    this.set({ apps, checks: this.state.checks.filter(c => c.key || c.status !== "ok" || !swapped(c.slug)), loaded: { ...this.state.loaded, apps: true } })
     if (!refresh || this.state.connection !== "online") return
     this.refreshFeed(true)
     this.refreshSuggestions()
@@ -1140,6 +1150,12 @@ export class RemyClient {
   }
 
   private composerDraftRevision = Symbol()
+  private draftCard?: string
+
+  /** The card a yes would mean: the only one waiting. */
+  private onlyCard() {
+    return this.state.confirms.length === 1 ? this.state.confirms[0].id : undefined
+  }
 
   beginComposerDraftEdit() {
     this.composerDraftRevision = Symbol()
@@ -1147,6 +1163,7 @@ export class RemyClient {
 
   setComposerDraft(composerDraft: string) {
     this.beginComposerDraftEdit()
+    if (!this.state.composerDraft) this.draftCard = this.onlyCard()
     this.set({ composerDraft })
   }
 
@@ -1163,7 +1180,8 @@ export class RemyClient {
         return
       }
     }
-    const result = await this.write({ type: "request", text, via: "typed", receipt: true }, "composer-request", "ok")
+    const card = prompt === undefined && this.draftCard === this.onlyCard() ? this.draftCard : undefined
+    const result = await this.write({ type: "request", text, via: "typed", receipt: true, ...(card ? { card } : {}) }, "composer-request", "ok")
     if (result && revision === this.composerDraftRevision) this.setComposerDraft("")
   }
 
@@ -1598,8 +1616,11 @@ export class RemyClient {
       case "contacts.revoked":
         return this.contacts.receive(message)
       case "voice":
-        if (s.appOnly) return this.set({ voice: message.state === "thinking" ? { ...initial.voice, state: "thinking" } : initial.voice })
-        return this.set({ voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "" } })
+        if (s.appOnly && !s.settings?.talk) return this.set({ voice: message.state === "thinking" ? { ...initial.voice, state: "thinking" } : initial.voice })
+        return this.set({
+          voice: { state: message.state, level: message.level ?? 0, partial: message.partial ?? "" },
+          ...(message.error ? { errors: { ...s.errors, composer: message.error } } : {}),
+        })
       case "history": {
         const target = this.pending.get(message.id)
         if ((target !== "load-history" && target !== "load-earlier") || !Array.isArray(message.turns)) return
@@ -1607,7 +1628,8 @@ export class RemyClient {
         const first = target === "load-history"
         const page = message.turns.filter((turn) => !this.deletedTurns.has(turn.id))
         const known = new Set(page.map((turn) => turn.id))
-        const rest = s.turns.filter((turn) => !known.has(turn.id) && (!first || turn.conversation === "mac" || turn.conversation.startsWith("mac-local-") || this.historyUpdates?.has(turn.id)))
+        const oldest = message.more && page.length ? Math.min(...page.map((turn) => turn.at)) : -Infinity
+        const rest = s.turns.filter((turn) => !known.has(turn.id) && (!first || turn.conversation === "mac" || turn.conversation.startsWith("mac-local-") || (this.historyUpdates?.has(turn.id) && turn.at >= oldest)))
         if (first) this.historyUpdates = undefined
         const turns = first || rest.some((turn) => turn.conversation.startsWith("mac-local-")) ? [...page, ...rest].sort((a, b) => a.at - b.at) : [...page, ...rest]
         return this.set({ turns, moreHistory: message.more, loadingHistory: false, loaded: { ...s.loaded, history: true } })
@@ -1615,10 +1637,15 @@ export class RemyClient {
       case "turn": {
         if (!message.turn || this.deletedTurns.has(message.turn.id)) return
         this.historyUpdates?.add(message.turn.id)
-        const rest = s.turns.filter((turn) => turn.id !== message.turn.id)
+        const known = s.turns.some((turn) => turn.id === message.turn.id)
+        // An answer missed while offline can be older than what's here. A turn kept only on this Mac has the Mac's own clock.
+        const kept = (turn: Turn) => turn.conversation === "mac" || turn.conversation.startsWith("mac-local-")
+        const newer = kept(message.turn) ? -1 : s.turns.findIndex((turn) => !kept(turn) && turn.at > message.turn.at)
+        if (!known && s.moreHistory && newer >= 0 && !s.turns.slice(0, newer).some((turn) => !kept(turn))) return
+        const place = newer < 0 ? s.turns.length : newer
         const said = message.turn.markdown ?? message.turn.text
         const written = message.turn.who === "remy" ? s.runs.find((run) => run.partial && said.startsWith(run.partial.trim().slice(0, 40))) : undefined
-        return this.set({ turns: [...rest, message.turn], ...(written && { runs: s.runs.map((run) => run === written ? { ...run, partial: undefined } : run) }) })
+        return this.set({ turns: known ? s.turns.map((turn) => turn.id === message.turn.id ? message.turn : turn) : [...s.turns.slice(0, place), message.turn, ...s.turns.slice(place)], ...(written && { runs: s.runs.map((run) => run === written ? { ...run, partial: undefined } : run) }) })
       }
       case "memory": {
         const pending = message.id ? this.pending.delete(message.id) : false
@@ -1794,7 +1821,7 @@ export class RemyClient {
         const { tv: previous, ...others } = s.deviceStates
         const reset = previous && (!tv?.on || tv.tv?.host !== s.settings?.tv?.tv?.host || tv.revision !== s.settings?.tv?.revision)
         const appOnly = s.appOnly || settings.appOnly === true
-        return this.set({ settings, appOnly, voice: appOnly && !s.appOnly ? initial.voice : s.voice, ...(reset ? { deviceStates: others } : {}), ...(changed ? { updates: [] } : {}) })
+        return this.set({ settings, appOnly, voice: appOnly && (!s.appOnly || (s.settings?.talk && !settings.talk)) ? initial.voice : s.voice, ...(reset ? { deviceStates: others } : {}), ...(changed ? { updates: [] } : {}) })
       }
       case "tv.found":
         return this.set({ tv: { ...s.tv, found: list(message.tvs, s.tv.found), scanning: !message.done } })
