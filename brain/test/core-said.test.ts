@@ -44,9 +44,11 @@ test("with no conversation open he gets a new one that his window hears at once,
   const thread = `thr_said_${id}`;
   assert.deepEqual([threads(), it.object("thread", thread).title], [[thread], "Find flights to Rome"]);
   await it.until(() => ws.sent.some((message: any) => message.type === "core.changed" && message.events.some((event: any) => event.log === thread)), "its events");
+  assert.equal((await speak("Find flights to Rome", id)).text, "Heard: Find flights to Rome");
   await looks(null);
-  await speak("Find flights to Rome", id);
-  assert.equal(it.list("run", { thread }).length, 1, "a resend starts nothing");
+  assert.equal((await speak("Find flights to Rome", id)).text, "Heard: Find flights to Rome");
+  assert.deepEqual([threads(), it.list("run", { thread }).length], [[thread], 1], "a resend starts nothing");
+  await looks(thread);
   await speak("Only direct ones");
   assert.deepEqual(threads(), [thread]);
   assert.equal(it.list("run", { thread }).length, 2);
@@ -164,4 +166,25 @@ test("what he said before a dropped window came back still goes where he was loo
   await it.home.webSocketMessage(back, JSON.stringify({ type: "request", id: "mac-held-1", text: "Add Rome", via: "voice", final: true }));
   await it.until(() => back.sent.some((message: any) => message.type === "reply"), "the answer");
   assert.deepEqual([threads(), it.said(thread).at(-1)], [[thread], "Heard: Add Rome"]);
+});
+
+test("a no that is sent again changes nothing more, and an answer after many steps is still found", async (t) => {
+  const { it, looks, speak } = await talking(t, (ask) => ask.input.at(-1)!.role === "user" ? email("ada@example.com") : say(/He said no/.test(last(ask.input)) ? "Okay, I won't." : "Waiting."));
+  await looks(null);
+  await speak("Email Ada");
+  const [card] = await it.asked();
+  const id = `mac-${crypto.randomUUID()}`;
+  for (let n = 0; n < 2; n++) assert.equal((await speak("No", id)).text, "Okay, I won't.");
+  assert.equal(it.object("request", card.id).state, "declined");
+  assert.deepEqual(it.log(card.thread!).filter((body) => body.from === "me").map((body) => body.text), ["Email Ada"]);
+
+  let release = () => {};
+  const long = await talking(t, async () => { await new Promise<void>((resolve) => { release = resolve; }); return say("Found it."); });
+  const thread = (await long.it.change({ op: "thread.create" })).made;
+  await long.looks(thread);
+  const heard = long.speak("Search everything");
+  await long.it.until(() => long.it.asks.length === 1, "the work to start");
+  long.it.core.change(() => { for (let n = 0; n < 250; n++) long.it.core.store.append(thread, { type: "step", step: `s${n}`, title: "Looked", state: "done" }); });
+  release();
+  assert.equal((await heard).text, "Found it.");
 });

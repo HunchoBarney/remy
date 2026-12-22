@@ -50,11 +50,17 @@ export async function said(core: Core, { id, text, talk, node, shows, aloud, ove
     if (reply.type === "error") throw new CoreError(reply.code, reply.error);
     return reply;
   };
-  const here = typeof talk === "string" && store.get("thread", talk) ? talk : undefined;
+  /** What this same request already did, when it was sent again. */
+  const again = store.answered(key);
+  if (again?.op === "run.stop") return { state: "done", text: "I stopped that." };
+  const before = again?.op === "request.answer" ? store.get("request", again.answer.made)?.thread : again?.answer.made as string | undefined;
+  const here = before ?? (typeof talk === "string" && store.get("thread", talk) ? talk : undefined);
   const thread = here ?? `thr_said_${id}`;
-  const from = store.head(thread);
+  const his = again && store.events(thread, { limit: 200 }).events.filter(({ body }) =>
+    again.op === "request.answer" ? body.type === "request" && body.request === again.answer.made : body.type === "message" && body.from === "me" && body.text === text).at(-1);
+  const from = again ? his?.seq ?? 0 : store.head(thread);
   const open = store.all("request", { state: ["open"], thread });
-  try {
+  if (!again) try {
     if (here && stopsCalls(text, true)) {
       const { title } = store.need("thread", here);
       const { unconfirmed } = change({ op: "run.stop", thread: here }) as { unconfirmed?: string[] };
@@ -68,7 +74,6 @@ export async function said(core: Core, { id, text, talk, node, shows, aloud, ove
     if (no) change({ op: "request.answer", request: approvals[0].id, yes: false });
     else if (here) change({ op: "thread.send", thread, text });
     else core.change((work) => {
-      if (store.answered(key)) return;
       work.createThread({ id: thread, text, ...(talk && typeof talk === "object" ? { about: talk } : {}) });
       work.say(thread, text, "me");
       work.startRun(thread, { text });
@@ -78,7 +83,7 @@ export async function said(core: Core, { id, text, talk, node, shows, aloud, ove
     if (error instanceof CoreError) return { state: "error", text: error.message };
     throw error;
   }
-  const before = new Set(open.map((request) => request.id));
+  const old = new Set(again ? [] : open.map((request) => request.id));
   const mine = core.work.activeRuns(thread).map((run) => run.id);
   for (const run of mine) aloud.add(run);
   let changed = () => {};
@@ -87,7 +92,7 @@ export async function said(core: Core, { id, text, talk, node, shows, aloud, ove
   try {
     for (const until = Date.now() + wait; ;) {
       if (over()) return undefined;
-      const heard = answer(core, thread, from, before);
+      const heard = answer(core, thread, from, old);
       if (heard) return heard;
       const left = until - Date.now();
       if (left <= 0) return { state: "done", text: STILL };
@@ -103,14 +108,14 @@ export async function said(core: Core, { id, text, talk, node, shows, aloud, ove
 }
 
 /** What came of it, once there is something to tell him: a new request, an end, or an agent that said something and now waits for its helpers. */
-function answer({ store, work, agents }: Core, thread: string, from: number, before: ReadonlySet<string>): Heard | undefined {
+function answer({ store, work, agents }: Core, thread: string, from: number, old: ReadonlySet<string>): Heard | undefined {
   if (!store.get("thread", thread)) return { state: "done", text: "That conversation is gone." };
-  const asked = store.all("request", { state: ["open"], thread }).find((request) => !before.has(request.id));
+  const asked = store.all("request", { state: ["open"], thread }).find((request) => !old.has(request.id));
   if (asked?.kind === "approval") return { state: "confirm", text: `This needs your yes first: ${asked.title.replace(/[.?!]$/, "")}.` };
   if (asked) return { state: "done", text: (asked.questions ?? []).map(({ text, options }) => [text, options?.join(", ")].filter(Boolean).join(" ")).join(" ") };
   const active = work.activeRuns(thread);
-  const { events } = store.events(thread, { after: from, limit: 200 });
-  const words = events.flatMap(({ body }) => (body.type === "message" && body.from === "agent" ? [body.text] : [])).at(-1);
+  const { events } = store.events(thread, { limit: 200 });
+  const words = events.flatMap(({ seq, body }) => (seq > from && body.type === "message" && body.from === "agent" ? [body.text] : [])).at(-1);
   if (active.length) return words && active.every((run) => run.runner === BRAIN_RUNNER && run.state !== "queued" && !agents?.busy(run)) ? { state: "done", text: short(words) } : undefined;
   const last = store.all("run", { thread }).sort((a, b) => (a.ended_at ?? 0) - (b.ended_at ?? 0)).at(-1);
   if (last?.state === "failed") return { state: "error", text: last.reason ?? "That didn't work." };
