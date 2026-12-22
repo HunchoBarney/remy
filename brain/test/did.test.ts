@@ -147,6 +147,74 @@ test("a reply Gmail confirms after its account was removed says nothing of whom 
   assert.doesNotMatch(JSON.stringify(instance.record.sql.exec("SELECT * FROM did").toArray()), /Dana|Kitchen|https:/);
 });
 
+/** Everything the record keeps, in every column of every table of it. */
+const kept = (sql: ReturnType<typeof memorySql>) => ["did", "did_by", "did_removed"].flatMap((table) => sql.exec(`SELECT * FROM ${table}`).toArray());
+
+test("an add whose calendar or list couldn't even be looked up leaves none of its words, in any column", async (t) => {
+  const { instance } = home(t, []).start();
+  const looked: string[] = [];
+  const run = async (tool: string) => { looked.push(tool); throw new ComposioError(400, "/tools/execute", "marzipan"); };
+  const tools = planTools({
+    calendar: instance.calendar, tasks: instance.tasks, timeZone: "UTC", cloud: async () => ({ apps: ["todoist", "googlecalendar"], run }), changed: () => assert.fail(),
+    failed: (...failure: Parameters<typeof notPlanned>) => instance.did(notPlanned(...failure), { began: Date.now() }),
+  } as never, { abort: new AbortController(), actions: [], node: {} } as never) as any[];
+  const words = "marzipan, door code 4821, $950";
+  for (const { name, invoke, parameters } of tools) {
+    const args = Object.fromEntries(Object.keys(parameters.properties).map((key) => [key, words]));
+    await invoke(undefined, JSON.stringify({ ...args, ...(name === "add_event" ? { start: "2026-12-24T10:00:00Z", end: "2026-12-24T11:00:00Z" } : { due: "2026-12-24" }), final: false }));
+  }
+  assert.deepEqual([...new Set(looked)].sort(), ["GOOGLECALENDAR_LIST_CALENDARS", "TODOIST_GET_ALL_PROJECTS"]);
+  const table = kept(instance.record.sql);
+  assert.deepEqual(table.map(({ data }) => JSON.parse(String(data)).text).sort(), ["Couldn't add a to-do", "Couldn't add an event"]);
+  assert.doesNotMatch(JSON.stringify(table), /marzipan|4821|950/);
+});
+
+test("a key names a thing without a readable word of it, and one an earlier build left is cleared", () => {
+  const db = memorySql();
+  const record = new DidLog(db);
+  const item = { id: `slack:C1:1`, app: "slack", kind: "reply", from: { name: "Dana Wu" }, title: "launch", at: 1 };
+  const began = Date.now();
+  record.record({ ...notWritten({ type: "tasks.create", id: "a", task: { list: "todoist:l", title: "Marzipan code 4821" } }, false)!, began });
+  record.record({ ...replied("b", item, "failed"), began });
+  record.record({ ...onDevice("r", "messages_send", { chat: "Dana Wu" }, { ok: false })!, began });
+  record.account({ ...connected("gmail", "k", "h", "me@example.test"), began });
+  const keys = () => db.exec("SELECT key FROM did").toArray().map(({ key }) => key);
+  assert.equal(keys().length, 4);
+  for (const key of keys()) assert.match(String(key), /^[0-9a-f]{64}$/);
+  db.exec("UPDATE did SET key = 'tasks.create Marzipan' WHERE id = 'write:a'");
+  new DidLog(db);
+  assert.deepEqual(keys().filter((key) => key === null).length, 1);
+});
+
+test("a delete he approved that Google confirms after its account was removed says nothing of what it was", async (t) => {
+  const start = Date.now() + HOUR;
+  let reached = () => {}, confirm = () => {};
+  const waiting = new Promise<void>((resolve) => { reached = resolve; });
+  const { start: run, composio } = home(t, [{ app: "googlecalendar", id: "cal", tools: {
+    GOOGLECALENDAR_LIST_CALENDARS: { items: [{ id: "owner@example.test", primary: true, accessRole: "owner" }] },
+    GOOGLECALENDAR_EVENTS_LIST: { items: [{ id: "e1", status: "confirmed", summary: "SyntheticEvent", start: { dateTime: new Date(start).toISOString() }, end: { dateTime: new Date(start + HOUR).toISOString() } }] },
+    GOOGLECALENDAR_DELETE_EVENT: { successful: true },
+  } }]);
+  const send = composio.send;
+  t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) => {
+    if (String(init?.body).includes("GOOGLECALENDAR_DELETE_EVENT")) { reached(); await new Promise<void>((resolve) => { confirm = resolve; }); }
+    return send(url, init);
+  }) as typeof fetch);
+  const { instance, open } = run();
+  const window = open();
+  await window.say({ type: "calendar.get", id: "get", from: start - HOUR, to: start + 2 * HOUR });
+  await window.say({ type: "calendar.delete", id: "ask", event: window.sent.find(({ id }) => id === "get").events[0] });
+  const asked = window.sent.find(({ type }) => type === "confirm");
+  assert.match(asked.prompt, /SyntheticEvent/);
+  const answered = window.say({ type: "confirm.answer", id: asked.id, yes: true });
+  await waiting;
+  await instance.connectionRemoved("googlecalendar", "cal");
+  confirm();
+  await answered;
+  assert.deepEqual((await window.did()).map(({ text, state }) => [text, state]), [["Deleted an event", "done"], ["Removed Google Calendar", "done"]]);
+  assert.doesNotMatch(JSON.stringify(kept(instance.record.sql)), /Synthetic/);
+});
+
 test("a change that went through is one row, even when what is read after it fails", async (t) => {
   const { instance, open } = home(t, []).start();
   const window = open();
@@ -339,6 +407,22 @@ test("nothing in the table can be read for an account that was removed, and noth
   assert.match(table(), /me@example\.test/);
 });
 
+test("work under way when its account was removed stays without a name after the same account is connected again, and new work doesn't", () => {
+  const { record, tick, rows } = log();
+  const now = () => 1_000 * DAY;
+  const item = { id: `gmail:${hash("box")}:m1`, app: "gmail", kind: "reply", from: { name: "Dana Wu" }, title: "Kitchen quote", at: 1 };
+  tick(HOUR);
+  record.forgetAccount("gmail", hash("box"), "k");
+  record.account(removed("gmail", "k"));
+  tick(HOUR);
+  record.account({ ...connected("gmail", "k", hash("box"), "me@example.test"), began: now() + 2 * HOUR });
+  tick(HOUR);
+  record.record({ ...replied("late", item, "done"), began: now() });
+  tick(HOUR);
+  record.record({ ...replied("new", item, "done"), began: now() + 3 * HOUR });
+  assert.deepEqual(rows().map(({ text, about }) => [text, about]), [["Sent your reply to Dana Wu", "Kitchen quote"], ["Sent a reply", undefined], ["Connected Gmail", "me@example.test"], ["Removed Gmail", undefined]]);
+});
+
 test("removing an account takes its names, titles and links out, and leaves the other account's", () => {
   const { record, tick, rows } = log();
   const item = (account: string) => ({ id: `gmail:${hash(account)}:m1`, app: "gmail", kind: "reply", from: { name: "Dana Wu" }, title: "Kitchen quote", url: "https://mail.google.com/x", at: 1 });
@@ -461,6 +545,16 @@ test("a failed action's answer leaves no id or link in its row, and one that wor
   assert.deepEqual(made("SLACK_SEND_MESSAGE", { message: { permalink: "https://acme.slack.com/archives/C0123ABCD/p1766000000000100?thread_ts=1.2&cid=C0123ABCD" } }), [undefined, "https://acme.slack.com/archives/C0123ABCD/p1766000000000100"]);
   assert.deepEqual(made("TODOIST_CREATE_TASK", { id: "6X7rM8997g3RQmvh", url: "https://app.todoist.com/app/task/buy-stamps-6X7rM8997g3RQmvh" }), ["todoist:6X7rM8997g3RQmvh", "https://app.todoist.com/app/task/6X7rM8997g3RQmvh"]);
   assert.equal(made("GMAIL_SEND_EMAIL", { threadId: "19b4f0c2d3e4a5b6" })[1], "https://mail.google.com/mail/u/0/#all/19b4f0c2d3e4a5b6");
+});
+
+test("a link in a receipt is kept without the title some apps put in it", () => {
+  const link = (app: string, url: string) => written({ type: "tasks.update", id: "a", task: { id: `${app}:1`, title: "Door code 4821" } },
+    activity({ app, text: 'Updated "Door code 4821"', undoable: false, proof: { label: "Open", url } })).item!.url;
+  assert.equal(link("linear", "https://linear.app/acme/issue/ENG-7/door-code-4821"), "https://linear.app/acme/issue/ENG-7");
+  assert.equal(link("todoist", "https://app.todoist.com/app/task/door-code-4821-6X7rM8997g3RQmvh"), "https://app.todoist.com/app/task/6X7rM8997g3RQmvh");
+  assert.equal(link("asana", "https://app.asana.com/0/1200000000000001/1200000000000002/f"), "https://app.asana.com/0/1200000000000001/1200000000000002");
+  assert.equal(link("asana", "https://app.asana.com/1/12000001/project/1200000000000001/task/1200000000000002"), "https://app.asana.com/1/12000001/project/1200000000000001/task/1200000000000002");
+  assert.equal(link("asana", "https://app.asana.com/door-code-4821"), undefined);
 });
 
 test("no line carries a message, a code or an amount", () => {

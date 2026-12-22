@@ -779,3 +779,24 @@ test("a correction takes back an earlier word to stop calling", async (t) => {
   assert.deepEqual(it.asks.map((ask) => tools(ask).includes("stop_calls")), [true, false]);
   assert.equal(line.store.waiting().length, 0);
 });
+
+test("a call he asked for is one row in the record, answered or not", async (t) => {
+  for (const answered of [true, false]) {
+    const { it, line, placed, runs, hook, talk, dials } = phone(t, callThem);
+    dials("landline");
+    await it.open();
+    const { made } = (await it.change({ op: "thread.create", text: "Call Main Street Hardware and see if they have a charger" }));
+    await it.until(() => line.store.waiting().length === 1, "the call");
+    const [{ id }] = line.store.waiting();
+    await line.message({ type: "phone.call.shown", id: "s", call: id });
+    await line.message({ type: "phone.call.answer", id: "a", call: id, yes: true, action: line.store.get(id)!.action });
+    await it.until(() => placed.length === 1, "the call to dial");
+    if (answered) talk(id);
+    await hook("status", id, answered ? { CallStatus: "completed", CallDuration: "60" } : { CallStatus: "no-answer" });
+    await it.ended(made);
+    const thread = `thr_call_${id}`;
+    assert.equal(runs(thread)[0].parent, runs(made)[0].id);
+    assert.deepEqual(it.home.record.page().items.map(({ id, text, state, thread }: any) => [id, text, state, thread]),
+      [[`call:${id}`, answered ? "Called Main Street Hardware" : "Called Main Street Hardware, but nobody answered", answered ? "done" : "failed", thread]]);
+  }
+});

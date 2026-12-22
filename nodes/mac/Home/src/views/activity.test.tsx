@@ -60,6 +60,41 @@ describe("Activity from the brain's record", () => {
     expect(lines()).toEqual(["Row a", "Receipt mac-1", "Row b"])
   })
 
+  it("never brings back a receipt the record stands for: not when its row goes, on a reconnect, before the first page, or offline", () => {
+    const { el, say, asked, answer, press, lines } = mount(<Activity />, [])
+    const receipts = [item("send:gmail:1", 1, { app: "gmail", text: "Replied to Dana Wu: “The door code is marzipan”", afterYes: true }), item("5c1f", 2, { app: "slack", text: "Sent marzipan" }), item("mac-1", 3), item("joined:1", 4)]
+    const replay = () => say({ type: "activity", items: receipts })
+    const left = () => { expect(el.textContent).not.toMatch(/marzipan|Dana/); return lines() }
+    say({ type: "connection", state: "offline" })
+    replay()
+    expect(left()).toEqual(["Receipt mac-1", "Receipt joined:1"])
+    say({ type: "connection", state: "online" })
+    expect(left()).toEqual(["Receipt mac-1", "Receipt joined:1"])
+    say({ type: "features", types: ["did.get"] })
+    expect(asked()).toHaveLength(1)
+    expect(left()).toEqual(["Receipt mac-1", "Receipt joined:1"])
+    answer([did("send:gmail:1", 1, { text: "Sent a reply" }), did("b", 5)])
+    expect(left()).toEqual(["Sent a reply", "Receipt mac-1", "Receipt joined:1", "Row b"])
+    say({ type: "did", items: [], gone: ["send:gmail:1"] })
+    expect(left()).toEqual(["Receipt mac-1", "Receipt joined:1", "Row b"])
+    say({ type: "connection", state: "offline" })
+    replay()
+    say({ type: "connection", state: "online" })
+    expect(left()).toEqual(["Receipt mac-1", "Receipt joined:1", "Row b"])
+    answer([did("new", 0)], true)
+    expect(left()).toEqual(["Row new"])
+    press("Show earlier")
+    answer([did("b", 5)])
+    expect(left()).toEqual(["Row new", "Receipt mac-1", "Receipt joined:1", "Row b"])
+  })
+
+  it("says it's offline, not that nothing was done, while only the brain could tell", () => {
+    const { el, say } = mount(<Activity />, [])
+    say({ type: "activity", items: [item("send:gmail:1", 1)] })
+    say({ type: "connection", state: "offline" })
+    expect(el.textContent).toBe("Offline")
+  })
+
   it("keeps today's list with a brain that has no record", () => {
     const { say, asked, lines } = mount(<Activity />, ["feed.detail"])
     say({ type: "activity", items: [item("a", 1)] })

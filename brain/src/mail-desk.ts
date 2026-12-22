@@ -46,7 +46,7 @@ export interface MailHost {
   storage: { get<T>(key: string): Promise<T | undefined>; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<unknown> };
   sql: Sql;
   /** Shows every open Home what's in the outbox. */
-  push(items: MailOut[], ended?: MailOut): void;
+  push(items: MailOut[], ended?: MailOut & { began: number }): void;
   /** Wake the brain by \`due\`, even if it sleeps before then. */
   wake(due: number): void;
   timeZone?(): Promise<string | undefined>;
@@ -108,7 +108,7 @@ export class MailDesk {
       gone: (mail) => this.dropDraft(mail),
       unclear: unknownOutcome,
       reason: mailFailure,
-      changed: (ended) => { const items = this.outbox.items(); host.push(items, items.find((item) => item.key === ended)); },
+      changed: (ended) => { const items = this.outbox.items(); const item = ended && items.find(({ key }) => key === ended.key); host.push(items, item && { ...item, began: ended.began }); },
       wake: (due) => host.wake(due),
     }, undefined, host.recheckMs);
   }

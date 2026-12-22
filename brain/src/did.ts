@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ActivityItem, App, AppAction } from "./apps.ts";
 import type { Bot, BotRun } from "./bot-contract.ts";
 import { fmt } from "./bulk.ts";
@@ -7,6 +8,7 @@ import { CALENDAR_APPS } from "./calendar.ts";
 import type { MailScanFrame } from "./mail-connect-scan.ts";
 import type { MailOut } from "./mail-contract.ts";
 import type { Sql } from "./memory.ts";
+import { isCallThread } from "./phone/record.ts";
 import type { Call } from "./phone/store.ts";
 import { TASK_APPS } from "./tasks.ts";
 
@@ -46,20 +48,23 @@ export interface Did {
   turn?: string;
 }
 
-/** A row as it is written. */
-export interface Entry extends Omit<Did, "at" | "agent" | "state" | "undo" | "run" | "undone"> {
+/** A row as what was done tells it. */
+export interface Row extends Omit<Did, "at" | "agent" | "state" | "undo" | "run" | "undone"> {
   at?: number;
   agent?: string;
   state?: DidState;
   /** What stays of the line once its account is removed: no name and no title. */
   bare?: string;
-  /** Names one thing to do: a later try replaces an earlier one that didn't work. Its words go when the account is removed. */
+  /** Names one thing to do: a later try replaces an earlier one that didn't work. Only its hash is kept, and none when the app isn't known. */
   key?: string;
-  /** The account's hash, as in feed ids. */
-  account?: string;
-  /** When the work began, so what ends after its account was removed is kept without a name or a title. */
-  began?: number;
+  /** The account's hash, as in feed ids. Without one, removing any account of the app since it began counts as this one's. */
+  account: string | undefined;
 }
+
+/** A row as it is written. `began` is when its work did, so what ends after its account was removed is kept without a name or a title. */
+export interface Entry extends Row { began: number }
+/** When something began, and what its row is to say over what was done. */
+export type By = Pick<Entry, "began"> & Partial<Row>;
 
 type Kept = Pick<Did, "name" | "text" | "app" | "about" | "item" | "why" | "state" | "thread" | "undone"> & { bare?: string };
 
@@ -107,12 +112,12 @@ const appName = (slug: string, app?: Pick<App, "name">) => app?.name ?? NAMES[sl
 const accountIn = (id?: unknown) => /^[a-z_-]+:([0-9a-f]{64}):/.exec(String(id ?? ""))?.[1];
 
 /** A calendar or to-do receipt as a row. `about` is the event or to-do he changed, when its id is known. */
-export function fromReceipt(item: Omit<ActivityItem, "at">, kind: "event" | "task", { state = "done", about, ...extra }: { state?: DidState; about?: unknown } & Partial<Pick<Entry, "why" | "turn" | "key">> = {}): Entry {
+export function fromReceipt(item: Omit<ActivityItem, "at">, kind: "event" | "task", { state = "done", about, ...extra }: { state?: DidState; about?: unknown } & Pick<Row, "account" | "why" | "key">): Row {
   const line = plain(item.text.replace(/"([^"]*)"/g, "“$1”"), 200)!;
   const id = typeof about === "string" && about ? about : undefined;
   return {
-    id: item.id, app: item.app, account: accountIn(id), text: told(line, state), state,
-    item: { kind, id, title: TITLE.exec(line)?.[1], url: item.proof?.url },
+    id: item.id, app: item.app, text: told(line, state), state,
+    item: { kind, id, title: TITLE.exec(line)?.[1], url: linkIn(item.app, item.proof?.url) },
     bare: told(`${HEAD.exec(line)?.[1] ?? "Changed"} ${kind === "event" ? "an event" : "a to-do"}`, state), ...extra,
   };
 }
@@ -129,34 +134,33 @@ const writeKey = (message: Write) => {
 };
 
 /** What a change to his calendar or to-dos did, by the request that made it. `own` is the undo kept for it, which names the new item. */
-export function written(message: Write, item: ActivityItem, own?: AppAction): Entry {
+export function written(message: Write, item: ActivityItem, own?: AppAction): Row {
   const what = given(message);
   const id = typeof what === "string" ? what : field(what, "id") ?? (/^REMY_DELETE_(?:EVENT|TASK)$/.test(own?.tool ?? "") ? own!.arguments.id : undefined);
-  return { ...fromReceipt(item, message.type.startsWith("tasks.") ? "task" : "event", { about: id, key: writeKey(message), why: "You did this in Remy." }),
-    account: accountIn(id) ?? accountIn(scopeOf(what)) };
+  return fromReceipt(item, message.type.startsWith("tasks.") ? "task" : "event", { about: id, account: accountIn(id) ?? accountIn(scopeOf(what)), key: writeKey(message), why: "You did this in Remy." });
 }
 
 const NOUNS = /^(?:emails?|events?|issues?|messages?|notifications?|pages?|pull requests?|tasks?|to-dos?)$/;
 /** One yes to a change of many items, by how many of them went through. The model names the change and the items, so only plain words for them are kept. */
-export function bulked(id: string, bulk: { app: string; noun: string; verb: string; ids: unknown[] }, done: { done: number; unsure?: boolean }): Entry {
+export function bulked(id: string, bulk: { app: string; noun: string; verb: string; ids: unknown[] }, done: { done: number; unsure?: boolean }): Row {
   const state: DidState = done.unsure ? "unconfirmed" : done.done ? "done" : "failed";
   const said = bulk.verb.replace(/^./, (letter) => letter.toUpperCase());
   const verb = said === "Archived and marked read" || Object.hasOwn(VERBS, said) ? said : "Changed";
-  return { id, app: bulk.app, state, text: told(`${verb} ${fmt(done.done || bulk.ids.length)} ${NOUNS.test(bulk.noun) ? bulk.noun : "items"} in ${appName(bulk.app)}`, state) };
+  return { id, app: bulk.app, account: undefined, state, text: told(`${verb} ${fmt(done.done || bulk.ids.length)} ${NOUNS.test(bulk.noun) ? bulk.noun : "items"} in ${appName(bulk.app)}`, state) };
 }
 
 interface Source { id: string; app: string; kind: string; from?: { name: string }; title: string; url?: string; gmailAccount?: string }
 
-export const unsubscribed = (id: string, of: number, { done, unsure }: { done: number; unsure?: boolean }): Entry => {
+export const unsubscribed = (id: string, of: number, { done, unsure }: { done: number; unsure?: boolean }): Row => {
   const state: DidState = unsure ? "unconfirmed" : done ? "done" : "failed";
-  return { id, app: "gmail", state, text: told(`Unsubscribed from ${done && done < of ? `${fmt(done)} of ` : ""}${count(of, "sender")}`, state) };
+  return { id, app: "gmail", account: undefined, state, text: told(`Unsubscribed from ${done && done < of ? `${fmt(done)} of ` : ""}${count(of, "sender")}`, state) };
 };
 
 /** An email's subject or a Slack channel's name. A promise's title is made of the message's own words, so it stays out. */
 const subjectOf = (item: Source) => item.kind !== "promised" && ["gmail", "outlook", "slack"].includes(item.app) ? plain(item.title) : undefined;
 
 /** A reply he sent from Home: sent, not sent, or sent without the app ever saying so. */
-export const replied = (id: string, item: Source, state: DidState, url?: string): Entry => ({
+export const replied = (id: string, item: Source, state: DidState, url?: string): Row => ({
   id, app: item.app, state, key: `reply:${item.id}`, account: accountIn(item.id),
   text: told(`Sent your reply to ${plain(item.from?.name, 60) ?? "them"}`, state), bare: told("Sent a reply", state),
   about: subjectOf(item), item: { kind: item.app === "slack" ? "message" : "mail", id: item.id, title: subjectOf(item), url: url ?? item.url },
@@ -164,7 +168,7 @@ export const replied = (id: string, item: Source, state: DidState, url?: string)
 });
 
 /** A message from the Mail view, once Gmail has it, refused it or never said. */
-export function mailed({ key, account, state, to, subject, thread }: MailOut): Entry | undefined {
+export function mailed({ key, account, state, to, subject, thread }: MailOut): Row | undefined {
   const end = ({ sent: "done", failed: "failed", unsure: "unconfirmed" } as Partial<Record<MailOut["state"], DidState>>)[state];
   if (!end) return undefined;
   const who = plain(to[0]?.replace(/^\s*"?([^"<]+?)"?\s*<[^>]*>\s*$/, "$1"), 60);
@@ -174,7 +178,7 @@ export function mailed({ key, account, state, to, subject, thread }: MailOut): E
 }
 
 /** A reply, nudge or promised message Remy wrote and left for him to send. */
-export function drafted(item: Source & { at: number; why?: string }, wasAsked: boolean): Entry {
+export function drafted(item: Source & { at: number; why?: string }, wasAsked: boolean): Row {
   const who = plain(item.from?.name, 60) ?? "them";
   return {
     id: `draft:${item.id}:${item.at}`, app: item.app, account: accountIn(item.id),
@@ -215,6 +219,12 @@ const MADE: Record<string, { id?: RegExp; link?: [RegExp, string] }> = {
   googledocs: { link: [/^(https:\/\/docs\.google\.com\/document\/d\/[\w-]{25,})(?:\/.*)?$/, "$1"] },
   googletasks: { id: /^(?=[A-Za-z_-]*\d)[\w-]{20,}$/, link: [/^(https:\/\/tasks\.google\.com\/task\/[\w-]{16,})(?:\?.*)?$/, "$1"] },
   todoist: { id: new RegExp(`^(?:${TODOIST_ID})$`), link: [new RegExp(`^https://(?:app\\.)?todoist\\.com/(?:app/task/(?:[^/?#]*-)?|showTask\\?id=)(${TODOIST_ID})$`), "https://app.todoist.com/app/task/$1"] },
+  asana: { link: [/^(https:\/\/app\.asana\.com\/(?:0\/\d+\/\d+|1\/\d+\/(?:project\/\d+\/)?task\/\d+))(?:[/?].*)?$/, "$1"] },
+};
+/** An app's link as a row keeps it; none when it isn't one that app is known to make. */
+const linkIn = (app: string, url: unknown): string | undefined => {
+  const link = Object.hasOwn(MADE, app) ? MADE[app].link : undefined;
+  return link && link[0].test(String(url ?? "")) ? String(url).replace(...link) : undefined;
 };
 const LINKS = ["htmlLink", "permalink", "webViewLink", "web_url", "html_url", "url"];
 const NAME = /^[\w.-]{1,100}$/;
@@ -223,7 +233,7 @@ const article = (noun: string) => `${/^[aeiou]/i.test(noun) ? "an" : "a"} ${noun
 const first = (value: unknown): unknown => Array.isArray(value) ? value[0] : value;
 
 /** A connected app's action: what kind of thing was done, where, and how it ended. Nothing for one that only plays music, or for one the home runs itself, which has its own row. */
-export function acted(id: string, action: AppAction, app: App | undefined, result: { ok: boolean; unsure?: boolean; data?: unknown }): Entry | undefined {
+export function acted(id: string, action: AppAction, app: App | undefined, result: { ok: boolean; unsure?: boolean; data?: unknown }): Row | undefined {
   const { tool, arguments: args } = action;
   if (PLAYBACK.test(tool) || tool.startsWith("REMY_")) return undefined;
   const state: DidState = result.unsure ? "unconfirmed" : result.ok ? "done" : "failed";
@@ -234,13 +244,13 @@ export function acted(id: string, action: AppAction, app: App | undefined, resul
   const verb = ACTIONS[words[at]] ?? "Changed";
   const data = (result.data ?? {}) as Record<string, any>;
   const found = state !== "done" ? [] : [data, data.data, data.event, data.issue, data.message, data.response_data].filter((value) => value && typeof value === "object");
-  const { id: known, link } = Object.hasOwn(MADE, slug) ? MADE[slug] : {};
-  const url = link && found.flatMap((value) => LINKS.map((key) => String(value[key] ?? ""))).find((value) => link[0].test(value))?.replace(...link);
+  const known = Object.hasOwn(MADE, slug) ? MADE[slug].id : undefined;
+  const url = found.flatMap((value) => LINKS.map((key) => linkIn(slug, value[key]))).find(Boolean);
   const nativeId = found.map((value) => String(value.identifier ?? value.id ?? "")).find((value) => known?.test(value));
   const mail = /^(?:GMAIL|OUTLOOK)_/.test(tool) && /EMAIL|MESSAGE|MAIL|DRAFT|THREAD|REPLY/.test(tool);
   const from = TITLES.find(([titled]) => titled.test(tool))?.[1];
   const title = from && plain(args[from], 100);
-  const common = { id, app: slug, state };
+  const common = { id, app: slug, account: undefined, state };
   if (mail && /SEND|REPLY|FORWARD|DRAFT/.test(tool)) {
     const to = plain(first(args.recipient_email ?? args.to ?? args.to_email ?? args.to_recipients ?? args.recipients), 60);
     const subject = plain(args.subject);
@@ -289,16 +299,16 @@ const named = (verb: string, noun: string, value: unknown, app: string, kind?: D
 export const ownRow = (tool: string): boolean => Object.hasOwn(DEVICE, tool);
 
 /** One of a device's own tools, by how it ended; nothing when it stopped to ask or never started. */
-export function onDevice(run: string, tool: string, args: Record<string, unknown>, result: { ok: boolean; unsure?: boolean; busy?: unknown; error?: string }): Entry | undefined {
+export function onDevice(run: string, tool: string, args: Record<string, unknown>, result: { ok: boolean; unsure?: boolean; busy?: unknown; error?: string }): Row | undefined {
   if (!ownRow(tool) || (!result.ok && !result.unsure && (result.busy || /\?\s*$|^stopped$|not approved|Nobody answered/i.test(result.error ?? "")))) return undefined;
   const { line, app, kind, title } = DEVICE[tool](args);
   const state: DidState = result.unsure ? "unconfirmed" : result.ok ? "done" : "failed";
-  return { id: crypto.randomUUID(), app, state, key: `${run}:${line}`, text: told(line, state), about: kind === "mail" ? title : undefined, ...(kind ? { item: { kind, title } } : {}) };
+  return { id: crypto.randomUUID(), app, account: undefined, state, key: `${run}:${line}`, text: told(line, state), about: kind === "mail" ? title : undefined, ...(kind ? { item: { kind, title } } : {}) };
 }
 
 /** A request that worked through several steps on a device, which no other row shows. */
-export function ranFor(run: string, end: "done" | "failed" | "stopped" | "unconfirmed"): Entry {
-  return { id: `run:${run}`, state: end === "stopped" ? "failed" : end,
+export function ranFor(run: string, end: "done" | "failed" | "stopped" | "unconfirmed"): Row {
+  return { id: `run:${run}`, account: undefined, state: end === "stopped" ? "failed" : end,
     text: `${{ done: "Finished", stopped: "Stopped partway through", failed: "Didn't finish", unconfirmed: "Couldn't confirm" }[end]} what you asked`,
     why: end === "stopped" ? "You stopped it." : ASKED };
 }
@@ -309,7 +319,7 @@ const oclock = (minutes: number) => `${(Math.floor(minutes / 60) + 11) % 12 + 1}
 export const botRan = (bot: Bot | undefined, run: BotRun, cut?: string): Entry => {
   const name = bot?.name ?? "A bot";
   return {
-    id: `bot:${run.id}`, agent: run.bot, name, item: { kind: "agent", id: run.bot, title: name }, state: run.state === "done" ? "done" : "failed",
+    id: `bot:${run.id}`, began: run.at, account: undefined, agent: run.bot, name, item: { kind: "agent", id: run.bot, title: name }, state: run.state === "done" ? "done" : "failed",
     text: run.state === "done" ? `${name} finished its run` : `${name} didn't finish its run`,
     why: cut ?? (run.request === bot?.instructions && bot?.trigger === "daily" ? `It runs every day${bot.time === undefined ? "" : ` at ${oclock(bot.time)}`}.` : "You started it."),
   };
@@ -321,12 +331,12 @@ const coreWhy = (run: Run, store: Pick<CoreStore, "get">): string => {
   return from ? `${from} asked for it.` : ASKED;
 };
 /** Whose work a change by an agent on the shared core was, and where. */
-export const coreBy = (agent: Agent, run: Run, store: Pick<CoreStore, "get">) => ({ began: Date.now(), agent: agent.id, name: agent.id === "remy" ? undefined : agent.name, thread: run.thread, why: coreWhy(run, store) });
+export const coreBy = (agent: Agent, run: Run, store: Pick<CoreStore, "get">): By & { agent: string; thread: string } => ({ began: Date.now(), agent: agent.id, name: agent.id === "remy" ? undefined : agent.name, thread: run.thread, why: coreWhy(run, store) });
 
-/** What a change to the shared record says ended: a run of a bot, or of Remy on a project or an issue. Remy answering in Chat isn't one. */
+/** What a change to the shared record says ended: a run of a bot, or of Remy on a project or an issue. Remy answering in Chat isn't one, and a call has its own row. */
 export function coreEnded({ changes }: Changed, store: Pick<CoreStore, "get" | "all">): Entry[] {
   return changes.flatMap((change) => {
-    if (change.kind !== "run" || "gone" in change || (change.object.state !== "done" && change.object.state !== "failed")) return [];
+    if (change.kind !== "run" || "gone" in change || (change.object.state !== "done" && change.object.state !== "failed") || isCallThread(change.object.thread)) return [];
     const { object: run } = change;
     const thread = store.get("thread", run.thread);
     const remy = run.agent === "remy";
@@ -337,11 +347,11 @@ export function coreEnded({ changes }: Changed, store: Pick<CoreStore, "get" | "
     const line = run.state === "done" ? `${name ? `${name} finished` : "Finished"} ${what}` : `${name ? `${name} didn't` : "Didn't"} finish ${what}`;
     const pull = store.all("result", { thread: run.thread }).find((result) => result.run === run.id && result.kind === "pull_request");
     return [{
-      id: `core:${run.id}`, agent: run.agent, name, state: run.state, thread: run.thread, about: plain(pull?.title) ?? run.issue,
+      id: `core:${run.id}`, began: run.started_at ?? run.created_at, account: undefined, agent: run.agent, name, state: run.state === "done" ? "done" : "failed", thread: run.thread, about: plain(pull?.title) ?? run.issue,
       item: pull ? { kind: "pull_request", title: plain(pull.title), url: pull.url } : run.issue ? { kind: "issue", id: run.issue } : name ? { kind: "agent", id: run.agent, title: name } : undefined,
       text: line,
       why: run.state === "failed" ? "Something went wrong while it was working." : coreWhy(run, store),
-    } as Entry];
+    }];
   });
 }
 
@@ -353,20 +363,20 @@ export const scanned = (frame: MailScanFrame): Entry => {
   const name = appName(frame.source);
   const read = count(frame.read, calendar ? "event" : "email");
   return {
-    id: `scan:${frame.source}:${frame.connected_at}`, app: frame.source, state: frame.state === "failed" ? "failed" : "done",
+    id: `scan:${frame.source}:${frame.connected_at}`, began: frame.connected_at, account: undefined, app: frame.source, state: frame.state === "failed" ? "failed" : "done",
     text: frame.state === "failed" ? `Couldn't read your ${name}` : `Read ${read} in ${name} and found ${frame.found ? count(frame.found, "thing") + " for you" : "nothing that needs you"}`,
     why: frame.state === "partial" ? `You connected ${name}. Remy ran out of time, so some of it isn't read yet.` : `You connected ${name}, so Remy read ${calendar ? "the days ahead" : `its last ${frame.window_days} days`}.`,
   };
 };
 
-export const connected = (app: string, key: string, account?: string, label?: string): Entry =>
+export const connected = (app: string, key: string, account?: string, label?: string): Row =>
   ({ id: `connected:${key}`, key: `account:${key}`, app, account, text: `Connected ${appName(app)}`, bare: `Connected ${appName(app)}`, about: plain(label, 64), why: "You signed in." });
-/** Without `key`, all of the app's accounts. */
+/** Without `key`, all of the app's accounts. It names none of them, so no removal takes anything out of it. */
 export const removed = (app: string, key = app): Entry =>
-  ({ id: `removed:${key}`, key: `account:${key}`, app, text: `Removed ${appName(app)}`, why: "You removed the account, so Remy forgot what was in it." });
+  ({ id: `removed:${key}`, began: Infinity, account: undefined, key: `account:${key}`, app, text: `Removed ${appName(app)}`, why: "You removed the account, so Remy forgot what was in it." });
 
 /** A change to his calendar or to-dos that an app refused or never answered. */
-export function notWritten(message: Write, unsure: boolean): Entry | undefined {
+export function notWritten(message: Write, unsure: boolean): Row | undefined {
   const [area, op] = message.type.split(".");
   const verb = ({ create: "Added", update: "Updated", complete: message.done === false ? "Reopened" : "Checked off", rsvp: "Set" } as Record<string, string>)[op];
   if (!verb || !["calendar", "tasks", "event"].includes(area)) return undefined;
@@ -382,12 +392,12 @@ export function notWritten(message: Write, unsure: boolean): Entry | undefined {
 }
 
 /** A phone call Remy made for him, once it is over: who it was to and whether they were reached, never what was said. */
-export function called({ id, who, outcome, answered_at }: Pick<Call, "id" | "who" | "outcome" | "answered_at">): Entry {
+export function called({ id, at, who, outcome, answered_at }: Pick<Call, "id" | "at" | "who" | "outcome" | "answered_at">): Entry {
   const to = plain(who, 60) ?? "someone";
   const [text, state = "failed"]: [string, DidState?] = outcome === "voicemail" ? [`Called ${to} and got voicemail`, "done"] : outcome === "declined" ? [`Called ${to}, who didn't want the call`, "done"]
     : outcome === "dropped" ? [`Called ${to}, but the call dropped`] : outcome === "no_answer" ? [`Called ${to}, but nobody answered`] : outcome === "busy" ? [`Called ${to}, but the line was busy`]
     : answered_at ? [`Called ${to}`, "done"] : [`Couldn't call ${to}`];
-  return { id: `call:${id}`, app: "Phone", state, text, why: ASKED };
+  return { id: `call:${id}`, began: at, app: "Phone", account: undefined, state, text, why: ASKED };
 }
 
 type Plan = "calendar" | "tasks";
@@ -398,9 +408,9 @@ const planWrite = (what: Plan, id: string, { title, id: own, calendar, list, sta
   ({ type: `${what}.${change === "reopen" ? "complete" : change}`, id, [what === "tasks" ? "task" : "event"]: { title, id: own, calendar, list, start, due }, ...(change === "reopen" ? { done: false } : {}) });
 const CHANGES: Record<string, Change> = { Added: "create", "Checked off": "complete", Reopened: "reopen", Deleted: "delete" };
 /** What Remy or an agent changed in his calendar or to-dos; one that was already there added nothing. */
-export const planned = (what: Plan, item: ActivityItem, own?: AppAction, thing: Planned = {}): Entry | undefined => item.existing ? undefined
+export const planned = (what: Plan, item: ActivityItem, own?: AppAction, thing: Planned = {}): Row | undefined => item.existing ? undefined
   : written(planWrite(what, item.id, thing, CHANGES[HEAD.exec(item.text)?.[1] ?? ""] ?? "update"), item, own);
-export const notPlanned = (what: Plan, thing: Planned, unsure: boolean, change: Change = "create"): Entry | undefined =>
+export const notPlanned = (what: Plan, thing: Planned, unsure: boolean, change: Change = "create"): Row | undefined =>
   notWritten(planWrite(what, crypto.randomUUID(), thing, change), unsure);
 
 /** A row once its account is removed: what kind of thing was done and how it ended, without a name, a title or a link. */
@@ -408,6 +418,9 @@ const bared = (row: Kept): Kept => ({
   text: row.bare ?? (row.item || row.about ? told(`Changed something in ${appName(row.app ?? "remy")}`, row.state) : row.text), app: row.app, state: row.state, ...(row.name ? { name: row.name } : {}), ...(row.undone ? { undone: true } : {}),
   why: row.item || row.about || row.bare ? "You removed this account, so Remy forgot what it was about." : row.why,
 });
+
+/** Nothing of a key can be read back from what is kept of it. */
+const hashed = (key: string) => createHash("sha256").update(key).digest("hex");
 
 export class DidLog {
   constructor(private readonly sql: Sql, private readonly options: {
@@ -420,12 +433,13 @@ export class DidLog {
     sql.exec("CREATE INDEX IF NOT EXISTS did_at ON did (at)");
     sql.exec("CREATE TABLE IF NOT EXISTS did_by (id TEXT PRIMARY KEY, at INTEGER NOT NULL, by TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS did_removed (app TEXT NOT NULL, account TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (app, account))");
+    sql.exec("UPDATE did SET key = NULL WHERE key GLOB '*[^0-9a-f]*'");
   }
 
   private get now() { return this.options.now?.() ?? Date.now(); }
 
   /** Says whose work something is before it is sent, for what may only be known to have ended after a restart. */
-  claim(id: string, by: Partial<Entry>): void {
+  claim(id: string, by: By): void {
     this.sql.exec("INSERT OR REPLACE INTO did_by (id, at, by) VALUES (?, ?, ?)", id, this.now, JSON.stringify(by));
   }
 
@@ -433,7 +447,7 @@ export class DidLog {
   record(entry: Entry): void {
     const { id, agent = "remy", key: named, account, turn, at, began, state = "done", ...rest } = { ...entry, ...this.claimed(entry.id) };
     const removed = this.removed(rest.app, account, began);
-    const key = removed ? undefined : named;
+    const key = removed || !named || !rest.app ? undefined : hashed(named);
     const data: Kept = JSON.parse(JSON.stringify(removed ? bared({ ...rest, state }) : { ...rest, state }));
     const before = this.sql.exec("SELECT at, data FROM did WHERE id = ?", id).toArray()[0];
     const old: Kept | undefined = before && JSON.parse(String(before.data));
@@ -446,11 +460,11 @@ export class DidLog {
     this.tell([id], [...gone, ...this.expired()]);
   }
 
-  /** Whether the account something was done in has been removed since it began. Without a time only the same account counts; for a whole app, or a row that doesn't say which account, the time tells. */
-  private removed(app?: string, account?: string, began?: number): boolean {
+  /** Whether the account something was done in has been removed since it began, or for a row that doesn't say which account, any of its app's. */
+  private removed(app: string | undefined, account: string | undefined, began: number): boolean {
     if (app === undefined) return false;
     return this.sql.exec("SELECT account, at FROM did_removed WHERE app = ?", app).toArray()
-      .some((gone) => began === undefined ? gone.account === account : Number(gone.at) >= began && (!account || !gone.account || gone.account === account));
+      .some((gone) => Number(gone.at) >= began && (!account || !gone.account || gone.account === account));
   }
 
   private claimed(id: string): Partial<Entry> | undefined {
@@ -460,8 +474,7 @@ export class DidLog {
 
   /** An account that came or went. Hearing the same again updates its row, and one that changed back gets a new row. */
   account(entry: Entry): void {
-    if (entry.account) this.sql.exec("DELETE FROM did_removed WHERE app = ? AND account IN (?, ?)", entry.app!, entry.account, entry.key!.slice("account:".length));
-    const [last] = this.sql.exec("SELECT id, data FROM did WHERE key = ? OR key = ? ORDER BY at DESC, rowid DESC LIMIT 1", entry.key!, `account:${entry.app}`).toArray();
+    const [last] = this.sql.exec("SELECT id, data FROM did WHERE key = ? OR key = ? ORDER BY at DESC, rowid DESC LIMIT 1", hashed(entry.key!), hashed(`account:${entry.app}`)).toArray();
     const same = last && String(last.id).startsWith(`${entry.id}@`);
     this.record({ ...entry, id: same ? String(last.id) : `${entry.id}@${this.now}`, about: entry.about ?? (same ? (JSON.parse(String(last.data)) as Kept).about : undefined) });
   }
@@ -495,7 +508,7 @@ export class DidLog {
   forgetAccount(app: string, ...accounts: string[]): void {
     for (const account of accounts.length ? accounts : [""]) this.sql.exec("INSERT OR REPLACE INTO did_removed (app, account, at) VALUES (?, ?, ?)", app, account, this.now);
     const where = accounts.length ? `app = ? AND (account IS NULL OR account IN (${accounts.map(() => "?").join(",")}))` : "app = ?";
-    this.sql.exec(`UPDATE did SET key = NULL WHERE ${where} AND key NOT LIKE 'account:%'`, app, ...accounts);
+    this.sql.exec(`UPDATE did SET key = NULL WHERE ${where} AND id NOT LIKE 'connected:%' AND id NOT LIKE 'removed:%'`, app, ...accounts);
     this.change(where, [app, ...accounts], bared);
   }
 

@@ -23,6 +23,7 @@ export interface RecordLine {
 const THREAD = "thr_call_", APPROVAL = "call_", QUESTION = "call_q_";
 /** The thread that keeps a call. */
 export const callThread = (call: string) => THREAD + call;
+export const isCallThread = (thread: string) => thread.startsWith(THREAD);
 /** What the other side of a call asks is for him alone: they may still say no, and then nothing they said is kept. */
 export const isCallQuestion = (request: string) => request.startsWith(QUESTION);
 const FROM: Partial<Record<Said["who"], "me" | "agent" | "other">> = { them: "other", remy: "agent", you: "me" };
@@ -40,7 +41,7 @@ export class CallRecord implements Listener {
 
   /** The run of a call. Others in its thread are Remy going on with it afterwards. */
   private run(thread: string): Run | undefined {
-    return thread.startsWith(THREAD) ? this.core.store.all("run", { thread }).at(-1) : undefined;
+    return isCallThread(thread) ? this.core.store.all("run", { thread }).at(-1) : undefined;
   }
 
   /** The call moved on. `lines` comes once it's over and written up. */
@@ -120,7 +121,7 @@ export class CallRecord implements Listener {
 
   settled(request: Request): void {
     const { thread = "", id, state } = request;
-    if (!thread.startsWith(THREAD)) return;
+    if (!isCallThread(thread)) return;
     const call = thread.slice(THREAD.length);
     if (isCallQuestion(id)) {
       const question = id.slice(QUESTION.length), text = request.answers?.[question]?.join(", ");

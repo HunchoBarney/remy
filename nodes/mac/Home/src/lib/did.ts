@@ -2,10 +2,16 @@ import type { ActivityItem, Did } from "@/bridge/types"
 
 export type DoneRow = { id: string; at: number; did: Did } | { id: string; at: number; item: ActivityItem }
 
-/** The brain's record with what only this Mac knows it did, newest first and each thing once. One the record may still list on an earlier page waits for that page. */
-export function doneRows(did: { items: Did[]; more: boolean } | null, activity: ActivityItem[]): DoneRow[] {
-  const known = new Set(did?.items.map(({ id }) => id))
+/** The receipts the brain never records, by how their ids start: what this Mac did in Calendar and Reminders, and notices about his devices. Any other stands for a row of the record, which may have lost its words or gone since. */
+const UNRECORDED = /^(?:mac-|notice:|joined:|screen-pair:|remote:)/
+
+/** Whether the brain he's connected to is one that keeps no record. Before it has said what it can do, nobody knows. */
+export const keepsNone = (features: string[]) => features.length > 0 && !features.includes("did.get")
+
+/** The brain's record with what it never hears of or keeps, newest first. A receipt older than what's shown waits for its page. With a brain that keeps no record, every receipt. */
+export function doneRows(did: { items: Did[]; more: boolean } | null, activity: ActivityItem[], features: string[]): DoneRow[] {
+  const receipts = (items: ActivityItem[]) => items.map((item) => ({ id: item.id, at: item.at, item }))
+  if (keepsNone(features)) return receipts(activity)
   const from = did?.more ? did.items.at(-1)?.at ?? 0 : 0
-  const mac = did ? activity.filter((item) => !known.has(item.id) && !item.existing && item.at >= from) : activity
-  return [...(did?.items ?? []).map((did) => ({ id: did.id, at: did.at, did })), ...mac.map((item) => ({ id: item.id, at: item.at, item }))].sort((a, b) => b.at - a.at)
+  return [...(did?.items ?? []).map((did) => ({ id: did.id, at: did.at, did })), ...receipts(activity.filter((item) => UNRECORDED.test(item.id) && !item.existing && item.at >= from))].sort((a, b) => b.at - a.at)
 }

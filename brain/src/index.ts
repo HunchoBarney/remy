@@ -590,7 +590,7 @@ function retireBusyProposal(job?: Run) {
 }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
-interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; did?: (entry: rows.Entry) => void; signal?: AbortSignal; canDispatch?: () => boolean; approval?: SendApproval; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void; /** Where he said yes. */ window?: WebSocket }
+interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; did?: (entry: rows.Row) => void; signal?: AbortSignal; canDispatch?: () => boolean; approval?: SendApproval; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void; /** Where he said yes. */ window?: WebSocket }
 
 /** What a yes to forgetting covers. */
 const forgetTarget = ({ arguments: { all, ids, about } }: AppAction): ForgetTarget | "all" => all === true ? "all"
@@ -1816,6 +1816,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** A sign-in finished in the browser: push the fresh app list to the Home window. */
   async appsConnected(key: string, app?: string, callback?: ConnectCallback): Promise<ConnectResult> {
+    const began = Date.now();
     const revision = this.connectionRevision;
     if (this.wiped || !key || key !== (await this.ctx.storage.get<string>("appsKey"))) return;
     if (app === undefined || app === "gmail") await (await this.homeMailDesk())?.forget();
@@ -1844,7 +1845,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const outlook = await this.outlookAccounts(home);
     if (this.wiped || revision !== this.connectionRevision) return;
     const hash = verified && await sha256(callback!.account!);
-    if (verified) this.recorded((record) => record.account(rows.connected(app!, expected, hash, verified.account)));
+    if (verified) this.recorded((record) => record.account({ ...rows.connected(app!, expected, hash, verified.account), began }));
     let mail: WebSocket | undefined;
     for (const ws of this.ctx.getWebSockets()) {
       const link = attached(ws);
@@ -1926,7 +1927,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       this.mailDesk = { home, desk: new MailDesk({
         storage: this.ctx.storage, sql: this.ctx.storage.sql, apps: () => apps ??= this.apps(home).catch((error) => { apps = undefined; throw error; }),
         push: (items, ended) => {
-          if (ended) this.did(rows.mailed(ended));
+          if (ended) this.did(rows.mailed(ended), { began: ended.began });
           const frame = JSON.stringify({ type: "mail.outbox", items });
           if (!this.wiped) for (const socket of this.ctx.getWebSockets()) if (attached(socket).home === home) this.pushToSocket(socket, frame);
         },
@@ -2034,7 +2035,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       }
       this.offerResumes(listed);
     }
-    this.recorded((record) => record.account(rows.connected(source, key, hash, listed?.find(({ slug }) => slug === source)?.accounts?.find((row) => row.key === key)?.account)));
+    this.recorded((record) => record.account({ ...rows.connected(source, key, hash, listed?.find(({ slug }) => slug === source)?.accounts?.find((row) => row.key === key)?.account), began: connectedAt }));
     return await this.ownsConnectScan(source, owner) && live() && revision === this.connectionRevision ? "verified" : undefined;
   }
 
@@ -2370,7 +2371,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }
     if (connected && linked && key) {
       const hash = await sha256(linked.id);
-      this.recorded((record) => record.account(rows.connected("outlook", key, hash, accounts.find((account) => account.key === key)?.account)));
+      this.recorded((record) => record.account({ ...rows.connected("outlook", key, hash, accounts.find((account) => account.key === key)?.account), began: connectedAt }));
     }
     if (connected && !this.wiped) this.startOutlookScan(home, connectedAt);
     return connected ? "verified" : callback.status === "failed" ? "failed" : undefined;
@@ -2562,7 +2563,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       this.core();
       this.callRecord?.moved(call, lines);
     }
-    if (lines && call.kind !== "you") this.did(rows.called(call), { thread: this.shared?.store.get("thread", callThread(call.id))?.id });
+    if (lines && call.kind !== "you") this.did({ ...rows.called(call), thread: this.shared?.store.get("thread", callThread(call.id))?.id });
     if (!lines || this.wiped || !call.summary || (call.kind === "you" && !call.answered_at)) return;
     const minutes = Math.max(1, Math.round((call.seconds ?? 0) / 60));
     const title = call.kind === "you" ? `Phone call, ${minutes} min` : `Called ${call.who}${call.answered_at ? `, ${minutes} min` : ""}`;
@@ -2913,14 +2914,17 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     try { write(this.record); } catch (error) { console.error(JSON.stringify({ event: "did_failed", error: error instanceof Error ? error.name : "error" })); }
   }
 
-  private did(entry: rows.Entry | undefined, extra?: Partial<rows.Entry>): void {
-    if (entry) this.recorded((record) => record.record({ ...entry, ...extra }));
+  /** A row that doesn't say when what it tells of began is only taken with it. */
+  private did(entry: rows.Entry | undefined): void;
+  private did(entry: rows.Row | undefined, by: rows.By): void;
+  private did(entry: rows.Row | undefined, by?: rows.By): void {
+    if (entry) this.recorded((record) => record.record({ ...entry, ...by } as rows.Entry));
   }
 
   /** An app action that ran, unless it was stopped before it was sent. */
-  private async didAct(id: string, action: AppAction, app: App | undefined, result: { ok: boolean; text: string; data?: unknown; unsure?: boolean }, extra?: Partial<rows.Entry>): Promise<void> {
+  private async didAct(id: string, action: AppAction, app: App | undefined, result: { ok: boolean; text: string; data?: unknown; unsure?: boolean }, by: rows.By): Promise<void> {
     if (/^Stopped before/.test(result.text)) return;
-    this.did(rows.acted(id, action, app, result), { ...extra, ...(action.account ? { account: await sha256(action.account.id) } : {}) });
+    this.did(rows.acted(id, action, app, result), { ...by, ...(action.account ? { account: await sha256(action.account.id) } : {}) });
   }
 
   /** A security notice for every device connected here, in its Activity. */
@@ -4525,9 +4529,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (!desk) return { ok: false, text: "Failed: Mail is off." };
           const mail = action.arguments as Partial<MailOut>;
           const { key = crypto.randomUUID(), account = "", to = [], subject = "" } = mail;
-          this.recorded((record) => record.claim(`mail:${key}`, rows.coreBy(job.agent, job.run, this.core().store)));
+          const by = rows.coreBy(job.agent, job.run, this.core().store);
+          this.recorded((record) => record.claim(`mail:${key}`, by));
           const result = await sendApproved(desk, may(job.agent, "mail") && !job.readOnly ? job.agent.connections : [], action.arguments, signal);
-          if (!result.ok && !result.unsure && !signal?.aborted) this.did(rows.mailed({ ...mail, key, account, to, subject, at: Date.now(), state: "failed" }));
+          if (!result.ok && !result.unsure && !signal?.aborted) this.did(rows.mailed({ ...mail, key, account, to, subject, at: Date.now(), state: "failed" }), by);
           this.agentActivity({ id: `mail:${key}`, at: Date.now(), app: "gmail", undoable: false, afterYes: true,
             text: `${result.ok ? "Sent" : result.unsure ? "Not confirmed" : "Not sent"}: email to ${to.join(", ")}${subject ? `, "${subject}"` : ""}` }, { agent: job.agent.id, thread: job.run.thread });
           if (result.ok) this.ctx.waitUntil(this.lookForMail(home, true).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
@@ -5598,7 +5603,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         await this.schedule();
         send({ type: "turn", turn });
         if (await this.plan(home)) await this.planned(home!, false, install);
-        return this.approved(ws, home, timeZone, actions, action);
+        return this.approved(ws, home, timeZone, actions, { action, began: by.began });
       }
       case "memory.list":
         return send({ type: "memory", id: message.id, ...(await this.memoryNow(home, String(message.query ?? ""), Number(message.limit) || MEMORY_PAGE)) });
@@ -6231,10 +6236,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** How the change `message` asked for ended. */
-  private didChange(message: object, entry: rows.Entry | undefined): void {
-    const pressed = this.pressed.get(message);
-    if (pressed) pressed.ended = true;
-    this.did(entry, { began: pressed?.began });
+  private didChange(message: object, entry: rows.Row | undefined): void {
+    const pressed = this.pressed.get(message)!;
+    pressed.ended = true;
+    this.did(entry, { began: pressed.began });
   }
 
   /** A change the window didn't ask for: its receipt, then the brain's half of the calendar or the tasks, without an id. */
@@ -6803,7 +6808,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** After actions ran: the receipt for the delete the window asked about, and a fresh calendar or task list for each app a write touched. */
-  private async approved(ws: WebSocket, home: string | undefined, timeZone: string, actions: string[], asked?: AppAction): Promise<void> {
+  private async approved(ws: WebSocket, home: string | undefined, timeZone: string, actions: string[], yes?: { action: AppAction; began: number }): Promise<void> {
+    const asked = yes?.action;
     const what = new Set<"calendar" | "tasks">();
     let mailed = false;
     for (const line of actions) {
@@ -6823,7 +6829,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const item = kept && activity(kept);
     const ended = asked && actions.find((line) => line.startsWith(`${asked.tool}: `))?.slice(asked.tool.length + 2);
     const state = approved ? "done" as const : ended?.startsWith("failed") ? "failed" as const : ended?.startsWith("unconfirmed") ? "unconfirmed" as const : undefined;
-    if (item && state) this.did(rows.fromReceipt(item, "event", { state, why: rows.YES }));
+    if (item && state) this.did(rows.fromReceipt(item, "event", { state, account: asked!.account && await sha256(asked!.account.id), why: rows.YES }), { began: yes!.began });
     const receipt = approved && kept;
     if (receipt && approved.account?.app === "googlecalendar" && approved.tool === "GOOGLECALENDAR_PATCH_EVENT") {
       this.inviteAnswered(home, googleEventId(`googlecalendar:${await sha256(approved.account.id)}:`, String(approved.arguments.event_id)));
@@ -7035,6 +7041,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** Drafts a reply or a nudge for each item that has none, in one model call, and keeps them; how many it drafted. */
   private async draftFeed(ws: WebSocket, items: Kept[], rank: Rank, explicit = false): Promise<number> {
+    const began = Date.now();
     const current = this.feed.current();
     const { install, home } = attached(ws);
     const wanted = items.filter((item) => {
@@ -7049,7 +7056,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       let kept = 0;
       for (const [i, draft] of written.entries()) if (draft && current(wanted[i].id)) {
         this.feed.keepDraft(wanted[i], draft);
-        this.did(rows.drafted(wanted[i], explicit));
+        this.did(rows.drafted(wanted[i], explicit), { began });
         kept++;
       }
       return kept;
@@ -9586,7 +9593,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }
     if (state !== "confirm" && !unsure && !turn.uncertain) this.receiptDone(id, stopped ? "stopped" : state);
     if (state !== "confirm" && (steps >= TASK_STEPS || (background && turn.actions.length))) {
-      this.did(rows.ranFor(id, stopped ? "stopped" : unsure || turn.uncertain || reply === MAC_UNCONFIRMED ? "unconfirmed" : state === "error" ? "failed" : "done"), { turn: by().turn });
+      this.did(rows.ranFor(id, stopped ? "stopped" : unsure || turn.uncertain || reply === MAC_UNCONFIRMED ? "unconfirmed" : state === "error" ? "failed" : "done"), { began: started, turn: by().turn });
     }
     if (turn.resume && state === "done" && !stopped && !turn.private && from && attachment.kind === "mac" && this.transcript.get(said.id)) {
       await this.armResume({ slug: turn.resume, request: text, conn: from, turn: said.id, at: Date.now() }, attachment.home);
@@ -9694,7 +9701,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       && (state === "done" || failure === "open_item_unconfirmed")) desktopOpen?.keep?.(said.id);
     this.replyKept(ws, id, { text: reply, state, ms, actions: turn.actions, model: model.usage, marks, ...(state === "done" && !turn.private && turn.sources.length ? { sources: turn.sources } : {}), ...(run.quiet || presentedClarification ? { quiet: true } : {}), ...(turn.private ? { private: true } : {}), ...(turn.location ? { location_context: true } : {}) }, said.id, sentTurn);
     if (plan) await this.planned(attachment.home!, state !== "error" && !turn.abort.signal.aborted && (background || turn.actions.length >= TASK_STEPS), attachment.install);
-    await this.approved(ws, attachment.home, timeZone, turn.actions, asked);
+    await this.approved(ws, attachment.home, timeZone, turn.actions, asked && { action: asked, began: started });
     if (turn.remembered.length || turn.forgotten.length || turn.forgotAll) ws.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(attachment.home)) }));
     return passportExchange ? undefined : { state, deleted };
   }

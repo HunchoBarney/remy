@@ -3,7 +3,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { ActivityRow, Empty } from "@/components/cards"
 import { DidRow } from "@/components/did"
 import { InlineError } from "@/components/inline-error"
-import { doneRows } from "@/lib/did"
+import { doneRows, keepsNone } from "@/lib/did"
 import { dayLabel } from "@/lib/format"
 import { useClient, useRemyState } from "@/state"
 import { LogRow, useLogMotion } from "@/vendor/boardui/agent-log"
@@ -15,8 +15,8 @@ export function Activity() {
   const { activity, did, loaded, connection, features, errors } = useRemyState()
   const undo = useUndo()
   const reduce = useLogMotion()
-  const rows = doneRows(did, activity)
-  const ready = features.includes("did.get") ? did !== null : loaded.activity
+  const rows = doneRows(did, activity, features)
+  const ready = keepsNone(features) ? loaded.activity : did !== null
   const days = [...new Set(rows.map((row) => dayLabel(row.at)))]
   return (
     <div className="mx-auto w-full max-w-[680px] px-8 pt-2 pb-10">

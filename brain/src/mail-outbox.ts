@@ -20,8 +20,8 @@ export interface MailCourier {
   /** Whether a send that failed may have gone through all the same. */
   unclear(error: unknown): boolean;
   reason(error: unknown): string;
-  /** Anything in the list changed. `ended`: the key of the one that was just sent, failed or left unsure. */
-  changed(ended?: string): void;
+  /** Anything in the list changed. `ended`: the one that was just sent, failed or left unsure, and when that began. */
+  changed(ended?: { key: string; began: number }): void;
   /** Wake the brain at `due`, even if it sleeps before then. */
   wake(due: number): void;
 }
@@ -193,9 +193,10 @@ export class MailOutbox {
   }
 
   private set(key: string, state: MailOut["state"], error?: string, thread?: string): void {
-    const mail = state === "sent" ? this.row(key)?.mail : undefined;
+    const row = this.row(key);
+    const mail = state === "sent" ? row?.mail : undefined;
     if (mail) this.sql.exec("UPDATE mail_outbox SET mail = ? WHERE key = ?", JSON.stringify({ key, account: mail.account, to: mail.to, subject: mail.subject, text: "", ...(mail.thread ? { thread: mail.thread } : {}) } satisfies MailCompose), key);
     this.sql.exec("UPDATE mail_outbox SET state = ?, error = ?, thread = COALESCE(?, thread), at = ?, due = NULL WHERE key = ? AND state != 'gone'", state, error ?? null, thread ?? null, this.now(), key);
-    this.courier.changed(key);
+    this.courier.changed(row && { key, began: row.tried ?? row.at });
   }
 }
