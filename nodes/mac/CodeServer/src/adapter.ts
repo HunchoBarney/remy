@@ -11,8 +11,9 @@ import {
 import type { Options } from "./args.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import { history } from "./harness/history.ts";
+import { killCommands } from "./harness/commands.ts";
 import { Children } from "./harness/children.ts";
-import { page } from "./harness/conversation.ts";
+import { page, withNote } from "./harness/conversation.ts";
 import { Harness, type Plan, type ThreadStatus } from "./harness/harness.ts";
 import { CODEX, effortOf, listModels, selectModel, type ModelChoice } from "./harness/models.ts";
 import { Slots, defaultLimit } from "./harness/slots.ts";
@@ -31,7 +32,7 @@ import {
 } from "./protocol.ts";
 import { T3Client } from "./t3client.ts";
 import { authFrom, isUnknownThread, turnDiffText } from "./t3results.ts";
-import { T3Server } from "./t3server.ts";
+import { T3Server, findCodex } from "./t3server.ts";
 import { WorkingThreads } from "./workingThreads.ts";
 import { Turn, isTerminalRun } from "./turns.ts";
 
@@ -153,6 +154,7 @@ export class Adapter {
         redact: (secret) => this.diagnostics.redact(secret),
         running: (threadId) => this.activeByThread.has(threadId) || this.straysOf(threadId).length > 0 || (this.children?.active(threadId).length ?? 0) > 0,
         idle: () => this.armIdle(),
+        codex: findCodex,
       });
       this.children = new Children({
         state: this.harness.state,
@@ -308,7 +310,7 @@ export class Adapter {
   // ---- idle
 
   private get busy() {
-    return this.inFlight > 0 || this.activeByThread.size > 0 || this.signIn !== undefined || this.strays().length > 0 || this.harness?.watches.busy === true;
+    return this.inFlight > 0 || this.activeByThread.size > 0 || this.signIn !== undefined || this.strays().length > 0 || this.harness?.watches.busy === true || this.harness?.checks.busy === true;
   }
 
   /** Threads T3 is working on that are no running turn of Swift's, such as a child run. */
@@ -440,7 +442,9 @@ export class Adapter {
     this.disarmIdle();
     this.harness?.watches.close();
     this.releaseSignIn();
+    const checks = this.harness?.checks.close();
     const turns = await Promise.all([...this.activeByThread.values()].map((turn) => this.stopTurn(turn)));
+    await checks;
     const connection = this.connection ?? (await this.connecting?.catch(() => undefined));
     if (!connection) return turns.every(Boolean);
     await Promise.all([...this.unsubscribe.values()].map((cancel) => cancel().catch(() => {})));
@@ -454,6 +458,7 @@ export class Adapter {
   /** Kills T3 without ceremony when the adapter itself dies unexpectedly. */
   abandon() {
     this.connection?.server.killNow();
+    killCommands();
   }
 
   // ---- auth
@@ -733,9 +738,11 @@ export class Adapter {
   /** Waits for a place to run, then gives the engine the turn's message. */
   private async launch(harness: Harness, turn: Turn, modelSelection: ModelSelection, signal: AbortSignal) {
     const { threadId, turnId } = turn;
+    let note: string | undefined;
     try {
       await this.slots.enter(turn, signal);
       signal.throwIfAborted();
+      note = await harness.install(threadId, signal, (stage, status, detail) => turn.prepare("turn.setup", { stage, status, ...(detail === undefined ? {} : { detail }) }));
     } catch {
       // Quitting Remy keeps what still waits; the person's own Stop ends it, and a task nothing ran in goes too.
       if (!this.shutdownResult) {
@@ -750,7 +757,7 @@ export class Adapter {
     // From here the engine may work in the worktree, so it is never undone again.
     harness.update(threadId, { launched: true });
     try {
-      await this.call(async (client) => this.continueThread(client, turn, await this.ensureProject(client, turn.cwd), modelSelection, text), "Could not start the turn.");
+      await this.call(async (client) => this.continueThread(client, turn, await this.ensureProject(client, turn.cwd), modelSelection, withNote(note, text)), "Could not start the turn.");
     } catch (error) {
       this.diagnostics.log(`launch failed: ${messageOf(error)}`);
       harness.unqueue(threadId, turnId);

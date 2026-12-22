@@ -1,9 +1,9 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import type { Writable } from "node:stream";
 import type { Diagnostics } from "./diagnostics.ts";
 
@@ -65,6 +65,10 @@ export const bundledCodex = (execPath: string): string | undefined => {
     return undefined;
   }
 };
+
+/** The Codex T3 will find: the bundled one, or in development the first on PATH. */
+export const findCodex = (): string | undefined =>
+  [bundledCodex(process.execPath) ?? [], (process.env.PATH ?? "").split(delimiter)].flat().filter(isAbsolute).map((folder) => join(folder, "codex")).find((file) => existsSync(file));
 
 /**
  * Runs the bundled Codex once before T3 probes it. macOS scans a newly signed binary on its first

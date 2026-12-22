@@ -254,3 +254,30 @@ describe("agents a task starts", { timeout: 300_000 }, () => {
     assert.equal((await helper.ok("workspace.remove", { threadId, discard: true }, 60_000)).removed, true);
   });
 });
+
+describe("a project's own commands", { timeout: 300_000 }, () => {
+  test("a failed install is told to the agent and not shown as his words, and his tests run in the task", async () => {
+    const run = scratch();
+    const helper = await start(run);
+    const { projectId } = await helper.ok("project.open", { path: run.repo });
+    await helper.ok("project.setup.set", { projectId, install: "echo no registry; exit 7", test: "pwd; exit 1" });
+    const { turnId, threadId } = await helper.task("Fix it.");
+    assert.equal(await helper.ended(turnId), "completed");
+    assert.deepEqual(helper.events("turn.setup", turnId).map(({ params }) => [params.stage, params.status]), [["worktree", "running"], ["worktree", "done"], ["install", "running"], ["install", "failed"]]);
+    const [asked] = inputs(run);
+    assert.match(asked, /exit code 7[\s\S]*no registry[\s\S]*\n\nFix it\.$/);
+    const { items } = await helper.ok("thread.read", { threadId });
+    assert.deepEqual(items.filter(({ kind }) => kind === "user").map(({ text }) => text), ["Fix it."]);
+
+    const { runId } = await helper.ok("checks.run", { threadId, scope: "all", commandId: "tests" });
+    const { params } = await helper.event("checks.finished", (event) => event.runId === runId, 60_000);
+    assert.deepEqual([params.outcome, params.exitCode], ["failed", 1]);
+    const { path } = await helper.thread(threadId);
+    assert.ok(helper.events("checks.output").map(({ params }) => params.text).join("").includes(path));
+
+    const next = await helper.say(threadId, "And this.", "steer");
+    assert.equal(await helper.ended(next.turnId), "completed");
+    assert.equal(inputs(run).at(-1), "And this.");
+    assert.deepEqual(helper.events("turn.setup", next.turnId), [], "nothing is installed again");
+  });
+});

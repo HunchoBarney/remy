@@ -29,6 +29,8 @@ export interface Task {
   readonly effort?: string;
   readonly outcome?: TurnOutcome;
   readonly lfs?: boolean;
+  /** Its folder still needs the project's packages. */
+  readonly installs?: boolean;
   /** His uncommitted work that was put into its folder, as a tree. */
   readonly copied?: string;
   /** Where its branch was when its folder was removed. */
