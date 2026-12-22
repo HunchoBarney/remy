@@ -296,9 +296,11 @@ export class Harness {
 
   private async merge(task: Task, params: Record<string, unknown>) {
     const expectedHead = text(params.expectedHead, "expectedHead") ?? fail("invalid", "expectedHead must be a commit.");
-    const { method } = params;
+    const { method, number } = params;
+    const base = text(params.base, "base") ?? fail("invalid", "base must be a branch.");
+    if (typeof number !== "number" || !Number.isSafeInteger(number)) return fail("invalid", "number must be the pull request he looked at.");
     if (method !== undefined && method !== null && method !== "squash" && method !== "merge" && method !== "rebase") return fail("invalid", "method must be squash, merge or rebase.");
-    const result = await (await this.github(task)).merge(task.branch, expectedHead, method ?? undefined);
+    const result = await (await this.github(task)).merge(task.branch, { number, base, head: expectedHead }, method ?? undefined);
     this.watches.hint(task.threadId, {});
     return result;
   }
