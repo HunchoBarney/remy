@@ -24,6 +24,7 @@ import { useDither } from "@/lib/dither"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
+import { codeClient } from "@/bridge/code"
 import { acknowledgeNativeView } from "@/bridge/native"
 import type { Turn } from "@/bridge/types"
 import { openDetail } from "@/lib/detail"
@@ -450,7 +451,10 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
           )}
           <CommandGroup heading="Actions">
             {!appOnly && <CommandItem value="Talk to Remy" disabled={paused || settings?.wake?.on === false} onSelect={() => run(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>}
-            <CommandItem value="Stop everything" onSelect={() => run(() => { void client.stopRun().then((ok) => { if (ok) toast("Stopped everything Remy was doing") }) })}>Stop everything</CommandItem>
+            <CommandItem value="Stop everything" onSelect={() => run(() => {
+              const stopped = Promise.allSettled([client.stopRun(), codeClient.send({ type: "stopAll" })])
+              import("@/lib/stop-everything").then((m) => m.sayStopped(toast, client, codeClient, stopped)).catch(() => toast.error("Remy couldn’t confirm everything stopped"))
+            })}>Stop everything</CommandItem>
             <CommandItem value={learning ? "Pause learning" : "Resume learning"} onSelect={() => run(() => client.send({ type: "memory.learning", on: !learning }, "learning"))}>{learning ? "Pause learning" : "Resume learning"}</CommandItem>
             <CommandItem value="Send feedback" onSelect={() => run(() => setFeedback(true))}>Send feedback</CommandItem>
             <CommandItem value="Toggle appearance dark light" onSelect={() => run(() => setTheme(resolvedTheme === "dark" ? "light" : "dark"))}>Switch to {resolvedTheme === "dark" ? "light" : "dark"} appearance</CommandItem>

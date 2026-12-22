@@ -250,3 +250,12 @@ it("lists each email once, also after Needs you is opened up", () => {
   act(() => root.unmount())
   el.remove()
 })
+
+it("says what was asked in Slack and where, never by an id", () => {
+  const mention = { id: "slack:C1:1", app: "slack", kind: "mention" as const, from: { name: "Nina" }, title: "#offsite", snippet: "@you do we have a headcount yet?", at, draft: "Twelve." }
+  const el = show({ feed: [mention, { ...mention, id: "slack:D1:1", title: "Direct message", snippet: "Got a minute?" }] })
+  expect(el.textContent).toContain("Ninain #offsite")
+  expect(el.textContent).toContain("@you do we have a headcount yet?")
+  expect(el.textContent).toContain("NinaDirect message")
+  expect(el.textContent).toContain("Got a minute?")
+})
