@@ -44,6 +44,13 @@ it("keeps each task's unsent words apart, and gives them back after Code closes"
   expect(v.field("Message").value).toBe("For Other")
 })
 
+it("doesn't mark a task that could only read as a finished change", () => {
+  mount({ threads: [task, { ...task, id: "other", title: "Other", mode: "ask", status: "completed" }] })
+  const row = (name: string) => v.button(name).querySelector("svg.lucide-eye")
+  expect(row("Other, Completed")).not.toBeNull()
+  expect(row("Fix the empty cart total, Completed")).toBeNull()
+})
+
 it("puts words from Chat into a new task without losing what he had written", async () => {
   mount()
   await v.click("New task")

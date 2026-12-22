@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import type { RunSpec } from "../src/protocol.ts";
@@ -19,19 +19,31 @@ export function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", env: { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(cwd, "no-such-config") }, stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-/** A scratch folder, a bare `owner/app` remote with one commit on main, and a stand-in Brain. */
-export async function setUp(t: TestContext) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "remy-runner-")));
+/** A bare repository with one commit on main: a sum that subtracts, and a test that notices. */
+export function makeRemote(root: string, extra: Record<string, string> = {}): string {
   const remote = join(root, "remote.git");
   const seed = join(root, "seed");
   git(root, "init", "--quiet", "--bare", "--initial-branch=main", remote);
   git(root, "init", "--quiet", "--initial-branch=main", seed);
-  writeFileSync(join(seed, "sum.js"), "exports.sum = (a, b) => a - b;\n");
-  writeFileSync(join(seed, "sum.test.js"), 'require("node:test")("adds", () => require("node:assert").equal(require("./sum.js").sum(2, 3), 5));\n');
-  writeFileSync(join(seed, ".gitignore"), "node_modules/\n");
+  for (const [name, text] of Object.entries({
+    "sum.js": "exports.sum = (a, b) => a - b;\n",
+    "sum.test.js": 'require("node:test")("adds", () => require("node:assert").equal(require("./sum.js").sum(2, 3), 5));\n',
+    ".gitignore": "node_modules/\n",
+    ...extra,
+  })) {
+    mkdirSync(dirname(join(seed, name)), { recursive: true });
+    writeFileSync(join(seed, name), text);
+  }
   git(seed, "add", "--all");
   git(seed, "-c", "user.name=Seed", "-c", "user.email=seed@example.invalid", "commit", "--quiet", "-m", "Seed");
   git(seed, "push", "--quiet", remote, "main");
+  return remote;
+}
+
+/** A scratch folder, a bare `owner/app` remote and a stand-in Brain. */
+export async function setUp(t: TestContext) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "remy-runner-")));
+  const remote = makeRemote(root);
   const brain = await new Brain().listen();
   const runners: Runner[] = [];
   t.after(async () => {

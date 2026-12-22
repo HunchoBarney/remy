@@ -19,6 +19,7 @@ import { RemyMark } from "@/components/remy-mark"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { Fresh, StaleLine } from "@/components/stale"
 import { PressRow, RowActions } from "@/components/press-row"
+import { Prose } from "@/components/prose"
 import type { ActivityItem, CalEvent, Task } from "@/bridge/types"
 import { clock as timeOf } from "@/lib/format"
 import { dueText, nextToDos, openTasksOn, undatedCount } from "@/lib/todos"
@@ -108,7 +109,7 @@ function AnswerPeek({ go }: { go: (view: View) => void }) {
         <motion.div key="peek" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.24, ease: [0.23, 1, 0.32, 1] }} className="overflow-hidden">
           <PressRow label="Open chat" onPress={() => go("chat")} className="mt-2 items-center bg-muted/50">
             <RemyMark size={18} blink={false} className="shrink-0" />
-            <div className="min-w-0 flex-1 text-body">{thinking ? <TextShimmer as="span" duration={1.6}>Thinking</TextShimmer> : <p className="line-clamp-2 text-pretty">{last.text}</p>}</div>
+            <div className="min-w-0 flex-1 text-body">{thinking ? <TextShimmer as="span" duration={1.6}>Thinking</TextShimmer> : <div inert className="max-h-[92px] overflow-hidden mask-[linear-gradient(#000_68px,transparent_92px)]"><Prose text={last.markdown ?? last.text} /></div>}</div>
             {!thinking && <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" />}
           </PressRow>
         </motion.div>
