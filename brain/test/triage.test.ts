@@ -57,6 +57,8 @@ test("a bank's fraud check, an exposed key and a trial about to charge him show 
     ["Your trial ends tomorrow — monthly billing starts", "You will be charged $12 a month.", "CATEGORY_PROMOTIONS"],
     ["Your trial ends Friday", "We'll charge the card ending 8120 $144.00. If you want to cancel, go to Settings.", "CATEGORY_PROMOTIONS"],
     ["Your free trial is ending", "Your plan will automatically renew at $9.99/month on January 1."],
+    ["Your free trial ends tomorrow", "Your account will be charged $19.99."],
+    ["Your free trial ends tomorrow", "Your payment method will be charged $12.00 tomorrow.", "CATEGORY_PROMOTIONS"],
     ["Your trial ends tomorrow", "It will automatically convert to a paid subscription."],
     ["Trial reminder", "Your free trial expires tomorrow and you will be billed $12.", "CATEGORY_PROMOTIONS"],
   ] as const) assert.equal(shown(subject, text, ["INBOX", label ?? "CATEGORY_UPDATES"]), true, subject + ": " + text);
@@ -74,6 +76,7 @@ test("a bank's fraud check, an exposed key and a trial about to charge him show 
     ["Your trial ends tomorrow", "If you decide to upgrade, you will be charged $9.", "CATEGORY_PROMOTIONS"],
     ["Your free trial ends tomorrow", "It won't automatically renew.", "CATEGORY_PROMOTIONS"],
     ["Your free trial ends tomorrow", "Your plan does not automatically renew.", "CATEGORY_PROMOTIONS"],
+    ["Your free trial ends tomorrow", "Nothing will be charged.", "CATEGORY_PROMOTIONS"],
     ["Your free trial ends tomorrow", "Your account will automatically convert to the Free plan.", "CATEGORY_PROMOTIONS"],
     ["Fraud alert", "We blocked a suspicious charge. Send us your PIN to release it."],
     ["Payment received", "Thanks. If you spot a suspicious charge on your account, contact support."],

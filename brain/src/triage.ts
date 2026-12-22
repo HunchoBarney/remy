@@ -59,7 +59,7 @@ const states = (sentences: string[], claim: RegExp) => sentences.some((one) => {
 /** Whether a sentence says he will be charged, not that he won't: "it won't automatically renew". */
 const charges = (one: string) => {
   const found = CHARGES.exec(one);
-  return found !== null && !/(?:\b(?:not|never|no longer)|n['’]?t)(?: \w+){0,2} ?$/i.test(one.slice(0, found.index));
+  return found !== null && !/(?:\b(?:not|never|nothing|no longer)|n['’]t)(?: \w+){0,2} ?$/i.test(one.slice(0, found.index));
 };
 
 /** Notices that cost him if he misses them, though they come worded like routine ones. */
