@@ -255,7 +255,7 @@ export function DayTimeline() {
   )
 }
 
-export function Home({ go, preview, ask, decisions, decided, working }: { go: (view: View) => void; preview?: ReactNode; ask?: ReactNode; decisions?: ReactNode; decided?: number; working?: ReactNode }) {
+export function Home({ go, preview, ask, decisions, decided, working, coming }: { go: (view: View) => void; preview?: ReactNode; ask?: ReactNode; decisions?: ReactNode; decided?: number; working?: ReactNode; coming?: boolean }) {
   const { needsConnect, needsEmail, agenda, next, minutes, departure, until } = useDay()
   const compact = useMediaQuery("(max-height: 600px)")
   const reduce = useReducedMotionConfig()
@@ -303,7 +303,7 @@ export function Home({ go, preview, ask, decisions, decided, working }: { go: (v
           <AnswerPeek go={go} />
           <Starters go={go} /></>}
         </div>
-        <HomeStream needsConnect={needsConnect} needsEmail={needsEmail} go={go} limit={compact ? 1 : 2} decisions={decisions} decided={decided} working={working} />
+        <HomeStream needsConnect={needsConnect} needsEmail={needsEmail} go={go} limit={compact ? 1 : 2} decisions={decisions} decided={decided} working={working} coming={coming} />
       </div>
     </div>
   )
