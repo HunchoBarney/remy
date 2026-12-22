@@ -102,12 +102,12 @@ export class Harness {
       read: async (threadId) => {
         const task = this.state.task(threadId) ?? fail("stale", "The code server does not know this thread.");
         const seen = task.watching?.pullRequest;
-        if (seen) return (await this.github(task)).at(seen);
-        const pullRequest = await this.pullRequest(task);
-        // From here on it is this one, even when the branch gets another.
-        const now = this.state.task(threadId);
-        if (pullRequest && now?.watching) this.state.saveTask({ ...now, watching: { ...now.watching, pullRequest: { number: pullRequest.number, url: pullRequest.url } } });
-        return pullRequest;
+        return seen ? (await this.github(task)).at(seen) : this.pullRequest(task);
+      },
+      // From here on it is this one, even when the branch gets another.
+      found: (threadId, { number, url }) => {
+        const task = this.state.task(threadId);
+        if (task?.watching && !task.watching.pullRequest) this.state.saveTask({ ...task, watching: { ...task.watching, pullRequest: { number, url } } });
       },
       changed: (threadId, pullRequest) => this.emit("pr.updated", { threadId, pullRequest }),
       ended: (threadId) => {

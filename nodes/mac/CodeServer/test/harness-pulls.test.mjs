@@ -129,7 +129,10 @@ test("a pull request reads with its checks, review and comments", async () => {
   run.hub.reviews = Array.from({ length: 100 }, (_, i) => said(`r${i}`, i % 2 ? "Older" : "", "10"));
   run.hub.threads = [];
   assert.equal((await run.call("pr.comments")).comments.filter(({ body }) => body === "Recent").length, 150, "older reviews don't push out recent comments");
-  Object.assign(run.hub, { comments: loud, reviews: [] });
+  run.hub.reviews = [];
+  run.hub.threads = Array.from({ length: 151 }, (_, i) => ({ isResolved: false, path: "a.txt", line: null, comments: { nodes: [said(`t${i}`, "Old", "00")] } }));
+  assert.equal(new Set((await run.call("pr.comments")).comments.map(({ id }) => id)).size, 200, "each once, however long the other lists are");
+  Object.assign(run.hub, { comments: loud, threads: [] });
   run.hub.threads = [];
   const long = await run.call("pr.comments");
   assert.ok(Buffer.byteLength(JSON.stringify(long)) < 1024 * 1024);
@@ -236,4 +239,30 @@ test("a watched pull request is told about when it changes, goes on after a rest
   await until(() => events.at(-1).params.pullRequest?.state === "merged", "the merge");
   await until(() => !again.watches.has("task"), "the end of watching");
   assert.equal(again.state.task("task").watching, undefined);
+});
+
+test("watching again follows the branch's pull request of now, whatever an earlier look still brings", async () => {
+  const run = await onHub();
+  await run.pushed();
+  await run.call("pr.open", { title: "First" });
+  await run.call("pr.watch", { autoFix: false });
+  await until(() => run.updates().length === 1, "the first reading");
+  const { api } = run.server;
+  let answer;
+  run.server.api = async (...request) => {
+    const reply = await api(...request);
+    if (request[2].variables?.number === 1 && !answer) await new Promise((done) => (answer = done));
+    return reply;
+  };
+  run.hub.pulls[0].state = "CLOSED";
+  await run.call("github.changed", { host: run.server.host, repository: "someone/thing" });
+  await until(() => answer, "a look at the first one");
+  await run.call("pr.open", { title: "Second" });
+  await run.call("pr.watch", { autoFix: false });
+  await until(() => run.updates().length === 2, "the second one");
+  answer();
+  await new Promise((done) => setTimeout(done, 200));
+  assert.deepEqual(run.updates().map(({ number, state }) => [number, state]), [[1, "open"], [2, "open"]]);
+  assert.ok(run.harness.watches.has("task"));
+  assert.equal(run.harness.state.task("task").watching.pullRequest.number, 2);
 });
