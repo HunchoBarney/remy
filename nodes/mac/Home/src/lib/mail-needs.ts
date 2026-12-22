@@ -21,12 +21,13 @@ export function coming(row: MailRow, now: number) {
   return due >= today && due < today + (PLANS.has(kind!) ? 7 : 21) * DAY
 }
 
-/** What's waiting on him: what's due in the next days, then who he hasn't answered this week, newest first, then what's due later. */
+/** What's waiting on him: what's due in the next days, then who he hasn't answered this week, newest first, then what's due later and this week's other bills, whose day may be past or unknown. */
 export function needsHim(rows: MailRow[], now: number) {
   const dated = rows.filter((row) => coming(row, now)).sort((a, b) => a.sort!.due! - b.sort!.due!)
   const soon = dated.filter((row) => row.sort!.due! < now + 3 * DAY)
   const people = rows.filter((row) => unanswered(row) && row.at > now - 7 * DAY && !soon.includes(row))
-  return { people, dated, all: [...soon, ...people, ...dated.filter((row) => !soon.includes(row) && !people.includes(row))] }
+  const bills = rows.filter((row) => row.sort?.kind === "bill" && important(row) && row.at > now - 7 * DAY)
+  return { people, dated, all: [...new Set([...soon, ...people, ...dated, ...bills])] }
 }
 
 const listed = (names: string[], max: number) => {

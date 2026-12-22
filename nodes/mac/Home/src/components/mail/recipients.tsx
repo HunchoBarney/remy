@@ -32,7 +32,7 @@ export function Recipients({ label, value, onChange, autoFocus, children }: { la
       <label htmlFor={id} className="w-8 shrink-0 pt-[3px] text-small text-muted-foreground">{label}</label>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
         {value.map((email) => (
-          <span key={email} title={email} className={cn("flex h-6 max-w-full items-center gap-1 rounded-full bg-foreground/[0.07] pr-1 pl-2.5 text-small", !isAddress(email) && "text-destructive")}>
+          <span key={email} title={email} className={cn("flex h-6 max-w-full items-center gap-1 rounded-full bg-foreground/[0.07] pr-1 pl-2.5 text-[12px]/[16px]", !isAddress(email) && "text-destructive")}>
             <span className="truncate">{nameOf(email)}</span>
             <button type="button" tabIndex={-1} aria-label={"Remove " + nameOf(email)} onClick={() => onChange(value.filter((one) => one !== email))} className="grid size-4 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"><X className="size-2.5" /></button>
           </span>

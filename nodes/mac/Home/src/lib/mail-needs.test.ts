@@ -18,11 +18,13 @@ test("by the rules alone: what's due soon, then people he hasn't answered, then 
     row("later", "Water Works", { kind: "bill", matters: true, reply: "no", due: now + 9 * DAY }),
     row("soon", "Bay Power", { kind: "bill", matters: true, reply: "no", due: now + 2 * DAY }),
     row("past", "Gas Co", { kind: "bill", matters: true, reply: "no", due: now - 2 * DAY }),
+    row("undated", "Repo Host", { kind: "bill", matters: true, reply: "no" }),
+    row("settled", "Phone Co", { kind: "bill", matters: true, reply: "no", due: now - 20 * DAY }, 30),
     row("far", "Harbor Air", { kind: "travel", matters: true, reply: "no", due: now + 12 * DAY }),
     row("parcel", "Parcel Post", { kind: "delivery", matters: true, reply: "no", due: now + DAY }),
     row("code", "Bank", { kind: "notification", matters: false, reply: "no" }),
   ], now)
-  expect(ids(all)).toEqual(["soon", "maya", "later"])
+  expect(ids(all)).toEqual(["soon", "maya", "later", "past", "undated"])
 })
 
 test("a promotion, a newsletter or a cold pitch never needs him, whatever it's said to be", () => {

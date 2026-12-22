@@ -160,7 +160,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
         <Button size="sm" className="rounded-full pr-1.5 pl-3.5" disabled={!able} onClick={send}>Send <Kbd className="h-4.5 bg-background/20 text-inherit">⌘↩</Kbd></Button>
         {reply ? <RemyLine composer={composer} /> : <span className="flex-1" />}
         {composer.before !== undefined && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => edit({ text: composer.before, before: undefined })}><Undo2 /> Mine</Button>}
-        <span role="status" className={cn("shrink-0 text-meta text-muted-foreground", composer.saved === "failed" && "text-coral")}>{!online ? "Offline" : composer.saved === "failed" ? "Not saved" : composer.touched || composer.saved === undefined ? "" : composer.saved === "saving" ? "Saving" : "Draft saved"}</span>
+        <span role="status" className={cn("shrink-0 text-[11px]/[14px] text-muted-foreground", composer.saved === "failed" && "text-coral")}>{!online ? "Offline" : composer.saved === "failed" ? "Not saved" : composer.touched || composer.saved === undefined ? "" : composer.saved === "saving" ? "Saving" : "Draft saved"}</span>
         {takes && (
           <>
             <input ref={picker} type="file" multiple hidden onChange={(e) => { desk.attach(key, [...e.target.files ?? []]); e.target.value = "" }} />

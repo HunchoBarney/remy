@@ -23,7 +23,7 @@ function Line({ name, title, text, side, warm, detail, onOpen, onPoint }: { name
           <span dir="auto" className="block truncate font-medium">{title}</span>
           <span dir="auto" className="block truncate text-small text-muted-foreground">{text}</span>
         </span>
-        {side && <span className={cn("shrink-0 text-small tabular", warm ? "text-coral" : "text-muted-foreground")}>{side}</span>}
+        {side && <span className={cn("shrink-0 text-[12px]/[16px] tabular", warm ? "text-coral" : "text-muted-foreground")}>{side}</span>}
       </button>
     </li>
   )
