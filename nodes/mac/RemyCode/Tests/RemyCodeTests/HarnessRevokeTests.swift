@@ -218,9 +218,15 @@ func aStartWhoseAnswerIsLostWhileItIsStoppedIsNotSentToTheNextHelper(_ command: 
     life.silence(world.helper, "turn.start")
     try await sessions.run(["type": "send", "folderId": folder, "threadId": task.id, "text": "Second"], turnId: await sessions.snapshot.thread(task.id)?.turnId)
     try await eventually { world.calls("turn.start").count == 2 }
-    try await sessions.run(["type": "stop", "threadId": task.id], turnId: await sessions.snapshot.thread(task.id)?.turnId)
+    world.helper.on("turn.revoke") { helper, id, _ in helper.reply(id, ["stopped": false]) }
+    let turn = await sessions.snapshot.thread(task.id)?.turnId
+    await #expect(throws: CodeError.unconfirmed) { try await sessions.run(["type": "stop", "threadId": task.id], turnId: turn) }
+    #expect(await sessions.snapshot.thread(task.id)?.error == "Stop not confirmed.")
+    #expect(await sessions.snapshot.working.count == 1)
+    world.helper.on("turn.revoke", nil)
+    try await sessions.run(["type": "stop", "threadId": task.id], turnId: turn)
     #expect(world.calls("turn.start").count == 2 && world.calls("thread.stop").isEmpty, "its command names it, so the queue is left alone")
-    #expect(world.calls("turn.revoke").map { $0["commandIds"] as? [String] } == [life.sent("turn.start").suffix(1)])
+    #expect(world.calls("turn.revoke").allSatisfy { $0["commandIds"] as? [String] == life.sent("turn.start").suffix(1) })
     #expect(await sessions.snapshot.thread(task.id)?.status == .interrupted)
     #expect(await sessions.close())
 }
@@ -295,6 +301,25 @@ func aStartWhoseAnswerIsLostWhileItIsStoppedIsNotSentToTheNextHelper(_ command: 
     sending.cancel()
 }
 
+@Test func aTaskWhoseStartWasNeverConfirmedIsForgottenAtTheHelperToo() async throws {
+    let life = try Life(), world = life.world
+    defer { life.trial.remove() }
+    let first = try life.trial.sessions()
+    let folder = try await life.trial.ready(first)
+    life.silence(world.helper, "turn.start")
+    let id = try #require(try await first.run(["type": "send", "folderId": folder, "text": "Fix the cart"]).threads.first?.id)
+    try await eventually { world.calls("turn.start").count == 1 }
+    let second = try life.next(callLimit: .milliseconds(300))
+    world.prepare = { life.silence($0, "turn.start") }
+    try await second.run(["type": "wake"])
+    try await second.until { $0.thread(id)?.status == .failed }
+    #expect(world.calls("turn.revoke").isEmpty)
+    try await second.run(["type": "forget", "threadId": id])
+    #expect(world.calls("turn.revoke").last?["commandIds"] as? [String] == Array(Set(life.sent("turn.start"))))
+    #expect(await second.snapshot.threads.isEmpty && !life.saved.contains("cart"))
+    #expect(await second.close())
+}
+
 // MARK: what isn't sent by itself
 
 @Test func whatCanNotBeSavedIsNotSent() async throws {
@@ -352,6 +377,7 @@ func aStartIsNotSentToAnotherProjectInTheSameFolder(_ restarted: Bool) async thr
             #expect(await later.close())
         }
         #expect(world.calls("turn.start").count == 1)
+        #expect(world.calls("turn.revoke").map { $0["commandIds"] as? [String] } == [life.sent("turn.start")], "should the helper have it after all, it won't run beside the new one")
     } else {
         // It changes while the helper starts for what he just sent.
         world.helper.exitIdle()

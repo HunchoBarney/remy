@@ -132,7 +132,7 @@ extension HarnessSessions {
         guard task.status.active || task.stop.state != .settled || !waiting.isEmpty || !agents.isEmpty else { return nil }
         let commands = revoked(of: id)
         let pressed = Pressed(id: id, number: number, everything: everything, work: task.work, waiting: waiting,
-                              commands: commands, begins: lives[id]?.beginning.map(commands.contains) == true,
+                              commands: commands, begins: commands.contains { command in store.start(command) != nil && lives[id]?.messages.contains { $0.id == command } != true },
                               agents: Dictionary(agents.map { ($0.id, $0.work) }, uniquingKeysWith: { $1 }), before: task.stop)
         snapshot.threads[i].stop = HarnessStop(number: number, work: task.work, turn: task.stop.work == task.work ? task.stop.turn : nil, state: .asked)
         if task.status.active {

@@ -463,7 +463,6 @@ extension HarnessSessions {
             if $0.loaded { $0.append(.user, start.text, at: start.at) }
         }
         lives[id]?.said = [HarnessStep(kind: .user, text: start.text, at: start.at)]
-        lives[id]?.beginning = start.commandId
         lives[id]?.unnamed = true
         lives[id]?.begin = Task {
             var start = start
@@ -475,7 +474,6 @@ extension HarnessSessions {
                     // Only the answer is left of it.
                     answered(start)
                     start.commandId = UUID().uuidString
-                    lives[id]?.beginning = start.commandId
                     try store.put(start)
                     started = try await once(try await call(start), commandId: start.commandId, while: wanted)
                 }

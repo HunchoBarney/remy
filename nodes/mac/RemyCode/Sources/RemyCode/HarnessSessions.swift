@@ -32,8 +32,6 @@ public actor HarnessSessions: CodeServing {
         var turn: String?
         /// The call that starts a turn, until it settles.
         var begin: Task<Void, Never>?
-        /// The command of that call.
-        var beginning: String?
         /// His words in the turn it does now, or did last: the engine's conversation has them only once it began.
         var said: [HarnessStep] = []
         /// When its last turn ended.
@@ -844,7 +842,6 @@ public actor HarnessSessions: CodeServing {
     /// A start settled: tasks that were held back while it was open can be listed now.
     func settled(_ id: String, again: Bool) async {
         lives[id]?.begin = nil
-        lives[id]?.beginning = nil
         if again { relist = true }
         guard relist, !lives.values.contains(where: { $0.begin != nil && $0.thread == nil }) else { return }
         relist = false
