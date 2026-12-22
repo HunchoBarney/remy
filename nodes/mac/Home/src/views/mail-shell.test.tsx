@@ -48,7 +48,7 @@ it("puts Mail in Inbox's place once the brain offers it, with the same shortcut,
 it("still opens Inbox while Mail has its place", async () => {
   const { el, offer } = mount(true)
   offer(["mail.v1"])
-  act(() => { window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "inbox" } })) })
+  await act(async () => { window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "inbox" } })) })
   await vi.waitFor(() => expect(el.textContent).toContain("Inbox is open"))
 })
 
