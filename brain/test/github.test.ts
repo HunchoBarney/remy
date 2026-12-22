@@ -765,6 +765,39 @@ test("his Macs hear every change in what's owed, and never one that isn't so any
   assert.match(f.statuses.at(-1)!.detail!, /10 minutes/);
 });
 
+test("after the home slept, a sign-out reaches every Mac still connected, whatever one of them asked meanwhile", async () => {
+  for (const answer of ["lost", undefined] as Fault[]) {
+    const f = setup();
+    await f.connect();
+    const awake = f.make(), heard = f.statuses.length;
+    f.hub.fault = failing(/\/grant$/, answer);
+    let release!: () => void, reached!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; }), waiting = new Promise<void>((resolve) => { reached = resolve; });
+    f.hub.hold = (path) => { if (!path.endsWith("/grant")) return undefined; reached(); return held; };
+    const gone = awake.disconnect();
+    await waiting;
+    const told = await awake.answer({ type: "github.status", id: "1" }, { node: "n", live: () => true });
+    assert.equal(told.state, "signed_out");
+    release();
+    const last = await gone;
+    assert.deepEqual(f.statuses.slice(heard), [last]);
+  }
+});
+
+test("a removed Mac's token is let go the moment it expires, also when the key is missing", async () => {
+  const f = setup();
+  await f.connect();
+  await f.token();
+  const expires = Number(f.sql.exec("SELECT expires FROM github_tokens").toArray()[0].expires);
+  f.hub.now = expires - MINUTE;
+  const locked = () => setup({ key: "", sql: f.sql, hub: f.hub }).github;
+  await locked().macGone("a".repeat(64));
+  assert.equal(locked().nextSweep(), expires);
+  f.hub.now = expires;
+  await locked().sweep();
+  assert.equal(locked().nextSweep(), undefined);
+});
+
 test("a token owed at GitHub is let go when it expires, also if the server's key is gone for good", async () => {
   const f = setup();
   await f.connect();
@@ -772,11 +805,13 @@ test("a token owed at GitHub is let go when it expires, also if the server's key
   f.hub.fault = failing(/\/token$/, { status: 503 });
   await f.github.macGone("a".repeat(64));
   const locked = setup({ key: "", sql: f.sql, hub: f.hub });
+  const ends = Number(f.sql.exec("SELECT ends FROM github_revoke").toArray()[0].ends);
   for (let tries = 0; tries < 20 && locked.github.nextSweep() !== undefined; tries++) {
     f.hub.now = locked.github.nextSweep()!;
     await locked.github.sweep();
   }
   assert.equal(locked.github.nextSweep(), undefined);
+  assert.equal(f.hub.now, ends, "not hours later, at the next try");
 });
 
 test("a sign-in that came in after GitHub ended the last one is ended too", async () => {

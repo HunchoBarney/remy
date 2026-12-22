@@ -135,8 +135,8 @@ export class GitHubApp {
   /** Changes when he disconnects or a sign-in is being revoked, so one still on its way in is dropped. */
   private cancelled = 0;
   private sweeping?: Promise<void>;
-  /** Every status a Mac may still be showing: the one last pushed, and what's been given in a reply since. */
-  private told = new Set<string>();
+  /** Every status a Mac may still be showing: the one last pushed, and what's been given in a reply since. Unknown until the first push, since Macs stay connected while the home sleeps. */
+  private told?: Set<string>;
   private readonly minting = new Map<string, Promise<Record<string, unknown>>>();
 
   constructor(private readonly deps: GitHubDeps) {
@@ -200,7 +200,7 @@ export class GitHubApp {
   /** The status, for a reply. */
   private given(): GitHubStatus {
     const status = this.status();
-    this.told.add(JSON.stringify(status));
+    this.told?.add(JSON.stringify(status));
     return status;
   }
 
@@ -208,7 +208,7 @@ export class GitHubApp {
   private tell(): void {
     const grant = this.grant();
     if (grant && !grant.ended && !grant.checked) return;
-    if (this.told.size !== 1 || !this.told.has(JSON.stringify(this.status()))) this.changed();
+    if (this.told?.size !== 1 || !this.told.has(JSON.stringify(this.status()))) this.changed();
   }
 
   private stateOf(grant: GrantOpen): GitHubState {
@@ -670,9 +670,9 @@ export class GitHubApp {
 
   /** Moves tokens whose Mac left to what's owed, each in one step. One that can't be read yet stays here until it can, or until it expires. */
   private async oweGone(): Promise<void> {
-    this.sql.exec("DELETE FROM github_tokens WHERE gone > 0 AND expires <= ?", this.now());
     for (;;) {
-      const row = this.sql.exec("UPDATE github_tokens SET gone = ? WHERE id = (SELECT id FROM github_tokens WHERE gone > 0 AND gone <= ? LIMIT 1) RETURNING id, sealed, expires", this.now() + GONE_RETRY_MS, this.now()).toArray()[0];
+      this.sql.exec("DELETE FROM github_tokens WHERE gone > 0 AND expires <= ?", this.now());
+      const row = this.sql.exec("UPDATE github_tokens SET gone = MIN(?, expires) WHERE id = (SELECT id FROM github_tokens WHERE gone > 0 AND gone <= ? LIMIT 1) RETURNING id, sealed, expires", this.now() + GONE_RETRY_MS, this.now()).toArray()[0];
       if (!row) return;
       try {
         const [app, access] = await Promise.all([this.credentials(true), this.vault.open<string>(`token:${row.id}`, String(row.sealed))]);
