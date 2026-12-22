@@ -268,6 +268,7 @@ export class Harness {
       // Whatever changed while this looked is his too.
       const reason = there && !discard ? await keptBecause(this.git, task) : undefined;
       if (reason) return kept(reason.reason, reason.detail);
+      if (there && !isWorktree(task)) return kept("running", "This task's folder was just replaced. Try again.");
       const branchDeleted = await removeWorktree(this.git, task, unmerged);
       if (tip !== undefined) this.state.saveTask({ ...task, tip });
       return { removed: true, branchDeleted };
@@ -417,9 +418,9 @@ export class Harness {
       snapshot?.catch(() => {});
       const fresh = plan.fetch === undefined ? undefined : await this.freshBase(plan, plan.fetch, signal);
       const commit = fresh ?? plan.baseCommit;
-      const task = this.state.tasks.find(({ path }) => path === plan.path);
-      if (task && commit !== task.baseCommit) this.state.saveTask({ ...task, baseCommit: commit });
-      const incomplete = await createWorktree(this.git, { ...plan, commit, signal });
+      const task = this.state.tasks.find(({ path }) => path === plan.path) ?? fail("stale", "This task is gone.");
+      if (commit !== task.baseCommit) this.state.saveTask({ ...task, baseCommit: commit });
+      const incomplete = await createWorktree(this.git, { ...plan, threadId: task.threadId, commit, signal });
       const stale = plan.fetch !== undefined && fresh === undefined ? "The remote couldn't be reached, so this started from the last copy fetched from it." : undefined;
       const notes = [stale, incomplete].filter((note) => note !== undefined).join(" ");
       stage("worktree", "done", notes || undefined);

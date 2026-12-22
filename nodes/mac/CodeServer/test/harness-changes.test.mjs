@@ -476,4 +476,23 @@ test("a task never works in another folder that took its folder's place", async 
   assert.deepEqual(fingerprint(run.folder), his);
   renameSync(`${run.path}-moved`, run.path);
   assert.equal((await run.call("changes.status")).uncommitted, 0);
+
+  // Another worktree of the same repository is his own, even at the task's path and under its name in Git's notes.
+  const mine = join(run.root, "his-other");
+  git(run.folder, "worktree", "add", "-q", "-b", "mine", mine);
+  write(mine, { "draft.txt": "his draft\n" });
+  git(run.folder, "worktree", "move", run.path, `${run.path}-moved`);
+  git(run.folder, "worktree", "move", mine, run.path);
+  assert.equal((await run.refuses("changes.status")).reason, "workspaceMissing");
+  assert.equal((await run.call("workspace.remove", { discard: true })).removed, false);
+  assert.equal(readFileSync(join(run.path, "draft.txt"), "utf8"), "his draft\n");
+  git(run.folder, "worktree", "remove", "--force", run.path);
+  git(run.folder, "worktree", "move", `${run.path}-moved`, run.path);
+  assert.equal((await run.call("changes.status")).uncommitted, 0);
+  git(run.folder, "worktree", "remove", "--force", run.path);
+  git(run.folder, "worktree", "add", "-q", run.path, run.plan.branch);
+  assert.equal((await run.refuses("changes.status")).reason, "workspaceMissing");
+  git(run.folder, "worktree", "remove", "--force", run.path);
+  assert.equal((await run.call("workspace.restore")).path, run.path);
+  assert.equal((await run.call("changes.status")).uncommitted, 0);
 });

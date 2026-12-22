@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { Git, GitError, copyIndex, isWorktree, zeroSplit } from "./git.ts";
+import { Git, GitError, claimWorktree, copyIndex, isLinked, zeroSplit } from "./git.ts";
 import { currentBranch, refuse, type Ignores } from "./projects.ts";
 
 const MAX_UNCOMMITTED_BYTES = 500 * 1024 * 1024;
@@ -135,11 +135,12 @@ const fillSubmodules = async (git: Git, commonDir: string, path: string, signal?
 /** Creates the branch and its worktree. The answer is one sentence when something is incomplete. */
 export const createWorktree = async (
   git: Git,
-  input: Place & { root: string; commonDir: string; commit: string; lfs: boolean; signal?: AbortSignal },
+  input: Place & { threadId: string; root: string; commonDir: string; commit: string; lfs: boolean; signal?: AbortSignal },
 ): Promise<string | undefined> => {
   const signal = input.signal ? { signal: input.signal } : {};
   mkdirSync(dirname(input.path), { recursive: true, mode: 0o700 });
   await git.run(input.root, ["worktree", "add", "--quiet", "--no-checkout", "--no-track", "-b", input.branch, "--", input.path, input.commit], { timeoutMs: 600_000, ...signal });
+  claimWorktree(input);
   return fill(git, input);
 };
 
@@ -178,7 +179,7 @@ export const removeWorktree = async (git: Git, task: Place & { root: string; com
 };
 
 /** Puts back a task's folder from its branch, or from the commit the branch was on. */
-export const restoreWorktree = async (git: Git, task: Place & { root: string; commonDir: string; lfs: boolean }, tip: string): Promise<string | undefined> => {
+export const restoreWorktree = async (git: Git, task: Place & { threadId: string; root: string; commonDir: string; lfs: boolean }, tip: string): Promise<string | undefined> => {
   const shared = ["--git-dir", task.commonDir];
   await forgetWorktree(git, task.commonDir, task.path);
   if (!(await git.ask(task.commonDir, [...shared, "rev-parse", "--verify", "--quiet", `refs/heads/${task.branch}`]))) {
@@ -191,6 +192,7 @@ export const restoreWorktree = async (git: Git, task: Place & { root: string; co
   if (used) return refuse("branchInUse", "This task's branch is open in another folder. Switch that folder to another branch first.");
   mkdirSync(dirname(task.path), { recursive: true, mode: 0o700 });
   await git.run(task.commonDir, [...shared, "worktree", "add", "--quiet", "--no-checkout", "--", task.path, task.branch], { timeoutMs: 600_000 });
+  claimWorktree(task);
   return fill(git, task);
 };
 
@@ -210,10 +212,11 @@ const differing = async (git: Git, path: string, tree: string): Promise<Set<stri
   }
 };
 
-/** Whether someone staged anything: what is in the index must come from the commit or from his copied changes. */
+/** Whether someone staged anything: the index, once there is one, must have each file as in the commit or in his copied changes. */
 const staged = async (git: Git, path: string, trees: readonly string[]): Promise<boolean> => {
+  if (!existsSync(await git.line(path, ["rev-parse", "--path-format=absolute", "--git-path", "index"]))) return false;
   const different = await Promise.all(
-    trees.map(async (tree) => new Set(zeroSplit((await git.run(path, ["diff-index", "--cached", "--name-only", "--no-renames", "--diff-filter=d", "-z", tree, "--"])).text))),
+    trees.map(async (tree) => new Set(zeroSplit((await git.run(path, ["diff-index", "--cached", "--name-only", "--no-renames", "-z", tree, "--"])).text))),
   );
   return [...different[0]!].some((name) => different.every((names) => names.has(name)));
 };
@@ -222,7 +225,7 @@ const staged = async (git: Git, path: string, trees: readonly string[]): Promise
 const untouched = async (git: Git, input: Place & { commonDir: string; commit: string; copied?: string }): Promise<boolean> => {
   const { path, commit, copied } = input;
   if (!existsSync(path)) return true;
-  if (!isWorktree(input)) return existsSync(join(path, ".git")) ? false : readdirSync(path).length === 0;
+  if (!isLinked(input)) return existsSync(join(path, ".git")) ? false : readdirSync(path).length === 0;
   await git.guard(path);
   const at = await Promise.all([git.ask(path, ["rev-parse", "HEAD"]), git.ask(path, ["symbolic-ref", "HEAD"])]);
   if (at[0] !== commit || at[1] !== `refs/heads/${input.branch}`) return false;

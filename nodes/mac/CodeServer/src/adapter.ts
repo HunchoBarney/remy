@@ -777,11 +777,8 @@ export class Adapter {
     harness.update(threadId, { launched: true });
     try {
       await this.call(async (client) => {
-        const projectId = await this.ensureProject(client, turn.cwd);
-        // It may have waited a long time for its place, so its folder is looked at once more.
-        const task = harness.task(threadId);
-        if (task) harness.folder(task);
-        return this.continueThread(client, turn, projectId, modelSelection, text);
+        this.checkFolder(turn);
+        return this.continueThread(client, turn, await this.ensureProject(client, turn.cwd), modelSelection, text);
       }, "Could not start the turn.");
     } catch (error) {
       this.diagnostics.log(`launch failed: ${messageOf(error)}`);
@@ -977,6 +974,12 @@ export class Adapter {
     }
   }
 
+  /** A task may have waited long for its place, so its folder is looked at again right before the engine gets its turn. */
+  private checkFolder(turn: Turn) {
+    const task = this.harness?.task(turn.threadId);
+    if (task) this.harness!.folder(task);
+  }
+
   private async continueThread(
     client: T3Client,
     turn: Turn,
@@ -993,6 +996,7 @@ export class Adapter {
       const task = this.harness?.task(turn.threadId);
       // A task's worktree is there before its thread is.
       if (task && isUnknownThread(error, turn.threadId)) {
+        this.checkFolder(turn);
         await this.launchThread(client, turn, projectId, modelSelection, prompt, task.title);
         return;
       }
@@ -1012,6 +1016,7 @@ export class Adapter {
         }),
       );
     }
+    this.checkFolder(turn);
     await client.call(
       client.rpc["orchestration.dispatchCommand"]({
         type: "message.dispatch",
