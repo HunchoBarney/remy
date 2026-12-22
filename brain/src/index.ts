@@ -1020,8 +1020,8 @@ export class PhoneLine extends DurableObject<Env> {
     return this.line.stopCalls(which);
   }
 
-  async outcome(never: string[], which: CallStop): Promise<Left> {
-    return this.line.outcome(never, which);
+  async outcome(never: string[], which: CallStop, all?: string[]): Promise<Left> {
+    return this.line.outcome(never, which, all);
   }
 
   async hold(by: string): Promise<void> {
@@ -2580,10 +2580,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     let left: Left | undefined;
     const calls = await (async () => {
       const line = this.phoneLine(), stopped = await line?.stopCalls({ later: false, ...which }) ?? [];
-      if (line && !stopped.length && which.never?.length) left = await line.outcome(which.never, which);
+      if (line && !stopped.length) left = await this.leftOf(line, which, which.never ?? []);
       return stopped;
     })().catch(() => undefined);
-    if (left) return [left.never && "Okay, I won't make that call.", left.going && `My call to ${left.going} is still on. If you mean that one, say "Don't call ${left.going}" or press Cancel or Hang up on it.`].filter(Boolean).join(" ");
+    if (left && !calls?.length) return [left.never && "Okay, I won't make that call.", left.going && `My call to ${left.going} is still on. If you mean that one, say "Don't call ${left.going}" or press Cancel or Hang up on it.`,
+      left.yet && `I may still make a call for “${left.yet}”. If you mean that one, press Stop on it.`].filter(Boolean).join(" ");
     if (!calls) return "I couldn't reach the phone line, so a call may still be going. Press Hang up on it.";
     const clock = (at: number) => new Date(at).toLocaleString("en-US", { timeZone: timeZoneOf(timeZone) ?? "America/Los_Angeles", weekday: "short", hour: "numeric", minute: "2-digit" });
     return calls.map(({ who, dialed, at, unsure }) => at ? `I won't call you ${clock(at)}.` : unsure ? `I'm still trying to hang up the call to ${who}.` : dialed ? `I hung up the call to ${who}.` : `I won't call ${who}.`).join(" ");
@@ -2591,11 +2592,24 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** The requests still being worked on, in Chat and in threads, that ask for a call `which` covers. */
   private yetToCall(which: CallStop): string[] {
-    const chat = [...this.runs.values()].filter((run) => leadsToCall(run.request, which)).map((run) => run.id);
+    return this.askedToCall(which).map(({ id }) => id);
+  }
+
+  /** What is left after a stop that ended no call. */
+  private async leftOf(line: NonNullable<ReturnType<Home["phoneLine"]>>, which: CallStop, never: string[]): Promise<Left | undefined> {
+    if (!never.length && which.who === undefined) return undefined;
+    const all = which.who === undefined ? [] : this.askedToCall({});
+    const left = await line.outcome(never, which, all.map(({ id }) => id));
+    const yet = all.find(({ id }) => id === left.yet)?.text;
+    return { ...left, yet: yet && (yet.length > 100 ? `${yet.slice(0, 99).trimEnd()}…` : yet) };
+  }
+
+  private askedToCall(which: CallStop): { id: string; text: string }[] {
+    const chat = [...this.runs.values()].filter((run) => leadsToCall(run.request, which)).map((run) => ({ id: run.id, text: run.request }));
     if (!this.hasCore()) return chat;
     const { store, work } = this.core();
     // Only the message that asks for it: another call the same work was asked for goes on.
-    return [...chat, ...work.activeRuns().flatMap((run) => [store.body(run.id) ?? "", ...this.wroteTo(run)].flatMap((text, n) => leadsToCall(text, which) ? [`${run.id}:${n}`] : []))];
+    return [...chat, ...work.activeRuns().flatMap((run) => [store.body(run.id) ?? "", ...this.wroteTo(run)].flatMap((text, n) => leadsToCall(text, which) ? [{ id: `${run.id}:${n}`, text }] : []))];
   }
 
   /** What he added to `run` after he asked for it. */
@@ -4514,7 +4528,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       callHim: async (brief, at) => Date.now() - asked.at < ASKED_MS ? line.callHim(brief, at, request) : { refused: "He asked for that too long ago. He has to ask again." },
       stop: async () => { await line.stopCalls({ request }); },
       // Only the last thing he wrote, so a correction takes an earlier "stop" back.
-      ...(stop ? { stopAsked: async () => { const never = this.yetToCall(stop), stopped = await line.stopCalls({ ...stop, never }); return { stopped, ...(stopped.length || !never.length ? { never: false } : await line.outcome(never, stop)) }; } } : {}),
+      ...(stop ? { stopAsked: async () => { const never = this.yetToCall(stop), stopped = await line.stopCalls({ ...stop, never }); return { stopped, never: false, ...(stopped.length ? {} : await this.leftOf(line, stop, never)) }; } } : {}),
     };
     return callTools(turn.calls, turn).filter(({ name }) => name !== "call_him" || !turn.tapOnly);
   }

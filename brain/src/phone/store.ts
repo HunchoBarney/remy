@@ -98,8 +98,8 @@ export interface CallStop { who?: string; later?: boolean; mine?: boolean }
 export interface CallStops extends CallStop { request?: string; undialed?: boolean; never?: string[] }
 /** A call that was stopped. `at`: one to him that was set for then. `unsure`: the phone company hasn't confirmed it yet, and is told again. */
 export interface Stopped { who: string; dialed: boolean; at?: number; unsure?: true }
-/** What became of requests he told Remy not to call for. `never`: one can't make a call any more. `going`: who a call that one already made is to, under a name that isn't the one he said. */
-export interface Left { never: boolean; going?: string }
+/** What there is when a stop ended no call. `never`: a request it covers can't make a call any more. `going`: who a call that is still on is to. `yet`: a request that may still make one. */
+export interface Left { never: boolean; going?: string; yet?: string }
 
 export interface Line { who: "remy" | "you" | "them" | "note"; text: string; at: number }
 export interface PhoneRequest { id: string; call: string; prompt: string; app?: string; kind: "send" | "delete" | "pay" | "other"; expires_at: number }

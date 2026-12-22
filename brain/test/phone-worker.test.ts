@@ -160,7 +160,7 @@ test("words about calls in Chat never stop other work, nor the answer whose call
   let going = 0;
   const never: string[] = [];
   (it.home as any).phoneLine = () => ({
-    outcome: async () => ({ never: true }),
+    outcome: async (blocked: string[]) => ({ never: blocked.length > 0 }),
     propose: async () => { going++; return { call: { id: "c1", state: "starting", who: "Main Street Hardware", number: "+14157362150", purpose: "ask" } }; },
     message: async () => ({}),
     stopCalls: async ({ who, mine, request, never: blocked = [] }: { who?: string; mine?: boolean; request?: string; never?: string[] }) => { never.push(...blocked); if (!going || who || mine || (request && request !== "call")) return []; going = 0; return [{ who: "Main Street Hardware", dialed: true }]; },

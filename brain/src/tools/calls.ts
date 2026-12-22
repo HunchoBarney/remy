@@ -1,6 +1,6 @@
 import { tool, type Tool } from "@openai/agents";
 import type { Turn } from "../agent.ts";
-import { namesCall, shown, wordsOf } from "../phone/numbers.ts";
+import { KIND, namesCall, onlyKind, shown, wordsOf } from "../phone/numbers.ts";
 import type { Errand } from "../phone/line.ts";
 import type { Call, CallStop, Left, Stopped } from "../phone/store.ts";
 
@@ -35,13 +35,15 @@ const PLAIN = new Set("this that these those the them him her it a an any my our
 const own = (request: string) => request.replace(/https?:\/\/\S+/g, " ").replace(/"[^"]*"|“[^”]*”/g, " ");
 
 const names = (value: string) => wordsOf(value).filter((word) => !PLAIN.has(word));
-/** The words that say who he asks Remy to call now, none when they only point; undefined when he doesn't. */
-function callee(request: string): string[] | undefined {
+/** What he calls who he asks Remy to call now; undefined when he doesn't. */
+function target(request: string): string | undefined {
   const said = own(request);
   const found = REFUSED.test(said) ? null : COMMAND.exec(said);
   if (!found || NOTED.test(said.slice(0, found.index)) || LATER.test((found[1] ?? found[2]).trim())) return;
-  return names((found[1] ?? found[2]).trim().split(TARGET_END)[0]);
+  return (found[1] ?? found[2]).trim().split(TARGET_END)[0];
 }
+/** The words of it that say who, none when they only point. */
+const callee = (request: string): string[] | undefined => { const said = target(request); return said === undefined ? undefined : names(said); };
 
 /**
  * Whether his own words ask for this one call now, so it can go ahead once he has seen it. Anything else, such as a
@@ -73,14 +75,15 @@ export function asksToBeCalled(request: string): boolean {
 
 /** What he called who Remy calls, if those words are his. */
 export function calledAs(wrote: string[], said: string | undefined): string | undefined {
-  const words = names(said ?? "");
-  return words.length && wrote.some((text) => ` ${wordsOf(own(text)).join(" ")} `.includes(` ${wordsOf(said!).join(" ")} `)) ? said : undefined;
+  const says = wordsOf(said ?? "").some((word) => !PLAIN.has(word) || KIND.has(word));
+  return says && wrote.some((text) => ` ${wordsOf(own(text)).join(" ")} `.includes(` ${wordsOf(said!).join(" ")} `)) ? said : undefined;
 }
 /** Whether `request`, still being worked on, asks for a call that `stop` covers. */
 export function leadsToCall(request: string, { who, mine, later }: CallStop): boolean {
   if ((mine || later) && asksToBeCalled(request)) return true;
   const named = mine ? undefined : callee(request);
   if (!named) return false;
+  if (who !== undefined && onlyKind(who)) return namesCall(target(request)!, who);
   return who === undefined || (named.length > 0 && namesCall(who, named.join(" ")) && namesCall(named.join(" "), names(who).join(" ")));
 }
 
@@ -149,10 +152,10 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
       parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
       strict: true,
       execute: async () => {
-        const { stopped, never, going } = await calls.stopAsked!();
+        const { stopped, never, going, yet } = await calls.stopAsked!();
         const list = (unsure: boolean) => stopped.filter((one) => (one.unsure === true) === unsure).map(({ who, at }) => (at ? `the call to him at ${new Date(at).toISOString()}` : `the call to ${who === "you" ? "him" : who}`)).join(", ");
         return [list(false) && `Stopped: ${list(false)}.`, list(true) && `Not confirmed yet: ${list(true)}. It may go on for up to a minute while Remy keeps trying, so tell him he can hang up himself.`].filter(Boolean).join(" ")
-          || [never && "Remy won't make that call.", going && `The call to ${going} is still on. Ask if that's the one he means: he can press Cancel or Hang up on it.`].filter(Boolean).join(" ") || "There was no call to stop.";
+          || [never && "Remy won't make that call.", going && `The call to ${going} is still on. Ask if that's the one he means: he can press Cancel or Hang up on it.`, yet && `Remy may still make a call for this: "${yet}". Ask if that's the one he means: he can press Stop on it.`].filter(Boolean).join(" ") || "There was no call to stop.";
       },
     })] : []),
   ];

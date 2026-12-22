@@ -204,7 +204,7 @@ const HANG_UP = /^hang\s+up(?:\s+(?:the|that|this)\s+(?:phone|(?:phone\s+)?call)
 const END_CALL = /^(?:stop|cancel|end|kill|abort|drop)\s+((?:(?:the|that|this|your|all)\s+)*(?:phone\s+)?calls?)(?:\s+to\s+(.+?))?(?:\s+(?:right\s+)?now)?$/i;
 /** "Don't call me now" and "don't call them today" say when, so they aren't these. */
 const NO_CALL = /^(?:(?:stop|quit)\s+calling|(?:don['’]?t|do\s+not|no\s+need\s+to)\s+(?:call|phone|ring|dial)(?=\s))(?:\s+(.+?)(?:\s+(?:again|any\s?more))?)?$/i;
-const ANYONE = /^(?:them|him|her|(?:the|that|this)\s+(?:store|shop|place|restaurant|business))$/i;
+const ANYONE = /^(?:them|him|her)$/i;
 const BEFORE = /^(?:ok(?:ay)?|hey|remy|please|wait|actually|just|never\s?mind)(?:\s+|$)/i;
 const AFTER = /(?:^|\s+)(?:please|thanks|thank\s+you|remy)$/i;
 const bare = (text: string, courtesy: RegExp): string => { const less = text.replace(courtesy, ""); return less === text ? text : bare(less, courtesy); };

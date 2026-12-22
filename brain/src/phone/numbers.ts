@@ -89,10 +89,14 @@ export function decentHour(number: string, at: number, timeZone: string): boolea
 
 /** The words of a name, to tell whether two name the same place. */
 export const wordsOf = (text: string): string[] => text.toLowerCase().replace(/['’]s\b/g, "").replace(/['’]/g, "").match(/[\p{L}\p{N}]+/gu) ?? [];
-/** Words for what a place is, which its listed name often leaves out. */
-const KIND = new Set("store shop restaurant business company office place location".split(" "));
+/** Words for what a place is, which its listed name often leaves out. The first ones fit any business. */
+const ANY_PLACE = ["store", "shop", "place", "business", "company", "location"];
+export const KIND = new Set([...ANY_PLACE, "restaurant", "office"]);
+const nameless = (said: string) => wordsOf(said.replace(/^(?:the|that|this)\s+/i, ""));
+/** Whether he only said what the place is: "the store". `any`: with a word that fits every business. */
+export const onlyKind = (said: string, any = false): boolean => { const asked = nameless(said); return asked.length > 0 && asked.every((word) => (any ? ANY_PLACE.includes(word) : KIND.has(word))); };
 /** Whether every word he used for a call is in the name it has. `loosely`: but for a word like "store". */
 export const namesCall = (name: string, said: string, loosely = false): boolean => {
-  const asked = wordsOf(said.replace(/^(?:the|that|this)\s+/i, "")).filter((word) => !loosely || !KIND.has(word));
+  const asked = nameless(said).filter((word) => !loosely || !KIND.has(word));
   return asked.length > 0 && asked.every((word) => wordsOf(name).includes(word));
 };

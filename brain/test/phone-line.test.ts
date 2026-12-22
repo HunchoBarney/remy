@@ -551,6 +551,7 @@ test("stopping a call while Twilio is still placing it hangs it up", async (t) =
   await until(() => placed);
   await world.line.message({ type: "phone.call.stop", id: "x", call: call.id });
   assert.deepEqual(ended, []);
+  assert.deepEqual(await world.line.stopCalls({ who: "Main Street Hardware" }), [{ who: call.who, dialed: true, unsure: true }], "Twilio hasn't said which call to hang up yet");
   placed!(sid);
   await until(() => ended.length);
   assert.deepEqual(ended, [sid]);

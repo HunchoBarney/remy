@@ -1,4 +1,4 @@
-import { clockMinute, decentHour, dialable, namesCall, quietAt, shown, usNumber } from "./numbers.ts";
+import { clockMinute, decentHour, dialable, namesCall, onlyKind, quietAt, shown, usNumber } from "./numbers.ts";
 import { checkPin, Gate, hashPin, PIN, TRIES_PER_CALL, weakPin } from "./gate.ts";
 import { PIN_TONE, RIGHT_TONE, WRONG_TONE } from "./audio.ts";
 import { OPEN, type Call, type CallStop, type CallStops, type Left, type Line as Said, type Outcome, type PhoneRequest, PhoneStore, type Row, type Settings, shownCall, type Stopped } from "./store.ts";
@@ -115,7 +115,7 @@ export class Line {
   private readonly questions = new Map<string, { call: string; delegation: string; timer: ReturnType<typeof setTimeout> }>();
   private readonly dialing = new Map<string, ReturnType<typeof setTimeout>>();
   /** Calls whose number is being looked up, which a stop reaches before there is a row for them. */
-  private readonly looking = new Set<{ who: string; called?: string; request?: string; stopped?: boolean; held?: boolean }>();
+  private readonly looking = new Set<{ kind: Errand["kind"]; who: string; called?: string; request?: string; stopped?: boolean; held?: boolean }>();
   /** Calls being written up now. */
   private readonly writing = new Set<string>();
   /** Calls waiting for a window to say it shows them. */
@@ -649,7 +649,7 @@ export class Line {
     const { number } = target;
     const key = errand.request && `call:${errand.request}`;
     const called = text(errand.called, 120) || undefined;
-    const lookup: { who: string; called?: string; request?: string; stopped?: boolean; held?: boolean } = { who, called, request: errand.request };
+    const lookup: { kind: Errand["kind"]; who: string; called?: string; request?: string; stopped?: boolean; held?: boolean } = { kind: errand.kind, who, called, request: errand.request };
     const check = (daily?: number) => {
       if (era !== this.era) refuse("The phone was reset.");
       if (lookup.stopped) refuse("He stopped it before it dialed.");
@@ -792,50 +792,60 @@ export class Line {
     await this.place(row, twiml(pause(1), say(opening), this.join(row)), seconds);
   }
 
-  private async stop(row: Row): Promise<void> {
-    if (row.state === "asking" || row.state === "starting") return void this.cancel(row);
+  /** Whether the call is known to be over. One Twilio is still placing has no id to hang up yet: `place` does it. */
+  private async stop(row: Row): Promise<boolean> {
+    if (row.state === "asking" || row.state === "starting") {
+      this.cancel(row);
+      return true;
+    }
     const call = this.active.get(row.id);
     if (call) this.finish(call, {});
-    if (!OPEN.includes(row.state)) return;
+    if (!OPEN.includes(row.state)) return true;
     this.update(row.id, (now) => {
       now.inner.stopped = true;
       now.inner.ticket = undefined;
       if (row.state === "dialing") now.summary = "You stopped this call before anyone answered.";
     });
-    if (row.inner.sid) await this.deps.twilio.end(row.inner.sid);
+    if (!row.inner.sid) return false;
+    await this.deps.twilio.end(row.inner.sid);
+    return true;
   }
 
   /** Stops every call for him to someone else, dialed or not, or those `CallStops` says, and says who they were to. One Twilio can't be told about now is `unsure` and ended by `tick`. */
   async stopCalls({ request, undialed, later, who, mine, never = [] }: CallStops = {}): Promise<Stopped[]> {
     const only = request ? this.store.made(`call:${request}`) : [], him = request ? this.store.made(`him:${request}`) : [];
-    const now = this.now();
+    const now = this.now(), from = never.flatMap((one) => this.store.made(`call:${one}`));
     if (request) for (const kind of ["call", "him"]) this.store.askOnce(`${kind}:${request}`, "", now);
     for (const one of never) for (const kind of mine ? ["him"] : later ? ["call", "him"] : ["call"]) this.store.askOnce(`${kind}:${one}`, "", now);
     const going = [...this.store.waiting(), ...(undialed ? [] : this.store.open())];
-    const named = (loosely: boolean) => (name: string, called?: string) => who === undefined || namesCall(name, who, loosely) || (called !== undefined && namesCall(called, who, loosely));
-    const exactly = named(false);
-    const found = [...this.looking].some((one) => exactly(one.who, one.called)) || going.some((row) => row.kind !== "you" && exactly(row.who, row.inner.called));
-    const his = mine ? () => false : named(!found);
-    const looked = [...this.looking].filter((one) => !one.stopped && his(one.who, one.called) && (!request || within(request, one.request)));
+    const errands = [...[...this.looking].map((one) => ({ ...one, one: one as object, asked: never.some((by) => within(by, one.request)) })),
+      ...going.flatMap((row) => (row.kind === "you" ? [] : [{ kind: row.kind, who: row.who, called: row.inner.called, one: row as object, asked: from.includes(row.id) }]))];
+    const named = (loosely: boolean) => errands.filter((one) => (!loosely || one.kind === "business") && [one.who, one.called].some((name) => name !== undefined && namesCall(name, who!, loosely)));
+    // "The store" is the one a request for a store called, or any business when no request says so.
+    const place = () => errands.filter((one) => one.kind === "business" && (never.length ? one.asked && onlyKind(who!) : onlyKind(who!, true)));
+    const covered = new Set((mine ? [] : who === undefined ? errands : [named(false), named(true), place()].find((some) => some.length) ?? []).map(({ one }) => one));
+    const looked = [...this.looking].filter((one) => !one.stopped && covered.has(one) && (!request || within(request, one.request)));
     for (const one of looked) {
       one.stopped = true;
       if (one.request) this.store.askOnce(`call:${one.request}`, "", now);
     }
-    const rows = going.filter((row) => row.kind === "you" ? row.state === "dialing" && (later || him.includes(row.id)) : his(row.who, row.inner.called) && (!request || only.includes(row.id)));
+    const rows = going.filter((row) => row.kind === "you" ? row.state === "dialing" && (later || him.includes(row.id)) : covered.has(row) && (!request || only.includes(row.id)));
     const rings = later || request ? this.store.dropRings(request && `him:${request}`) : [];
-    const stopped = await Promise.all(rows.map((row) => this.stop(row).then(() => ({}), () => {
+    const stopped = await Promise.all(rows.map((row) => this.stop(row).then((over) => (over ? {} : { unsure: true as const }), () => {
       this.log("phone_stop_failed");
       return { unsure: true as const };
     })));
     return [...looked.map(({ who }) => ({ who, dialed: false })), ...rows.map(({ kind, who, state }, n) => ({ who: kind === "you" ? "you" : who, dialed: OPEN.includes(state), ...stopped[n] })), ...rings.map((at) => ({ who: "you", dialed: false, at }))];
   }
 
-  /** What became of the requests a stop named with `never`, so nobody says a call won't happen while it can. */
-  outcome(never: string[], { mine, later }: CallStop): Left {
+  /** What there is after a stop that ended no call, so nobody says one is off while it can go on. `never`: the requests it covers. `all`: every request for a call that is still being worked on. */
+  outcome(never: string[], { who, mine, later }: CallStop, all: string[] = []): Left {
     const made = never.flatMap((one) => (mine ? ["him"] : later ? ["call", "him"] : ["call"]).map((kind) => this.store.asked(`${kind}:${one}`)));
-    const rows = made.flatMap((id) => { const row = id ? this.store.get(id) : undefined; return row ? [row] : []; });
-    const going = rows.find((row) => row.kind !== "you" && ["asking", "starting", ...OPEN].includes(row.state))?.who;
-    return { never: made.includes("") || rows.some((row) => row.state === "cancelled"), ...(going ? { going } : {}) };
+    const going = [...this.store.waiting(), ...this.store.open()].filter((row) => row.kind !== "you");
+    const off = made.some((id) => id === "" || (id !== undefined && this.store.get(id)?.state === "cancelled"));
+    const on = going.find((row) => made.includes(row.id)) ?? (who !== undefined && (!off || onlyKind(who)) ? going[0] : undefined);
+    const yet = who === undefined || off || on ? undefined : all.find((one) => this.store.asked(`call:${one}`) === undefined);
+    return { never: off, ...(on ? { going: on.who } : {}), ...(yet ? { yet } : {}) };
   }
 
   /** A call as the shared record keeps it, with what was said once it's written up. */

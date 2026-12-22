@@ -15,22 +15,22 @@ const NOON = (() => { const off = new Date().getUTCHours() - 12; return off === 
 function phone(t: Parameters<typeof lab>[0], answer: Parameters<typeof lab>[1] = () => say("ok")) {
   const it = lab(t, answer);
   const placed: string[] = [], ended: string[] = [];
-  let missed: "quiet" | boolean = false, kind = "tollFree", looking: Promise<void> | undefined, jammed = false;
+  let missed: "quiet" | boolean = false, kind = "tollFree", looking: Promise<void> | undefined, placing: Promise<void> | undefined, jammed = false;
   const line = new Line({
     sql: memorySql(), account: ACCOUNT, base: "https://brain.test", secret: "server secret",
-    twilio: { place: async () => { placed.push("CA" + String(placed.length + 1).padStart(32, "f")); return placed.at(-1)!; }, end: async (sid) => { if (jammed) throw new Error("Twilio away"); ended.push(sid); }, call: async () => undefined, lineType: async () => { await looking; return kind; } },
+    twilio: { place: async () => { await placing; placed.push("CA" + String(placed.length + 1).padStart(32, "f")); return placed.at(-1)!; }, end: async (sid) => { if (jammed) throw new Error("Twilio away"); ended.push(sid); }, call: async () => undefined, lineType: async () => { await looking; return kind; } },
     live: async () => { throw new Error("not here"); }, remy: async () => { throw new Error("not here"); },
     home: { context: async () => ({ talk: [] }), show: async () => {}, call: async (call, lines) => { if (missed === true) throw new Error("home away"); if (!missed) await it.home.phoneCall(call, lines); }, consent: async () => undefined, away: async () => false, gone: async (id) => { if (missed) throw new Error("home away"); return it.home.phoneGone(id); } },
     next: async () => ({ do: "wait" }), report: async () => ({ summary: "They have two chargers at $79.", follow_ups: ["Pick one up before 6"] }), alarm: () => {}, wait: (work) => void work.catch(() => {}), log: () => {},
   });
   line.store.set({ owner_number: HIM, callback_number: HIM, owner_name: "Sam Rivera", calls_for_you: true, time_zone: NOON });
   const plug = () => { it.home.phoneLine = () => ({ message: (message: any) => line.message(message), look: async (id: string) => line.look(id),
-    propose: async (errand: Errand) => line.propose(errand).then((call) => ({ call }), (error) => ({ refused: String(error.message) })), stopCalls: (which: object) => line.stopCalls(which), hold: async (by: string) => line.hold(by), outcome: async (never: string[], which: object) => line.outcome(never, which),
+    propose: async (errand: Errand) => line.propose(errand).then((call) => ({ call }), (error) => ({ refused: String(error.message) })), stopCalls: (which: object) => line.stopCalls(which), hold: async (by: string) => line.hold(by), outcome: async (never: string[], which: object, all?: string[]) => line.outcome(never, which, all),
     callHim: async (brief: string, at?: number, request?: string) => { try { if (at === undefined) await line.callHim(brief, true, request && `him:${request}`); else line.ringAt(at, brief, request && `him:${request}`); return {}; } catch (error) { return { refused: String((error as Error).message) }; } } }); };
   plug();
   const runs = (thread: string) => it.list("run", { thread });
   return {
-    it, line, placed, ended, runs, miss: (on: "quiet" | boolean) => { missed = on; }, stuck: (on: boolean) => { jammed = on; }, slow: (until: Promise<void>) => { looking = until; }, dials: (next: string) => { kind = next; }, restart: () => { it.restart(); plug(); },
+    it, line, placed, ended, runs, miss: (on: "quiet" | boolean) => { missed = on; }, stuck: (on: boolean) => { jammed = on; }, slow: (until: Promise<void>) => { looking = until; }, dials: (next: string) => { kind = next; }, placing: (until: Promise<void>) => { placing = until; }, restart: () => { it.restart(); plug(); },
     async called(errand = ERRAND) {
       const call = await line.propose(errand);
       await it.until(() => it.list("thread").some(({ id }) => id === `thr_call_${call.id}`), "the call's thread");
@@ -607,6 +607,57 @@ test("a request whose call has another name than he now says isn't promised to b
     assert.match(told, /call to Walgreens is still on/, where);
     assert.doesNotMatch(told, /won't make that call/);
     assert.equal(line.store.waiting().length, 1);
+    it.close();
+  }
+});
+
+test("\"the store\" or \"the restaurant\" is the one he asked for in those words, and never someone else's call", async (t) => {
+  for (const where of ["Chat", "a thread"]) for (const [asks, going, kind, says, stops, told] of [
+    ["Call the restaurant and ask if it's open", "Main Street Hardware", "business", "the restaurant", false, /won't make that call/],
+    ["Call the store and ask if it's open", "Linda Kang", "contact", "the store", false, /won't make that call/],
+    ["Call the store and ask if it's open", "Main Street Hardware", "business", "the store", false, /won't make that call.*Main Street Hardware is still on/],
+    [undefined, "Main Street Hardware", "business", "the store", true, /Main Street Hardware/],
+    [undefined, "Linda Kang", "contact", "the store", false, /Linda Kang is still on/],
+    [undefined, "Main Street Hardware", "business", "Mom", false, /Main Street Hardware is still on/],
+    ["Call Main Street Hardware and ask if it's open", undefined, "business", "the restaurant", false, /may still make a call for (?:this: )?.Call Main Street Hardware/],
+  ] as const) {
+    const name = `${where}: ${asks} / ${going} / ${says}`, held = gate();
+    const { it, line } = phone(t, stopsOr(async () => { await held.until; return say("ok"); }));
+    const ws = await it.open();
+    const call = going && await line.propose({ ...ERRAND, who: going, kind, asked: false });
+    if (asks) {
+      await it.change({ op: "thread.create", text: asks });
+      await it.until(() => it.asks.length === 1, "Remy to think");
+    }
+    assert.match(await tell(it, ws, where, `Don't call ${says}`), told, name);
+    if (call) assert.equal(line.store.get(call.id)!.state, stops ? "cancelled" : "asking", name);
+    held.go();
+    it.close();
+  }
+  const { it, line, dials } = phone(t, stopsOr(callThem));
+  dials("landline");
+  const ws = await it.open();
+  await it.change({ op: "thread.create", text: "Call the store and see if they have a charger" });
+  await it.until(() => line.store.waiting().length === 1, "the call");
+  assert.match(await tell(it, ws, "Chat", "Don't call the store"), /won't call Main Street Hardware/);
+});
+
+test("a hang-up is confirmed only once Twilio has the call to hang up", async (t) => {
+  for (const where of ["Chat", "a thread"]) for (const words of ["Hang up", "Don't call me"]) {
+    const { it, line, placing, placed, ended } = phone(t, (ask) => (ask.input.at(-1)!.type === "function_call_output" ? say(`Remy: ${last(ask.input)}`) : use("stop_calls", {})));
+    line.store.set({ pin: { salt: "s", hash: "h" } as never });
+    const ws = await it.open(), held = gate();
+    placing(held.until);
+    if (words === "Hang up") {
+      const { id, action } = await line.propose(ERRAND).then((call) => line.store.get(call.id)!);
+      void line.message({ type: "phone.call.answer", id: "a", call: id, yes: true, action });
+    } else void line.callHim("Hi", true);
+    await it.until(() => line.store.open().length === 1, "the call to dial");
+    assert.match(await tell(it, ws, where, words), /still trying to hang up|Not confirmed yet/, `${where}: ${words}`);
+    assert.deepEqual(ended, []);
+    held.go();
+    await it.until(() => ended.length === 1, "the hang-up");
+    assert.deepEqual(ended, placed);
     it.close();
   }
 });
