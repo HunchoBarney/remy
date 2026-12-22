@@ -1,4 +1,4 @@
-import type { CoreAlert, CoreChange, CoreEvent, CoreInbound, CoreKind, CoreObjects, CoreOutbound, CoreQuery, Request, Run } from "../core-contract.ts";
+import type { Agent, CoreAlert, CoreChange, CoreEvent, CoreInbound, CoreKind, CoreObjects, CoreOutbound, CoreQuery, Request, Run } from "../core-contract.ts";
 import type { Sql } from "../memory.ts";
 import { Agents, type Body } from "./agents.ts";
 import { apply, inbound } from "./commands.ts";
@@ -47,6 +47,8 @@ export class Core {
   private flushed = 0;
   /** Hears each change once it is saved, for the record of what was done (src/did.ts). */
   heard?: (changed: Changed) => void;
+  /** An agent made a bot (tools/work.ts). */
+  made?: (by: Agent, bot: string, run?: Run) => void;
 
   /** `before`: what to bring up to date before anything runs. */
   constructor(sql: Sql, transaction: <T>(work: () => T) => T, private readonly windows: () => Iterable<Window>, readonly devices: Devices, clock?: () => number, body?: Body, before?: (work: Work) => void) {
