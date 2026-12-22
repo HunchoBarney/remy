@@ -217,3 +217,24 @@ test("Remy's help goes through the home's own model route, and a phone with no p
   assert.deepEqual([answer.type, answer.summary], ["mail.help", "Lunch at noon."]);
   assert.deepEqual([bodies.length, bodies[0].store, bodies[0].tools], [1, false, undefined]);
 });
+
+for (const sends of [true, false]) {
+  test(sends ? "a reply sent from Mail stops Home waiting on that email, with no read of Gmail" : "a reply from Mail that didn't send leaves its email waiting on Home", async (t) => {
+    const { composio, mine, say, sent, settle } = brain(t);
+    mine.add({ id: "a1", thread: "a", from: "Priya <priya@acme.example>", subject: "Deck", text: "Can you send me the deck?", at: Date.now() - 3_600_000, labels: ["INBOX", "UNREAD"] });
+    const rows = (answer: any) => answer.mail.map((row: any) => [row.title, row.matters, row.dealt]);
+    const [first] = (await say({ type: "feed.get", id: "1", mail: true })).filter((answer) => answer.type === "feed" && answer.id === "1");
+    assert.deepEqual(rows(first), [["Deck", true, undefined]]);
+    if (!sends) composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 400 } : undefined;
+    composio.calls.length = 0;
+    const from = sent.length;
+    await say({ type: "mail.send", id: "2", compose: { key: "reply-0001", account: work, to: ["priya@acme.example"], subject: "Re: Deck", text: "Sent.", thread: "a" }, hold: 0 });
+    const state = () => sent.slice(from).some((answer) => answer.type === "mail.outbox" && answer.items?.some((one: any) => one.state === (sends ? "sent" : "failed")));
+    for (let tries = 0; tries < 100 && !state(); tries++) await new Promise((done) => setTimeout(done, 20));
+    await settle();
+    assert.ok(state());
+    const told = sent.slice(from).filter((answer) => answer.type === "feed" && answer.mail).at(-1);
+    assert.deepEqual(told && rows(told), sends ? [["Deck", false, true]] : undefined);
+    assert.deepEqual(composio.calls.filter((call) => /FETCH/.test(call.tool)), []);
+  });
+}

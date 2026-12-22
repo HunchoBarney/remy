@@ -952,7 +952,7 @@ export class RemyClient {
 
   private set(patch: Partial<RemyState>) {
     this.state = { ...this.state, ...patch }
-    if (patch.connection || patch.features || patch.apps || patch.settings) this.mail.sync(this.state)
+    if (patch.connection || patch.features || patch.apps || patch.settings || patch.mail) this.mail.sync(this.state)
     this.listeners.forEach((listener) => listener())
     this.saveTimer ??= setTimeout(() => {
       this.saveTimer = undefined

@@ -23,7 +23,8 @@ import { TicketDate, TypedCardView } from "./typed-card"
 
 /** What the offer came from, as one line: the newest message the brain cites as its source, then where and when. */
 function originOf(s: Suggestion) {
-  const m = s.source?.at(-1)
+  /** A calendar offer's source is only its own title again, so its line about the day says more. */
+  const m = s.rule?.id === "calendar.connect" ? undefined : s.source?.at(-1)
   return m && { text: `${m.from.you ? "You" : m.from.name.split(" ")[0]}: “${m.text}”`, app: m.app, at: m.at }
 }
 

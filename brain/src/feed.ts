@@ -996,6 +996,11 @@ export class Feed {
     return this.cachedMailScan(key) ?? this.cachedMail(feedKey("gmail", key));
   }
 
+  /** The ids of the messages in one Gmail conversation that the two-week scan kept. */
+  inThread(key: string, thread: string): string[] {
+    return this.scannedMail(key)?.value.mail?.flatMap((one) => one.thread === thread ? [one.id] : []) ?? [];
+  }
+
   private cachedMail(name: string): { name: string; at: number; value: Exclude<AppRead, Kept[]> } | undefined {
     const row = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", name).toArray()[0];
     const value = row && JSON.parse(String(row.value)) as AppRead;

@@ -1920,6 +1920,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (!this.wiped) for (const socket of this.ctx.getWebSockets()) if (attached(socket).home === home) this.pushToSocket(socket, frame);
         },
         wake: () => { this.ctx.waitUntil(this.schedule()); },
+        answered: (account, thread) => this.answeredInMail(home, account, thread),
         timeZone: () => this.ctx.storage.get<string>("timeZone"),
         judged: async (account) => {
           const mailbox = `gmail:${await sha256(account)}:`;
@@ -6916,6 +6917,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return this.feedChanged(home);
   }
 
+  /** He replied from Mail: what Home lists of that conversation leaves, as after a reply from Home, with no Gmail read. */
+  private async answeredInMail(home: string, account: string, thread: string): Promise<void> {
+    const key = await sha256(account);
+    for (const id of new Set([...this.recentMail.inThread(key, thread), ...this.feed.inThread(key, thread)])) this.feed.hide(id);
+    void this.feedChanged(home);
+  }
+
   /** An item left or changed outside a feed read, so the windows showing it are told. */
   private feedChanged(home: string | undefined): Promise<void> {
     const told = this.refeed(home, Date.now()).catch((error) => console.warn(JSON.stringify({ event: "feed_push_failed", ...feedFailure(error) })));
@@ -7021,8 +7029,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       }
       const shown = new Set(items.map(({ id }) => id));
       const muted = new Set(this.feed.mutes().map(({ app, id }) => `${app}:${id}`));
-      for (const row of mail.rows) if (this.feed.hidden(row.id) || muted.has(`${row.app}:${row.from?.id}`)) row.matters = false;
+      for (const row of mail.rows) {
+        if (this.feed.hidden(row.id)) row.dealt = true;
+        if (row.dealt || muted.has(`${row.app}:${row.from?.id}`)) row.matters = false;
         else if (shown.has(row.id) && !row.answered && row.reply_expected !== false) row.matters = true;
+      }
       this.mailTaught.apply(mail.rows.filter((row) => !this.feed.hidden(row.id)));
       for (const row of mail.rows) {
         const draft = row.can_reply && !row.answered ? this.feed.draft(row) : undefined;
