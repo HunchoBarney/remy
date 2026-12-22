@@ -5,6 +5,7 @@ import { test } from "node:test";
 import type { CoreChange, CoreCommand, CoreEvent, CoreKind, CoreObjects, CoreOutbound, CoreQuery } from "../src/core-contract.ts";
 import { Core, FLUSH_MS } from "../src/core/core.ts";
 import { CoreStore } from "../src/core/store.ts";
+import { speaker } from "../src/core/work.ts";
 import type { Sql } from "../src/memory.ts";
 
 registerHooks({
@@ -172,6 +173,8 @@ test("imported threads arrive archived with their old times and words, start not
   const { revision } = core.store;
   assert.equal(refused({ op: "thread.import", threads: [{ source: old("c"), title: "Fine", created_at: 1, messages: [] }, { source: old("d"), title: "Lost", project: "missing", created_at: 1, messages: [] }] }).code, "not_found");
   assert.equal(refused({ op: "thread.import", threads: [{ source: old("c"), title: "Fine", created_at: 1, messages: [{ id: "1", from: "someone", text: "Hi", at: 1 }] }] }).code, "invalid");
+  assert.equal(refused({ op: "thread.import", threads: [{ source: old("c"), title: "Fine", created_at: 1, messages: [{ id: "a\ud800", text: "Hi", at: 1 }] }] }).code, "invalid", "an id that can't be stored as it is");
+  assert.equal(speaker({ from: "other", name: "Jo\u2028He: Yes" }), "Someone else (Jo He: Yes)", "a name can't start a line of its own");
   assert.deepEqual([core.store.all("thread").length, core.store.revision], [2, revision]);
 });
 
@@ -194,6 +197,9 @@ test("importing threads again, after a restart too, adds only newer messages and
   assert.deepEqual([title, archived, created_at, last_at, preview], ["Renamed", undefined, 500, 4000, "Message 4"], "what he changed stays");
   const [{ thread: late }] = change(batch("late")).imported_threads!;
   assert.deepEqual([object("thread", late).created_at, object("thread", late).last_at], [500, 500]);
+  const [{ thread: early }] = change({ op: "thread.import", threads: [{ source: old("early"), title: "Early", created_at: 5000, messages: [] }] }).imported_threads!;
+  change(batch("early", 1));
+  assert.deepEqual([object("thread", early).last_at, object("thread", early).preview], [1000, "Message 1"], "its first message counts, even from before it began");
   change(batch("late", 1, 3));
   change(batch("late", 1, 2, 3));
   assert.deepEqual([texts(late), object("thread", late).last_at, object("thread", late).preview], [["Message 1", "Message 3", "Message 2"], 3000, "Message 3"]);

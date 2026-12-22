@@ -55,7 +55,7 @@ const importedThread = z.strictObject({
   project: id.optional(),
   issue: id.optional(),
   created_at: z.number().int().nonnegative(),
-  messages: z.array(z.strictObject({ id: z.string().min(1).max(200), from: z.enum(["me", "agent", "other"]).optional(), name: line(80).optional(), text: long.min(1), at: z.number().int().nonnegative() })).max(200),
+  messages: z.array(z.strictObject({ id: z.string().max(200).regex(/^\P{Cs}+$/u), from: z.enum(["me", "agent", "other"]).optional(), name: line(80).optional(), text: long.min(1), at: z.number().int().nonnegative() })).max(200),
 });
 const agent = z.strictObject({
   name: line(48),
