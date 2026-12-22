@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ReactNode } from "react"
-import { editRepo, emptyWork, type About, type Answer, type Command, type Entry, type Issue, type Work, type Workspace } from "./model"
+import { editRepo, emptyWork, wordsOf, type About, type Answer, type Command, type Entry, type Issue, type Request, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
 export interface WorkSource {
@@ -61,8 +61,22 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
   }
 }
 
+/** Puts the words he changed on their requests. One that closed before he sent them stays with them, unless they are what went. */
+function withEdits(work: Work, edits: Map<string, Request>): Work {
+  if (!edits.size) return work
+  const open = work.requests.map((r) => ({ ...r, edited: edits.get(r.id)?.edited }))
+  const left = [...edits.values()].flatMap((kept): Request[] => {
+    if (open.some((r) => r.id === kept.id) || !kept.edited?.trim()) return []
+    const now = work.closed?.find((r) => r.id === kept.id)
+    return now && wordsOf(now) === kept.edited ? [] : [{ ...kept, closed: now?.closed ?? "No longer waiting" }]
+  })
+  return { ...work, requests: [...open, ...left] }
+}
+
 export class WorkStore {
   private pending: Pending[] = []
+  /** Requests whose words he changed, as he last saw them. Every place a request shows has the same words. */
+  private edits = new Map<string, Request>()
   private listeners = new Set<() => void>()
   private base?: Work
   private shown: Work = emptyWork
@@ -85,9 +99,19 @@ export class WorkStore {
     const base = this.source.read()
     if (base !== this.base) {
       this.base = base
-      this.shown = this.pending.reduce(ahead, base)
+      // Another home starts empty, and nothing he typed follows.
+      if (base.loading) this.edits.clear()
+      this.shown = this.pending.reduce(ahead, withEdits(base, this.edits))
     }
     return this.shown
+  }
+
+  /** Keeps the words he wants sent instead, or drops them. */
+  edit = (request: Request, text?: string) => {
+    if (text === undefined || text === wordsOf(request)) this.edits.delete(request.id)
+    else this.edits.set(request.id, { ...request, edited: text })
+    this.base = undefined
+    this.tell()
   }
 
   /** How this failed: turned down by the brain, or never sent this time. Undefined without an answer, when it may have been done. */
@@ -108,6 +132,7 @@ export class WorkStore {
     this.tell()
     try {
       const answer = await this.source.run(command)
+      if (command.type === "request.answer" && "yes" in command && command.yes) this.edits.delete(command.request)
       const at = this.pending.indexOf(entry)
       this.pending = this.pending.flatMap((p, i) => { const left = i < at ? under(p.command, command) : p.command; return left ? [Object.assign(p, { command: left })] : [] })
       return answer

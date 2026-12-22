@@ -4,10 +4,13 @@ import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
+import { setClock } from "../lib/clock.mjs"
 import { startRig } from "../rig.mjs"
 
 const dir = mkdtempSync(join(tmpdir(), "remy-rig-bots-"))
 const wait = (ms) => new Promise((done) => setTimeout(done, ms))
+// Well past the time his daily bot runs, so it never starts by itself in the middle of one.
+setClock()
 let rig
 /** The same home, with the shared core on or off. */
 const start = async (core) => {

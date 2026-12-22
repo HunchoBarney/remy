@@ -90,6 +90,19 @@ export interface Request {
   /** The exact scope of a yes, a line each. */
   facts?: { label: string; value: string }[]
   yes: string
+  /** On a request to send an email. */
+  mail?: {
+    /** The label in `facts` of the words he may change. */
+    edit?: string
+    /** The conversation it answers. The label is its subject, empty when it couldn't be read. */
+    about?: About
+    /** What that conversation calls the people it goes to, by address in lower case. */
+    names?: Record<string, string>
+  }
+  /** His own words in place of the ones `mail.edit` names, until he sends them. */
+  edited?: string
+  /** It can't be answered any more, and why. It stays only while it holds words he hasn't sent. */
+  closed?: string
   /** What a question asks, answered all at once. */
   questions?: Question[]
   at: number
@@ -162,6 +175,8 @@ export interface Work {
   gone?: Agent[]
   threads: Thread[]
   requests: Request[]
+  /** Emails that waited for his yes and no longer do, so words he changed in one can be told from words that went. */
+  closed?: Request[]
   issues: Issue[]
   projects: Project[]
   connections: Connection[]
@@ -182,6 +197,8 @@ export interface Work {
   /** Nothing has arrived yet, so empty lists say nothing. */
   loading?: boolean
 }
+/** The words of an email that he may change, as they were asked. */
+export const wordsOf = ({ facts, mail }: Request) => mail?.edit === undefined ? undefined : facts?.find((f) => f.label === mail.edit)?.value
 export const emptyWork: Work = { agents: [], threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [] }
 
 export type IssuePatch = Partial<Pick<Issue, "title" | "body" | "state" | "priority" | "labels" | "assignee" | "project" | "due" | "parent">>
@@ -203,7 +220,8 @@ export type Command =
   | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; /** The computer to code on. */ runner?: string; /** The repository he was shown, so it never starts in another. */ repo?: string; about?: About; key?: string }
   | { type: "thread.say"; thread: string; text: string; key?: string }
   | { type: "stop"; thread?: string }
-  | { type: "request.answer"; request: string; yes: boolean }
+  /** `text`, only with a yes: the words to send instead of the ones he was asked about. */
+  | { type: "request.answer"; request: string; yes: boolean; text?: string }
   | { type: "request.answer"; request: string; answers: Record<string, string[]> }
   | { type: "issue.create"; title: string; patch?: IssuePatch }
   /** `was` is the words he started from: a change made to them meanwhile is never written over. */

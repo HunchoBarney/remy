@@ -44,7 +44,7 @@ function Working({ route, stop }: { route: Route; stop: () => void }) {
 function Needs({ route }: { route: Route }) {
   const work = useWork()
   const { confirms } = useRemyState()
-  const needs = work.requests.length + confirms.length
+  const needs = work.requests.filter((r) => !r.closed).length + confirms.length
   const [open, setOpen] = useState(false)
   if (!needs) return null
   return (
