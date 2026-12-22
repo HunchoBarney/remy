@@ -225,9 +225,10 @@ test("a revocation GitHub didn't confirm is retried by the home's alarm", async 
   await signIn(f, mac);
   f.hub.fault = (_method, path) => path.endsWith("/grant") ? { status: 503 } : undefined;
   assert.match((await f.say(mac, { type: "github.disconnect" })).detail, /hasn't confirmed/);
-  assert.ok(f.alarm && f.alarm <= Date.now() + 3 * 60_000);
+  const retry = Date.now() + 3 * 60_000;
+  assert.ok(f.alarm && f.alarm <= retry);
   f.hub.fault = () => undefined;
-  mock.timers.enable({ apis: ["Date"], now: f.alarm! + 1 });
+  mock.timers.enable({ apis: ["Date"], now: retry + 1 });
   try { await f.home.alarm(); await f.settle(); } finally { mock.timers.reset(); }
   assert.equal(f.hub.refreshes.size, 0);
 });
