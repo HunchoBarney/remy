@@ -5,7 +5,7 @@ import { buildAgent, Turn, type NodeLink } from "../src/agent.ts";
 import { type AppAction, type Apps, ComposioApps } from "../src/apps.ts";
 import { type Execute, Feed, HOME_MAIL_REFRESH_MS } from "../src/feed.ts";
 import type { MailSource } from "../src/mail-source.ts";
-import { OUTLOOK_MAIL_USER_PREFIX } from "../src/outlook-grants.ts";
+import { OUTLOOK_MAIL_USER_PREFIX, OutlookLinks } from "../src/outlook-grants.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { outlookMailDetail, readOutlookMail } from "../src/outlook-mail.ts";
 import { memorySql } from "./sqlite.ts";
@@ -197,6 +197,31 @@ test("Outlook Home and suggestions share one cached scan, partitioned by active 
   assert.equal(await feed.scanMail([second]), false);
   assert.equal(inboxReads, 3);
   assert.deepEqual((await show([second])).items.map(({ id }) => id), [`outlook:${second.key}:new-mail`]);
+});
+
+test("an Outlook link is retired in the same step that clears, removes or replaces it, and only then", () => {
+  const sql = memorySql();
+  const retired: string[] = [];
+  const links: OutlookLinks = new OutlookLinks(sql, (id) => { assert.equal(links.get(id), undefined); retired.push(id); });
+  const identity = { audience: "a", issuer: "i", tenant: "t", principal: "p", generation: "g" };
+  const connect = (linkId: string, account: string, done = true) => {
+    const pending = { user: "u", config: "c", project: "m", account, attempt: `try-${linkId}`, linkId, audience: "a", started: 1, keys: { genericFingerprint: "g", mailFingerprint: "m" } };
+    links.begin(pending.attempt);
+    assert.ok(links.ready(pending));
+    links.finish(pending.attempt, done ? pending : undefined, done ? identity : undefined);
+    return retired.splice(0);
+  };
+  assert.deepEqual(connect("one", "ca_1"), []);
+  assert.deepEqual(connect("two", "ca_2"), []);
+  assert.deepEqual(connect("failed", "ca_1", false), []);
+  assert.deepEqual(connect("three", "ca_1"), ["one"]);
+  assert.equal(links.remove("two", "ca_1"), false);
+  assert.deepEqual(retired.splice(0), []);
+  assert.equal(links.remove("two", "ca_2"), true);
+  assert.deepEqual(retired.splice(0), ["two"]);
+  connect("four", "ca_4");
+  links.clear();
+  assert.deepEqual(retired.sort(), ["four", "three"]);
 });
 
 test("a cancelled Outlook scan cannot cache a late mailbox response", async () => {

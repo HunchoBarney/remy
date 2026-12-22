@@ -9,7 +9,7 @@ import { toast } from "sonner"
 import type { SourceCheck, TaughtSender } from "./types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
 import { clearSnapshot, freshParts, homeKey, readSnapshot, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
-import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, SignIn, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
+import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, SignIn, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 export const DRAFT_BATCH = 10
@@ -82,6 +82,8 @@ export interface RemyState {
   runs: Run[]
   agenda: AgendaItem[]
   activity: ActivityItem[]
+  /** The brain's record of what Remy and its bots did, newest first, as far back as he has looked; null until it arrives, and with a brain that keeps none. */
+  did: { items: Did[]; more: boolean } | null
   suggestions: Suggestion[]
   /** The latest connection scan, while the brain reports one. */
   scan: ScanFrame | null
@@ -163,6 +165,7 @@ const initial: RemyState = {
   runs: [],
   agenda: [],
   activity: [],
+  did: null,
   suggestions: [],
   scan: null,
   suggestionsUsed: 0,
@@ -202,7 +205,7 @@ const appRequestId = () => crypto.getRandomValues(new Uint32Array(4)).join("-")
 type AppList = Extract<Inbound, { type: "apps"; apps: ConnectedApp[] }>
 const listed = (message: Extract<Inbound, { type: "apps" }>): message is AppList => Array.isArray(message.apps)
 const nextId = () => `ui-${Date.now().toString(36)}-${(seq++).toString(36)}`
-const HOME_SCOPED = /^((request|stop|undo)$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel|run|bots)\.)/
+const HOME_SCOPED = /^((request|stop|undo)$|(feed|apps|tasks?|calendar|event|suggestions?|history|memory|catchup|travel|run|bots|did)\.)/
 
 /** How long Home says Connecting before a connection that has already failed once shows as Offline. */
 const CONNECT_MS = 5_000
@@ -464,7 +467,7 @@ export class RemyClient {
     this.reviewed.clear()
     this.macReads = {}
     this.requested.clear()
-    this.cancelReads("load-memory", "memory-search", "mail-search", "event-search", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions")
+    this.cancelReads("load-memory", "memory-search", "mail-search", "event-search", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions", "load-did", "earlier-did")
     for (const [id, target] of this.pending) {
       const confirmation = target === `confirm-${id}`
       if (confirmation) this.retiredConfirms.add(id)
@@ -484,7 +487,7 @@ export class RemyClient {
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
       feed: [], mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
-      suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
+      did: null, suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
       loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
     })
     for (const [id, finish] of this.writes) if (id.startsWith("write-home-") || id.startsWith("card-home-")) finish()
@@ -1336,6 +1339,43 @@ export class RemyClient {
     })
   }
 
+  /** Undoes one row of the record; the brain then sends the row back as undone. */
+  async undoDid(did: Did) {
+    if (did.run) return Boolean(await this.undo(did.id, did.run))
+    const target = `undo-${did.id}`
+    const answer = await this.write({ type: "activity.undo", activities: [did.id] }, target, "undone")
+    if (answer && !answer.undone.includes(did.id)) this.fail(target, "It changed since, so Remy left it.")
+    return Boolean(answer?.undone.includes(did.id))
+  }
+
+  /** The newest page of the record, or with `earlier` the page before what's shown. */
+  loadDid(earlier = false) {
+    if (this.state.connection !== "online" || !this.state.features.includes("did.get")) return
+    const target = earlier ? "earlier-did" : "load-did"
+    if ([...this.pending.values()].includes(target)) return
+    this.send({ type: "did.get", ...(earlier ? { before: this.state.did?.items.at(-1)?.at } : {}) }, target)
+  }
+
+  /**
+   * The newest page replaces everything: rows he had read further back may have changed or gone since, so he pages to them again.
+   * A push adds to what is shown. One for a row further back than that waits for its page, or the pages between would be skipped.
+   */
+  private receiveDid(message: Extract<Inbound, { type: "did" }>) {
+    const { did } = this.state
+    const target = message.id && this.pending.get(message.id)
+    if (message.id) this.pending.delete(message.id)
+    const items = list(message.items, [])
+    const fresh = new Set([...items.map(({ id }) => id), ...message.gone ?? []])
+    const kept = (did?.items ?? []).filter(({ id }) => !fresh.has(id))
+    const byTime = (rows: Did[]) => rows.sort((a, b) => b.at - a.at)
+    if (!message.id) {
+      const from = did?.more ? did.items.at(-1)?.at ?? Infinity : 0
+      return did ? this.set({ did: { ...did, items: byTime([...items.filter(({ at }) => at >= from), ...kept]) } }) : undefined
+    }
+    if (target === "earlier-did") return this.set({ did: { items: byTime([...kept, ...items]), more: message.more === true } })
+    if (target === "load-did") this.set({ did: { items: byTime(items), more: message.more === true } })
+  }
+
   /** One of `run`'s changes was undone from Activity: the run card keeps an Undo only for the changes still left. */
   private undidChange(server: string, activity: string) {
     const run = this.state.runs.find((row) => row.changes?.some((change) => change.activity === activity))?.id ?? server
@@ -1674,6 +1714,7 @@ export class RemyClient {
         this.refreshCalendar()
         this.refreshTasks()
         this.refreshSuggestions()
+        this.loadDid()
       }
     }
     if (message.type === "apps" && message.removed) this.save()
@@ -1706,6 +1747,7 @@ export class RemyClient {
             this.refreshCalendar()
             this.loadPhone()
             this.send({ type: "weather.get" })
+            this.loadDid()
           }
           return
         }
@@ -1723,7 +1765,7 @@ export class RemyClient {
         }
         this.cancelSignIns()
         this.dropBotsRead?.()
-        this.cancelReads("load-history", "load-earlier", "load-memory", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions")
+        this.cancelReads("load-history", "load-earlier", "load-memory", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions", "load-did", "earlier-did")
         this.historyUpdates = undefined
         const failedLate = this.connectingLong && message.retry_at !== undefined
         const connection = s.paused ? "connecting" : message.state === "offline" || s.connection !== "connecting" || failedLate ? "offline" : "connecting"
@@ -1828,6 +1870,8 @@ export class RemyClient {
       case "activity":
         if ("item" in message) return message.item ? this.set({ activity: [message.item, ...s.activity.filter((a) => a.id !== message.item.id)].sort((a, b) => b.at - a.at), loaded: { ...s.loaded, activity: true } }) : undefined
         return this.set({ activity: list(message.items, s.activity), loaded: { ...s.loaded, activity: s.loaded.activity || Array.isArray(message.items) } })
+      case "did":
+        return this.receiveDid(message)
       case "tasks": {
         const target = message.id ? this.pending.get(message.id) : undefined
         const confirmed = message.part !== "mac" && Array.isArray(message.tasks)
@@ -1881,6 +1925,7 @@ export class RemyClient {
         if (!s.features.includes(PHONE_FEATURE)) this.loadPhone()
         if (this.state.features.includes("billing.test")) this.loadUsage()
         if (scans) this.scanStatus()
+        this.loadDid()
         return
       }
       case "scan": {

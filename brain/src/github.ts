@@ -39,6 +39,8 @@ export interface GitHubDeps {
   key?: string;
   /** The connection changed: tell the windows and read the feed again. */
   changed(status: GitHubStatus): void;
+  /** He disconnected, and his sign-in goes in this same step. */
+  leaving?(): void;
   /** Webhook hints for the home's Macs, and whether the reviews waiting on him may have changed. */
   hint?(changes: GitHubChange[], reviews: boolean): void;
   /** Keeps the home awake for work that outlives its caller. */
@@ -231,6 +233,11 @@ export class GitHubApp {
   /** Whether there's a sign-in to show, working or not. */
   get linked(): boolean {
     return this.grant() !== undefined;
+  }
+
+  /** Which sign-in it is: every new one has another. */
+  get signIn(): string | undefined {
+    return this.grant()?.generation;
   }
 
   private read<Open>(name: string): { sealed: string; open: Open } | undefined {
@@ -603,6 +610,7 @@ export class GitHubApp {
     this.cancelled++;
     const row = this.grant();
     await this.release(() => {
+      this.deps.leaving?.();
       // Ending a working sign-in ends its tokens. Without one, and for a computer that left before, each token is owed on its own.
       const grant = this.grant();
       if (grant && !grant.ended) this.sql.exec("DELETE FROM github_tokens WHERE gone = 0");

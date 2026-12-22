@@ -143,7 +143,7 @@ export class GitHubTools {
   }
 }
 
-const ACCOUNT = "github-app";
+export const ACCOUNT = "github-app";
 const OTHER_ACCOUNT = "The account this action was prepared for is no longer available.";
 export const gitHubKey = () => connectionKey("github", ACCOUNT);
 

@@ -158,6 +158,24 @@ An app-only Mac (`appOnly: true`) types only, unless both sides agree on speech.
 - When a run is stopped by voice or `stop`, every node that said `runs: true` gets `run.stopped {id}` at once, before the run's own `reply`: the node starts none of that run's queued steps. A node that doesn't know the id ignores it. A step already sent to cua-driver may still finish, and the stop's reply says where.
 - A replaced run sends `ended {id}` to the requester and to each device it acted on. A run that finishes, fails or is stopped sends `ended {id}` to each device it acted on, since only the requester gets its `reply`.
 
+## The record of what was done
+
+`activity {item}` is a receipt for the windows open right now. The record is what the home keeps: one row for each thing Remy or a bot did, for 90 days or 2,000 rows (brain/src/did.ts). A brain that has it lists `did.get` in `features.types`; with one that doesn't, a client shows `activity`. Beside the record it shows only the receipts the record never has, by how their `id` starts: `mac-` (what the Mac itself did in Calendar and Reminders), and `notice:`, `joined:`, `screen-pair:` and `remote:` (notices about his devices). Any other receipt may hold words its row doesn't, and outlive that row.
+
+- `did.get {id, before?, agent?}` answers `did {id, items, more}`, newest first, 50 at a time. `before` is the `at` of the last row the client has. Rows of one moment always arrive on one page, so none is skipped. `agent` keeps one agent's rows.
+- After its first `did.get`, a socket is pushed `did {items, gone?}` with no `id` whenever rows are added or change. `items` replace rows with the same `id`, and `gone` names rows to drop: a failed try that a later one made good, or rows past the limit. A changed row may be further back than the client has read. It then waits for that page, so that `before` stays the last row read. After a reconnect the client starts again from the newest page, since older rows may have lost their names meanwhile.
+- A row is `{id, at, agent, name?, text, app?, about?, item?, why?, state, undo?, run?, undone?, thread?, turn?}`:
+  - `id` is the same as the row's `activity` receipt when it has one, so a client that shows both shows it once.
+  - `agent` is `remy` or a bot's id, and `name` is the bot's name when it did this.
+  - `text` is one plain line in the past tense, `about` is what it was about when the line doesn't say, and `why` is one line for when the person opens it.
+  - `item {kind, id?, title?, url?}` is the exact thing: `mail`, `message`, `event`, `task`, `issue`, `pull_request`, `page` or `agent`.
+  - `state` is `done`, `failed` or `unconfirmed`. The last means the app or device never said, so it may have gone through.
+  - `undo: true` is there only while it can be taken back: with `run`, by `run.review {run, keep: false, activity: id}`, otherwise by `activity.undo {activities: [id]}`. Once it is, the row comes back with `undone: true`.
+  - `thread` is the conversation it happened in, for work in the shared core (docs/core-protocol.md).
+  - `turn` is the `id` of his chat turn that asked for it (`history`), so a client can open the request there. It goes when he deletes the turn.
+
+The home writes a row where it learns how something ended, never where it was only asked for. A row says who, what kind of thing and how it ended, never a message's words, a code, an amount or a credential. A title comes only from the tools and arguments listed in did.ts as holding one, so any other app or tool has none, and an app's own error is never quoted. An email's subject may be its `about`. His request is never in a row, not even in part. Removing an account takes the names, titles and links out of its rows, and out of whatever was still under way or waiting for his yes and ends later: when a row is written, the home looks up whether the connection its words came from is still there. Where a change doesn't say which connection that is, every one its app had when the words were taken must still be there. An account added again is a new connection. A later try replaces a failed one only when it is the same action with all the same arguments, told by a hash. A phone call is one row, also when it was approved and then not made (`failed`) or Remy lost track of it (`unconfirmed`), and its run in the shared core has none. Deleting a chat turn or a thread takes out the link to it.
+
 ## Consent
 
 A consequential step (send, pay, delete, quit, Terminal Return) needs a person's yes (KAR-246).

@@ -67,7 +67,11 @@ export interface Confirm { id: string; prompt: string; app?: string; kind: Confi
 /** label is the word voice uses for a run ("stop the desk one"); slot (0–7) is its cursor colour on the Mac, an index into agentColors. */
 export interface Run { id: string; title: string; label?: string; slot?: number; app: string; device: string; device_id?: string; step?: string; /** The steps before this one, oldest first. Kept by Home; the Mac sends only the current step. */ steps?: string[]; /** The answer as far as it is written, in Markdown. It may end in the middle of a mark, or start over. */ partial?: string; state: RunState; progress?: number; started_at?: number; stuck?: string; frame?: string; stage?: { n: number; of: number }; changes?: { app: string; text: string; activity?: string }[]; undoRetryable?: boolean }
 export interface AgendaItem { id: string; at: number; end?: number; title: string; kind: "event" | "reminder"; calendar?: string; place?: string; link?: string }
-export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; run?: string; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean }
+export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; run?: string; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean; /** It was already there, so nothing was added. */ existing?: boolean }
+/** What a row in the record is about, so Home can open exactly that. */
+export interface DidItem { kind: "mail" | "message" | "event" | "task" | "issue" | "pull_request" | "page" | "agent"; id?: string; title?: string; url?: string }
+/** One thing Remy or a bot did, from the brain's lasting record. `undo` is there only while it can be taken back; `why` is for when he opens the row. */
+export interface Did { id: string; at: number; agent: string; name?: string; text: string; app?: string; about?: string; item?: DidItem; why?: string; state: "done" | "failed" | "unconfirmed"; undo?: true; run?: string; undone?: true; thread?: string; turn?: string }
 export type SuggestionKind = "nudge" | "follow_up" | "offer" | "brief"
 export type MailActionKind = "calendar" | "rsvp" | "reminder" | "tracking" | "availability" | "draft_reply" | "check_in_reminder" | "travel_profile"
 export interface Suggestion { connection_key?: string; id: string; kind: SuggestionKind; title: string; detail?: string; detail_sources?: Source[]; why?: string; at: number; expires_at?: number; offer?: { label: string; request: string }; mail_actions?: { kind: MailActionKind; label: string }[]; ticket_needs_date?: true; mail_checklist?: string[]; mail_facts?: { text: string; sources: Pick<Source, "url">[] }[]; items?: { app: string; connection_key?: string; title: string; why: string; url?: string; due_at?: number }[]; rule?: { id: string; label: string }; source?: Message[]; files?: FileRef[]; draft?: Draft; related?: Related[]; event?: string; place?: { name: string; lat: number; lon: number }; catchup?: true; card?: TypedCard }
@@ -199,6 +203,7 @@ export type BrainIn =
   | { type: "usage.notice"; usage?: undefined; spending: { /** Of `limit`, which is in cents. */ percent: number; limit: number }; resets_at: number }
   | { type: "billing.url"; id: string; action: BillingAction; url: string }
   | { type: "undone"; id: string; undone: string[]; failed: string[] }
+  | { type: "did"; id?: string; items: Did[]; more?: boolean; gone?: string[] }
   | { type: "phone"; id?: string; phone: Phone }
   | { type: "phone.call"; id?: string; call: PhoneCall | PhoneCallDetail }
 
@@ -259,6 +264,7 @@ export type BrainOut =
   | { type: "tasks.complete"; id: string; task: string; done: boolean }
   | { type: "calendar.create"; id: string; event: NewEvent; dedupe?: true; epoch?: string; key?: string; recheck?: true; manual_key?: string }
   | { type: "activity.undo"; id: string; activities: string[] }
+  | { type: "did.get"; id: string; before?: number; agent?: string }
   | { type: "calendar.update"; id: string; event: CalEvent }
   | { type: "calendar.delete"; id: string; event: EventDeletion }
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
