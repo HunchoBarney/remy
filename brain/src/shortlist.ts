@@ -28,29 +28,40 @@ const COUNTRIES: Record<string, string> = { US: "USD", CA: "CAD", AU: "AUD", NZ:
 
 const OPTIONS = 3;
 const LABELS = 5;
-const CODES = [...new Set([...Object.values(STORES).map(([, currency]) => currency), ...Object.values(COUNTRIES)])].join("|");
+const CODES = [...new Set([...Object.values(STORES).map(([, currency]) => currency), ...Object.values(COUNTRIES)])];
+/** Without the one that is also a word: "3 try". */
+const ANY_CASE = CODES.filter((code) => code !== "TRY").join("|");
 /**
  * What no words on a card may say. Remy can't see stock, delivery, hours or fees at either service, and an amount belongs
  * only in `price`, where its page and currency are checked.
  */
 const CLAIMS = [
-  /\b(?:in|out of|low|limited|left in)\s+stock\b|\bsold out\b|\b(?:un)?availab\w*|\b\d+\s+left\b|\b(?:only|just)\s+\w+\s+left\b|\bfew left\b|\bback[- ]?order\w*/i,
-  /(?<!\bpower )\bdeliver(?:y|ies|ed)\b|\bdelivers?\s+(?:to|by|in|on|within|free|today|tomorrow)\b|\bshipping\b|\bships?\b|\barrives?\b|\b(?:same|next)[- ]day\b/i,
+  /\b(?:in|out of|low|limited|left in)\s+stock\b|\bsold out\b|\b(?:un)?availab\w*|\b\d+\s+(?:left|remain(?:s|ing)?)\b|\b(?:only|just)\s+\w+\s+(?:left|remain(?:s|ing)?)\b|\bfew\s+(?:left|remain(?:s|ing)?)\b|\bback ?order\w*/i,
+  /(?<!\bpower )\bdeliver(?:y|ies|ed)\b(?! (?:trucks?|vans?)\b)|\bdelivers?\s+(?:to|by|in|on|within|free|today|tomorrow)\b|\barrives?\b|\b(?:same|next) day\b/i,
+  /\bshipping\b(?! containers?\b)|\bshipped\b|\b(?:free|fast|will|can|ready to) ship\b|\bships?\s+(?:to|from|by|within|free|today|tomorrow|now|same|next|fast|worldwide|internationally|in\s+(?:\d|an?\s+(?:day|week)|one|two|three|hours|days))\b/i,
+  /\border(?:s|ed)?\s+(?:(?:is|was|has been)\s+)?(?:placed|confirmed|completed?|received|submitted|sent)\b|\b(?:already|been) ordered\b/i,
   /\bopen(?:s|ing)?\s+(?:now|until|till|at|from|daily|late|hours)\b|\bcloses?\s+at\b/i,
   /\p{Sc}|\d\s*(?:dollars?|bucks|euros?|cents?|rupees?|yen|pesos?|kr|zł)(?!\p{L})|\b(?:kr|rs)\.?\s?\d/iu,
-  new RegExp(`\\b(?:${CODES})\\s?\\d|\\d\\s?(?:${CODES})\\b`),
+  new RegExp(`\\b(?:${CODES.join("|")})\\s?\\d|\\d\\s?(?:${CODES.join("|")})\\b`),
+  new RegExp(`\\b(?:${ANY_CASE})\\s?\\d|\\d\\s?(?:${ANY_CASE})\\b`, "i"),
   /\b(?:list|sale|retail|total)\s+(?:price|cost)\b|\b(?:price|cost|msrp|rrp|total)s?\b\D{0,12}\d+[.,]\d\d\b|\b(?:price|cost|msrp|rrp)s?\b\D{0,12}\d|\bfees?\b|\bsubtotal\b|\d\s?%\s+off\b|\bdiscount\w*|\bon sale\b|\bcoupons?\b/i,
 ];
-const claims = (text: string) => CLAIMS.some((claim) => claim.test(text));
+const claims = (text: string) => [text, text.replace(/(?<=\p{L})[-‐-―_]+(?=\p{L})/gu, " ")].some((words) => CLAIMS.some((claim) => claim.test(words)));
 /** A row that could only hold such a claim. */
 const unfit = (label: string) => claims(label) || /\b(?:price|cost|msrp|saving|deal)s?\b|^(?:(?:order|grand)\s+)?total$|^stock\b|^hours$/i.test(label);
 /** An address, a phone number or an email: nothing a search for a product or a meal needs. */
 const PRIVATE = [
-  /\S@\S/, /(?:\d[\s().-]*){10}/, /\b[a-z]\d[a-z]\s?\d[a-z]\d\b/i, /\b[A-Z]{2}\s+\d{5}\b/,
+  /\S@\S/, /(?:\d[\s().-]*){10}/, /\b[a-z]\d[a-z]\s?\d[a-z]\d\b/i,
+  /\b(?:A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|P[AR]|RI|S[CD]|T[NX]|UT|V[AT]|W[AIVY])\s+\d{5}\b(?!\s*(?:mah|wh|lumens?|lm|rpm|btu)\b)/i,
   /\b\d+[a-z]?\s+(?:[\w.'’-]+\s+){1,3}(?:street|st|avenue|ave|road|rd|boulevard|blvd|lane|ln|crescent|cres|highway|hwy)\b/i,
   /\b\d+[a-z]?\s+(?:[A-Z][a-z'’]+\s+){1,3}(?:Drive|Dr|Way|Place|Pl|Court|Ct)\b/,
+  /\b(?:at|near|to|by|from|around|on)\s+\d+[a-z]?\s+(?!(?:tb|gb|mb|inch|in|piece|pc|pack|person|way|speed)\b)(?:[\w.'’-]+\s+){1,3}(?:drive|dr|way|place|pl|court|ct)\b/i,
 ];
-const isPrivate = (text: string) => PRIVATE.some((kind) => kind.test(text));
+/** A book's or product's own number, which looks like a phone number. */
+const CODE = /\b(?:isbn|ean|upc|gtin)(?:-1[03])?\b[:\s]*\d[\dx\s-]*|\b97[89](?:[\s-]?\d){10}\b/gi;
+const isPrivate = (text: string) => PRIVATE.some((kind) => kind.test(text.replace(CODE, " ")));
+/** A numbered neighbourhood, such as "7th Ward" or "District 1". */
+const NUMBERED = /\b\d{1,3}(?:st|nd|rd|th)\s+(?:ward|district|arrondissement)\b|\b(?:ward|district|zone|sector)\s+\d{1,2}\b/gi;
 
 const clip = (value: unknown, max: number) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -58,7 +69,7 @@ const hostOf = (url: string) => new URL(url).hostname.replace(/\.+$/, "");
 const under = (host: string, domains: string[]) => domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
 const AMAZON = /(?:^|\.)(?:amazon\.[a-z.]+|amzn\.[a-z]+|a\.co)$/;
 /** The product an Amazon page is about. */
-const productOf = (url: string) => /\/(?:dp|gp\/product|gp\/aw\/d|product-reviews)\/([A-Z0-9]{10})(?=\/|$)/i.exec(new URL(url).pathname)?.[1].toUpperCase();
+const productOf = (url: string) => /\/(?:dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})(?=\/|$)/i.exec(new URL(url).pathname)?.[1].toUpperCase();
 
 /** Kept out of a search for meals: DoorDash itself, and sites that say what others charge. */
 const NOT_MENUS = ["doordash.com", "order.online", "trycaviar.com", "ubereats.com", "grubhub.com", "seamless.com", "postmates.com", "skipthedishes.com", "menulog.com.au", "delivereasy.co.nz",
@@ -68,43 +79,65 @@ const NOT_MENUS = ["doordash.com", "order.online", "trycaviar.com", "ubereats.co
 const MENU_HOSTS = ["toasttab.com", "clover.com"];
 const COMMON = new Set("and bakery bar best bistro bowl brew burger burgers cafe chicken chinese coffee cuisine curry dine diner dining dosa eatery eats fast food foods fresh garden good green grill healthy hot house indian italian japanese kitchen korean local mexican menu menus noodle noodles online order original pasta pizza pizzeria place pub ramen restaurant restaurants salad shop square street sushi taco tacos thai vegan vegetarian vietnamese"
   .split(" "));
+/** What a restaurant adds to its name in an address. A kind of food or place isn't here: Saffron Grill is not Saffron House. */
+const ADDED = "the a and at in of on to my our we go get try eat eats dine dining order orders online menu menus food foods restaurant restaurants resto group co inc app web canada usa us ca".split(" ");
 const wordsOf = (text: string): string[] => text.normalize("NFD").replace(/[\p{M}'’]/gu, "").toLowerCase().match(/[\p{L}\d]+/gu) ?? [];
 
 /** Whether the page's own address says it is `restaurant`'s, so a review of a dish never passes for its menu. */
 function isMenuOf(restaurant: string, place: string, url: string): boolean {
-  const host = hostOf(url), near = new Set(wordsOf(place));
+  const host = hostOf(url), near = wordsOf(place);
   if (under(host, NOT_MENUS) || /blog|review|guide|foodie|critic|magazine/.test(host)) return false;
   const words = wordsOf(restaurant).filter((word) => word !== "the"), name = words.join("");
-  const telling = (word: string) => word.length >= 4 && !COMMON.has(word) && !near.has(word);
-  const first = words.find(telling);
+  const telling = (word: string) => word.length >= 4 && !COMMON.has(word) && !near.includes(word);
+  const first = words.find(telling), known = [...new Set([...words, ...near, ...ADDED])];
+  /** Whether the part is made only of the restaurant's words, the place's and what restaurants add, with its telling word in it. */
+  const spells = (part: string, told = false): boolean => (part === "" ? told : known.some((word) => part.startsWith(word) && spells(part.slice(word.length), told || word === first)));
   const hosted = under(host, MENU_HOSTS);
-  const parts = hosted ? [wordsOf(new URL(url).pathname).join("")] : host.split(".").slice(0, -1).map((part) => part.replaceAll("-", ""));
-  return parts.some((part) => part === name || (telling(name) && part.includes(name)) || (first !== undefined && part.includes(first)) || (!hosted && telling(part) && name.includes(part)));
+  const parts = (hosted ? new URL(url).pathname.split("/") : host.split(".").slice(0, -1)).map((part) => wordsOf(part).join(""));
+  const initials = words.length > 1 ? words.map((word) => word[0]).join("") : undefined;
+  return parts.some((part) => part === name || (telling(name) && (part.startsWith(name) || part.endsWith(name))) || (first !== undefined && spells(part)) || (!hosted && part === initials));
 }
 
 /** What he wrote, said or answered in this run's conversation, and in the ones it helps. Never what an agent wrote. */
 export function hisWords(store: CoreStore, run: Run): string[] {
   const words: string[] = [];
+  /** "Canada" names a store only as the answer to which one. */
+  const answer = (question: string, text: string) => words.push(text, ...(/amazon|\b(?:store|marketplace)\b/i.test(question) ? [`Amazon ${text.replace(/^(?:(?:i|we)\s+)?(?:use|shop\s+(?:on|at|in)|on|from|at)\s+/i, "")}`] : []));
   for (let at: Run | undefined = run; at; at = at.parent ? store.get("run", at.parent) : undefined) {
+    const messages: { from: string; text: string }[] = [];
     for (let before: number | undefined, more = true; more;) {
       const page = store.events(at.thread, { before, limit: 200 });
-      words.push(...page.events.flatMap(({ body }) => (body.type === "message" && body.from === "me" ? [body.text] : [])));
+      messages.unshift(...page.events.flatMap(({ body }) => (body.type === "message" ? [body] : [])));
       more = page.more;
       before = page.events[0]?.seq;
     }
+    messages.forEach(({ from, text }, index) => {
+      const asked = messages[index - 1];
+      if (from === "me") answer(asked?.from === "agent" && asked.text.includes("?") ? asked.text : "", text);
+    });
     for (const { questions, answers } of store.all("request", { thread: at.thread, state: ["answered"] })) {
-      for (const { id, text } of questions ?? []) for (const answer of answers?.[id] ?? []) words.push(/amazon/i.test(text) ? `Amazon ${answer.replace(/\bus\b/gi, "US")}` : answer);
+      for (const { id, text } of questions ?? []) for (const one of answers?.[id] ?? []) answer(text, one);
     }
   }
-  return words;
+  return words.some((text) => /amazon/i.test(text)) ? words : [];
 }
+
+/** What may follow a country when it names the store: "Amazon US please", not "Amazon US plug". */
+const ENDS = String.raw`(?=\s*(?:$|[.,;:!?)\n"”]|(?:store|site|website|account|please|for|a|an|the|under|below|around|with|by|if|since|because|instead|is|it|i|my|some|something|would|should|that|which|when|where|thanks|thank|as|not|rather|today|now|one)\b))`;
+/** Words before or after a store that rule it out: "not Amazon.com", "Amazon.com won't ship here". */
+const NOT_BEFORE = /\b(?:not|never|no|avoid|except|without|isn['’]?t|don['’]?t|doesn['’]?t|won['’]?t|can['’]?t|instead of|rather than|other than|than|stop|no longer|(?:moved|switched|changed) from)(?:\s+[\w'’]+){0,3}\s*$/i;
+const NOT_AFTER = /^\s*(?:\)\s*)?(?:is\s+not|isn['’]?t|doesn['’]?t|does\s+not|won['’]?t|can['’]?t|never)\b/i;
 
 /** Whether one of `said`, his own words, names `store`: by its address, or as "Amazon Canada". */
 export function namesStore(store: string, said: string[]): boolean {
   const [, , called] = STORES[store];
-  const address = new RegExp(`(?<![\\w.-])(?:www\\.)?${store.replaceAll(".", "\\.")}(?![\\w-]|\\.\\w)`, "i");
-  const name = new RegExp(`\\bamazon(?:['’]s)?[\\s,:(-]+(?:(?:the|in)\\s+)?(?:${called})(?!\\w)|(?<!\\w)(?:${called})\\s+amazon\\b`, "i");
-  return said.map((text) => text.replace(/\s+dot\s+/gi, ".").replace(/\bUS\b/g, "usa")).some((text) => address.test(text) || name.test(text));
+  const named = [
+    new RegExp(`(?<![\\w.-])(?:www\\.)?${store.replaceAll(".", "\\.")}(?![\\w-]|\\.\\w)`, "gi"),
+    new RegExp(`\\bamazon(?:['’]s)?[\\s,:(-]+(?:(?:the|in)\\s+){0,2}(?:${called}${store === "amazon.com" ? "|us" : ""})(?!\\w)${ENDS}`, "gi"),
+    new RegExp(`(?<!\\w)(?:${called})\\s+amazon\\b`, "gi"),
+  ];
+  return said.map((text) => text.replace(/\s+dot\s+/gi, ".").replace(/\bUS\b/g, "usa")).some((text) => named.some((name) =>
+    [...text.matchAll(name)].some((match) => !NOT_BEFORE.test(text.slice(0, match.index)) && !NOT_AFTER.test(text.slice(match.index + match[0].length)))));
 }
 
 export interface Wanted {
@@ -140,7 +173,7 @@ export function wanted(args: Record<string, unknown>): Wanted | { missing: strin
   if (args.service !== "doordash") return { missing: "service is amazon or doordash." };
   const place = clip(args.place, 80), country = String(args.country ?? "");
   if (!place || !Object.hasOwn(COUNTRIES, country)) return { missing: "Where he wants the meal isn't known. Ask him with ask_him for the neighbourhood or city, and its country if that isn't clear. DoorDash is in the US, Canada, Australia and New Zealand." };
-  if (/\d/.test(place) || isPrivate(place)) return { missing: "place has an address in it. Call again with only the neighbourhood or city." };
+  if (/\d/.test(place.replace(NUMBERED, " ")) || isPrivate(place)) return { missing: "place has an address in it. Call again with only the neighbourhood or city." };
   return { ...shared, service: "doordash", place, country, currency: COUNTRIES[country] };
 }
 
