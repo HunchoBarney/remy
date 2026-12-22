@@ -36,8 +36,7 @@ import { matchingNotes, noteTitle, useNotebook } from "@/bridge/notes"
 const ChatView = retryableLazy<{ openCode: () => void; target?: { id: string } }>(() => import("@/views/chat").then((m) => ({ default: m.Chat })))
 const DetailHost = later(() => import("@/components/details").then((m) => m.DetailHost))
 const InboxView = retryableLazy<{ onChat: () => void }>(() => import("@/views/inbox").then((m) => ({ default: m.Inbox })))
-const loadMail = () => import("@/views/mail").then((m) => ({ default: m.MailPage }))
-const MailPage = retryableLazy<object>(loadMail)
+const MailPage = retryableLazy<object>(() => import("@/views/mail").then((m) => ({ default: m.MailPage })))
 const CalendarView = retryableLazy<object>(() => import("@/views/calendar").then((m) => ({ default: m.CalendarView })))
 const Tasks = retryableLazy<object>(() => import("@/views/tasks").then((m) => ({ default: m.Tasks })))
 const notes = Object.values(import.meta.glob<{ NotesView: ComponentType<{ openCode?: () => void; target?: { id: string } }> }>("./views/notes.tsx")).at(0)
@@ -243,8 +242,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
     if (!mail) return
     const show = () => setView("mail")
     window.addEventListener(MAIL_EVENT, show)
-    const timer = setTimeout(() => void loadMail().catch(() => {}), 2000)
-    return () => { window.removeEventListener(MAIL_EVENT, show); clearTimeout(timer) }
+    return () => window.removeEventListener(MAIL_EVENT, show)
   }, [mail])
   const [nativeViewRevision, setNativeViewRevision] = useState<number>()
   const sidebar = useSidebar()
