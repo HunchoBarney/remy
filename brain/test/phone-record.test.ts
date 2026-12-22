@@ -646,11 +646,11 @@ test("once he says not to call him, how a call for him went only shows in the ap
   const NO = "Don't call me", MORE = "Only USB-C chargers, please", AGAIN = "OK, call me with the result";
   // `same`: said in the thread that asked. The rest is said in Chat or a new thread.
   for (const where of ["Chat", "a thread"]) for (const [first, then, rings] of [
-    [[], [], true], [[NO], [], false], [[], [NO], false], [["same " + NO], [], false], [[NO, "same " + MORE], [], false], [["same " + MORE, NO], [], false], [["same " + MORE], [NO], false], [["same " + MORE], [], true], [[NO, "same " + AGAIN], [], true], [[NO, "same Call me tomorrow morning instead"], [], false], [[NO, "same Call me if they have one"], [], false],
+    [[], [], true], [[NO], [], false], [[], [NO], false], [["same " + NO], [], false], [[NO, "same " + MORE], [], false], [["same " + MORE, NO], [], false], [["same " + MORE], [NO], false], [["same " + MORE], [], true], [[NO, "same " + AGAIN], [], true], [[NO, "same Call me tomorrow morning instead"], [], false], [[NO, "same Call me if they have one"], [], false], [[NO, "same Call the store now, wait 30 minutes, then call me with the result"], [], false],
   ] as [string[], string[], boolean][]) {
     const held = gate(), name = JSON.stringify([where, first, then]);
     const { it, line, placed, dials, hook, away } = phone(t, async (ask) => {
-      const added = [MORE, AGAIN].includes(last(ask.input)) || /^Call (?:Main|me)/.test(last(ask.input));
+      const added = [MORE, AGAIN].includes(last(ask.input)) || /^Call (?:Main|me|the)/.test(last(ask.input));
       if (added) await held.until;
       if (last(ask.input) === NO && ask.input.at(-1)!.type !== "function_call_output") return use("stop_calls", {});
       return JSON.stringify(ask.input).includes("Not dialed yet") || !/Call Main/.test(words(ask.input)) ? say(`Remy: ${last(ask.input)}`) : use("call_for_him", FOR_HIM);

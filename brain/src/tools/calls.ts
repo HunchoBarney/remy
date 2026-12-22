@@ -75,14 +75,9 @@ export function asksToBeCalled(request: string): boolean {
   return !NOT_ME.test(said) && said.split(/[.!?;,]|\b(?:and|then)\b/i).some((part) => ASKED.test(part));
 }
 
-const WITH_RESULT = String.raw`${CALL_ME}(?:\s+back)?\s+with\s+(?:(?:the|their)\s+(?:results?|answers?)|what\s+they\s+(?:say|said))(?:\s+(?:please|instead))?\s*[.!]*\s*$`;
-const ONLY_RESULT = new RegExp(String.raw`^\s*(?:(?:ok(?:ay)?|yes|actually|please|sure|fine|remy|(?:you|can you|do)|then)[,\s]+)*${WITH_RESULT}`, "i");
-const THEN_RESULT = new RegExp(String.raw`\b(?:and|then)\s+(?:please\s+)?${WITH_RESULT}`, "i");
-/** Whether he asks to be called with how a call goes, whenever it ends: not at a time of his, or only if something. */
-export function asksForResult(request: string): boolean {
-  const said = own(request), rest = said.replace(/\b(?:ask|see|check|find\s+out)\s+(?:them\s+)?(?:if|when)\b/gi, " ").replace(THEN_RESULT, "");
-  return !NOT_ME.test(said) && (ONLY_RESULT.test(said) || (THEN_RESULT.test(said) && target(rest) !== undefined && !/\b(?:if|unless|when|once|after|before|until|tomorrow|tonight|later)\b/i.test(rest)));
-}
+const RESULT = new RegExp(String.raw`^\s*(?:(?:ok(?:ay)?|yes|actually|please|sure|fine|remy|can you|you can|then)[,\s]+)*${CALL_ME}(?:\s+back)?\s+with\s+(?:(?:the|their)\s+(?:results?|answers?)|what\s+they\s+(?:say|said))(?:\s+(?:please|instead))?\s*[.!]*\s*$`, "i");
+/** Whether all he says is to call him with how a call goes. Anything more may be a time or a condition, so it doesn't take back a "don't call me". */
+export const asksForResult = (request: string): boolean => RESULT.test(own(request));
 
 /** What he called who Remy calls, if those words are his. */
 export function calledAs(wrote: string[], said: string | undefined): string | undefined {

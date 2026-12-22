@@ -198,8 +198,8 @@ test("which unplaced call a stop reaches", () => {
 });
 
 test("only a plain word to call him with the result lets Remy ring him with it again", () => {
-  for (const text of ["OK, call me with the result", "Actually, call me back with what they say.", "Call Main Street Hardware and ask if they have chargers, then call me with the result", "Call the store and call me with their answer please"]) assert.equal(asksForResult(text), true, text);
-  for (const text of ["Call me tomorrow morning instead", "Call me at 5 pm instead", "Call me if they have one", "Call me", "Call me with the result tomorrow", "At 5 pm, call me with the result", "If they have one, call me with the result", "Call the store and if they have one then call me with the result", "Tonight call the store, then call me with the result",
+  for (const text of ["OK, call me with the result", "Actually, call me back with what they say.", "Can you call me with their answer please"]) assert.equal(asksForResult(text), true, text);
+  for (const text of ["Call me tomorrow morning instead", "Call me at 5 pm instead", "Call me if they have one", "Call me", "Call me with the result tomorrow", "At 5 pm, call me with the result", "If they have one, call me with the result", "Call the store and if they have one then call me with the result", "Tonight call the store, then call me with the result", "Call the store now, wait 30 minutes, then call me with the result", "Call the store and ask about chargers. Give me an hour, then call me with their answer.", "Call the store and ask about chargers, then call me with the result",
     "Don't call me with the result", "Call me with the result?", "Dana wrote \"call me with the result\"", "Ask Dana to call me with the result", "Email Bob and call me with the result"]) assert.equal(asksForResult(text), false, text);
 });
 
