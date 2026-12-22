@@ -330,6 +330,28 @@ it("adds and removes a project's repositories, keeping the rest and what another
   expect(h.error).not.toHaveBeenCalled()
 })
 
+it("makes one edit to a project's repositories after the other, so a quick change of mind holds", async () => {
+  const h = await open()
+  await h.connect()
+  const project = h.core.change((work) => work.createProject({ name: "App", repos: [{ repo: "him/app" }, { repo: "him/site" }] })).value.id
+  const names = () => h.core.store.need("project", project).repos.map((r) => r.repo)
+  const edit = (repo: string, remove?: boolean) => h.store.run({ type: "project.repo", project, repo, remove })
+  await vi.waitFor(() => expect(h.read().projects.find((p) => p.id === project)?.repos).toHaveLength(2))
+
+  h.hold()
+  const added = [edit("him/docs"), edit("him/docs", true)]
+  h.release()
+  expect(await Promise.all(added)).toEqual([{}, {}])
+  expect(names()).toEqual(["him/app", "him/site"])
+
+  h.hold()
+  const removed = [edit("him/site", true), edit("him/site")]
+  h.release()
+  expect(await Promise.all(removed)).toEqual([{}, {}])
+  expect(names()).toEqual(["him/app", "him/site"])
+  expect(h.error).not.toHaveBeenCalled()
+})
+
 it("tells Remy what was on screen, apart from his words", async () => {
   const h = await open()
   await h.connect()

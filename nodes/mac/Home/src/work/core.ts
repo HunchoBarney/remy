@@ -53,6 +53,8 @@ export class CoreSource implements WorkSource {
   /** Descriptions that were read in full, with the version each one is. */
   private bodies = new Map<string, { at: number; text: string }>()
   private waiting = new Map<string, Waiting>()
+  /** The latest edit to each project's repositories, until it ends. */
+  private saving = new Map<string, Promise<void>>()
   /** How many screens show each log, newest last. */
   private shown = new Map<string, number>()
   private catching = new Set<string>()
@@ -278,8 +280,12 @@ export class CoreSource implements WorkSource {
           const repos = withRepo(project.repos, command.repo, command.remove)
           if (repos.length !== project.repos.length) await this.change({ op: "project.update", project: project.id, expect: project.revision, set: { repos } })
         }
-        // The list is replaced whole, so a change made meanwhile is read before this one is made to it.
-        await save().catch((error) => { if (error instanceof Refused && error.code === "conflict") return save(); throw error })
+        // The list is replaced whole, so a change made meanwhile is read before this one is made to it, and his own are made one after the other.
+        const edit = () => save().catch((error) => { if (error instanceof Refused && error.code === "conflict") return save(); throw error })
+        const last = this.saving.get(command.project)
+        const saving = last ? last.then(edit, edit) : edit()
+        this.saving.set(command.project, saving)
+        try { await saving } finally { if (this.saving.get(command.project) === saving) this.saving.delete(command.project) }
         return {}
       }
       case "computer.remove": await this.ask({ type: "runners.remove", runner: command.computer }); return {}
