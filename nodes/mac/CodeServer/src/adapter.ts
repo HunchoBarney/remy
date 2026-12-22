@@ -56,6 +56,10 @@ interface Connection {
 type Handled = { readonly result: Record<string, unknown>; readonly after?: () => void };
 
 interface SignInHold {
+  phase: string;
+  readonly flowId: string | null;
+  /** The page to open, `null` for one that must not be, `undefined` when the flow ended without one. */
+  readonly link: Promise<string | null | undefined>;
   readonly cancel: () => Promise<void>;
   readonly timer: NodeJS.Timeout;
 }
@@ -113,6 +117,8 @@ export class Adapter {
   private idleTimer: NodeJS.Timeout | undefined;
   private approvalCounter = 0;
   private signIn: SignInHold | undefined;
+  /** T3's last sign-in succeeded; its account may not have reached Swift yet. */
+  private signedIn = false;
   private readonly signInHoldMs: number;
   private readonly harness: Harness | undefined;
 
@@ -460,55 +466,68 @@ export class Adapter {
   }
 
   /**
-   * Starts T3's sign-in and relays its URL. Until T3's flow leaves the in-progress phases, or
-   * the hold's cap passes, the helper stays busy: T3's loopback callback must outlive idle exit.
+   * Relays the URL of T3's sign-in, starting one unless one is already waiting for him. Until T3's
+   * flow leaves the in-progress phases, or the hold's cap passes, the helper stays busy: T3's
+   * loopback callback must outlive idle exit. A sign-in he has already finished has no page to open.
    */
   private async authConnect(): Promise<Handled> {
-    this.releaseSignIn();
+    const finishing = this.signIn?.phase === "verifying" || (this.signedIn && (await this.authStatus(true)).state !== "signedOut");
+    if (finishing) fail("stale", "ChatGPT sign-in is already finishing.");
     const url = await this.call(async (client) => {
-      const started = await client.call(client.rpc["provider.auth.start"]({ instanceId: CODEX, methodId: "chatgpt" }));
-      let phase: string = started.phase;
-      let holding = false;
-      let found!: (link: string | null | undefined) => void;
-      const link = new Promise<string | null | undefined>((resolve) => (found = resolve));
-      const onState = (state: { phase: string; authorizationUrl: string | null; interaction?: unknown }) => {
-        phase = state.phase;
-        const candidate = signInLink(state);
-        if (candidate !== undefined || !SIGN_IN_IN_PROGRESS.has(phase)) found(candidate);
-        if (holding && !SIGN_IN_IN_PROGRESS.has(phase)) this.releaseSignIn(cancel);
-      };
-      const cancel = client.subscribe(
-        client.rpc["provider.auth.subscribe"]({ instanceId: CODEX }),
-        onState,
-        () => {
-          found(undefined);
-          if (holding) this.releaseSignIn(cancel);
-        },
-      );
-      onState(started);
-      const relayed = await within(link, SIGN_IN_URL_WAIT_MS);
-      if (relayed && SIGN_IN_IN_PROGRESS.has(phase) && !this.shutdownResult) {
-        holding = true;
-        this.signIn = { cancel, timer: setTimeout(() => this.releaseSignIn(cancel), this.signInHoldMs) };
-        return relayed;
-      }
-      void cancel().catch(() => {});
-      if (relayed === null && started.flowId) {
+      const hold = this.signIn ?? (await this.startSignIn(client));
+      const relayed = await within(hold.link, SIGN_IN_URL_WAIT_MS);
+      if (relayed === null) {
+        this.releaseSignIn(hold);
         this.diagnostics.log("refused a sign-in URL that is not a bare https://auth.openai.com link");
-        await client
-          .call(client.rpc["provider.auth.cancel"]({ instanceId: CODEX, flowId: started.flowId }))
-          .catch((error) => this.diagnostics.log(`sign-in cancel refused: ${tagOf(error)}`));
+        if (hold.flowId) {
+          await client
+            .call(client.rpc["provider.auth.cancel"]({ instanceId: CODEX, flowId: hold.flowId }))
+            .catch((error) => this.diagnostics.log(`sign-in cancel refused: ${tagOf(error)}`));
+        }
       }
-      return undefined;
+      return this.signIn === hold ? relayed : undefined;
     }, "Could not start ChatGPT sign-in.");
     if (!url) fail("unavailable", "Could not start ChatGPT sign-in.");
     return { result: { url } };
   }
 
+  private async startSignIn(client: T3Client): Promise<SignInHold> {
+    this.signedIn = false;
+    const started = await client.call(client.rpc["provider.auth.start"]({ instanceId: CODEX, methodId: "chatgpt" }));
+    let found!: (link: string | null | undefined) => void;
+    const link = new Promise<string | null | undefined>((resolve) => (found = resolve));
+    let unsubscribe: (() => Promise<void>) | undefined;
+    const hold: SignInHold = {
+      phase: started.phase,
+      flowId: started.flowId,
+      link,
+      cancel: async () => unsubscribe?.(),
+      timer: setTimeout(() => this.releaseSignIn(hold), this.signInHoldMs),
+    };
+    const ended = () => {
+      found(undefined);
+      this.releaseSignIn(hold);
+    };
+    const onState = (state: { phase: string; authorizationUrl: string | null; interaction?: unknown }) => {
+      hold.phase = state.phase;
+      const candidate = signInLink(state);
+      if (candidate !== undefined) found(candidate);
+      if (SIGN_IN_IN_PROGRESS.has(state.phase)) return;
+      if (state.phase === "succeeded" && this.signIn === hold) this.signedIn = true;
+      ended();
+    };
+    this.signIn = hold;
+    onState(started);
+    unsubscribe = client.subscribe(client.rpc["provider.auth.subscribe"]({ instanceId: CODEX }), onState, ended);
+    if (this.shutdownResult) this.releaseSignIn(hold);
+    if (this.signIn !== hold) void unsubscribe().catch(() => {});
+    return hold;
+  }
+
   /** Ends the sign-in hold (only `owner`'s, when given) and lets idle exit apply again. */
-  private releaseSignIn(owner?: () => Promise<void>) {
+  private releaseSignIn(owner?: SignInHold) {
     const hold = this.signIn;
-    if (!hold || (owner && hold.cancel !== owner)) return;
+    if (!hold || (owner && hold !== owner)) return;
     this.signIn = undefined;
     clearTimeout(hold.timer);
     void hold.cancel().catch(() => {});
@@ -516,6 +535,7 @@ export class Adapter {
   }
 
   private async authDisconnect(): Promise<AuthState> {
+    this.signedIn = false;
     await this.call(
       (client) => client.call(client.rpc["provider.auth.logout"]({ instanceId: CODEX })),
       "Could not sign out.",
