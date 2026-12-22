@@ -653,8 +653,8 @@ const ALONE_MS = 10 * 60 * 1000;
 const UNHEARD_REPLIES = 50;
 /** How many pushes one install may get: a minute's bucket and an hour's, each refilling at its own rate. */
 const PUSH_RATES = { minute: { burst: 10, ms: 60_000 }, hour: { burst: 60, ms: 60 * 60_000 } };
-/** How long a calendar search waits for one read. */
-const CALENDAR_SEARCH_MS = 20_000;
+/** How long one calendar search reads for, so what it found answers within the time Home waits (ANSWER_MS). */
+const CALENDAR_SEARCH_MS = 10_000;
 /** A confirm push's text for a run that read his iPhone, whose prompt can hold codes and messages the lock screen would show. */
 const PRIVATE_CONFIRM = "A step needs your yes. Open Remy to see it.";
 /**
@@ -6093,10 +6093,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const connected = async () => (await client.activeAccounts()).filter(({ app }) => app === "googlecalendar");
     const accounts = await connected();
     if (!accounts.length) return { events: [], failed: false };
-    const selected = await client.connectedAccount("googlecalendar").catch(() => undefined);
+    const deadline = AbortSignal.timeout(CALENDAR_SEARCH_MS);
+    const selected = await client.connectedAccount("googlecalendar", deadline).catch(() => undefined);
     const routes = await Promise.all(accounts.sort((a, b) => Number(b.id === selected) - Number(a.id === selected)).map(async (account): Promise<GoogleCalendarRoute> => ({
       account, key: await sha256(account.id), writable: account.id === selected,
-      run: (tool, args) => client.execute(tool, args, AbortSignal.timeout(CALENDAR_SEARCH_MS), account),
+      run: (tool, args) => client.execute(tool, args, deadline, account),
     })));
     const found = await this.calendar.find(routes, query, timeZone);
     const still = new Set(await Promise.all((await connected()).map(({ id }) => connectionKey("googlecalendar", id))));
