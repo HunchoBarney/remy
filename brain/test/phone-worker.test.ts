@@ -13,7 +13,7 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true } : next(specifier, context),
 });
 const { default: worker, Home, PhoneLine } = await import("../src/index.ts");
-const { asksForCall, asksToBeCalled, callTools } = await import("../src/tools/calls.ts");
+const { asksForCall, asksToBeCalled, asksToStopCalls, callTools } = await import("../src/tools/calls.ts");
 
 const ENV = { PHONE: "on", TWILIO_ACCOUNT_SID: "AC" + "1".repeat(32), TWILIO_AUTH_TOKEN: "2".repeat(32), TWILIO_NUMBER: "+14155550100", PHONE_SECRET: "s".repeat(40), BRAIN_URL: "https://brain.test" };
 

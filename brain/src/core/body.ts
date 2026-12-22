@@ -3,7 +3,7 @@ import type OpenAI from "openai";
 import { type NodeLink, Turn } from "../agent.ts";
 import { type AppAction, appRead, settle } from "../apps.ts";
 import { type Bulk, isBulk } from "../bulk.ts";
-import type { Request } from "../core-contract.ts";
+import type { Agent, Request } from "../core-contract.ts";
 import { failedReply, limitReply, MAX_OUTPUT_TOKENS, replyCents, transient } from "../keys.ts";
 import { CALLS_GUIDE } from "../tools/calls.ts";
 import { MEMORY_GUIDE } from "../tools/memory.ts";
@@ -29,6 +29,7 @@ export interface Home {
   act(job: Job, action: AppAction, signal: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean }>;
   wait(work: Promise<void>): void;
   wake(at: number): void;
+  due(agent: Agent, at: number): void;
 }
 
 type FunctionTool = Extract<Tool, { type: "function" }>;
@@ -185,5 +186,6 @@ export function body(home: Home): Body {
     wait: home.wait,
     over: (run) => void kept.delete(run),
     wake: home.wake,
+    due: home.due,
   };
 }
