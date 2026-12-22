@@ -241,6 +241,11 @@ export class Work {
     return this.store.all("run", { state: ACTIVE, thread });
   }
 
+  /** The run at work on `issue`, other than `except`. An issue has one at a time. */
+  worker(issue: string, except?: string): Run | undefined {
+    return this.store.all("run", { state: ACTIVE, issue }).find((run) => run.id !== except);
+  }
+
   /** The run that takes what is said in `thread`: the one at work, else the next to start. */
   taker(thread: string): Run | undefined {
     const active = this.activeRuns(thread).filter((run) => !run.stopping);

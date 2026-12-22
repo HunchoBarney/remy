@@ -1,23 +1,25 @@
 import { Fragment, useLayoutEffect, useRef, useState } from "react"
-import { ArrowDown, ChevronRight, FileDiff, Folder, GitBranch, SquareTerminal } from "lucide-react"
+import { ArrowDown, ChevronRight, FileDiff, Folder, GitBranch, Phone, SquareTerminal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { cn } from "@/lib/utils"
 import { checksState, childrenOf, live, type Entry, type Thread } from "@/work/model"
-import { useEntries, useRun, useWork } from "@/work/store"
+import { useEntries, useStore, useWork } from "@/work/store"
 import { Ask } from "./ask"
-import { agentOf, Dot, Face, IssueGlyph, lasted, stateWords, useMinute } from "./bits"
+import { agentOf, Dot, Face, IssueGlyph, Since, stateWords } from "./bits"
 import { CheckMark, PullIcon, WorkPane, type Pane } from "./pane"
+import { Prose, WebLink } from "@/components/prose"
 import { RequestCard } from "./request"
 import { issuePlace, threadPlace, type Route } from "./route"
+import { useStopThread } from "./stop"
 
 function Steps({ entry }: { entry: Extract<Entry, { kind: "steps" }> }) {
   return (
     <details className="group/steps text-small text-muted-foreground">
       <summary className="flex w-fit cursor-default list-none items-center gap-1 rounded-md py-0.5 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">{entry.label}<ChevronRight className="size-3.5 transition-transform duration-150 group-open/steps:rotate-90" /></summary>
       <ul className="mt-1 mb-1 space-y-1 border-l pl-3 font-mono text-meta">
-        {entry.items.map((s, i) => <li key={i} className="wrap-anywhere">{s.text}{s.output && <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap text-faint">{s.output}</pre>}</li>)}
+        {entry.items.map((s, i) => <li key={i} className={cn("wrap-anywhere", s.failed && "text-destructive")}>{s.text}{s.output && <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap text-faint">{s.output}</pre>}</li>)}
       </ul>
     </details>
   )
@@ -26,7 +28,6 @@ function Steps({ entry }: { entry: Extract<Entry, { kind: "steps" }> }) {
 /** The agents this conversation started, each a door into its own. */
 function Team({ threads, route }: { threads: Thread[]; route: Route }) {
   const work = useWork()
-  const now = useMinute()
   return (
     <div className="overflow-hidden rounded-card border bg-card">
       {threads.map((t) => (
@@ -39,7 +40,7 @@ function Team({ threads, route }: { threads: Thread[]; route: Route }) {
             </span>
           </span>
           {t.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
-          {live(t.state) && t.started_at && <span className="shrink-0 text-small text-faint tabular">{lasted(t.started_at, now)}</span>}
+          {live(t.state) && t.started_at && <Since from={t.started_at} />}
           <ChevronRight className="size-3.5 shrink-0 text-faint" />
         </button>
       ))}
@@ -50,6 +51,8 @@ function Team({ threads, route }: { threads: Thread[]; route: Route }) {
 export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead: boolean }) {
   const work = useWork()
   if (entry.kind === "you") return <p className="ml-auto w-fit max-w-[82%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere">{entry.text}</p>
+  if (entry.kind === "other") return <div className="flex gap-2.5"><span className="w-[22px] shrink-0"><Phone className="mt-1 ml-1 size-3.5 text-muted-foreground" /></span><p className="min-w-0 flex-1 border-l-2 pl-2.5 text-[13.5px] leading-[20px] whitespace-pre-wrap text-pretty wrap-anywhere"><span className="block text-small font-medium text-muted-foreground">{entry.name}</span>{entry.text}</p></div>
+  if (entry.kind === "made") return <div className="ml-8 rounded-card border bg-card px-3 py-2 text-body"><p className="font-medium wrap-anywhere">{entry.url ? <WebLink url={entry.url}>{entry.title}</WebLink> : entry.title}</p>{entry.text && <p className="mt-0.5 whitespace-pre-wrap text-pretty text-muted-foreground wrap-anywhere">{entry.text}</p>}</div>
   if (entry.kind === "notice") return <p className="text-center text-small text-muted-foreground">{entry.text}</p>
   const request = entry.kind === "request" && work.requests.find((r) => r.id === entry.request)
   if (entry.kind === "request" && !request) return null
@@ -58,7 +61,7 @@ export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead:
     <div className="flex gap-2.5">
       <span className="w-[22px] shrink-0">{lead && agent && <Face agent={agent} size={22} />}</span>
       <div className="min-w-0 flex-1">
-        {entry.kind === "say" && <p className="text-[13.5px] leading-[20px] whitespace-pre-wrap text-pretty wrap-anywhere">{entry.text}</p>}
+        {entry.kind === "say" && <Prose text={entry.text} />}
         {entry.kind === "steps" && <Steps entry={entry} />}
         {entry.kind === "team" && <Team threads={work.threads.filter((t) => entry.threads.includes(t.id))} route={route} />}
         {request && <RequestCard request={request} route={route} inThread />}
@@ -67,18 +70,30 @@ export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead:
   )
 }
 
+/** What it is doing now, in its place in the conversation. */
+export function Working({ thread, lead, helpers }: { thread: Thread; lead: boolean; helpers?: number }) {
+  const agent = agentOf(useWork(), thread.agent)
+  return (
+    <div aria-label={(agent?.name ?? "Remy") + " is working"} role="status" className="flex items-center gap-2.5">
+      <span className="w-[22px] shrink-0">{lead && agent && <Face agent={agent} size={22} />}</span>
+      <TextShimmer as="span" duration={2} className="min-w-0 truncate text-[13.5px] leading-[20px]">{helpers ? "Waiting for " + (helpers === 1 ? "a helper" : helpers + " helpers") : thread.step ?? (thread.state === "queued" ? "Waiting to start" : "Thinking")}</TextShimmer>
+      {thread.started_at && <Since from={thread.started_at} />}
+    </div>
+  )
+}
+
 export function ThreadView({ id, route }: { id: string; route: Route }) {
   const work = useWork()
-  const run = useRun()
+  const stop = useStopThread()
   const entries = useEntries(id)
-  const now = useMinute()
+  const { source } = useStore()
   const thread = work.threads.find((t) => t.id === id)
   const [pane, setPane] = useState<Pane | undefined>(() => (thread?.added && !matchMedia("(max-width: 1100px)").matches ? "changes" : undefined))
   const log = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   const [below, setBelow] = useState(false)
   const latest = () => { const el = log.current; if (el) el.scrollTop = el.scrollHeight; following.current = true; setBelow(false) }
-  useLayoutEffect(() => { if (following.current) latest(); else setBelow(true) }, [entries])
+  useLayoutEffect(() => { if (following.current) latest(); else setBelow(true) }, [entries, thread?.state, thread?.step])
   if (!thread) return <div className="grid h-full place-items-center text-body text-muted-foreground"><span>This chat is gone. <Button size="sm" variant="ghost" onClick={() => route.go({ area: "home", page: "new" })}>New chat</Button></span></div>
 
   const agent = agentOf(work, thread.agent)
@@ -90,6 +105,15 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const toggle = (next: Pane) => setPane(pane === next ? undefined : next)
   const chip = "flex h-6 min-w-0 items-center gap-1 rounded-full px-2 text-small text-muted-foreground"
   const last = entries?.at(-1)
+  const earlier = source.earlier?.(id)
+  /** Keeps what he is reading where it is while older lines arrive above it. */
+  const back = async () => {
+    const el = log.current!
+    const from = el.scrollHeight - el.scrollTop
+    following.current = false
+    await earlier!().catch(() => undefined)
+    requestAnimationFrame(() => { el.scrollTop = el.scrollHeight - from })
+  }
   return (
     <div className="talk h-full">
       <div className="talk-grid" data-pane={pane}>
@@ -112,24 +136,19 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
           <div className="relative min-h-0 flex-1">
             <div ref={log} role="log" aria-label="Conversation" tabIndex={0} onScroll={({ currentTarget: el }) => { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; if (following.current) setBelow(false) }} className="h-full overflow-y-auto outline-none [overflow-anchor:none]">
               <div className="mx-auto w-full max-w-[720px] space-y-3.5 px-6 pt-3 pb-4">
+                {earlier && <Button size="xs" variant="ghost" className="mx-auto flex rounded-full text-muted-foreground" onClick={() => void back()}>Earlier</Button>}
                 {!entries ? <><Skeleton className="ml-auto h-9 w-56 rounded-2xl" /><Skeleton className="h-14 w-96" /></> : entries.map((entry, i) => {
                   const before = entries[i - 1]
                   const mine = "agent" in entry ? entry.agent : undefined
                   return <Fragment key={entry.id}><Line entry={entry} route={route} lead={!before || !("agent" in before) || before.agent !== mine} /></Fragment>
                 })}
+                {entries && (busy || children.length > 0) && <Working thread={thread} helpers={busy ? 0 : children.length} lead={!last || !("agent" in last) || last.agent !== thread.agent} />}
               </div>
             </div>
             {below && <Button size="sm" variant="outline" className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full shadow-sm" onClick={latest}><ArrowDown /> Latest</Button>}
           </div>
           <div className="mx-auto w-full max-w-[720px] shrink-0 px-6 pt-1 pb-4">
-            {(busy || children.length > 0) && (
-              <div className="flex h-7 items-center gap-2 px-1 text-small text-muted-foreground" aria-live="polite">
-                <Dot state={busy ? "running" : thread.state === "needs_you" ? "needs_you" : "running"} />
-                <TextShimmer as="span" duration={2} className="min-w-0 truncate">{thread.step ?? "Working"}</TextShimmer>
-                {thread.started_at && <span className="ml-auto text-faint tabular">{lasted(thread.started_at, now)}</span>}
-              </div>
-            )}
-            <Ask key={id} place={"thread:" + id} thread={id} running={busy} onStop={() => void run({ type: "stop", thread: id })} placeholder={busy ? "Add something while " + (agent?.name ?? "it") + " works" : last?.kind === "request" ? "Or say it in your own words" : "Reply to " + (agent?.name ?? "Remy")} />
+            <Ask key={id} place={"thread:" + id} thread={id} running={busy} onStop={() => void stop(id)} placeholder={busy ? "Add something while " + (agent?.name ?? "it") + " works" : last?.kind === "request" ? "Or say it in your own words" : "Reply to " + (agent?.name ?? "Remy")} />
           </div>
         </section>
         {pane && project && <WorkPane thread={thread} pane={pane} show={setPane} close={() => setPane(undefined)} />}
