@@ -62,6 +62,7 @@ test("an event about to start keeps its guests inside its card", async () => {
   const review = rig.services.world.events.find(({ summary }) => summary === "Design review")
   review.start = Date.now() + 12 * 60_000
   review.end = review.start + 3_600_000
+  rig.services.world.events.splice(0, Infinity, review)
   me = await person(rig)
   await me.sees(/Maya, Priya and 2 others/, 20_000)
   assert.deepEqual(await me.page.evaluate(() => {
