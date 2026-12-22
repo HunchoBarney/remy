@@ -33,14 +33,15 @@ const linkErrors: Record<DeviceLinkError, string> = {
 /** One entry in the list: the TV is the Mac's paired TV from settings, a computer that only does work brings its own detail, and the rest are installs. */
 type Entry = { id: string; kind: DeviceKind; name: string; status: string; dim: boolean; stuck: boolean; runs: Run[]; s?: Seen; codes?: Coder }
 /** A computer that does coding work. `part`: it is shown as part of a device that has Remy too. */
-export interface Coder { id: string; name: string; status: string; online: boolean; detail: (part: boolean) => ReactNode; leave?: (device?: string) => ReactNode; remove?: () => Promise<boolean> }
-/** The computers that code, and how one is added. `show` opens the one that was added. */
-export interface Computers { list: Coder[]; add?: (show: (id: string) => void) => ReactNode }
+export interface Coder { id: string; name: string; /** Not a rented machine. */ pc: boolean; status: string; online: boolean; detail: (part: boolean) => ReactNode; leave?: (device?: string) => ReactNode; remove?: () => Promise<boolean> }
+/** The computers that code, and how one is added. `ready`: the list is current. `show` opens the one that was added. */
+export interface Computers { list: Coder[]; ready: boolean; add: (show: (id: string) => void) => ReactNode }
 
 /** Which device each coding computer is, by what Windows calls both. A PC whose app was set up again is listed twice for a while, so the one in use counts. */
 function pairs(devices: Seen[], coders: Coder[]): Map<string, Coder> {
   const found = new Map<string, Coder>()
   for (const coder of [...coders].reverse().sort((a, b) => Number(b.online) - Number(a.online))) {
+    if (!coder.pc) continue
     const [same] = devices.filter(({ d }) => d.kind === "windows" && d.computer?.toLowerCase() === coder.name.toLowerCase() && !found.has(d.id))
       .sort((a, b) => Number(b.online) - Number(a.online) || (b.d.linked_at ?? 0) - (a.d.linked_at ?? 0))
     if (same) found.set(same.d.id, coder)
@@ -195,17 +196,17 @@ function Recent({ e }: { e: Entry }) {
 }
 
 /** Removing asks once, in place. A PC that codes as well stops that first, so nothing of it stays behind. */
-function Remove({ s, codes }: { s: Seen; codes?: Coder }) {
+function Remove({ s, name, codes }: { s: Seen; name: string; codes?: Coder }) {
   const client = useClient()
   const [ask, setAsk] = useState(false)
   const [removing, setRemoving] = useState(false)
   const remove = async () => {
     setRemoving(true)
-    if (!codes?.remove || (await codes.remove())) client.send({ type: "device.remove", device: s.d.id }, "devices")
+    if (!codes || (await codes.remove?.())) client.send({ type: "device.remove", device: s.d.id }, "devices")
     setRemoving(false)
   }
   return (
-    <Row label={ask ? "Remove " + s.d.name + "?" : s.d.linked_at ? "Added " + new Date(s.d.linked_at).toLocaleDateString("en-US", { month: "long", day: "numeric" }) : "Added"} hint={ask && codes ? "It stops coding too." : undefined}>
+    <Row label={ask ? "Remove " + name + "?" : s.d.linked_at ? "Added " + new Date(s.d.linked_at).toLocaleDateString("en-US", { month: "long", day: "numeric" }) : "Added"} hint={ask && codes ? "It stops coding too." : undefined}>
       {ask ? (
         <div className="flex gap-1.5">
           <Button size="xs" variant="ghost" disabled={removing} className="rounded-full px-2.5" onClick={() => setAsk(false)}>Cancel</Button>
@@ -237,14 +238,14 @@ function TvActions({ tv }: { tv: TvSettings }) {
   )
 }
 
-function Detail({ e, more }: { e: Entry; more?: ReactNode }) {
+function Detail({ e, more, settled }: { e: Entry; more?: ReactNode; /** Whether it is known if this PC codes. */ settled: boolean }) {
   const { deviceStates, settings, errors } = useRemyState()
   const client = useClient()
   const state = deviceStates[e.id]
   const tv = e.kind === "tv" && !e.s ? settings?.tv : undefined
   const unset = Boolean(tv && !tv.tv)
-  const leave = e.codes?.leave?.(e.s?.d.name)
-  const removable = e.s && !e.s.d.this && e.s.known ? e.s : undefined
+  const leave = e.codes?.leave?.(e.s && e.name)
+  const removable = e.s && !e.s.d.this && e.s.known && (settled || e.kind !== "windows") ? e.s : undefined
   const width = e.kind === "ios" ? 78 : e.kind === "tv" ? 236 : 208
   return (
     <div className="space-y-0">
@@ -264,7 +265,7 @@ function Detail({ e, more }: { e: Entry; more?: ReactNode }) {
       </>}
       {e.codes?.detail(Boolean(e.s))}
       {(e.s || !e.codes) && <Recent e={e} />}
-      {(leave || removable) && <Group title="This home">{leave}{removable && <Remove key={e.id} s={removable} codes={e.codes} />}</Group>}
+      {(leave || removable) && <Group title="This home">{leave}{removable && <Remove key={e.id + e.codes?.id} s={removable} name={e.name} codes={e.codes} />}</Group>}
     </div>
   )
 }
@@ -302,8 +303,8 @@ function Way({ title, text, onPick }: { title: string; text: string; onPick: () 
 /** A code for a device with Remy: the iPhone scans it, a PC or another Mac types it. It renews itself before it runs out. */
 function LinkCode() {
   const client = useClient()
-  const { deviceCode, errors } = useRemyState()
-  useEffect(() => { client.linkDevice() }, [client])
+  const { deviceCode, errors, connection } = useRemyState()
+  useEffect(() => { if (connection === "online") client.linkDevice() }, [client, connection])
   useEffect(() => {
     if (!deviceCode || !("code" in deviceCode)) return
     const renew = setTimeout(() => client.linkDevice(), Math.max(deviceCode.expires_at - clock() - 15_000, 5_000))
@@ -345,17 +346,21 @@ export function DevicesView({ more, computers }: { more?: (device: Device) => Re
   const all: Entry[] = [
     ...(seen ?? []).map((s): Entry => {
       const codes = both.get(s.d.id)
-      return { id: s.d.id, kind: kindOf(s.d), name: s.d.this ? "This Mac" : s.d.name, status: codes?.online && !s.runs.length ? codes.status : s.status, dim: !s.online && !codes?.online, stuck: s.stuck, runs: s.runs, s, codes }
+      const twice = s.d.computer && seen!.some(({ d }) => d.id !== s.d.id && d.name === s.d.name)
+      return { id: s.d.id, kind: kindOf(s.d), name: s.d.this ? "This Mac" : s.d.name + (twice ? ` (${s.d.computer})` : ""), status: codes?.online && !s.runs.length ? codes.status : s.status, dim: !s.online && !codes?.online, stuck: s.stuck, runs: s.runs, s, codes }
     }),
     ...coders.filter((c) => ![...both.values()].includes(c)).map((c): Entry => ({ id: c.id, kind: "windows", name: c.name, status: c.status, dim: !c.online, stuck: false, runs: [], codes: c })),
   ]
   const entries = settings?.tv ? [...all, tvEntry(settings.tv, deviceStates.tv, offline)] : all
   const current = entries.find((e) => e.id === chosen || e.codes?.id === chosen) ?? entries[0]
   const online = all.filter((e) => !e.dim).length
-  const canAdd = features.includes("devices.link") && connection === "online"
+  const links = features.includes("devices.link")
+  const canAdd = links && connection === "online"
+  // A PC can use its code while this Mac's connection is away for a moment.
+  const keepsAdding = canAdd || (links && computers !== undefined)
   const listError = errors["load-devices"]
-  useEffect(() => { if (!canAdd) setAdding(false) }, [canAdd])
-  const show = (id: string) => { setAdding(false); setChosen(id) }
+  useEffect(() => { if (!keepsAdding) setAdding(false) }, [keepsAdding])
+  const show = (id: string) => { setAdding(false); setChosen(entries.find((e) => e.codes?.id === id)?.id ?? id) }
   return (
     <div className="grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] @[760px]/view:grid-cols-[292px_minmax(0,1fr)]">
       <aside className="flex min-h-0 flex-col px-3 pt-1 pb-4">
@@ -376,7 +381,7 @@ export function DevicesView({ more, computers }: { more?: (device: Device) => Re
           {!seen && !current && !adding ? <div className="space-y-3 pt-3"><Skeleton className="h-[140px] w-[260px] max-w-full rounded-[12px]" /><Skeleton className="h-24 rounded-[14px]" /></div> : (
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.div key={adding ? "add" : current?.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.1 } }} transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }} style={{ willChange: "transform" } as CSSProperties}>
-                {adding ? <AddPanel onDone={() => setAdding(false)} pc={computers?.add?.(show)} /> : current && <Detail e={current} more={current.s && more?.(current.s.d)} />}
+                {adding ? <AddPanel onDone={() => setAdding(false)} pc={computers?.add(show)} /> : current && <Detail e={current} settled={!computers || computers.ready} more={current.s && more?.(current.s.d)} />}
               </motion.div>
             </AnimatePresence>
           )}

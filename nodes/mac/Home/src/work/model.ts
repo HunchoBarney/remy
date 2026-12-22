@@ -113,6 +113,8 @@ export interface Project { id: string; name: string; key: string; repo?: string;
 export interface Computer {
   id: string
   name: string
+  /** A rented machine is `cloud`. */
+  kind: "pc" | "cloud"
   online: boolean
   /** Coding engines it can start. Empty until it has connected once. */
   engines: string[]
@@ -146,8 +148,12 @@ export interface Work {
   connections: Connection[]
   did: Did[]
   computers: Computer[]
-  /** Whether he can add and remove computers here. */
-  adds?: boolean
+  /** Whether he can add and remove computers here: `soon` until the list is current. Left out where the brain doesn't offer it. */
+  adds?: "soon" | "now"
+  /** The last code, until a computer used it. */
+  invite?: Invite
+  /** The computer that used the last code. */
+  joined?: string
   offline?: boolean
   /** Nothing has arrived yet, so empty lists say nothing. */
   loading?: boolean

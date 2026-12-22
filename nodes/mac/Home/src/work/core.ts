@@ -13,7 +13,7 @@ type Reply = Extract<CoreOutbound, { type: "core" }>
 type Failure = Extract<CoreOutbound, { type: "error" }>
 /** Adding and removing computers is asked beside the core, on the same connection (docs/core-protocol.md). */
 type RunnersInbound = { type: "runners.invite"; id: string } | { type: "runners.remove"; id: string; runner: string }
-type Invited = { type: "runners.invite"; id: string } & ({ code: string; command: string } | { error: string })
+type Invited = { type: "runners.invite"; id: string } & ({ code: string; command?: string } | { error: string })
 type Asked = CoreInbound | RunnersInbound
 type Sent<M = Asked> = M extends Asked ? Omit<M, "id"> : never
 type Answered<S> = S extends { type: "runners.invite" } ? Invited : Reply
@@ -67,8 +67,10 @@ export class CoreSource implements WorkSource {
   private revision?: number
   /** Where the conversations that aren't here yet go on from. */
   private past?: { cursor?: string }
-  /** The last code, until a computer joins or the connection is new: it may be used then. */
+  /** The last code, until a computer joins: it is used then, by `joined`. */
   private code?: Invite
+  private joined?: string
+  private inviting?: Promise<void>
   /** What arrived while opening, kept so nothing falls between the answer and the first change after it. */
   private early: Extract<CoreOutbound, { type: "core.changed" }>[] = []
   private home: number
@@ -100,7 +102,7 @@ export class CoreSource implements WorkSource {
   read = (): Work => {
     if (this.made) return this.made
     const { copy, client: { state } } = this
-    if (!this.loaded && this.revision === undefined) return this.made = { ...emptyWork, offline: state.connection === "offline", loading: true }
+    if (!this.loaded && this.revision === undefined) return this.made = { ...emptyWork, adds: this.adds(), offline: state.connection === "offline", loading: true }
     const group = <T extends { thread: string }>(rows: T[]) => rows.reduce((map, row) => map.set(row.thread, [...(map.get(row.thread) ?? []), row]), new Map<string, T[]>())
     const runs = group(copy.all("run")), results = group(copy.all("result"))
     const agents = copy.all("agent").sort((a, b) => Number(b.kind === "remy") - Number(a.kind === "remy") || a.created_at - b.created_at)
@@ -117,10 +119,14 @@ export class CoreSource implements WorkSource {
       connections: from.connections(state.apps, agents),
       did: state.activity.map(from.did).sort((a, b) => b.at - a.at),
       computers: from.computers(copy.all("runner")),
-      adds: this.loaded && state.features.includes(RUNNERS),
+      adds: this.adds(),
+      invite: this.code,
+      joined: this.joined,
       offline: state.connection !== "online",
     }
   }
+
+  private adds() { return this.client.state.features.includes(RUNNERS) ? this.loaded ? "now" as const : "soon" as const : undefined }
 
   /** All of it when it was read, and while a newer one is on its way to the screen. */
   private body(issue: Issue) {
@@ -184,13 +190,24 @@ export class CoreSource implements WorkSource {
     return { patch }
   }
 
-  invite = async (): Promise<Invite> => {
+  invite = (): Promise<void> => this.inviting ??= this.newCode().finally(() => { this.inviting = undefined })
+  private async newCode() {
     const now = Date.now()
-    if (this.code && this.code.until - now > CODE_LEFT_MS) return this.code
+    if (this.code && this.code.until - now > CODE_LEFT_MS) return
     const reply = await this.ask({ type: "runners.invite" })
-    if ("error" in reply) throw new Refused(inviteErrors[reply.error] ?? "Couldn’t make a code. Try again.")
+    if ("error" in reply || !reply.command) throw new Refused(("error" in reply && inviteErrors[reply.error]) || "Couldn’t make a code. Try again.")
     this.code = { code: reply.code, command: reply.command, until: now + CODE_MS }
-    return this.code
+    this.changed()
+  }
+
+  /** `had` says which computers were here before `changes`. One more, or one that came and went, used the code. */
+  private spend(changes: Reply["changes"] = [], had: (id: string) => boolean) {
+    for (const change of changes) if (this.code && change.kind === "runner") {
+      const id = "gone" in change ? change.gone : change.object.id
+      if (had(id) || !from.isAdded(id)) continue
+      this.code = undefined
+      if (!("gone" in change)) this.joined = id
+    }
   }
 
   run = async (command: Command): Promise<Answer> => {
@@ -313,7 +330,7 @@ export class CoreSource implements WorkSource {
       this.lives.clear()
       this.bodies.clear()
       this.shown.clear()
-      this.code = undefined
+      this.code = this.joined = undefined
       this.revision = this.past = undefined
       this.ready = this.loaded = false
     }
@@ -337,7 +354,7 @@ export class CoreSource implements WorkSource {
   private async begin() {
     const turn = ++this.starting
     this.early = []
-    this.code = undefined
+    const had = new Set(this.copy.all("runner").map(({ id }) => id))
     try {
       let reply = this.revision === undefined ? undefined : await this.get({ op: "sync", revision: this.revision })
       const fresh = !reply || reply.reset
@@ -347,6 +364,7 @@ export class CoreSource implements WorkSource {
       }
       if (turn !== this.starting) return
       if (fresh) this.past = reply.more ? {} : undefined
+      this.spend(reply.changes, (id) => had.has(id))
       this.copy.apply(reply.changes)
       this.revision = reply.revision
       this.loaded = true
@@ -409,7 +427,7 @@ export class CoreSource implements WorkSource {
   }
 
   private take({ changes = [], events = [] }: Pick<Reply, "changes" | "events">) {
-    if (changes.some((change) => change.kind === "runner" && "object" in change && !this.copy.has("runner", change.object.id))) this.code = undefined
+    this.spend(changes, (id) => this.copy.has("runner", id))
     this.copy.apply(changes)
     for (const change of changes) if (change.kind === "run" && ("gone" in change || !from.active(change.object as Run))) this.lives.delete("gone" in change ? change.gone : change.object.id)
     for (const change of changes) if (change.kind === "issue" && "object" in change) {

@@ -17,8 +17,9 @@ export const project = (p: CoreProject): Project => ({ id: p.id, name: p.name, k
 
 /** The start of the id of a computer that signed in for work alone. Every other one is a device of his, or the brain. */
 const ADDED = "rnr_"
-export const computers = (runners: Runner[]): Computer[] => runners.filter((r) => r.id.startsWith(ADDED)).sort((a, b) => a.created_at - b.created_at)
-  .map((r) => ({ id: r.id, name: r.name, online: r.online, engines: r.engines, parallel: r.parallel, seen_at: r.seen_at, added_at: r.created_at }))
+export const isAdded = (id: string) => id.startsWith(ADDED)
+export const computers = (runners: Runner[]): Computer[] => runners.filter((r) => isAdded(r.id)).sort((a, b) => a.created_at - b.created_at)
+  .map((r) => ({ id: r.id, name: r.name, kind: r.kind === "cloud" ? "cloud" : "pc", online: r.online, engines: r.engines, parallel: r.parallel, seen_at: r.seen_at, added_at: r.created_at }))
 
 export function agent(a: CoreAgent, from: Lookup): Agent {
   const kind = kindOf(a)

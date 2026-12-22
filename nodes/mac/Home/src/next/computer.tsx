@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react"
+import { useEffect, useEffectEvent, useState, type ReactNode } from "react"
 import { Check, Copy, RotateCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -6,29 +6,32 @@ import { ago } from "@/lib/format"
 import { ShimmerText } from "@/vendor/boardui/agent-log"
 import type { Computers } from "@/views/devices"
 import { Group, Row } from "@/views/settings"
-import { live, type Computer, type Invite } from "@/work/model"
+import { live, type Computer } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { useMinute } from "./bits"
 
 const engineNames: Record<string, string> = { codex: "Codex", claude: "Claude" }
 
-/** The computers that only do coding work, for the Devices list. `work` is what one is doing. */
-export function useComputers(work: (id: string) => ReactNode): Computers {
+/** The computers that do coding work, for the Devices list, where the brain offers them. `work` is what one is doing. */
+export function useComputers(work: (id: string) => ReactNode): Computers | undefined {
   const { computers, threads, offline, adds } = useWork()
   const now = useMinute()
   const run = useRun()
+  if (!adds) return undefined
+  const ready = adds === "now" && !offline
   return {
+    ready,
     list: computers.map((c) => {
       const busy = threads.filter((t) => t.runner_id === c.id && live(t.state)).length
       const status = offline ? "Can't check" : !c.engines.length ? "Setting up" : !c.online ? "Offline" + (c.seen_at ? " · " + ago(c.seen_at, now) : "") : busy ? busy + " working" : "Ready to code"
       const online = !offline && c.online
       return {
-        id: c.id, name: c.name, status, online,
+        id: c.id, name: c.name, pc: c.kind === "pc", status, online,
         detail: (part) => <>{(part || c.engines.length > 0) && <Does computer={c} state={part && !online ? status : undefined} />}{work(c.id)}</>,
-        ...(adds && !offline && { leave: (device) => <Leave computer={c} device={device} busy={busy} />, remove: () => run({ type: "computer.remove", computer: c.id }).then(Boolean) }),
+        ...(ready && { leave: (device) => <Leave key={c.id} computer={c} device={device} busy={busy} />, remove: () => run({ type: "computer.remove", computer: c.id }).then(Boolean) }),
       }
     }),
-    ...(adds && { add: (show: (id: string) => void) => <AddPc show={show} /> }),
+    add: (show) => <AddPc show={show} />,
   }
 }
 
@@ -66,56 +69,47 @@ function Leave({ computer, device, busy }: { computer: Computer; device?: string
 /** The code he types on the PC, renewed while this is on screen, and the PC itself once it has joined. */
 function AddPc({ show }: { show: (id: string) => void }) {
   const { source } = useStore()
-  const { computers } = useWork()
-  const [before] = useState(() => new Set(computers.map((c) => c.id)))
-  const joined = computers.find((c) => !before.has(c.id))?.id
+  const { adds, offline, invite, joined } = useWork()
+  const [before] = useState(joined)
+  const mine = joined === before ? undefined : joined
   const opened = useEffectEvent(show)
-  useEffect(() => { if (joined) opened(joined) }, [joined])
+  useEffect(() => { if (mine) opened(mine) }, [mine])
 
-  const [invite, setInvite] = useState<Invite>()
-  const [error, setError] = useState("")
-  const [left, setLeft] = useState(0)
-  const asking = useRef(false)
-  const renew = async () => {
-    if (asking.current) return
-    asking.current = true
-    setError("")
-    try {
-      const made = await source.invite!()
-      setInvite(made)
-      setLeft(made.until - Date.now())
-    } catch (reason) {
-      setInvite(undefined)
-      setError(reason instanceof Error ? reason.message : "Couldn’t make a code. Try again.")
-    } finally { asking.current = false }
-  }
-  const tick = useEffectEvent(() => {
-    if (!invite) return
-    const now = invite.until - Date.now()
-    if (now > 0) setLeft(now)
-    else if (!document.hidden) void renew()
-  })
-  const start = useEffectEvent(renew)
+  const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
-    void start()
+    // Codes are few, so none is made for a window he doesn't see.
+    const tick = () => { if (!document.hidden) setNow(Date.now()) }
     const timer = setInterval(tick, 1000)
-    return () => clearInterval(timer)
+    document.addEventListener("visibilitychange", tick)
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", tick) }
   }, [])
+  const left = invite ? invite.until - now : 0
+  const code = left > 0 ? invite : undefined
 
-  const seconds = Math.max(0, Math.ceil(left / 1000))
+  const [error, setError] = useState("")
+  const ready = adds === "now" && !offline && !mine
+  const renew = useEffectEvent(async () => {
+    setError("")
+    try { await source.invite!() } catch (reason) { setError(reason instanceof Error ? reason.message : "Couldn’t make a code. Try again.") }
+  })
+  const [tries, setTries] = useState(0)
+  const over = !code
+  useEffect(() => { if (ready) void renew() }, [ready, over, tries])
+
+  const seconds = Math.max(0, Math.ceil(Math.min(left, 600_000) / 1000))
   return (
     <Group title="A PC that only codes">
-      {error ? <Row label={error}><Button size="xs" variant="ghost" className="shrink-0 rounded-full px-2.5" onClick={() => void renew()}><RotateCw /> Try again</Button></Row> : <>
+      {error && !code ? <Row label={error}><Button size="xs" variant="ghost" className="shrink-0 rounded-full px-2.5" onClick={() => setTries(tries + 1)}><RotateCw /> Try again</Button></Row> : <>
         <Step n={1}><p className="text-[13px]">On the PC, open Start, type <b className="font-semibold">PowerShell</b> and press Enter</p></Step>
         <Step n={2}>
           <p className="text-[13px]">Type this and press Enter</p>
-          {invite ? <Command text={invite.command} /> : <Skeleton className="mt-2 h-9 w-full rounded-[10px]" />}
+          {code ? <Command text={code.command} /> : <Skeleton className="mt-2 h-9 w-full rounded-[10px]" />}
         </Step>
         <Step n={3}>
           <p className="text-[13px]">Type this code when it asks</p>
           <div className="mt-1.5 flex min-h-8 flex-wrap items-baseline gap-x-3">
-            {invite ? <>
-              <span className="font-mono text-[20px] font-semibold tracking-[0.08em] whitespace-nowrap select-all">{invite.code}</span>
+            {code ? <>
+              <span className="font-mono text-[20px] font-semibold tracking-[0.08em] whitespace-nowrap select-all">{code.code}</span>
               <span className="text-small text-muted-foreground tabular" role="timer">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")} left</span>
             </> : <Skeleton className="h-6 w-56 self-center" />}
           </div>

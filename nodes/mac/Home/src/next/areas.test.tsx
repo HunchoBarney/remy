@@ -18,8 +18,8 @@ let root: Root | undefined
 let source = new MockWork("live")
 afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; vi.useRealTimers(); source = new MockWork("live") })
 
+let push: (message: Inbound) => void = () => {}
 async function open(Area: typeof People, ...messages: object[]) {
-  let push: (message: Inbound) => void = () => {}
   const client = new RemyClient({ send: vi.fn(), subscribe: (l) => { push = l; return () => {} } })
   client.start()
   const el = document.body.appendChild(document.createElement("div"))
@@ -66,12 +66,12 @@ it("adds a PC that only codes: a code that renews itself, then the PC, then it i
   expect(part("A PC that only codes")).toMatch(/PowerShell.+irm https:\/\/brain\.remy\.example\/pc \| iex.+K7Q2-XPM4-9TRD(10:00|9:59) left/)
   await pass(300_000)
   expect(el.querySelector("[role=timer]")?.textContent).toMatch(/^(5:00|4:59) left$/)
-  expect(codes).toHaveBeenCalledTimes(2)
+  const { until } = source.read().invite!
   source.joins = 10_000
   // A second at a time around the end, as it is on screen.
   await pass(298_000)
   for (let i = 0; i < 4; i++) await pass(1000)
-  expect(codes).toHaveBeenCalledTimes(3)
+  expect(source.read().invite!.until - until).toBeGreaterThan(599_000)
   await pass(10_000)
   expect([...el.querySelectorAll("h2")].map((h) => h.textContent)).toContain("KARANVIR-PC")
   expect(el.querySelector("[aria-current=true]")?.textContent).toBe("KARANVIR-PCSetting up")
@@ -95,7 +95,7 @@ it("shows a PC that has Remy and codes as one device, and stops its coding befor
   ] })
   const rows = () => [...el.querySelectorAll("nav button")].map((b) => b.textContent)
   const press = (name: string) => act(async () => { [...el.querySelectorAll("button")].find((b) => b.textContent!.trim().startsWith(name))!.click() })
-  expect(rows()).toEqual(["This MacOnline", "Karanvir's PCAsleep", "Karanvir's PCReady to code", "Karanvir's PCOnline"])
+  expect(rows()).toEqual(["This MacOnline", "Karanvir's PC (studio-pc)Asleep", "Karanvir's PC (studio-pc)Ready to code", "Karanvir's PC (DEN-PC)Online"])
   expect(el.querySelector("aside p")?.textContent).toBe("3 of 4 online")
   await act(async () => { el.querySelectorAll<HTMLElement>("nav button")[2].click() })
   await pass(500)
@@ -105,7 +105,7 @@ it("shows a PC that has Remy and codes as one device, and stops its coding befor
   const left = vi.spyOn(source, "run")
   left.mockRejectedValueOnce(new Error("Remy is offline."))
   await press("Remove…")
-  expect(part("This home")).toContain("It stops coding too.")
+  expect(part("This home")).toContain("Remove Karanvir's PC (studio-pc)?It stops coding too.")
   await press("Remove")
   await pass(1000)
   expect(sent, "it stays while its coding couldn't be stopped").not.toHaveBeenCalledWith(expect.objectContaining({ type: "device.remove" }), "devices")
@@ -115,8 +115,46 @@ it("shows a PC that has Remy and codes as one device, and stops its coding befor
   expect(sent).toHaveBeenCalledWith({ type: "device.remove", device: "pc" }, "devices")
 })
 
+it("asks again when the computer behind a question changes, and doesn't take a PC away before it knows if it codes", async () => {
+  const pc = { id: "pc", kind: "windows", name: "Karanvir's PC", computer: "STUDIO-PC", online: true, linked_at: 1 }
+  const { el, part } = await open(Devices, { type: "features", types: ["devices.link"] }, { type: "devices", devices: [pc] })
+  const press = (name: string) => act(async () => { [...el.querySelectorAll("button")].find((b) => b.textContent!.trim().startsWith(name))!.click() })
+  const now = (change: object) => act(async () => { const work = { ...source.read(), ...change }; vi.spyOn(source, "read").mockReturnValue(work); source.setOffline(false) })
+  const [studio] = source.read().computers
+  await press("Stop coding…")
+  expect(part("This home")).toContain("Stop coding on Karanvir's PC?")
+  await now({ computers: [studio, { ...studio, id: "rnr_new" }] })
+  expect(part("This home")).not.toContain("?")
+  await press("Remove…")
+  await now({ computers: [] })
+  expect(part("This home")).toMatch(/^This homeAdded .+Remove…$/)
+  await now({ computers: [{ ...studio, kind: "cloud" }] })
+  expect(el.querySelectorAll("nav button"), "a rented machine isn't his PC").toHaveLength(2)
+  await now({ computers: [], adds: "soon" })
+  expect(part("This home")).toBeUndefined()
+})
+
+it("keeps the code on screen while the connection is away, and never one that is over", async () => {
+  vi.useFakeTimers()
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const { el, client } = await open(Devices, { type: "features", types: ["devices.link"] }, { type: "devices", devices: [{ id: "mac", kind: "mac", name: "Mac", online: true, this: true }] })
+  const press = (name: string) => act(async () => { [...el.querySelectorAll("button")].find((b) => b.textContent!.trim().startsWith(name))!.click() })
+  await press("Add a device")
+  await press("A PC that only codes")
+  await pass(1000)
+  await act(async () => { push({ type: "connection", state: "offline" } as Inbound); source.setOffline(true) })
+  expect(client.state.connection).toBe("offline")
+  await pass(1000)
+  expect(el.textContent).toContain("K7Q2-XPM4-9TRD")
+  await pass(600_000)
+  expect(el.textContent).not.toContain("K7Q2-XPM4-9TRD")
+  await act(async () => { push({ type: "connection", state: "online" } as Inbound); source.setOffline(false) })
+  await pass(1000)
+  expect(el.textContent).toContain("K7Q2-XPM4-9TRD")
+})
+
 it("shows nothing of it to a brain that can't add computers", async () => {
-  const work = { ...source.read(), computers: [], adds: false }
+  const work = { ...source.read(), computers: [], adds: undefined }
   vi.spyOn(source, "read").mockReturnValue(work)
   const { el, part } = await open(Devices, { type: "features", types: ["devices.link"] }, { type: "devices", devices: [{ id: "mac", kind: "mac", name: "Mac", online: true, this: true }] })
   await act(async () => { [...el.querySelectorAll("button")].find((b) => b.textContent!.trim() === "Add a device")!.click() })
