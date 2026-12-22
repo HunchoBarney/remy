@@ -163,14 +163,23 @@ test("a model that fails, or answers nonsense, is a short message that doesn't b
 test("removing the mailbox ends what Remy is making from it, also while that waits for its turn", async (t) => {
   const { mine, desk } = setup(t, {});
   mine.add({ id: "a1", thread: "a", from: "Priya <priya@acme.example>", text: "Can you send the deck?" });
-  let signal: AbortSignal | undefined;
-  const client = { responses: { create: (_: unknown, options: { signal: AbortSignal }) => new Promise((_, reject) => { signal = options.signal; signal.addEventListener("abort", () => reject(signal!.reason)); }) } };
-  let answer: any;
-  const making = desk.handle({ type: "mail.help", id: "1", account: work, thread: "a", kind: "summary" } as MailRequest, (said) => { answer = said; }, { client: client as never, model: "test" });
-  while (!signal) await new Promise((resolve) => setImmediate(resolve));
-  await desk.removed("another mailbox");
-  assert.equal(signal.aborted, false);
-  await desk.removed(work);
-  await making;
-  assert.deepEqual([signal.aborted, answer.type, answer.error], [true, "error", "That mailbox isn't connected"]);
+  for (const name of ["sam", "jo", "al"]) mine.add({ from: "Kay <kay@work.example>", to: `${name}@acme.example`, labels: ["SENT"], text: `Hey ${name}, on it` });
+  for (const [kind, call] of [["summary", "mail_summary"], ["reply", "mail_style"]]) {
+    const asked: string[] = [];
+    let signal: AbortSignal | undefined;
+    const client = { responses: { create: (request: any, options: { signal: AbortSignal }) => new Promise((_, reject) => {
+      asked.push(request.text.format.name);
+      signal = options.signal;
+      signal.addEventListener("abort", () => reject(signal!.reason));
+    }) } };
+    let answer: any;
+    const making = desk.handle({ type: "mail.help", id: "1", account: work, thread: "a", kind } as MailRequest, (said) => { answer = said; }, { client: client as never, model: "test" });
+    for (let i = 0; i < 1000 && !signal; i++) await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(signal, `${kind}: ${JSON.stringify(answer)}`);
+    await desk.removed("another mailbox");
+    assert.equal(signal.aborted, false);
+    await desk.removed(work);
+    await making;
+    assert.deepEqual([asked, answer.type, answer.error], [[call], "error", "That mailbox isn't connected"]);
+  }
 });
