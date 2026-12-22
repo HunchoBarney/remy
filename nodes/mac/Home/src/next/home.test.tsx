@@ -138,6 +138,8 @@ it("says nothing needs him only once everything was read and no card waits", asy
   expect(await says(source, gmail, { type: "feed", items: [] })).toBe(false)
   const pending = { type: "feed", items: [mail(1, { reply_expected: null })], mail: [{ ...mail(1), mail_kind: "person", matters: true, reply_expected: null }] }
   expect(await says(none, gmail, pending)).toBe(false)
+  expect(await says(none, gmail, { type: "feed", items: [mail(1, { reply_expected: null })], mail: [] })).toBe(false)
+  expect(await says(none, gmail, { type: "feed", items: [], mail: [{ ...mail(1), mail_kind: "person", matters: true, reply_expected: null }] })).toBe(true)
   expect(await says(none, gmail, { type: "feed", items: [] })).toBe(true)
   writeSnapshot({ v: 2, key: "preview", feed: { at: Date.now() - 60_000, items: [], partial: [] }, apps: { at: Date.now() - 60_000, items: gmail.apps as ConnectedApp[] } })
   expect(await says(none)).toBe(false)

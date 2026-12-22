@@ -32,10 +32,18 @@ export function inboxItems(state: RemyState, judged = false) {
   /** What he said needs him stays, even beside a card about the same email. */
   const taught = new Set(state.mail?.filter((row) => judged ? row.needed !== undefined : row.needed === "said").map(({ id }) => id))
   const now = clock()
-  const feed = state.feed.filter((item) => !state.snoozed[item.id] && !answering(item, state) && (!judged || mailNeedsHim(item, state.mail, now))
-    && (!reviewMail(item) || taught.has(item.id) || state.replyEdits[item.id] !== undefined || !covered.has(item.id)))
+  const eligible = (item: FeedItem) => !state.snoozed[item.id] && !answering(item, state)
+    && (!reviewMail(item) || taught.has(item.id) || state.replyEdits[item.id] !== undefined || !covered.has(item.id))
+  const feed = state.feed.filter((item) => eligible(item) && (!judged || mailNeedsHim(item, state.mail, now)))
+  const pendingMail = judged && state.feed.some((item) => {
+    if (!eligible(item) || item.kind !== "reply" || (item.app !== "gmail" && item.app !== "outlook")) return false
+    if (mailNeedsHim(item, state.mail, now)) return false
+    const row = state.mail?.find((one) => one.id === item.id)
+    if (row) return row.reply_expected === null && row.ask === undefined && !row.answered && !row.dealt && !row.needed
+    return Array.isArray(state.mail) && !state.mail.some((one) => one.reply_expected === undefined)
+  })
   const count = feed.length + state.confirms.length + suggestions.filter((s) => s.kind !== "brief").length
   /** What waits on him alone: neither what others owe him, nor updates and offers he can leave. */
   const needs = feed.filter((item) => !theirs(item) && !item.bundle).length + state.confirms.length
-  return { feed, suggestions, count, needs }
+  return { feed, suggestions, count, needs, pendingMail }
 }

@@ -190,6 +190,7 @@ export class MailDesk {
   private connected: Set<string> | null = null
   private homeMail: HomeRow[] | null | undefined = undefined
   private homeLoaded = false
+  private homeReading = false
   private homeSays = verdicts()
   private retired = new Map<string, { left: boolean }>()
   private accountsAsked = 0
@@ -233,7 +234,7 @@ export class MailDesk {
   }
 
   /** Follows Home's own state: whether the brain offers Mail and can be reached, and which mailboxes are still connected. */
-  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings"> & { mail?: RemyState["mail"] }) {
+  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings"> & { mail?: RemyState["mail"]; reading?: string[] }) {
     if (this.held && (home.settings?.account_key || home.settings?.account?.home)) this.held = false
     const on = !this.held && home.features.includes(MAIL_CAPABILITY)
     const online = home.connection === "online"
@@ -245,8 +246,10 @@ export class MailDesk {
       if (on && online) this.begin()
     }
     const loadedBefore = this.homeLoaded
+    const readingBefore = this.homeReading
     this.homeLoaded = home.loaded.feed
-    let changed = loadedBefore !== this.homeLoaded
+    this.homeReading = home.reading?.includes("gmail") ?? false
+    let changed = loadedBefore !== this.homeLoaded || readingBefore !== this.homeReading
     if (home.mail !== undefined && home.mail !== this.homeMail) {
       this.homeMail = home.mail
       /** A newer email takes its conversation's place in Home's rows, so what was said of the older one is kept. */
@@ -353,6 +356,7 @@ export class MailDesk {
     this.connected = null
     this.homeMail = undefined
     this.homeLoaded = false
+    this.homeReading = false
     this.homeSays = verdicts()
     this.wipe()
     this.set({})
@@ -732,7 +736,7 @@ export class MailDesk {
 
   /** Whether Home has no judged Gmail rows to wait on, so unread mail shows without waiting. */
   fallback() {
-    if (!this.homeLoaded) return false
+    if (!this.homeLoaded || this.homeReading) return false
     if (this.homeMail === undefined) return true
     const rows = this.homeMail?.filter((row) => row.app === "gmail") ?? []
     return !rows.length || rows.some((row) => row.reply_expected === undefined)

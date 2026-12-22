@@ -343,8 +343,7 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
   const state = useRemyState()
   useMailFallback()
   const { apps, confirms, loaded, connection, errors, writing, replyEdits, paused, stale, reading } = state
-  const { feed, count: inboxCount, needs } = inboxItems(state, judged)
-  const pendingMail = judged && (state.mail ?? []).some((row) => (row.app === "gmail" || row.app === "outlook") && row.matters && row.reply_expected === null && !row.answered && !row.dealt && row.needed === undefined && row.ask === undefined)
+  const { feed, count: inboxCount, needs, pendingMail } = inboxItems(state, judged)
   const incomplete = issues(state)
   const checked = apps.length > 0 && accountRows(state).every(row => row.healthy)
   const byApp = new Map(apps.map((a) => [a.slug, a]))

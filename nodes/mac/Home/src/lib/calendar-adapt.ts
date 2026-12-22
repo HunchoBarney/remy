@@ -56,7 +56,7 @@ export function todaySchedule({ calendar, connection, errors, stale }: RemyState
     .sort((a, b) => a.start - b.start) : []
   const upcoming = covered ? calendar.events.filter(e => !e.all_day && shown.has(e.calendar) && e.end > now && e.start < now + NEXT_LOOKAHEAD)
     .sort((a, b) => a.start - b.start) : []
-  const event = left.find(e => e.start >= now - 10 * 60_000) ?? left[0] ?? upcoming.find(e => e.start >= now - 10 * 60_000) ?? upcoming[0]
+  const event = left.find(e => e.start >= now - 10 * 60_000) ?? upcoming.find(e => e.start >= now - 10 * 60_000) ?? left[0] ?? upcoming[0]
   const color = sources.find(c => c.id === event?.calendar)?.color ?? "#507EEC"
   return { now, ready, event, color, left, sources, holdIssue }
 }

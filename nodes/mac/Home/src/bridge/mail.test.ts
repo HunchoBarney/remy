@@ -29,7 +29,7 @@ const gmail = (...keys: string[]): ConnectedApp => ({ slug: "gmail", name: "Gmai
 function setup(keys = ["work", "home"]) {
   const sent: Sent[] = []
   const desk = new MailDesk((message) => { sent.push(message as Sent) })
-  const home = { connection: "online" as "online" | "offline", features: ["mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null as HomeRow[] | null }
+  const home = { connection: "online" as "online" | "offline", features: ["mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null as HomeRow[] | null, reading: [] as string[] }
   const sync = (change: Partial<typeof home> = {}) => desk.sync(Object.assign(home, change))
   sync()
   const last = <T extends MailRequest["type"]>(type: T) => sent.filter((message): message is Extract<Sent, { type: T }> => message.type === type).at(-1)!
@@ -247,6 +247,17 @@ describe("what Home has heard since a list was read", () => {
     t.sync({ loaded: { apps: true, feed: true } as never, mail: [told("a", { reply_expected: null })] })
     expect(t.ids()).toEqual([])
     await vi.advanceTimersByTimeAsync(MAIL_FALLBACK_MS)
+    expect(t.ids()).toEqual(["a"])
+  })
+
+  it("waits while Gmail is still being read, even after the feed starts", async () => {
+    const t = setup(["work"])
+    t.desk.open({ label: "INBOX" }, "work", "reply")
+    t.page(t.last("mail.list").id, "work", [row("a", 1, { sort: { kind: "person", matters: true } })], 0)
+    await flush()
+    t.sync({ loaded: { apps: true, feed: true } as never, reading: ["gmail"], mail: [] })
+    expect(t.ids()).toEqual([])
+    t.sync({ reading: [], mail: [] })
     expect(t.ids()).toEqual(["a"])
   })
 

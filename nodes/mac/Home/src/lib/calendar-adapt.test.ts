@@ -121,6 +121,20 @@ describe("Home timeline snapshots", () => {
     expect(timelineEvents(state.calendar, [], start, start + 86_400_000)).toEqual([])
   })
 
+  it("prefers a just-after-midnight start over a long-running event", () => {
+    const now = new Date(2026, 11, 15, 23, 55).getTime()
+    const start = new Date(now).setHours(0, 0, 0, 0)
+    const long = { ...before, id: "long", calendar: shown.id, title: "Late call", start: new Date(2026, 11, 15, 23, 0).getTime(), end: new Date(2026, 11, 15, 23, 59).getTime() }
+    const tomorrow = new Date(2026, 11, 16, 0, 7).getTime()
+    const late = { ...before, id: "late", calendar: shown.id, title: "After midnight", start: tomorrow, end: tomorrow + 30 * 60_000 }
+    const state = {
+      calendar: { from: start, to: start + 72 * 60 * 60_000, loading: false, checkedAt: now, calendars: [shown], events: [long, late] },
+      connection: "online", errors: {}, stale: {},
+    } as unknown as RemyState
+    const schedule = todaySchedule(state, now)
+    expect(schedule.event?.id).toBe("late")
+  })
+
   it("keeps a later same-day event as the next event", () => {
     const now = new Date(2026, 11, 15, 9, 0).getTime()
     const start = new Date(now).setHours(0, 0, 0, 0)
