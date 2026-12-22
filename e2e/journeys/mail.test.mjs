@@ -31,8 +31,14 @@ test("an email that asks for an answer can be answered where it is read", { todo
   } finally { await me.page.keyboard.press("Escape") }
 })
 
-test("people in Slack are shown by name, never by id", { todo: "Inbox rows end in the raw Slack user id" }, async () => {
+test("people in Slack are shown by name, never by id", async () => {
   assert.doesNotMatch(await me.text(), /\bU0[A-Z0-9]+\b/)
+})
+
+test("someone who needs an answer comes before someone who only shared photos", async () => {
+  const text = await me.text()
+  assert.ok(text.indexOf("Contract redlines, need your OK") >= 0)
+  assert.ok(text.indexOf("Contract redlines, need your OK") < text.indexOf("Photos from Tahoe"))
 })
 
 test("search finds an email", { todo: "Search covers memory, chats, contacts and the short Inbox list, not mail" }, async () => {

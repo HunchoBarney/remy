@@ -83,3 +83,6 @@ Everything else in the upstream repository (the web, desktop and mobile apps, ma
 - `0015-Entry-the-shipped-helper-runs-the-adapter-by-default.patch`
 - `0016-Memory-the-helper-keeps-a-1-MiB-young-generation-ins.patch`
 - `0017-Codex-commands-the-agent-s-own-PATH-comes-from-REMY_.patch`
+- `0018-Agent-tools-a-task-can-use-only-the-T3-tools-Remy-s-.patch`
+- `0019-Child-sandbox-a-run-started-by-a-task-keeps-the-task.patch`
+- `0020-Sign-in-page-say-to-go-back-to-Remy-with-no-link-to-.patch`

@@ -1,5 +1,5 @@
 import type {
-  Agent, AgentDraft, Assignee, CoreObjects, RunnerCommand, Issue, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
+  Agent, AgentDraft, Assignee, CoreObjects, RunnerCommand, Issue, ImportedIssue, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
 import { CoreError, type CoreStore } from "./store.ts";
 
@@ -310,7 +310,25 @@ export class Work {
     }
   }
 
-  createIssue({ body = "", ...draft }: IssueDraft, imported?: { key: string; source: NonNullable<Issue["source"]> }): Issue {
+  /** Brings in an issue from another app, once. One already here from there is left alone, with whatever he changed since. */
+  importIssue({ source, key, parent, blocked_by = [], created_at, updated_at, closed_at, comments = [], ...draft }: ImportedIssue): { issue: string; new: boolean } {
+    const { store } = this;
+    const here = store.importedFrom(source.app, source.id);
+    if (here) return { issue: here.id, new: false };
+    const from = (id: string) => {
+      const found = store.importedFrom(source.app, id);
+      if (!found) throw new CoreError("not_found", `“${draft.title}” belongs with an issue that isn't here yet. Send that one first.`);
+      return found.id;
+    };
+    const issue = this.createIssue({ ...draft, ...(parent ? { parent: from(parent) } : {}), blocked_by: blocked_by.map(from) },
+      { source, key: key && !store.get("issue", key) ? key : undefined, at: created_at });
+    for (const { at, ...comment } of comments) store.append(issue.id, { type: "message", ...comment }, undefined, at);
+    const times = { created_at, updated_at: updated_at ?? created_at, ...(issue.closed_at === undefined ? {} : { closed_at: closed_at ?? updated_at ?? created_at }) };
+    store.dated("issue", issue, Object.fromEntries(Object.entries(times).filter(([, at]) => at !== undefined)));
+    return { issue: issue.id, new: true };
+  }
+
+  createIssue({ body = "", ...draft }: IssueDraft, imported?: { key?: string; source: NonNullable<Issue["source"]>; at?: number }): Issue {
     const { store } = this;
     const project = draft.project ? store.need("project", draft.project) : undefined;
     const prefix = project?.prefix ?? PERSONAL;
@@ -330,7 +348,7 @@ export class Work {
     });
     store.setBody(key, body);
     store.setBlockers(key, blocked_by, []);
-    store.append(key, { type: "changed", what: "Created" });
+    store.append(key, { type: "changed", what: "Created" }, undefined, imported?.at);
     return this.ready(issue);
   }
 
