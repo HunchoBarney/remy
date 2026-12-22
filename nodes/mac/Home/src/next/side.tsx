@@ -1,9 +1,9 @@
-import type { ReactNode } from "react"
+import { useState, type ReactNode } from "react"
 import type { LucideIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import type { Thread } from "@/work/model"
 import { childrenOf, live } from "@/work/model"
-import { useWork } from "@/work/store"
+import { useStore, useWork } from "@/work/store"
 import { agentOf, Dot, Face } from "./bits"
 import { PullIcon } from "./pane"
 import { threadPlace, type Place, type Route } from "./route"
@@ -70,6 +70,13 @@ export function ThreadItem({ thread, place, route, child }: { thread: Thread; pl
       </span>
     </button>
   )
+}
+/** The rest of the conversations, which stay with Remy until he looks for them. */
+export function Older() {
+  const [loading, setLoading] = useState(false)
+  const older = useStore().source.older?.()
+  if (!older) return null
+  return <button disabled={loading} onClick={() => { setLoading(true); void older().catch(() => undefined).finally(() => setLoading(false)) }} className="h-[30px] w-full rounded-lg px-2.5 text-left text-small text-sidebar-foreground/55 outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{loading ? "Loading…" : "Show older"}</button>
 }
 export function ThreadTree({ threads, place, route }: { threads: Thread[]; place: Place; route: Route }) {
   const work = useWork()

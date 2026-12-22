@@ -4,16 +4,18 @@ import { DetailCard } from "@/components/detail-card"
 import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { ago, clock as timeOf, dayLabel } from "@/lib/format"
+import { every, nextAt, scheduleWords, weekdays } from "@/lib/schedule"
 import { cn } from "@/lib/utils"
-import { childrenOf, live, type Access, type Agent, type NewAgent, type Work } from "@/work/model"
+import { childrenOf, closed, live, type Access, type Agent, type NewAgent, type Work } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { Ask } from "./ask"
-import { AppMark, Dot, Face, lasted, Pick, stateWords, useMinute } from "./bits"
+import { AppMark, Dot, Face, Since, Pick, stateWords, useMinute } from "./bits"
 import { draftBot } from "./bot-draft"
 import { DidRow } from "./did"
 import { RequestCard } from "./request"
 import { issuePlace, threadPlace, useAreaPlace, type Route } from "./route"
 import { Side, SideItem } from "./side"
+import { useStopThread } from "./stop"
 import { UsersRound } from "lucide-react"
 
 /** What an agent is on right now: the thread that is live, or nothing. */
@@ -23,8 +25,8 @@ export function nowOf(work: Work, agent: Agent) {
 }
 function idleLine(agent: Agent, now: number) {
   if (agent.paused) return "Paused"
-  if (agent.next_at) return "Next " + (dayLabel(agent.next_at, now) === "Today" ? "at " : dayLabel(agent.next_at, now).toLowerCase() + " at ") + timeOf(agent.next_at)
-  return agent.schedule ?? "Free"
+  const next = agent.schedule && nextAt(agent.schedule, now)
+  return next ? "Next " + (dayLabel(next, now) === "Today" ? "at " : dayLabel(next, now).toLowerCase() + " at ") + timeOf(next) : "Free"
 }
 
 export function BotsSide({ route }: { route: Route }) {
@@ -78,7 +80,7 @@ function Everyone({ route }: { route: Route }) {
                       <Dot state={thread.state!} /><span className="min-w-0 truncate text-body font-medium">{thread.title}</span>
                       <span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{thread.step}</span>
                       {kids.length > 0 && <span className="flex -space-x-1.5">{kids.map((k) => <Face key={k.id} agent={work.agents.find((x) => x.id === k.agent)} size={18} />)}</span>}
-                      {thread.started_at && <span className="shrink-0 text-small text-faint tabular">{lasted(thread.started_at, now)}</span>}
+                      {thread.started_at && <Since from={thread.started_at} />}
                     </button>
                   ) : <p className="mt-1 text-body text-muted-foreground">{idleLine(a, now)}</p>}
                   {more > 0 && <p className="mt-0.5 text-small text-muted-foreground">and {more} more</p>}
@@ -130,11 +132,12 @@ function Instructions({ agent }: { agent: Agent }) {
 function Room({ agent, route }: { agent: Agent; route: Route }) {
   const work = useWork()
   const run = useRun()
+  const stop = useStopThread()
   const now = useMinute()
   const { thread } = nowOf(work, agent)
   const requests = work.requests.filter((r) => r.agent === agent.id)
   const threads = work.threads.filter((t) => t.agent === agent.id && t !== thread).sort((a, b) => b.at - a.at)
-  const issues = work.issues.filter((i) => i.assignee === agent.id && i.state !== "done")
+  const issues = work.issues.filter((i) => i.assignee === agent.id && !closed(i))
   const did = work.did.filter((d) => d.agent === agent.id)
   const project = work.projects.find((p) => p.id === agent.project)
   const busy = thread?.state === "running" || thread?.state === "queued"
@@ -153,8 +156,8 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
               <span className="block truncate text-body font-medium">{thread.title}</span>
               {busy ? <TextShimmer as="span" duration={2} className="block truncate text-small">{thread.step ?? "Working"}</TextShimmer> : <span className="block truncate text-small text-muted-foreground">{thread.step ?? stateWords[thread.state!]}</span>}
             </button>
-            {thread.started_at && <span className="text-small text-faint tabular">{lasted(thread.started_at, now)}</span>}
-            {busy && <Button size="xs" variant="ghost" onClick={() => void run({ type: "stop", thread: thread.id })}><Square className="size-2.5! fill-current" /> Stop</Button>}
+            {thread.started_at && <Since from={thread.started_at} />}
+            {busy && <Button size="xs" variant="ghost" onClick={() => void stop(thread.id)}><Square className="size-2.5! fill-current" /> Stop</Button>}
           </div>
         )}
         <Ask key={agent.id} place={"bot:" + agent.id} agent={agent.id} quiet placeholder={"Ask " + agent.name} onStarted={(t) => route.go(threadPlace(t))} />
@@ -172,7 +175,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
           <div className="space-y-6">
             <Accounts agent={agent} />
             {(project || agent.runner || agent.schedule) && <section aria-label="Setup" className="space-y-1.5 text-body">
-              {agent.schedule && <p className="flex items-center gap-2.5"><CalendarClock className="size-4 text-muted-foreground" /> {agent.schedule}</p>}
+              {agent.schedule && <p className="flex items-center gap-2.5"><CalendarClock className="size-4 text-muted-foreground" /> {scheduleWords(agent.schedule)}</p>}
               {project && <p className="flex items-center gap-2.5"><Folder className="size-4 text-muted-foreground" /> {project.name}</p>}
               {agent.runner && <p className="flex items-center gap-2.5"><MonitorSmartphone className="size-4 text-muted-foreground" /> {agent.runner}</p>}
             </section>}
@@ -184,6 +187,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
   )
 }
 
+const usual = [every(8 * 60), every(9 * 60, weekdays), every(21 * 60), every(9 * 60, [1])]
 const examples = ["A coding bot that fixes failing tests in remy every night", "A mail bot that files receipts and tells me about anything due", "Watch flight prices to Vancouver every morning"]
 function NewBot({ route, container, open }: { route: Route; container: HTMLElement | null; open: boolean }) {
   const work = useWork()
@@ -212,7 +216,7 @@ function NewBot({ route, container, open }: { route: Route; container: HTMLEleme
             <div><input aria-label="Name" value={bot.name} maxLength={24} onChange={(e) => change({ name: e.target.value })} className="-ml-1.5 w-full rounded-md bg-transparent px-1.5 text-[19px] font-semibold tracking-[-0.01em] outline-none hover:bg-muted/60 focus:bg-muted/70" /><p className="text-body text-muted-foreground">{bot.role}</p></div>
             <div className="flex flex-wrap gap-1.5 text-small">
               {bot.kind === "code" && <Pick label="Project" value={bot.project} choices={work.projects.map((p) => ({ value: p.id, label: p.name }))} onPick={(project) => change({ project })}><Button size="xs" variant="pill" className="rounded-full"><Folder /> {work.projects.find((p) => p.id === bot.project)?.name ?? "Project"}</Button></Pick>}
-              <Pick label="Starts" value={bot.schedule ?? ""} choices={["", "Every day at 8 AM", "Weekdays at 9 AM", "Every night at 9 PM", "Every hour", "When mail arrives", "When an issue is added"].map((s) => ({ value: s, label: s || "When you ask" }))} onPick={(s) => change({ schedule: s || undefined })}><Button size="xs" variant="pill" className="rounded-full"><CalendarClock /> {bot.schedule ?? "When you ask"}</Button></Pick>
+              <Pick label="Starts" value={bot.schedule ? scheduleWords(bot.schedule) : ""} choices={[{ value: "", label: "When you ask" }, ...usual.map((s) => ({ value: scheduleWords(s), label: scheduleWords(s) }))]} onPick={(words) => change({ schedule: usual.find((s) => scheduleWords(s) === words) })}><Button size="xs" variant="pill" className="rounded-full"><CalendarClock /> {bot.schedule ? scheduleWords(bot.schedule) : "When you ask"}</Button></Pick>
               {Object.entries(bot.connections).map(([id, access]) => { const c = work.connections.find((x) => x.id === id)!; return <span key={id} className="btn-pill flex h-6 items-center gap-1.5 rounded-full pr-1 pl-2"><AppMark slug={c.slug} className="size-3.5" /> {c.account}<button className="text-muted-foreground outline-none hover:text-foreground" onClick={() => change({ connections: { ...bot.connections, [id]: access === "act" ? "read" : "act" } })}>· {access === "act" ? "Read and act" : "Read only"}</button><button aria-label={"Remove " + c.account} className="grid size-4 place-items-center rounded-full outline-none hover:bg-muted" onClick={() => { const { [id]: _, ...rest } = bot.connections; change({ connections: rest }) }}><X className="size-3" /></button></span> })}
               <Pick label="Let it use" choices={work.connections.filter((c) => !bot.connections[c.id]).map((c) => ({ value: c.id, label: c.app, icon: <AppMark slug={c.slug} />, hint: c.account }))} onPick={(id) => change({ connections: { ...bot.connections, [id]: "read" } })}><Button size="xs" variant="ghost" className={cn("rounded-full text-muted-foreground")}><Plus /> Account</Button></Pick>
             </div>
