@@ -185,8 +185,8 @@ export class Harness {
   }
 
   /**
-   * Undoes the worktrees an earlier helper ended while making. A task whose first message still waits is made again when
-   * its turn comes, in another folder when the first can't be shown to hold nothing but Git's own work.
+   * Undoes the worktrees an earlier helper ended while making, unless one may hold more than Git's own work. A task whose
+   * first message still waits gets another folder when its turn comes: Git the old helper started may still be at the first.
    */
   private recover(): Promise<void> {
     this.recovered ??= (async () => {
@@ -200,7 +200,7 @@ export class Harness {
         if (made(task)) continue;
         // One he stopped has nothing queued any more, and its start stays answered.
         if (!waits(task)) await this.abandon(task.threadId, task.queue !== undefined);
-        else if (!(await this.undo(task))) await this.moveOn(task);
+        else await this.moveOn(task, await this.undo(task));
       }
     })();
     return this.recovered;
@@ -709,12 +709,13 @@ export class Harness {
     }
   }
 
-  /** Gives a task that hasn't begun another folder and branch, and leaves the old ones as they are. */
-  private async moveOn(task: Task) {
+  /** Gives a task that hasn't begun another folder and branch, and remembers the old ones while they are there. */
+  private async moveOn(task: Task, undone: boolean) {
     const { path, branch, baseCommit, copied } = task;
     try {
       const place = await choosePlace(this.git, { root: task.root, projectId: task.projectId, worktrees: this.worktrees, title: task.title });
-      this.state.saveTask({ ...task, ...place, left: [...(task.left ?? []), { path, branch, baseCommit, ...(copied === undefined ? {} : { copied }) }] });
+      const left = undone ? [] : [{ path, branch, baseCommit, ...(copied === undefined ? {} : { copied }) }];
+      this.state.saveTask({ ...task, ...place, left: [...(task.left ?? []), ...left] });
     } catch (error) {
       this.log(`another folder: ${error instanceof Error ? error.message : "error"}`);
     }

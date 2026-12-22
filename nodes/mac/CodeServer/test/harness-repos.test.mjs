@@ -303,7 +303,7 @@ test("a task whose helper died while making its folder is made again, with the c
   const stages = [];
   await second.build(second.unmade(second.task(threadId)), new AbortController().signal, (...stage) => stages.push(stage.join(" ")));
   assert.deepEqual(stages, ["worktree running", "worktree done ", "uncommitted running", "uncommitted done "]);
-  assert.equal(readFileSync(join(plan.path, "mine.txt"), "utf8"), "then\n");
+  assert.equal(readFileSync(join(second.task(threadId).path, "mine.txt"), "utf8"), "then\n");
   second.update(threadId, { ready: true });
   assert.equal(second.unmade(second.task(threadId)), undefined);
   assert.deepEqual(fingerprint(folder), before);
@@ -322,7 +322,7 @@ test("changes a helper died before copying are taken when the folder is made aga
   const stages = [];
   await second.build(second.unmade(second.task("early")), new AbortController().signal, (...stage) => stages.push(stage));
   assert.match(stages.at(-1)[2], /as they were when it opened again/);
-  assert.equal(readFileSync(join(plan.path, "mine.txt"), "utf8"), "now\n");
+  assert.equal(readFileSync(join(second.task("early").path, "mine.txt"), "utf8"), "now\n");
 });
 
 test("a task he stopped before a crash is gone, and its start stays answered", async () => {
