@@ -44,6 +44,21 @@ A device that is signed in to a home adds another device to it. The device being
 - A request made while the home's places are all taken gets `status {id, state: "queued", step, label}` until it starts, then the usual `status` with its `slot`.
 - The brain answers `ready`, then pushes `features`, `quick`, `place` and `weather`. A node that has no use for them can ignore them.
 
+### Chat's own Mac tools (`app-only.tools.v1`)
+
+A Mac that says `appOnly: true` gets no device tools. It may offer `app-only.tools.v1` in `hello.capabilities` and list in `tools` the ones it runs without voice or Mac control. The brain keeps only the names on its own list (`brain/src/app-tools.ts`): `calendar_events`, `new_event`, `move_event`, `delete_event`, `reminders`, `add_reminder`, `complete_reminder`, `mail_inbox`, `mail_search`, `mail_read`, `mail_draft`, `mail_reply`, `mail_send`, `messages_read`. It echoes the capability in that socket's `features.types` when at least one is left.
+
+- The tools are agreed for a connection only when its `features` goes out, so no `call` reaches the Mac before the echo.
+- The Mac runs a `call` only after that echo on that connection, and only for a name on its own copy of the list. Without the capability, without `appOnly`, or with the brain's `APP_TOOLS=off`, nothing changes: no tools reach Chat, and every `call` is refused.
+- `mail_send`, `move_event` and `delete_event` always answer with a `consent` and tier `tap`. Only a tap on that card in the Mac's window releases the step, once; a typed or spoken yes doesn't. The brain treats every app-only question as `tap`, whatever tier it carries.
+- Each question the Mac asks has its own `consent_token`, and that question's `confirm` carries it as `question`. A tap on the card approves only that question, and its `confirm.cleared` drops only that one, so two requests that ask at once keep their own. A card for a step the brain runs itself has no `question`.
+- One card waits at a time. When a new one replaces it, the old card's `confirm.cleared` comes just before the new `confirm`.
+- A tap is used up for its own card. When the approved request raises another card (a second email, or a draft edited since the card went up), that card has a new `question` and takes its own tap.
+- The card for `move_event` names the start and the end the event will have, and the yes covers both. An event made longer or shorter in the meantime asks again.
+- A request can outlive its connection. Its next `call` goes to the Mac's current connection, and only if that one agreed to the tool; with none open, or one that hasn't had its `features` yet, the step fails at once and nothing is done.
+- These calls never come from or go to another device.
+- Sending a text isn't offered. The only send the Mac can confirm is the hands-free one (KAR-479).
+
 ## Messages
 
 | Direction | Message |
@@ -107,9 +122,9 @@ Off by default (`REQUEST_RECEIPTS=on`). A node that proved its registered instal
 
 An app-only Mac (`appOnly: true`) types only, unless both sides agree on speech. The Mac offers `app-only.voice.v1` in `hello.capabilities` and speaks only while that connection's `features.types` echoes it; without the echo a `request` that isn't `via: "typed"` is refused, as before. `APP_VOICE=off` on the brain stops the echo.
 
-- **A spoken request** is `request {via: "voice", final: true, text}` and gets the tools, history and chat a typed one gets, and a reply worded to be read aloud. It carries no trust: the brain drops `quiet`, `voice_confirmation`, `clarification`, `aside`, `apps`, `looking_at`, `place` and `time_zone` from it, and no device tool is offered.
+- **A spoken request** is `request {via: "voice", final: true, text}` and gets the tools, history and chat a typed one gets, and a reply worded to be read aloud. It carries no trust: the brain drops `quiet`, `voice_confirmation`, `clarification`, `aside`, `apps`, `looking_at`, `place` and `time_zone` from it. The only device tools it can use are Chat's own Mac tools, where that connection agreed to them.
 - **Nothing is approved by voice.** A spoken yes to a waiting card is answered with "That one needs a tap", and the card stays, whatever the action. Any other spoken request leaves the card waiting too, unless it raises a card of its own: that one replaces it. A spoken no turns the card down. A spoken "yes, forget it" forgets nothing; it has to be typed.
-- **A typed yes** on an app-only Mac approves only the card its `request` names in `card`: the one card waiting on screen from his first letter until he sent it. Every typed request carries `card`, null when there wasn't exactly one; then, or once another card has taken that one's place, he is asked to tap and the card stays. A Mac from before this (0.2.0) sends no `card`: its typed yes counts only when no other question was up in the last few minutes, and otherwise gets the same answer.
+- **A typed yes** on an app-only Mac approves only the card its `request` names in `card`: the one card waiting on screen from his first letter until he sent it. Every typed request carries `card`, null when there wasn't exactly one; then, or once another card has taken that one's place, he is asked to tap and the card stays. A card for a step on the Mac itself always takes a tap. A Mac from before this (0.2.0) sends no `card`: its typed yes counts only when no other question was up in the last few minutes, and otherwise gets the same answer.
 - **Forgetting** something he asked for by voice, or typed in Chat on an app-only Mac, waits on a card like any other delete. Elsewhere it still waits for "yes, forget it".
 - **`voice.turns {turns: [{who: "you"|"remy", text}, …]}`** (2 to 12, his first) keeps what he and Live said to each other without a request in the same chat, history and memory. It starts no run, comes only from an install that may approve, and keeps a passport out of history and memory.
 - A reconnect starts over: a held or resent spoken request goes out only if the new connection echoes the capability too, and a talk still open closes when it doesn't.
