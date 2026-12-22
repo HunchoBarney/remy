@@ -556,6 +556,27 @@ test("work waiting for a computer keeps the repository it was sent for, and does
   assert.deepEqual(it.mac.started.at(-1)!.project!.repos.map(({ repo }) => repo), ["Him/App"]);
 });
 
+test("work for one repository of a project never goes to the folder of another", () => {
+  const it = pair();
+  const web = { folder: "web", name: "web", repo: "me/web" }, api = { folder: "api", name: "api", repo: "Me/API" }, plain = { folder: "plain", name: "plain" };
+  const hello = (...folders: object[]) => { it.core.runners.handle(MAC, "mac", { type: "runner.hello", name: "Studio Mac", engines: [], parallel: 9, folders, runs: [...it.mac.runs.keys()].map((run) => ({ run, active: true })) }); it.run(); };
+  const project = it.change({ op: "project.create", project: { name: "App", repos: [{ repo: "me/api" }, { repo: "me/web" }] } }).made!;
+  it.connect();
+  hello(web);
+  const place = () => { start(it, "Fix it", { project, repo: it.object("project", project).repos[0].repo }); const { folder, repo } = it.mac.started.at(-1)!; return [folder, repo]; };
+  assert.deepEqual(place(), [undefined, "me/api"], "only the other one is on the Mac");
+  hello(web, api);
+  assert.deepEqual(it.object("project", project).folders.map(({ folder }) => folder), ["web", "api"]);
+  assert.deepEqual(place(), ["api", "me/api"]);
+  it.change({ op: "project.update", project, set: { folders: [{ runner: MAC, folder: "web", name: "web" }, { runner: MAC, folder: "plain", name: "plain" }, { runner: MAC, folder: "api", name: "api" }] } });
+  hello(web, plain, api);
+  assert.deepEqual(place(), ["api", "me/api"], "what the Mac lists now says which is which");
+  hello(web, plain);
+  assert.deepEqual(place(), ["plain", "me/api"], "one with no known repository is his word that it belongs here");
+  it.change({ op: "project.update", project, set: { repos: [{ repo: "me/web" }, { repo: "me/api" }] } });
+  assert.deepEqual(place(), ["web", "me/web"]);
+});
+
 test("work starts only in the repository he was shown", () => {
   const it = pair();
   it.connect();

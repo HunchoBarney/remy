@@ -126,6 +126,34 @@ test("in the new app he answers an email in the Mail area, finds an old one with
   } finally { await me.close() }
 })
 
+test("an email Remy asks to send says who it goes to and what it answers, and goes once with the words he left on the card", async () => {
+  const me = await person(rig)
+  const sent = () => rig.services.outbox.filter(({ to }) => /jordan\.lee@gmail\.com/.test(to))
+  const before = sent().length
+  const card = me.page.getByRole("article", { name: /^Reply .*jordan\.lee@gmail\.com/ })
+  try {
+    await me.sees("Design review", 20_000)
+    await me.ask("Tell Jordan that Saturday works for two")
+    await card.getByText("Jordan Lee jordan.lee@gmail.com").waitFor()
+    const words = card.getByRole("textbox", { name: "Message" })
+    assert.equal(await words.inputValue(), "Saturday works for two")
+    await words.fill("Saturday works, but for three.\n\nSee you there.")
+    await card.getByRole("button", { name: "Dinner Saturday?" }).click()
+    await me.page.getByRole("heading", { name: "Dinner Saturday?" }).waitFor()
+    await me.page.keyboard.press("Escape")
+    await me.page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name: "Home", exact: true }).click()
+    await card.waitFor()
+    assert.equal(await words.inputValue(), "Saturday works, but for three.\n\nSee you there.")
+    assert.equal(sent().length, before)
+    await card.getByRole("button", { name: "Send", exact: true }).dblclick()
+    await card.waitFor({ state: "detached" })
+    assert.ok(await went("Saturday works, but for three.\n\nSee you there."))
+    await settle(1_500)
+    assert.equal(sent().length, before + 1)
+    assert.deepEqual(me.errors, [])
+  } finally { await me.close() }
+})
+
 test("⌘K finds an event by its place, long past or months off, opens Calendar on its day, and says when it can't look", async () => {
   /** Early in his morning, above where Calendar's grid opens by itself. */
   const event = (summary, days) => {

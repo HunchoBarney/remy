@@ -192,6 +192,7 @@ export class Runner {
         return { accepted: true };
       }
       case "run.answer": {
+        if ("answers" in command.params) throw new RunnerError("refused", "This runner only asks for a yes or a no.");
         const live = this.live.get(this.find(command.params.runId).id);
         const settle = live?.questions.get(command.params.requestId);
         settle?.(command.params.allow === true);

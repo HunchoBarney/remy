@@ -111,6 +111,48 @@ it("leaves the search box open on words he typed while a question was still goin
   expect(route.read()).toMatchObject({ page: "chat", id: "second" })
 })
 
+it("shows who an email goes to and what it answers, and sends the words on the card once", async () => {
+  const { el, source, pass, button } = await open()
+  const card = () => el.querySelector('main article[aria-label="Send to Mike Alvarez"]')
+  const box = () => card()!.querySelector<HTMLTextAreaElement>("textarea")!
+  expect(card()!.textContent).toContain("Mike Alvarez mike@alvarezkitchens.example")
+  const left: string[] = []
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { left.push(this.href) })
+  await act(async () => button("Kitchen quote, final numbers?", card()!).click())
+  click.mockRestore()
+  expect(left).toEqual([expect.stringMatching(/^https:\/\/mail\.google\.com\/.*#all\/kitchen$/)])
+  expect(box().value).toMatch(/^Thanks Mike\. \$4,180 works/)
+  await type(box(), "  ")
+  expect(button("Send", card()!).disabled).toBe(true)
+  await type(box(), "Yes, January 5.\n")
+  const run = vi.spyOn(source, "run")
+  const send = button("Send", card()!)
+  // The second click of a double-click, on the card that moved up under the pointer when the first was answered.
+  for (const name of ["Send", "Not now"]) await act(async () => void button(name, card()!).dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 })))
+  expect(run).not.toHaveBeenCalled()
+  await act(async () => send.click())
+  await act(async () => send.click())
+  expect(card()).toBeNull()
+  await pass(300)
+  expect(run.mock.calls).toEqual([[{ type: "request.answer", request: "r-mike", yes: true, text: "Yes, January 5.\n" }]])
+})
+
+it("keeps the words he changed when the email was answered elsewhere, with no way to send them there", async () => {
+  const { el, source, pass, button } = await open()
+  const card = () => el.querySelector('main article[aria-label="Send to Mike Alvarez"]')
+  await type(card()!.querySelector("textarea")!, "Yes, January 5.")
+  const count = () => Number(/^(\d+) to answer$/.exec(button(/ to answer$/).getAttribute("aria-label")!)![1])
+  const before = count()
+  void source.run({ type: "request.answer", request: "r-mike", yes: false })
+  await pass(300)
+  expect(card()!.textContent).toContain("Yes, January 5.")
+  expect(card()!.querySelector("textarea")).toBeNull()
+  expect(count()).toBe(before - 1)
+  expect(() => button("Send", card()!)).toThrow()
+  await act(async () => button("Dismiss", card()!).click())
+  expect(card()).toBeNull()
+})
+
 it("answers a request from Home and stops everything with one key", async () => {
   const { el, source, pass, button, press } = await open()
   const card = el.querySelector('main article[aria-label="Send to Mike Alvarez"]')!

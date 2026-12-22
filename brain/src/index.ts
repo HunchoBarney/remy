@@ -58,6 +58,7 @@ import { APP_VOICE_CAPABILITY, appVoiceRequest, type SpokenLine, spokenLines, TA
 import { homeBriefing, homeBriefingRequest, LOCAL_ITEM_SPEECH_CAPABILITY, LOCAL_SPEECH_CAPABILITY, spokenItems } from "./home-briefing.ts";
 import { alertKind, OFFER_ALERTS_CAPABILITY } from "./offer-alerts.ts";
 import { MAIL_CAPABILITY, type MailOut, type MailRequest } from "./mail-contract.ts";
+import { addresses, gmailId, mailWords } from "./mail-read.ts";
 import { HELP_MS, MailDesk, mailLooks } from "./mail-desk.ts";
 import { MAIL_RETRY_MS, MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
 import { outlookActionSource } from "./outlook-mail.ts";
@@ -75,7 +76,7 @@ import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { appsTool } from "./tools/apps.ts";
 import { askHimTool } from "./tools/ask-him.ts";
 import { asksForResult, calledAs, callTools, leadsToCall } from "./tools/calls.ts";
-import { gmailTool, MAIL_SEND, type MailGiven, sendApproved } from "./tools/gmail.ts";
+import { answersMail, gmailTool, MAIL_SEND, type MailGiven, sendApproved } from "./tools/gmail.ts";
 import { forgetIn, forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.ts";
 import { actOnCore, type Asker, REMY_CORE, workTools } from "./tools/work.ts";
 import { copied, copyBots, ranHere } from "./core/old-bots.ts";
@@ -754,6 +755,8 @@ const CHECK_TIMEOUT_MS = 2 * 60 * 1000;
 const MAIL_READ_MS = 50_000;
 /** How long one model call of an agent may take. */
 const AGENT_CALL_MS = 4 * 60 * 1000;
+/** How long an email waiting for his yes may take to find the conversation it answers. The card shows without it after that. */
+const CONVERSATION_MS = 10_000;
 /** How long one feed send, or one check of whether it posted, may take before its outcome counts as unknown. */
 const SEND_TIMEOUT_MS = 20_000;
 const GMAIL_GONE = "That Gmail mailbox isn't connected. Refresh Inbox to see mail from connected accounts.";
@@ -4636,6 +4639,16 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         if (app) this.agentDid(crypto.randomUUID(), action, app, result, by);
         if (result.ok) this.ctx.waitUntil(this.agentChanged(home, timeZone, action).catch((error) => console.warn(JSON.stringify({ event: "agent_change_push_failed", ...feedFailure(error) }))));
         return result;
+      },
+      answers: async ({ agent, readOnly }, action, signal) => {
+        const { thread_id: thread, recipient_email, extra_recipients, cc, bcc } = action.arguments;
+        const apps = gmailId(thread) ? await this.apps((await this.coreSeat()).home) : undefined;
+        if (!apps || !gmailId(thread)) return undefined;
+        const near = AbortSignal.any([signal, AbortSignal.timeout(CONVERSATION_MS)]);
+        const id = await (async () => (action.account ?? await new GrantedApps(apps, agent, readOnly).route(action.tool, action.arguments))?.id ?? await apps.connectedAccount("gmail", near))().catch(() => undefined);
+        if (!id) return undefined;
+        const its = await mailWords((tool, args, signal) => apps.execute(tool, args, signal, { app: "gmail", id }), thread, near).catch(() => ({ subject: "", messages: [] }));
+        return { account: { app: "gmail", id }, ...answersMail(await connectionKey("gmail", id), thread, its, addresses([recipient_email, extra_recipients, cc, bcc].flat()).map((one) => one.email)) };
       },
       wait: (work) => this.ctx.waitUntil(work),
       wake: (at) => {

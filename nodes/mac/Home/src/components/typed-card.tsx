@@ -9,6 +9,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import type { CardType, Suggestion, TypedCard } from "@/bridge/types"
 import { afterUndo, applyCard, cardRef, destinations, hasExact, loadApplied, loadExact, pickCalendar, saveApplied, saveExact, stepWrites, undoCard, UNDO_MS, type Applied } from "@/lib/card-apply"
 import { openDetail } from "@/lib/detail"
+import { isoDay } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { appName } from "./evidence"
@@ -61,7 +62,6 @@ export function TicketDate({ s, feedback }: { s: Suggestion; feedback: ReactNode
   return <TicketPicker key={JSON.stringify([settings?.epoch, settings?.account_key, s.at])} s={s} feedback={feedback} />
 }
 
-const isoDay = (day: Date) => [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((n) => String(n).padStart(2, "0")).join("-")
 const fullDay = new Intl.DateTimeFormat("en-US", { dateStyle: "full" })
 
 function TicketPicker({ s, feedback }: { s: Suggestion; feedback: ReactNode }) {

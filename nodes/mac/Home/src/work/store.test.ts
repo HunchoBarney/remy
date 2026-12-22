@@ -61,3 +61,61 @@ it("takes back only the change that failed", async () => {
   await first
   expect(store.read().issues[0]).toMatchObject({ priority: 0, assignee: "patch" })
 })
+
+const email: Request = { id: "m1", agent: "juno", kind: "send", title: "Reply to Mike", yes: "Send", at: 0, facts: [{ label: "To", value: "mike@b.example" }, { label: "Message", value: "Hello" }], mail: { edit: "Message" } }
+
+it("keeps the words he changed on an email through updates and a failed send, and drops them once they went", async () => {
+  const { store, waiting, push } = setup()
+  store.subscribe(() => {})
+  push({ requests: [email, request] })
+  store.edit(email, "Hello Mike")
+  push({ issues: [] })
+  expect(store.read().requests.map((r) => r.edited)).toEqual(["Hello Mike", undefined])
+  const first = store.run({ type: "request.answer", request: "m1", yes: true, text: "Hello Mike" })
+  expect(store.read().requests.map((r) => r.id)).toEqual(["r1"])
+  waiting[0].fail(new Error("Remy is offline. Nothing was sent."))
+  await first
+  expect(store.read().requests[0]).toMatchObject({ id: "m1", edited: "Hello Mike" })
+  const second = store.run({ type: "request.answer", request: "m1", yes: true, text: "Hello Mike" })
+  push({ requests: [request], closed: [{ ...email, closed: "Approved", facts: [email.facts![0], { label: "Message", value: "Hello Mike" }] }] })
+  waiting[1].done({})
+  await second
+  expect(store.read().requests.map((r) => r.id)).toEqual(["r1"])
+})
+
+it("keeps the words he changed on an email he turns down, until he drops them", async () => {
+  const { store, waiting, push } = setup()
+  store.subscribe(() => {})
+  push({ requests: [email] })
+  store.edit(email, "Hello Mike")
+  const no = store.run({ type: "request.answer", request: "m1", yes: false })
+  push({ requests: [], closed: [{ ...email, closed: "You said no" }] })
+  waiting[0].done({})
+  await no
+  expect(store.read().requests).toMatchObject([{ id: "m1", edited: "Hello Mike", closed: "You said no" }])
+  store.edit(store.read().requests[0])
+  expect(store.read().requests).toEqual([])
+})
+
+it("keeps his unsent words when an email stops waiting, until he drops them", () => {
+  const { store, push } = setup()
+  store.subscribe(() => {})
+  push({ requests: [email] })
+  store.edit(email, "Hello Mike")
+  push({ requests: [], closed: [{ ...email, closed: "You said no" }] })
+  expect(store.read().requests).toMatchObject([{ id: "m1", edited: "Hello Mike", closed: "You said no" }])
+  store.edit(store.read().requests[0])
+  expect(store.read().requests).toEqual([])
+  push({ requests: [email], closed: [] })
+  store.edit(email, "Hello Mike")
+  store.edit(email, "Hello")
+  expect(store.read().requests[0].edited).toBeUndefined()
+  push({ requests: [] })
+  expect(store.read().requests).toEqual([])
+  push({ requests: [email] })
+  store.edit(email, "Hello Mike")
+  push({ requests: [], loading: true })
+  expect(store.read().requests).toEqual([])
+  push({ requests: [email], loading: undefined })
+  expect(store.read().requests[0].edited).toBeUndefined()
+})

@@ -121,6 +121,7 @@ export class CoreSource implements WorkSource {
       threads: copy.all("thread").filter((t) => !t.archived).sort((a, b) => b.last_at - a.last_at)
         .map((t) => from.thread(t, runs.get(t.id) ?? [], results.get(t.id) ?? [], this.lives, copy, !this.shown.has(t.id) && !t.active && this.seen.unread(t.id, t.last_at))),
       requests: copy.all("request").filter((r) => r.state === "open").sort((a, b) => b.created_at - a.created_at).map((r) => from.request(r, copy)),
+      closed: copy.all("request").filter((r) => r.state !== "open" && r.mail?.edit).map((r) => from.request(r, copy)),
       issues: [
         ...copy.all("issue").sort((a, b) => b.updated_at - a.updated_at).map((i) => from.issue(i, this.body(i), copy.logs.get(i.id)?.events)),
         ...(state.tasks?.tasks.map((t) => from.task(t, state.tasks!.lists)) ?? []),
@@ -245,7 +246,7 @@ export class CoreSource implements WorkSource {
         const left = await this.stopped(unconfirmed)
         return { unconfirmed: [...new Set(left.map((run) => copy.get("run", run)?.thread ?? run))] }
       }
-      case "request.answer": await this.change({ op: "request.answer", request: command.request, ...("yes" in command ? { yes: command.yes } : { answers: command.answers }) }); return {}
+      case "request.answer": await this.change({ op: "request.answer", request: command.request, ...("yes" in command ? { yes: command.yes, text: command.text } : { answers: command.answers }) }); return {}
       case "issue.create": {
         const { made } = await this.change({ op: "issue.create", issue: { title: command.title, ...this.issuePatch(command.patch ?? {}) } })
         return { id: made }

@@ -62,7 +62,7 @@ export function composeOf(value: unknown, draft = false): MailCompose {
     if (!from.forward && !files.length && !from.draft_files && !from.text.trim() && (from.thread || !subject)) throw new Refusal("There's nothing to send yet");
     if (from.forward && files.length) throw new Refusal("A forward can't take more files yet");
   }
-  return { key: from.key, account: from.account, to, subject, text: from.text, ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}),
+  return { key: from.key, account: from.account, to, subject, text: from.text, ...(from.signed === true ? { signed: true } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}),
     ...(from.thread ? { thread: from.thread } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...(from.draft_files ? { draft_files: true } : {}) };
 }
 
@@ -80,7 +80,7 @@ export async function deliver(run: MailRun, mail: MailCompose, timezone?: string
     const thread = threadId(await run("GMAIL_SEND_DRAFT", { draft_id: mail.draft }) as Raw ?? {}) ?? mail.thread;
     return gmailId(thread) ? thread : undefined;
   }
-  const said = { is_html: false, include_signature: true, ...attachment(mail.files) };
+  const said = { is_html: false, include_signature: !mail.signed, ...attachment(mail.files) };
   const sent = await (mail.forward
     ? run("GMAIL_FORWARD_MESSAGE", { message_id: mail.forward, recipients: mail.to, ...(mail.cc ? { cc: mail.cc } : {}), ...(mail.bcc ? { bcc: mail.bcc } : {}), ...(mail.text.trim() ? { additional_text: mail.text } : {}), include_signature: true })
     : mail.thread

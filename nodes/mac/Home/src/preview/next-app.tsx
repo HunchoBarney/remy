@@ -18,6 +18,7 @@ import { sayRefused } from "@/next/alerts"
 import { NextShell, type MailSlot } from "@/next/shell"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
+import { wordsOf } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { MailMain, MailSide } from "./mail"
 import { actOnMail, inBox, mailOf, newest, onSent, reply, startMail, useMail } from "./mail-store"
@@ -55,7 +56,7 @@ export default function NextPreview() {
     if (params.has("joins")) work.joins = Number(params.get("joins"))
     if (params.get("coders") === "none") for (const { id } of work.read().coders) void work.run({ type: "computer.remove", computer: id })
     // One draft, wherever he sends it from.
-    work.answered = (request) => { if (request.kind === "send" && mailOf("kitchen")?.draft) reply("kitchen", request.detail ?? "") }
+    work.answered = (request, text = wordsOf(request)) => { if (request.kind === "send" && mailOf("kitchen")?.draft) reply("kitchen", text ?? "") }
     onSent((id) => { if (id === "kitchen" && work.read().requests.some((r) => r.id === "r-mike")) void work.run({ type: "request.answer", request: "r-mike", yes: true }) })
     return work
   })

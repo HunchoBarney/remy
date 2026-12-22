@@ -203,7 +203,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       <ConnectionProgress />
       {!showsCalls(place) && <LiveCalls view={place.page ?? place.area} />}
       <div className="flex min-h-0 flex-1">
-        <Rail route={route} unread={{ mail: waiting, home: confirms.length + work.requests.filter((r) => !work.threads.find((t) => t.id === r.thread)?.project).length, code: work.requests.filter((r) => work.threads.find((t) => t.id === r.thread)?.project).length }} />
+        <Rail route={route} unread={{ mail: waiting, home: confirms.length + work.requests.filter((r) => !r.closed && !work.threads.find((t) => t.id === r.thread)?.project).length, code: work.requests.filter((r) => !r.closed && work.threads.find((t) => t.id === r.thread)?.project).length }} />
         {hasSide && narrow && peek && <button aria-label="Close sidebar" className="absolute inset-0 z-10 bg-black/15" onClick={() => setPeek(false)} />}
         <motion.div initial={false} animate={{ width: sideOpen ? SIDE : 0, opacity: sideOpen ? 1 : 0 }} transition={spring} inert={!sideOpen} className={cn("shrink-0 overflow-hidden", narrow && "absolute top-[52px] bottom-0 left-[72px] z-20 rounded-r-xl bg-background shadow-xl")}>
           <div className="h-full" style={{ width: SIDE }}>{visited.map((a) => sides[a] && <Activity key={a} mode={a === place.area ? "visible" : "hidden"}><div className="h-full">{sides[a]}</div></Activity>)}</div>

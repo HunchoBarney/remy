@@ -235,6 +235,27 @@ it("answers questions and approvals once, and puts a refused one's truth on scre
   expect(h.read().requests).toEqual([])
 })
 
+it("sends the words he changed with his yes, and keeps them when the email was answered on another device", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Answer Mike")
+  const run = h.runOf(id)
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  const ask = (title: string) => h.core.change((work) => work.ask({ run: run.id, kind: "approval", title, yes: "Send", details: [{ label: "To", value: "mike@b.example" }, { label: "Message", value: "Hello" }], mail: { edit: "Message", about: { kind: "mail", id: "18t", label: "Friday?", account: "key" }, names: { "mike@b.example": "Mike" } } })).value
+  const mine = ask("Reply to Mike"), other = ask("Reply to Mike again")
+  await vi.waitFor(() => expect(h.read().requests).toHaveLength(2))
+  const shown = (request: string) => h.read().requests.find((r) => r.id === request)
+  expect(shown(mine.id)).toMatchObject({ kind: "send", mail: mine.mail })
+  for (const { id } of [mine, other]) h.store.edit(shown(id)!, "Hello Mike")
+  await h.store.run({ type: "request.answer", request: mine.id, yes: true, text: shown(mine.id)!.edited })
+  expect(h.core.store.need("request", mine.id)).toMatchObject({ state: "approved", details: [{ label: "To", value: "mike@b.example" }, { label: "Message", value: "Hello Mike" }] })
+  h.elsewhere({ op: "request.answer", request: other.id, yes: true })
+  await h.store.run({ type: "request.answer", request: other.id, yes: true, text: "Hello Mike" })
+  expect(h.error).toHaveBeenCalledWith("That was already answered.")
+  expect(h.core.store.need("request", other.id).details[1].value).toBe("Hello")
+  await vi.waitFor(() => expect(h.read().requests).toMatchObject([{ id: other.id, edited: "Hello Mike", closed: "Approved without your changes" }]))
+})
+
 it("starts the bot he gives an issue to, and leaves the issue alone when the bot can't start", async () => {
   const h = await open()
   await h.connect()
