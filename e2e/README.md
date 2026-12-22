@@ -23,7 +23,9 @@ cd e2e && npm run test:code                        # the journeys through Code; 
 node --test e2e/journeys/chat.test.mjs             # one of them
 ```
 
-Needs Node 24, corepack and Chrome (`REMY_RIG_CHROME` for another path). The first run installs the packages of `brain`, `jarvis-keys` and `nodes/mac/Home`. `REMY_RIG_NO_BUILD=1` reuses the last Home build.
+A journey that fails prints the text that was on screen and saves a picture in `e2e/shots/`.
+
+Needs Node 24, corepack and Chrome (`REMY_RIG_CHROME` for another path). The first run installs the packages of `brain`, `jarvis-keys` and `nodes/mac/Home`. `REMY_RIG_NO_BUILD=1` reuses the last builds of all three.
 
 ## Testing your branch
 

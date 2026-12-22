@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
-import { offset, workerClock } from "./clock.mjs"
+import { offset, WORKER_CLOCK } from "./clock.mjs"
 
 export const repo = resolve(import.meta.dirname, "../..")
 export const cache = process.env.REMY_RIG_CACHE_LOCAL ?? join(repo, "e2e/.cache")
@@ -35,23 +35,34 @@ const varsOf = (text) => {
   return Object.fromEntries([...section.matchAll(/^([A-Z0-9_]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')/gm)].map(([, key, quoted, literal]) => [key, literal ?? JSON.parse(`"${quoted}"`)]))
 }
 
-const bundle = async (name, source, objects, rest) => {
+/** What each Worker is built from: its own code, with every object on the rig's clock (`clock.mjs`). */
+const PARTS = {
+  brain: { source: "src/index.ts", objects: ["Directory", "Home", "RunnerGate", "PhoneLine"], rest: ["default", "BrainAdmin", "BillingSite"] },
+  "jarvis-keys": { source: "src/worker.ts", objects: ["LedgerObject", "LiveMeter", "PhoneLive"], rest: ["default", "BillingAccount", "InstallAdmin"] },
+}
+const entryOf = (root, { source, objects, rest }) => {
+  const file = join(root, source), path = JSON.stringify(file), code = readFileSync(file, "utf8")
+  return `import { clocked } from "./clock.ts";\nimport * as worker from ${path};\nexport { ${rest.join(", ")} } from ${path};\n`
+    + objects.filter((name) => new RegExp(`^export (?:class ${name}|\\{ ${name} \\})`, "m").test(code)).map((name) => `export const ${name} = clocked(worker.${name});\n`).join("")
+}
+/** Builds the Brain or jarvis-keys the way a deploy would, or takes the last build when REMY_RIG_NO_BUILD is set. */
+export function bundle(name) {
   const root = join(from[name], name)
   const out = join(cache, name)
-  mkdirSync(out, { recursive: true })
-  const entry = join(out, "entry.ts")
-  const path = JSON.stringify(join(root, source))
-  writeFileSync(join(out, "clock.ts"), offset ? workerClock() : "export const clocked = (Class: any) => Class;\n")
-  writeFileSync(entry, `import { clocked } from "./clock.ts";\nimport * as worker from ${path};\nexport { ${rest.join(", ")} } from ${path};\n` + objects.map((each) => `export const ${each} = clocked(worker.${each});\n`).join(""))
-  run(process.execPath, [join(wrangler(), "bin/wrangler.js"), "deploy", entry, "--dry-run", "--outdir", join(out, "dist"), "-c", join(root, "wrangler.toml")], root)
-  return { script: join(out, "dist/entry.js"), vars: varsOf(readFileSync(join(root, "wrangler.toml"), "utf8")) }
+  const script = join(out, "dist/entry.js")
+  if (!process.env.REMY_RIG_NO_BUILD || !existsSync(script)) {
+    mkdirSync(out, { recursive: true })
+    const entry = join(out, "entry.ts")
+    writeFileSync(join(out, "clock.ts"), WORKER_CLOCK)
+    writeFileSync(entry, entryOf(root, PARTS[name]))
+    run(process.execPath, [join(wrangler(), "bin/wrangler.js"), "deploy", entry, "--dry-run", "--outdir", join(out, "dist"), "-c", join(root, "wrangler.toml")], root)
+  }
+  return { script, vars: varsOf(readFileSync(join(root, "wrangler.toml"), "utf8")) }
 }
 
 export async function startCloud({ dir, outbound, port = 0, log = () => {}, brainVars = {}, keysVars = {}, phone = false }) {
-  const [brain, keys] = await Promise.all([
-    bundle("brain", "src/index.ts", ["Directory", "Home", "RunnerGate", ...(phone ? ["PhoneLine"] : [])], ["default", "BrainAdmin", "BillingSite"]),
-    bundle("jarvis-keys", "src/worker.ts", ["LedgerObject", "LiveMeter", ...(phone ? ["PhoneLive"] : [])], ["default", "BillingAccount", "InstallAdmin"]),
-  ])
+  const brain = bundle("brain"), keys = bundle("jarvis-keys")
+  const clock = offset ? { RIG_CLOCK: String(offset) } : {}
   const require = wranglerRequire()
   const { Miniflare, Response, Log, LogLevel, convertV4MiniflareOptions } = require("miniflare")
   const worker = { modules: true, compatibilityDate: "2026-11-01", compatibilityFlags: ["nodejs_compat"], outboundService: async (request) => outbound(request, Response) }
@@ -63,14 +74,14 @@ export async function startCloud({ dir, outbound, port = 0, log = () => {}, brai
     workers: [
       {
         ...worker, name: "brain", scriptPath: brain.script, modulesRoot: join(cache, "brain/dist"),
-        bindings: { ...brain.vars, COMPOSIO_API_KEY: "rig-composio", KEYS_TOKEN: "jv1_" + "r".repeat(43), CLI_TOKEN: "rig-cli", ADMIN_OWNER_GRANT: "on", ...(process.env.REMY_RIG_LIVE ? { WEB_SEARCH_SOURCES: "on" } : { ACCOUNT_SIGN_OUT: "on" }), ...brainVars },
+        bindings: { ...clock, ...brain.vars, COMPOSIO_API_KEY: "rig-composio", KEYS_TOKEN: "jv1_" + "r".repeat(43), CLI_TOKEN: "rig-cli", ADMIN_OWNER_GRANT: "on", ...(process.env.REMY_RIG_LIVE ? { WEB_SEARCH_SOURCES: "on" } : { ACCOUNT_SIGN_OUT: "on" }), ...brainVars },
         durableObjects: { HOME: { className: "Home", useSQLite: true }, DIRECTORY: { className: "Directory", useSQLite: true }, RUNNER_GATE: { className: "RunnerGate", useSQLite: true }, ...(phone ? { PHONE_LINE: { className: "PhoneLine", useSQLite: true } } : {}) },
         serviceBindings: { KEYS: "keys", KEYS_ADMIN: { name: "keys", entrypoint: "InstallAdmin" } },
         ratelimits: { ADMIN_RATE: { namespace_id: "1", simple: { limit: 1000, period: 60 } } },
       },
       {
         ...worker, name: "keys", scriptPath: keys.script, modulesRoot: join(cache, "jarvis-keys/dist"),
-        bindings: { ...keys.vars, OPENAI_API_KEY: "sk-rig", TYPESAFE_API_KEY: "ts-rig", ADMIN_TOKEN: "rig-admin", GLOBAL_DAILY_CENTS: "1000000", MEMBER_DAILY_CENTS: "100000", MEMBER_MONTHLY_CENTS: "1000000", ...keysVars },
+        bindings: { ...clock, ...keys.vars, OPENAI_API_KEY: "sk-rig", TYPESAFE_API_KEY: "ts-rig", ADMIN_TOKEN: "rig-admin", GLOBAL_DAILY_CENTS: "1000000", MEMBER_DAILY_CENTS: "100000", MEMBER_MONTHLY_CENTS: "1000000", ...keysVars },
         durableObjects: { LEDGER: { className: "LedgerObject", useSQLite: true }, LIVE_METER: { className: "LiveMeter", useSQLite: true }, ...(phone ? { PHONE_CALLS: { className: "PhoneLive", useSQLite: true } } : {}) },
         ratelimits: { IP_LIMITER: { namespace_id: "2", simple: { limit: 100000, period: 60 } } },
         r2Buckets: ["CRASH_REPORTS"],
