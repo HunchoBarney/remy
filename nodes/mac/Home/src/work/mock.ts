@@ -377,6 +377,9 @@ export class MockWork implements WorkSource {
         }
         return {}
       }
+      case "issue.delete":
+        if (!await command.undone) this.set({ issues: this.work.issues.filter((i) => i.id !== command.issue) })
+        return {}
       case "issue.comment":
         this.set({ issues: this.work.issues.map((i) => (i.id === command.issue ? { ...i, comments: [...(i.comments ?? []), { id: this.id("c"), by: "me", at: now, text: command.text }] } : i)) })
         return {}

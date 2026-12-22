@@ -7,7 +7,7 @@ import { SourceIcon } from "@/components/source-icon"
 import { useShown } from "@/hooks/use-awake"
 import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
-import type { Agent, IssueState, RunState, Work } from "@/work/model"
+import { cantCode, type Agent, type IssueState, type RunState, type Work } from "@/work/model"
 
 const faces = import.meta.glob<string>("../assets/bots/*.svg", { eager: true, import: "default", query: "?url" })
 
@@ -121,7 +121,11 @@ export function Pick({ label, value, choices, onPick, open, onOpenChange, childr
     </Popover>
   )
 }
-export const agentChoices = (work: Work, me = false): Choice[] => [
-  ...(me ? [{ value: "me", label: "You" }] : []),
-  ...work.agents.map((a) => ({ value: a.id, label: a.name, icon: <Face agent={a} size={18} />, hint: a.paused ? "Paused" : work.projects.find((p) => p.id === a.project)?.name })),
-]
+/** `project` is the one the work is in, so a bot that can’t do it says so. */
+export const agentChoices = (work: Work, me = false, project?: string): Choice[] => {
+  const at = work.projects.find((p) => p.id === project)
+  return [
+    ...(me ? [{ value: "me", label: "You" }] : []),
+    ...work.agents.map((a) => ({ value: a.id, label: a.name, icon: <Face agent={a} size={18} />, hint: cantCode(at, a) ? "Can’t code" : a.paused ? "Paused" : work.projects.find((p) => p.id === a.project)?.name })),
+  ]
+}
