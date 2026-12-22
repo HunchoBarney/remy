@@ -52,8 +52,8 @@ export function QuickEvent() {
 
 const selectStyle = "h-8 w-full min-w-0 truncate rounded-lg border border-input bg-transparent px-2 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
 
-/** The new event he types, the one Remy read in a message, or one drawn on the grid that isn't saved yet, to check and add. */
-export function EventDraft({ close, onAdded, draft, drawn, error }: { close: () => void; onAdded?: (start: number) => void; draft?: MailEventDraft; drawn?: NewEvent; error?: string }) {
+/** The new event he types, the one Remy read in a message, or one drawn on the grid offline, to check and add. */
+export function EventDraft({ close, onAdded, draft, drawn }: { close: () => void; onAdded?: (start: number) => void; draft?: MailEventDraft; drawn?: NewEvent }) {
   const client = useClient()
   const state = useRemyState()
   const active = useRef(true)
@@ -69,7 +69,6 @@ export function EventDraft({ close, onAdded, draft, drawn, error }: { close: () 
   const [time, setTime] = useState<string>()
   const [duration, setDuration] = useState<number>()
   const [target, setTarget] = useState(() => drawn?.calendar || pickCalendar(sources)?.id)
-  const [failed, setFailed] = useState(error)
   const typed = useMemo(() => parseQuickEvent(text, clock()), [text])
   // What he drew keeps its time unless the words he types here name another
   const atDrawn = drawn && text.trim() ? { title: text.trim(), start: drawn.start, end: drawn.end } : undefined
@@ -107,7 +106,6 @@ export function EventDraft({ close, onAdded, draft, drawn, error }: { close: () 
     if (!canSave || !current.ready || !notPast(start) || client.state.writing[writeTarget] ||
         !isCurrent() || !current.sources.some(c => c.writable && c.id === calendar.id && c.manual === calendar.manual)) return
     const event = { title: parsed.title, calendar: calendar.id, start, end, ...(allDay && { all_day: true }), ...(more?.place && { place: more.place }), ...(more?.notes && { notes: more.notes }), ...(drawn?.link && { link: drawn.link }) }
-    setFailed(undefined)
     const result = await client.write(calendarAdd(event, epoch), writeTarget, "ok")
     if (!isCurrent()) return
     client.refreshCalendar()
@@ -159,7 +157,6 @@ export function EventDraft({ close, onAdded, draft, drawn, error }: { close: () 
             setDuration(undefined)
           }
           client.clearError(writeTarget)
-          setFailed(undefined)
         }} />
       <DialogDescription aria-live="polite" className="wrap-anywhere">
         {!parsed ? drawn ? "Add a title." : "Include a title, day and time." : longTitle ? "Shorten the title to 200 characters." :
@@ -182,7 +179,7 @@ export function EventDraft({ close, onAdded, draft, drawn, error }: { close: () 
       {more?.notes && <p className="line-clamp-3 text-small whitespace-pre-wrap text-muted-foreground">{more.notes}</p>}
       {base && <p className="wrap-anywhere text-small text-muted-foreground">{!ready ? state.connection === "offline" ? "Offline. Reconnect to add an event." : state.errors["load-calendar"] || "Waiting for current calendars" : !calendar ? "Choose a visible, writable calendar." : !name ? "Two calendars share this name. Rename one to add here." : !supported ? "Quick add isn’t available on this calendar yet." : `Add to ${name}${calendar.id === "remy" ? "" : " · Undo unavailable"}`}</p>}
       {validTime && overlap && <p className="truncate text-small text-coral">Overlaps {overlap.title}</p>}
-      <InlineError message={state.errors[writeTarget] ?? failed} />
+      <InlineError message={state.errors[writeTarget]} />
       <DialogFooter>
         <DialogClose asChild><Button size="sm" variant="ghost">{saving ? "Close" : "Cancel"}</Button></DialogClose>
         <Button size="sm" className="rounded-full" disabled={!canSave} onClick={save}>{saving ? "Adding…" : "Add event"}</Button>

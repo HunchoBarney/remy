@@ -112,32 +112,6 @@ it("brings back a refused line once he empties the field over it", async () => {
   expect(line[0]).toBe("")
 })
 
-it.each([
-  ["a later week read drops it", "grid"],
-  ["a later read of today drops it", "home"],
-])("keeps a cancelled meeting gone offline when %s", (_, later) => {
-  vi.useFakeTimers()
-  cleanup.push(() => vi.useRealTimers())
-  vi.setSystemTime(day(15, 8))
-  const { client, sent, push, week } = home()
-  const today = (events: CalEvent[]) => {
-    act(() => client.loadCalendar(day(15), day(17), true))
-    push({ ...sent.filter(m => m.type === "calendar.get").at(-1)!, type: "calendar", calendars: [work], events, incomplete: [] } as Inbound)
-  }
-  if (later === "grid") {
-    today([review])
-    vi.advanceTimersByTime(60_000)
-    week(13, [])
-  } else {
-    week(13, [review])
-    vi.advanceTimersByTime(60_000)
-    today([])
-  }
-  act(() => client.closeCalendarGrid())
-  push({ type: "connection", state: "offline" })
-  expect(week(13).events).toEqual([])
-})
-
 it("shows what it has of an open message offline, and reads the rest once the connection is back", async () => {
   const { client, push, sent } = home()
   const message = { id: "m1", thread: "t1", at: day(15), from: { name: "Jo", email: "jo@example.com" }, to: [], cc: [], snippet: "The first lines of it", more: true, files: [], labels: [] }

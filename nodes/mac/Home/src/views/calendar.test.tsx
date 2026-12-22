@@ -403,18 +403,6 @@ it("keeps the Mac's own calendar on the grid offline, which it can write", () =>
   expect(provider.props.takeDraft(drawnEvent("", { calendarId: "mac:home" }))).toBe(false)
 })
 
-it("brings back an event from the grid with its words when the save fails while the app looks connected", async () => {
-  const { push, creates } = open()
-  act(() => void provider.props.onEventCreate(drawnEvent("Plumber", { location: "Back door" })))
-  expect(dialog()).toBeNull()
-  push({ type: "error", id: creates()[0].id, error: "That calendar is busy." })
-  await act(async () => {})
-  expect(field("Event title and time").value).toBe("Plumber")
-  expect(dialog()!.textContent).toContain("That calendar is busy.")
-  expect(dialog()!.textContent).toContain("Back door")
-  expect(creates()).toHaveLength(1)
-})
-
 it("can't add an unsaved event to an account he removed", () => {
   const view = open()
   const { push, client, sent, reads, creates } = view
@@ -439,20 +427,6 @@ it("drops an unsaved event when he signs out", () => {
   expect(dialog()).not.toBeNull()
   push({ type: "snapshot.clear" })
   expect(dialog()).toBeNull()
-})
-
-it("keeps the event on screen when another save fails behind it", async () => {
-  const { push, creates } = open()
-  act(() => void provider.props.onEventCreate(drawnEvent("")))
-  act(() => void provider.props.onEventCreate(drawnEvent("Roofer", { id: "second" })))
-  push({ type: "error", id: creates()[0].id, error: "That calendar is busy." })
-  await act(async () => {})
-  type(field("Event title and time"), "Plumber, back door")
-  push({ type: "error", id: creates()[1].id, error: "That calendar is busy." })
-  await act(async () => {})
-  expect(field("Event title and time").value).toBe("Plumber, back door")
-  act(() => press("Cancel").click())
-  expect(field("Event title and time").value).toBe("Roofer")
 })
 
 it("adds an all-day event drawn offline as all day", () => {

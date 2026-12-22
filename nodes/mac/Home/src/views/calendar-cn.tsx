@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { toast } from "sonner"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { Dialog } from "@/components/ui/dialog"
 import { PanelLeftOpen } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -121,33 +120,9 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
   // The Mac writes its own calendars without a connection
   const offline = useCallback((event: object) => connection !== "online" && !((event as { calendarId?: string }).calendarId ?? fallback).startsWith("mac:"), [connection, fallback])
   const home = `${homeGeneration}:${settings?.epoch}`
-  const [unsaved, setUnsaved] = useState<{ id: string; home: string; event: NewEvent; error?: string }[]>([])
-  const waiting = unsaved.find((u) => u.home === home)
-  const drop = () => setUnsaved((list) => list.filter((u) => u !== waiting))
-  /** Puts an event from the grid in the New event dialog, for him to add. */
-  const keep = (e: DetailedCalendarEvent, error?: string) => {
-    const calendar = e.calendarId ?? (calendars.length ? fallback : "")
-    const next = { id: e.id, home, error, event: { ...draftEvent(e, fallback), calendar, title: e.title.trim() } }
-    // The one on screen keeps what he typed into it, so another waits behind it
-    setUnsaved((list) => next.event.title || !list.length ? [...list, next] : list)
-  }
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => { mounted.current = false }
-  }, [])
-  const create = async (e: DetailedCalendarEvent) => {
-    if (offline(e)) return keep(e)
-    const target = `grid-create-${e.id}`
-    const made = await client.write({ type: "calendar.create", event: draftEvent(e, fallback) }, target, "ok")
-    if (home !== `${client.state.homeGeneration}:${client.state.settings?.epoch}`) return
-    client.refreshCalendar()
-    if (made) return
-    const error = client.state.errors[target]
-    client.clearError(target)
-    if (mounted.current) keep(e, error)
-    else toast.error(`${e.title.trim() || "New event"}: ${error}`)
-  }
+  // An event drawn offline, waiting in the New event dialog for him to add
+  const [drawn, setDrawn] = useState<{ id: string; home: string; event: NewEvent }>()
+  const waiting = drawn?.home === home ? drawn : undefined
   const [range, setRange] = useState<{ start: Date; end: Date }>()
   useEffect(() => {
     if (!range) return
@@ -182,12 +157,13 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         eventColors={NO_EVENT_COLORS}
         defaultView="week"
         onVisibleRangeChange={setRange}
-        takeDraft={(e) => {
+        takeDraft={(e: DetailedCalendarEvent) => {
           if (!offline(e)) return false
-          keep(e)
+          const calendar = e.calendarId ?? (calendars.length ? fallback : "")
+          setDrawn({ id: e.id, home, event: { ...draftEvent(e, fallback), calendar, title: e.title.trim() } })
           return true
         }}
-        onEventCreate={create}
+        onEventCreate={(e) => client.send({ type: "calendar.create", event: draftEvent(e, fallback) }, "calendar-edit")}
         onEventUpdate={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit") }}
       >
         <HomeEventDetails.Provider value={{ requestDelete, offline }}>
@@ -198,8 +174,8 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
           </div>
         </HomeEventDetails.Provider>
       </CalendarProvider>
-      <Dialog open={!!waiting} onOpenChange={(open) => { if (!open) drop() }}>
-        {waiting && <EventDraft key={waiting.id} drawn={waiting.event} error={waiting.error} close={drop} />}
+      <Dialog open={!!waiting} onOpenChange={(open) => { if (!open) setDrawn(undefined) }}>
+        {waiting && <EventDraft key={waiting.id} drawn={waiting.event} close={() => setDrawn(undefined)} />}
       </Dialog>
     </SidebarProvider>
   )

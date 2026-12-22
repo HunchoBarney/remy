@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { CalendarClock, Folder, MonitorSmartphone, Pause, Play, Plus, Square, X } from "lucide-react"
 import { DetailCard } from "@/components/detail-card"
 import { Button } from "@/components/ui/button"
@@ -174,13 +174,10 @@ function Limits({ agent }: { agent: Agent }) {
 
 function Instructions({ agent }: { agent: Agent }) {
   const run = useRun()
-  /** What he has changed and isn't saved: it stays in the field until a save goes through. */
-  const [typed, setTyped] = useState<string>()
-  const save = async () => {
-    if (typed === undefined || typed.trim() === agent.instructions) return
-    if (await run({ type: "agent.update", agent: agent.id, patch: { instructions: typed.trim() } })) setTyped((now) => (now === typed ? undefined : now))
-  }
-  return <textarea aria-label="Instructions" value={typed ?? agent.instructions} rows={5} onChange={(e) => setTyped(e.target.value === agent.instructions ? undefined : e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) e.currentTarget.blur() }} className="-mx-2 field-sizing-content w-[calc(100%+16px)] resize-none rounded-lg bg-transparent px-2 py-1.5 text-body leading-[19px] outline-none hover:bg-muted/50 focus:bg-muted/70" />
+  const [text, setText] = useState(agent.instructions)
+  useEffect(() => setText(agent.instructions), [agent.instructions])
+  const save = () => { if (text.trim() !== agent.instructions) void run({ type: "agent.update", agent: agent.id, patch: { instructions: text.trim() } }) }
+  return <textarea aria-label="Instructions" value={text} rows={5} onChange={(e) => setText(e.target.value)} onBlur={save} onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) e.currentTarget.blur() }} className="-mx-2 field-sizing-content w-[calc(100%+16px)] resize-none rounded-lg bg-transparent px-2 py-1.5 text-body leading-[19px] outline-none hover:bg-muted/50 focus:bg-muted/70" />
 }
 
 function Room({ agent, route }: { agent: Agent; route: Route }) {
@@ -234,7 +231,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
               {agent.runner && <p className="flex items-center gap-2.5"><MonitorSmartphone className="size-4 text-muted-foreground" /> {agent.runner}</p>}
             </section>}
             {agent.kind !== "lead" && <Limits agent={agent} />}
-            {agent.kind !== "lead" && <section aria-label="Instructions"><h3 className="text-small font-semibold">Instructions</h3><Instructions key={agent.id} agent={agent} /></section>}
+            {agent.kind !== "lead" && <section aria-label="Instructions"><h3 className="text-small font-semibold">Instructions</h3><Instructions agent={agent} /></section>}
           </div>
         </div>
       </div>

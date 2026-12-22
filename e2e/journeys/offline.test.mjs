@@ -36,7 +36,6 @@ before(async () => {
   page.setDefaultTimeout(15_000)
   const { made } = await change({ op: "project.create", project: { name: "Home repairs", prefix: "HOME", repos: [{ repo: "acme/home" }] } })
   await change({ op: "issue.create", issue: { title: "Fix the leaky tap", project: made } })
-  await change({ op: "agent.create", agent: { name: "Week planner", instructions: "Plan the day" } })
 })
 after(async () => { await me?.close(); await rig?.stop() })
 
@@ -70,12 +69,6 @@ test("what he writes offline stays where he wrote it", async () => {
   await box("Comment").press("Enter")
   await holds("Comment", "The washer is worn")
   await page.keyboard.press("Escape")
-
-  await area("Bots")
-  await page.getByText("Week planner").filter({ visible: true }).first().click()
-  await box("Instructions").fill("Plan the whole week")
-  await box("Instructions").press("Meta+Enter")
-  await holds("Instructions", "Plan the whole week")
 
   await page.keyboard.press("Meta+k")
   await page.getByRole("combobox").fill("Plan the offsite")
