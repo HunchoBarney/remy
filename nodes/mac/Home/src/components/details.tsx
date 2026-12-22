@@ -114,7 +114,7 @@ function SnoozeOptions({ snooze }: { snooze: (until: number) => void }) {
 function Thread({ item: latest, container, open, caret }: { item: FeedItem; caret?: number } & CardProps) {
   const client = useClient()
   const detail = useDetail()
-  const { apps, errors, features, foundMail, writing, replyEdits, unavailableFeedDetails, stale, mail } = useRemyState()
+  const { apps, errors, features, foundMail, writing, replyEdits, unavailableFeedDetails, stale, mail, connection } = useRemyState()
   const unavailable = unavailableFeedDetails[latest.id]?.reason
   /** A refreshed list brings back only the first lines, so what was read stays on screen while it is read again. */
   const [read, setRead] = useState(latest)
@@ -133,9 +133,10 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
   const canLoadDetail = stale.feed === undefined && features.includes("feed.detail")
   const sending = writing[target]
   const drafting = replyExpected && writing[draftTarget]
+  const offline = connection !== "online"
   useEffect(() => {
     if (open && canLoadDetail && !unavailable) client.loadFeedDetail(item.id)
-  }, [client, open, canLoadDetail, unavailable, item.id, Boolean(latest.thread)])
+  }, [client, open, canLoadDetail, unavailable, item.id, Boolean(latest.thread), offline])
   const act = async (action: "done" | "snooze" | "mute", extra: { until?: number } = {}) => {
     const result = await client.write({ type: "feed.act", item: item.id, action, ...extra }, target, "feed")
     if (result) closeDetail(detail)
@@ -218,6 +219,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
         onRetry={!unavailable && canLoadDetail && detailError ? () => client.loadFeedDetail(item.id) : undefined}
       />
       <Conversation messages={messages} />
+      {offline && !item.thread && (item.app === "gmail" || item.app === "outlook") && <p role="status" className="mt-2 text-small text-muted-foreground">Offline. The rest of this email needs a connection.</p>}
       {replyable && (
         <div className="relative mt-5">
           {drafting ? (

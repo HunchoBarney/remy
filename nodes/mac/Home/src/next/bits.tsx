@@ -22,6 +22,19 @@ export function Face({ agent, size = 20, state, className }: { agent?: Pick<Agen
   )
 }
 
+/** A line he types and sends. It empties at once, and gets the words back if they didn't go. */
+export function useLine(place = "") {
+  const [lines, setLines] = useState<Record<string, string>>({})
+  const write = (text: string) => setLines((all) => ({ ...all, [place]: text }))
+  const send = async (go: (line: string) => Promise<unknown>) => {
+    const typed = lines[place] ?? ""
+    if (!typed.trim()) return
+    write("")
+    if (!(await go(typed.trim()))) setLines((all) => (all[place] ? all : { ...all, [place]: typed }))
+  }
+  return [lines[place] ?? "", write, send] as const
+}
+
 export const stateWords: Record<RunState, string> = { queued: "Queued", running: "Working", needs_you: "Needs you", done: "Done", failed: "Failed", stopped: "Stopped" }
 const dots: Record<RunState, string> = { queued: "bg-faint", running: "bg-blue work-pulse", needs_you: "bg-coral", done: "bg-lime-600 dark:bg-lime-500", failed: "bg-destructive", stopped: "bg-faint" }
 export function Dot({ state, className }: { state: RunState; className?: string }) {

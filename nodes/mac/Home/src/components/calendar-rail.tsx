@@ -38,7 +38,7 @@ export function CalendarRail() {
   const [ask, setAsk] = useState("")
   const schedule = useNextEvent()
   const { ready, now, sources } = schedule
-  const next = ready ? schedule.event : undefined
+  const next = ready || connection === "offline" ? schedule.event : undefined
   const gaps = focusGaps(schedule)
   const calendar = pickCalendar(sources)
   const destination = calendar && (calendar.id !== "remy" || calendar.manual) && [calendar.name, calendar.account].filter(Boolean).join(" · ")
@@ -64,7 +64,7 @@ export function CalendarRail() {
     client.refreshCalendar()
   }
   const find = () => {
-    if (!ask.trim()) return
+    if (!ask.trim() || connection !== "online") return
     client.ask(`Find a time for ${ask.trim()}`)
     toast("Finding a time")
     setAsk("")
@@ -161,8 +161,9 @@ export function CalendarRail() {
           <PopoverContent align="start" className="w-72 p-3">
             <form className="flex gap-1.5" onSubmit={(e) => { e.preventDefault(); find() }}>
               <Input autoFocus value={ask} onChange={(e) => setAsk(e.target.value)} placeholder="30 min with Jordan this week" className="h-8 text-body" />
-              <Button type="submit" size="sm" className="rounded-full px-3" disabled={!ask.trim()}>Find</Button>
+              <Button type="submit" size="sm" className="rounded-full px-3" disabled={!ask.trim() || connection !== "online"}>Find</Button>
             </form>
+            {connection !== "online" && <p role="status" className="mt-2 text-small text-muted-foreground">Offline. Find needs a connection.</p>}
           </PopoverContent>
         </Popover>
       </section>

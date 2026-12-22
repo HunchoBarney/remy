@@ -271,7 +271,7 @@ export function EventDetailPanel<
   TEvent extends DetailedCalendarEvent = DetailedCalendarEvent,
 >({
   event,
-  onEventChange,
+  onEventChange: change,
   onPrevWeek,
   onNextWeek,
   onCut,
@@ -284,6 +284,8 @@ export function EventDetailPanel<
   onTitleAutoFocused,
 }: EventDetailPanelProps<TEvent>) {
   const isHome = React.useContext(HomeEventDetails);
+  // Offline a change to a stored event would be lost, so none is taken
+  const onEventChange = isHome?.offline && !onTitlePreview ? undefined : change;
   const kind = event.kind ?? "event";
   const [kindMenuOpen, setKindMenuOpen] = React.useState(false);
   const [hoveredOther, setHoveredOther] = React.useState(false);
@@ -344,7 +346,8 @@ export function EventDetailPanel<
       // whole title still clears it.
       if (text && !trimmed) return null;
       if (!onTitlePreview) {
-        if (trimmed !== text) onEventChange?.({ ...event, title: trimmed });
+        // Enter also sends a title typed as the connection went, which never arrived
+        if (trimmed !== text || (isHome && isEnter && trimmed !== event.title)) onEventChange?.({ ...event, title: trimmed });
         return trimmed;
       }
       // A draft: leaving a title that was changed saves it, and so does
@@ -598,6 +601,13 @@ export function EventDetailPanel<
             EVENT_DETAIL_INPUT_CLASS,
           )}
         />
+        {isHome?.offline && (
+          <p role="status" className="px-[7px] text-small text-muted-foreground">
+            {onTitlePreview
+              ? "Offline. This isn’t saved yet."
+              : "Offline. Changes need a connection."}
+          </p>
+        )}
       </div>
 
       <EventDetailDivider />

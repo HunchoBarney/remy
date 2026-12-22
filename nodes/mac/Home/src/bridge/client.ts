@@ -98,7 +98,8 @@ export interface RemyState {
   quick: QuickAction[]
   paused: boolean
   calendar: { from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; loading: boolean; checkedAt?: number; incomplete?: string[]; conflicting?: boolean } | null
-  calendarGrid: RemyState["calendar"]
+  /** `unseen` when it couldn't be read and not all of these days were read before. */
+  calendarGrid: (NonNullable<RemyState["calendar"]> & { unseen?: boolean }) | null
   mutes: { app: string; id: string; name: string }[]
   taught: TaughtSender[]
   tasks: { lists: TaskList[]; tasks: Task[] } | null
@@ -302,6 +303,8 @@ export class RemyClient {
   /** Calendar and tasks arrive in two halves, the Mac's and the brain's; Home shows them merged. */
   private calParts: Partial<Record<Part, { calendars: CalendarSource[]; events: CalEvent[] }>> = {}
   private gridParts: typeof this.calParts = {}
+  /** The days he has seen, kept while the app runs so they stay readable offline. */
+  private seenDays = { spans: [] as [number, number][], calendars: [] as CalendarSource[], events: [] as CalEvent[] }
   private todayRead?: { id: string; mac: boolean; brain: boolean; incomplete?: string[]; observed: CalEvent[] }
   private taskParts: Partial<Record<Part, { lists: TaskList[]; tasks: Task[] }>> = {}
   private unsubscribe = () => {}
@@ -433,6 +436,7 @@ export class RemyClient {
     this.appRemovals.clear()
     this.refreshOnSignIn = true
     this.closeCalendarGrid()
+    this.seenDays = { spans: [], calendars: [], events: [] }
     this.todayRead = undefined
     this.resetConnections()
     this.contacts.clear(true)
@@ -878,6 +882,9 @@ export class RemyClient {
       const events = gridCal.events.filter(e => !gone.has(e.calendar)).map(event => withoutPrep(event, slug))
       this.gridParts.brain = { calendars: gridCal.calendars.filter(c => !gone.has(c.id)), events }
     }
+    const seenGone = new Set(this.seenDays.calendars.filter(c => c.connection_key ? c.connection_key === key : c.source === slug).map(c => c.id))
+    this.seenDays = { ...this.seenDays, calendars: this.seenDays.calendars.filter(c => !seenGone.has(c.id)),
+      events: this.seenDays.events.filter(e => !seenGone.has(e.calendar)).map(event => withoutPrep(event, slug)) }
     const shownGrid = s.calendarGrid
     const gridGone = new Set((shownGrid?.calendars ?? []).filter(c => c.connection_key ? c.connection_key === key : c.source === slug).map(c => c.id))
     const { brain: tasks, mac: local } = this.taskParts
@@ -1412,7 +1419,18 @@ export class RemyClient {
     if (same && !refresh) return
     this.cancelReads("load-grid")
     this.gridParts = {}
-    this.set({ calendarGrid: { from, to, calendars: grid?.calendars ?? this.state.calendar?.calendars ?? [], events: same ? grid.events : [], loading: true } })
+    let shown = { calendars: grid?.calendars ?? this.state.calendar?.calendars ?? [], events: same ? grid.events : [], unseen: false }
+    if (this.state.connection !== "online") {
+      const { spans, calendars, events } = this.seenDays
+      const here = events.filter(e => e.start < to && e.end > from)
+      const onMac = (id: string) => id.startsWith("mac:")
+      // The Mac still answers for its own calendars, which replaces its part
+      this.gridParts = { mac: { calendars: calendars.filter(c => onMac(c.id)), events: here.filter(e => onMac(e.calendar)) },
+        brain: { calendars: calendars.filter(c => !onMac(c.id)), events: here.filter(e => !onMac(e.calendar)) } }
+      const reached = [...spans].sort((a, b) => a[0] - b[0]).reduce((end, [a, b]) => a <= end ? Math.max(end, b) : end, from)
+      shown = { calendars: calendars.length ? calendars : shown.calendars, events: here, unseen: reached < to }
+    }
+    this.set({ calendarGrid: { from, to, ...shown, loading: true } })
     this.send({ type: "calendar.get", id: "grid-" + nextId(), from, to, ...(uncached && { check_today: true as const }) }, "load-grid")
   }
 
@@ -1435,7 +1453,13 @@ export class RemyClient {
     const parts = [this.gridParts.mac, this.gridParts.brain].filter(p => p !== undefined)
     const loading = !!message.part && parts.length < 2
     if (!loading) this.pending.delete(id)
-    this.set({ calendarGrid: { ...grid, calendars: parts.flatMap(p => p.calendars), events: parts.flatMap(p => p.events), loading } })
+    const calendars = parts.flatMap(p => p.calendars), events = parts.flatMap(p => p.events)
+    this.set({ calendarGrid: { ...grid, calendars, events, loading, ...(!loading && this.state.connection === "online" && { unseen: false }) } })
+    if (!loading && this.state.connection === "online") this.seenDays = {
+      spans: [...this.seenDays.spans.filter(([a, b]) => a < grid.from || b > grid.to), [grid.from, grid.to]],
+      calendars,
+      events: [...this.seenDays.events.filter(e => e.end <= grid.from || e.start >= grid.to), ...events],
+    }
     const today = this.state.calendar
     if (!today || grid.to <= today.from || grid.from >= new Date(today.from).setHours(24)) return
     const shown = new Set(message.calendars.filter(c => c.shown).map(c => c.id))

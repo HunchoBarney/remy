@@ -115,7 +115,8 @@ function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
 
 export function CalendarCN({ events, calendars, fallback, rail, filter }: { events: CalEvent[]; calendars: CalendarSource[]; fallback: string; rail: ReactNode; filter: ReactNode }) {
   const client = useClient()
-  const { settings } = useRemyState()
+  const { settings, connection } = useRemyState()
+  const offline = connection !== "online"
   const [range, setRange] = useState<{ start: Date; end: Date }>()
   useEffect(() => {
     if (!range) return
@@ -149,11 +150,12 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         calendars={infos}
         eventColors={NO_EVENT_COLORS}
         defaultView="week"
+        holdDrafts={offline}
         onVisibleRangeChange={setRange}
         onEventCreate={(e) => client.send({ type: "calendar.create", event: draftEvent(e, fallback) }, "calendar-edit")}
         onEventUpdate={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit") }}
       >
-        <HomeEventDetails.Provider value={{ requestDelete }}>
+        <HomeEventDetails.Provider value={{ requestDelete, offline }}>
           <CalendarShortcuts enabled viewOnly />
           <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border focus-visible:outline-ring">
             <Sidebar rail={rail} />

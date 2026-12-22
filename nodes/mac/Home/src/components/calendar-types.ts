@@ -1562,6 +1562,12 @@ interface CalendarProviderBaseProps<
    * Defaults to false
    */
   loading?: boolean;
+
+  /**
+   * Keeps a new event a draft, with what was typed into it, instead of saving
+   * it: while nothing can be saved
+   */
+  holdDrafts?: boolean;
   children?: React.ReactNode;
 }
 

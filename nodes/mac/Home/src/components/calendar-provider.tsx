@@ -934,6 +934,7 @@ function CalendarStateProvider({
   onEventSelect,
   onVisibleRangeChange,
   loading = false,
+  holdDrafts = false,
   renderEventContent,
   renderEventDetails,
   children,
@@ -1380,6 +1381,13 @@ function CalendarStateProvider({
    */
   const saveEventDraft = React.useCallback(
     (event: CalendarEvent) => {
+      const held = draftStateRef.current;
+      if (holdDrafts && held) {
+        const next = { ...held, event };
+        draftStateRef.current = next;
+        setDraftState(next);
+        return;
+      }
       closeEventDraft();
       setEvents((prev) => [...prev, event]);
       onEventCreate?.(event);
@@ -1395,6 +1403,7 @@ function CalendarStateProvider({
       );
     },
     [
+      holdDrafts,
       closeEventDraft,
       setEvents,
       onEventCreate,
