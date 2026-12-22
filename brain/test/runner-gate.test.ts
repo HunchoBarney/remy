@@ -113,6 +113,24 @@ test("removing a computer never says that its work stopped, and leaves nothing w
   assert.equal((await other.say({ type: "runners.remove", id: "3", runner: "dev_mac" })).type, "error", "his Mac isn't one of these");
 });
 
+test("a thread deleted before or after its computer was removed leaves no order behind", async () => {
+  const it = home();
+  const run = await it.busy();
+  const finish = (run: string, workspace: string) => it.home.runnerSays(RUNNER, "pc", { type: "runner.report", run, seq: 1, reports: [{ type: "workspace", id: workspace }, { type: "state", state: "running" }, { type: "state", state: "done" }] });
+  await finish(run, "w1");
+  it.core().change((work: any) => work.createThread({ id: "thr_2", title: "Later", runner: RUNNER }));
+  const second = it.core().change((work: any) => work.startRun("thr_2", { text: "Go", runner: RUNNER })).value.id;
+  await finish(second, "w2");
+  const orders = () => it.core().store.orders(RUNNER).map(({ command }: any) => command.op);
+
+  it.core().change((work: any) => work.deleteThread("thr_1"));
+  assert.ok(orders().includes("close"), orders().join());
+  await it.say({ type: "runners.remove", id: "1", runner: RUNNER });
+  assert.deepEqual(orders(), []);
+  it.core().change((work: any) => work.deleteThread("thr_2"));
+  assert.deepEqual(orders(), []);
+});
+
 test("a deleted home takes its computers with it, also with the switches off", async () => {
   for (const env of [{}, { RUNNERS: undefined }, { CORE: undefined }]) {
     const it = home(env);

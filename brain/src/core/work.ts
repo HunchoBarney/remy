@@ -102,7 +102,7 @@ export class Work {
     const { active, workspace } = store.need("thread", name);
     if (active) throw new CoreError("refused", "Stop its work before deleting this thread.");
     const last = workspace && store.all("run", { thread: name }).find((run) => run.sent && run.runner === workspace.runner);
-    if (last) this.order(last, { op: "close", thread: name, workspace });
+    if (last && store.get("runner", last.runner!)) this.order(last, { op: "close", thread: name, workspace });
     for (const kind of ["run", "request", "result"] as const) for (const { id } of store.all(kind, { thread: name })) {
       if (kind === "run") store.setBody(id, "");
       store.remove(kind, id);
