@@ -128,6 +128,8 @@ export function body(home: Home): Body {
       const tools = await home.tools(job, turn, (ask) => { asked = ask; return never(); });
       const tool = tools.find((tool): tool is FunctionTool => tool.type === "function" && tool.name === call.name);
       if (!tool) return { failed: true, text: `There's no tool called ${call.name}.` };
+      // A delete may have come while the tools were looked up.
+      signal.throwIfAborted();
       const said = await tool.invoke(new RunContext(), call.args).catch((error: unknown) => {
         if (asked || turn.consentAction) return "";
         throw error;

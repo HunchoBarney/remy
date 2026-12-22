@@ -4606,15 +4606,18 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         ];
       },
       act: async (job, action, signal) => {
+        const { home, timeZone } = await this.coreSeat();
+        const desk = action.tool === MAIL_SEND ? await this.homeMailDesk() : undefined;
+        const apps = [REMY_FORGET, REMY_CORE, MAIL_SEND].includes(action.tool) ? undefined : await appsFor(job);
+        // All that is awaited comes first, so no delete can fall between this check and what the yes changes.
+        if (signal?.aborted) return { ok: false, text: "It was stopped before it was done." };
         if (action.tool === REMY_FORGET) {
           if (!may(job.agent, "memory") || job.readOnly) return { ok: false, text: `${job.agent.name} can't change what Remy remembers any more.` };
-          const gone = await this.memoryFor((await this.coreSeat()).home).forget(action.arguments.ids as number[]);
+          const gone = await this.memoryFor(home).forget(action.arguments.ids as number[]);
           return { ok: true, text: `Forgot ${gone.length}.` };
         }
         if (action.tool === REMY_CORE) return actOnCore(this.core(), job, action.arguments as unknown as CoreCommand);
         if (action.tool === MAIL_SEND) {
-          const { home } = await this.coreSeat();
-          const desk = await this.homeMailDesk();
           if (!desk) return { ok: false, text: "Failed: Mail is off." };
           const mail = action.arguments as Partial<MailOut>;
           const { key = crypto.randomUUID(), account = "", to = [], subject = "" } = mail;
@@ -4627,9 +4630,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (result.ok && !mail.thread) this.ctx.waitUntil(this.lookForMail(home, true).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
           return result;
         }
-        const apps = await appsFor(job);
         if (!apps) return { ok: false, text: `${job.agent.name} can't use his apps any more.` };
-        const { home, timeZone } = await this.coreSeat();
         const by = { ...rows.coreBy(job.agent, job.run, this.core().store), gone: this.gone() };
         const result = await settle(this.local(action, { home, apps: apps as unknown as ComposioApps, signal, receipt: (item) => this.agentActivity(item, by), did: (entry) => this.did(entry, by) }) ?? apps.run(action, signal));
         const app = this.receipted(action) ? undefined : await apps.appOf(action.tool).catch(() => undefined);

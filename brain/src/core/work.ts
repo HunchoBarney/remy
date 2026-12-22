@@ -100,6 +100,13 @@ export class Work {
     return agent;
   }
 
+  /** Refuses a run that has ended or been stopped, as when its bot is deleted: what it was doing can go on past an `await`. */
+  going(name: string): Run {
+    const run = this.store.need("run", name);
+    if (!isActive(run) || run.stopping) throw new CoreError("refused", "That run has ended.");
+    return run;
+  }
+
   private current<K extends "thread" | "issue" | "agent" | "project">(kind: K, name: string, expect?: number): CoreObjects[K] {
     const object = this.store.need(kind, name);
     if (expect !== undefined && object.revision > expect) {
@@ -396,8 +403,7 @@ export class Work {
   ask(request: Pick<Request, "kind" | "title"> & Partial<Pick<Request, "id" | "details" | "yes" | "questions" | "run" | "thread" | "agent" | "issue" | "expires_at">>): Request {
     const { store } = this;
     if ((request.kind === "question") !== Boolean(request.questions?.length)) throw new CoreError("invalid", "A question needs something to answer.");
-    const run = request.run ? store.need("run", request.run) : undefined;
-    if (run && (!isActive(run) || run.stopping)) throw new CoreError("refused", "That run has ended.");
+    const run = request.run ? this.going(request.run) : undefined;
     const asked = store.add("request", { id: id("req"), details: [], ...request, state: "open", thread: run?.thread ?? request.thread, agent: run?.agent ?? request.agent });
     if (asked.thread) store.append(asked.thread, { type: "request", request: asked.id, state: "open" }, run?.id);
     if (run) this.moveRun(run.id, "needs_you", { reason: asked.title });
@@ -437,7 +443,12 @@ export class Work {
 
   /** Everything his yes before `run` is for, kept with the request. */
   private asksFor(run: Run, agent: Agent): string {
-    return JSON.stringify([this.store.body(run.id) || run.title, ...REACH.map((key) => agent[key] ?? null)]);
+    return JSON.stringify([this.store.body(run.id) || run.title, this.reach(agent)]);
+  }
+
+  /** What a yes to starting `agent` counts for. */
+  reach(agent: Agent): string {
+    return JSON.stringify(REACH.map((key) => agent[key] ?? null));
   }
 
   private startDetails(run: Run, { instructions, tools, connections, read_only, glance }: Agent): Request["details"] {
@@ -712,11 +723,12 @@ export class Work {
     const { store } = this;
     const agent = this.agent(name);
     if (agent.kind === "remy") throw new CoreError("refused", "Remy can't be deleted.");
-    this.stopRuns(this.activeRuns().flatMap((run) => (run.agent === name ? [run.id] : [])));
+    // Its finished runs too: what they started may still be going.
+    this.stopRuns(store.all("run", { agent: name }).map((run) => run.id));
     // What it asks without a run, such as whether to run at all.
     for (const request of store.all("request", { state: ["open"], agent: name })) this.withdraw(request.id);
     for (const issue of store.all("issue", { agent: name })) store.set("issue", issue, { assignee: undefined });
-    store.set("agent", agent, { deleted: true, schedule: undefined });
+    store.set("agent", agent, { deleted: true, schedule: undefined, project: undefined });
   }
 
   /** A folder `runner` lists for the first time joins the project with its repository, or gets a project of its own. */

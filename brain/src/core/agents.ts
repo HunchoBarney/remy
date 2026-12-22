@@ -81,6 +81,8 @@ function fire(work: Work, agent: Agent, text: string): void {
   const { store } = work;
   const id = scheduleThread(store, agent.id);
   if (!store.get("thread", id)) work.createThread({ id, title: agent.name, agent: agent.id, project: agent.project });
+  // One he put away would hide the run he just asked for.
+  else if (text === RUN_NOW && store.need("thread", id).archived) work.updateThread(id, { archived: null });
   const queued = work.activeRuns(id).filter((run) => run.state === "queued");
   const unanswered = queued.filter((run) => store.body(run.id) === SCHEDULED && work.startRequest(run)?.state === "open");
   work.stopRuns(unanswered.map((run) => run.id));
@@ -91,8 +93,11 @@ function fire(work: Work, agent: Agent, text: string): void {
 /** The open questions whether a bot may run at all, which no run waits behind. */
 const asksToRun = (store: CoreStore, agent: string) => store.all("request", { state: ["open"], agent }).filter((request) => request.id.startsWith(START) && !request.run);
 
-const askToRun = (work: Work, agent: Agent, at: string): string =>
-  work.ask({ id: `${START}${agent.id}:${at}`, kind: "approval", title: `Run ${agent.name} now?`, yes: "Run", details: [{ label: "What it does", value: agent.instructions }], agent: agent.id }).id;
+function askToRun(work: Work, agent: Agent, at: string): string {
+  const { id } = work.ask({ id: `${START}${agent.id}:${at}`, kind: "approval", title: `Run ${agent.name} now?`, yes: "Run", details: [{ label: "What it does", value: agent.instructions }], agent: agent.id });
+  work.store.setBody(id, work.reach(agent));
+  return id;
+}
 
 /** His Run now: one run at a time, asked about first as a scheduled one is. Answers with its thread, or with the question. */
 export function runNow(work: Work, name: string): string {
@@ -402,6 +407,7 @@ export class Agents {
   /** The alarm: picks up runs a restart left behind, closes requests that expired, and starts what is due. */
   tick(): void {
     if (this.stopped) return;
+    if (!this.body.schedules) this.unschedule();
     this.pump();
     const { store } = this.hub;
     const now = store.now;
@@ -438,8 +444,27 @@ export class Agents {
   }
 
   private begin(request: Request): void {
-    const agent = this.hub.store.get("agent", request.agent ?? "");
-    if (agent && !agent.paused) this.hub.change((work) => this.scheduled(work, agent, request.id.endsWith(NOW) ? RUN_NOW : SCHEDULED));
+    const { store } = this.hub;
+    const agent = store.get("agent", request.agent ?? "");
+    if (!agent || agent.paused) return;
+    const now = request.id.endsWith(NOW);
+    this.hub.change((work) => {
+      // A yes counts for the bot as he was shown it, so a changed one is asked about again.
+      if (store.body(request.id) !== work.reach(agent)) return void askToRun(work, agent, `${store.now}${now ? NOW : ""}`);
+      if (now && work.activeRuns(scheduleThread(store, agent.id)).some((run) => !run.stopping)) return;
+      this.scheduled(work, agent, now ? RUN_NOW : SCHEDULED);
+    });
+  }
+
+  /** With schedules off, what one set off before that and hasn't started never does. */
+  private unschedule(): void {
+    const { store } = this.hub;
+    const asks = store.all("request", { state: ["open"] }).filter((request) => request.id.startsWith(START) && !request.run && !request.id.endsWith(NOW));
+    const runs = store.all("run", { state: ["queued"] }).filter((run) => !run.sent && store.body(run.root) === SCHEDULED);
+    if (asks.length || runs.length) this.hub.change((work) => {
+      for (const { id } of asks) work.withdraw(id);
+      work.stopRuns(runs.map((run) => run.id));
+    });
   }
 
   private scheduled(work: Work, agent: Agent, text = SCHEDULED): void {

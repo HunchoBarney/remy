@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
+import { RunContext } from "@openai/agents";
 import { connectionKey } from "../src/apps.ts";
 import { nextRun } from "../src/core/schedule.ts";
+import { workTools } from "../src/tools/work.ts";
 import { type Item, lab, last, say, tools, use } from "./agent-lab.ts";
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -883,6 +885,98 @@ test("a yes already on its way can't act once the bot is deleted", async (t) => 
   assert.deepEqual(it.ran, []);
 });
 
+test("a delete that lands while a yes is being carried out changes nothing", async (t) => {
+  const it = lab(t, (ask) => {
+    const said = last(ask.input);
+    if (said.includes("Remember this")) return use("remember", { fact: "His dentist is Dr. Wu.", kind: "note" });
+    const saved = /Saved #(\d+)/.exec(said)?.[1];
+    return saved ? use("forget", { ids: [Number(saved)] }) : say("ok");
+  });
+  await it.open();
+  const agent = (await it.change({ op: "agent.create", agent: { name: "Notes", instructions: "", tools: ["memory"] } })).made;
+  const thread = (await it.change({ op: "thread.create", agent, text: "Remember this" })).made;
+  const [request] = await it.asked();
+  await it.until(() => it.said(thread).length === 1);
+  const seat = it.home.coreSeat.bind(it.home);
+  it.home.coreSeat = async () => {
+    const found = await seat();
+    if (!it.object("agent", agent).deleted) it.core.change((work: any) => work.deleteAgent(agent));
+    return found;
+  };
+  await it.change({ op: "request.answer", request: request.id, yes: true });
+  await it.ended(thread);
+  assert.equal(it.object("agent", agent).deleted, true);
+  assert.deepEqual((await it.home.facts.recall("", 10)).map((fact: any) => fact.text), ["His dentist is Dr. Wu."]);
+});
+
+test("a delete that lands while a run's tools are looked up stops them, and a stopped run writes nothing", async (t) => {
+  const it = lab(t, () => [use("start_work", { work: [{ title: "More", text: "Go on", agent: "Other" }] }), use("remember", { fact: "Kept anyway.", kind: "note" })]);
+  await it.open();
+  const agent = (await it.change({ op: "agent.create", agent: { name: "Lead", instructions: "", tools: ["agents", "memory"] } })).made;
+  const other = (await it.change({ op: "agent.create", agent: { name: "Other", instructions: "", tools: [] } })).made;
+  const seat = it.home.coreSeat.bind(it.home);
+  it.home.coreSeat = async () => {
+    const found = await seat();
+    if (it.asks.length && !it.object("agent", agent).deleted) it.core.change((work: any) => work.deleteAgent(agent));
+    return found;
+  };
+  const thread = (await it.change({ op: "thread.create", agent, text: "Go" })).made;
+  await it.until(() => it.object("agent", agent).deleted);
+  await it.ended(thread);
+  assert.deepEqual([it.list("run", { agent: other }).length, await it.home.facts.recall("", 10)], [0, []]);
+  const [run] = it.list("run", { thread });
+  const start = workTools(it.core, { agent: it.object("agent", agent), run }, () => { throw new Error("asked"); }).find((tool: any) => tool.name === "start_work") as any;
+  assert.match(await start.invoke(new RunContext(), JSON.stringify({ work: [{ title: "Late", text: "Go on", agent: "Other" }] })), /That run has ended/);
+  assert.equal(it.list("run", { agent: other }).length, 0);
+});
+
+test("deleting a bot stops what its finished runs started, and lets its project go", async (t) => {
+  const it = lab(t, (ask) => ask.all.includes("Started \"Tidy\"") ? new Response("no", { status: 400 }) : use("start_work", { work: [{ title: "Tidy", text: "Tidy up", agent: "Careful" }] }));
+  await it.open();
+  const project = (await it.change({ op: "project.create", project: { name: "Home" } })).made;
+  const lead = (await it.change({ op: "agent.create", agent: { name: "Lead", instructions: "", tools: ["agents"], project } })).made;
+  await it.change({ op: "agent.create", agent: { name: "Careful", instructions: "", tools: [], ask_always: true } });
+  const thread = (await it.change({ op: "thread.create", agent: lead, text: "Go" })).made;
+  const [request] = await it.asked();
+  await it.until(() => it.list("run", { thread })[0].state === "failed");
+  await it.change({ op: "agent.delete", agent: lead });
+  assert.deepEqual([it.object("request", request.id).state, it.list("run").map((run) => run.state).sort()], ["canceled", ["failed", "stopped"]]);
+  assert.equal(it.object("agent", lead).project, undefined);
+});
+
+test("a yes to Run now is for the bot he was shown, and still only one run", async (t) => {
+  const it = lab(t, () => new Promise<Item>(() => {}));
+  await it.open();
+  const bot = (await it.change({ op: "agent.create", agent: { name: "Careful", instructions: "Clean.", ask_first: true } })).made;
+  const asked = (await it.change({ op: "agent.run", agent: bot })).made;
+  await it.change({ op: "agent.update", agent: bot, set: { instructions: "Wipe everything." } });
+  await it.change({ op: "request.answer", request: asked, yes: true });
+  const [again] = await it.asked();
+  assert.deepEqual([it.list("run", { agent: bot }).length, again.details], [0, [{ label: "What it does", value: "Wipe everything." }]]);
+  await it.change({ op: "agent.update", agent: bot, set: { ask_first: null } });
+  await it.change({ op: "agent.run", agent: bot });
+  await it.until(() => it.asks.length === 1);
+  await it.change({ op: "request.answer", request: again.id, yes: true });
+  assert.equal(it.list("run", { agent: bot }).length, 1);
+});
+
+test("turning bot schedules off takes back what one set off and hasn't started", async (t) => {
+  const env: Record<string, unknown> = { BOT_SCHEDULES: "on" };
+  const it = lab(t, () => say("Morning."), env);
+  await it.open();
+  const now = new Date();
+  const schedule = { minute: (now.getUTCHours() * 60 + now.getUTCMinutes() + 1439) % 1440, time_zone: "UTC" };
+  const careful = (await it.change({ op: "agent.create", agent: { name: "Careful", instructions: "", schedule, ask_first: true } })).made;
+  const strict = (await it.change({ op: "agent.create", agent: { name: "Strict", instructions: "", schedule, ask_always: true } })).made;
+  for (const id of [careful, strict]) it.core.change(() => it.core.store.setFired(id, 0));
+  await it.home.alarm();
+  assert.equal((await it.asked(2)).length, 2);
+  env.BOT_SCHEDULES = undefined;
+  it.restart();
+  await it.home.alarm();
+  assert.deepEqual([it.list("request", { state: ["open"] }), it.list("run", { agent: strict }).map((run) => run.state)], [[], ["stopped"]]);
+});
+
 test("Run now is one run however often he presses, asks what a scheduled one would, and Remy and a paused bot have none", async (t) => {
   let release = () => {};
   const it = lab(t, () => new Promise<Item>((resolve) => { release = () => resolve(say("Done.")); }));
@@ -897,6 +991,12 @@ test("Run now is one run however often he presses, asks what a scheduled one wou
   await it.ended(first);
   await it.home.webSocketMessage(ws, JSON.stringify({ type: "did.get", id: "did" }));
   assert.deepEqual(ws.sent.find((message) => message.id === "did").items.map((row: any) => [row.text, row.why]), [["Daily finished its run", "You started it."]]);
+  await it.change({ op: "thread.update", thread: first, set: { archived: true } });
+  assert.equal((await it.change({ op: "agent.run", agent: daily })).made, first);
+  assert.equal(it.object("thread", first).archived, undefined, "the run he asked for is in sight");
+  await it.until(() => it.asks.length === 2);
+  release();
+  await it.ended(first);
   const careful = (await it.change({ op: "agent.create", agent: { name: "Careful", instructions: "Clean.", ask_first: true } })).made;
   const asked = (await it.change({ op: "agent.run", agent: careful })).made;
   assert.equal((await it.change({ op: "agent.run", agent: careful })).made, asked);

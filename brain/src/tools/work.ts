@@ -8,7 +8,7 @@ import type { Core } from "../core/core.ts";
 import { may } from "../core/grants.ts";
 import { MAX_DEPTH } from "../core/runners.ts";
 import { CoreError } from "../core/store.ts";
-import { BRAIN_RUNNER, isActive, REMY_AGENT, speaker } from "../core/work.ts";
+import { BRAIN_RUNNER, isActive, REMY_AGENT, speaker, type Work } from "../core/work.ts";
 import { isCallQuestion } from "../phone/record.ts";
 import { untrusted } from "../untrusted.ts";
 
@@ -61,11 +61,15 @@ function question(core: Core, command: CoreCommand): Ask | undefined {
   }
 }
 
+/** How an agent's run writes to the record: not at all once it was stopped. */
+const writes = <T>(core: Core, run: Run | undefined, write: (work: Work) => T) =>
+  core.change((work) => { if (run) work.going(run.id); return write(work); });
+
 /** Runs an action on the record that he said yes to, if this agent still may. */
 export function actOnCore(core: Core, asker: Asker, command: CoreCommand): { ok: boolean; text: string } {
   if (asker.readOnly || !may(asker.agent, command.op.startsWith("issue.") ? "issues" : "app")) return { ok: false, text: `${asker.agent.name} isn't allowed to do that any more.` };
   try {
-    const { made } = core.change((work) => apply(work, command, asker.run, "agent")).value;
+    const { made } = writes(core, asker.run, (work) => apply(work, command, asker.run, "agent")).value;
     if (command.op === "agent.create" && made) core.made?.(asker.agent, made, asker.run);
     return { ok: true, text: made ? `Done: ${made}` : "Done." };
   } catch (error) {
@@ -80,7 +84,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
   const { store } = core;
   const write: Core["change"] = (work) => {
     changing?.();
-    return core.change(work);
+    return writes(core, run, work);
   };
   const all = may(agent, "app");
   const helpers = may(agent, "agents") || all;
