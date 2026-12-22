@@ -185,14 +185,26 @@ export class Harness {
     }
   }
 
+  /** A message that was given to the engine and has no answer for him yet. */
+  private unanswered(commandId: string): { threadId: string; turnId: string } | undefined {
+    for (const { threadId, sent } of this.state.tasks) {
+      const message = sent?.find((one) => one.commandId === commandId);
+      if (message) return { threadId, turnId: message.turnId };
+    }
+    return undefined;
+  }
+
   /** The turns these commands began. One that never came is noted, so it does nothing when it still does. */
   async revoke(commandIds: readonly string[]): Promise<{ threadId: string; turnId: string }[]> {
     await this.recover();
     const turns = await Promise.all(
       commandIds.map(async (commandId) => {
-        await this.inFlight.get(commandId)?.catch(() => {});
-        const known = this.state.command(commandId);
-        if (!known) this.state.saveCommand(commandId, { revoked: true });
+        const had = () => this.state.command(commandId) ?? this.unanswered(commandId);
+        const running = this.inFlight.get(commandId);
+        // One under way may wait for the very turn that is to be stopped, so only what isn't noted yet is waited for.
+        if (running && !had()) await running.catch(() => {});
+        const known = had();
+        if (!this.state.command(commandId)) this.state.saveCommand(commandId, { revoked: true });
         return typeof known?.turnId === "string" && typeof known.threadId === "string" ? [{ threadId: known.threadId, turnId: known.turnId }] : [];
       }),
     );

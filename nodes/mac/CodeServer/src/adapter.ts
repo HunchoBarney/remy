@@ -1109,7 +1109,7 @@ export class Adapter {
     const now = harness.task(task.threadId);
     const after = begin === "waits" && now?.queue?.[0] ? (await this.queuedTurn(harness, now, now.queue[0], still))?.after : begin;
     const result = known();
-    if (result) return { result, ...(typeof after === "function" ? { after } : {}) };
+    if (result && !result.revoked) return { result, ...(typeof after === "function" ? { after } : {}) };
     if (typeof after === "function") after();
     return undefined;
   }
