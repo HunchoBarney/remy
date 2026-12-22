@@ -428,6 +428,37 @@ describe("verified removal", () => {
     expect(sent.filter(m => m.type === "feed.get").at(-1)).toMatchObject({ retry: true })
   })
 
+  it("says on Home and first in the Inbox that Gmail couldn't be checked, and when it last was", () => {
+    const item = { id: "gmail:1", kind: "reply", app: "gmail", title: "Contract question", at: Date.now(), from: { name: "Priya" } }
+    for (const view of [<HomeStream go={() => {}} needsConnect={false} limit={5} />, <NeedsYou full />]) {
+      const { client, push, last, list } = harness(view)
+      list([{ ...gmail, accounts: [work] }])
+      push({ type: "feed", id: last("feed.get").id, items: [item], checks: [{ slug: "gmail", key: work.key, checked_at: Date.now(), status: "ok" }] })
+      expect(document.body.textContent).not.toMatch(/Couldn.t check/)
+      push({ type: "feed", items: [item], partial: ["gmail"], checks: [{ slug: "gmail", key: work.key, checked_at: Date.now(), status: "failed", last_success: Date.now() - 12 * 60_000 }] })
+      expect(client.state.feed.map(({ id }) => id)).toEqual(["gmail:1"])
+      expect(document.body.textContent).toMatch(/Couldn.t check.*Last checked/)
+      if (view.type === NeedsYou) expect(document.body.textContent).toMatch(/Couldn.t check.*Contract question/)
+      else expect(document.body.textContent).toContain("Couldn’t check Gmail · Last checked 12 min ago")
+      roots.splice(0).forEach(remove => remove())
+    }
+  })
+
+  it("says it couldn't check once two looks in a row fail outright, and asks again when one works", () => {
+    const { client, sent, push, last, list } = harness()
+    list([{ ...gmail, accounts: [work] }])
+    push({ type: "feed", id: last("feed.get").id, items: [], checks: [{ slug: "gmail", key: work.key, checked_at: Date.now(), status: "ok" }] })
+    const look = (type: "ok" | "error") => { client.checkMail(); push({ type, id: last("feed.get").id, ...(type === "error" ? { error: "Couldn't check connected apps." } : {}) }) }
+    look("error"); look("ok"); look("error")
+    expect(client.state.errors["load-feed"]).toBeUndefined()
+    look("error")
+    expect(client.state.errors["load-feed"]).toBe("Couldn't check connected apps.")
+    const before = sent.length
+    look("ok")
+    expect(sent.slice(before + 1)).toMatchObject([{ type: "feed.get", mail: true }])
+    expect(sent.at(-1)).not.toHaveProperty("check")
+  })
+
   it.each([["partial", "Check incomplete"], ["failed", "Couldn’t check"]])("shows a %s Calendar check in the Home stream and retries it", (status, copy) => {
     const { push, last, list } = harness(<HomeStream go={() => {}} needsConnect={false} limit={5} />)
     list([{ ...calendar, accounts: [personal] }])
@@ -607,6 +638,22 @@ describe("verified removal", () => {
     push({ type: "apps", apps: [{ ...gmail, accounts: [personal, { ...work, status: "needs_auth" }] }] })
     expect(brief(client)).toEqual(["Personal"])
     expect(brief(harness().client)).toEqual(["Personal"])
+  })
+
+  it("takes a lost mailbox's mail out of a search, even one only the search had shown", () => {
+    const { client, push, list, last } = harness()
+    list([{ ...gmail, accounts: [personal] }])
+    push({ type: "connection", state: "online" })
+    push({ type: "features", types: ["feed.find"] })
+    const items = [work, personal].map(({ key, account }) => ({ id: `gmail:${key}:1`, app: "gmail", kind: "reply", connection_key: key, title: account, at: Date.now(), mail_kind: "person", matters: true }))
+    client.searchMail("contract")
+    push({ type: "feed.found", id: last("feed.find").id, items })
+    expect(client.state.mailSearch?.rows?.map(row => row.title)).toEqual(["Work", "Personal"])
+    client.keepFound(client.state.mailSearch!.rows![0])
+    client.loadApps()
+    list([{ ...gmail, accounts: [personal] }])
+    expect(client.state.mailSearch?.rows?.map(row => row.title) ?? []).not.toContain("Work")
+    expect(client.state.foundMail).toEqual([])
   })
 
   it("doesn't bring back a lost mailbox's mail from the saved Home when only the Mail list had any", () => {

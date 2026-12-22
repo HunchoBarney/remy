@@ -90,11 +90,22 @@ test("an accepted invite leaves the Inbox", async () => {
   await me.page.getByRole("button", { name: /^events@acme\.co: All hands/ }).first().waitFor({ state: "detached", timeout: 10_000 })
 })
 
-test("search finds an email", { todo: "Search covers memory, chats, contacts and the short Inbox list, not mail" }, async () => {
+test("search finds an email", async () => {
   await me.page.getByRole("button", { name: /^Search/ }).first().click()
   try {
     await me.page.getByPlaceholder("Search or ask Remy…").fill("seattle")
     await me.page.getByRole("dialog").getByText(/Your trip to Seattle/).first().waitFor({ timeout: 5_000 })
+  } finally { await me.page.keyboard.press("Escape"); await me.page.keyboard.press("Escape") }
+})
+
+test("search finds an old email, and it opens in full with a reply box", async () => {
+  await me.page.getByRole("button", { name: /^Search/ }).first().click()
+  try {
+    await me.page.getByPlaceholder("Search or ask Remy…").fill("truckee")
+    await me.page.getByRole("option", { name: /Cabin keys/ }).click({ timeout: 5_000 })
+    const card = me.page.getByRole("dialog")
+    await card.getByText(/bring firewood/).first().waitFor()
+    await card.getByRole("textbox").first().waitFor()
   } finally { await me.page.keyboard.press("Escape"); await me.page.keyboard.press("Escape") }
 })
 

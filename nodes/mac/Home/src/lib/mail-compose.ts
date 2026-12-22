@@ -1,0 +1,69 @@
+import type { Composer } from "@/bridge/mail"
+import type { MailAddress, MailCompose, MailMessage, MailThread, MailUpload } from "./mail"
+
+const ADDRESS = /^[^\s@<>,;"]+@(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+[\p{L}]{2,}$/u
+export const isAddress = (value: string) => ADDRESS.test(value.trim())
+export const sameAddress = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+
+/** The addresses in what he typed or pasted: names, commas, semicolons and line breaks between them included. */
+export function readAddresses(text: string): { found: string[]; rest: string } {
+  const found: string[] = []
+  let rest = ""
+  for (const part of text.split(/[,;\n]+/)) {
+    const inside = /<([^<>]+)>\s*$/.exec(part)?.[1] ?? part
+    const words = inside.trim().split(/\s+/).filter(Boolean)
+    if (words.length && words.every(isAddress)) found.push(...words)
+    else rest += (rest && part.trim() ? ", " : "") + part.trim()
+  }
+  return { found, rest }
+}
+
+const once = (people: MailAddress[], without: string[] = []) => {
+  const seen = new Set(without.map((one) => one.trim().toLowerCase()))
+  return people.map((person) => person.email.trim()).filter((email) => {
+    const key = email.toLowerCase()
+    return email !== "" && !seen.has(key) && Boolean(seen.add(key))
+  })
+}
+
+/** The message a reply answers when he doesn't pick one: the last that was really sent. */
+export const lastWritten = (thread: MailThread) => thread.messages.filter((message) => message.draft === undefined).at(-1)
+
+/** Who a reply goes to. Never to himself, unless it's a note he wrote to himself. */
+export function replyPeople(message: MailMessage, all: boolean, mine: string[]): { to: string[]; cc: string[] } {
+  const wrote = message.from.you === true || mine.some((address) => sameAddress(address, message.from.email))
+  const first = wrote ? message.to : message.reply_to?.length ? message.reply_to : [message.from]
+  const to = once(first, mine)
+  if (!to.length) to.push(...once(wrote ? message.to : [message.from]))
+  if (!all) return { to: wrote ? to : to.slice(0, message.reply_to?.length || 1), cc: [] }
+  const others = once([...(wrote ? [] : message.to), ...message.cc], [...mine, ...to])
+  return { to, cc: others }
+}
+
+export const replySubject = (subject: string) => /^\s*re\s*:/i.test(subject) ? subject : "Re: " + subject
+export const forwardSubject = (subject: string) => /^\s*fwd?\s*:/i.test(subject) ? subject : "Fwd: " + subject
+
+export const newKey = () => crypto.randomUUID()
+
+/** Gmail's limit for everything attached to one message. */
+export const FILES_MAX = 20 * 1024 * 1024
+const uploaded = (composer: Composer): MailUpload[] => (composer.files ?? []).flatMap(({ key, name, mime, size }) => key ? [{ key, name, mime, size }] : [])
+export const filesOf = (files: MailUpload[] = []) => files.map((file) => ({ ...file, id: newKey() }))
+export const uploading = (composer: Composer) => (composer.files ?? []).some((file) => !file.key && !file.error)
+
+export const composeOf = (composer: Composer): MailCompose => ({
+  key: composer.key, account: composer.account, to: composer.to, subject: composer.subject, text: composer.text,
+  ...(composer.cc.length && { cc: composer.cc }), ...(composer.bcc.length && { bcc: composer.bcc }),
+  ...(composer.thread && { thread: composer.thread }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }),
+  ...(uploaded(composer).length && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const }),
+})
+
+/** His words back on screen from what the brain still holds of them. */
+export const composerOf = (compose: MailCompose, key: string): Composer => ({
+  key, account: compose.account, kind: compose.forward ? "forward" : compose.thread ? "reply" : "new", to: compose.to, cc: compose.cc ?? [], bcc: compose.bcc ?? [],
+  subject: compose.subject, text: compose.text, thread: compose.thread, forward: compose.forward, draft: compose.draft, card: !compose.thread, touched: true, files: filesOf(compose.files), ...(compose.draft_files && { kept: [] }),
+})
+
+/** Whether there's anything in it worth keeping. */
+export const written = (composer: Composer) => composer.text.trim() !== "" || Boolean(composer.files?.length || composer.kept) || (composer.kind === "new" && (composer.subject.trim() !== "" || composer.to.length > 0))
+export const ready = (composer: Composer) => composer.to.length > 0 && (composer.files ?? []).every((file) => file.key) && (composer.kind === "forward" || Boolean(composer.files?.length || composer.kept) || composer.text.trim() !== "")

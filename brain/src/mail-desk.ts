@@ -5,8 +5,10 @@ import { limitReply, transient } from "./keys.ts";
 import type { MailAnswer, MailCompose, MailFile, MailOut, MailRequest, MailView } from "./mail-contract.ts";
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
-import { gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, sentWords } from "./mail-read.ts";
+import type { Judged } from "./mail-judge.ts";
+import { gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, sentWords, type Sorter } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
+import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
 
 /** A mail read he's waiting on: longer than Gmail's slow days, shorter than his patience. */
@@ -25,6 +27,8 @@ const CHANGES_AT_ONCE = 5;
 /** How long the list of connected mailboxes is trusted; a connect, a removal or a refusal drops it at once. */
 const ROUTES_MS = 10 * 60_000;
 export const MAIL_ROUTES = "mailRoutes";
+/** How long what he has sent is trusted for telling answered mail; a message sent from here is read at once. */
+const SENT_MS = 5 * 60_000;
 
 export const MAIL_READS = ["mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file"] as const;
 export type MailRead = Extract<MailRequest, { type: (typeof MAIL_READS)[number] }>;
@@ -46,6 +50,8 @@ export interface MailHost {
   /** Wake the brain by \`due\`, even if it sleeps before then. */
   wake(due: number): void;
   timeZone?(): Promise<string | undefined>;
+  /** What the judge has said of a mailbox's messages, by Gmail's id. */
+  judged?(account: string): Promise<(message: string) => Judged | undefined>;
   fetch?: typeof fetch;
   readMs?: number;
   recheckMs?: number;
@@ -89,6 +95,8 @@ export class MailDesk {
   private revision = 0;
   /** The Gmail draft each message he's writing was last saved as, so saves of one message follow each other. */
   private readonly drafts = new Map<string, Promise<string>>();
+  /** Whom he has written to lately and when, by mailbox. Never stored. */
+  private readonly sent = new Map<string, { at: number; read: Promise<MailSent | undefined> }>();
   /** What Remy is making from a conversation, by its mailbox. Removing that mailbox ends it, also while it waits for a place. */
   private readonly helping = new Map<AbortController, string>();
   readonly outbox: MailOutbox;
@@ -121,6 +129,7 @@ export class MailDesk {
   async forget(): Promise<void> {
     this.revision++;
     this.routes = undefined;
+    this.sent.clear();
     await this.host.storage.delete(MAIL_ROUTES);
   }
 
@@ -178,8 +187,18 @@ export class MailDesk {
     return (await this.accounts()).map((route) => ({ key: route.key, read: this.reader(route), write: this.writer(route) }));
   }
 
+  /** Sorts a mailbox's conversations by what they ask of him. A sent mail that couldn't be read leaves that unsaid. */
+  private async sorter(route: Route, whole = false): Promise<Sorter> {
+    const kept = this.sent.get(route.key);
+    const fresh = whole || (kept && Date.now() - kept.at < SENT_MS) ? kept : { at: Date.now(), read: mailSent(this.reader(route), Date.now()).catch(() => undefined) };
+    if (fresh) this.sent.set(route.key, fresh);
+    const [sent, judged, timeZone] = await Promise.all([fresh?.read, this.host.judged?.(route.id), this.host.timeZone?.()]);
+    if (!sent && this.sent.get(route.key) === fresh) this.sent.delete(route.key);
+    return (messages) => mailSort(messages, { sent, judged, timeZone }, whole);
+  }
+
   private async deliver(mail: MailCompose): Promise<string | undefined> {
-    return deliver(this.writer(await this.route(mail.account)), mail, await this.host.timeZone?.());
+    return deliver(this.writer(await this.route(mail.account)), mail, await this.host.timeZone?.()).finally(() => this.sent.delete(mail.account));
   }
 
   /** The Gmail draft a message was saved as, once the message itself is in Sent. */
@@ -247,7 +266,7 @@ export class MailDesk {
         if (!left) return send({ type: "mail.page", id, left });
         await Promise.all(routes.map(async (route) => {
           const cursor = cursors?.[route.key];
-          const page = await this.from(route, (run) => mailPage(run, route.key, view, typeof cursor === "string" ? cursor : undefined))
+          const page = await this.from(route, (run) => mailPage(run, route.key, view, typeof cursor === "string" ? cursor : undefined, undefined, sortedView(view) ? () => this.sorter(route) : undefined))
             .catch(async (error) => ({ account: route.key, rows: [], error: await this.failed(message.type, error) }));
           send({ type: "mail.page", id, page, left: --left });
         }));
@@ -255,7 +274,8 @@ export class MailDesk {
       }
       case "mail.thread": {
         if (!gmailId(message.thread)) throw new Refusal("That conversation is gone");
-        return send({ type: "mail.thread", id, thread: await this.from(await this.route(message.account), (run) => mailThread(run, message.account, message.thread)) });
+        const route = await this.route(message.account);
+        return send({ type: "mail.thread", id, thread: await this.from(route, (run) => mailThread(run, message.account, message.thread, undefined, () => this.sorter(route, true))) });
       }
       case "mail.body": {
         if (!gmailId(message.message)) throw new Refusal("That message is gone");

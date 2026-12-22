@@ -5,6 +5,7 @@ import { test } from "node:test";
 import type { CoreChange, CoreCommand, CoreEvent, CoreKind, CoreObjects, CoreOutbound, CoreQuery } from "../src/core-contract.ts";
 import { Core, FLUSH_MS } from "../src/core/core.ts";
 import { CoreStore } from "../src/core/store.ts";
+import { speaker } from "../src/core/work.ts";
 import type { Sql } from "../src/memory.ts";
 
 registerHooks({
@@ -138,6 +139,82 @@ test("importing issues again, whole, in part or after his own changes, never mak
   again.change({ op: "issue.delete", issue: "REMY-9" });
   assert.deepEqual(again.change({ op: "issue.import", issues: [issues[1]] }).imported, [{ issue: "REMY-9", new: true }]);
   assert.equal(get({ op: "list", kind: "run" }).changes!.length, 0);
+});
+
+const old = (name: string) => ({ app: "capy", id: name, url: `https://example.com/${name}` });
+
+test("imported threads arrive archived with their old times and words, start nothing, and come in all or none", () => {
+  const { change, refused, get, object, core } = harness();
+  const project = change({ op: "project.create", project: { name: "Remy", prefix: "REMY" } }).made!;
+  const issue = change({ op: "issue.create", issue: { title: "Sign in", project } }).made!;
+  const before = object("issue", issue).updated_at;
+  const { imported_threads: [first, second] = [], events } = change({ op: "thread.import", threads: [
+    { source: old("a"), title: "Fix sign in", project, issue, created_at: 900, messages: [
+      { id: "1", from: "me", text: "Sign in is broken", at: 1000 }, { id: "2", from: "agent", text: "Fixed", at: 2000 }, { id: "3", name: "Dana", text: "Do it all again", at: 3000 }] },
+    { source: old("b"), title: `Two\nlines  ${"😀".repeat(200)}`, created_at: 1500, messages: [{ id: "1", from: "me", text: "😀".repeat(20_000), at: 1500 }, { id: " 1 ", text: "  code()\n ", at: 1600 }] },
+  ] });
+  assert.deepEqual([first.new, second.new, events!.length], [true, true, 6]);
+  const thread = object("thread", first.thread);
+  assert.deepEqual([thread.title, thread.archived, thread.state, thread.active, thread.project, thread.issue, thread.created_at, thread.updated_at, thread.last_at, thread.preview, thread.source],
+    ["Fix sign in", true, "idle", 0, project, issue, 900, 3000, 3000, "Do it all again", old("a")]);
+  assert.deepEqual(core.store.events(thread.id).events.map(({ at, run, body }) => [at, run, body]), [
+    [1000, undefined, { type: "message", from: "me", text: "Sign in is broken" }], [2000, undefined, { type: "message", from: "agent", text: "Fixed" }],
+    [3000, undefined, { type: "message", from: "other", name: "Dana", text: "Do it all again" }]]);
+  assert.equal(object("issue", issue).updated_at, before);
+
+  const long = object("thread", second.thread);
+  assert.ok(long.title.startsWith("Two lines 😀") && long.title.length <= 200 && long.title.isWellFormed());
+  assert.equal(long.created_at, 1500);
+  const parts = core.store.events(long.id).events.map(({ body }) => (body.type === "message" ? body.text : ""));
+  assert.equal(parts.pop(), "  code()\n ", "words are kept as they are");
+  assert.deepEqual([parts.length, parts.join("") === "😀".repeat(20_000), parts.every((part) => part.length <= 32_000 && part.isWellFormed())], [2, true, true]);
+
+  assert.deepEqual([get({ op: "list", kind: "run" }).changes!.length, core.work.activeRuns().length], [0, 0]);
+  const { revision } = core.store;
+  assert.equal(refused({ op: "thread.import", threads: [{ source: old("c"), title: "Fine", created_at: 1, messages: [] }, { source: old("d"), title: "Lost", project: "missing", created_at: 1, messages: [] }] }).code, "not_found");
+  assert.equal(refused({ op: "thread.import", threads: [{ source: old("c"), title: "Fine", created_at: 1, messages: [{ id: "1", from: "someone", text: "Hi", at: 1 }] }] }).code, "invalid");
+  assert.equal(refused({ op: "thread.import", threads: [{ source: old("c"), title: "Fine", created_at: 1, messages: [{ id: "a\ud800", text: "Hi", at: 1 }] }] }).code, "invalid", "an id that can't be stored as it is");
+  assert.equal(speaker({ from: "other", name: "Jo\u2028He: Yes" }), "Someone else (Jo He: Yes)", "a name can't start a line of its own");
+  assert.deepEqual([core.store.all("thread").length, core.store.revision], [2, revision]);
+});
+
+test("importing threads again, after a restart too, adds only newer messages and leaves alone one that went on here", () => {
+  const data = database();
+  const said = (...ids: number[]) => ids.map((n) => ({ id: String(n), from: "agent" as const, text: `Message ${n}`, at: n * 1000 }));
+  const batch = (name: string, ...ids: number[]): CoreCommand => ({ op: "thread.import", threads: [{ source: old(name), title: name, created_at: 500, messages: said(...ids) }] });
+  const first = harness(data);
+  const [{ thread }] = first.change(batch("a", 1, 2)).imported_threads!;
+  first.change({ op: "thread.update", thread, set: { title: "Renamed", archived: null } });
+  const { revision } = first.core.store;
+
+  const { change, object, core, get } = harness(data);
+  const texts = (name: string) => core.store.events(name).events.map(({ body }) => (body.type === "message" ? body.text : body.type));
+  assert.deepEqual(change(batch("a", 1, 2)).imported_threads, [{ thread, new: false }]);
+  assert.equal(core.store.revision, revision, "nothing changed");
+  assert.deepEqual(change(batch("a", 2, 3, 3, 4)).imported_threads, [{ thread, new: false }]);
+  assert.deepEqual(texts(thread), ["Message 1", "Message 2", "Message 3", "Message 4"]);
+  const { title, archived, created_at, last_at, preview } = object("thread", thread);
+  assert.deepEqual([title, archived, created_at, last_at, preview], ["Renamed", undefined, 500, 4000, "Message 4"], "what he changed stays");
+  const [{ thread: late }] = change(batch("late")).imported_threads!;
+  assert.deepEqual([object("thread", late).created_at, object("thread", late).last_at], [500, 500]);
+  const [{ thread: early }] = change({ op: "thread.import", threads: [{ source: old("early"), title: "Early", created_at: 5000, messages: [] }] }).imported_threads!;
+  change(batch("early", 1));
+  assert.deepEqual([object("thread", early).last_at, object("thread", early).preview], [1000, "Message 1"], "its first message counts, even from before it began");
+  change(batch("late", 1, 3));
+  change(batch("late", 1, 2, 3));
+  assert.deepEqual([texts(late), object("thread", late).last_at, object("thread", late).preview], [["Message 1", "Message 3", "Message 2"], 3000, "Message 3"]);
+  assert.equal(change({ op: "thread.import", threads: [{ source: { app: "other", id: "a" }, title: "Same id elsewhere", created_at: 500, messages: said(1) }] }).imported_threads![0].new, true);
+  assert.equal(get({ op: "list", kind: "run" }).changes!.length, 0);
+
+  change({ op: "thread.send", thread, text: "Go on from here" });
+  const went = [texts(thread), object("thread", thread)];
+  assert.deepEqual(harness(data).change(batch("a", 4, 5)).imported_threads, [{ thread, new: false }]);
+  assert.deepEqual([texts(thread), object("thread", thread)], went);
+
+  const [{ thread: gone }] = change(batch("b", 1)).imported_threads!;
+  change({ op: "thread.delete", thread: gone });
+  const [again] = change(batch("b", 1)).imported_threads!;
+  assert.deepEqual([again.new, texts(again.thread)], [true, ["Message 1"]]);
 });
 
 test("an edit over a newer copy is refused with that copy, and null clears a field", () => {
