@@ -212,6 +212,17 @@ describe("adding to a task", { timeout: 300_000 }, () => {
     assert.deepEqual(inputs(run), [RUNS_ON, "A."]);
   });
 
+  test("Stop is confirmed although he writes again before it has replied", async () => {
+    const run = scratch();
+    const helper = await start(run);
+    const { turnId, threadId } = await unread(run, helper, "A.");
+    const [stop, next] = await Promise.all([helper.ok("turn.stop", { turnId }, 60_000), helper.say(threadId, "Go on.", "steer")]);
+    assert.equal(stop.stopped, true);
+    assert.notEqual(next.turnId, turnId);
+    assert.equal(await helper.ended(next.turnId), "completed");
+    assert.deepEqual(inputs(run), [RUNS_ON, "Go on."]);
+  });
+
   test("a message into a turn he then stops is over with it", async () => {
     const run = scratch();
     let helper = await start(run);

@@ -154,6 +154,27 @@ test("a message and its answer are saved together, however it is taken", async (
   }
 });
 
+test("an answer is known for a week, however many came after it", (t) => {
+  const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-answers-"));
+  try {
+    t.mock.timers.enable({ apis: ["Date"] });
+    const state = new harness.State(join(root, "state.json"));
+    const answer = (name) => {
+      for (let i = 0; i < 1_001; i++) state.saveCommand(`${name}-${i}`, { turnId: `${name}-${i}` });
+    };
+    answer("first");
+    t.mock.timers.tick(6 * 24 * 60 * 60 * 1000);
+    answer("second");
+    assert.deepEqual(state.command("first-0"), { turnId: "first-0" });
+    t.mock.timers.tick(2 * 24 * 60 * 60 * 1000);
+    answer("third");
+    assert.equal(state.command("first-0"), undefined);
+    assert.deepEqual(state.command("second-0"), { turnId: "second-0" });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a message taken back while its turn waits for an earlier helper's command never runs", async () => {
   const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-queue-"));
   try {

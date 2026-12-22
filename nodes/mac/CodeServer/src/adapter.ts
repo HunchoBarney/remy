@@ -902,13 +902,14 @@ export class Adapter {
     if (harness.state.child(threadId)) return refuseChild();
     const { commandId } = said(params);
     return this.ask(threadId, async (asked, still) => {
+      // One that is being stopped takes nothing more, so this comes after it.
+      const stopping = this.activeByThread.get(threadId);
+      if (stopping?.stopRequested) await stopping.finished;
       const known = await this.alreadyHad(harness, asked, still, commandId);
       if (known) return known;
-      const active = this.activeByThread.get(threadId);
-      // One that is being stopped takes nothing more, so this comes after it.
-      if (active?.stopRequested) await active.finished;
       // A task stopped before its agent began is gone by then.
-      const task = active?.stopRequested ? (harness.task(threadId) ?? fail("stale", "This task was stopped.")) : (harness.task(threadId) ?? asked);
+      const task = harness.task(threadId) ?? fail("stale", "This task was stopped.");
+      const active = this.activeByThread.get(threadId);
       if (active?.running) {
         if (delivery === "steer") return this.steer(harness, active, text, still, commandId);
         const message = { turnId: newTurnId(), text };
