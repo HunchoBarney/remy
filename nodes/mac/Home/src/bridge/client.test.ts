@@ -712,6 +712,29 @@ describe("RemyClient", () => {
     expect(client.state.usage?.percent).toBe(92)
   })
 
+  it("shows the owner's spending limit until he has seen it, then again at the limit and for a new one", () => {
+    const { client, push } = harness()
+    const notice = (percent: number, limit = 5_000) => push({ type: "usage.notice", spending: { percent, limit }, resets_at: 7 })
+    const shown = () => client.state.planEvent?.kind === "spending" ? client.state.planEvent.percent : undefined
+    const ok = () => { if (client.state.planEvent?.kind === "spending") client.sawSpending(client.state.planEvent.key) }
+    notice(81)
+    expect(shown()).toBe(81)
+    expect(client.state.usage).toBeNull()
+    notice(85)
+    expect(shown()).toBe(85)
+    ok()
+    notice(90)
+    expect(shown()).toBeUndefined()
+    notice(101)
+    expect(shown()).toBe(101)
+    ok()
+    notice(102)
+    notice(97)
+    expect(shown()).toBeUndefined()
+    notice(80, 9_000)
+    expect(shown()).toBe(80)
+  })
+
   it("keeps the Live minutes that usage.get carries beside the usage", () => {
     const { client, push } = harness()
     const usage = { plan: "pro", month: "2026-11", budget: { cents: 1200, limit: 6000 }, today: { cents: 0, guard: 400 }, speed: { cents: 0, allowance: 100 }, tasks: 2, percent: 20 }

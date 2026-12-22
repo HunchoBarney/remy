@@ -148,3 +148,17 @@ test("with receipts on, a dropped connection costs neither the answer nor a seco
   assert.equal(said.split("Board call at four.").length, 2, "the answer is there once")
   assert.doesNotMatch(said, /I stopped|lost its connection/)
 })
+
+test("a card left alone past a minute, when an idle Brain would have slept, still sends once he presses it", async () => {
+  await me.close()
+  await rig.stop()
+  rig = await startRig({ connected: ["gmail"], talk: true })
+  me = await person(rig)
+  await me.go("Chat")
+  await me.ask("Reply to Dana saying Both changes are fine, please send it")
+  await settle(80_000)
+  assert.equal(rig.services.outbox.length, 0)
+  await me.page.locator("[data-live]").filter({ hasText: "Needs your yes" }).getByRole("button", { name: "Send" }).click()
+  await me.sees("Done.")
+  assert.deepEqual(rig.services.outbox.map(({ to }) => to), ["dana@acme.co"])
+})
