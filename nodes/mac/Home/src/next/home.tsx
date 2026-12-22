@@ -119,17 +119,19 @@ function useWide() {
   return { ref, wide }
 }
 
-/** Something shown in one of two places that keeps its state and the focus when it moves: `place` goes where it should be now. */
+/** Something shown in one of two places that keeps its state and the focus when it moves: `place` goes where it should be now. The focus is only put back within the commit that moved it, not when a hidden Home shows again. */
 function useMovable(children: ReactNode) {
   const [{ host, ref }] = useState(() => {
     const host = document.createElement("div")
     host.className = "contents"
     let focused: HTMLElement | undefined
     return { host, ref: (el: HTMLDivElement | null) => {
-      if (!el) { focused = host.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined; return }
+      if (!el) {
+        focused = host.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined
+        return queueMicrotask(() => { focused = undefined })
+      }
       el.append(host)
       focused?.focus({ preventScroll: true })
-      focused = undefined
     } }
   })
   return { place: <div ref={ref} className="contents" />, portal: createPortal(children, host) }
