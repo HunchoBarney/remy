@@ -1,5 +1,28 @@
 # Remy for Mac changelog
 
+## 0.2.1 — 2026-12-21
+
+Remy for Mac 0.2.1 fixes what got in the way in 0.2.0 and brings talking back as a button. It needs the Brain from the same release.
+
+### What's new
+
+- **A typed yes** approves only the card you're looking at. If another card has taken its place, or Remy can't tell which one you mean, nothing runs and it asks for a tap. Forgetting something waits on a card too. (#495)
+- **Code** gives a coding task only the tools Remy has approved, and Stop everything stops coding tasks as well. Choosing a folder Code can't use now says why, a declined ChatGPT sign-in can be started again, and Code says when a task could only read. (#488, #520, #560, #565, #586)
+- **Talk to Remy** from the microphone in the chat box. It closes on a second press, after 20 seconds of quiet, or when you close the window. Nothing is approved by voice. (#495)
+- **Home** lists your newest mail, with what needs an answer first. New mail shows within about a minute while you use Remy, and Home looks less often when you don't. Sections fill in as each app answers and keep their last good read when one fails. (#493, #508, #537, #547, #556, #559, #573, #576, #580)
+- **Mail**: Gmail from a person opens with a reply box, and answered mail leaves the list. (#559)
+- **Chat** shows each step with a Stop, draws lists and links, and names tools in plain words. A missing app can be connected under the answer. Requests past the limit wait their turn. (#541, #544, #549, #558, #582, #588, #595)
+- **Connections**: a dropped connection no longer loses an answer, Remy reconnects as soon as the Mac wakes or is back online, and failed app connections say what to do. (#497, #557; KAR-544, KAR-558)
+
+### Known limits
+
+- Answers appear all at once. Showing them as they are written needs a jarvis-keys update. (#549)
+- Code can read a project but not change it, and bots can't use connected apps.
+- Hands-free voice, “Hey Remy” and Mac control stay off.
+- Echo, interruption by ear and time to first sound were not measured on a Mac before this build.
+- The Inbox doesn't say when mail couldn't be checked. Home does.
+- This build isn't notarized. macOS asks you to confirm before opening a downloaded copy the first time.
+
 ## 0.2.0 — 2026-12-21
 
 Remy for Mac 0.2.0 is the first App v2 build: Remy opens as one app window for your day, your notes and your code. Hands-free voice and Mac control are off in this build.
