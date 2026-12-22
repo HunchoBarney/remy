@@ -208,20 +208,43 @@ test("his own last word is only waited on when it asks for something or nobody w
     { ...mail("lunch", "Omar <omar@studio.test>", "lunch", "Friday?", 3 * DAY, ["INBOX"]) }, mine("yes", "lunch", "Omar <omar@studio.test>", "Friday at noon works."),
     { ...mail("quote", "Lee <lee@studio.test>", "quote", "Here is the price.", 3 * DAY, ["INBOX"]) }, mine("terms", "quote", "Lee <lee@studio.test>", "Could you do it for less?"),
     mine("first", "intro", "Kim <kim@studio.test>", "I would like 250 cards on thick stock."),
+    { ...mail("move", "Ana <ana@studio.test>", "move", "Here are the dates.", 3 * DAY, ["INBOX"]) },
+    mine("long", "move", "Ana <ana@studio.test>", "Thanks for sending these over. The second week suits everyone here, and the van is free on the Tuesday and the"),
   ] }]);
-  assert.deepEqual(feeds().at(-1).items.filter((item: any) => item.kind === "waiting").map((item: any) => item.from?.name).sort(), ["Kim", "Lee"]);
+  assert.deepEqual(feeds().at(-1).items.filter((item: any) => item.kind === "waiting").map((item: any) => item.from?.name).sort(), ["Ana", "Kim", "Lee"]);
 });
 
-test("a sign-in that ends while Home is open is told to the window at the next mail check", async (t) => {
-  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
-  const { inside, say, sent, stored, settle } = await digest(t, accounts);
+test("a person who asked isn't pushed out by newer bills, and with room for all of them the bills stay", async (t) => {
+  const bill = (n: number) => mail("bill" + n, `City ${n} Power <office@city${n}.test>`, `Your bill ${n} is ready: $${n + 10}.00`, "Amount due soon.", (n + 1) * HOUR);
+  const listed = async (bills: number, people: number) => {
+    const { say, settle, feeds } = await window(t, [{ app: "gmail", id: "ca_mail", mail: [...Array.from({ length: bills }, (_, n) => bill(n)),
+      ...Array.from({ length: people }, (_, n) => mail("ask" + n, `Priya ${n} <priya${n}@studio.test>`, `Question ${n}`, "Can you confirm the date?", (40 + n) * HOUR))] }]);
+    await say({ type: "feed.get", id: "plain" });
+    await settle();
+    return feeds().at(-1).items.filter(({ kind }: any) => kind === "reply").map(({ title }: any) => title) as string[];
+  };
+  const crowded = await listed(24, 1);
+  assert.deepEqual([crowded.length, crowded.includes("Question 0")], [20, true]);
+  assert.equal((await listed(5, 1)).length, 6);
+  const people = await listed(0, 24);
+  assert.deepEqual([people.length, people.includes("Question 0"), people.includes("Question 23")], [20, true, false], "among people, the newest still come first");
+});
+
+test("a sign-in that ends while Home is open is told to the window at its next look for mail, once", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }, { app: "gmail", id: "ca_work", mail: [ask()] }];
+  const { inside, say, sent, settle } = await digest(t, accounts);
+  const pushed = () => sent.filter(({ type, id }: any) => type === "apps" && !id);
+  const look = async () => { t.mock.timers.tick(45_000); await say({ type: "feed.get", id: "look", mail: true, check: true }); await settle(); };
   await say({ type: "apps.list", id: "apps" });
+  await look();
+  assert.equal(pushed().length, 0);
   accounts[0].status = "EXPIRED";
-  stored.set("mailCheckAt", Date.now() - 1);
-  await inside.alarm();
-  await settle();
-  const apps = sent.filter(({ type }: any) => type === "apps").at(-1)?.apps;
-  assert.deepEqual(apps?.map(({ slug, status }: any) => [slug, status]), [["gmail", "needs_auth"]]);
+  inside.gmailInventory = undefined;
+  await look();
+  assert.deepEqual(pushed().map(({ apps }: any) => apps[0].accounts.map(({ status }: any) => status)), [["needs_auth", "connected"]]);
+  await look();
+  assert.equal(pushed().length, 1);
 });
 
 test("every connected mailbox is listed together, and one that fails doesn't hide the others", async (t) => {
@@ -345,6 +368,146 @@ test("any listed mail opens, muted senders stop mattering, and a removed mailbox
   await settle();
   assert.deepEqual(feeds().at(-1).mail, []);
   assert.equal(inside.feed.item(asked.id), undefined);
+});
+
+const looks = (calls: { tool: string; arguments: any }[]) => calls.filter(({ arguments: args }) => args.ids_only === true).length;
+const titles = (feed: any) => feed.items.map((item: any) => item.title).sort();
+
+test("an open window shows new mail at its next look, and a look that finds nothing reads no mail and sends nothing", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
+  const { say, settle, sent, feeds, calls } = await digest(t, accounts);
+  const look = async () => {
+    t.mock.timers.tick(45_000);
+    const before = [calls.length, feeds().length, looks(calls)];
+    await say({ type: "feed.get", id: "look", mail: true, contacts: true, check: true });
+    await settle();
+    return [calls.length - before[0], feeds().length - before[1], looks(calls) - before[2]];
+  };
+  await look();
+  assert.deepEqual(await look(), [1, 0, 1], "one list of ids, and no mail read");
+  assert.deepEqual(sent.at(-1), { type: "ok", id: "look" });
+  accounts[0].mail!.push(mail("new", "Omar <omar@studio.test>", "Quick question", "Are you free tomorrow?", 0));
+  assert.equal((await look())[1], 1);
+  assert.deepEqual(titles(feeds().at(-1)), ["Contract question", "Quick question"]);
+  assert.deepEqual(feeds().at(-1).mail.map((row: any) => row.title), ["Quick question", "Contract question"]);
+  assert.deepEqual(await look(), [1, 0, 1]);
+  accounts[0].fail = 503;
+  assert.equal((await look())[1], 0, "a look that fails leaves the list alone");
+});
+
+test("new mail that couldn't be read at first shows at the next look, in every window", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
+  const { say, settle, feeds, calls, inside } = await digest(t, accounts);
+  const other: any[] = [];
+  let link: unknown = { home: "owner", node: "other", conn: "other", kind: "mac", mailActions: true, fed: { at: Date.now(), contacts: false, mail: true } };
+  inside.ctx.getWebSockets().push({ readyState: 1, serializeAttachment: (value: unknown) => { link = value; }, deserializeAttachment: () => link, send: (message: string) => { other.push(JSON.parse(message)); }, close() {} });
+  const look = async () => { t.mock.timers.tick(45_000); await say({ type: "feed.get", id: "look", mail: true, check: true }); await settle(); };
+  accounts[0].mail!.push(mail("new", "Omar <omar@studio.test>", "Quick question", "Are you free tomorrow?", 0));
+  accounts[0].reads = false;
+  await look();
+  assert.deepEqual([feeds().at(-1), other.at(-1)].map(titles), [["Contract question"], ["Contract question"]]);
+  delete accounts[0].reads;
+  await look();
+  for (const feed of [feeds().at(-1), other.at(-1)]) {
+    assert.deepEqual(titles(feed), ["Contract question", "Quick question"]);
+    assert.deepEqual(feed.mail.map((row: any) => row.title), ["Quick question", "Contract question"]);
+  }
+  const before = calls.length;
+  await look();
+  assert.equal(calls.length - before, 1, "once read, a look is one list of ids again");
+});
+
+test("opening Remy answers at once with the list it had, then with the mail that came in since", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
+  const { say, settle, feeds } = await digest(t, accounts);
+  for (let n = 0; n < 2; n++) {
+    t.mock.timers.tick(60_000);
+    await say({ type: "feed.get", id: "earlier", mail: true });
+    await settle();
+  }
+  t.mock.timers.tick(60_000);
+  accounts[0].mail!.push(mail("new", "Omar <omar@studio.test>", "Quick question", "Are you free tomorrow?", 0));
+  const before = feeds().length;
+  await say({ type: "feed.get", id: "open", mail: true });
+  await settle();
+  assert.deepEqual(feeds().slice(before).map((feed: any) => [feed.id, titles(feed)]), [["open", ["Contract question"]], [undefined, ["Contract question", "Quick question"]]]);
+});
+
+test("mail he answers or archives in Gmail leaves what needs him at the next look", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask(), mail("omar", "Omar <omar@studio.test>", "Quick question", "Are you free tomorrow?", HOUR)] }];
+  const { say, settle, feeds } = await digest(t, accounts);
+  const look = async () => { t.mock.timers.tick(45_000); await say({ type: "feed.get", id: "look", mail: true, check: true }); await settle(); return feeds().at(-1); };
+  accounts[0].mail!.push({ ...mail("sent", "me@example.test", "Re: Contract question", "Friday is fine.", 0, ["SENT"]), thread: "ask", to: "priya@studio.test" });
+  const answered = await look();
+  assert.deepEqual(titles(answered), ["Quick question"]);
+  assert.equal(answered.mail.find((row: any) => row.title === "Contract question").answered, true);
+  accounts[0].mail!.find(({ id }) => id === "omar")!.labels = [];
+  assert.deepEqual(titles(await look()), []);
+});
+
+test("mail Remy answers from Chat leaves every open window's list right away", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
+  const { settle, feeds, inside, ws } = await digest(t, accounts);
+  t.mock.timers.tick(1000);
+  accounts[0].mail!.push({ ...mail("sent", "me@example.test", "Re: Contract question", "Friday is fine.", 0, ["SENT"]), thread: "ask", to: "priya@studio.test" });
+  await inside.approved(ws, "owner", "UTC", ["GMAIL_FETCH_EMAILS: done"]);
+  await settle();
+  assert.deepEqual(titles(feeds().at(-1)), ["Contract question"], "reading mail changes nothing");
+  await inside.approved(ws, "owner", "UTC", ["GMAIL_REPLY_TO_THREAD: done"]);
+  await settle();
+  assert.deepEqual(titles(feeds().at(-1)), []);
+});
+
+test("every open window hears of new mail, whichever one looked", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
+  const { say, settle, inside } = await digest(t, accounts);
+  const heard: any[] = [];
+  let link: unknown = { home: "owner", node: "other", conn: "other", kind: "mac", mailActions: true, fed: { at: Date.now(), contacts: false, mail: true } };
+  inside.ctx.getWebSockets().push({ readyState: 1, serializeAttachment: (value: unknown) => { link = value; }, deserializeAttachment: () => link, send: (message: string) => { heard.push(JSON.parse(message)); }, close() {} });
+  t.mock.timers.tick(45_000);
+  accounts[0].mail!.push(mail("new", "Omar <omar@studio.test>", "Quick question", "Are you free tomorrow?", 0));
+  await say({ type: "feed.get", id: "look", mail: true, check: true });
+  await settle();
+  assert.deepEqual(heard.map(titles), [["Contract question", "Quick question"]]);
+});
+
+test("while a slow mailbox is read again, the list he had stays up", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
+  const { say, settle, feeds } = await digest(t, accounts);
+  t.mock.timers.tick(45_000);
+  accounts[0].delay = 3 * WAIT;
+  accounts[0].mail!.push(mail("new", "Omar <omar@studio.test>", "Quick question", "Are you free tomorrow?", 0));
+  const before = feeds().length;
+  await say({ type: "feed.get", id: "look", mail: true, check: true });
+  await settle();
+  const after = feeds().slice(before);
+  assert.deepEqual([titles(after[0]), after[0].reading], [["Contract question"], ["gmail"]]);
+  assert.deepEqual([titles(after.at(-1)), after.at(-1).reading], [["Contract question", "Quick question"], undefined]);
+});
+
+test("any listed email a person wrote can be answered, once, and a newsletter can't", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const box = [{ ...ask(), labels: ["INBOX"], at: Date.now() - 6 * DAY }, newsletter(1, HOUR)];
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: box, tools: { GMAIL_REPLY_TO_THREAD: (args: any) => {
+    box.push({ ...mail("sent", "me@example.test", "Re: Contract question", args.message_body, 0, ["SENT"]), thread: args.thread_id });
+    return { id: "sent", threadId: args.thread_id, labelIds: ["SENT"] };
+  } } }];
+  const { say, settle, sent, inside, calls, mail: rows } = await digest(t, accounts);
+  inside.mayApprove = () => true;
+  const [news, asked] = rows();
+  assert.deepEqual([asked.can_reply, news.can_reply], [true, undefined]);
+  const reply = async (id: string, item: string) => { await say({ type: "feed.send", id, replies: [{ item, text: "Friday works." }] }); await settle(); return sent.find((one) => one.id === id); };
+  assert.match((await reply("news", news.id)).error, /can't be answered here/);
+  assert.deepEqual((await reply("reply", asked.id)).sent, [asked.id]);
+  assert.deepEqual((await reply("again", asked.id)).sent, [asked.id], "the same words again find the reply already there");
+  assert.deepEqual(calls.filter(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD").map(({ arguments: args }) => [args.recipient_email, args.message_body]), [["priya@studio.test", "Friday works."]]);
 });
 
 test("the preview line is the message's own first words", () => {

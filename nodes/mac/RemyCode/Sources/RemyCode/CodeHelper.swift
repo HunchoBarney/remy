@@ -88,10 +88,14 @@ public actor CodeHelper {
     /// The sign-in state the helper last reported.
     public private(set) var auth: HelperAuth?
     private let callLimit: Duration
+    private let log: CodeLog
+    private let began = ContinuousClock.now
+    private var greeted = false
+    private var shuttingDown = false
     var shutdownLimit: Duration = .seconds(30)
 
     /// Spawns `remy-code-server --base-dir <dir> --allowed-root <path>...`.
-    public init(executable: URL, baseDirectory: URL, allowedRoots: [URL]) throws {
+    public init(executable: URL, baseDirectory: URL, allowedRoots: [URL], log: @escaping CodeLog = systemCodeLog) throws {
         let base = try CanonicalPath.resolve(baseDirectory)
         let roots = try allowedRoots.map { try CanonicalPath.resolve($0) }
         guard !roots.isEmpty, FileManager.default.isExecutableFile(atPath: executable.path) else { throw HelperFailure.transport }
@@ -105,11 +109,12 @@ public actor CodeHelper {
             Task { _ = await process.terminate() }
             throw HelperFailure.transport
         }
-        self.init(channel: process)
+        self.init(channel: process, log: log)
     }
 
-    init(channel: any HelperChannel, callLimit: Duration = .seconds(60)) {
+    init(channel: any HelperChannel, callLimit: Duration = .seconds(60), log: @escaping CodeLog = systemCodeLog) {
         self.channel = channel
+        self.log = log
         self.callLimit = callLimit
         (authUpdates, authSink) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
@@ -119,16 +124,20 @@ public actor CodeHelper {
         listen()
         let reply: JSON
         do { reply = try await call("hello", ["protocol": Self.protocolVersion]) } catch {
+            log(.helperFailed(reason: CodeEvent.reason(error)))
             _ = await fail()
             throw error
         }
         guard reply["protocol"]?.int == Self.protocolVersion, let version = reply["version"]?.string,
               let upstream = reply["upstream"]?.string, let auth = HelperAuth(reply["auth"])
         else {
+            log(.helperFailed(reason: CodeEvent.reason(HelperFailure.protocolError)))
             _ = await fail()
             throw HelperFailure.protocolError
         }
         if self.auth == nil { self.auth = auth }
+        greeted = true
+        log(.helperStarted(version: version, signIn: auth.state, after: .now - began))
         return HelperHello(version: version, upstream: upstream, auth: auth)
     }
 
@@ -169,6 +178,7 @@ public actor CodeHelper {
     /// is then seen to exit. Anything else leaves it running, unconfirmed.
     public func shutdown() async -> Bool {
         if failed || idling { return await ended() }
+        shuttingDown = true
         guard (try? await call("shutdown", [:], limit: shutdownLimit))?["stopped"]?.bool == true else { return false }
         return await channel.exited(within: .seconds(10))
     }
@@ -371,6 +381,10 @@ public actor CodeHelper {
         }
         self.ending = ending
         let gone = await ending.value
+        if greeted {
+            log(.helperExited(reason: shuttingDown ? .shutdown : clean ? .idle : .unexpected, status: channel.status,
+                              confirmed: gone, after: .now - began))
+        }
         for continuation in replies.values { continuation.resume(throwing: HelperFailure.transport) }
         replies.removeAll()
         for sink in sinks.values {

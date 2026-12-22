@@ -1468,6 +1468,106 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect.each([
+  { agentTools: undefined, tools: ["delegate_task", "create_threads"], started: 4 },
+  { agentTools: [], tools: [], started: 0 },
+  // `tool_call` opens no tool the list leaves out.
+  { agentTools: ["delegate_task", "tool_call"], tools: ["delegate_task"], started: 2 },
+])(
+  "a running task's own access lists and calls only the tools the policy names ($agentTools)",
+  ({ agentTools, tools, started }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const registryContext = yield* Layer.build(layerSessionRegistry);
+        const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
+        const issued = yield* registry.issue({
+          threadId: ThreadId.make("thread-running-task"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          capabilities: new Set(["orchestration", "worktree", "pull-requests", "issues"]),
+        });
+        const success = Schema.Struct({ ok: Schema.Boolean });
+        const StartToolkit = Toolkit.make(
+          Tool.make("delegate_task", { description: "Starts a child run.", success }),
+          Tool.make("create_threads", { description: "Starts new threads.", success }),
+        );
+        let runs = 0;
+        const start = McpToolAccess.reads(() => Effect.sync(() => ({ ok: ++runs > 0 })));
+        const layerServer = McpHttpServer.layerMcpTransport(
+          Layer.merge(
+            McpHttpServer.toolkitRegistration(
+              StartToolkit,
+              McpToolAccess.toLayer(StartToolkit, { delegate_task: start, create_threads: start }),
+            ),
+            McpHttpServer.layerToolSearch,
+          ),
+        ).pipe(
+          Layer.provide(
+            ServerSettings.layerTest(
+              {},
+              {
+                organization: "Test",
+                lockedSettings: [],
+                limits: agentTools === undefined ? {} : { agentTools },
+              },
+            ),
+          ),
+          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(Layer.succeedContext(registryContext)),
+        );
+        yield* HttpRouter.serve(layerServer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+        const httpClient = (yield* HttpClient.HttpClient).pipe(
+          HttpClient.mapRequest(
+            HttpClientRequest.setHeader("authorization", issued.config.authorizationHeader),
+          ),
+        );
+        const accept = "application/json, text/event-stream";
+        const initialize = yield* httpClient.post("/mcp", {
+          headers: { accept },
+          body: HttpBody.text(
+            `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"codex","version":"1.0.0"}}}`,
+            "application/json",
+          ),
+        });
+        const rpc = (method: string, params: object) =>
+          httpClient
+            .post("/mcp", {
+              headers: {
+                accept,
+                "mcp-session-id": initialize.headers["mcp-session-id"]!,
+                "mcp-protocol-version": "2025-06-18",
+              },
+              body: HttpBody.text(
+                JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                "application/json",
+              ),
+            })
+            .pipe(Effect.flatMap((response) => response.json));
+        const list = (yield* rpc("tools/list", {})) as {
+          readonly result: { readonly tools: ReadonlyArray<{ readonly name: string }> };
+        };
+        expect(list.result.tools.map(({ name }) => name)).toEqual(tools);
+        for (const name of ["delegate_task", "create_threads"]) {
+          const direct = yield* rpc("tools/call", { name, arguments: {} });
+          const proxied = yield* rpc("tools/call", {
+            name: "tool_call",
+            arguments: { name, arguments: {} },
+          });
+          if (tools.includes(name)) {
+            expect(direct).toMatchObject({ result: { structuredContent: { ok: true } } });
+          } else {
+            expect(direct).toMatchObject({
+              error: { code: -32602, message: `Tool '${name}' not found` },
+            });
+            expect(proxied).not.toHaveProperty("result.structuredContent");
+          }
+        }
+        expect(runs).toBe(started);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect(
   "lists watch tools only to threads that are not delegated children, and forge tools only where the project has a forge",
   () =>

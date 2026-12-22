@@ -1,12 +1,15 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import { Diffs, changesSize, changesStatus, commit, keptBecause, unmergedCount } from "./changes.ts";
 import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
 import { Git, GitError, engineGit, inside, real } from "./git.ts";
 import { Programs } from "./programs.ts";
-import { inspect, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
+import { inspect, pushRemote, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
+import { fetchBranch, push } from "./push.ts";
 import { State, type Task } from "./state.ts";
+import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
-import { applyUncommitted, choosePlace, createWorktree, resolveBase, snapshotUncommitted, undoWorktree } from "./worktree.ts";
+import { applyUncommitted, choosePlace, createWorktree, removeWorktree, resolveBase, restoreWorktree, snapshotUncommitted, undoWorktree } from "./worktree.ts";
 
 export interface Plan {
   readonly projectId: string;
@@ -19,7 +22,8 @@ export interface Plan {
   readonly title: string;
   readonly lfs: boolean;
   readonly includeUncommitted: boolean;
-  readonly note?: string;
+  /** The remote's branch to bring up to date before the task starts from it. */
+  readonly fetch?: string;
 }
 
 export type SetupStage = (stage: "worktree" | "uncommitted", status: "running" | "done" | "skipped" | "failed", detail?: string) => void;
@@ -52,12 +56,33 @@ export class Harness {
   private readonly inFlight = new Map<string, Promise<Record<string, unknown>>>();
   private recovered: Promise<void> | undefined;
   private readonly log: (message: string) => void;
+  private readonly emit: (event: string, params: Record<string, unknown>) => void;
+  private readonly running: (threadId: string) => boolean;
   private readonly userHome: string | undefined;
+  private readonly baseDir: string;
+  private readonly queues = new Map<string, Promise<unknown>>();
+  private readonly removing = new Set<string>();
+  private readonly diffs = new Diffs();
+  private readonly tokens: Tokens;
   private readonly engineTools: string;
 
-  constructor(input: { baseDir: string; worktrees: string; userHome: string | undefined; path: string; log: (message: string) => void }) {
+  constructor(input: {
+    baseDir: string;
+    worktrees: string;
+    userHome: string | undefined;
+    path: string;
+    log: (message: string) => void;
+    emit?: (event: string, params: Record<string, unknown>) => void;
+    redact?: (secret: string) => void;
+    /** A turn is running on this thread, so its files may be changing. */
+    running?: (threadId: string) => boolean;
+  }) {
     this.log = input.log;
+    this.emit = input.emit ?? (() => {});
+    this.running = input.running ?? (() => false);
     this.userHome = input.userHome;
+    this.baseDir = input.baseDir;
+    this.tokens = new Tokens({ ask: (params) => this.emit("github.needed", params), redact: input.redact ?? (() => {}) });
     this.tools = findTools(input.userHome, input.path);
     mkdirSync(input.worktrees, { recursive: true, mode: 0o700 });
     this.worktrees = real(input.worktrees);
@@ -129,6 +154,21 @@ export class Harness {
         return this.branches(params);
       case "tools.list":
         return { tools: this.tools.list() };
+      case "changes.status":
+        return changesStatus(this.git, this.present(params));
+      case "changes.diff":
+        return this.diff(params);
+      case "changes.commit":
+        return this.alone(params, (task) => this.commit(task, params));
+      case "changes.push":
+        return this.alone(params, async (task) => push(this.git, task, await pushRemote(this.git, task.path), this.tokens));
+      case "workspace.remove":
+        return this.alone(params, (task) => this.remove(task, params.discard === true), true);
+      case "workspace.restore":
+        return this.alone(params, (task) => this.restore(task), true);
+      case "github.token":
+        this.tokens.give(params);
+        return {};
       default:
         return undefined;
     }
@@ -143,6 +183,111 @@ export class Harness {
     const his = new Git({ path: this.tools.path, home: this.userHome });
     const { text, exitCode } = await his.run(root, ["config", "-z", "--path", "--get", "core.excludesFile"], { allow: [1] });
     return ["-c", `core.excludesFile=${exitCode === 0 ? text.replace(/\0$/, "") : join(this.userHome, ".config", "git", "ignore")}`];
+  }
+
+  // ---- changes
+
+  private known(params: Record<string, unknown>): Task {
+    const task = typeof params.threadId === "string" ? this.state.task(params.threadId) : undefined;
+    return task?.launched ? task : fail("stale", "The code server does not know this thread.");
+  }
+
+  /** A task whose folder is there. */
+  private present(params: Record<string, unknown>): Task {
+    const task = this.known(params);
+    this.folder(task);
+    return task;
+  }
+
+  /** One change at a time to a task's branch and folder. */
+  private async alone<A>(params: Record<string, unknown>, run: (task: Task) => Promise<A>, missing = false): Promise<A> {
+    const { threadId } = missing ? this.known(params) : this.present(params);
+    const before = this.queues.get(threadId);
+    const mine = (async () => {
+      await before?.catch(() => {});
+      return run(missing ? this.known(params) : this.present(params));
+    })();
+    this.queues.set(threadId, mine);
+    try {
+      return await mine;
+    } catch (error) {
+      if (!(error instanceof GitError)) throw error;
+      this.log(error.message);
+      if (/index\.lock|cannot lock ref/i.test(error.stderr)) return fail("busy", "Git is busy in this task. Try again.", { reason: "gitBusy", detail: "Git is busy in this task. Try again in a moment." });
+      return fail("unavailable", "Git couldn't do this.", { reason: "gitFailed", detail: "Git couldn't do this. Nothing was lost." });
+    } finally {
+      if (this.queues.get(threadId) === mine) this.queues.delete(threadId);
+    }
+  }
+
+  private diff(params: Record<string, unknown>) {
+    const offset = params.offset ?? 0;
+    if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) return fail("invalid", "offset must be a position in the diff.");
+    return this.diffs.read(this.git, this.present(params), text(params.path, "path"), offset);
+  }
+
+  private async commit(task: Task, params: Record<string, unknown>) {
+    const message = text(params.message, "message") ?? fail("invalid", "message must be a string.");
+    const { paths } = params;
+    if (paths !== undefined && paths !== null && !(Array.isArray(paths) && paths.length > 0 && paths.every((path) => typeof path === "string" && path !== ""))) {
+      return fail("invalid", "paths must be a list of files.");
+    }
+    const [name, email] = await Promise.all([this.person(task.root, "user.name"), this.person(task.root, "user.email")]);
+    const result = await commit(this.git, task, { message, paths: (paths as string[] | null | undefined) ?? undefined, name, email });
+    void this.announceSize(task.threadId);
+    return result;
+  }
+
+  /** One of the person's own Git settings, as Git reads it in his folder. */
+  private person(root: string, key: string) {
+    return new Git({ path: this.tools.path, home: this.userHome ?? this.baseDir }).ask(existsSync(root) ? root : this.baseDir, ["config", "--get", key]);
+  }
+
+  /** Tells Swift how much a task has changed, when that is known. */
+  async announceSize(threadId: string) {
+    const task = this.state.task(threadId);
+    if (!task?.launched || !existsSync(join(task.path, ".git"))) return;
+    try {
+      this.emit("changes.updated", { threadId, ...(await changesSize(this.git, task)) });
+    } catch (error) {
+      this.log(`changes.updated: ${error instanceof Error ? error.message : "error"}`);
+    }
+  }
+
+  private async remove(task: Task, discard: boolean): Promise<Record<string, unknown>> {
+    const kept = (reason: string, detail: string) => ({ removed: false, branchDeleted: false, kept: { reason, detail } });
+    if (this.running(task.threadId)) return kept("running", "This task is still running. Stop it first.");
+    const there = existsSync(join(task.path, ".git"));
+    if (there && !discard) {
+      const reason = await keptBecause(this.git, task);
+      if (reason) return kept(reason.reason, reason.detail);
+    }
+    if (!there && existsSync(task.path)) return kept("uncommitted", "Git no longer knows this folder. Look inside it, then delete it in Finder.");
+    const tip = await this.git.ask(task.commonDir, ["--git-dir", task.commonDir, "rev-parse", "--verify", "--quiet", `refs/heads/${task.branch}`]);
+    const unmerged = tip === undefined ? 0 : await unmergedCount(this.git, task);
+    if (this.running(task.threadId)) return kept("running", "This task is still running. Stop it first.");
+    this.removing.add(task.threadId);
+    try {
+      // Whatever changed while this looked is his too.
+      const reason = there && !discard ? await keptBecause(this.git, task) : undefined;
+      if (reason) return kept(reason.reason, reason.detail);
+      const branchDeleted = await removeWorktree(this.git, task, unmerged);
+      if (tip !== undefined) this.state.saveTask({ ...task, tip });
+      return { removed: true, branchDeleted };
+    } finally {
+      this.removing.delete(task.threadId);
+    }
+  }
+
+  private async restore(task: Task): Promise<Record<string, unknown>> {
+    if (!existsSync(join(task.path, ".git"))) {
+      if (existsSync(task.path)) return refuse("folderInTheWay", "Something else is where this task's folder was. Move it away first.");
+      if (!existsSync(task.commonDir)) return refuse("notFound", "The project this task came from isn't there any more.");
+      const detail = await restoreWorktree(this.git, { ...task, lfs: this.tools.find("git-lfs") !== undefined && task.lfs === true }, task.tip ?? task.baseCommit);
+      void this.announceSize(task.threadId);
+      return { path: task.path, branch: task.branch, ...(detail === undefined ? {} : { detail }) };
+    }
+    return { path: task.path, branch: task.branch };
   }
 
   // ---- projects
@@ -197,11 +342,8 @@ export class Harness {
     const title = (text(titled, "title") ?? prompt.split("\n").find((line) => line.trim())?.trim() ?? "Task").slice(0, TITLE_LENGTH).trim();
     const fromOrigin = wanted.startFromOrigin === true;
     const named = text(wanted.base, "workspace.base") ?? (fromOrigin ? project.defaultBranch : undefined);
-    const { base, commit } = await resolveBase(
-      this.git,
-      project.root,
-      fromOrigin && named !== undefined ? `origin/${named.replace(/^origin\//, "")}` : named,
-    );
+    const remoteBranch = fromOrigin ? named?.replace(/^origin\//, "") : undefined;
+    const { base, commit } = await resolveBase(this.git, project.root, remoteBranch === undefined ? named : `origin/${remoteBranch}`);
     const includeUncommitted = wanted.includeUncommitted === true;
     if (includeUncommitted && commit !== (await this.git.line(project.root, ["rev-parse", "HEAD"]))) {
       return refuse("uncommittedNeedsCurrent", "Your uncommitted changes can only come along when the task starts from the commit you have open.");
@@ -217,7 +359,8 @@ export class Harness {
       title,
       lfs: project.lfs === "ready",
       includeUncommitted,
-      ...(fromOrigin ? { note: "Started from the last copy fetched from the remote." } : {}),
+      // His uncommitted work fits only the commit he has open, so that one stays.
+      ...(remoteBranch === undefined || includeUncommitted ? {} : { fetch: remoteBranch }),
     };
   }
 
@@ -244,29 +387,54 @@ export class Harness {
       mode: input.mode,
       model: input.model,
       launched: false,
+      lfs: plan.lfs,
       ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
       ...(input.effort === undefined ? {} : { effort: input.effort }),
     });
   }
 
-  /** Makes the worktree and brings uncommitted work along, reporting each stage. */
-  async build(plan: Plan, signal: AbortSignal, stage: SetupStage) {
+  /** The newest commit of the branch a task starts from. Undefined when the remote can't be asked. */
+  private async freshBase(plan: Plan, branch: string, signal: AbortSignal): Promise<string | undefined> {
+    const stopped = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new Error("Stopped.")), { once: true }));
+    stopped.catch(() => {});
+    try {
+      const remote = await pushRemote(this.git, plan.root);
+      if (!remote) return undefined;
+      return await Promise.race([fetchBranch(this.git, plan.root, remote, branch, this.tokens, signal), stopped]);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      this.log(`fetch: ${error instanceof Error ? error.message : "error"}`);
+      return undefined;
+    }
+  }
+
+  /** Makes the worktree and brings uncommitted work along, reporting each stage. Returns the commit it starts from. */
+  async build(plan: Plan, signal: AbortSignal, stage: SetupStage): Promise<string> {
     let at: "worktree" | "uncommitted" = "worktree";
     try {
       stage("worktree", "running");
       // Read his folder at once: the copy is of the moment he asked.
       const snapshot = plan.includeUncommitted ? this.ignores(plan.root).then((ignores) => snapshotUncommitted(this.git, plan.root, ignores, signal)) : undefined;
       snapshot?.catch(() => {});
-      const incomplete = await createWorktree(this.git, { ...plan, commit: plan.baseCommit, signal });
-      const notes = [plan.note, incomplete].filter((note) => note !== undefined).join(" ");
+      const fresh = plan.fetch === undefined ? undefined : await this.freshBase(plan, plan.fetch, signal);
+      const commit = fresh ?? plan.baseCommit;
+      const task = this.state.tasks.find(({ path }) => path === plan.path);
+      if (task && commit !== task.baseCommit) this.state.saveTask({ ...task, baseCommit: commit });
+      const incomplete = await createWorktree(this.git, { ...plan, commit, signal });
+      const stale = plan.fetch !== undefined && fresh === undefined ? "The remote couldn't be reached, so this started from the last copy fetched from it." : undefined;
+      const notes = [stale, incomplete].filter((note) => note !== undefined).join(" ");
       stage("worktree", "done", notes || undefined);
-      if (!snapshot) return;
+      if (!snapshot) return commit;
       at = "uncommitted";
       stage("uncommitted", "running");
       const tree = await snapshot;
-      if (tree === undefined) return stage("uncommitted", "skipped", "There was nothing uncommitted.");
+      if (tree === undefined) {
+        stage("uncommitted", "skipped", "There was nothing uncommitted.");
+        return commit;
+      }
       await applyUncommitted(this.git, plan.path, tree, signal);
       stage("uncommitted", "done");
+      return commit;
     } catch (error) {
       if (error instanceof GitError) this.log(`${at}: ${error.message}`);
       stage(at, "failed", signal.aborted ? "Stopped." : failureOf(at, error));
@@ -306,6 +474,7 @@ export class Harness {
 
   /** Where a task's next turn runs. */
   folder(task: Task): string {
+    if (this.removing.has(task.threadId)) return fail("busy", "This task's folder is being removed.", { reason: "removing", detail: "This task's folder is being removed." });
     if (existsSync(join(task.path, ".git"))) return task.path;
     return fail("stale", "This task's folder is gone.", { reason: "workspaceMissing", detail: "This task's folder is gone. Restore it to go on." });
   }
