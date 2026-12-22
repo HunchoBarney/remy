@@ -4,6 +4,7 @@ import type { RemyState } from "@/bridge/client"
 import { issues } from "@/bridge/connections"
 import { ReviewCard, RunCard, Section } from "@/components/cards"
 import { HomeMail } from "@/components/home-mail"
+import { ComingUp, dated } from "@/components/coming-up"
 import { ConnectApps, FeedRow, NeedsYou } from "@/components/needs-you"
 import { PressRow } from "@/components/press-row"
 import { Proactive, ScanStatus } from "@/components/proactive"
@@ -96,6 +97,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, wor
         <StaleLine parts={["feed"]} />
         <Fresh parts={["feed"]}><NeedsYou stream decisions={decisions ?? asks} limit={limit} onMore={setAllNeeds} onSeeAll={() => go("inbox")} /></Fresh>
         <Fresh parts={["feed"]}><HomeMail needs={allNeeds ? Infinity : limit} /></Fresh>
+        <Fresh parts={["suggestions"]}><ComingUp /></Fresh>
         {needsConnect && !needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
         {(live.length > 0 || (own ? working : CodeHome || BotWork)) && (
           <Section title="Working on" className="day-optional" action={own ? undefined : live.length > 1
@@ -111,7 +113,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, wor
           </Section>
         )}
         <StaleLine parts={["suggestions"]} />
-        <Fresh parts={["suggestions"]}><Proactive ready={ready} limit={1} onChat={() => go("chat")} /></Fresh>
+        <Fresh parts={["suggestions"]}><Proactive ready={ready} skip={dated} limit={1} onChat={() => go("chat")} /></Fresh>
         <Fresh parts={["feed"]}><WaitingOn go={go} /></Fresh>
       </div>
     </>
