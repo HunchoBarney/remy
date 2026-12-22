@@ -25,7 +25,7 @@ import { body as agentBody, type Home as AgentHome } from "./core/body.ts";
 import { Core, CORE, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
 import { RUNNER } from "./core/runners.ts";
-import type { CoreCommand, CoreInbound, CoreOutbound, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
+import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
 import { cloudLabel, pays, remoteConfirm, remoteSendEffect, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
 import { ApprovalKeys, fingerprint, jcs } from "./approval-keys.ts";
@@ -66,7 +66,7 @@ import { forgetIn, forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.t
 import { actOnCore, type Asker, REMY_CORE, workTools } from "./tools/work.ts";
 import { REMY_AGENT } from "./core/work.ts";
 import { messagingNote } from "./tools/messages.ts";
-import { type Plans, planTools } from "./tools/plans.ts";
+import { type Plans, planReads, planTools } from "./tools/plans.ts";
 import { masked } from "./tools/phone.ts";
 import { tvAllowed } from "./tools/tv.ts";
 import { markdown, spoken, unfinished, written } from "./tools/web-search.ts";
@@ -1347,6 +1347,7 @@ export class Home extends DurableObject<Env> {
   private passportAsked?: { node?: string; at: number };
   private readonly calendar = new Calendar(this.ctx.storage.sql);
   private readonly tasks = new Tasks(this.ctx.storage.sql);
+  private readonly scopedPlans = new Map<string, { calendar: Calendar; tasks: Tasks }>();
   private readonly bots = new Bots(this.ctx.storage.sql);
   private readonly botSessions = new WeakMap<WebSocket, object>();
   private shared?: Core;
@@ -3704,6 +3705,15 @@ export class Home extends DurableObject<Env> {
     return { agent: this.core().store.need("agent", REMY_AGENT) };
   }
 
+  /** His calendar and tasks as `agent` may see them: one given only some accounts never gets what another account's read left behind. */
+  private plansFor({ connections }: CoreAgent): { calendar: Calendar; tasks: Tasks } {
+    if (connections === "all") return { calendar: this.calendar, tasks: this.tasks };
+    const scope = connections.map(({ app, key = "" }) => `${app}=${key}`).sort().join(",") || "none";
+    const found = this.scopedPlans.get(scope) ?? { calendar: new Calendar(this.ctx.storage.sql, Date.now, scope), tasks: new Tasks(this.ctx.storage.sql, Date.now, scope) };
+    this.scopedPlans.set(scope, found);
+    return found;
+  }
+
   /** What the shared core's agents get from this home: the same model client, memory, apps, calendar and tasks as Chat. */
   private agentHome(): AgentHome {
     const appsFor = async (job: Parameters<AgentHome["client"]>[0]) => {
@@ -3728,7 +3738,7 @@ export class Home extends DurableObject<Env> {
         turn.learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
         const apps = await appsFor(job);
         const plans: Plans = {
-          calendar: this.calendar, tasks: this.tasks, timeZone,
+          ...this.plansFor(agent), timeZone,
           cloud: async (calendar) => agent.connections === "all" ? (calendar ? this.cloudReads(home, true, undefined, turn.abort.signal) : this.cloud(home, undefined, turn.abort.signal))
             : apps ? { apps: (await apps.connected()).map(({ slug }) => slug), run: (tool, args) => apps.execute(tool, args, turn.abort.signal) } : { apps: [] },
           changed: (item, what) => {
@@ -3741,7 +3751,7 @@ export class Home extends DurableObject<Env> {
           askHimTool(ask),
           ...(may(agent, "memory") ? memoryTools(this.memoryFor(home), turn).filter(({ name }) => name === "recall" || (name === "remember" && !readOnly)) : []),
           ...(may(agent, "memory") && !readOnly ? [forgetTool(this.memoryFor(home), ask)] : []),
-          ...(readOnly ? [] : planTools(plans, turn).filter(({ name }) => may(agent, name === "add_event" ? "calendar" : "tasks"))),
+          ...[...(readOnly ? [] : planTools(plans, turn)), ...planReads(plans, turn, readOnly)].filter(({ name }) => may(agent, name === "add_event" || name === "agenda" ? "calendar" : "tasks")),
           ...(apps ? [appsTool(apps, turn, undefined)] : []),
           ...(mail ? [mail] : []),
           ...workTools(this.core(), job, ask),
