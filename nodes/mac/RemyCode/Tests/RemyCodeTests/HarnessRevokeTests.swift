@@ -124,6 +124,9 @@ func whatHeStoppedBeforeTheHelperStartedNeverRuns(_ command: String, _ had: Bool
             asked.reply(held.ids[0], ["stopped": false])
             _ = try await waking.value
             #expect(life.revoked == sent, "kept until it says yes")
+            asked.on("turn.revoke") { helper, id, _ in helper.reply(id, ["stopped": false]) }
+            #expect(await second.stopAll() == false, "what it began may still run")
+            #expect(await second.snapshot.codex == .ready, "Code opens all the same")
             asked.on("turn.revoke", nil)
             #expect(await second.stopAll(), comment)
         } else {
@@ -354,6 +357,92 @@ func aStartWhoseAnswerIsLostWhileItIsStoppedIsNotSentToTheNextHelper(_ command: 
     #expect(await second.snapshot.thread(id)?.status == .interrupted)
     #expect(life.revoked == life.sent("turn.start"))
     #expect(await second.close())
+}
+
+/// The start was saved and then nothing can be written any more, so the file still has it when he stops the task.
+@Test(arguments: ["stop", "stopAll"], [true, false])
+func aStopTheFileKnowsNothingOfIsNotConfirmed(_ command: String, _ recovers: Bool) async throws {
+    let life = try Life(), world = life.world
+    defer { life.trial.remove() }
+    let first = try life.trial.sessions()
+    let folder = try await life.trial.ready(first)
+    // It is stopped before its agent began, so the helper keeps nothing but its answer.
+    world.helper.on("turn.start") { helper, id, params in
+        world.remember(params["commandId"] as! String, ["turnId": "t-1", "threadId": "made"])
+        helper.reply(id, ["turnId": "t-1", "threadId": "made"])
+    }
+    world.helper.on("turn.stop") { helper, id, _ in
+        helper.event("turn.finished", ["turnId": "t-1", "outcome": "stopped"])
+        helper.reply(id, ["stopped": true])
+    }
+    world.helper.on("thread.stop") { helper, id, _ in
+        helper.event("turn.finished", ["turnId": "t-1", "outcome": "stopped"])
+        helper.reply(id, ["stopped": true, "unconfirmed": [String]()])
+    }
+    let task = try #require(try await first.run(["type": "send", "folderId": folder, "text": "Fix the cart"]).threads.first)
+    while await first.lives[task.id]?.thread == nil { try await Task.sleep(for: .milliseconds(5)) }
+    let file = life.saved
+    try life.breakDisk()
+    world.helper.event("turn.workspace", ["turnId": "t-1", "threadId": "made", "path": "/worktrees/made", "branch": "remy/made", "base": "main", "baseCommit": "abcdef0123"])
+    try await first.until { $0.thread(task.id)?.path != nil }
+    func press() async throws { try await first.run(["type": command, "threadId": task.id], turnId: task.turnId) }
+    for _ in 0..<2 {
+        await #expect(throws: CodeError.unconfirmed) { try await press() }
+        #expect(await first.snapshot.thread(task.id)?.error == "Stop not confirmed.")
+        #expect(await first.snapshot.working.count == 1)
+    }
+    #expect(world.calls("turn.stop").count + world.calls("thread.stop").count == 1, "the helper has said yes already")
+    if recovers {
+        // It is saved as soon as that works again, without him.
+        try life.mendDisk()
+        try await first.until { $0.thread(task.id)?.status == .interrupted && $0.working.isEmpty }
+        #expect(!life.saved.contains("cart"))
+        #expect(await first.stopAll())
+        #expect(await first.close())
+        return
+    }
+    #expect(await first.close())
+    try life.mendDisk()
+    try Data(file.utf8).write(to: life.folder.appending(path: "harness.json"))
+    let sent = life.sent("turn.start")
+    for _ in 0..<2 {
+        let later = try life.next()
+        try await later.run(["type": "wake"])
+        try await later.until { $0.thread(task.id)?.status == .failed }
+        #expect(await life.words(later, task.id) == ["Fix the cart"])
+        #expect(await later.close())
+    }
+    #expect(Set(life.sent("turn.start")) == Set(sent), "never under a new command, which the helper would run")
+    #expect(world.list.isEmpty)
+}
+
+@Test(arguments: ["unqueue", "forget"])
+func takingBackOrForgettingNeedsTheFileToo(_ command: String) async throws {
+    let life = try Life(), world = life.world
+    defer { life.trial.remove() }
+    let sessions = try life.trial.sessions()
+    let folder = try await life.trial.ready(sessions), task = try await life.trial.start(sessions, folder, "First")
+    life.silence(world.helper, "turn.message")
+    let sending = Task { try await sessions.run(["type": "message", "threadId": task.id, "text": "Then docs", "delivery": "queue"]) }
+    try await eventually { world.calls("turn.message").count == 1 }
+    let message = try #require(await sessions.snapshot.thread(task.id)?.queue?.first?.turnId)
+    if command == "forget" {
+        world.helper.finish(task.thread)
+        try await sessions.until { $0.thread(task.id)?.status == .completed }
+    }
+    try life.breakDisk()
+    await #expect(throws: CodeError.unconfirmed) { try await sessions.run(["type": command, "threadId": task.id, "turnId": message]) }
+    #expect(world.calls("thread.forget").isEmpty, "nothing is deleted before that")
+    #expect(await sessions.snapshot.threads.map(\.id) == [task.id])
+    try life.mendDisk()
+    if command == "forget" { try await sessions.run(["type": "forget", "threadId": task.id]) }
+    try await eventually { !life.saved.isEmpty && !life.saved.contains("\"ended\":null") && life.revoked.isEmpty }
+    #expect(await sessions.close())
+    sending.cancel()
+    let next = try life.next()
+    try await next.run(["type": "wake"])
+    #expect(world.calls("turn.message").count == 1)
+    #expect(await next.close())
 }
 
 @Test(arguments: [true, false])

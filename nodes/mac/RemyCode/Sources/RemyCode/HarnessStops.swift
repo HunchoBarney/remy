@@ -2,7 +2,8 @@ import Foundation
 
 /// The latest Stop of a task. Its number only ever grows, so an earlier one's late answer is told from it.
 struct HarnessStop: Sendable {
-    enum State { case settled, asked, refused }
+    /// `unsaved`: the helper said yes, but the file would still have it sent again.
+    enum State { case settled, asked, refused, unsaved }
 
     var number = 0
     /// The work it was for, and the helper's turn for it: trying again names the same one.
@@ -46,11 +47,8 @@ extension HarnessSessions {
         store.revoke { $0.ended == nil && $0.taskId == id }
         if thread.restored {
             if withdraw(id).contains(id) {
-                guard await revoke(revoked(of: id)) else {
-                    unconfirmed(id)
-                    throw CodeError.unconfirmed
-                }
-                return
+                if await takenBack(id) { return }
+                throw CodeError.unconfirmed
             }
             // The helper knows what it does.
             _ = try await engine()
@@ -80,14 +78,21 @@ extension HarnessSessions {
             return all
         }
         let over = await revoke(Set(store.revoked.keys))
-        for id in back where !revoked(of: id).isEmpty && !over { unconfirmed(id) }
+        for id in back { _ = await takenBack(id) }
         publish()
-        return stopped && over && !snapshot.threads.contains { busy($0) || $0.restored }
+        return stopped && over && saved() && !snapshot.threads.contains { busy($0) || $0.restored }
     }
 
-    private func unconfirmed(_ id: String) {
-        edit(id) { $0.finish(.stopUnconfirmed) }
+    /// Whether a task that was only waiting to be sent again surely never is. If not, he sees that.
+    private func takenBack(_ id: String) async -> Bool {
+        let over = await revoke(revoked(of: id))
+        if over, saved(id) { return true }
+        edit(id) {
+            if over { ($0.stop.state, $0.stop.work) = (.unsaved, $0.work) }
+            $0.finish(.stopUnconfirmed)
+        }
         publish()
+        return false
     }
 
     /// Stops the test run a task has now. True once it is over.
@@ -113,7 +118,7 @@ extension HarnessSessions {
 
     /// A helper is gone, and everything it ran with it. A new one starts only after that.
     func endStops() {
-        for i in snapshot.threads.indices { snapshot.threads[i].stop.state = .settled }
+        for i in snapshot.threads.indices where snapshot.threads[i].stop.state != .unsaved { snapshot.threads[i].stop.state = .settled }
     }
 
     private func busy(_ thread: HarnessThread) -> Bool { thread.working || lives[thread.id]?.messages.isEmpty == false }
@@ -159,7 +164,7 @@ extension HarnessSessions {
             snapshot.threads[i].stop = pressed.before
             snapshot.threads[i].stop.number = pressed.number
             if pressed.before.state == .asked { snapshot.threads[i].stop.state = .refused }
-            return await revoke(pressed.commands)
+            return await revoke(pressed.commands) && saved(id)
         }
         let turn = lives[id]?.turn ?? snapshot.threads[i].stop.turn
             ?? lives[id]?.messages.first { !$0.steer && $0.work == pressed.work }?.turn
@@ -169,7 +174,10 @@ extension HarnessSessions {
         let whole = pressed.everything || (turn == nil && !pressed.begins)
         var reply: CodeHelper.Stopped?
         do {
-            if !whole, let turn {
+            if pressed.before.state == .unsaved, pressed.before.work == pressed.work, pressed.waiting.isEmpty, pressed.agents.isEmpty {
+                // The helper said yes before.
+                reply = .init(stopped: true, unconfirmed: [])
+            } else if !whole, let turn {
                 reply = .init(stopped: try await act({ try await $0.halt(turn: turn) }, while: wanted), unconfirmed: [])
             } else if whole, let key = lives[id]?.thread {
                 reply = try await act({ try await $0.stop(thread: key) }, while: wanted)
@@ -178,7 +186,7 @@ extension HarnessSessions {
             }
         } catch CodeError.stale {
             let over = await revoke(pressed.commands)
-            return await look(pressed, whole: whole) && over
+            return await look(pressed, whole: whole) && over && saved(id)
         } catch {}
         // What was still on its way goes with it.
         if !(await revoke(pressed.commands)), let said = reply { reply = .init(stopped: false, unconfirmed: said.unconfirmed) }
@@ -210,10 +218,14 @@ extension HarnessSessions {
         let task = snapshot.threads[i], covers = pressed.covers(task.work)
         let agents = snapshot.threads.filter { pressed.agents[$0.id] == $0.work }
         if yes {
-            snapshot.threads[i].stop.state = .settled
-            if covers, task.status.active { settle(id, .stopped) }
+            let saved = saved(id)
+            snapshot.threads[i].stop.state = saved ? .settled : .unsaved
+            if covers, !saved {
+                snapshot.threads[i].stop.work = task.work
+                snapshot.threads[i].finish(.stopUnconfirmed)
+            } else if covers, task.status.active { settle(id, .stopped) }
             for agent in agents where agent.status == .stopping || (whole && agent.status.active) { settle(agent.id, .stopped) }
-            return true
+            return saved
         }
         // The helper it was sent to is gone, and everything it ran with it.
         if reply == nil, task.stop.state == .settled, !(covers && task.status.active) { return true }

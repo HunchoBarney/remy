@@ -58,6 +58,9 @@ struct HarnessStore {
     let old: SessionStore
     private let file: URL
     private var index: Index
+    /// What the file says. It is behind when it couldn't be written.
+    private var written: Index
+    private(set) var behind = false
 
     init(directory: URL, account: UUID) throws {
         old = try SessionStore(directory: directory, account: account)
@@ -70,6 +73,7 @@ struct HarnessStore {
         } else {
             index = Index()
         }
+        written = index
         var next = index.folders
         for folder in old.folders where !next.contains(where: { $0.id == folder.id || $0.aliases.contains(folder.id) }) {
             if let same = next.firstIndex(where: { $0.path == folder.path }) {
@@ -89,9 +93,27 @@ struct HarnessStore {
         change(&next)
         do {
             try JSONEncoder().encode(next).write(to: file, options: .atomic)
+            // From here on the file has it, whatever follows.
+            (written, behind) = (next, true)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         } catch { throw CodeError.storage }
-        index = next
+        (index, behind) = (next, false)
+    }
+
+    /// Something is over, whether that can be saved now or not. `keep` tries again.
+    private mutating func note(_ change: (inout Index) -> Void) {
+        change(&index)
+        behind = true
+        try? keep()
+    }
+
+    mutating func keep() throws { try commit { _ in } }
+
+    /// Whether the file still has something of a task, or of any, that is over by now and that the next launch would send again.
+    func wouldRepeat(_ id: String?) -> Bool {
+        written.starts?.contains { old in
+            old.ended == nil && (id == nil || old.taskId == id) && start(old.commandId).map { $0.ended != nil } != false
+        } == true
     }
 
     var folders: [Folder] { index.folders.filter { !$0.removed } }
@@ -166,29 +188,32 @@ struct HarnessStore {
 
     /// He stopped these: they are never sent again, and the helper is told. That holds here even when it can't be saved.
     mutating func revoke(_ gone: (Start) -> Bool) {
-        for i in starts.indices where gone(starts[i]) {
-            index.starts?[i].ended = .interrupted
-            index.revoked = revoked.merging([starts[i].commandId: starts[i].taskId]) { $1 }
+        let mine = starts.filter(gone)
+        guard !mine.isEmpty else { return }
+        note { index in
+            for start in mine {
+                if let i = index.starts?.firstIndex(where: { $0.commandId == start.commandId }) { index.starts?[i].ended = .interrupted }
+                index.revoked = (index.revoked ?? [:]).merging([start.commandId: start.taskId]) { $1 }
+            }
         }
-        try? keep()
     }
+
+    /// It came to nothing, and is only shown from now on.
+    mutating func end(_ start: Start) { note { $0.starts = ($0.starts ?? []).filter { $0.commandId != start.commandId } + [start] } }
 
     /// The helper said that nothing of these runs.
     mutating func settled(_ commands: Set<String>) {
         guard !commands.isDisjoint(with: revoked.keys) else { return }
-        index.revoked = revoked.filter { !commands.contains($0.key) }
-        try? keep()
+        note { $0.revoked = $0.revoked?.filter { !commands.contains($0.key) } }
     }
-
-    mutating func keep() throws { try commit { _ in } }
 
     /// The helper's id for a task that is started again says nothing any more.
     mutating func release(_ id: String) throws {
         if task(id) != nil { try commit { $0.tasks.removeAll { $0.id == id } } }
     }
 
-    mutating func drop(starts gone: (Start) -> Bool) throws {
+    mutating func drop(starts gone: (Start) -> Bool) {
         guard starts.contains(where: gone) else { return }
-        try commit { $0.starts?.removeAll(where: gone) }
+        note { $0.starts?.removeAll(where: gone) }
     }
 }

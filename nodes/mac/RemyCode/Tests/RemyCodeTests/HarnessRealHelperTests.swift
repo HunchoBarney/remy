@@ -725,3 +725,35 @@ func aTaskNeverStartsInAnotherProjectThatTookItsFolder() async throws {
         #expect(await sessions.close(), comment)
     }
 }
+
+/// Nothing can be written once the start is saved, so the file still has it after he stopped the task and Remy closed.
+@Test(.enabled(if: RealHelper.prepared != nil))
+func aStopTheFileMissedIsNotConfirmedAndTheRealHelperStillRunsNothing() async throws {
+    let trial = try await RealTrial(["--max-running", "1"]), blocker = trial.times("Run sleep 30")
+    let first = trial.sessions, file = URL(fileURLWithPath: trial.real.root + "/\(trial.account.uuidString)/harness.json"), text = "Quillaja please."
+    let one = try await trial.start(runsOn)
+    try await first.until(seconds: 60) { $0.thread(one)?.status == .running }
+    try await trial.reached("Run sleep 30", blocker + 1)
+    let known = Set(await first.snapshot.threads.map(\.id))
+    // Until the disk fails, the folder isn't made yet and the file has the start.
+    let id = try await trial.start(text)
+    let saved = try Data(contentsOf: file)
+    #expect(String(decoding: saved, as: UTF8.self).contains("Quillaja"))
+    try FileManager.default.removeItem(at: file)
+    try FileManager.default.createDirectory(at: file.appending(path: "in the way"), withIntermediateDirectories: true)
+    try await first.until(seconds: 60) { $0.thread(id)?.path != nil || $0.thread(id)?.waitingFor != nil }
+    await #expect(throws: CodeError.unconfirmed) { try await first.run(["type": "stop", "threadId": id], turnId: await first.snapshot.thread(id)?.turnId) }
+    #expect(await first.stopAll() == false)
+    #expect(await first.close())
+    try FileManager.default.removeItem(at: file)
+    try saved.write(to: file)
+
+    let again = try trial.real.sessions(trial.account, ["--max-running", "1"])
+    try await again.run(["type": "wake"])
+    try await again.until(seconds: 60) { $0.thread(id).map { !$0.status.active } == true }
+    try await Task.sleep(for: .seconds(3))
+    #expect(await again.snapshot.threads.filter { !known.contains($0.id) }.map(\.id) == [id])
+    #expect(await again.snapshot.working.isEmpty)
+    #expect(trial.times(text) == 0)
+    #expect(await again.close())
+}

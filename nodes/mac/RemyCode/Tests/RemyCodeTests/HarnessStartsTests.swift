@@ -121,7 +121,8 @@ func aNewTaskOutlivesRemyAndIsMadeOnce(_ had: Bool) async throws {
     }
 }
 
-/// A helper that ends while it makes a task's folder undoes the task. All it may keep is its answer.
+/// A helper that ends while it makes a task's folder has nothing of the task any more, or only its answer: then it may be
+/// one he stopped, so it isn't started under a new command.
 @Test func aTaskWhoseFolderWasBeingMadeOutlivesRemy() async throws {
     enum Ends: CaseIterable { case killed, answerKept, quit, stopped }
     for ends in Ends.allCases {
@@ -155,11 +156,16 @@ func aNewTaskOutlivesRemyAndIsMadeOnce(_ had: Bool) async throws {
         if ends == .stopped {
             #expect(await second.snapshot.threads.isEmpty, "he stopped it, and nothing of it is left")
             #expect(world.calls("turn.start").count == 1)
+        } else if ends != .killed {
+            try await second.until("\(ends)") { $0.thread(id)?.status == .failed }
+            #expect(await second.snapshot.thread(id)?.error == "This task ended before it began. Start it again if you still want it.", comment)
+            #expect(await life.words(second, id) == ["Fix the cart"], comment)
+            #expect(world.calls("turn.start").count == 2 && Set(life.sent("turn.start")).count == 1 && world.list.isEmpty, comment)
         } else {
             try await second.until("\(ends)") { $0.thread(id)?.status == .running && $0.thread(id)?.path != nil }
             #expect(await second.snapshot.threads.map(\.id) == [id], comment)
             #expect(await life.words(second, id) == ["Fix the cart"], comment)
-            #expect(Set(life.sent("turn.start")).count == (ends == .killed ? 1 : 2), comment)
+            #expect(Set(life.sent("turn.start")).count == 1, comment)
             #expect(world.list.count == 1, comment)
             #expect(!life.saved.contains("cart"), comment)
         }

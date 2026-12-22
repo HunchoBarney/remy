@@ -81,6 +81,8 @@ public actor HarnessSessions: CodeServing {
     var attaching: Task<Void, Never>?
     /// The helper before, while its end isn't confirmed.
     var loose: CodeHelper?
+    /// What is over couldn't be written down, and is being tried again.
+    var saving = false
     private var relist = false
     private var restarts = 0
     var closed = false
@@ -187,6 +189,7 @@ public actor HarnessSessions: CodeServing {
     func publish() {
         snapshot.revision += 1
         changes.yield(snapshot)
+        saveLater()
     }
 
     func position(_ id: String) -> Int? { snapshot.threads.firstIndex { $0.id == id } }
@@ -448,7 +451,7 @@ public actor HarnessSessions: CodeServing {
             } else if wasActive, record.status == .stopped {
                 thread.finish(.crashed)
             }
-            if !record.status.page.active { try? store.drop { $0.taskId == id && $0.begins } }
+            if !record.status.page.active { store.drop { $0.taskId == id && $0.begins } }
             if wasActive, thread.loaded { Task { try? await read(id, quietly: true) } }
         }
         lives[id] = live
@@ -670,7 +673,7 @@ public actor HarnessSessions: CodeServing {
             snapshot.threads[i].branch = place.branch
             snapshot.threads[i].base = place.base ?? snapshot.threads[i].base
             snapshot.threads[i].baseline = String(place.baseCommit.prefix(8))
-            try? store.drop { $0.taskId == id && $0.begins }
+            store.drop { $0.taskId == id && $0.begins }
         case .setup(_, let stage):
             var stages = snapshot.threads[i].setup ?? []
             if let known = stages.firstIndex(where: { $0.stage == stage.stage }) { stages[known] = stage } else { stages.append(stage) }
@@ -720,12 +723,12 @@ public actor HarnessSessions: CodeServing {
         lives[id]?.requests = []
         lives[id]?.ended = Self.now()
         // Closing undoes what has no folder yet, and that is no end he asked for.
-        if !closed { try? store.drop { $0.taskId == id && $0.begins } }
+        if !closed { store.drop { $0.taskId == id && $0.begins } }
         snapshot.threads[i].restored = false
         let fixing = snapshot.threads[i].fixing
         snapshot.threads[i].finish(outcome)
         // The helper said no: that this turn is over doesn't say its agents are.
-        if snapshot.threads[i].stop.state == .refused, snapshot.threads[i].stop.work == snapshot.threads[i].work { snapshot.threads[i].finish(.stopUnconfirmed) }
+        if [.refused, .unsaved].contains(snapshot.threads[i].stop.state), snapshot.threads[i].stop.work == snapshot.threads[i].work { snapshot.threads[i].finish(.stopUnconfirmed) }
         if let fixing, byTurn[fixing.turnId] != nil || !ended.contains(fixing.turnId) { snapshot.threads[i].fixing = fixing }
         snapshot.threads[i].updatedAt = Self.now()
         if outcome == .authenticationRequired { snapshot.codex = .signedOut }
@@ -834,8 +837,10 @@ public actor HarnessSessions: CodeServing {
     /// Confirmed only when the helper says every turn stopped and is seen to exit.
     public func close() async -> Bool {
         closed = true
+        if store.behind { try? store.keep() }
         guard await link.shutdown() else {
             closed = false
+            saving = false
             kept = true
             return false
         }

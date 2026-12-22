@@ -16,13 +16,13 @@ extension HarnessSessions {
         }
     }
 
-    func answered(_ start: HarnessStore.Start) { try? store.drop { $0.commandId == start.commandId } }
+    func answered(_ start: HarnessStore.Start) { store.drop { $0.commandId == start.commandId } }
 
     /// It is over without having begun: shown from now on, never sent.
     func end(_ start: HarnessStore.Start, _ status: CodeThread.Status, _ error: String? = nil) {
         var saved = start
         (saved.ended, saved.error) = (status, error)
-        try? store.put(saved)
+        store.end(saved)
     }
 
     /// A task as he sent it, before the helper has it.
@@ -68,7 +68,7 @@ extension HarnessSessions {
     static func left(_ store: inout HarnessStore) -> (tasks: [HarnessThread], unsent: [HarnessStore.Start]) {
         for start in store.starts where start.begins && store.task(start.taskId) != nil {
             // Stopped, it is the helper's to tell of. Otherwise it had no folder yet, and may be gone.
-            if start.ended != nil { try? store.drop { $0.commandId == start.commandId } } else { try? store.release(start.taskId) }
+            if start.ended != nil { store.drop { $0.commandId == start.commandId } } else { try? store.release(start.taskId) }
         }
         let shown = store.starts.compactMap { start in
             start.begins ? store.folder(start.folderId).flatMap { $0.removed ? nil : card(start, in: $0.id) } : nil
@@ -169,8 +169,37 @@ extension HarnessSessions {
         func left() -> Bool { !commands.isDisjoint(with: store.revoked.keys) }
         guard left() else { return true }
         if !(await alone()), (try? await act({ try await $0.revoke(commands) }, while: left)) == true { store.settled(commands) }
-        guard left() else { return true }
-        return await alone() && (try? store.keep()) != nil
+        if !left() { return true }
+        return await alone()
+    }
+
+    /// Whether the file has it too that this is over, for one task or for all. Until then a yes would be undone by the
+    /// next launch, which sends again what the file has.
+    func saved(_ id: String? = nil) -> Bool {
+        if store.wouldRepeat(id) { try? store.keep() }
+        return !store.wouldRepeat(id)
+    }
+
+    /// Goes on trying to write down what is over, and settles each Stop that waited only for that.
+    func saveLater() {
+        guard store.behind, !saving, !closed else { return }
+        saving = true
+        Task { [weak self] in
+            repeat { try? await Task.sleep(for: .seconds(2)) } while await self?.trySaving() == false
+        }
+    }
+
+    /// False while it has to be tried again.
+    private func trySaving() -> Bool {
+        if closed { return true }
+        guard (try? store.keep()) != nil else { return false }
+        saving = false
+        for thread in snapshot.threads where thread.stop.state == .unsaved {
+            edit(thread.id) { $0.stop.state = .settled }
+            if thread.stop.work == thread.work, thread.status == .stopping { settle(thread.id, .stopped) }
+        }
+        publish()
+        return true
     }
 
     /// No helper runs, so nothing of his does.
@@ -185,6 +214,8 @@ extension HarnessSessions {
         while !store.revoked.isEmpty {
             let commands = Set(store.revoked.keys)
             do {
+                // It has them all noted by now, and only can't say yet that what ran is over. He is told so when he asks,
+                // and the next Stop or the next helper asks again. Code isn't kept closed for it.
                 guard try await helper.revoke(commands) else { return true }
                 store.settled(commands)
             } catch {

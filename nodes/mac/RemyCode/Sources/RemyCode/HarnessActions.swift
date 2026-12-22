@@ -450,7 +450,7 @@ extension HarnessSessions {
     func begin(_ start: HarnessStore.Start, again: Bool = false) {
         let id = start.taskId, helper = current
         // He went on, so what never got anywhere before is over.
-        try? store.drop { $0.taskId == id && $0.ended != nil }
+        store.drop { $0.taskId == id && $0.ended != nil }
         edit(id) {
             $0.restored = false
             $0.turnId = UUID().uuidString
@@ -465,17 +465,12 @@ extension HarnessSessions {
         lives[id]?.said = [HarnessStep(kind: .user, text: start.text, at: start.at)]
         lives[id]?.unnamed = true
         lives[id]?.begin = Task {
-            var start = start
             func wanted() -> Bool { stopped(start) ? false : !moved(start) }
             do {
-                var started = try await once(try await call(start), commandId: start.commandId, while: wanted)
+                let started = try await once(try await call(start), commandId: start.commandId, while: wanted)
                 if again || current !== helper, start.begins, let thread = started.threadId, await lacks(thread) {
-                    guard !stopped(start) else { throw CodeError.stale }
-                    // Only the answer is left of it.
-                    answered(start)
-                    start.commandId = UUID().uuidString
-                    try store.put(start)
-                    started = try await once(try await call(start), commandId: start.commandId, while: wanted)
+                    // Only the answer is left of it. It may be over because he stopped it, so it isn't started anew by itself.
+                    throw CodeRefusal("This task ended before it began. Start it again if you still want it.")
                 }
                 if let thread = started.threadId { bind(id, to: thread) }
                 link(turn: started.turnId, to: id)
@@ -489,7 +484,7 @@ extension HarnessSessions {
                     if moved(start) {
                         // The list may have been cut off, so the helper is told: he is to start it again, and it must not run twice.
                         store.revoke { $0.commandId == start.commandId }
-                        error = await revoke([start.commandId]) ? Self.moved : CodeError.unconfirmed
+                        error = await revoke([start.commandId]) && saved(id) ? Self.moved : CodeError.unconfirmed
                     }
                     settle(id, Self.outcome(error))
                     let gone = (error as? HelperError)?.code == "stale" ? "This task can’t go on. Start a new one." : nil
@@ -592,10 +587,16 @@ extension HarnessSessions {
             // Not answered yet, only its command names it.
             store.revoke { $0.commandId == message.id }
             guard await revoke([message.id]) else { throw CodeError.unconfirmed }
-            return gone()
+            gone()
+            guard saved(id) else { throw CodeError.unconfirmed }
+            return
         }
         var sent = 0
-        if try await act({ try await $0.unqueue(turn: turn) }, while: { sent += 1; return true }) { return gone() }
+        if try await act({ try await $0.unqueue(turn: turn) }, while: { sent += 1; return true }) {
+            gone()
+            guard saved(id) else { throw CodeError.unconfirmed }
+            return
+        }
         // Asked again, a no may only mean that the first one took it back. It may also have run meanwhile.
         guard sent > 1, await waitsNoMore(turn, on: id) else { throw CodeError.stale }
         gone()
@@ -648,7 +649,7 @@ extension HarnessSessions {
             // Something he sent it may still be with the helper, or on its way there.
             withdraw(id)
             store.revoke { $0.taskId == id }
-            guard await revoke(revoked(of: id)) else { throw CodeError.unconfirmed }
+            guard await revoke(revoked(of: id)), saved(id) else { throw CodeError.unconfirmed }
         }
         if lives[id]?.thread == nil, try !task(id).status.active {
             try drop(id)
