@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useState } from "react"
+import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react"
+import { keepNavigation, takeNavigation } from "@/bridge/native"
 import type { Bridge } from "@/bridge/types"
 import { Shell } from "@/shell"
 import { useRemyState } from "@/state"
@@ -17,5 +18,12 @@ export function ChosenShell({ bridge, native }: { bridge: Bridge; native: boolea
     setOn(has)
     try { if (has) localStorage.setItem(KEY, "on"); else localStorage.removeItem(KEY) } catch { /* Asked again next time. */ }
   }, [said, has])
+  const today = said && !has
+  useLayoutEffect(() => {
+    if (!native) return
+    // Today's app has gone there itself. The new one may still be loading, or not chosen yet.
+    if (today) return void takeNavigation()
+    return keepNavigation()
+  }, [native, today])
   return on ? <Suspense><NextApp bridge={bridge} native={native} /></Suspense> : <Shell native={native} />
 }
