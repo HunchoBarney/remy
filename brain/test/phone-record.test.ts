@@ -488,3 +488,16 @@ test("asking in a thread to stop calling reaches a phone that is ringing, and sa
   assert.match(it.said(again).at(-1)!, /Stopped: the call to him\./);
   assert.deepEqual(ended, placed);
 });
+
+test("a correction takes back an earlier word to stop calling", async (t) => {
+  const held = gate();
+  const { it, line } = phone(t, async (ask) => { await held.until; return say(`Remy: ${last(ask.input)}`); });
+  await it.open();
+  const { made } = await it.change({ op: "thread.create", text: "Cancel all calls" });
+  await it.until(() => it.asks.length === 1, "Remy to think");
+  await it.change({ op: "thread.send", thread: made, text: "No wait, leave them, just tell me the time" });
+  held.go();
+  await it.ended(made);
+  assert.deepEqual(it.asks.map((ask) => tools(ask).includes("stop_calls")), [true, false]);
+  assert.equal(line.store.waiting().length, 0);
+});

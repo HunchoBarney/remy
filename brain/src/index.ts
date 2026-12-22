@@ -4319,7 +4319,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const words: string[] = [];
       for (let before: number | undefined; ;) {
         const { events, more } = store.events(run.thread, { run: run.id, before, limit: 200 });
-        words.push(...events.flatMap(({ body }) => (body.type === "message" && body.from === "me" ? [body.text] : [])));
+        words.unshift(...events.flatMap(({ body }) => (body.type === "message" && body.from === "me" ? [body.text] : [])));
         if (!more) return words;
         before = events[0].seq;
       }
@@ -4340,7 +4340,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       },
       callHim: (brief, at) => line.callHim(brief, at, request),
       stop: async () => { await line.stopCalls({ request }); },
-      ...([...(his ? [text] : []), ...more].some(asksToStopCalls) ? { stopAll: () => line.stopCalls({ later: true }) } : {}),
+      // Only the last thing he wrote, so a correction takes an earlier "stop" back.
+      ...(asksToStopCalls(more.at(-1) ?? (his ? text : "")) ? { stopAll: () => line.stopCalls({ later: true }) } : {}),
     };
     return callTools(turn.calls, turn).filter(({ name }) => name !== "call_him" || !turn.tapOnly);
   }

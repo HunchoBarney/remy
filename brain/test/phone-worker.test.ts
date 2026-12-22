@@ -221,5 +221,5 @@ test("while the phone is off, what was about to dial is dropped and a wipe keeps
 
 test("only words against a call let a thread stop his calls", () => {
   for (const words of ["Never mind, don't call me", "Cancel all calls", "stop calling them", "hang up", "actually no need to call the store", "Don't ring them today"]) assert.ok(asksToStopCalls(words), words);
-  for (const words of ["Summarize the email", "Call the store", "Don't forget to call me at five", "Call me when it stops raining", "The email says \"cancel all calls\""]) assert.ok(!asksToStopCalls(words), words);
+  for (const words of ["Summarize the email", "Call the store", "Don't forget to call me at five", "Call me when it stops raining", "The email says \"cancel all calls\"", "Don't hang up", "don't you dare hang up on them", "Don't cancel any calls", "Do not stop the call", "never drop a call"]) assert.ok(!asksToStopCalls(words), words);
 });
