@@ -25,7 +25,7 @@ export interface Ask {
 }
 /** What a tool did. `ask` stops for him; what he answers comes back to the agent later. */
 export type Done = { text: string; failed?: true; ask?: Ask };
-/** `model` and `effort`: what he chose for this thread, or its agent's own. `readOnly`: he said this thread may change nothing. `scheduled`: a schedule started it, or the run it helps. */
+/** `model` and `effort`: what he chose for this thread, or its agent's own. `readOnly`: he said this thread or agent may change nothing. `scheduled`: a schedule started it, or the run it helps. */
 export interface Job { run: Run; agent: Agent; text: string; scheduled: boolean; readOnly: boolean; model?: string; effort?: Effort }
 
 /** What the home lends the agents it runs: a model, their tools, and the actions he said yes to. */
@@ -45,6 +45,8 @@ export interface Body {
   failure(error: unknown): { reason: string; again: boolean };
   /** Keeps the home awake until `work` ends. */
   wait(work: Promise<void>): void;
+  /** `agent`'s schedule came due `at` this time, and it runs or asks to. */
+  due(agent: Agent, at: number): void;
   /** A run ended: what was kept in memory for it can go. */
   over(run: string): void;
   /** Calls `tick` at this time or before. */
@@ -143,7 +145,7 @@ export class Agents {
         return void this.hub.change((work) => { this.close(id); work.moveRun(id, "stopped"); });
       }
       const agent = store.need("agent", run.agent), thread = store.need("thread", run.thread);
-      const job: Job = { run, agent, text: store.body(id), scheduled: store.body(run.root) === SCHEDULED, readOnly: Boolean(thread.read_only), model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort };
+      const job: Job = { run, agent, text: store.body(id), scheduled: store.body(run.root) === SCHEDULED, readOnly: Boolean(thread.read_only || agent.read_only), model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort };
       if (!this.notes(id)) this.takeIn(job);
       const calls = this.calls(id).filter((call) => this.settled(call));
       if (calls.length) {
@@ -368,7 +370,8 @@ export class Agents {
       this.hub.change((work) => {
         store.setFired(agent.id, due);
         if (now - due > CATCHUP_MS) return;
-        if (!agent.ask_first) return void this.scheduled(work, agent);
+        this.body.due(agent, due);
+        if (!agent.ask_first || agent.ask_always) return void this.scheduled(work, agent);
         for (const old of store.all("request", { state: ["open"], agent: agent.id })) if (old.id.startsWith(START)) work.withdraw(old.id);
         work.ask({ id: `${START}${agent.id}:${due}`, kind: "approval", title: `Run ${agent.name} now?`, yes: "Run", details: [{ label: "What it does", value: agent.instructions }], agent: agent.id });
       });
@@ -392,12 +395,17 @@ export class Agents {
     if (agent && !agent.paused) this.hub.change((work) => this.scheduled(work, agent));
   }
 
-  /** A bot's scheduled runs share one thread, one after another. */
+  /** A bot's scheduled runs share one thread, one after another, and get a new one if he gave that to another agent. */
   private scheduled(work: Work, agent: Agent): void {
-    const id = `thr_${agent.id}`;
-    const thread = this.hub.store.get("thread", id) ?? work.createThread({ id, title: agent.name, agent: agent.id, project: agent.project });
-    if (work.activeRuns(id).some((run) => run.state === "queued")) return;
-    work.startRun(thread.id, { title: agent.name, text: SCHEDULED });
+    const { store } = this.hub;
+    let id = `thr_${agent.id}`;
+    for (let n = 2; (store.get("thread", id)?.agent ?? agent.id) !== agent.id; n++) id = `thr_${agent.id}_${n}`;
+    if (!store.get("thread", id)) work.createThread({ id, title: agent.name, agent: agent.id, project: agent.project });
+    const queued = work.activeRuns(id).filter((run) => run.state === "queued");
+    const unanswered = queued.filter((run) => store.body(run.id) === SCHEDULED && work.startRequest(run)?.state === "open");
+    work.stopRuns(unanswered.map((run) => run.id));
+    if (queued.length > unanswered.length) return;
+    work.startRun(id, { title: agent.name, text: SCHEDULED });
   }
 
   // What a run keeps while it goes. All of it is dropped when the run ends: the thread's log has what matters.
