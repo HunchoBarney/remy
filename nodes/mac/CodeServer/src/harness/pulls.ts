@@ -281,7 +281,7 @@ export class GitHub {
     }
     const said: CommentNode[] = [];
     const threads: Conversation["reviewThreads"]["nodes"] = [];
-    let before: { comments?: string | null; reviews?: string | null; threads?: string | null } = {};
+    let before: Partial<Record<"comments" | "reviews" | "threads", string | null | undefined>> = {};
     for (let page = 0; page < MAX_PAGES; page++) {
       const { pullRequest } = await this.query<{ pullRequest: Conversation | null }>(COMMENTS, { number, ...before });
       if (!pullRequest) break;
