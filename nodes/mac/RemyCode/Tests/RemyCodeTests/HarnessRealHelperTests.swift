@@ -239,3 +239,26 @@ func stopEverythingReachesTheAgentARealTaskStarted() async throws {
     #expect(await sessions.snapshot.thread(agent.id)?.steps.contains { $0.kind == .assistant } == true)
     #expect(await sessions.close())
 }
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func hisOwnTestCommandRunsOnTheRealHelperAndEndsWithIt() async throws {
+    let trial = try await RealTrial(), sessions = trial.sessions
+    let id = try await trial.start("Begin.")
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .completed }
+    try await sessions.run(["type": "saveSetup", "folderId": trial.folder, "test": "echo all good"])
+    try await sessions.run(["type": "test", "threadId": id, "scope": "affected"])
+    try await sessions.until(seconds: 60) { $0.thread(id)?.tests?.state == .passed }
+    let passed = try #require(await sessions.snapshot.thread(id)?.tests)
+    #expect(passed.output?.contains("all good") == true && passed.command == "echo all good" && passed.why?.isEmpty == false)
+
+    try await sessions.run(["type": "saveSetup", "folderId": trial.folder, "test": "echo begun; sleep 60"])
+    try await sessions.run(["type": "test", "threadId": id, "scope": "all"])
+    try await sessions.until(seconds: 60) { $0.thread(id)?.tests?.output?.contains("begun") == true }
+    _ = await sessions.current?.ended()
+    try await sessions.until(seconds: 60) { $0.thread(id)?.tests?.state == .stopped }
+    try await sessions.run(["type": "wake"])
+    try await sessions.until(seconds: 60) { $0.thread(id)?.tests?.why?.isEmpty == false }
+    #expect(await sessions.snapshot.thread(id)?.tests?.state == .stopped)
+    try await sessions.run(["type": "saveSetup", "folderId": trial.folder])
+    #expect(await sessions.close())
+}
