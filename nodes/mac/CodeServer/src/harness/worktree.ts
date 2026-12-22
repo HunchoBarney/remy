@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { Git, GitError, claimOf, claimWorktree, copyIndex, isLinked, isLocked, isWorktree, real, zeroSplit } from "./git.ts";
+import { Git, GitError, claimOf, claimWorktree, copyIndex, isBare, isLinked, isLocked, isWorktree, real, zeroSplit } from "./git.ts";
 import { currentBranch, refuse, type Ignores } from "./projects.ts";
 
 const MAX_UNCOMMITTED_BYTES = 500 * 1024 * 1024;
@@ -331,7 +331,8 @@ export const undoWorktree = async (git: Git, input: Place & { threadId: string; 
   try {
     if (!(await untouched(git, input))) return false;
     if (isLinked(input)) {
-      if (!isWorktree(input) || isLocked(input)) return false;
+      // An earlier helper can have ended right before it noted whose this is.
+      if (!(isWorktree(input) || isBare(input)) || isLocked(input)) return false;
       await git.run(input.commonDir, [...shared, "worktree", "remove", "--force", "--", input.path], { timeoutMs: 300_000 });
     } else {
       if (existsSync(input.path)) rmdirSync(input.path);

@@ -236,17 +236,20 @@ export const isAlive = (pid) => {
   }
 };
 
+/** A fake codex may still be writing the last line. */
+const codexLines = (log) => readFileSync(log, "utf8").split("\n").slice(0, -1).filter(Boolean).map((line) => JSON.parse(line));
+
 /** Pids of every fake codex the run started, from its own trace. */
 export const codexPids = (scratch) => {
   const log = join(scratch.root, "codex.ndjson");
   if (!existsSync(log)) return [];
-  return [...new Set(readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line).pid))];
+  return [...new Set(codexLines(log).map(({ pid }) => pid))];
 };
 
 export const codexFrames = (scratch) => {
   const log = join(scratch.root, "codex.ndjson");
   if (!existsSync(log)) return [];
-  return readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  return codexLines(log);
 };
 
 /**
