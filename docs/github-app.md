@@ -81,12 +81,23 @@ again, the feed reads reviews again, and access is checked with GitHub again.
 
 **Disconnect.** Remy stops at once, then revokes the whole authorization at GitHub.
 
-**When GitHub doesn't confirm.** A revocation is finished when GitHub answers 204, or when the token no longer works there.
-GitHub also refuses with 422 when it's asked too often and with 401 when the app's secret was changed, so after any other
-answer the brain asks `GET /user` with the token: only a 401 there, before the token was due to expire, means it's gone.
-Until then the home keeps trying, at least every 6 hours, and `detail` says GitHub hasn't confirmed it. He can end it himself in GitHub's settings under
-Applications, Authorized GitHub Apps. If the app's secret was changed, the brain stops 8 hours after the access expired,
-when nothing made from that sign-in can still work.
+**When GitHub doesn't confirm.** Signing out is finished when GitHub answers 204, or when neither the access token nor the
+refresh token works any more. Any other answer, or none, proves nothing: GitHub also refuses with 422 when it's asked too
+often and with 401 when the app's secret was changed. Until then the home keeps trying, at least every 6 hours, and
+`detail` says GitHub hasn't confirmed it. A new sign-in waits meanwhile. He can end it himself in GitHub's settings under
+Applications, Authorized GitHub Apps.
+
+Sometimes Remy has nothing left to send: GitHub renewed the sign-in, or made it, and its answer was lost, or the app's
+secret was changed and the access ran out. GitHub may still count Remy as signed in, so `detail` asks him to remove it
+there. That lasts until one of these:
+
+- GitHub's `github_app_authorization` webhook says he removed it.
+- He signs in to the same app again and signs out, which GitHub confirms for both.
+- He says he removed it: `github.disconnect` with `removed: true`.
+- 184 days pass, when GitHub's own limits have ended every token from it.
+
+A new sign-in doesn't wait for this, since Remy won't send anything that could end it. The home can't be wiped while
+anything is owed.
 
 **Storage.** What GitHub hands over is sealed with AES-256-GCM under `GITHUB_APP_KEY` in the owner's home. State names,
 the login and expiry times are readable. Links, states and browser cookies are kept only as hashes.
@@ -100,7 +111,7 @@ the socket is one of the owner's Macs that proved its device key. Without `githu
 |---|---|
 | `github.status {id}` | `github {id, state, login?, detail?, app?: {name, url}, repositories?: "all"\|"selected", manage_url?}` |
 | `github.connect {id}` | `github.connect {id, url}`, or `{id, error, detail}` |
-| `github.disconnect {id}` | `github {id, state: "signed_out", detail?}` |
+| `github.disconnect {id, removed?}` | `github {id, state: "signed_out", detail?}` |
 | `github.token {id, repository, host?, needs?, refused?}` | `github.token {id, host, repository, token, expires_at, login}`, or `{id, host, repository, error, detail, retry_after?}` |
 
 The brain also sends, without an `id`:

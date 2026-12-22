@@ -17,7 +17,9 @@ export interface GitHubStatus { state: GitHubState; login?: string; detail?: str
 export interface GitHubChange { repository: string; pull_request?: number; head?: string; kind: "pullRequest" | "checks" | "review" | "comment"; at: number }
 export type TokenRefusal = Exclude<GitHubState, "connected"> | "no_access" | "needs_permission" | "rate_limited" | "invalid";
 export type GitHubMessage =
-  | { type: "github.status" | "github.connect" | "github.disconnect"; id: string }
+  | { type: "github.status" | "github.connect"; id: string }
+  /** `removed`: he says he removed Remy in GitHub's settings, which ends what Remy can't check itself. */
+  | { type: "github.disconnect"; id: string; removed?: unknown }
   | { type: "github.token"; id: string; repository?: unknown; host?: unknown; needs?: unknown; refused?: unknown };
 /** The Mac asking: its install, and whether it's still signed in to this home. */
 export interface Asker { node: string; live(): boolean }
@@ -80,8 +82,8 @@ const AUDIT_KEPT = 500;
 const DELIVERIES_MS = 4 * DAY;
 /** How soon a token whose Mac left is tried again when it can't be read. */
 const GONE_RETRY_MS = 5 * MINUTE;
-/** GitHub's own limit on a token. */
-const TOKEN_MS = 8 * HOUR;
+/** GitHub's own limits on a token, and on a refresh token nobody uses. */
+const TOKEN_MS = 8 * HOUR, REFRESH_MS = 184 * DAY;
 const REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/(?!\.{1,2}$)[\w.-]{1,100}$/;
 const PAGES = 30;
 
@@ -101,8 +103,12 @@ export const DETAILS: Record<Exclude<GitHubState, "connected"> | "no_access" | "
 const LOST = "GitHub's answer got lost while Remy renewed your sign-in. Sign in again.";
 const WRONG_KEY = "Remy's server can't read its saved GitHub sign-in: its GitHub key changed. Connect GitHub again.";
 const UNCONFIRMED = "Remy stopped using GitHub, but GitHub hasn't confirmed it yet. Remy will keep trying, or you can remove it in GitHub's settings, under Applications.";
+const CANT_CHECK = "GitHub hasn't confirmed that Remy is signed out, and Remy can't finish it from here. Remove Remy in GitHub's settings, under Applications.";
 const STILL_OWED = "Try again in a minute. If it keeps happening, remove Remy in GitHub's settings, under Applications.";
 const NO_KEY = "Remy's server needs its GitHub key before you can connect.";
+
+/** The app a sign-in was made through, and the account that owns it. */
+interface Credentials { id: string; secret: string; webhook: string; owner: number }
 
 /** A sign-in that isn't there, or ended. */
 class SignedOut extends Error {
@@ -122,6 +128,8 @@ export class GitHubApp {
   /** Changes when he disconnects or a sign-in is being revoked, so one still on its way in is dropped. */
   private cancelled = 0;
   private sweeping?: Promise<void>;
+  /** The status last pushed. */
+  private told?: string;
   private readonly minting = new Map<string, Promise<Record<string, unknown>>>();
 
   constructor(private readonly deps: GitHubDeps) {
@@ -131,12 +139,14 @@ export class GitHubApp {
     this.sql.exec("CREATE TABLE IF NOT EXISTS github_state (name TEXT PRIMARY KEY, sealed TEXT NOT NULL, open TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS github_flows (id TEXT PRIMARY KEY, step TEXT NOT NULL, browser TEXT, verifier TEXT, expires INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS github_tokens (id TEXT PRIMARY KEY, node TEXT NOT NULL, ask TEXT NOT NULL, sealed TEXT NOT NULL, expires INTEGER NOT NULL, stale INTEGER NOT NULL DEFAULT 0)");
-    try {
-      this.sql.exec("ALTER TABLE github_tokens ADD COLUMN gone INTEGER NOT NULL DEFAULT 0");
-    } catch (error) {
-      if (!/duplicate column/i.test(String(error))) throw error;
-    }
     this.sql.exec("CREATE TABLE IF NOT EXISTS github_revoke (id TEXT PRIMARY KEY, kind TEXT NOT NULL, app TEXT NOT NULL, sealed TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next INTEGER NOT NULL)");
+    for (const column of ["github_tokens ADD COLUMN gone", "github_revoke ADD COLUMN user", "github_revoke ADD COLUMN sent", "github_revoke ADD COLUMN lost"]) {
+      try {
+        this.sql.exec(`ALTER TABLE ${column} INTEGER NOT NULL DEFAULT 0`);
+      } catch (error) {
+        if (!/duplicate column/i.test(String(error))) throw error;
+      }
+    }
     this.sql.exec("CREATE TABLE IF NOT EXISTS github_audit (n INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, who TEXT NOT NULL, what TEXT NOT NULL, repository TEXT, outcome TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS github_deliveries (id TEXT PRIMARY KEY, signature TEXT UNIQUE NOT NULL, at INTEGER NOT NULL)");
   }
@@ -146,10 +156,10 @@ export class GitHubApp {
   status(): GitHubStatus {
     if (!this.vault.ready || this.vault.wrong) return { state: "unavailable", detail: this.vault.ready ? WRONG_KEY : NO_KEY };
     const app = this.app();
-    if (!app || app.gone) return { state: "needs_app", detail: this.unconfirmed() ? UNCONFIRMED : DETAILS.needs_app };
+    if (!app || app.gone) return { state: "needs_app", detail: this.unconfirmed() ?? DETAILS.needs_app };
     const grant = this.grant();
     const about = { app: { name: app.name, url: app.url } };
-    if (!grant) return { state: "signed_out", detail: this.unconfirmed() ? UNCONFIRMED : DETAILS.signed_out, ...about };
+    if (!grant) return { state: "signed_out", detail: this.unconfirmed() ?? DETAILS.signed_out, ...about };
     const state = this.stateOf(grant);
     const usable = grant.installations.filter(({ suspended }) => !suspended);
     return {
@@ -160,9 +170,20 @@ export class GitHubApp {
     };
   }
 
-  /** Whether GitHub was asked to end a sign-in and hasn't confirmed it. */
-  private unconfirmed(): boolean {
-    return this.sql.exec("SELECT 1 FROM github_revoke WHERE kind = 'grant' AND tries > 0").toArray().length > 0;
+  /** What to say while a sign-in GitHub hasn't confirmed ended is still owed. */
+  private unconfirmed(): string | undefined {
+    const lost = this.sql.exec("SELECT MIN(lost) AS lost FROM github_revoke WHERE kind = 'grant'").toArray()[0]?.lost;
+    return typeof lost === "number" ? (lost ? CANT_CHECK : UNCONFIRMED) : undefined;
+  }
+
+  private changed(status = this.status()): void {
+    this.told = JSON.stringify(status);
+    this.deps.changed(status);
+  }
+
+  /** Pushes the status unless it's the one pushed last. */
+  private tell(): void {
+    if (JSON.stringify(this.status()) !== this.told) this.changed();
   }
 
   private stateOf(grant: GrantOpen): GitHubState {
@@ -196,15 +217,15 @@ export class GitHubApp {
     const before = JSON.stringify(this.status());
     this.sql.exec("UPDATE github_state SET sealed = ?, open = ? WHERE name = 'grant'", sealed ?? row.sealed, JSON.stringify({ ...row.open, ...change }));
     const status = this.status();
-    if (JSON.stringify(status) !== before) this.deps.changed(status);
+    if (JSON.stringify(status) !== before) this.changed(status);
     return true;
   }
 
-  private async credentials(gone = false): Promise<{ id: string; secret: string; webhook: string }> {
+  private async credentials(gone = false): Promise<Credentials> {
     const row = this.read<AppOpen>("app");
     if (!row || (row.open.gone && !gone)) throw new SignedOut("no app");
     const { clientSecret, webhookSecret } = await this.vault.open<AppSealed>("app", row.sealed);
-    return { id: row.open.clientId, secret: clientSecret, webhook: webhookSecret };
+    return { id: row.open.clientId, secret: clientSecret, webhook: webhookSecret, owner: row.open.owner.id };
   }
 
   private call(method: string, url: string, call?: GitHubCall): Promise<GitHubReply> {
@@ -220,7 +241,7 @@ export class GitHubApp {
     if (!row || row.open.gone) return;
     this.sql.exec("UPDATE github_state SET open = ? WHERE name = 'app'", JSON.stringify({ ...row.open, gone: true }));
     this.note("remy", "app", undefined, "gone");
-    this.deps.changed(this.status());
+    this.changed();
   }
 
   private note(who: string, what: string, repository: string | undefined, outcome: string): void {
@@ -291,11 +312,11 @@ export class GitHubApp {
     return { go: grant.installations[0].url };
   }
 
-  /** Whether an earlier sign-out is still owed at GitHub, tried again now. It would end a new sign-in too, so that waits for it. */
+  /** Whether an earlier sign-out is still owed at GitHub, tried again now. It would end a new sign-in too, so that waits for it, unless Remy has nothing left to send. */
   private async owing(app: AppOpen): Promise<boolean> {
-    const owed = () => this.sql.exec("SELECT 1 FROM github_revoke WHERE kind = 'grant' AND app = ?", app.clientId).toArray().length > 0;
+    const owed = () => this.sql.exec("SELECT 1 FROM github_revoke WHERE kind = 'grant' AND app = ? AND lost = 0", app.clientId).toArray().length > 0;
     if (!owed()) return false;
-    this.sql.exec("UPDATE github_revoke SET next = ? WHERE kind = 'grant' AND app = ?", this.now(), app.clientId);
+    this.sql.exec("UPDATE github_revoke SET next = ? WHERE kind = 'grant' AND app = ? AND lost = 0", this.now(), app.clientId);
     await this.sweep();
     return owed();
   }
@@ -332,12 +353,19 @@ export class GitHubApp {
     }
     const open: AppOpen = { id: made.id, slug: made.slug, name: made.name, clientId: made.client_id, url: `${GITHUB_WEB}/settings/apps/${encodeURIComponent(made.slug)}`, owner: { id: made.owner.id, login: made.owner.login } };
     const sealed = await this.vault.seal("app", { clientSecret: made.client_secret, webhookSecret: made.webhook_secret } satisfies AppSealed);
-    this.sql.exec("DELETE FROM github_state WHERE name != 'used'");
-    this.sql.exec("DELETE FROM github_tokens");
-    this.vault.wrong = false;
-    this.sql.exec("INSERT INTO github_state (name, sealed, open) VALUES ('app', ?, ?)", sealed, JSON.stringify(open));
-    this.note("remy", "app", undefined, "created");
-    this.deps.changed(this.status());
+    const replace = () => {
+      this.sql.exec("DELETE FROM github_state WHERE name != 'used'");
+      this.sql.exec("DELETE FROM github_tokens");
+      this.vault.wrong = false;
+      this.sql.exec("INSERT INTO github_state (name, sealed, open) VALUES ('app', ?, ?)", sealed, JSON.stringify(open));
+      this.note("remy", "app", undefined, "created");
+    };
+    if (await this.credentials(true).then(() => true, () => false)) await this.release(replace);
+    else {
+      if (existing && this.grant()) this.oweLost(existing.clientId, existing.owner.id);
+      replace();
+    }
+    this.changed();
     if (cancelled !== this.cancelled) return this.stopped();
     return this.authorize(open, browser!);
   }
@@ -358,37 +386,47 @@ export class GitHubApp {
     if (query.error || !query.code) return this.again("You didn't allow it, so nothing changed.");
     const app = this.app();
     if (!app || app.gone) return this.again("Remy's GitHub app is gone.");
-    const { id, secret: clientSecret } = await this.credentials();
+    const credentials = await this.credentials();
     if (await this.owing(app)) return this.again("GitHub hasn't finished signing Remy out.", STILL_OWED);
     if (cancelled !== this.cancelled) return this.stopped();
+    const accountedFor = this.oweLost(app.clientId, app.owner.id);
     const reply = await this.call("POST", `${GITHUB_WEB}/login/oauth/access_token`, { body: {
-      client_id: id, client_secret: clientSecret, code: query.code, redirect_uri: `${this.deps.base}/v1/github/callback`, code_verifier: flow.verifier,
-    } }).catch(() => undefined);
+      client_id: credentials.id, client_secret: credentials.secret, code: query.code, redirect_uri: `${this.deps.base}/v1/github/callback`, code_verifier: flow.verifier,
+    } }).catch((error) => {
+      if (error instanceof GitHubError && !error.lost) accountedFor();
+      return undefined;
+    });
     if (reply?.data?.error === "incorrect_client_credentials") this.appGone();
     const tokens = this.tokens(reply);
     if (!tokens) {
+      if (reply?.data?.error) accountedFor();
       this.note("remy", "sign_in", undefined, "failed");
       return this.again("GitHub didn't finish the sign-in.");
     }
     const who = await this.call("GET", `${GITHUB_API}/user`, { token: tokens.sealed.access }).catch(() => undefined);
     if (who?.data?.id !== app.owner.id) {
-      await this.discard("grant", { ...tokens.sealed, accessExpires: tokens.accessExpires, clientId: id, clientSecret });
+      await this.discard("grant", credentials, tokens, Number.isSafeInteger(who?.data?.id) ? who!.data.id : 0);
+      accountedFor();
       this.note("remy", "sign_in", undefined, who?.status === 200 ? "other_account" : "failed");
       return who?.status === 200 ? this.again("That's a different GitHub account.", `Sign in to GitHub as ${app.owner.login}, who created Remy's app.`) : this.again("GitHub didn't finish the sign-in.");
     }
     const generation = crypto.randomUUID();
     const sealed = await this.vault.seal("grant", tokens.sealed);
     if (cancelled !== this.cancelled) {
-      await this.discard(this.grant() ? "token" : "grant", { ...tokens.sealed, accessExpires: tokens.accessExpires, clientId: id, clientSecret });
+      await this.discard(this.grant() ? "token" : "grant", credentials, tokens);
+      accountedFor();
       this.note("remy", "sign_in", undefined, "cancelled");
       return this.stopped();
     }
     const open: GrantOpen = { generation, login: String(who.data.login), accessExpires: tokens.accessExpires, refreshExpires: tokens.refreshExpires, installations: [], suspended: [], checked: 0 };
+    const before = this.grant();
+    if (before && (!before.ended || before.lost)) this.oweLost(app.clientId, app.owner.id);
     this.sql.exec("INSERT OR REPLACE INTO github_state (name, sealed, open) VALUES ('grant', ?, ?)", sealed, JSON.stringify(open));
+    accountedFor();
     this.sql.exec("UPDATE github_tokens SET stale = 1");
     this.note("remy", "sign_in", undefined, "ok");
     await this.check(0).catch(() => {});
-    this.deps.changed(this.status());
+    this.changed();
     if (this.status().state === "needs_install") return { go: await this.installUrl(app, browser!) };
     return this.done();
   }
@@ -445,19 +483,19 @@ export class GitHubApp {
     const refused = reply.data?.error;
     if (refused === "bad_refresh_token") {
       const late = this.now() >= row.open.refreshExpires;
-      this.end(generation, late || refreshSent !== undefined ? "expired" : "revoked", !late && refreshSent !== undefined);
+      this.end(generation, late || refreshSent !== undefined ? "expired" : "revoked", refreshSent !== undefined);
       throw new SignedOut("signed out");
     }
     if (refused) {
       if (refused === "incorrect_client_credentials") this.appGone();
-      this.patch(generation, { refreshSent: undefined });
+      this.patch(generation, { refreshSent });
       throw refused === "incorrect_client_credentials" ? new SignedOut("no app") : new GitHubError(400, "/login/oauth/access_token");
     }
     const next = this.tokens(reply);
     if (!next) throw new GitHubError(reply.status === 200 ? 408 : reply.status, "/login/oauth/access_token", undefined, true);
     const sealed = await this.vault.seal("grant", next.sealed);
     if (!this.patch(generation, { accessExpires: next.accessExpires, refreshExpires: next.refreshExpires, refreshSent: undefined }, sealed)) {
-      await this.discard(this.grant() ? "token" : "grant", { ...next.sealed, accessExpires: next.accessExpires, clientId: app.id, clientSecret: app.secret });
+      await this.discard(this.grant() ? "token" : "grant", app, next);
       throw new SignedOut("signed out");
     }
     this.sql.exec("UPDATE github_tokens SET stale = 1");
@@ -468,10 +506,10 @@ export class GitHubApp {
     return this.call("POST", `${GITHUB_WEB}/login/oauth/access_token`, { body: { client_id: app.id, client_secret: app.secret, grant_type: "refresh_token", refresh_token: refresh } });
   }
 
-  /** The sign-in stopped working: its dead tokens go, and he's told why and what to do. */
+  /** The sign-in stopped working: its tokens aren't handed out again, and he's told why and what to do. */
   private end(generation: string, ended: "expired" | "revoked", lost = false): void {
     if (!this.patch(generation, { ended, ...(lost ? { lost: true as const } : {}), refreshSent: undefined }, "")) return;
-    this.sql.exec("DELETE FROM github_tokens");
+    this.sql.exec("UPDATE github_tokens SET stale = 1");
     this.note("remy", "sign_in", undefined, lost ? "reply_lost" : ended);
   }
 
@@ -486,7 +524,12 @@ export class GitHubApp {
     const held = await this.vault.open<GrantSealed>("grant", current.sealed);
     const again = await this.call(method, url, { ...call, token: held.access === token ? await this.refresh() : held.access });
     if (again.status === 401) {
-      this.end(current.open.generation, "revoked");
+      const { generation } = current.open;
+      if (this.grant()?.generation === generation) {
+        this.cancelled++;
+        await this.release(() => this.end(generation, "revoked"), generation);
+      }
+      this.deps.defer?.(this.sweep());
       throw new SignedOut("signed out");
     }
     return again;
@@ -527,36 +570,53 @@ export class GitHubApp {
   // Signing out
 
   /** Remy stops using GitHub now, whatever GitHub says; the sign-in and every token made from it are revoked there, and tried again until they are. */
-  async disconnect(): Promise<GitHubStatus> {
+  async disconnect(removed = false): Promise<GitHubStatus> {
     this.cancelled++;
-    const row = this.read<GrantOpen>("grant");
-    const app = this.app();
-    if (row && !row.open.ended && app) {
-      const [held, { id, secret: clientSecret }] = await Promise.all([this.vault.open<GrantSealed>("grant", row.sealed), this.credentials(true)]);
-      const current = this.read<GrantOpen>("grant");
-      if (current?.sealed !== row.sealed) return this.disconnect();
-      const sealed = await this.vault.seal("revoke", { ...held, accessExpires: row.open.accessExpires, clientId: id, clientSecret } satisfies RevokeSealed);
-      if (this.read<GrantOpen>("grant")?.sealed !== row.sealed) return this.disconnect();
-      this.owe("grant", id, sealed);
-    }
-    this.sql.exec("DELETE FROM github_state WHERE name = 'grant'");
-    this.sql.exec("DELETE FROM github_tokens");
-    this.sql.exec("DELETE FROM github_flows");
-    if (row) {
-      this.note("remy", "sign_out", undefined, "ok");
-      this.deps.changed(this.status());
-    }
+    const row = this.grant();
+    await this.release(() => {
+      if (this.grant()?.ended) this.sql.exec("UPDATE github_tokens SET gone = ? WHERE gone = 0", this.now());
+      else this.sql.exec("DELETE FROM github_tokens");
+      this.sql.exec("DELETE FROM github_state WHERE name = 'grant'");
+      this.sql.exec("DELETE FROM github_flows");
+    });
+    if (row) this.note("remy", "sign_out", undefined, "ok");
     await this.sweep();
+    if (removed && this.sql.exec("DELETE FROM github_revoke WHERE lost = 1 RETURNING id").toArray().length) this.note("remy", "revoke_grant", undefined, "removed_by_him");
+    if (row || removed) this.tell();
     return this.status();
   }
 
-  private owe(kind: "grant" | "token", app: string, sealed: string): void {
-    if (kind === "grant") this.cancelled++;
-    this.sql.exec("INSERT INTO github_revoke (id, kind, app, sealed, next) VALUES (?, ?, ?, ?, ?)", crypto.randomUUID(), kind, app, sealed, this.now());
+  /** Puts the sign-in with what's owed at GitHub and does `after` in the same step. */
+  private async release(after: () => void, generation?: string): Promise<void> {
+    const row = this.read<GrantOpen>("grant");
+    const app = this.app();
+    if (generation && row?.open.generation !== generation) return;
+    if (row && !row.open.ended && app) {
+      const [held, credentials] = await Promise.all([this.vault.open<GrantSealed>("grant", row.sealed), this.credentials(true)]);
+      const sealed = await this.vault.seal("revoke", { ...held, accessExpires: row.open.accessExpires, clientId: credentials.id, clientSecret: credentials.secret } satisfies RevokeSealed);
+      const current = this.read<GrantOpen>("grant");
+      if (current?.sealed !== row.sealed) return this.release(after, generation);
+      this.owe("grant", credentials, sealed, credentials.owner, current.open.refreshSent);
+    } else if (row?.open.lost && app) this.oweLost(app.clientId, app.owner.id);
+    after();
   }
 
-  private async discard(kind: "grant" | "token", what: RevokeSealed): Promise<void> {
-    this.owe(kind, what.clientId, await this.vault.seal("revoke", what));
+  /** `sent`: when a renewal of it went out whose answer never came. */
+  private owe(kind: "grant" | "token", app: Credentials, sealed: string, user = app.owner, sent = 0): void {
+    this.sql.exec("INSERT INTO github_revoke (id, kind, app, sealed, next, user, sent) VALUES (?, ?, ?, ?, ?, ?, ?)", crypto.randomUUID(), kind, app.id, sealed, this.now(), user, sent);
+  }
+
+  /** GitHub may have made a sign-in whose tokens never got here. Remy can't end it, so it stays owed until GitHub says it's over or its tokens run out. What it returns takes that back. */
+  private oweLost(app: string, user: number): () => void {
+    const id = crypto.randomUUID();
+    this.sql.exec("INSERT INTO github_revoke (id, kind, app, sealed, next, user, lost) VALUES (?, 'grant', ?, '', ?, ?, 1)", id, app, this.now() + REFRESH_MS, user);
+    this.deps.schedule?.();
+    return () => { this.sql.exec("DELETE FROM github_revoke WHERE id = ?", id); };
+  }
+
+  private async discard(kind: "grant" | "token", app: Credentials, { sealed, accessExpires }: { sealed: { access: string; refresh?: string }; accessExpires: number }, user?: number): Promise<void> {
+    if (kind === "grant") this.cancelled++;
+    this.owe(kind, app, await this.vault.seal("revoke", { ...sealed, accessExpires, clientId: app.id, clientSecret: app.secret } satisfies RevokeSealed), user);
     await this.sweep();
   }
 
@@ -577,7 +637,7 @@ export class GitHubApp {
       try {
         const [app, access] = await Promise.all([this.credentials(true), this.vault.open<string>(`token:${row.id}`, String(row.sealed))]);
         const sealed = await this.vault.seal("revoke", { access, accessExpires: Number(row.expires), clientId: app.id, clientSecret: app.secret } satisfies RevokeSealed);
-        if (this.sql.exec("DELETE FROM github_tokens WHERE id = ? RETURNING id", String(row.id)).toArray().length) this.owe("token", app.id, sealed);
+        if (this.sql.exec("DELETE FROM github_tokens WHERE id = ? RETURNING id", String(row.id)).toArray().length) this.owe("token", app, sealed);
       } catch (error) {
         console.error(JSON.stringify({ event: "github_revoke_waiting", error: error instanceof Error ? error.name : "error" }));
       }
@@ -601,38 +661,53 @@ export class GitHubApp {
   private async sweepOnce(): Promise<void> {
     for (;;) {
       await this.oweGone();
-      const row = this.sql.exec("SELECT id, kind, sealed, tries FROM github_revoke WHERE next <= ? ORDER BY next LIMIT 1", this.now()).toArray()[0];
+      const row = this.sql.exec("SELECT id, kind, app, user, sealed, tries, sent, lost FROM github_revoke WHERE next <= ? ORDER BY next LIMIT 1", this.now()).toArray()[0];
       if (!row) return;
       const id = String(row.id);
       const tries = Number(row.tries) + 1;
-      const before = JSON.stringify(this.status());
       this.sql.exec("UPDATE github_revoke SET tries = ?, next = ? WHERE id = ?", tries, this.now() + Math.min(6 * HOUR, MINUTE * 2 ** Math.min(tries, 10)), id);
-      const done = await this.revoke(id, row.kind === "grant" ? "grant" : "token", String(row.sealed)).catch(() => false);
-      if (done) this.sql.exec("DELETE FROM github_revoke WHERE id = ?", id);
-      this.note("remy", `revoke_${row.kind}`, undefined, done ? "ok" : "unconfirmed");
-      const status = this.status();
-      if (JSON.stringify(status) !== before) this.deps.changed(status);
+      const outcome = row.lost ? "expired" : await this.revoke(id, row.kind === "grant" ? "grant" : "token", String(row.sealed), Number(row.sent)).catch(() => "unconfirmed" as const);
+      if (outcome === "unknown") this.sql.exec("UPDATE github_revoke SET lost = 1, sealed = '', next = ? WHERE id = ?", this.now() + REFRESH_MS, id);
+      else if (outcome !== "unconfirmed") this.sql.exec("DELETE FROM github_revoke WHERE id = ?", id);
+      if (outcome === "ok" && row.kind === "grant" && row.user) this.sql.exec("DELETE FROM github_revoke WHERE app = ? AND user = ?", String(row.app), Number(row.user));
+      this.note("remy", `revoke_${row.kind}`, undefined, outcome);
+      if (row.kind === "grant") this.tell();
     }
   }
 
-  /** True once GitHub confirms it, or the token no longer works there. A refusal alone (401 for the app's secret, 422 for too many asks) says neither, nor does a token that ran out meanwhile: its refresh token may still work. */
-  private async revoke(id: string, kind: "grant" | "token", sealed: string): Promise<boolean> {
-    let held = await this.vault.open<RevokeSealed>("revoke", sealed);
+  /**
+   * One try at ending what's owed. "ok": GitHub ended it. "dead": neither of its tokens works any more. "unconfirmed": to
+   * be tried again; a refusal (401 for the app's secret, 422 for too many asks) or no answer proves nothing. "unknown":
+   * its tokens are spent, but a renewal whose answer was lost, or the app's secret changing, may have left it signed in.
+   */
+  private async revoke(id: string, kind: "grant" | "token", sealed: string, sent: number): Promise<"ok" | "dead" | "unconfirmed" | "unknown"> {
+    const held = await this.vault.open<RevokeSealed>("revoke", sealed);
     const app = { id: held.clientId, secret: held.clientSecret };
-    if (held.accessExpires <= this.now()) {
-      if (!held.refresh) return true;
-      const reply = await this.renew(app, held.refresh);
-      if (reply.data?.error === "bad_refresh_token") return true;
-      if (reply.data?.error === "incorrect_client_credentials") return held.accessExpires + TOKEN_MS <= this.now();
-      const next = this.tokens(reply);
-      if (!next) return false;
-      held = { ...held, ...next.sealed, accessExpires: next.accessExpires };
-      this.sql.exec("UPDATE github_revoke SET sealed = ? WHERE id = ?", await this.vault.seal("revoke", held), id);
+    const end = async (access: string) => (await this.call("DELETE", `${GITHUB_API}/applications/${encodeURIComponent(app.id)}/${kind}`, { basic: app, body: { access_token: access } })).status === 204;
+    const early = held.accessExpires - this.now() > MINUTE;
+    if (held.accessExpires > this.now()) {
+      if (await end(held.access)) return "ok";
+      if ((await this.call("GET", `${GITHUB_API}/user`, { token: held.access })).status !== 401) return "unconfirmed";
     }
-    const { status } = await this.call("DELETE", `${GITHUB_API}/applications/${encodeURIComponent(app.id)}/${kind}`, { basic: app, body: { access_token: held.access } });
-    if (status === 204) return true;
-    const dead = (await this.call("GET", `${GITHUB_API}/user`, { token: held.access })).status === 401;
-    return dead && held.accessExpires - this.now() > MINUTE;
+    if (!held.refresh) return "dead";
+    const renewing = (at: number) => this.sql.exec("UPDATE github_revoke SET sent = ? WHERE id = ?", at, id);
+    renewing(this.now());
+    const reply = await this.renew(app, held.refresh).catch((error) => {
+      if (error instanceof GitHubError && !error.lost) renewing(sent);
+      throw error;
+    });
+    const refused = reply.data?.error;
+    if (refused === "bad_refresh_token") return sent ? "unknown" : "dead";
+    if (refused === "incorrect_client_credentials") {
+      if (this.app()?.clientId === app.id) this.appGone();
+      return early && !sent ? "dead" : "unknown";
+    }
+    if (refused) renewing(sent);
+    const next = this.tokens(reply);
+    if (!next) return "unconfirmed";
+    const kept = await this.vault.seal("revoke", { ...held, ...next.sealed, accessExpires: next.accessExpires } satisfies RevokeSealed);
+    this.sql.exec("UPDATE github_revoke SET sealed = ?, sent = 0 WHERE id = ?", kept, id);
+    return await end(next.sealed.access) ? "ok" : "unconfirmed";
   }
 
   // Tokens for his Mac
@@ -648,7 +723,7 @@ export class GitHubApp {
         if (!this.vault.ready) return { type, id, error: "unavailable", detail: NO_KEY };
         return { type, id, url: await this.connect() };
       case "github.disconnect":
-        return { type: "github", id, ...(await this.disconnect()) };
+        return { type: "github", id, ...(await this.disconnect(message.removed === true)) };
       case "github.token": {
         const repository = typeof message.repository === "string" ? message.repository.slice(0, 200) : "";
         const reply = await this.token(message, repository, asker);
@@ -730,7 +805,7 @@ export class GitHubApp {
     const said = Date.parse(reply.data.expires_at ?? "");
     const expires = Math.min(Number.isFinite(said) ? said : Infinity, grant?.accessExpires ?? 0);
     if (!grant || grant.generation !== generation) {
-      await this.discard("token", { access: token, accessExpires: Number.isFinite(said) ? said : this.now() + TOKEN_MS, clientId: app.id, clientSecret: app.secret });
+      await this.discard("token", app, { sealed: { access: token }, accessExpires: Number.isFinite(said) ? said : this.now() + TOKEN_MS });
       return this.refuse(asker, repository, "signed_out");
     }
     const id = crypto.randomUUID();
@@ -771,7 +846,7 @@ export class GitHubApp {
    * id. What's in it is a hint: the Mac reads the pull request again, and the home asks GitHub about its own access.
    */
   async event(headers: { event: string | null; delivery: string | null; signature: string | null }, body: string): Promise<number> {
-    const app = this.vault.ready ? await this.credentials().catch(() => undefined) : undefined;
+    const app = this.vault.ready ? await this.credentials(true).catch(() => undefined) : undefined;
     if (!app) return 404;
     if (!(await signedByGitHub(app.webhook, headers.signature, body))) return 401;
     if (!headers.delivery || !/^[\w-]{8,100}$/.test(headers.delivery) || !headers.event) return 400;
@@ -780,12 +855,22 @@ export class GitHubApp {
     this.sql.exec("DELETE FROM github_deliveries WHERE at < ?", this.now() - DELIVERIES_MS);
     if (!this.sql.exec("INSERT INTO github_deliveries (id, signature, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING RETURNING id", headers.delivery, headers.signature, this.now()).toArray().length) return 200;
     if (["installation", "installation_repositories", "github_app_authorization"].includes(headers.event)) {
+      if (headers.event === "github_app_authorization" && data?.action === "revoked") this.removedThere(app.id, data.sender?.id);
       this.accessChanged(headers.event, data);
       return 202;
     }
     const changes = changesIn(headers.event, data, this.now());
     if (changes.length) this.deps.hint?.(changes, headers.event === "pull_request" || headers.event === "pull_request_review");
     return 202;
+  }
+
+  /** He removed Remy in GitHub's settings: that ends what Remy couldn't check, and what it still can is checked now. */
+  private removedThere(app: string, user: unknown): void {
+    if (!Number.isSafeInteger(user)) return;
+    this.sql.exec("DELETE FROM github_revoke WHERE lost = 1 AND app = ? AND user = ?", app, user as number);
+    this.sql.exec("UPDATE github_revoke SET next = ? WHERE lost = 0 AND app = ? AND user = ?", this.now(), app, user as number);
+    this.tell();
+    this.deps.defer?.(this.sweep());
   }
 
   private accessChanged(event: string, data: any): void {
