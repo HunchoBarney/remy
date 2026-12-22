@@ -18,6 +18,7 @@ const after = (changed) => affected(tree(base), tree({ ...base, ...changed })).s
 test("a change runs the checks that read it, and no others", () => {
   assert.deepEqual(after({ "brain/src/index.ts": "2" }), ["brain", "journeys", "test-isolation"])
   assert.deepEqual(after({ "nodes/mac/README.md": "2" }), ["test-isolation"])
+  assert.deepEqual(after({ "brain/test/x.test.ts": "1" }), ["brain", "test-isolation"])
   assert.deepEqual(after({ "vendor/t3code/apps/server/src/x.ts": "2" }), [])
   assert.deepEqual(after({}), [])
 })

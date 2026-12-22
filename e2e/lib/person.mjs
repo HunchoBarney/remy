@@ -1,9 +1,22 @@
 import { createRequire } from "node:module"
 import { existsSync, mkdirSync } from "node:fs"
-import { join } from "node:path"
+import { basename, join } from "node:path"
+import { afterEach } from "node:test"
 import { repo } from "./cloud.mjs"
 
 const CHROMES = [process.env.REMY_RIG_CHROME, "/usr/bin/google-chrome", "/usr/local/bin/google-chrome", "/usr/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+
+const here = new Set()
+/** A journey that fails says what was on screen, because on GitHub nobody can look. */
+if (process.env.NODE_TEST_CONTEXT) afterEach(async (journey) => {
+  if (journey.passed) return
+  for (const me of here) {
+    if (me.page.isClosed()) continue
+    const text = await me.page.locator("body").innerText({ timeout: 3_000 }).catch((error) => "nothing could be read: " + error.message)
+    const picture = await me.shot(basename(process.argv[1], ".test.mjs") + "-failed").catch(() => "no picture")
+    console.log(["On screen when “" + journey.name + "” failed (" + picture + "):", text.trim().replace(/\s*\n\s*/g, " | ").slice(0, 4_000), ...me.errors.map((error) => "Page error: " + error)].join("\n"))
+  }
+})
 
 /** Someone at the Mac: one window with Home in it, and their browser for sign-ins. */
 export async function person(rig, { width = 1080, height = 720, shots = join(repo, "e2e/shots"), dark = false, headless = true } = {}) {
@@ -93,7 +106,8 @@ export async function person(rig, { width = 1080, height = 720, shots = join(rep
       await tab.close()
       return text
     },
-    close: () => browser.close(),
+    close: () => { here.delete(me); return browser.close() },
   }
+  here.add(me)
   return me
 }
