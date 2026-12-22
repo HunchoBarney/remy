@@ -25,7 +25,7 @@ type Halves<T> = Partial<Record<Part, T>>
 export interface Snapshot {
   v: 2
   key: string
-  feed?: { at: number; items: FeedItem[]; mail?: MailRow[]; partial: string[]; checks?: Check[] }
+  feed?: { at: number; items: FeedItem[]; mail?: MailRow[]; more?: true; partial: string[]; checks?: Check[] }
   suggestions?: { at: number; items: Suggestion[]; used: number }
   tasks?: { at: number; parts: Halves<{ lists: TaskList[]; tasks: Task[] }> }
   calendar?: { at: number; from: number; to: number; parts: Halves<{ calendars: CalendarSource[]; events: CalEvent[] }> }

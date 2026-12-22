@@ -71,6 +71,13 @@ const START = "start:";
 const SCHEDULED = "It's time for your scheduled run. Do what your instructions say.";
 const WAITING = "Waiting for its turn";
 
+/** The thread a bot's scheduled runs go in: a new one if he gave the last to another agent. */
+export function scheduleThread(store: CoreStore, agent: string): string {
+  let id = `thr_${agent}`;
+  for (let n = 2; (store.get("thread", id)?.agent ?? agent) !== agent; n++) id = `thr_${agent}_${n}`;
+  return id;
+}
+
 /**
  * Runs Remy and the bots on the Brain. Everything a run needs to go on is in storage after each step, so it survives a
  * closed app and a restarted Brain. A yes and a helper's answer don't hold it up: they come back to it as news.
@@ -400,11 +407,10 @@ export class Agents {
     if (agent && !agent.paused) this.hub.change((work) => this.scheduled(work, agent));
   }
 
-  /** A bot's scheduled runs share one thread, one after another, and get a new one if he gave that to another agent. */
+  /** A bot's scheduled runs share one thread, one after another. */
   private scheduled(work: Work, agent: Agent): void {
     const { store } = this.hub;
-    let id = `thr_${agent.id}`;
-    for (let n = 2; (store.get("thread", id)?.agent ?? agent.id) !== agent.id; n++) id = `thr_${agent.id}_${n}`;
+    const id = scheduleThread(store, agent.id);
     if (!store.get("thread", id)) work.createThread({ id, title: agent.name, agent: agent.id, project: agent.project });
     const queued = work.activeRuns(id).filter((run) => run.state === "queued");
     const unanswered = queued.filter((run) => store.body(run.id) === SCHEDULED && work.startRequest(run)?.state === "open");
