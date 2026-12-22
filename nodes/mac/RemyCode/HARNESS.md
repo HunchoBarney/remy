@@ -15,7 +15,7 @@ Off for everyone. `defaults write <bundle id> code.harness -bool true` turns it 
 
 **GitHub.** `GitHubTokens` is what the app implements with the Brain. A token goes from it to the helper and is not kept, saved or logged here; it must name the host and repository that were asked for. Signing out of GitHub makes the helper forget every token.
 
-When GitHub never confirmed a sign-out and Remy can't check it, `github.unconfirmed` is true, and the page can offer "I removed it on GitHub" (`gitHubRemoved`). Nothing else sends that.
+When GitHub never confirmed a sign-out and Remy can't check it, `github.unconfirmed` is true, and the page can offer "I removed it on GitHub" (`gitHubRemoved`). It sends back the `unconfirmedId` of the warning on screen, which goes to the Brain unchanged, so a warning that took its place meanwhile stays. Nothing else sends that.
 
 **Merging.** `merge` names the pull request (`number` and `url`), base and commit he said yes to. If any of them changed, nothing is merged and the page gets what it is now.
 

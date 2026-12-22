@@ -257,11 +257,16 @@ final class FakeGitHub: GitHubTokens, @unchecked Sendable {
     var requests: [GitHubTokenRequest] { lock.withLock { asked } }
     func status() async -> GitHubAccount { GitHubAccount(state: .connected, login: "sam") }
     func connect() async throws -> URL { URL(string: "https://github.com/login")! }
-    private var removed = 0
-    var removals: Int { lock.withLock { removed } }
-    func removed() async throws -> GitHubAccount {
-        lock.withLock { removed += 1 }
-        return GitHubAccount(state: .signedOut)
+    private var removed: [String] = []
+    var removals: [String] { lock.withLock { removed } }
+    /// The warning the Brain has now.
+    var owed: String?
+    func removed(_ unconfirmedId: String) async throws -> GitHubAccount {
+        lock.withLock {
+            removed.append(unconfirmedId)
+            if unconfirmedId == owed { owed = nil }
+            return GitHubAccount(state: .signedOut, unconfirmedId: owed)
+        }
     }
     func token(for request: GitHubTokenRequest) async throws -> GitHubToken {
         lock.withLock { asked.append(request) }

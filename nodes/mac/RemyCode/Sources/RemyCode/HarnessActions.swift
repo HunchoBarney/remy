@@ -190,7 +190,7 @@ extension HarnessSessions {
             snapshot.folders.removeAll { $0.id == id }
             try await add(path)
         case .connectGitHub: try await connectGitHub()
-        case .gitHubRemoved: try await gitHubRemoved()
+        case .gitHubRemoved(let warning): try await gitHubRemoved(warning)
         case .terminalOpen(let id, let cols, let rows, let terminal):
             let thread = try helperId(id)
             if let terminal, try task(id).terminals?.contains(where: { $0.id == terminal }) != true { throw CodeError.stale }

@@ -134,10 +134,10 @@ extension HarnessSessions {
         return try await act { try await body($0, commandId) }
     }
 
-    /// Only for the warning that says so: to a connection that works, this would be signing out.
-    func gitHubRemoved() async throws {
-        guard let github, snapshot.github.state == .signedOut, snapshot.github.unconfirmed == true else { throw CodeError.stale }
-        do { await show(try await github.removed()) } catch {
+    /// The id is the one the page showed, never the current one: another app's warning may have taken its place.
+    func gitHubRemoved(_ warning: String) async throws {
+        guard let github, snapshot.github.unconfirmed == true else { throw CodeRefusal("GitHub has nothing left to confirm.") }
+        do { await show(try await github.removed(warning)) } catch {
             throw CodeRefusal((error as? GitHubTokenRefusal)?.detail ?? "Remy couldn’t reach GitHub. Try again.")
         }
     }

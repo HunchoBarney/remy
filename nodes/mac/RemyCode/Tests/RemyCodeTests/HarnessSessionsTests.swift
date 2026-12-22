@@ -296,15 +296,26 @@ func aPullRequestThatChangedIsShownAgainInsteadOfMerged(_ code: String, _ reason
     defer { trial.remove() }
     let sessions = try trial.sessions()
     _ = try await trial.ready(sessions)
-    await #expect(throws: CodeError.stale) { try await sessions.run(["type": "gitHubRemoved"]) }
-    #expect(trial.github.removals == 0, "a connection that works would be signed out by it")
-    trial.github.sink.yield(.account(GitHubAccount(state: .signedOut, detail: "Remove Remy in GitHub’s settings.", unconfirmed: true)))
-    try await sessions.until { $0.github.unconfirmed == true }
+    func warn(_ id: String) async throws {
+        trial.github.owed = id
+        trial.github.sink.yield(.account(GitHubAccount(state: .signedOut, detail: "Remove \(id) in GitHub’s settings.", unconfirmedId: id)))
+        try await sessions.until { $0.github.unconfirmedId == id }
+    }
+    await #expect(throws: CodeRefusal.self) { try await sessions.run(["type": "gitHubRemoved", "unconfirmedId": "first"]) }
+    #expect(trial.github.removals.isEmpty, "nothing is owed")
+    try await warn("first")
     let page = try #require(try JSONSerialization.jsonObject(with: await sessions.snapshot.payload(since: nil)) as? Fields)
-    #expect((page["github"] as? Fields)?["unconfirmed"] as? Bool == true)
-    #expect(trial.github.removals == 0)
-    try await sessions.run(["type": "gitHubRemoved"])
-    #expect(trial.github.removals == 1)
+    let shown = try #require(page["github"] as? Fields)
+    #expect(shown["unconfirmed"] as? Bool == true && shown["unconfirmedId"] as? String == "first")
+    #expect(trial.github.removals.isEmpty)
+    await #expect(throws: (any Error).self) { try await sessions.run(["type": "gitHubRemoved"]) }
+
+    // Another app's warning takes its place between his look and his press.
+    try await warn("second")
+    try await sessions.run(["type": "gitHubRemoved", "unconfirmedId": try #require(shown["unconfirmedId"] as? String)])
+    #expect(trial.github.removals == ["first"], "what he pressed goes on, not what came after it")
+    #expect(await sessions.snapshot.github.unconfirmedId == "second", "the new warning stays")
+    try await sessions.run(["type": "gitHubRemoved", "unconfirmedId": "second"])
     #expect(await sessions.snapshot.github == GitHubAccount(state: .signedOut))
     #expect(await sessions.close())
 }

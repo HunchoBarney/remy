@@ -7,12 +7,15 @@ public struct GitHubAccount: Codable, Sendable, Equatable {
     public let detail: String?
     /// GitHub may still count Remy as signed in, and only he can check it there.
     public let unconfirmed: Bool?
+    /// Which warning that is. A later one, for another app, has its own.
+    public let unconfirmedId: String?
 
-    public init(state: State, login: String? = nil, detail: String? = nil, unconfirmed: Bool? = nil) {
+    public init(state: State, login: String? = nil, detail: String? = nil, unconfirmedId: String? = nil) {
         self.state = state
         self.login = login
         self.detail = detail
-        self.unconfirmed = unconfirmed
+        self.unconfirmed = unconfirmedId == nil ? nil : true
+        self.unconfirmedId = unconfirmedId
     }
 }
 
@@ -98,8 +101,8 @@ public protocol GitHubTokens: Sendable {
     func status() async -> GitHubAccount
     /// The page to open in the person's browser.
     func connect() async throws -> URL
-    /// He says he removed Remy in GitHub's settings: that ends what Remy can't check itself.
-    func removed() async throws -> GitHubAccount
+    /// He says he removed Remy in GitHub's settings, as the warning with this id asked. Any other id changes nothing.
+    func removed(_ unconfirmedId: String) async throws -> GitHubAccount
     /// Throws `GitHubTokenRefusal` when there is none to give.
     func token(for request: GitHubTokenRequest) async throws -> GitHubToken
 }

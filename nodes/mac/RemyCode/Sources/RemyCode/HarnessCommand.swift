@@ -43,8 +43,8 @@ public enum HarnessCommand: Decodable, Sendable {
     case removeFolder(folderId: String)
     case openRepository(folderId: String, path: String)
     case connectGitHub
-    /// He says he removed Remy in GitHub's settings.
-    case gitHubRemoved
+    /// He says he removed Remy in GitHub's settings, as the warning on his screen asked.
+    case gitHubRemoved(unconfirmedId: String)
     case terminalOpen(threadId: String, cols: Int, rows: Int, terminalId: String?)
     case terminalWrite(terminalId: String, data: String)
     case terminalResize(terminalId: String, cols: Int, rows: Int)
@@ -52,7 +52,7 @@ public enum HarnessCommand: Decodable, Sendable {
 
     private enum Fields: CodingKey {
         case type, threadId, folderId, turnId, approvalId, terminalId, text, delivery, answers, path, offset, scope, message, paths
-        case title, body, draft, autoFix, method, number, url, base, expectedHead, discard, install, test, query, cols, rows, data
+        case title, body, draft, autoFix, method, number, url, base, expectedHead, unconfirmedId, discard, install, test, query, cols, rows, data
     }
 
     public init(from decoder: Decoder) throws {
@@ -127,7 +127,7 @@ public enum HarnessCommand: Decodable, Sendable {
         case "removeFolder": self = .removeFolder(folderId: try folder())
         case "openRepository": self = .openRepository(folderId: try folder(), path: try text(.path, 4096))
         case "connectGitHub": self = .connectGitHub
-        case "gitHubRemoved": self = .gitHubRemoved
+        case "gitHubRemoved": self = .gitHubRemoved(unconfirmedId: try text(.unconfirmedId, 256))
         case "terminalOpen":
             self = .terminalOpen(threadId: try thread(), cols: try size(.cols), rows: try size(.rows), terminalId: try optional(.terminalId, 256))
         case "terminalWrite":
