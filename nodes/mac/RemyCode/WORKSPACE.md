@@ -1,6 +1,6 @@
 # Coding working copies
 
-`ProjectFolder.pick` accepts a local Git project root on a named branch. Pass a canonical file URL from the native picker, not a path supplied by a model. Call `Workspace.create` off the UI thread with an existing, private account directory **outside** the project. Persist the returned values in protected account storage, not in the working copy. On every resume, call `workspace.verify(for: folder)` before starting the provider. A failed check needs a new selection, not a fallback to the original.
+`ProjectFolder.pick` accepts a local Git project root on a named branch. Pass a canonical file URL from the native picker, not a path supplied by a model. Call `Workspace.create` off the UI thread with an existing, private account directory **outside** the project. Persist the returned values in protected account storage, not in the working copy. On every resume, call `workspace.verify(for: folder)` before starting the provider. A failed check throws a `FolderRefusal` that names the folder, what is wrong and what to do next; it needs a new selection, not a fallback to the original.
 
 **Tell the user: only committed files from the selected branch at start are included.** Neither the original index nor the working files are inputs. Unsaved, staged, unstaged, ignored and untracked edits stay behind. Source commits on that same branch can advance independently. The copy can contain edits and local commits descended from its recorded baseline.
 

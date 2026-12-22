@@ -37,16 +37,19 @@ private struct Fixture {
     init() throws {
         project = directory.appendingPathComponent("shop", isDirectory: true)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
-        for args in [["init", "--template=", "-b", "main"], ["commit", "--allow-empty", "-m", "Baseline"]] {
-            let git = Process()
-            git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-            git.environment = ["HOME": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
-            git.arguments = ["-C", project.path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"] + args
-            git.standardOutput = FileHandle.nullDevice
-            try git.run()
-            git.waitUntilExit()
-            try #require(git.terminationStatus == 0)
-        }
+        try git("init", "--template=", "-b", "main")
+        try git("commit", "--allow-empty", "-m", "Baseline")
+    }
+
+    func git(_ arguments: String...) throws {
+        let git = Process()
+        git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        git.environment = ["HOME": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
+        git.arguments = ["-C", project.path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"] + arguments
+        git.standardOutput = FileHandle.nullDevice
+        try git.run()
+        git.waitUntilExit()
+        try #require(git.terminationStatus == 0)
     }
 
     func make(_ runner: FixtureRunner, owner: UUID? = nil, confirmed: Bool = true) throws -> CodeSessions {
@@ -555,4 +558,58 @@ private actor TerminalNow {
     try await sessions.perform(request(["type": "forget", "threadId": id], revision: refreshed.revision))
     #expect(await sessions.snapshot.threads.isEmpty)
     #expect(await sessions.close())
+}
+
+@Test func aRefusedFolderOrTaskReachesThePersonWithItsReason() async throws {
+    let trial = try Fixture()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, codex: .ready,
+                                    pick: { trial.project }, confirm: { _ in true }, makeRunner: { FixtureRunner() })
+    try trial.git("switch", "-q", "--detach")
+    do {
+        try await sessions.perform(request(["type": "chooseFolder"], revision: 0))
+        Issue.record("expected a refusal")
+    } catch let refusal as FolderRefusal {
+        #expect(refusal.reason == .detachedHead)
+        #expect(refusal.message.contains("“shop” isn’t on a branch"))
+    }
+    #expect(await sessions.snapshot.folders.isEmpty)
+    try trial.git("switch", "-q", "main")
+    let picked = try await sessions.perform(request(["type": "chooseFolder"], revision: 0))
+    let folder = try #require(picked.folders.first?.id)
+    try trial.git("switch", "-q", "-c", "feature")
+    try await sessions.perform(request(["type": "send", "folderId": folder, "text": "Task"], revision: picked.revision))
+    let failed = try await waitFor(.failed, in: sessions)
+    #expect(failed.threads.first?.error == "“shop” is now on the branch “feature”. Switch it back to “main”, or choose the folder again and start a new task.")
+    #expect(await sessions.close())
+}
+
+@Test func stopAllStopsEveryTaskWhateverThePageLastSaw() async throws {
+    let trial = try Fixture()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let runners = [HeldRunner(confirms: []), HeldRunner(confirms: [false])]
+    let next = HeldRunners(runners)
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, codex: .ready,
+                                    pick: { trial.project }, confirm: { _ in true }, makeRunner: { next.take() })
+    try await sessions.perform(request(["type": "stopAll"], revision: 0))
+    let picked = try await sessions.perform(request(["type": "chooseFolder"], revision: 0))
+    let folder = try #require(picked.folders.first?.id)
+    for text in ["First", "Second"] {
+        try await sessions.perform(request(["type": "send", "folderId": folder, "text": text], revision: await sessions.snapshot.revision))
+        for _ in 0..<800 where await sessions.snapshot.threads.last?.status != .running { try await Task.sleep(for: .milliseconds(10)) }
+    }
+    #expect(await sessions.snapshot.threads.map(\.status) == [.running, .running])
+    await #expect(throws: CodeError.unconfirmed) { try await sessions.perform(request(["type": "stopAll"], revision: 0)) }
+    #expect(await sessions.snapshot.threads.map(\.status) == [.interrupted, .stopping])
+    #expect(await sessions.snapshot.threads.last?.error == "Stop not confirmed.")
+    let stopped = try await sessions.perform(request(["type": "stopAll"], revision: 0))
+    #expect(stopped.threads.map(\.status) == [.interrupted, .interrupted])
+    #expect(await sessions.close())
+}
+
+private final class HeldRunners: @unchecked Sendable {
+    private let lock = NSLock()
+    private var runners: [HeldRunner]
+    init(_ runners: [HeldRunner]) { self.runners = runners }
+    func take() -> HeldRunner { lock.withLock { runners.removeFirst() } }
 }

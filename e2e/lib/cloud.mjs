@@ -1,0 +1,84 @@
+import { spawnSync } from "node:child_process"
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
+import { join, resolve } from "node:path"
+
+export const repo = resolve(import.meta.dirname, "../..")
+export const cache = process.env.REMY_RIG_CACHE_LOCAL ?? join(repo, "e2e/.cache")
+
+const run = (command, args, cwd) => {
+  const done = spawnSync(command, args, { cwd, encoding: "utf8", env: { ...process.env, CI: "1", COREPACK_ENABLE_DOWNLOAD_PROMPT: "0", WRANGLER_SEND_METRICS: "false" } })
+  if (done.status !== 0) throw new Error(`${command} ${args.join(" ")} failed in ${cwd}\n${(done.stdout + done.stderr).slice(-3000)}`)
+}
+
+export function install() {
+  if (!existsSync(join(repo, "brain/node_modules"))) run("corepack", ["pnpm", "install", "--frozen-lockfile"], join(repo, "brain"))
+  if (!existsSync(join(repo, "jarvis-keys/node_modules"))) run("corepack", ["pnpm", "install", "--frozen-lockfile"], join(repo, "jarvis-keys"))
+  if (!existsSync(join(repo, "nodes/mac/Home/node_modules"))) run("npm", ["ci"], join(repo, "nodes/mac/Home"))
+}
+
+const wrangler = () => realpathSync(join(repo, "brain/node_modules/wrangler"))
+
+const varsOf = (text) => {
+  const section = text.split(/^\[vars\]\s*$/m)[1]?.split(/^\[/m)[0] ?? ""
+  return Object.fromEntries([...section.matchAll(/^([A-Z0-9_]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')/gm)].map(([, key, quoted, literal]) => [key, literal ?? JSON.parse(`"${quoted}"`)]))
+}
+
+const bundle = async (name, exportsFrom) => {
+  const { readFileSync } = await import("node:fs")
+  const root = join(repo, name)
+  const out = join(cache, name)
+  mkdirSync(out, { recursive: true })
+  const entry = join(out, "entry.ts")
+  writeFileSync(entry, exportsFrom(root))
+  run(process.execPath, [join(wrangler(), "bin/wrangler.js"), "deploy", entry, "--dry-run", "--outdir", join(out, "dist"), "-c", join(root, "wrangler.toml")], root)
+  return { script: join(out, "dist/entry.js"), vars: varsOf(readFileSync(join(root, "wrangler.toml"), "utf8")) }
+}
+
+export async function startCloud({ dir, outbound, port = 0, log = () => {}, brainVars = {}, keysVars = {} }) {
+  const [brain, keys] = await Promise.all([
+    bundle("brain", (root) => `export { default, BrainAdmin, BillingSite, Directory, Home } from ${JSON.stringify(join(root, "src/index.ts"))};\n`),
+    bundle("jarvis-keys", (root) => `export * from ${JSON.stringify(join(root, "src/worker.ts"))};\nexport { default } from ${JSON.stringify(join(root, "src/worker.ts"))};\n`),
+  ])
+  const require = createRequire(join(wrangler(), "package.json"))
+  const { Miniflare, Response, Log, LogLevel, convertV4MiniflareOptions } = require("miniflare")
+  const worker = { modules: true, compatibilityDate: "2026-11-01", compatibilityFlags: ["nodejs_compat"], outboundService: async (request) => outbound(request, Response) }
+  const options = {
+    host: "127.0.0.1", port, log: new Log(LogLevel.ERROR),
+    handleStructuredLogs: ({ level, message }) => log(`${level}: ${message}`),
+    resourcePersistencePath: dir,
+    cf: { country: "US", region: "California", regionCode: "CA", city: "San Francisco", latitude: "37.7749", longitude: "-122.4194", timezone: "America/Los_Angeles", colo: "SFO", asn: 7922 },
+    workers: [
+      {
+        ...worker, name: "brain", scriptPath: brain.script, modulesRoot: join(cache, "brain/dist"),
+        bindings: { ...brain.vars, COMPOSIO_API_KEY: "rig-composio", KEYS_TOKEN: "jv1_" + "r".repeat(43), CLI_TOKEN: "rig-cli", ADMIN_OWNER_GRANT: "on", ACCOUNT_SIGN_OUT: "on", ...brainVars },
+        durableObjects: { HOME: { className: "Home", useSQLite: true }, DIRECTORY: { className: "Directory", useSQLite: true } },
+        serviceBindings: { KEYS: "keys", KEYS_ADMIN: { name: "keys", entrypoint: "InstallAdmin" } },
+        ratelimits: { ADMIN_RATE: { namespace_id: "1", simple: { limit: 1000, period: 60 } } },
+      },
+      {
+        ...worker, name: "keys", scriptPath: keys.script, modulesRoot: join(cache, "jarvis-keys/dist"),
+        bindings: { ...keys.vars, OPENAI_API_KEY: "sk-rig", TYPESAFE_API_KEY: "ts-rig", ADMIN_TOKEN: "rig-admin", GLOBAL_DAILY_CENTS: "1000000", MEMBER_DAILY_CENTS: "100000", MEMBER_MONTHLY_CENTS: "1000000", ...keysVars },
+        durableObjects: { LEDGER: { className: "LedgerObject", useSQLite: true }, LIVE_METER: { className: "LiveMeter", useSQLite: true } },
+        ratelimits: { IP_LIMITER: { namespace_id: "2", simple: { limit: 100000, period: 60 } } },
+        r2Buckets: ["CRASH_REPORTS"],
+      },
+      {
+        modules: true, compatibilityDate: "2026-11-01", name: "admin",
+        script: `export default { fetch(request, env) { return env.BRAIN.fetch(request) } }`,
+        serviceBindings: { BRAIN: { name: "brain", entrypoint: "BrainAdmin" } },
+      },
+    ],
+  }
+  const mf = new Miniflare(convertV4MiniflareOptions(options))
+  const url = await mf.ready
+  const [keysWorker, adminWorker] = await Promise.all([mf.getWorker("keys"), mf.getWorker("admin")])
+  const via = (target) => async (path, { method = "GET", headers = {}, body } = {}) => {
+    const reply = await target.fetch(`http://rig${path}`, { method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+    const text = await reply.text()
+    let json
+    try { json = JSON.parse(text) } catch {}
+    return { status: reply.status, json, text }
+  }
+  return { url: String(url).replace(/\/$/, ""), keys: via(keysWorker), admin: via(adminWorker), stop: () => mf.dispose(), require }
+}

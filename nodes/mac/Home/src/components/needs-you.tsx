@@ -1,19 +1,16 @@
-import { type MouseEvent, type ReactNode, useEffect, useState } from "react"
+import { lazy, type MouseEvent, type ReactNode, Suspense, useEffect, useState } from "react"
 import { tinykeys } from "tinykeys"
 import { AnimatePresence, motion } from "motion/react"
-import NumberFlow from "@number-flow/react"
 import { ChevronRight, CloudOff, Mail, Paperclip } from "lucide-react"
 import { toast } from "sonner"
+import { Rolling } from "@/components/number"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Textarea } from "@/components/ui/textarea"
 import { TextShimmer } from "@/components/ui/text-shimmer"
-import { Switch } from "@/components/ui/switch"
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import type { ConnectedApp, FeedItem, Settings } from "@/bridge/types"
-import { DRAFT_BATCH } from "@/bridge/client"
+import { DRAFT_BATCH, type RemyState } from "@/bridge/client"
 import { ago } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { inboxItems, reviewMail } from "@/lib/inbox"
@@ -113,19 +110,22 @@ export function FeedRow({ item, app, stream }: { item: FeedItem; app?: Connected
   const target = `feed-${item.id}`
   const main = mainAction(item)
   const name = app?.name ?? item.app
+  const said = item.app === "slack" && item.kind === "mention" && /^#|^Direct message$/.test(item.title) ? item.snippet : undefined
+  const handle = item.from?.handle ?? ""
+  const where = reviewMail(item) ? "For review" : said ? item.title.replace(/^#/, "in #") : /^#|^DM$/.test(handle) ? `in ${handle}` : verb[item.kind]
   return (
     <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }}>
       {item.from ? <PersonAvatar person={item.from} app={item.app} className="mt-0.5" /> : <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full bg-muted"><AppLogo src={app?.logo} name={name} className="size-4" /></span>}
       <div className="min-w-0 flex-1">
         <p className="flex items-baseline gap-1.5 text-small text-muted-foreground">
           {item.from && <span className="truncate font-medium text-foreground">{item.from.name}</span>}
-          <span className="shrink-0">{reviewMail(item) ? "For review" : item.from?.handle ? `in ${item.from.handle}` : verb[item.kind]}</span>
+          <span className="shrink-0">{where}</span>
           <span className="text-faint">·</span>
           <span className={cn("shrink-0 tabular", urgent(item) && "text-coral")}>{when(item)}</span>
         </p>
-        <p className="mt-0.5 truncate text-body font-medium">{item.title}</p>
+        <p className="mt-0.5 truncate text-body font-medium">{said ?? item.title}</p>
         {draft ? <p className="truncate text-small text-muted-foreground"><span className="font-medium">↳ Draft</span> {draft}</p> :
-          item.snippet && <p className="truncate text-small text-muted-foreground">{item.snippet}</p>}
+          !said && (item.ask ?? item.snippet) && <p className="truncate text-small text-muted-foreground">{item.ask ?? item.snippet}</p>}
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
       </div>
       {(main || asksForAToDo(item)) && (
@@ -249,49 +249,7 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   )
 }
 
-function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => void }) {
-  const client = useClient()
-  const { errors, writing, replyEdits } = useRemyState()
-  const [skip, setSkip] = useState<Record<string, boolean>>({})
-  const drafting = writing["bulk-draft"]
-  const sending = writing["bulk-send"]
-  const chosen = items.filter((i) => !skip[i.id] && !i.maybe_sent)
-  const draftText = (i: FeedItem) => replyEdits[i.id] ?? i.draft ?? ""
-  const ready = chosen.every((i) => draftText(i).trim())
-  const send = async () => {
-    const result = await client.sendReplies(chosen.map((i) => ({ item: i.id, text: draftText(i).trim() })), "bulk-send")
-    if (result && chosen.every((i) => result.sent?.includes(i.id))) onClose()
-  }
-  return (
-    <Dialog open onOpenChange={(open) => { if (!open && !sending) onClose() }}>
-      <DialogContent aria-describedby={undefined} className="max-h-[80vh] overflow-y-auto sm:max-w-[520px]">
-        <DialogHeader>
-          <DialogTitle>Review drafts</DialogTitle>
-        </DialogHeader>
-        <ul className="space-y-3">
-          {items.map((i) => {
-            const mayHaveSent = i.maybe_sent
-            return (
-            <li key={i.id} className={cn("rounded-xl border p-3 transition-opacity duration-150", skip[i.id] && "opacity-50")}>
-              <div className="flex items-center gap-2 text-[12px]">
-                <span className="min-w-0 flex-1 truncate"><span className="font-medium">{i.from?.name ?? i.app}</span> <span className="text-muted-foreground">· {i.title}</span></span>
-                <label className="flex shrink-0 items-center gap-1.5 text-muted-foreground"><Switch size="sm" disabled={sending || mayHaveSent} checked={!skip[i.id] && !mayHaveSent} onCheckedChange={(on) => setSkip({ ...skip, [i.id]: !on })} aria-label={`Send the reply to ${i.from?.name ?? i.app}`} /> Send</label>
-              </div>
-              {drafting && replyEdits[i.id] === undefined && !i.draft ? <Skeleton className="mt-2 h-16 rounded-md" /> : <Textarea value={draftText(i)} disabled={skip[i.id] || sending || mayHaveSent} onChange={(e) => client.setReplyDraft(i.id, e.target.value)} className="mt-2 min-h-16 text-[13px]" aria-label={`Reply to ${i.from?.name ?? i.app}`} placeholder="Write a reply" />}
-              {mayHaveSent && <p className="mt-2 text-small text-muted-foreground">Check the app before sending again.</p>}
-            </li>
-            )
-          })}
-        </ul>
-        <InlineError message={errors["bulk-send"] ?? errors["bulk-draft"]} />
-        <DialogFooter>
-          <Button variant="ghost" className="rounded-full" disabled={sending} onClick={onClose}>Cancel</Button>
-          <Button className="rounded-full active:scale-[0.97]" disabled={!chosen.length || !ready || sending || drafting} onClick={send}>{sending ? "Sending…" : `Send ${chosen.length} ${chosen.length === 1 ? "reply" : "replies"}`}</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
+const Drafts = lazy(() => import("./drafts"))
 
 /** J and K move, R replies, E marks done, H snoozes until tomorrow. Typing, dialogs and menus keep their keys. */
 function useTriageKeys(on: boolean) {
@@ -334,6 +292,11 @@ function useTriageKeys(on: boolean) {
 
 const theirs = (f: FeedItem) => f.kind === "waiting" || f.kind === "promised"
 
+const ranked = (feed: FeedItem[]) => [...feed].sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
+
+/** The items Home's Needs you shows before "Show more". */
+export const topNeeds = (state: RemyState, limit: number) => ranked(inboxItems(state).feed.filter((f) => !theirs(f) && !f.bundle)).slice(0, limit)
+
 export function Approvals() {
   const { confirms } = useRemyState()
   return (
@@ -347,7 +310,7 @@ export function Approvals() {
   )
 }
 
-type NeedsYouProps = { title?: string; limit?: number; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean; stream?: boolean; decisions?: ReactNode }
+type NeedsYouProps = { title?: string; limit?: number; onMore?: (open: boolean) => void; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean; stream?: boolean; decisions?: ReactNode }
 
 export function NeedsYou(props: NeedsYouProps) {
   const { updates } = useRemyState()
@@ -370,7 +333,7 @@ export function NeedsYou(props: NeedsYouProps) {
   )
 }
 
-function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full, cards, stream, decisions }: NeedsYouProps) {
+function ActionQueue({ title = "Needs you", limit = 5, onMore, onSeeAll, onConnect, full, cards, stream, decisions }: NeedsYouProps) {
   const client = useClient()
   const state = useRemyState()
   const { apps, confirms, loaded, connection, errors, writing, replyEdits, paused, stale, reading } = state
@@ -380,9 +343,9 @@ function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full
   const byApp = new Map(apps.map((a) => [a.slug, a]))
   const [tab, setTab] = useState<"you" | "waiting">("you")
   const [more, setMore] = useState(false)
-  const ranked = feed.filter((f) => full || !(stream && theirs(f))).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
-  const waiting = ranked.filter(theirs)
-  const forYou = ranked.filter((f) => !theirs(f))
+  const all = ranked(feed.filter((f) => full || !(stream && theirs(f))))
+  const waiting = all.filter(theirs)
+  const forYou = all.filter((f) => !theirs(f))
   const items = tab === "waiting" && waiting.length ? waiting : forYou
   useEffect(() => {
     if (!waiting.length) setTab("you")
@@ -391,10 +354,10 @@ function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full
   const main = items.filter((f) => !f.bundle)
   const top = cards ? main.slice(0, 2) : []
   const rows = main.slice(top.length, more ? main.length : limit)
-  const count = ranked.filter((f) => !theirs(f) && !f.bundle && f.reply_expected !== false).length
+  const count = all.filter((f) => !theirs(f) && !f.bundle && f.reply_expected !== false).length
   const empty = items.length === 0 && confirms.length === 0
   const checkingApps = empty && !loaded.apps
-  const drafts = ranked.filter((i) => (i.kind === "reply" || i.kind === "mention") && draftable(i) && !i.maybe_sent)
+  const drafts = all.filter((i) => (i.kind === "reply" || i.kind === "mention") && draftable(i) && !i.maybe_sent)
   const [review, setReview] = useState<string[] | null>(null)
   const current = stale.feed === undefined && stale.apps === undefined
   const candidates = !current ? [] : stream ? main.slice(0, Math.min(2, limit)) : top
@@ -431,10 +394,10 @@ function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full
           {tab === "you" && drafts.length > 1 && <Button disabled={!current} size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={draftAll}>{drafts.slice(0, DRAFT_BATCH).every(i => i.draft || replyEdits[i.id]) ? "Review drafts" : `Draft ${Math.min(DRAFT_BATCH, drafts.length)} replies`}</Button>}
           {loaded.feed && waiting.length > 0 ? (
             <ToggleGroup data-live type="single" size="sm" spacing={0} value={tab} onValueChange={(v) => v && setTab(v as "you" | "waiting")} variant="outline" aria-label="Direction">
-              <ToggleGroupItem value="you" className="h-6 gap-1.5 px-2.5 text-[12px]">For you <span className="tabular opacity-60"><NumberFlow value={count} /></span></ToggleGroupItem>
-              <ToggleGroupItem value="waiting" className="h-6 gap-1.5 px-2.5 text-[12px]">Waiting on <span className="tabular opacity-60"><NumberFlow value={waiting.length} /></span></ToggleGroupItem>
+              <ToggleGroupItem value="you" className="h-6 gap-1.5 px-2.5 text-[12px]">For you <span className="tabular opacity-60"><Rolling value={count} /></span></ToggleGroupItem>
+              <ToggleGroupItem value="waiting" className="h-6 gap-1.5 px-2.5 text-[12px]">Waiting on <span className="tabular opacity-60"><Rolling value={waiting.length} /></span></ToggleGroupItem>
             </ToggleGroup>
-          ) : !stream && loaded.feed && count > 0 && <span className="tabular"><NumberFlow value={count} /></span>}
+          ) : !stream && loaded.feed && count > 0 && <span className="tabular"><Rolling value={count} /></span>}
           {onSeeAll && inboxCount > 0 && <span className="tabular">{inboxCount} total</span>}
           {onSeeAll && <Button data-live size="xs" variant="ghost" onClick={onSeeAll}>Open Inbox</Button>}
         </span>
@@ -479,7 +442,7 @@ function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full
             {bundle.length > 0 && <Bundle items={bundle} byApp={byApp} />}
             {main.length > limit && (
               <div className="ml-1.5 flex items-center gap-1">
-                <ShowMore allowWhileStale hidden={main.length - limit} open={more} onToggle={() => setMore(!more)} />
+                <ShowMore allowWhileStale hidden={main.length - limit} open={more} onToggle={() => { setMore(!more); onMore?.(!more) }} />
               </div>
             )}
           </div>
@@ -500,7 +463,7 @@ function ActionQueue({ title = "Needs you", limit = 5, onSeeAll, onConnect, full
         )}
       </div>
       <InlineError message={errors.drafts} onDismiss={() => client.clearError("drafts")} />
-      {review && <Drafts items={review.flatMap((id) => feed.filter((row) => row.id === id && draftable(row)))} onClose={() => setReview(null)} />}
+      {review && <Suspense><Drafts items={review.flatMap((id) => feed.filter((row) => row.id === id && draftable(row)))} onClose={() => setReview(null)} /></Suspense>}
     </Section>
   )
 }

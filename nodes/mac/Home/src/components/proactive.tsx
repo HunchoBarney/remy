@@ -13,11 +13,11 @@ import { appName } from "./evidence"
 import { clock as timeOf } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { inboxItems } from "@/lib/inbox"
+import { suggestionKinds } from "@/lib/suggestions"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
 import { Section, ShowMore } from "./cards"
 import { InlineError } from "./inline-error"
-import { suggestionKinds } from "./details"
 import { PressRow, RowActions } from "./press-row"
 import { TicketDate, TypedCardView } from "./typed-card"
 
@@ -199,7 +199,7 @@ export function scanCopy(scan: ScanFrame): { title: string; detail: string } {
   const read = `${scan.read} ${calendar ? (scan.read === 1 ? "event" : "events") : (scan.read === 1 ? "email" : "emails")}`
   const found = scan.found ? `, ${scan.found} worth a look` : ""
   switch (scan.state) {
-    case "running": return { title: `Looking through ${span}…`, detail: `${read} read${found}` }
+    case "running": return { title: `Looking through ${span}…`, detail: scan.read ? `${read} read${found}` : "Starting with the newest" }
     case "done": return { title: `Nothing needs you from ${span} yet`, detail: `Read ${read}. Remy keeps watching for new ones.` }
     case "partial": return { title: `Only part of ${span} was checked`, detail: `Stopped after ${read}${found}.` }
     case "failed": return { title: `Couldn't look through ${span}`, detail: "Nothing was changed in your accounts." }

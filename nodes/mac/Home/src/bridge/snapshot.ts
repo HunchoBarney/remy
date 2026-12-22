@@ -1,6 +1,6 @@
 import { isNative } from "./native"
 import type { Check } from "./connections"
-import type { CalendarSource, CalEvent, ConnectedApp, Device, FeedItem, Inbound, Part, Suggestion, Task, TaskList } from "./types"
+import type { CalendarSource, CalEvent, ConnectedApp, Device, FeedItem, Inbound, MailRow, Part, Suggestion, Task, TaskList } from "./types"
 
 declare global {
   interface Window {
@@ -25,7 +25,7 @@ type Halves<T> = Partial<Record<Part, T>>
 export interface Snapshot {
   v: 2
   key: string
-  feed?: { at: number; items: FeedItem[]; partial: string[]; checks?: Check[] }
+  feed?: { at: number; items: FeedItem[]; mail?: MailRow[]; partial: string[]; checks?: Check[] }
   suggestions?: { at: number; items: Suggestion[]; used: number }
   tasks?: { at: number; parts: Halves<{ lists: TaskList[]; tasks: Task[] }> }
   calendar?: { at: number; from: number; to: number; parts: Halves<{ calendars: CalendarSource[]; events: CalEvent[] }> }
@@ -73,6 +73,7 @@ export function readSnapshot(now: number, today: number, key: string | null): Sn
 
 const feedRow = ({ id, connection_key, app, kind, from, title, at, due_at, rank, chip, bundle, reply_expected }: FeedItem): FeedItem =>
   ({ id, connection_key, app, kind, from: from && { name: from.name, ...(from.id ? { id: from.id } : {}) }, title, at, due_at, rank, chip, bundle, reply_expected })
+const mailRow = ({ mail_kind, matters, unread, answered, can_reply, ...row }: MailRow): MailRow => ({ ...feedRow(row), mail_kind, matters, unread, answered, can_reply })
 const suggestionRow = ({ id, connection_key, kind, title, at, expires_at, rule, catchup, mail_actions, items, source }: Suggestion): Suggestion =>
   ({ id, connection_key, kind, title, at, expires_at, rule, catchup, mail_actions: mail_actions?.map(({ kind, label }) => ({ kind, label })), items: items?.map(({ app, title, due_at, connection_key }) => ({ app, title, why: "", due_at, connection_key })),
     source: source?.map(({ from, at, app, text }, i) => ({ from: { name: from.name, ...(from.avatar ? { avatar: from.avatar } : {}), ...(from.you ? { you: true } : {}) }, at, app, text: mail_actions === undefined && i === source.length - 1 ? text : "" })) })
@@ -86,7 +87,7 @@ export function writeSnapshot(snapshot: Snapshot) {
   const { feed, suggestions, tasks, calendar } = snapshot
   const slim: Snapshot = {
     ...snapshot,
-    ...(feed ? { feed: { ...feed, items: feed.items.map(feedRow) } } : {}),
+    ...(feed ? { feed: { ...feed, items: feed.items.map(feedRow), ...(feed.mail ? { mail: feed.mail.map(mailRow) } : {}) } } : {}),
     ...(suggestions ? { suggestions: { ...suggestions, items: suggestions.items.map(suggestionRow) } } : {}),
     ...(tasks ? { tasks: { ...tasks, parts: halves(tasks.parts, (half) => ({ lists: half.lists, tasks: half.tasks.map(taskRow) })) } } : {}),
     ...(calendar ? { calendar: { ...calendar, parts: halves(calendar.parts, (half) => ({ calendars: half.calendars, events: half.events.map(eventRow) })) } } : {}),

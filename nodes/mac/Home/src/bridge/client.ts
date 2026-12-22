@@ -1,16 +1,21 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
+import { stepWords } from "@/lib/tool-words"
 import type { BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
 import { toast } from "sonner"
 import type { SourceCheck } from "./types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
 import { clearSnapshot, freshParts, homeKey, readSnapshot, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
-import type { Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
+import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 export const DRAFT_BATCH = 10
+/** How many finished steps a run keeps for Chat to show. */
+const RUN_STEPS = 4
 const FEED_DETAIL_PREFIX = "feed-detail-"
+const FEED_CHECK_PREFIX = "feed-check-"
+const MAIL_APPS = new Set(["gmail", "outlook"])
 export const feedDetailTarget = (itemId: string) => FEED_DETAIL_PREFIX + itemId
 type UnavailableFeedDetail = { item: FeedItem; reason: "missing" | "outdated" | "disconnected" }
 const unavailableFeedDetailReasons = new Map<string, UnavailableFeedDetail["reason"]>([
@@ -34,6 +39,8 @@ export interface RemyState {
   /** The newest code for adding a device, or why there isn't one. */
   deviceCode: { code: string; url: string; expires_at: number } | { error: DeviceLinkError } | null
   feed: FeedItem[]
+  /** The newest mail in every connected mailbox, all kinds, or null until the brain first sends it. */
+  mail: MailRow[] | null
   bots?: BotSnapshot
   waitingOn?: WaitingOn[]
   updates: string[]
@@ -111,6 +118,7 @@ const initial: RemyState = {
   deviceStates: {},
   deviceCode: null,
   feed: [],
+  mail: null,
   updates: [],
   unavailableFeedDetails: {},
   partial: [],
@@ -296,7 +304,7 @@ export class RemyClient {
     return {
       stale,
       loaded: { ...initial.loaded, feed: Boolean(snap.feed), tasks: Boolean(snap.tasks), apps: Boolean(snap.apps) },
-      ...(snap.feed ? { feed: snap.feed.items, partial: snap.feed.partial, checks: snap.feed.checks ?? [] } : {}),
+      ...(snap.feed ? { feed: snap.feed.items, mail: snap.feed.mail ?? null, partial: snap.feed.partial, checks: snap.feed.checks ?? [] } : {}),
       ...(snap.suggestions ? { suggestions: snap.suggestions.items, suggestionsUsed: snap.suggestions.used } : {}),
       ...(snap.tasks ? { tasks: merged(snap.tasks.parts, ["lists", "tasks"]) } : {}),
       ...(snap.calendar ? { calendar: { from: snap.calendar.from, to: snap.calendar.to, ...merged(snap.calendar.parts, ["calendars", "events"]), loading: false } } : {}),
@@ -309,12 +317,12 @@ export class RemyClient {
   private save() {
     const s = this.state
     if (!this.key) return
-    const now = [s.feed, s.partial, s.checks, s.suggestions, s.tasks, s.calendar, s.apps, s.devices]
+    const now = [s.feed, s.mail, s.partial, s.checks, s.suggestions, s.tasks, s.calendar, s.apps, s.devices]
     if (now.every((value, i) => value === this.saved[i])) return
     this.saved = now
     const at = this.freshAt
     const snap: Snapshot = { v: 2, key: this.key }
-    if (at.feed) snap.feed = { at: at.feed, items: s.feed, partial: s.partial, checks: s.checks }
+    if (at.feed) snap.feed = { at: at.feed, items: s.feed, ...(s.mail ? { mail: s.mail } : {}), partial: s.partial, checks: s.checks }
     if (at.suggestions) snap.suggestions = { at: at.suggestions, items: s.suggestions, used: s.suggestionsUsed }
     if (at.tasks) snap.tasks = { at: at.tasks, parts: this.taskParts }
     if (at.calendar && s.calendar) snap.calendar = { at: at.calendar, from: s.calendar.from, to: s.calendar.to, parts: this.calParts }
@@ -426,7 +434,7 @@ export class RemyClient {
       homeGeneration: this.state.homeGeneration + 1, settings: null, sent: {}, composerDraft: "", confirms: [], runs: [],
       catchups: {}, errands: {}, travel: {}, link: null,
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
-      feed: [], updates: [], partial: [], reading: [], mutes: [], replyEdits: {}, unavailableFeedDetails: {},
+      feed: [], mail: null, updates: [], partial: [], reading: [], mutes: [], replyEdits: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
       suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
       loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
@@ -470,7 +478,14 @@ export class RemyClient {
     if (replace) this.cancelReads("load-feed")
     if (this.state.connection !== "online" || [...this.pending.values()].includes("load-feed")) return
     this.contacts.beginFeed()
-    this.send({ type: "feed.get", id: "feed-load-" + nextId(), contacts: true, ...(retry ? { retry: true } : {}) }, "load-feed")
+    this.send({ type: "feed.get", id: "feed-load-" + nextId(), contacts: true, mail: true, ...(retry ? { retry: true } : {}) }, "load-feed")
+  }
+
+  /** Asks whether any mail moved; the brain sends the feed again only if some did. */
+  checkMail() {
+    const { connection, paused, apps } = this.state
+    if (connection !== "online" || paused || !apps.some((app) => MAIL_APPS.has(app.slug) && app.status === "connected")) return
+    this.send({ type: "feed.get", id: FEED_CHECK_PREFIX + nextId(), check: true, contacts: true, mail: true })
   }
 
   refreshSuggestions() {
@@ -480,7 +495,7 @@ export class RemyClient {
 
   loadFeedDetail(itemId: string) {
     const target = feedDetailTarget(itemId)
-    const item = this.state.feed.find((item) => item.id === itemId)
+    const item = this.state.feed.find((item) => item.id === itemId) ?? this.state.mail?.find((item) => item.id === itemId)
     if (!item || item.thread || this.state.unavailableFeedDetails[itemId] || [...this.pending.values()].includes(target)) return
     const id = FEED_DETAIL_PREFIX + nextId()
     if (item.app === "gmail") this.feedDetailPreviews.set(id, item)
@@ -679,7 +694,7 @@ export class RemyClient {
     }
     const confirmed = receipts.filter(r => !this.removed.has(r.key))
     if (confirmed.length) {
-      this.noteMailboxes(this.state.feed)
+      this.noteMailboxes([...this.state.feed, ...this.state.mail ?? []])
       for (const receipt of confirmed) {
         for (const [pending, removal] of this.removals) {
           if (receipt.key !== removal.key || receipt.slug !== removal.slug) continue
@@ -716,6 +731,7 @@ export class RemyClient {
     if (this.state.connectingApps[slug]?.key === key) this.attempt(slug)
     const s = this.state
     const feed = s.feed.filter(item => !belongsTo(item, removal))
+    const mail = s.mail && s.mail.filter(item => !belongsTo(item, removal))
     const suggestions = s.suggestions.filter(item => !belongsTo(item, removal)).map(item => cleanBrief(item, this.removed, slug))
     const ids = new Set(s.feed.filter(item => belongsTo(item, removal)).map(item => item.id))
     for (const [id, item] of this.feedDetailPreviews) {
@@ -746,7 +762,7 @@ export class RemyClient {
     const calendars = [mac, this.calParts.brain]
     const lists = [local, this.taskParts.brain]
     this.set({
-      feed, suggestions,
+      feed, mail, suggestions,
       checks: s.checks.filter(c => c.key ? c.key !== key : c.slug !== slug),
       partial: s.partial.filter(p => p !== slug),
       reading: s.reading.filter(p => p !== slug),
@@ -860,7 +876,7 @@ export class RemyClient {
     const suggestions = s.suggestions.filter(item => visible(item.id))
     this.set({
       ...(unlinked ? { apps: s.apps.filter(app => app.slug !== removed.slug) } : {}),
-      feed, suggestions,
+      feed, mail: s.mail && s.mail.filter(item => visible(item.id)), suggestions,
       waitingOn: s.waitingOn?.filter(row => !row.item || visible(row.item)),
       replyEdits: Object.fromEntries(Object.entries(s.replyEdits).filter(([id]) => visible(id))),
       unavailableFeedDetails: Object.fromEntries(Object.entries(s.unavailableFeedDetails).filter(([id]) => visible(id))),
@@ -1554,7 +1570,9 @@ export class RemyClient {
         if (!message.turn || this.deletedTurns.has(message.turn.id)) return
         this.historyUpdates?.add(message.turn.id)
         const rest = s.turns.filter((turn) => turn.id !== message.turn.id)
-        return this.set({ turns: [...rest, message.turn] })
+        const said = message.turn.markdown ?? message.turn.text
+        const written = message.turn.who === "remy" ? s.runs.find((run) => run.partial && said.startsWith(run.partial.trim().slice(0, 40))) : undefined
+        return this.set({ turns: [...rest, message.turn], ...(written && { runs: s.runs.map((run) => run === written ? { ...run, partial: undefined } : run) }) })
       }
       case "memory": {
         const pending = message.id ? this.pending.delete(message.id) : false
@@ -1582,10 +1600,16 @@ export class RemyClient {
         return this.set({ confirms: s.confirms.filter((c) => c.id !== message.id) })
       case "run": {
         const { type: _type, ...source } = message
-        const run = this.withReviewReceipt(source)
-        const exists = s.runs.some((r) => r.id === run.id)
+        const prior = s.runs.find((r) => r.id === source.id)
+        const named = source.step && stepWords(source.step)
+        const step = prior?.partial && !prior.step && named === prior.steps?.at(-1) ? undefined : named
+        const steps = [...(prior?.steps ?? []), ...(step && prior?.step && prior.step !== step ? [prior.step] : [])].slice(-RUN_STEPS)
+        const run = this.withReviewReceipt({ ...source, step, ...(steps.length && { steps }), ...(source.state === "running" && prior?.partial && { partial: prior.partial }) })
+        const exists = prior !== undefined
         return this.set({ runs: exists ? s.runs.map((r) => (r.id === run.id ? run : r)) : [run, ...s.runs] })
       }
+      case "reply.partial":
+        return this.set({ runs: s.runs.map((run) => run.id === message.id && run.state === "running" ? { ...run, partial: message.text, step: undefined, ...(run.step && { steps: [...(run.steps ?? []), run.step].slice(-RUN_STEPS) }) } : run) })
       case "run.reviewed": {
         if (this.reviewRequests.get(message.id) !== message.run) return
         this.reviewRequests.delete(message.id)
@@ -1670,7 +1694,7 @@ export class RemyClient {
         if (!message.id || !message.item || this.pending.get(message.id) !== feedDetailTarget(message.item.id)) return
         this.pending.delete(message.id)
         this.feedDetailPreviews.delete(message.id)
-        return this.set({ feed: s.feed.map((f) => (f.id === message.item.id ? { ...f, ...message.item } : f)) })
+        return this.set({ feed: s.feed.map((f) => (f.id === message.item.id ? { ...f, ...message.item } : f)), mail: s.mail && s.mail.map((f) => (f.id === message.item.id ? { ...f, ...message.item } : f)) })
       case "catchup": {
         if (message.id) this.pending.delete(message.id)
         const { type: _type, id: _id, suggestion, ...found } = message
@@ -1819,7 +1843,7 @@ export class RemyClient {
       }
       case "feed": {
         const requested = message.id && this.pending.get(message.id) === "load-feed"
-        if (Array.isArray(message.items)) this.noteMailboxes(message.items)
+        if (Array.isArray(message.items)) this.noteMailboxes([...message.items, ...message.mail ?? []])
         if (Array.isArray(message.items) && (requested || message.contacts)) this.contacts.update(message.contacts)
         if (message.updates_reset) {
           this.holdMailUpdates()
@@ -1852,6 +1876,7 @@ export class RemyClient {
           if (failure.maybe_sent && !this.sentReplies.has(failure.item)) this.unsureReplies.add(failure.item)
         }
         const feed = this.feedWithReceipts(list(message.items, s.feed).filter(item => this.contacts.mailVisible(item.id)))
+        const mail = message.mail ? message.mail.filter(row => this.contacts.mailVisible(row.id)) : s.mail
         const unavailableFeedDetails = { ...s.unavailableFeedDetails }
         if (Array.isArray(message.items)) {
           for (const { id, at } of feed) {
@@ -1862,6 +1887,7 @@ export class RemyClient {
         }
         return this.set({
           feed,
+          mail,
           updates,
           ...this.waiting(message.waitingOn, message.botRevision),
           unavailableFeedDetails,
@@ -1897,6 +1923,7 @@ export class RemyClient {
           this.retireGmailUnlink(message.id)
           this.appRemovals.delete(message.id)
         }
+        if (message.id?.startsWith(FEED_CHECK_PREFIX)) return
         if (message.id?.startsWith(FEED_DETAIL_PREFIX) && !this.pending.has(message.id)) return
         if (message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return

@@ -9,7 +9,8 @@ import { TextShimmer } from "@/components/ui/text-shimmer"
 import { Composer } from "@/components/composer"
 import { Section } from "@/components/cards"
 import { NextEvent, useNextEvent } from "@/components/next-up"
-import Counter from "@/vendor/react-bits/Counter"
+import type { CounterProps } from "@/vendor/react-bits/Counter"
+import { later } from "@/components/later"
 import { needsEmail } from "@/components/needs-you"
 import { HomeStream } from "./home-stream"
 import { WeatherChip } from "@/components/weather"
@@ -30,6 +31,8 @@ import { spring, useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import type { View } from "@/shell"
 import "./home.css"
+
+const Counter = later<CounterProps & { value: number }>(() => import("@/vendor/react-bits/Counter").then((m) => m.default), ({ value }) => value)
 
 export function useUndo() {
   const client = useClient()
@@ -251,7 +254,7 @@ export function DayTimeline() {
   )
 }
 
-export function Home({ go, preview }: { go: (view: View) => void; preview?: ReactNode }) {
+export function Home({ go, preview, ask, decisions, working }: { go: (view: View) => void; preview?: ReactNode; ask?: ReactNode; decisions?: ReactNode; working?: ReactNode }) {
   const { needsConnect, needsEmail, agenda, next, minutes, departure, until } = useDay()
   const compact = useMediaQuery("(max-height: 600px)")
   const reduce = useReducedMotionConfig()
@@ -295,11 +298,11 @@ export function Home({ go, preview }: { go: (view: View) => void; preview?: Reac
       </aside>
       <div className="day-work @container/home">
         <div className="day-ask">
-          <Composer />
+          {ask ?? <><Composer />
           <AnswerPeek go={go} />
-          <Starters go={go} />
+          <Starters go={go} /></>}
         </div>
-        <HomeStream needsConnect={needsConnect} needsEmail={needsEmail} go={go} limit={compact ? 1 : 2} />
+        <HomeStream needsConnect={needsConnect} needsEmail={needsEmail} go={go} limit={compact ? 1 : 2} decisions={decisions} working={working} />
       </div>
     </div>
   )

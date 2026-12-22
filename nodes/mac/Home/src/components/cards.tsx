@@ -1,7 +1,6 @@
 import { clock as currentTime } from "@/lib/clock"
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react"
 import { motion, useReducedMotionConfig } from "motion/react"
-import { BorderBeam } from "border-beam"
 import { useTheme } from "next-themes"
 import { BadgeCheck, CircleAlert, Square, Undo2 } from "lucide-react"
 import { toast } from "sonner"
@@ -16,9 +15,11 @@ import { useClient, useRemyState } from "@/state"
 import { AppIcon } from "./app-icon"
 import { CuaCursor } from "./cua-cursor"
 import { InlineError } from "./inline-error"
+import { later } from "./later"
 import { useAwake, useShown } from "@/hooks/use-awake"
 
 const LAPS = 2
+const BorderBeam = later(() => import("border-beam").then((m) => m.BorderBeam))
 
 export function Section({ title, action, children, className }: { title: string; action?: ReactNode; children: ReactNode; className?: string }) {
   return (
@@ -72,7 +73,7 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
   const late = confirm.expires_at - now < 60_000
   const beam = awake && !reduce && (late || seen === undefined || now - seen < LAPS * 3200)
   return (
-    <BorderBeam size="md" colorVariant="sunset" theme={resolvedTheme === "dark" ? "dark" : "light"} strength={0.55} duration={3.2} borderRadius={14} className={beam ? undefined : "beam-rest"}>
+    <div className="relative">
       <div data-live className="rounded-[14px] border bg-card p-3">
         <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
           <span className="size-1.5 rounded-full bg-coral" />
@@ -99,7 +100,10 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
         </div>
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
       </div>
-    </BorderBeam>
+      <div className="pointer-events-none absolute inset-0" aria-hidden>
+        <BorderBeam size="md" colorVariant="sunset" theme={resolvedTheme === "dark" ? "dark" : "light"} strength={0.55} duration={3.2} borderRadius={14} className={cn("size-full", !beam && "beam-rest")}>{null}</BorderBeam>
+      </div>
+    </div>
   )
 }
 

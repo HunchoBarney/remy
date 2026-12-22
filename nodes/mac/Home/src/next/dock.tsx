@@ -1,0 +1,78 @@
+import { useLayoutEffect, useRef, useState } from "react"
+import { ArrowUpRight, CircleDot, Mail, MessageCircle, SquarePen, X, type LucideIcon } from "lucide-react"
+import { RemyMark } from "@/components/remy-mark"
+import { Button } from "@/components/ui/button"
+import { TextShimmer } from "@/components/ui/text-shimmer"
+import type { About, Work } from "@/work/model"
+import { useEntries, useRun, useWork } from "@/work/store"
+import { Ask } from "./ask"
+import { agentOf, Face } from "./bits"
+import { areaInfo } from "./nav"
+import { threadPlace, usePlace, type Place, type Route } from "./route"
+import { Line } from "./thread"
+
+const icons: Record<About["kind"], LucideIcon> = { mail: Mail, thread: MessageCircle, issue: CircleDot, agent: MessageCircle, event: MessageCircle }
+const offers: Record<About["kind"] | "area", string[]> = {
+  mail: ["Draft a reply", "Put the date in my calendar", "Make it a to-do"],
+  thread: ["Catch me up on this", "What’s left?"],
+  issue: ["Split it up", "Start on it"],
+  agent: ["What did you get done today?", "Only on weekdays"],
+  event: ["Move it to tomorrow", "What should I read first?"],
+  area: ["Catch me up", "What’s left today?", "Plan tomorrow"],
+}
+
+/** What is on screen, so "this" has a meaning. Mail hands its own in. */
+export function onScreen(place: Place, work: Work, mail?: { id: string; label: string }): About | undefined {
+  if (place.area === "mail" && mail) return { kind: "mail", ...mail }
+  if (place.page === "chat" && place.id) { const t = work.threads.find((x) => x.id === place.id); return t && { kind: "thread", id: t.id, label: t.title } }
+  if ((place.page === "issues" || place.page === "todos") && place.id) { const i = work.issues.find((x) => x.id === place.id); return i && { kind: "issue", id: i.id, label: i.title } }
+  if (place.area === "bots" && place.id) { const a = agentOf(work, place.id); return a && { kind: "agent", id: a.id, label: a.name } }
+  return undefined
+}
+
+function Talk({ thread, route }: { thread: string; route: Route }) {
+  const work = useWork()
+  const entries = useEntries(thread)
+  const state = work.threads.find((t) => t.id === thread)
+  const log = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight }, [entries, state?.state])
+  return (
+    <div ref={log} role="log" aria-label="Remy" className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-2">
+      {entries?.map((e, i) => <Line key={e.id} entry={e} route={route} lead={i === 0 || entries[i - 1].kind === "you"} />)}
+      {state?.state === "running" && <p className="pl-8"><TextShimmer as="span" duration={1.6} className="text-small">{state.step ?? "Thinking"}</TextShimmer></p>}
+    </div>
+  )
+}
+
+/** Remy, beside whatever he is looking at, able to act on it. */
+export function Dock({ route, about, close }: { route: Route; about?: About; close: () => void }) {
+  const work = useWork()
+  const run = useRun()
+  const place = usePlace(route)
+  const key = about ? about.kind + ":" + about.id : "area:" + place.area
+  const [started, setStarted] = useState<Record<string, string | undefined>>({})
+  const latest = about && work.threads.find((t) => t.about?.kind === about.kind && t.about.id === about.id)
+  const thread = key in started ? started[key] : latest?.id
+  const shown = work.threads.find((t) => t.id === thread)
+  const Icon = about ? icons[about.kind] : areaInfo(place.area).icon
+  const take = (id: string) => setStarted((s) => ({ ...s, [key]: id }))
+  return (
+    <aside aria-label="Remy" className="mr-3 mb-3 flex w-[332px] shrink-0 flex-col overflow-hidden rounded-card border bg-card/95 shadow-[0_8px_30px_-12px_rgb(0_0_0/0.18)]">
+      <header className="flex h-11 shrink-0 items-center gap-2 pr-1.5 pl-3">
+        <RemyMark size={20} /><span className="flex-1 text-body font-semibold">Remy</span>
+        {shown && <Button size="icon-xs" variant="ghost" aria-label="Open the conversation" title="Open the conversation" onClick={() => route.go(threadPlace(shown))}><ArrowUpRight /></Button>}
+        {thread && <Button size="icon-xs" variant="ghost" aria-label="Start again" title="Start again" onClick={() => setStarted((s) => ({ ...s, [key]: undefined }))}><SquarePen /></Button>}
+        <Button size="icon-xs" variant="ghost" aria-label="Close" onClick={close}><X /></Button>
+      </header>
+      <p className="mx-3 mb-1 flex h-7 items-center gap-2 rounded-lg bg-muted/70 px-2 text-small text-muted-foreground">
+        {about?.kind === "agent" ? <Face agent={agentOf(work, about.id)} size={16} /> : <Icon className="size-3.5 shrink-0" />}<span className="truncate">{about?.label ?? areaInfo(place.area).label}</span>
+      </p>
+      {thread ? <Talk key={thread} thread={thread} route={route} /> : (
+        <div className="flex min-h-0 flex-1 flex-col items-start justify-end gap-1 overflow-y-auto px-3 pb-2">
+          {offers[about?.kind ?? "area"].map((o) => <Button key={o} size="sm" variant="ghost" className="h-auto min-h-7 max-w-full rounded-full py-1 text-left font-normal whitespace-normal" onClick={async () => { const a = await run({ type: "thread.start", text: o, agent: "remy", about }); if (a?.id) take(a.id) }}>{o}</Button>)}
+        </div>
+      )}
+      <div className="shrink-0 p-2.5 pt-1"><Ask key={key + (thread ?? "")} place={"dock:" + key} thread={thread} agent="remy" about={about ?? { kind: "event", id: place.area, label: areaInfo(place.area).label }} autoFocus placeholder={about ? "Ask or change this" : "Ask Remy"} onStarted={(t) => take(t.id)} /></div>
+    </aside>
+  )
+}
