@@ -40,6 +40,20 @@ it("shows someone once when an app gives only their full name, and guesses at no
   expect([person.ids, person.apps]).toEqual([["mac:a", "email:ana@example.com", "slack:@ana"], ["mac", "slack"]])
 })
 
+it("joins someone's second address by their full name, never two cards and never a name many senders share", () => {
+  const list = (mac: MacContact[], work: ContactWork[]) => directory(mac, work, apps, 10).map(person => [person.name, person.emails, person.work.map(row => row.id)])
+  const ana = card("a", "Ana Ruiz", { emails: ["ana@example.com"], labels: { "ana@example.com": "work" } }), other = card("b", "Ana Ruiz", { emails: ["ruiz@example.org"] })
+  const home = mail("h", "ana@home.example", "Ana  Ruiz", 5), work = mail("w", "ana@example.com", "Ana Ruiz", 3)
+  expect(list([ana], [home, work])).toEqual([["Ana Ruiz", ["ana@example.com", "ana@home.example"], ["h", "w"]]])
+  expect(list([], [home, work])).toEqual([["Ana Ruiz", ["ana@example.com", "ana@home.example"], ["h", "w"]]])
+  expect(list([ana, other], [home, work])).toHaveLength(3)
+  expect(list([], [mail("s", "help@one.example", "Customer Support"), mail("t", "help@two.example", "Customer Support")])).toHaveLength(2)
+  expect(list([], [mail("s", "ana@one.example", "Ana"), mail("t", "ana@two.example", "Ana")])).toHaveLength(2)
+  const [person] = directory([ana], [home], apps, 10)
+  expect(person.ids).toEqual(["mac:a", "email:ana@example.com", "email:ana@home.example"])
+  expect(isTheirs(person, "ANA@home.example", "Ana")).toBe(true)
+})
+
 it("gives an address on two cards to neither, and goes by the name it was used with", () => {
   const people = directory([card("l", "Lena Park", { emails: ["parks@example.com"] }), card("t", "Theo Park", { emails: ["parks@example.com"] })], [mail("m", "parks@example.com", "Theo Park")], apps)
   expect(people).toHaveLength(3)

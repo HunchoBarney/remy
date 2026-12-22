@@ -73,19 +73,29 @@ export function meetingWork(events: CalEvent[], calendars: CalendarSource[]): Si
   })
 }
 
-/** The one person here that an account without an address or number belongs to, going by a full name. Nobody when two could be. */
+/** Names that many senders share, so two addresses with one of them aren't one person. */
+const role = /\b(support|team|service|services|sales|billing|accounts?|payable|notifications?|newsletter|customer|care|help|desk|info|admin|office|news|alerts?|store|marketing|no.?reply)\b/
+
+/**
+ * Whom someone with no card is, going by a full name: the one card with it, or whoever else has it. Nobody when it could
+ * be two people, which two accounts in one app are.
+ */
 function namesake(person: Contact, people: Contact[]) {
-  const app = person.id.slice(0, person.id.indexOf(":") + 1)
-  const others = people.filter(other => other !== person)
-  if (others.some(other => other.ids.some(id => id.startsWith(app)))) return
-  const same = others.filter(other => !other.company && !other.cards)
-  const met = same.filter(other => other.work.length)
-  return same.length === 1 ? same[0] : met.length === 1 ? met[0] : undefined
+  const others = people.filter(other => other !== person && !other.cards)
+  const cards = others.filter(other => other.mac)
+  if (!person.emails.length && !person.phones.length) {
+    const app = person.id.slice(0, person.id.indexOf(":") + 1)
+    if (others.some(other => other.ids.some(id => id.startsWith(app)))) return
+    const met = cards.filter(other => other.work.length)
+    if (cards.length > 1) return met.length === 1 ? met[0] : undefined
+  } else if (cards.length > 1) return
+  const found = cards[0] ?? others.find(other => other.emails.length || other.phones.length) ?? others[0]
+  return found?.company ? undefined : found
 }
 
 /**
- * Everyone, joined by address and by number. An account that shows neither, as in Slack, joins the one person with its
- * full name. An address on two cards belongs to neither for certain, so what it did stays a person of its own.
+ * Everyone, joined by address and by number, and then by full name where that can only be one person. Two cards stay two
+ * people. An address on two cards belongs to neither for certain, so what it did stays a person of its own.
  */
 export function directory(mac: MacContact[], work: Sighting[], apps: ConnectedApp[], now = Infinity) {
   const active = new Map(apps.filter(app => app.status === "connected").map(app => [app.slug, app.name]))
@@ -137,16 +147,18 @@ export function directory(mac: MacContact[], work: Sighting[], apps: ConnectedAp
   const named = new Map<string, Contact[]>()
   for (const person of people.values()) {
     const name = fold(person.name).trim().replace(/\s+/g, " ")
-    if (name.includes(" ")) named.set(name, [...named.get(name) ?? [], person])
+    if (name.includes(" ") && !name.includes("@") && !role.test(name)) named.set(name, [...named.get(name) ?? [], person])
   }
   for (const same of named.values()) for (const person of [...same]) {
-    if (person.mac || person.emails.length || person.phones.length) continue
-    const other = namesake(person, same)
+    const other = person.mac || person.cards ? undefined : namesake(person, same)
     if (!other) continue
     other.ids.push(...person.ids)
+    other.emails.push(...person.emails)
+    other.phones.push(...person.phones)
+    for (const [key, holders] of person.keys) other.keys.set(key, holders)
     other.work.push(...person.work)
     same.splice(same.indexOf(person), 1)
-    people.delete(person.id)
+    people.delete(person.ids[0])
   }
   for (const person of people.values()) {
     person.work.sort((a, b) => b.at - a.at)
