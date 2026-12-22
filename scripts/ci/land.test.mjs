@@ -7,12 +7,13 @@ import { test } from "node:test"
 import { build, describe, refuses } from "./land.mjs"
 
 const pr = (number, over = {}) => ({ number, title: `Change ${number}`, state: "OPEN", isDraft: false, baseRefName: "main", isCrossRepository: false,
-  statusCheckRollup: [{ workflowName: "CI", name: "checks", conclusion: "SUCCESS", startedAt: "2026-12-21T10:00:00Z" }], ...over })
+  statusCheckRollup: [{ workflowName: "CI", name: "brain", conclusion: "SUCCESS", startedAt: "2026-12-21T10:00:00Z" }], ...over })
 const check = (conclusion, startedAt, name = "swift") => ({ workflowName: "CI", name, conclusion, startedAt })
 
 test("only an open pull request into main that isn't failing goes in", () => {
   assert.equal(refuses(pr(1)), undefined)
   assert.equal(refuses(pr(1, { statusCheckRollup: [check("", "2026-12-21T10:00:00Z"), check("SKIPPED", "", "home")] })), undefined)
+  assert.equal(refuses(pr(1, { statusCheckRollup: [check("CANCELLED", "2026-12-21T10:00:00Z"), check("FAILURE", "2026-12-21T10:01:00Z", "checks")] })), undefined)
   assert.match(refuses(pr(1, { isDraft: true })), /draft/)
   assert.match(refuses(pr(1, { state: "MERGED" })), /merged/)
   assert.match(refuses(pr(1, { baseRefName: "other" })), /goes into other/)

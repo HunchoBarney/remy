@@ -19,9 +19,10 @@ export function refuses(pr) {
   if (pr.baseRefName !== "main") return `goes into ${pr.baseRefName}, not main`
   if (pr.isCrossRepository) return "comes from a fork"
   // A rerun adds a second result under the same name; the last one started counts.
-  // Actions reports a name and a conclusion; other apps can report a context and a state.
+  // Actions reports a name and a conclusion; other apps can report a context and a state. `checks` only sums up the
+  // others: it also fails for a run that was replaced, or a Mac that never came, and the batch tests those again.
   const latest = new Map()
-  for (const c of pr.statusCheckRollup.toSorted((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? ""))) latest.set(`${c.workflowName} ${c.name ?? c.context}`, c)
+  for (const c of pr.statusCheckRollup.filter((c) => c.name !== "checks").toSorted((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? ""))) latest.set(`${c.workflowName} ${c.name ?? c.context}`, c)
   const failed = [...latest.values()].filter((c) => ["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"].includes(c.conclusion || c.state)).map((c) => c.name ?? c.context)
   if (failed.length) return `fails ${failed.join(", ")}`
   if (!latest.size) return "has no result from CI yet"
