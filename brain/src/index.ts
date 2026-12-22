@@ -879,7 +879,8 @@ export class PhoneLine extends DurableObject<Env> {
       response.webSocket.accept();
       return response.webSocket as unknown as PhoneSocket;
     };
-    const model = () => ({ client: keysClient(this.env, undefined, undefined, this.env.SERVICE_TIER), model: this.env.SIMPLE_MODEL ?? this.env.MODEL });
+    const turns = new ModelLine();
+    const model = (rank: Rank, ms: number) => ({ client: keysClient(this.env, undefined, undefined, this.env.SERVICE_TIER, undefined, undefined, { line: turns, rank, ms }), model: this.env.SIMPLE_MODEL ?? this.env.MODEL });
     return this.made ??= new PhoneCalls({
       sql: this.ctx.storage.sql, account: setup.account, base: setup.base, secret: setup.secret, twilio: new Twilio(setup.account),
       live: async () => {
@@ -899,8 +900,8 @@ export class PhoneLine extends DurableObject<Env> {
         context: () => home.phoneContext(), show: (frames) => home.phoneShow(frames), call: (call, lines) => home.phoneCall(call, lines),
         consent: (id) => home.phoneConsent(id), away: () => home.phoneAway(),
       },
-      next: (row, lines) => nextStep(model(), row, lines, AbortSignal.timeout(12_000)),
-      report: (row, lines) => callReport(model(), row, lines, AbortSignal.timeout(20_000)),
+      next: (row, lines) => nextStep(model(RANK.first, 12_000), row, lines, AbortSignal.timeout(12_000)),
+      report: (row, lines) => callReport(model(RANK.later, 20_000), row, lines, AbortSignal.timeout(120_000)),
       alarm: (at) => {
         if (this.alarmAt !== undefined && this.alarmAt <= at) return;
         this.alarmAt = at;
