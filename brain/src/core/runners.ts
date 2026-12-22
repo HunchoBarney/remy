@@ -131,11 +131,11 @@ export class Runners {
       else store.add("runner", { id: runner, ...about });
       for (const folder of folders) if (store.firstSeen(runner, folder.folder)) work.placeFolder(runner, folder);
       for (const run of work.activeRuns()) {
-        if (run.runner !== runner || !run.sent) continue;
-        const waiting = store.ordersFor(run.id);
-        if (held.has(run.id)) {
-          if (run.lost) store.set("run", run, { lost: undefined });
-        } else if (!waiting.some((command) => command.op === "start" || command.op === "stop")) {
+        if (run.runner !== runner) continue;
+        if (held.has(run.id)) work.received(run);
+        else if (!run.sent) continue;
+        else if (work.unanswered(run)) work.recall(run);
+        else if (!store.ordersFor(run.id).some((command) => command.op === "stop")) {
           work.moveRun(run.id, run.stopping ? "stopped" : "failed", { reason: run.stopping ? undefined : `${name} no longer has this work.` });
         }
       }
@@ -254,6 +254,7 @@ export class Runners {
     const fresh = seq > last + 1 ? [] : sent.slice(last + 1 - seq);
     if (!fresh.length) return ack(last);
     this.hub.change((work) => {
+      if (!run.sent && isActive(run)) work.received(run);
       for (const raw of fresh) {
         const parsed = reports.safeParse(raw);
         if (parsed.success) this.apply(work, store.need("run", id), parsed.data);
@@ -329,7 +330,7 @@ export class Runners {
   /** After a change: starts what can start and sends each device what it hasn't been sent. */
   settle(): void {
     const { store, devices } = this.hub;
-    const queued = store.all("run", { state: ["queued"] }).filter((run) => !run.sent && (run.runner !== BRAIN_RUNNER || this.hub.agents)).reverse();
+    const queued = store.all("run", { state: ["queued"] }).filter((run) => !run.sent && ((run.runner !== BRAIN_RUNNER && !run.scheduled) || this.hub.agents)).reverse();
     if (queued.length) {
       const active = store.all("run", { state: ACTIVE });
       const busy = new Map<string, number>();
@@ -344,6 +345,7 @@ export class Runners {
         for (const thread of began.values()) threads.add(thread);
       }
       const plans = queued.map((run) => {
+        if (run.scheduled && !this.hub.agents!.schedules) return { run, off: true };
         const runner = store.get("runner", run.runner!);
         const taken = busy.get(run.runner!) ?? 0;
         const agent = store.need("agent", run.agent);
@@ -355,18 +357,20 @@ export class Runners {
         return { run, wait, ask: wait === ASKED && start === "ask" };
       }).filter(({ run, wait, ask }) => !wait || ask || wait !== run.reason);
       if (plans.length) this.hub.change((work) => {
-        for (const { run, wait, ask } of plans) {
+        for (const { run, off, wait, ask } of plans) {
+          if (off) { work.moveRun(run.id, "stopped", { reason: "Bot schedules are off, so this didn't start." }); continue; }
           if (!wait) { work.dropStart(run); work.dispatch(run); continue; }
           if (ask) work.askToStart(run);
           store.set("run", run, { reason: wait });
         }
       });
       // One that couldn't start leaves its place to the next.
-      if (plans.some(({ run, wait }) => !wait && store.get("run", run.id)?.state === "failed")) return this.settle();
+      if (plans.some(({ run, wait }) => !wait && !isActive(store.need("run", run.id)))) return this.settle();
     }
     for (const [runner, last] of this.sent) {
       for (const { n, command } of store.orders(runner, last)) {
-        if (!devices.send(runner, { type: "runner.command", command })) break;
+        // Its next connection starts with a hello, which says again what it needs.
+        if (!devices.send(runner, { type: "runner.command", command })) { this.sent.delete(runner); break; }
         this.sent.set(runner, n);
       }
     }
