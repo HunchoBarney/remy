@@ -3,6 +3,7 @@ import { registerHooks } from "node:module";
 import test, { type TestContext } from "node:test";
 import { fakeComposio, type FakeAccount, type FakeMail } from "./fake-composio.ts";
 import { memorySql } from "./sqlite.ts";
+import { connectionKey } from "../src/apps.ts";
 import { settle as settleMail } from "../src/mail-judge.ts";
 import { mailSettled } from "../src/mail-source.ts";
 import { gist } from "../src/recent-mail.ts";
@@ -798,6 +799,37 @@ test("an open window shows new mail at its next look, and a look that finds noth
   assert.deepEqual(await look(), [1, 0, 1]);
   accounts[0].fail = 503;
   assert.equal((await look())[1], 0, "a look that fails leaves the list alone");
+});
+
+test("a mailbox that stops answering is said within two looks, with when it was last checked, and unsaid once it answers", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }, { app: "gmail", id: "ca_other", mail: [] }];
+  const { say, settle, feeds, sent } = await digest(t, accounts);
+  const [key, other] = await Promise.all(["ca_mail", "ca_other"].map((id) => connectionKey("gmail", id)));
+  const look = async () => {
+    t.mock.timers.tick(45_000);
+    const before = feeds().length;
+    await say({ type: "feed.get", id: "look", mail: true, contacts: true, check: true });
+    await settle();
+    return feeds().slice(before);
+  };
+  await look();
+  const good = Date.now();
+  const check = (feed: any, one: string) => { const { status, last_success } = feed.checks.find((row: any) => row.key === one); return [status, last_success]; };
+  accounts[0].fail = 402;
+  assert.deepEqual(await look(), [], "one look can fail by chance");
+  const [told, ...more] = await look();
+  assert.deepEqual(more, []);
+  assert.deepEqual([told.partial, check(told, key), check(told, other)[0]], [["gmail"], ["failed", good], "ok"]);
+  assert.deepEqual(titles(told), ["Contract question"], "what he had stays");
+  assert.deepEqual(await look(), [], "and it isn't said again");
+  t.mock.timers.tick(1000);
+  accounts[0].fail = undefined;
+  await say({ type: "feed.get", id: "retry", mail: true, contacts: true, retry: true });
+  await settle();
+  assert.equal(sent.find(({ id }) => id === "retry").type, "feed");
+  const after = feeds().at(-1);
+  assert.deepEqual([after.partial, check(after, key)], [undefined, ["ok", check(after, key)[1]]], "Retry looks at once");
 });
 
 test("new mail that couldn't be read at first shows at the next look, in every window", async (t) => {

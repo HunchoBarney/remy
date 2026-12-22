@@ -281,6 +281,9 @@ export class RecentMails {
   /** Whether the last read of a mailbox failed. */
   failed(source: MailSource): boolean { return this.saved(cacheKey(source))?.value.failed === true; }
 
+  /** When the kept list of a mailbox was last read whole. */
+  good(source: MailSource): number | undefined { return this.saved(cacheKey(source))?.value.good_at; }
+
   /** Has the next read of a mailbox start over, once any read running now is done. */
   async moved(source: MailSource): Promise<void> {
     const key = cacheKey(source);

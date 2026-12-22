@@ -5,7 +5,13 @@ import type { Sql } from "./memory.ts";
 /** How often an open Home asks, less the time an answer takes. */
 const GAP_MS = 20_000;
 const NEWEST = 25;
+/** One look can fail by chance. Two in a row, about a minute and a half of an open Home, are worth saying. */
+const MISSED = 2;
 const cacheKey = (source: Pick<MailSource, "app" | "key">) => (source.app ?? "gmail") + ":" + source.key + ":newest:v1";
+const lookKey = (source: Pick<MailSource, "app" | "key">) => (source.app ?? "gmail") + ":" + source.key + ":look:v1";
+
+/** How the looks at one mailbox have gone: the last that worked, how many failed since, and when he should have been told of a change. */
+interface Looked { good?: number; missed: number; turned?: number }
 
 const ids = (rows: unknown) => Array.isArray(rows) ? rows.flatMap((row) => [row?.messageId ?? row?.id].filter((id): id is string => typeof id === "string")) : undefined;
 
@@ -51,11 +57,38 @@ export class MailNews {
   lost(app: MailProvider, kept: ReadonlySet<string>): string[] {
     const keys = this.sql.exec("SELECT key FROM feed_cache WHERE key LIKE ?", app + ":%:newest:v1").toArray().map(({ key }) => String(key).split(":")[1]);
     const gone = keys.filter((key) => !kept.has(key));
-    for (const key of gone) this.forget({ app, key });
+    for (const key of gone) {
+      this.forget({ app, key });
+      this.sql.exec("DELETE FROM feed_cache WHERE key = ?", lookKey({ app, key }));
+    }
     return gone;
   }
 
-  /** Looks at each mailbox not looked at just now, telling `moved` about the ones that changed; returns when any of them last did. */
+  private looks(source: MailSource): { at: number; value: Looked } | undefined {
+    const row = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", lookKey(source)).toArray()[0];
+    return row && { at: Number(row.at), value: JSON.parse(String(row.value)) as Looked };
+  }
+
+  private note(source: MailSource, worked: boolean): void {
+    if (source.allowed?.() === false) return;
+    const now = this.now();
+    const { at = -Infinity, value: { good, missed, turned } = { missed: 0 } as Looked } = this.looks(source) ?? {};
+    const next = worked ? 0 : now - at < GAP_MS ? missed : missed + 1;
+    const changed = missed >= MISSED !== next >= MISSED;
+    const value: Looked = { good: worked ? now : good, missed: next, turned: changed ? now : turned };
+    this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", lookKey(source), next === missed && !worked ? at : now, JSON.stringify(value));
+  }
+
+  /** Set while a mailbox can't be looked at: when the last look failed, and when one last worked. */
+  trouble(source: MailSource): { at: number; good?: number } | undefined {
+    const last = this.looks(source);
+    return last && last.value.missed >= MISSED ? { at: last.at, good: last.value.good } : undefined;
+  }
+
+  /**
+   * Looks at each mailbox not looked at just now, telling `moved` about the ones that changed; returns when any of them
+   * last did, or last stopped or started answering.
+   */
   async look(sources: readonly MailSource[], moved: (source: MailSource) => Promise<unknown>): Promise<number> {
     const wanted = sources.filter((source) => source.allowed?.() !== false);
     await Promise.all(wanted.map((source) => {
@@ -65,17 +98,21 @@ export class MailNews {
       if (this.now() - (this.looked.get(key) ?? -Infinity) < GAP_MS) return;
       const looking = (source.app === "outlook" ? outlook : gmail)(source).then(async (found) => {
         this.looked.set(key, this.now());
+        this.note(source, true);
         const newest = JSON.stringify(found);
         const last = this.saved(key);
         if (last?.ids === newest || source.allowed?.() === false) return;
         await moved(source);
         if (source.allowed?.() === false) return;
         this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), newest);
+      }, (error) => {
+        this.note(source, false);
+        throw error;
       }).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", app: source.app ?? "gmail", ...feedFailure(error) })))
         .finally(() => { this.looking.delete(key); });
       this.looking.set(key, looking);
       return looking;
     }));
-    return Math.max(0, ...wanted.map((source) => this.saved(cacheKey(source))?.at ?? 0));
+    return Math.max(0, ...wanted.flatMap((source) => [this.saved(cacheKey(source))?.at ?? 0, this.looks(source)?.value.turned ?? 0]));
   }
 }
