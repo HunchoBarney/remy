@@ -339,7 +339,8 @@ export class MockWork implements WorkSource {
         targets.filter((t) => t.state === "waiting").forEach((target, i) => this.later(700 * (i + 1), () => {
           const there = this.work.threads.some((t) => t.run === target.run && !t.stopping)
           if (there) this.add(target.thread!, { kind: "you", text: command.text })
-          const now = there ? { state: "taken" as const } : { state: "missed" as const, reason: "It had already finished." }
+          const stopped = this.work.threads.some((t) => t.id === target.thread && (t.stopping || t.state === "stopped"))
+          const now = there ? { state: "taken" as const } : { state: "missed" as const, reason: stopped ? "It was stopped." : "It had already finished." }
           this.set({ told: this.work.told!.map((told) => told.id === command.key ? { ...told, targets: told.targets.map((t) => (t.run === target.run ? { ...t, ...now } : t)) } : told) })
         }))
         return { id: command.key }
