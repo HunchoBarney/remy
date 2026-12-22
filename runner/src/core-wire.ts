@@ -216,7 +216,7 @@ export class CoreWire {
         return { type: "result", key: "changes", result: { kind: "diff", title: `${files} ${files === 1 ? "file" : "files"} changed`, stats: { files, added, removed }, full: true } };
       }
       case "push": return data.ok ? step(`Pushed to ${data.branch}`) : step(`Couldn't push to ${data.branch}`, false);
-      case "usage": return { type: "usage", usage: { input: data.input, output: data.output, ...(typeof data.cached === "number" && { cached: data.cached }) } };
+      case "usage": return { type: "usage", usage: { input: data.input, output: data.output, ...(typeof data.cached === "number" && { cached: data.cached }), ...(typeof data.session === "string" && { session: data.session }) } };
     }
   }
 }
