@@ -95,7 +95,7 @@ function conversations(messages: Read[], now: number, wrote: Sent = {}, searched
 }
 
 /** 5 PM on the day a message prints, where he is. */
-const endOfDay = (day: number, timeZone: string) => {
+export const endOfDay = (day: number, timeZone: string) => {
   const date = new Date(day);
   return zonedInstant(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), 17, 0, timeZone);
 };
