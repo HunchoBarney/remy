@@ -57,6 +57,7 @@ export function limitReply(error: unknown): string | undefined {
   switch ((error as { code?: unknown } | null)?.code) {
     case "daily_limit": return "You've reached today's limit. It resets at midnight UTC.";
     case "monthly_limit": return "I've paused tasks until your plan renews. You can upgrade in Settings to keep going.";
+    case "owner_monthly_limit": return "Remy has reached the spending limit you set for this month. It resets on the 1st.";
     case "service_daily_limit": return "Remy's service has reached its limit for today, so I can't do that right now.";
     case "revoked": return "This Mac's access to Remy has been turned off.";
     case "rate_limited": return "Too many requests at once. Try again in a moment.";

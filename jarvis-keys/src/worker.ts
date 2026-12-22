@@ -203,7 +203,8 @@ function ledgerMeter(
     attach,
     report: (usage) => ledger.addLiveUsage({
       installID: session.installID, sessionID: session.sessionID, budget: session.budget, globalDailyCents: config.limits.globalDailyCents,
-      anonymousDailyCents: config.limits.anonymousDailyCents, memberCaps: config.limits.memberCaps, ...usage,
+      anonymousDailyCents: config.limits.anonymousDailyCents, memberCaps: config.limits.memberCaps,
+      ownerMonthlyCents: config.limits.owner.monthlyCents, ...usage,
     }),
     wakeAt,
     save: async (state) => {

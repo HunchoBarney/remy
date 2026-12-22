@@ -1598,6 +1598,44 @@ describe("reservations", () => {
     expect(roomy.calls[0].body.max_tool_calls).toBe(3);
   });
 
+  it("gives the owner's installs Responses limits of their own, and everyone's until they are set", async () => {
+    const run = async (vars: Record<string, string>) => {
+      const h = harness({ RESPONSES_IN_FLIGHT_PER_INSTALL: "1", RESPONSES_PER_MINUTE: "3", GLOBAL_DAILY_CENTS: "100000", ...vars });
+      const [owner, member, brainAccount] = [await h.register(), await h.register(), await h.register()];
+      h.local.setTier({ installID: owner.installID, tier: "developer" });
+      h.local.setTier({ installID: member.installID, tier: "member" });
+      h.local.setTier({ installID: brainAccount.installID, tier: "developer", account: `acct_${"1".repeat(20)}` });
+      const release = gate(h, { input_tokens: 1_000, output_tokens: 100 });
+      const seen: Record<string, unknown> = {};
+      const held: Promise<Response>[] = [];
+      for (const [name, { token }] of Object.entries({ owner, member, brainAccount })) {
+        for (let sent = 0; ; sent++) {
+          const before = h.calls.length;
+          let refused: Response | undefined;
+          const asked = Promise.resolve(h.request("/v1/responses", { token, body: terra }));
+          void asked.then((reply) => { refused = reply; });
+          await until(() => refused !== undefined || h.calls.length > before);
+          if (h.calls.length > before) {
+            held.push(asked);
+            continue;
+          }
+          seen[name] = [sent, (await body(refused!)).error.code, refused!.headers.get("x-remy-places"), refused!.headers.get("x-remy-per-minute")];
+          break;
+        }
+      }
+      release();
+      seen.answered = [...new Set((await Promise.all(held)).map((reply) => `${reply.status} ${reply.headers.get("x-remy-places")} ${reply.headers.get("x-remy-per-minute")}`))];
+      let more = 0;
+      while ((await h.request("/v1/responses", { token: owner.token, body: terra })).status === 200) more++;
+      return { ...seen, inAMinute: held.length - 2 + more };
+    };
+    const everyones = [1, "too_many_in_flight", "1", "3"];
+    expect(await run({})).toEqual({ owner: everyones, member: everyones, brainAccount: everyones, answered: ["200 1 3"], inAMinute: 3 });
+    expect(await run({ OWNER_RESPONSES_IN_FLIGHT: "4", OWNER_RESPONSES_PER_MINUTE: "9" })).toEqual({
+      owner: [4, "too_many_in_flight", "4", "9"], member: everyones, brainAccount: everyones, answered: ["200 4 9", "200 1 3"], inAMinute: 9,
+    });
+  });
+
   it("limits Responses calls in flight per install and across the service, freeing a slot when a call settles or goes stale", async () => {
     const h = harness({ RESPONSES_IN_FLIGHT_PER_INSTALL: "2", RESPONSES_IN_FLIGHT_GLOBAL: "3" });
     const release = gate(h, { input_tokens: 1_000, output_tokens: 100 });
@@ -2577,6 +2615,40 @@ describe("brain admin interface (KAR-213)", () => {
     expect(monthly.headers.get("retry-after")).toBe(String(9 * 86_400 + 12 * 3_600));
     h.setClock(Date.UTC(2026, 11, 1, 0, 0, 0));
     expect(await jevCall(member.token)).toBe(200);
+  });
+
+  it("caps the owner's month across his installs, voice and earlier spend included, only once it is set, and leaves members alone", async () => {
+    const vars = { GLOBAL_DAILY_CENTS: "100000", JEV_CALL_CENTS: "100", MEMBER_DAILY_CENTS: "10000", MEMBER_MONTHLY_CENTS: "10000" };
+    const h = harness(vars);
+    const { admin } = adminOf(h);
+    const [mac, pc, member] = [await h.register(), await h.register(), await h.register()];
+    await admin.setTier(mac.token, "developer");
+    await admin.setTier(pc.token, "developer");
+    await admin.setTier(member.token, "member");
+    const jevCall = async (token: string) => {
+      const response = await h.request("/v1/jev", { token, body: jev });
+      return response.status === 200 ? 200 : (await body(response)).error.code;
+    };
+    for (let i = 0; i < 5; i++) expect(await jevCall(mac.token)).toBe(200);
+    expect(await jevCall(member.token)).toBe(200);
+    const live = { installID: pc.installID, sessionID: "live_pc", weightedSeconds: 60, now: h.now() };
+    expect(await h.local.addLiveUsage({ ...live, cents: 100 })).toMatchObject({ capped: false });
+    expect((await body(await h.admin("/admin/usage", "GET"))).ownerMonths).toEqual([{ month: "2026-11", cents: 600 }]);
+
+    h.config.limits.owner.monthlyCents = 800;
+    expect(await h.local.addLiveUsage({ ...live, cents: 100, ownerMonthlyCents: 800 })).toMatchObject({ capped: false });
+    for (const { token } of [mac, pc]) expect(await jevCall(token)).toBe(200);
+    for (const { token } of [mac, pc]) expect(await jevCall(token)).toBe("owner_monthly_limit");
+    expect(await h.local.addLiveUsage({ ...live, cents: 100, ownerMonthlyCents: 800 })).toMatchObject({ capped: true });
+    expect(await h.local.addLiveUsage({ ...live, cents: 100 })).toMatchObject({ capped: false });
+    expect(await jevCall(member.token)).toBe(200);
+    const refused = await h.request("/v1/jev", { token: mac.token, body: jev });
+    expect([refused.status, Number(refused.headers.get("retry-after"))]).toEqual([429, (Date.UTC(2026, 11, 1) - h.now()) / 1000]);
+
+    h.setClock(Date.UTC(2026, 11, 1));
+    expect(await jevCall(mac.token)).toBe(200);
+    expect((await body(await h.admin("/admin/usage", "GET"))).ownerMonths).toEqual([{ month: "2026-12", cents: 100 }, { month: "2026-11", cents: 800 }]);
+    expect(harness(vars).config.limits.owner).toEqual({ responsesPerMinute: 20, inFlight: 4 });
   });
 
   it("answers a signed-in account with no tier 403 not_admitted on Responses, Jev and Live, not a limit", async () => {

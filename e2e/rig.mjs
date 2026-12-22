@@ -35,7 +35,7 @@ async function prepareCode({ folder, ...options }, dir) {
 const NEXT = { CORE: "on", MAIL_VIEW: "on", MAIL_JUDGE: "on" }
 
 /** Remy, whole: the real Brain and jarvis-keys, the real Home page, a stand-in for the Mac around it, and invented accounts. */
-export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, next = process.env.REMY_RIG_NEXT === "on", core = next || process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, model: modelOptions, brainVars, keysVars } = {}) {
+export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, next = process.env.REMY_RIG_NEXT === "on", core = next || process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, model: modelOptions, brainVars, keysVars, owner = false } = {}) {
   install()
   mkdirSync(dir, { recursive: true })
   const pages = home ?? (existsSync(join(repo, "e2e/.cache/home/index.html")) && process.env.REMY_RIG_NO_BUILD ? join(repo, "e2e/.cache/home") : buildHome())
@@ -43,7 +43,7 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
   const services = await makeServices({ model, mailbox, file: join(dir, "services.json"), log: (line) => log("net " + line) })
   const cloudPort = await freePort()
   const cloudURL = "http://127.0.0.1:" + cloudPort
-  const cloud = await startCloud({ dir: join(dir, "cloud"), port: cloudPort, outbound: services.outbound, log: (line) => log("worker " + line), brainVars: { BRAIN_URL: cloudURL, ...(core ? { CORE: "on" } : {}), ...(next ? NEXT : {}), ...brainVars }, keysVars })
+  const cloud = await startCloud({ dir: join(dir, "cloud"), port: cloudPort, outbound: services.outbound, log: (line) => log("worker " + line), brainVars: { BRAIN_URL: cloudURL, ...(core ? { CORE: "on" } : {}), ...(next ? NEXT : {}), ...(owner ? { ADMIN_OWNER_GRANT: "on" } : {}), ...brainVars }, keysVars })
   const web = createServer(services.browser)
   await new Promise((done) => web.listen(0, "127.0.0.1", done))
   const webURL = "http://127.0.0.1:" + web.address().port
@@ -73,9 +73,15 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
     async stop() { await mac.stop(); web.closeAllConnections(); web.close(); await cloud.stop(); services.save() },
   }
   if (signIn && !mac.saved.signedIn) {
-    const { code: ticket, account } = await invite()
-    await mac.signIn(ticket)
-    rig.account = account.id
+    if (owner) {
+      const { json } = await cloud.admin("/admin/owner-code", { method: "POST" })
+      await mac.signIn(json.code)
+      rig.account = "owner"
+    } else {
+      const { code: ticket, account } = await invite()
+      await mac.signIn(ticket)
+      rig.account = account.id
+    }
   } else rig.account = mac.saved.accountID
   for (const app of connected) if (!services.active(rig.account, app)) services.connect(rig.account, app)
   await mac.start()

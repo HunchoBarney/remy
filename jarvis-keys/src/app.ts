@@ -752,6 +752,10 @@ export function createApp(deps: Deps) {
       tokenHash, route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight, slot, comparisonHash,
       reservationID: slot ? undefined : id,
     });
+    if (route === "responses" && result.owner) {
+      c.header("X-Remy-Places", String(config.limits.owner.inFlight));
+      c.header("X-Remy-Per-Minute", String(config.limits.owner.responsesPerMinute));
+    }
     if ("status" in result) return fail(c, result);
     c.set("installID", result.installID);
     c.set("spentCents", 0);
