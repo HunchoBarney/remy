@@ -1360,6 +1360,8 @@ export class Home extends DurableObject<Env> {
   private readonly undos = new Undos(this.ctx.storage.sql);
   /** The receipt each delete the window asked about gets once it's approved. */
   private readonly receipts = new WeakMap<AppAction, Ask["receipt"]>();
+  /** The invite a question about answering one is for. */
+  private readonly invites = new WeakMap<AppAction, string>();
   private readonly prunedPushSockets = new WeakSet<WebSocket>();
   private readonly revokedScanSockets = new WeakSet<WebSocket>();
   private readonly droppedSockets = new WeakSet<WebSocket>();
@@ -4228,6 +4230,7 @@ export class Home extends DurableObject<Env> {
           if (ws.readyState >= 2) return;
           if (admission?.live() === false) throw new Refusal("Stopped before answering the invite.");
           if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
+          this.invites.set(ask.action, item.id);
           this.ask(ws, ask);
           return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
         }
@@ -5475,6 +5478,9 @@ export class Home extends DurableObject<Env> {
     if (action.tool === REMY_UNDO) return this.undoReceipt(String(action.arguments.receipt ?? ""), context);
     if (action.tool === REMY_UNSUBSCRIBE) return this.unsubscribe(action, context);
     if (action.tool === REMY_FORGET) return this.forgetApproved(action, context);
+    const invite = this.invites.get(action);
+    if (invite) return this.calendar.answerOnce(invite, async () => await (context.apps ?? await this.apps(context.home, true, context.canDispatch, context.approval))?.run(action, context.signal)
+      ?? { ok: false, text: "Cloud apps aren't available." });
     if (action.tool !== REMY_DELETE_EVENT) return undefined;
     if (context.canDispatch?.() === false) return Promise.resolve({ ok: false, text: "Stopped before deleting." });
     return Promise.resolve(this.calendar.deleteOwn(String(action.arguments.id)) ? { ok: true, text: "Deleted." } : { ok: false, text: "That event had already gone." });
@@ -5821,9 +5827,11 @@ export class Home extends DurableObject<Env> {
     }));
   }
 
-  /** An invite he answered leaves every open window now, whether or not their feeds can be read again. */
+  /** An invite he answered leaves every open window now, whether or not their feeds can be read again, and so does a question still open about it. */
   private inviteAnswered(home: string | undefined, id: string, hideMs?: number): Promise<void> {
     this.feed.answered(id, hideMs);
+    const asked = this.pendingConfirm && this.pendingAction && this.invites.get(this.pendingAction) === id ? this.ctx.getWebSockets().find((ws) => attached(ws).node === this.pendingNode) : undefined;
+    if (asked) this.retireQuestion(asked, this.pendingConfirm!);
     for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home && attached(ws).fed) this.pushToSocket(ws, JSON.stringify({ type: "feed", accepted: id }));
     return this.feedChanged(home);
   }

@@ -718,6 +718,17 @@ export class Calendar {
     return activity({ app, text: `${said} ${title}`, undoable: false, ...shown });
   }
 
+  /** Runs `send`, an answer to the invite `id` he approved, unless another answer to it is on its way. */
+  async answerOnce<T>(id: string, send: () => Promise<T>): Promise<T> {
+    if (this.answering.has(id)) throw new Refusal("That invite is already being answered.");
+    this.answering.add(id);
+    try {
+      return await send();
+    } finally {
+      this.answering.delete(id);
+    }
+  }
+
   /**
    * Accepts a Google invite just read from his main calendar, which tells its organizer. The receipt is `verified` only when
    * Google's answer, or `reread` after no answer, shows his yes on that event: otherwise it was sent, not confirmed.

@@ -6077,6 +6077,34 @@ test("an invite being accepted can't be answered from the calendar in another wi
   assert.equal(sent.find((frame) => frame.id === "accept").accepted, invite.id);
 });
 
+test("a question about an invite can't answer it while an accept is on its way, and closes once it's answered", async (t) => {
+  const { sent, other, invite, writes, shown, accept, google } = await invited(t);
+  const ask = async (id: string) => {
+    await other.say({ type: "feed.act", id, item: invite.id, action: "rsvp", answer: "no" });
+    return other.sent.findLast((frame) => frame.type === "confirm").id;
+  };
+  const release = Promise.withResolvers<void>();
+  t.after(release.resolve);
+  google.hold = release.promise;
+  const early = await ask("early");
+  const accepting = accept({ answer: "yes", shown });
+  while (!writes.length) await new Promise((done) => setTimeout(done, 1));
+  await other.say({ type: "confirm.answer", id: early, yes: true, source: "tap" });
+  release.resolve();
+  await accepting;
+  assert.deepEqual(writes.map((args) => args.rsvp_response), ["accepted"]);
+  assert.equal(sent.find((frame) => frame.id === "accept").accepted, invite.id);
+  assert.match(other.sent.findLast((frame) => frame.type === "turn").turn.text, /already being answered/);
+
+  const next = await invited(t);
+  await next.other.say({ type: "feed.act", id: "late", item: next.invite.id, action: "rsvp", answer: "no" });
+  const late = next.other.sent.findLast((frame) => frame.type === "confirm").id;
+  await next.accept({ answer: "yes", shown: next.shown });
+  assert.ok(next.other.sent.some((frame) => frame.type === "confirm.cleared" && frame.id === late));
+  await next.other.say({ type: "confirm.answer", id: late, yes: true, source: "tap" });
+  assert.deepEqual(next.writes.map((args) => args.rsvp_response), ["accepted"]);
+});
+
 test("an accept that took too long to check isn't sent after Home has stopped waiting", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const { sent, writes, shown, accept, google } = await invited(t);
