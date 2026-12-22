@@ -1,5 +1,6 @@
 import type { RemyClient } from "@/bridge/client"
 import type { Bridge, Inbound, Outbound } from "@/bridge/types"
+import { doneRows } from "@/lib/did"
 import type { About, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Issue, Result, Run } from "../../../../../brain/src/core-contract"
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
@@ -85,7 +86,7 @@ export class CoreSource implements WorkSource {
   /** What the brain last took of `to`. It keeps that through a drop. */
   private told?: string
 
-  constructor(private bridge: Bridge, private client: Pick<RemyClient, "state" | "subscribe" | "undo" | "completeTask">) {
+  constructor(private bridge: Bridge, private client: Pick<RemyClient, "state" | "subscribe" | "undo" | "undoDid" | "loadDid" | "completeTask">) {
     this.home = client.state.homeGeneration
     this.seen = new Seen()
   }
@@ -125,7 +126,9 @@ export class CoreSource implements WorkSource {
         ...(state.tasks?.tasks.map((t) => from.task(t, state.tasks!.lists)) ?? []),
       ],
       connections: from.connections(state.apps, agents),
-      did: state.activity.map(from.did).sort((a, b) => b.at - a.at),
+      did: doneRows(state.did, state.activity, state.features, false).map((row) => ("did" in row ? from.record(row.did, agents) : from.did(row.item))),
+      moreDid: state.did?.more,
+      didError: state.errors["earlier-did"] ?? state.errors["load-did"],
       computers: from.computers(copy.all("runner")),
       coders: from.coders(copy.all("runner")),
       adds: this.adds(),
@@ -134,6 +137,8 @@ export class CoreSource implements WorkSource {
       offline: state.connection !== "online",
     }
   }
+
+  olderDid = () => this.client.loadDid(Boolean(this.client.state.did) && !this.client.state.errors["load-did"])
 
   private adds() { return this.client.state.features.includes(RUNNERS) ? this.loaded ? "now" as const : "soon" as const : undefined }
 
@@ -304,9 +309,12 @@ export class CoreSource implements WorkSource {
         return {}
       }
       case "computer.remove": await this.ask({ type: "runners.remove", runner: command.computer }); return {}
-      case "did.undo":
-        if (!(await this.client.undo(command.did, this.client.state.activity.find((a) => a.id === command.did)?.run))) throw new Refused(this.client.state.errors["undo-" + command.did] ?? "Couldn’t undo that.")
+      case "did.undo": {
+        const recorded = this.client.state.did?.items.find((d) => d.id === command.did)
+        const undone = recorded ? this.client.undoDid(recorded) : this.client.undo(command.did, this.client.state.activity.find((a) => a.id === command.did)?.run)
+        if (!(await undone)) throw new Refused(this.client.state.errors["undo-" + command.did] ?? "Couldn’t undo that.")
         return {}
+      }
     }
   }
 

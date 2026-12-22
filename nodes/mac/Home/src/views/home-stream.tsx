@@ -84,8 +84,8 @@ function WaitingOn({ go, link }: { go: Navigate; link: boolean }) {
   )
 }
 
-/** `decisions` and `working` are the caller's own rows, in place of the ones Code and Bots bring. `coming` takes the place of Coming up; null when the caller shows it elsewhere. */
-export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, decided, working, coming = <Fresh parts={["suggestions"]}><ComingUp /></Fresh> }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; decisions?: ReactNode; decided?: number; working?: ReactNode; coming?: ReactNode }) {
+/** `decisions` and `working` are the caller's own rows, in place of the ones Code and Bots bring. `coming` takes the place of Coming up; null when the caller shows it elsewhere. `done` is what the caller says was finished. */
+export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, decided, working, done: finished, coming = <Fresh parts={["suggestions"]}><ComingUp /></Fresh> }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; decisions?: ReactNode; decided?: number; working?: ReactNode; coming?: ReactNode; done?: ReactNode }) {
   const client = useClient()
   const { runs, features, writing, errors } = useRemyState()
   const { on: hasPhone } = usePhone()
@@ -105,6 +105,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, dec
         {needsEmail && <Fresh parts={["apps"]}><ConnectApps email /></Fresh>}
         <StaleLine parts={["feed"]} />
         <Fresh parts={["feed"]}><NeedsYou stream decisions={hasPhone ? <><PhoneCards />{decisions ?? asks}</> : decisions ?? asks} decided={decided} limit={limit} onMore={setAllNeeds} onSeeAll={() => go("inbox")} seeAll={own ? "See all" : undefined} /></Fresh>
+        {finished}
         <div className="px-3 empty:hidden"><CalendarOffer home /></div>
         <Fresh parts={["feed"]}><HomeMail needs={allNeeds ? Infinity : limit} /></Fresh>
         {coming}

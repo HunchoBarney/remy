@@ -5,6 +5,7 @@ import type { Bot, BotRun } from "./bot-contract.ts";
 import { fmt } from "./bulk.ts";
 import type { Agent, Run } from "./core-contract.ts";
 import type { Changed, CoreStore } from "./core/store.ts";
+import { BRAIN_RUNNER, isActive } from "./core/work.ts";
 import { CALENDAR_APPS } from "./calendar.ts";
 import type { MailScanFrame } from "./mail-connect-scan.ts";
 import type { MailOut } from "./mail-contract.ts";
@@ -56,6 +57,8 @@ export interface Row extends Omit<Did, "at" | "agent" | "state" | "undo" | "run"
   state?: DidState;
   /** What stays of the line once its account is removed: no name and no title. */
   bare?: string;
+  /** Written while the work still goes on, so how it ends takes its place, at its own time. */
+  open?: true;
   /** Names one thing to do: a later try replaces an earlier one that didn't work. Only its hash is kept, and none when the app isn't known. */
   key?: string;
   /** The connections what it says may have come from, each by its hash as in feed ids or by its key; null when it's in none. Undefined when the change didn't say which, and empty when none of the app's was known yet. */
@@ -72,7 +75,7 @@ const hashed = (key: string) => createHash("sha256").update(key).digest("hex");
 /** One connection as rows name it: its hash as in feed ids, and its key. */
 const names = ({ app, id }: AccountRoute) => [hashed(id), hashed(JSON.stringify([app, id]))];
 
-type Kept = Pick<Did, "name" | "text" | "app" | "about" | "item" | "why" | "state" | "thread" | "undone"> & { bare?: string };
+type Kept = Pick<Did, "name" | "text" | "app" | "about" | "item" | "why" | "state" | "thread" | "undone"> & { bare?: string; open?: true };
 
 const DAY = 24 * 60 * 60 * 1000;
 export const DID_DAYS = 90;
@@ -340,25 +343,74 @@ const coreWhy = (run: Run, store: Pick<CoreStore, "get">): string => {
 /** Whose work a change by an agent on the shared core was, and where. */
 export const coreBy = (agent: Agent, run: Run, store: Pick<CoreStore, "get">) => ({ agent: agent.id, name: agent.id === "remy" ? undefined : agent.name, thread: run.thread, why: coreWhy(run, store) });
 
-/** What a change to the shared record says ended: a run of a bot, or of Remy on a project or an issue. Remy answering in Chat isn't one, and a call has its own row. */
-export function coreEnded({ changes }: Changed, store: Pick<CoreStore, "get" | "all">): Entry[] {
-  return changes.flatMap((change) => {
-    if (change.kind !== "run" || "gone" in change || (change.object.state !== "done" && change.object.state !== "failed") || isCallThread(change.object.thread)) return [];
-    const { object: run } = change;
-    const thread = store.get("thread", run.thread);
-    const remy = run.agent === "remy";
-    if (remy && !run.parent && !run.issue && !thread?.project) return [];
-    const name = remy ? undefined : store.get("agent", run.agent)?.name ?? "A bot";
-    const words = run.issue ? plain(store.get("issue", run.issue)?.title, 100) : undefined;
-    const what = words ? `“${words}”` : remy ? "what you asked" : "its run";
-    const line = run.state === "done" ? `${name ? `${name} finished` : "Finished"} ${what}` : `${name ? `${name} didn't` : "Didn't"} finish ${what}`;
-    const pull = store.all("result", { thread: run.thread }).find((result) => result.run === run.id && result.kind === "pull_request");
-    return [{
-      id: `core:${run.id}`, from: null, agent: run.agent, name, state: run.state === "done" ? "done" : "failed", thread: run.thread, about: plain(pull?.title) ?? run.issue,
-      item: pull ? { kind: "pull_request", title: plain(pull.title), url: pull.url } : run.issue ? { kind: "issue", id: run.issue } : name ? { kind: "agent", id: run.agent, title: name } : undefined,
-      text: line,
-      why: run.state === "failed" ? "Something went wrong while it was working." : coreWhy(run, store),
-    }];
+/** A run of a bot, or of Remy on a project or an issue, once it is over. Remy answering in Chat isn't one, and a call has its own row. Stopped counts only for work on a project, an issue or a computer that had begun. */
+function ran(run: Run, store: Pick<CoreStore, "get" | "all">): Entry[] {
+  if ((run.state !== "done" && run.state !== "failed" && run.state !== "stopped") || isCallThread(run.thread)) return [];
+  const { name, words, project } = subject(run, store);
+  const coding = Boolean(run.issue || store.get("thread", run.thread)?.project || (run.runner && run.runner !== BRAIN_RUNNER));
+  const stopped = run.state === "stopped";
+  if (stopped ? !coding || !run.started_at : run.agent === "remy" && !run.parent && !coding) return [];
+  const what = words ? `“${words}”` : name ? "its run" : "what you asked";
+  const ready = run.state === "done" && run.issue && store.get("issue", run.issue)?.state === "in_review";
+  const where = words ? ` on “${words}”` : project ? ` in ${project}` : "";
+  const line = stopped ? (name ? `${name}'s work${where} was stopped` : `Stopped work${where}`)
+    : run.state === "done" ? `${name ? `${name} finished` : "Finished"} ${what}${ready ? ", ready for you" : ""}` : `${name ? `${name} didn't` : "Didn't"} finish ${what}`;
+  const pull = store.all("result", { thread: run.thread }).find((result) => result.run === run.id && result.kind === "pull_request");
+  return [{
+    id: `core:${run.id}`, at: run.ended_at, from: null, agent: run.agent, name, state: run.state === "failed" ? "failed" : "done", thread: run.thread, about: stopped ? undefined : plain(pull?.title) ?? run.issue,
+    item: pull ? { kind: "pull_request", title: stopped ? undefined : plain(pull.title), url: pullLink(pull.url) } : run.issue ? { kind: "issue", id: run.issue } : name && !stopped ? { kind: "agent", id: run.agent, title: name } : undefined,
+    text: line,
+    why: run.state === "failed" ? "Something went wrong while it was working." : coreWhy(run, store),
+  }];
+}
+
+/** Whose run it is and what it works on, by the names he gave them. Never the thread's title, which is what he asked. */
+function subject(run: Run, store: Pick<CoreStore, "get">) {
+  const project = store.get("thread", run.thread)?.project;
+  return {
+    name: run.agent === "remy" ? undefined : store.get("agent", run.agent)?.name ?? "A bot",
+    words: run.issue ? plain(store.get("issue", run.issue)?.title, 100) : undefined,
+    project: project ? plain(store.get("project", project)?.name, 60) : undefined,
+  };
+}
+
+/** A pull request's address, built again from its owner, repository and number so that nothing else a runner put in it is kept; none when the link doesn't give exactly those. */
+function pullLink(url: string | undefined): string | undefined {
+  const [, owner, repo, number] = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)(?:[?#].*)?$/.exec(url ?? "") ?? [];
+  return number ? `https://github.com/${owner}/${repo}/pull/${number}` : undefined;
+}
+
+/** A pull request a run opened while it goes on. Its title and text are the run's own words, so neither is kept. */
+function opened(run: Run, url: string | undefined, store: Pick<CoreStore, "get">): Entry[] {
+  if (isCallThread(run.thread)) return [];
+  const { name, words, project } = subject(run, store);
+  return [{
+    id: `core:${run.id}`, from: null, agent: run.agent, name, state: "done", open: true, thread: run.thread, item: { kind: "pull_request", url: pullLink(url) },
+    text: `${name ? `${name} opened` : "Opened"} a pull request${words ? ` for “${words}”` : project ? ` in ${project}` : ""}`, why: coreWhy(run, store),
+  }];
+}
+
+/** A bot that Remy or another bot made. One he made himself is his own doing, not theirs. */
+export function botMade(by: Agent, id: string, run: Run | undefined, store: Pick<CoreStore, "get">): Entry {
+  const bot = plain(store.get("agent", id)?.name, 60) ?? "A bot";
+  const name = by.id === "remy" ? undefined : by.name;
+  return {
+    id: `agent:${id}`, from: null, agent: by.id, name, state: "done", thread: run?.thread, item: { kind: "agent", id, title: bot },
+    text: `${name ? `${name} set` : "Set"} up the bot ${bot}`, why: run ? coreWhy(run, store) : ASKED,
+  };
+}
+
+/** What a change to the shared record says is worth a row: work that ended, a pull request it opened. */
+export function coreChanged({ changes }: Changed, store: Pick<CoreStore, "get" | "all">): Entry[] {
+  return changes.flatMap((change): Entry[] => {
+    if ("gone" in change) return [];
+    if (change.kind === "run") return change.object.updated_at === change.object.ended_at ? ran(change.object, store) : [];
+    if (change.kind === "result") {
+      const { kind, run: id, url, created_at, updated_at } = change.object;
+      const run = id && kind === "pull_request" && created_at === updated_at ? store.get("run", id) : undefined;
+      return !run ? [] : isActive(run) ? opened(run, url, store) : ran(run, store);
+    }
+    return [];
   });
 }
 
@@ -465,11 +517,11 @@ export class DidLog {
     const before = this.sql.exec("SELECT at, data FROM did WHERE id = ?", id).toArray()[0];
     const old: Kept | undefined = before && JSON.parse(String(before.data));
     if (old?.undone) data.undone = true;
-    if (old && (JSON.stringify(old) === JSON.stringify(data) || (old.state === "done" && state !== "done"))) return;
+    if (old && (JSON.stringify(old) === JSON.stringify(data) || (!old.open && (data.open || (old.state === "done" && state !== "done"))))) return;
     const gone = key ? this.sql.exec("SELECT id FROM did WHERE key = ? AND id != ? AND json_extract(data, '$.state') != 'done'", key, id).toArray().map((row) => String(row.id)) : [];
     for (const old of gone) this.sql.exec("DELETE FROM did WHERE id = ?", old);
     this.sql.exec("INSERT OR REPLACE INTO did (id, at, agent, key, app, account, turn, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      id, old?.state === "done" ? Number(before.at) : at ?? this.now, agent, key ?? null, rest.app ?? null, from?.length === 1 ? from[0] : null, turn ?? null, JSON.stringify(data));
+      id, old?.state === "done" && (!old.open || data.open) ? Number(before.at) : at ?? this.now, agent, key ?? null, rest.app ?? null, from?.length === 1 ? from[0] : null, turn ?? null, JSON.stringify(data));
     this.tell([id], [...gone, ...this.expired()]);
   }
 
@@ -592,7 +644,7 @@ export class DidLog {
   }
 
   private shown({ id, at, agent, turn, data }: Record<string, unknown>): Did {
-    const { bare: _, ...row } = JSON.parse(String(data)) as Kept;
+    const { bare: _, open: __, ...row } = JSON.parse(String(data)) as Kept;
     const undo = row.undone ? undefined : this.options.undo?.(String(id));
     return { id: String(id), at: Number(at), agent: String(agent), ...row, ...(turn ? { turn: String(turn) } : {}), ...(undo ? { undo: true as const, ...undo } : {}) };
   }
