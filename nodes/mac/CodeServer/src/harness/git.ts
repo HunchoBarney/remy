@@ -255,10 +255,15 @@ export const claimOf = (entry: string): string | undefined => {
   }
 };
 
-/** Whether nothing was ever put in a linked worktree, not even the note whose it is. Git leaves it so until the first checkout. */
+/** Whether a linked worktree is exactly as Git makes one without files: nothing in it, and nothing of its own in Git's notes. */
 export const isBare = (place: { path: string; commonDir: string }): boolean => {
   const entry = entryOf(place);
-  return entry !== undefined && claimOf(entry) === undefined && !existsSync(join(entry, "index")) && readdirSync(place.path).length === 1;
+  if (entry === undefined || readdirSync(place.path).length !== 1) return false;
+  const holds = (path: string, ...names: string[]) => !existsSync(join(entry, path)) || readdirSync(join(entry, path)).every((name) => names.includes(name));
+  if (!holds(".", "HEAD", "commondir", "gitdir", "logs", "refs") || !holds("refs") || !holds("logs", "HEAD")) return false;
+  // More than its first line means that it was on another commit meanwhile.
+  const log = join(entry, "logs", "HEAD");
+  return !existsSync(log) || readFileSync(log, "utf8").trimEnd().split("\n").length === 1;
 };
 
 /** Says in Git's own notes about a new worktree which task it was made for. They go with it when it is moved or removed. */

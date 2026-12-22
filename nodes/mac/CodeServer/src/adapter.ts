@@ -145,8 +145,9 @@ export class Adapter {
   private readonly ending = new Map<string, Promise<unknown>>();
   /** The T3 that a message into a running turn was given to, by message. While it runs, it still delivers it. */
   private readonly given = new Map<string, T3Client>();
-  /** Turns that run a message once more. When T3 ends under one of them too, the next waits for him. */
+  /** Turns that run a message once more. When T3 ends under one of them too, its task is held until he does something. */
   private readonly again = new Set<string>();
+  private readonly held = new Set<string>();
   private queuesResumed = false;
 
   constructor(input: {
@@ -306,7 +307,7 @@ export class Adapter {
         return { result: listModels((await this.codex())?.models ?? []) };
       case "thread.list": {
         await harness.recover();
-        const cutOff = harness.state.tasks.filter(({ threadId, sent }) => sent && !this.activeByThread.has(threadId));
+        const cutOff = harness.state.tasks.filter(({ threadId, sent }) => sent && !this.activeByThread.has(threadId) && !this.held.has(threadId));
         const begins = await Promise.all(cutOff.map(({ threadId }) => this.ask(threadId, (task) => this.adopt(harness, task)).catch((error) => this.diagnostics.log(`messages: ${messageOf(error)}`))));
         return {
           result: await harness.threads(params, (threadId) => this.liveStatus(threadId), (childId) => this.children?.working(childId) === true),
@@ -811,16 +812,23 @@ export class Adapter {
     // From here the engine may work in the worktree, so it is never undone again.
     harness.update(threadId, { launched: true });
     harness.sending(threadId, { messageId: turn.messageId, turnId, text });
+    // Without an answer T3 may have the message or not. It is settled like after any crash, never dropped.
+    let unanswered = false;
     try {
       await this.call(async (client) => {
         this.checkFolder(turn);
-        return this.continueThread(client, turn, await this.ensureProject(client, turn.cwd), modelSelection, withNote(note, text));
+        try {
+          return await this.continueThread(client, turn, await this.ensureProject(client, turn.cwd), modelSelection, withNote(note, text));
+        } catch (error) {
+          unanswered = tagOf(error) === "RpcClientError" || this.connection?.client !== client;
+          throw error;
+        }
       }, "Could not start the turn.");
     } catch (error) {
       this.diagnostics.log(`launch failed: ${messageOf(error)}`);
-      if (!this.shutdownResult) harness.overSent(threadId, { messageId: turn.messageId });
+      if (!this.shutdownResult && !unanswered) harness.overSent(threadId, { messageId: turn.messageId });
       turn.preparing = undefined;
-      return turn.finish("failed");
+      return turn.finish(unanswered ? "crashed" : "failed");
     }
     turn.preparing = undefined;
     this.follow(turn);
@@ -866,6 +874,7 @@ export class Adapter {
   /** Runs a task's next message: one its last turn didn't read, or the first in the queue when that turn ended well. */
   private advance(harness: Harness, threadId: string): Promise<void> {
     return this.ask(threadId, async (asked, still) => {
+      if (this.held.has(threadId)) return;
       const begin = await this.adopt(harness, asked);
       if (typeof begin === "function") return begin();
       const task = harness.task(threadId);
@@ -891,14 +900,14 @@ export class Adapter {
 
   /** After a turn: the queue when it ended well, and a message its agent hadn't read however it ended. */
   private async goOn(harness: Harness, { threadId, turnId }: Turn, outcome: TurnOutcome) {
-    if (this.again.delete(turnId) && outcome === "crashed") return;
+    if (this.again.delete(turnId) && outcome === "crashed") return void this.held.add(threadId);
     // A turn hears of T3's end before the connection is given up.
     if (outcome === "crashed" && this.connection) await within(this.connection.server.exited, T3_END_MS);
     if (!this.shutdownResult && (outcome === "completed" || harness.task(threadId)?.sent)) await this.advance(harness, threadId);
   }
 
   private resumeQueues(harness: Harness) {
-    for (const { threadId, queue } of harness.state.tasks) if (queue?.length) void this.advance(harness, threadId);
+    for (const { threadId, queue, sent } of harness.state.tasks) if (queue?.length || sent) void this.advance(harness, threadId);
   }
 
   private turnMessage(harness: Harness, params: Record<string, unknown>): Promise<Handled> {
@@ -997,18 +1006,21 @@ export class Adapter {
    */
   private async adopt(harness: Harness, { threadId }: Task): Promise<(() => void) | "waits" | undefined> {
     const unsettled = () => (this.shutdownResult || this.activeByThread.has(threadId) ? undefined : harness.task(threadId)?.sent);
-    const began = Date.now();
-    for (let late = false; !late && unsettled(); await new Promise((resolve) => setTimeout(resolve, 200))) {
-      late = Date.now() > began + UNREAD_WAIT_MS;
+    const answersBy = Date.now() + UNREAD_ANSWER_MS;
+    // Counts from T3's first answer: before that it can't have settled anything.
+    let settlesBy: number | undefined;
+    for (; unsettled(); await new Promise((resolve) => setTimeout(resolve, 200))) {
       let known: Pick<OrchestrationV2ThreadProjection, "runs" | "messages" | "turnItems" | "providerTurns">;
       try {
         known = await this.conversation(threadId);
       } catch (error) {
         // T3 is there but didn't answer.
-        if (!this.connection || Date.now() > began + UNREAD_ANSWER_MS) throw error;
-        late = false;
+        if (!this.connection || Date.now() > answersBy) throw error;
         continue;
       }
+      settlesBy ??= Date.now() + UNREAD_WAIT_MS;
+      const late = Date.now() > settlesBy;
+      if (Date.now() > settlesBy + UNREAD_WAIT_MS) return undefined;
       // He may have stopped the task while T3 answered.
       const sent = unsettled();
       if (!sent) return undefined;
@@ -1079,10 +1091,14 @@ export class Adapter {
 
   /** The answer to a message that an earlier helper got but couldn't answer. What that helper still owed him begins first. */
   private async alreadyHad(harness: Harness, task: Task, still: () => boolean, commandId: string | undefined): Promise<Handled | undefined> {
+    const known = () => (commandId === undefined ? undefined : harness.state.command(commandId));
+    const before = this.held.has(task.threadId) ? known() : undefined;
+    if (before) return { result: before };
+    this.held.delete(task.threadId);
     const begin = await this.adopt(harness, task);
     const now = harness.task(task.threadId);
     const after = begin === "waits" && now?.queue?.[0] ? (await this.queuedTurn(harness, now, now.queue[0], still))?.after : begin;
-    const result = commandId === undefined ? undefined : harness.state.command(commandId);
+    const result = known();
     if (result) return { result, ...(typeof after === "function" ? { after } : {}) };
     if (typeof after === "function") after();
     return undefined;
@@ -1136,7 +1152,10 @@ export class Adapter {
   /** Whether nothing he said into what he stopped can still run. T3 may hold such a message, or have begun it. */
   private async isOver(harness: Harness, threadId: string): Promise<boolean> {
     const left = () => harness.task(threadId)?.sent?.some(({ over }) => over) === true;
-    if (left()) await this.advance(harness, threadId);
+    if (left()) {
+      this.held.delete(threadId);
+      await this.advance(harness, threadId);
+    }
     return !left();
   }
 

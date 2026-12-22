@@ -291,21 +291,42 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     });
   }
 
-  test("messages outlast a T3 that doesn't answer for a while after a crash", async () => {
+  for (const queued of [true, false]) {
+    test(`messages outlast a T3 that doesn't answer for a while after a crash${queued ? "" : ", also with nothing behind them"}`, async () => {
+      const run = scratch();
+      let helper = await start(run);
+      const { threadId } = await unread(run, helper, "A.", "B.");
+      if (queued) await helper.say(threadId, "Behind.", "queue");
+      await crash(helper);
+      helper = await start(run);
+      const t3 = t3Of(helper);
+      const listed = helper.ok("thread.list", {}, 60_000);
+      process.kill(t3, "SIGSTOP");
+      await sleep(12_000);
+      process.kill(t3, "SIGCONT");
+      await listed;
+      const last = queued ? "Behind." : "B.";
+      await reached(run, last);
+      assert.deepEqual(inputs(run), [RUNS_ON, "A.", "B.", ...(queued ? ["Behind."] : [])]);
+    });
+  }
+
+  test("a message T3 crashed on before it could answer runs once", async () => {
     const run = scratch();
-    let helper = await start(run);
-    const { threadId } = await unread(run, helper, "A.", "B.");
-    const behind = await helper.say(threadId, "Behind.", "queue");
-    await crash(helper);
-    helper = await start(run);
-    const t3 = t3Of(helper);
-    const listed = helper.ok("thread.list", {}, 60_000);
-    process.kill(t3, "SIGSTOP");
-    await sleep(12_000);
-    process.kill(t3, "SIGCONT");
-    await listed;
-    assert.equal(await helper.ended(behind.turnId), "completed");
-    assert.deepEqual(inputs(run), [RUNS_ON, "A.", "B.", "Behind."]);
+    const helper = await start(run);
+    const { turnId, threadId } = await helper.task("Begin.");
+    assert.equal(await helper.ended(turnId), "completed");
+    freeze(run);
+    const { turnId: cut } = await helper.say(threadId, "Next.", "steer");
+    const file = join(run.base, "harness", "state.json");
+    while (!JSON.parse(readFileSync(file, "utf8")).tasks[threadId].sent?.some((message) => message.turnId === cut)) await sleep(1);
+    process.kill(t3Of(helper), "SIGKILL");
+    endCodex(run);
+    assert.equal(await helper.ended(cut), "crashed");
+    await reached(run, "Next.");
+    const { turnId: later } = await helper.say(threadId, "Go on.", "queue");
+    assert.equal(await helper.ended(later), "completed");
+    assert.deepEqual(inputs(run), ["Begin.", "Next.", "Go on."]);
   });
 
   test("a message the agent hadn't read when only T3 crashed runs by itself", async () => {
@@ -341,6 +362,8 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     await sleep(1_000);
     await crashT3(params.turnId);
     await sleep(5_000);
+    await helper.ok("thread.list", {}, 60_000);
+    await sleep(3_000);
     assert.equal(helper.events("turn.thread").length, 3);
     const { turnId: later } = await helper.say(threadId, "Go on.", "queue");
     assert.equal(await helper.ended(later), "completed");
