@@ -14,6 +14,7 @@ import { getPeriodStart } from "@/lib/event-utils"
 import { parseQuickEvent, repeatedHour } from "@/lib/quick-event"
 import { useClient, useRemyState } from "@/state"
 import type { CalendarSource } from "@/bridge/types"
+import type { MailEventDraft } from "@/lib/mail"
 
 const SOURCE: Record<string, string> = { mac: "On this Mac", googlecalendar: "Google Calendar", outlook: "Outlook", remy: "Remy" }
 
@@ -35,6 +36,7 @@ export function QuickEvent() {
   const client = useClient()
   const { writing, settings, homeGeneration } = useRemyState()
   const [open, setOpen] = useState(false)
+  const { view, goToDate, weekStartsOn, numberOfDays } = useCalendar()
   return (
     <Dialog open={open} onOpenChange={next => {
       if (next) client.clearError(`quick-event-${homeGeneration}`)
@@ -43,14 +45,15 @@ export function QuickEvent() {
       <DialogTrigger asChild>
         <Button size="sm" aria-label="New event" disabled={writing[`quick-event-${homeGeneration}`]} className="shrink-0 rounded-full"><Plus /><span className="max-[560px]:sr-only">New event</span></Button>
       </DialogTrigger>
-      {open && <EventDraft key={`${homeGeneration}:${settings?.epoch}`} close={() => setOpen(false)} />}
+      {open && <EventDraft key={`${homeGeneration}:${settings?.epoch}`} close={() => setOpen(false)} onAdded={start => goToDate(getPeriodStart(new Date(start), view, weekStartsOn, numberOfDays))} />}
     </Dialog>
   )
 }
 
 const selectStyle = "h-8 w-full min-w-0 truncate rounded-lg border border-input bg-transparent px-2 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
 
-function EventDraft({ close }: { close: () => void }) {
+/** The new event he types, or the one Remy read in a message, to check and add. */
+export function EventDraft({ close, onAdded, draft }: { close: () => void; onAdded?: (start: number) => void; draft?: MailEventDraft }) {
   const client = useClient()
   const state = useRemyState()
   const active = useRef(true)
@@ -58,14 +61,16 @@ function EventDraft({ close }: { close: () => void }) {
     active.current = true
     return () => { active.current = false }
   }, [])
-  const { view, goToDate, weekStartsOn, numberOfDays } = useCalendar()
   const { ready, sources } = todaySchedule(state, clock())
-  const [text, setText] = useState("")
+  const timed = draft?.start !== undefined && !draft.all_day ? { title: draft.title, start: draft.start, end: draft.end !== undefined && draft.end > draft.start ? draft.end : draft.start + 3_600_000 } : undefined
+  const given = draft ? draft.start === undefined ? draft.title : `${draft.title} ${format(draft.start, timed ? "MMMM d 'at' h:mm a" : "MMMM d")}` : ""
+  const [text, setText] = useState(given)
   const [date, setDate] = useState<string>()
   const [time, setTime] = useState<string>()
   const [duration, setDuration] = useState<number>()
   const [target, setTarget] = useState(() => pickCalendar(sources)?.id)
-  const parsed = useMemo(() => parseQuickEvent(text, clock()), [text])
+  const typed = useMemo(() => parseQuickEvent(text, clock()), [text])
+  const parsed = timed && text === given ? timed : typed
   const day = date ?? (parsed ? format(parsed.start, "yyyy-MM-dd") : "")
   const hour = time ?? (parsed ? format(parsed.start, "HH:mm") : "")
   const start = new Date(`${day}T${hour}`).getTime()
@@ -91,7 +96,7 @@ function EventDraft({ close }: { close: () => void }) {
     const current = todaySchedule(client.state, clock())
     if (!canSave || !current.ready || start <= clock() || client.state.writing[writeTarget] ||
         !isCurrent() || !current.sources.some(c => c.writable && c.id === calendar.id && c.manual === calendar.manual)) return
-    const event = { title: parsed.title, calendar: calendar.id, start, end }
+    const event = { title: parsed.title, calendar: calendar.id, start, end, ...(draft?.place && { place: draft.place }), ...(draft?.notes && { notes: draft.notes }) }
     const result = await client.write(calendarAdd(event, epoch), writeTarget, "ok")
     if (!isCurrent()) return
     client.refreshCalendar()
@@ -114,7 +119,7 @@ function EventDraft({ close }: { close: () => void }) {
     }
     if (active.current) {
       close()
-      goToDate(getPeriodStart(new Date(start), view, weekStartsOn, numberOfDays))
+      onAdded?.(start)
     }
     const action = calendar.id === "remy" && made.undo && activity ? { label: "Undo", onClick: undo } : undefined
     const revoke = client.subscribe(() => {
@@ -160,6 +165,8 @@ function EventDraft({ close }: { close: () => void }) {
           {calendars.map(c => <option key={c.id} value={c.id} disabled={!labels.get(c.id)}>{labels.get(c.id) ?? `${c.name || "Unnamed calendar"} (same name as another)`}</option>)}
         </select>
       </div>}
+      {draft?.place && <p className="truncate text-small">{draft.place}</p>}
+      {draft?.notes && <p className="line-clamp-3 text-small whitespace-pre-wrap text-muted-foreground">{draft.notes}</p>}
       {parsed && <p className="wrap-anywhere text-small text-muted-foreground">{!ready ? state.connection === "offline" ? "Offline. Reconnect to add an event." : state.errors["load-calendar"] || "Waiting for current calendars" : !calendar ? "Choose a visible, writable calendar." : !name ? "Two calendars share this name. Rename one to add here." : !supported ? "Quick add isn’t available on this calendar yet." : `Add to ${name}${calendar.id === "remy" ? "" : " · Undo unavailable"}`}</p>}
       {validTime && overlap && <p className="truncate text-small text-coral">Overlaps {overlap.title}</p>}
       <InlineError message={state.errors[writeTarget]} />

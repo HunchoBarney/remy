@@ -410,6 +410,19 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
       }
     >
       <div className="space-y-2">
+        {!stream && connection !== "offline" && incomplete.size > 0 && (
+          <div role="status" className="space-y-1 pt-1">
+            {[...incomplete].map(([id, read]) => (
+              <div key={id} className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-muted-foreground">
+                <CloudOff className="size-3.5 shrink-0" />
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]"><span className="font-medium text-foreground">{read.label}</span> · {read.status === "unchecked" ? "Not checked" : read.status === "partial" ? "Check incomplete" : "Couldn't check"}<br />
+                  {read.last ? `Last checked ${new Date(read.last).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "No successful check recorded"}
+                </span>
+                <Button size="xs" variant="ghost" className="h-6 rounded-full px-2.5" disabled={paused || connection !== "online"} onClick={() => read.channel === "calendar" ? client.refreshCalendar(true) : client.refreshFeed(false, true)}>Retry</Button>
+              </div>
+            ))}
+          </div>
+        )}
         {decisions && <div data-live className="day-slot">{decisions}</div>}
         <Approvals />
         {bare ? null : empty && (connection === "offline" || (paused && !(loaded.feed && loaded.apps))) ? (
@@ -455,19 +468,6 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
         )}
         {!bare && connection !== "offline" && <InlineError message={errors["load-apps"]} onRetry={() => client.loadApps()} />}
         {full && connection !== "offline" && stale.feed === undefined && !incomplete.size && <InlineError message={errors["load-feed"]} onRetry={() => client.refreshFeed(false, true)} />}
-        {!stream && connection !== "offline" && incomplete.size > 0 && (
-          <div role="status" className="space-y-1 pt-1">
-            {[...incomplete].map(([id, read]) => (
-              <div key={id} className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-muted-foreground">
-                <CloudOff className="size-3.5 shrink-0" />
-                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]"><span className="font-medium text-foreground">{read.label}</span> · {read.status === "unchecked" ? "Not checked" : read.status === "partial" ? "Check incomplete" : "Couldn't check"}<br />
-                  {read.last ? `Last checked ${new Date(read.last).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "No successful check recorded"}
-                </span>
-                <Button size="xs" variant="ghost" className="h-6 rounded-full px-2.5" disabled={paused || connection !== "online"} onClick={() => read.channel === "calendar" ? client.refreshCalendar(true) : client.refreshFeed(false, true)}>Retry</Button>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
       <InlineError message={errors.drafts} onDismiss={() => client.clearError("drafts")} />
       {review && !bare && <Drafts items={review.flatMap((id) => feed.filter((row) => row.id === id && draftable(row)))} onClose={() => setReview(null)} />}
