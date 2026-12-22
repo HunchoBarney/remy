@@ -171,6 +171,21 @@ it("keeps the code on screen while the connection is away, and never one that is
   expect(el.querySelector("h2")?.textContent, "it doesn't turn into the other way").toBe("This Mac")
 })
 
+it("leaves the code for a device with Remy on screen when PCs that only code can't be added any more", async () => {
+  const { el, client, part } = await open(Devices, { type: "features", types: ["devices.link"] }, { type: "devices", devices: [{ id: "mac", kind: "mac", name: "Mac", online: true, this: true }] })
+  const press = (name: string) => act(async () => { [...el.querySelectorAll("button")].find((b) => b.textContent!.trim().startsWith(name))!.click() })
+  const asked = vi.spyOn(client as any, "send")
+  await press("Add a device")
+  await press("A phone, Mac or PC with Remy")
+  await act(async () => push({ type: "devices.link", id: (asked.mock.lastCall![0] as { id: string }).id, code: "K7Q2XP", url: "https://brain/link/K7Q2XP", expires_at: Date.now() + 600_000 }))
+  expect(part("Code")).toContain("K7Q-2XP")
+  const work = { ...source.read(), adds: undefined }
+  vi.spyOn(source, "read").mockReturnValue(work)
+  await act(async () => source.setOffline(false))
+  expect(el.querySelector("[aria-label='Choose again']")).toBeNull()
+  expect(part("Code")).toContain("K7Q-2XP")
+})
+
 it("shows nothing of it to a brain that can't add computers", async () => {
   const work = { ...source.read(), computers: [], adds: undefined }
   vi.spyOn(source, "read").mockReturnValue(work)
