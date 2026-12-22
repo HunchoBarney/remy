@@ -110,7 +110,7 @@ export class Work {
     const last = workspace && store.all("run", { thread: name }).find((run) => run.sent && run.runner === workspace.runner);
     if (last) this.order(last, { op: "close", thread: name, workspace });
     for (const kind of ["run", "request", "result"] as const) for (const { id } of store.all(kind, { thread: name })) {
-      if (kind === "run") store.setBody(id, "");
+      if (kind !== "result") store.setBody(id, "");
       store.remove(kind, id);
     }
     store.dropLog(name);
@@ -287,7 +287,7 @@ export class Work {
     const agent = this.store.need("agent", run.agent);
     if (!agent.ask_always || (run.parent && this.store.get("run", run.parent)?.agent === agent.id)) return "yes";
     const asked = this.startRequest(run);
-    if (!asked || JSON.stringify(asked.details) !== JSON.stringify(this.startDetails(run, agent))) return "ask";
+    if (!asked || this.store.body(asked.id) !== this.asksFor(run, agent)) return "ask";
     return asked.state === "approved" ? "yes" : "waits";
   }
 
@@ -295,22 +295,30 @@ export class Work {
     const agent = this.store.need("agent", run.agent);
     const before = this.startRequest(run);
     this.dropStart(run);
-    this.ask({ id: before ? `${startOf(run)}:${Number(before.id.slice(startOf(run).length + 1) || 1) + 1}` : startOf(run), kind: "approval", title: `Run ${agent.name} now?`, yes: "Run", run: run.id, details: this.startDetails(run, agent) });
+    const { id } = this.ask({ id: before ? `${startOf(run)}:${Number(before.id.slice(startOf(run).length + 1) || 1) + 1}` : startOf(run), kind: "approval", title: `Run ${agent.name} now?`, yes: "Run", run: run.id, details: this.startDetails(run, agent) });
+    this.store.setBody(id, this.asksFor(run, agent));
   }
 
   /** Takes back the question whether `run` may start, but not the run. */
   dropStart(run: Run): void {
     const asked = this.startRequest(run);
+    if (asked) this.store.setBody(asked.id, "");
     if (asked?.state !== "open") return;
     this.store.set("request", asked, { state: "canceled", answered_at: this.store.now });
     this.store.append(run.thread, { type: "request", request: asked.id, state: "canceled" }, run.id);
   }
 
-  private startDetails(run: Run, { instructions, tools, connections }: Agent): Request["details"] {
-    const apps = connections === "all" ? ["all his apps"] : connections.map(({ app, access }) => `${app}${access === "write" ? " (can change things)" : ""}`);
+  /** Everything his yes before `run` is for, kept with the request. */
+  private asksFor(run: Run, agent: Agent): string {
+    return JSON.stringify([this.store.body(run.id) || run.title, ...REACH.map((key) => agent[key] ?? null)]);
+  }
+
+  private startDetails(run: Run, { instructions, tools, connections, read_only, glance }: Agent): Request["details"] {
+    const apps = connections === "all" ? ["all his apps"] : connections.map(({ app, key, access }) => `${app} (${key ? "one account" : "every account"}${access === "write" ? ", can change things" : ", only reads"})`);
     return [
       { label: "What it does", value: instructions }, { label: "What it was asked", value: this.store.body(run.id) || run.title },
-      { label: "What it may use", value: tools === "all" ? "Everything" : [...tools, ...apps].join(", ") || "Nothing" },
+      { label: "What it may use", value: [...(tools === "all" ? ["everything"] : tools), ...apps].join(", ") || "Nothing" },
+      { label: "Limits", value: [...(read_only ? ["It can't change anything."] : []), ...(glance ? ["Of to-dos and events it sees only titles and times."] : [])].join(" ") || "None" },
     ];
   }
 
