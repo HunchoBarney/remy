@@ -30,7 +30,7 @@ import {
   type TurnMode,
 } from "./protocol.ts";
 import { T3Client } from "./t3client.ts";
-import { authFrom, isUnknownThread, turnDiffText } from "./t3results.ts";
+import { authFrom, unchecked, isUnknownThread, turnDiffText } from "./t3results.ts";
 import { T3Server } from "./t3server.ts";
 import { WorkingThreads } from "./workingThreads.ts";
 import { Turn, isTerminalRun } from "./turns.ts";
@@ -44,6 +44,8 @@ const THREAD_WATCH_RETRY_MS = 1_000;
 const CHECKPOINT_WAIT_MS = 10_000;
 const SIGN_IN_URL_WAIT_MS = 30_000;
 const SIGN_IN_HOLD_MS = 10 * 60_000;
+/** How long T3 may take to look at Codex for the first time. */
+const AUTH_LOOK_MS = 20_000;
 const SIGN_IN_IN_PROGRESS: ReadonlySet<string> = new Set(["starting", "waiting", "verifying"]);
 const KEPT_FINISHED_TURNS = 256;
 const STOP_REASON = "Stopped in Remy";
@@ -459,13 +461,13 @@ export class Adapter {
   // ---- auth
 
   private async readAuth(fresh = false): Promise<AuthState> {
-    const providers = await this.call(
-      async (client) =>
-        fresh
-          ? (await client.call(client.rpc["server.refreshProviders"]({ instanceId: CODEX }))).providers
-          : (await client.call(client.rpc["server.getConfig"]({}))).providers,
-      "Could not read the sign-in state.",
-    );
+    const providers = await this.call(async (client) => {
+      const known = async () => (await client.call(client.rpc["server.getConfig"]({}))).providers;
+      let read = fresh ? (await client.call(client.rpc["server.refreshProviders"]({ instanceId: CODEX }))).providers : await known();
+      // T3 starts Codex's side anew after a sign-out, and answers before it has looked at it.
+      for (const end = Date.now() + AUTH_LOOK_MS; unchecked(read) && Date.now() < end; read = await known()) await new Promise((resolve) => setTimeout(resolve, 100));
+      return read;
+    }, "Could not read the sign-in state.");
     return authFrom(providers);
   }
 
@@ -798,8 +800,22 @@ export class Adapter {
     this.ask(threadId, async (task, still) => {
       const next = task.queue?.[0];
       if (!next || !still() || this.activeByThread.has(threadId) || !(task.outcome === "completed" || next.turnId === task.turnId)) return;
-      (await this.nextTurn(harness, task, next, still)).after?.();
+      (await this.queuedTurn(harness, task, next, still))?.after?.();
     }).catch((error) => this.diagnostics.log(`queue: ${messageOf(error)}`));
+  }
+
+  /** Starts a queued message's turn, or the one after it when that message is taken back meanwhile. Undefined when none is left. */
+  private async queuedTurn(harness: Harness, task: Task, message: Queued, still: () => boolean): Promise<Handled | undefined> {
+    for (let next: Queued | undefined = message; next; next = harness.task(task.threadId)?.queue?.[0]) {
+      const { turnId } = next;
+      const waits = () => harness.queued(task.threadId, turnId) !== undefined;
+      try {
+        return await this.nextTurn(harness, task, next, () => still() && waits());
+      } catch (error) {
+        if (!still() || waits()) throw error;
+      }
+    }
+    return undefined;
   }
 
   private resumeQueues(harness: Harness) {
@@ -825,7 +841,9 @@ export class Adapter {
       const message = { turnId: newTurnId(), text };
       const held = task.queue?.[0];
       if (delivery === "steer" || !held) return this.nextTurn(harness, harness.task(threadId) ?? task, message, still);
-      const { after } = await this.nextTurn(harness, task, held, still);
+      const begun = await this.queuedTurn(harness, task, held, still);
+      if (!begun) return this.nextTurn(harness, harness.task(threadId) ?? task, message, still);
+      const { after } = begun;
       harness.queue(threadId, message);
       return { result: { turnId: message.turnId, threadId }, ...(after ? { after } : {}) };
     });
@@ -1061,28 +1079,16 @@ export class Adapter {
         (client) =>
           client.call(
             client.rpc["orchestration.dispatchCommand"](
-              answers !== undefined
-                ? {
-                    type: "runtime-request.respond",
-                    commandId: CommandId.make(randomUUID()),
-                    threadId: ThreadId.make(turn.threadId),
-                    requestId: approval.requestId,
-                    answers,
-                  }
-                : approval.kind === "question"
-                ? {
-                    type: "thread.user-input.dismiss",
-                    commandId: CommandId.make(randomUUID()),
-                    threadId: ThreadId.make(turn.threadId),
-                    requestId: approval.requestId,
-                  }
-                : {
-                    type: "runtime-request.respond",
-                    commandId: CommandId.make(randomUUID()),
-                    threadId: ThreadId.make(turn.threadId),
-                    requestId: approval.requestId,
-                    decision: allow ? "accept" : "decline",
-                  },
+              {
+                type: "runtime-request.respond",
+                commandId: CommandId.make(randomUUID()),
+                threadId: ThreadId.make(turn.threadId),
+                requestId: approval.requestId,
+                // Codex waits for a skipped question too, and goes on once it hears of no answer.
+                ...(approval.kind === "question"
+                  ? { answers: answers ?? Object.fromEntries(approval.questionIds.map((id) => [id, []])) }
+                  : { decision: allow ? ("accept" as const) : ("decline" as const) }),
+              },
             ),
           ),
         "Could not answer the request.",

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, realpathSync, statSync, utimesSync } from "node:fs";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { copyFileSync, existsSync, readFileSync, realpathSync, statSync, utimesSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { Programs } from "./programs.ts";
 
 export class GitError extends Error {
@@ -227,6 +227,21 @@ export const real = (path: string): string => {
 
 export const inside = (path: string, folder: string): boolean =>
   path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
+
+/**
+ * Whether a task's folder is still the worktree made for it, by its own path. Something else can be
+ * there since, such as a link to the person's own checkout, and nothing may run or change in that.
+ */
+export const isWorktree = ({ path, commonDir }: { path: string; commonDir: string }): boolean => {
+  try {
+    if (realpathSync(path) !== path) return false;
+    const entry = realpathSync(resolve(path, readFileSync(join(path, ".git"), "utf8").replace(/^gitdir: /, "").trimEnd()));
+    if (dirname(entry) !== join(realpathSync(commonDir), "worktrees")) return false;
+    return real(resolve(entry, readFileSync(join(entry, "gitdir"), "utf8").trimEnd())) === join(path, ".git");
+  } catch {
+    return false;
+  }
+};
 
 export const absolute = (from: string, path: string): string => (isAbsolute(path) ? path : resolve(from, path));
 

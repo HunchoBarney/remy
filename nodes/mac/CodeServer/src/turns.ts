@@ -41,6 +41,7 @@ export interface Approval {
 }
 
 interface Details {
+  readonly questionIds?: readonly string[];
   readonly questions?: readonly Question[];
   readonly command?: string;
   readonly changes?: string;
@@ -340,6 +341,7 @@ export class Turn {
       case "user_input_request":
         this.details.set(item.requestId, {
           reason: item.questions.map((question) => question.question).join("\n"),
+          questionIds: item.questions.map(({ id }) => id),
           ...(this.harness ? { questions: questionsOf(item) } : {}),
         });
         return;
@@ -367,7 +369,7 @@ export class Turn {
       kind: KINDS[request.kind] ?? "other",
       resolved: false,
       answered: false,
-      questionIds: this.details.get(request.id)?.questions?.map(({ id }) => id) ?? [],
+      questionIds: this.details.get(request.id)?.questionIds ?? [],
     };
     this.byRequest.set(request.id, approval);
     if (this.readOnly && approval.kind !== "question") {

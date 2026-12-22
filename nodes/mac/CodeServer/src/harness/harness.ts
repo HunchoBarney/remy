@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { Diffs, changesSize, changesStatus, commit, keptBecause, remoteName, unmergedCount } from "./changes.ts";
 import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
-import { Git, GitError, engineGit, inside, real } from "./git.ts";
+import { Git, GitError, engineGit, inside, isWorktree, real } from "./git.ts";
 import { Programs } from "./programs.ts";
 import { currentBranch, inspect, pushRemote, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
 import { fetchBranch, push } from "./push.ts";
@@ -345,7 +345,7 @@ export class Harness {
   /** Tells Swift how much a task has changed, when that is known. */
   async announceSize(threadId: string) {
     const task = this.state.task(threadId);
-    if (!task?.launched || !existsSync(join(task.path, ".git"))) return;
+    if (!task?.launched || !isWorktree(task)) return;
     try {
       this.emit("changes.updated", { threadId, ...(await changesSize(this.git, task)) });
     } catch (error) {
@@ -356,7 +356,7 @@ export class Harness {
   private async remove(task: Task, discard: boolean): Promise<Record<string, unknown>> {
     const kept = (reason: string, detail: string) => ({ removed: false, branchDeleted: false, kept: { reason, detail } });
     if (this.running(task.threadId)) return kept("running", "This task is still running. Stop it first.");
-    const there = existsSync(join(task.path, ".git"));
+    const there = isWorktree(task);
     if (there && !discard) {
       const reason = await keptBecause(this.git, task);
       if (reason) return kept(reason.reason, reason.detail);
@@ -379,7 +379,7 @@ export class Harness {
   }
 
   private async restore(task: Task): Promise<Record<string, unknown>> {
-    if (!existsSync(join(task.path, ".git"))) {
+    if (!isWorktree(task)) {
       if (existsSync(task.path)) return refuse("folderInTheWay", "Something else is where this task's folder was. Move it away first.");
       if (!existsSync(task.commonDir)) return refuse("notFound", "The project this task came from isn't there any more.");
       const detail = await restoreWorktree(this.git, { ...task, lfs: this.tools.find("git-lfs") !== undefined && task.lfs === true }, task.tip ?? task.baseCommit);
@@ -624,7 +624,7 @@ export class Harness {
   /** Where a task's next turn runs. */
   folder(task: Task): string {
     if (this.removing.has(task.threadId)) return fail("busy", "This task's folder is being removed.", { reason: "removing", detail: "This task's folder is being removed." });
-    if (existsSync(join(task.path, ".git"))) return task.path;
+    if (isWorktree(task)) return task.path;
     return fail("stale", "This task's folder is gone.", { reason: "workspaceMissing", detail: "This task's folder is gone. Restore it to go on." });
   }
 
@@ -659,7 +659,7 @@ export class Harness {
         mode: task.mode,
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
-        workspaceMissing: made(task) && !existsSync(join(task.path, ".git")),
+        workspaceMissing: made(task) && !isWorktree(task),
         ...(now === undefined ? {} : { turnId: now.turnId }),
         ...(task.queue?.length ? { queue: task.queue } : {}),
         ...(task.watching ? { watching: task.watching } : {}),

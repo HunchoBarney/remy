@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fail } from "../protocol.ts";
-import { Git, absolute, copyIndex, inside, real, zeroSplit } from "./git.ts";
+import { Git, absolute, copyIndex, inside, isWorktree, real, zeroSplit } from "./git.ts";
 import { HOOKS, refuse } from "./projects.ts";
 import type { Task } from "./state.ts";
 
@@ -212,7 +212,7 @@ export const commit = async (
 export const unmergedCount = async (git: Git, task: Task): Promise<number> => {
   const branch = `refs/heads/${task.branch}`;
   const elsewhere = ["--not", `--exclude=${task.branch}`, "--branches", "--remotes", "--tags"];
-  const there = existsSync(join(task.path, ".git"));
+  const there = isWorktree(task);
   return Number(
     there
       ? await git.line(task.path, ["rev-list", "--count", branch, "HEAD", ...elsewhere])

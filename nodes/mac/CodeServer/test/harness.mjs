@@ -23,7 +23,9 @@ export const makeScratch = () => {
   const root = realpathSync(mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-code-server-")));
   const scratch = { root, base: join(root, "base"), home: join(root, "home"), roots: join(root, "copies") };
   scratch.workspace = join(scratch.roots, "copy-1");
-  for (const dir of [scratch.base, scratch.home, scratch.workspace]) mkdirSync(dir, { recursive: true });
+  for (const dir of [scratch.base, join(scratch.home, ".local", "bin"), scratch.workspace]) mkdirSync(dir, { recursive: true });
+  // The harness looks for tools in known places before PATH, this one first. A Codex installed on this computer must never run.
+  symlinkSync(join(fakeCodexDir, "codex"), join(scratch.home, ".local", "bin", "codex"));
   const git = (...args) => execFileSync("git", args, { cwd: scratch.workspace, env: { PATH: process.env.PATH, HOME: scratch.home } });
   git("init", "-q");
   writeFileSync(join(scratch.workspace, "README.md"), "fixture working copy\n");
