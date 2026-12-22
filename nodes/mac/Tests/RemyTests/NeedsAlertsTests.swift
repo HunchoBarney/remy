@@ -84,7 +84,7 @@ struct NeedsAlertsTests {
 
     @Test func aSlowClearLeavesWhatCameSinceAlone() async {
         let (alerts, _) = make()
-        var pending: [@MainActor () -> Set<String>] = []
+        var pending: [@MainActor @Sendable () -> Set<String>] = []
         alerts.clear = { pending.append($0) }
         alerts.fromBrain(frame("a"))
         alerts.fromBrain(frame("a", "b"))

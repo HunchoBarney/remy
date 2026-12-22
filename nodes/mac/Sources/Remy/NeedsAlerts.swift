@@ -43,7 +43,7 @@ final class NeedsAlerts {
         }
     }
     /// Removes the notifications whose requests are all settled, by what is open once macOS has said which ones it shows.
-    var clear: @MainActor (_ open: @escaping @MainActor () -> Set<String>) -> Void = { open in
+    var clear: @MainActor (_ open: @escaping @MainActor @Sendable () -> Set<String>) -> Void = { open in
         Task {
             let center = UNUserNotificationCenter.current()
             let shown = await center.deliveredNotifications().map(\.request)
