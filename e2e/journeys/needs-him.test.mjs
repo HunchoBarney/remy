@@ -24,6 +24,8 @@ const button = (name, within = me.page) => within.getByRole("button", { name })
 /** The number on Mail in the rail. */
 const badge = () => me.page.evaluate(() => Number.parseInt(document.querySelector("nav[aria-label=Areas] button[aria-label=Mail]")?.getAttribute("aria-description") ?? "0"))
 const conversations = () => me.page.locator("[aria-label=Conversations] [role=listitem]")
+/** Needs reply pages in older mail, and lists a person's email until Remy has read it (lib/mail-needs.ts), so compare only once it has. */
+const mailRead = () => rig.mac.pageFrames.findLast(({ to, message }) => to === "page" && message.mail)?.message.mail.every((one) => one.reply_expected !== null || !one.matters)
 const needsReply = async () => {
   await me.go("Mail")
   await button(/^Needs reply/).click()
@@ -41,6 +43,7 @@ const approve = async (name) => me.page.locator("button", { hasText: name }).fil
 
 test("Mail and Home count the same people from the start, and each invite once", async () => {
   await eventually(badge, 5)
+  await eventually(mailRead, true)
   await eventually(needsReply, ["Dana Wu", "Jordan Lee", "Marcus Bell", "Mom", "Priya Shah"])
   const home = await needsYou()
   assert.equal(home.split("Vendor demo").length, 2, home)
