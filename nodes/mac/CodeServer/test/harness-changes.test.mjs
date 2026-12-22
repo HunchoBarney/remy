@@ -461,6 +461,24 @@ test("a task never works in another folder that took its folder's place", async 
   used.ask = ask;
   assert.equal(readFileSync(join(run.path, "draft.txt"), "utf8"), "his draft\n");
   git(run.folder, "worktree", "remove", "--force", run.path);
+
+  // His own at the same path, on a disk that is away.
+  git(run.folder, "worktree", "add", "-q", "--detach", run.path);
+  write(run.path, { "draft.txt": "his draft\n" });
+  git(run.path, "add", "draft.txt");
+  renameSync(run.path, `${run.path}-away`);
+  assert.equal((await run.refuses("workspace.restore")).reason, "folderInTheWay");
+  await run.call("workspace.remove", {});
+  renameSync(`${run.path}-away`, run.path);
+  assert.equal(git(run.path, "show", ":draft.txt"), "his draft");
+  git(run.folder, "worktree", "remove", "--force", run.path);
+
+  assert.equal((await run.call("workspace.restore")).path, run.path);
+  git(run.folder, "worktree", "lock", run.path);
+  renameSync(run.path, `${run.path}-away`);
+  assert.equal((await run.refuses("workspace.restore")).reason, "folderInTheWay");
+  git(run.folder, "worktree", "unlock", run.path);
+  rmSync(`${run.path}-away`, { recursive: true });
   assert.equal((await run.call("workspace.restore")).path, run.path);
   assert.equal((await run.call("changes.status")).uncommitted, 0);
 });
