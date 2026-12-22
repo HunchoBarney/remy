@@ -268,7 +268,7 @@ export class Harness {
       // Whatever changed while this looked is his too.
       const reason = there && !discard ? await keptBecause(this.git, task) : undefined;
       if (reason) return kept(reason.reason, reason.detail);
-      if (there && !isWorktree(task)) return kept("running", "This task's folder was just replaced. Try again.");
+      if (there ? !isWorktree(task) : existsSync(task.path)) return kept("running", "Something else was just put where this task's folder was. Look at it, then try again.");
       const branchDeleted = await removeWorktree(this.git, task, unmerged);
       if (tip !== undefined) this.state.saveTask({ ...task, tip });
       return { removed: true, branchDeleted };
