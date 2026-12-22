@@ -241,6 +241,23 @@ test("what he had open comes with the work as context, and its conversation can 
   assert.deepEqual(it.core.handle({ type: "core.get", id: "l", query: { op: "list", kind: "thread", about: "18f0" } }, "a").changes.map((change: any) => change.object.id), [thread]);
 });
 
+test("a bot reads and ticks off his to-dos only when he gave it tasks, and a read-only one can only look", async (t) => {
+  const it = lab(t, (ask) => {
+    const shown = /"id":"(remy:[^"]+)","title":"Pay rent"/.exec(ask.all)?.[1];
+    return !tools(ask).includes("to_dos") ? say("I can't see those.") : /Checked off/.test(last(ask.input)) || (shown && ask.all.includes("Just look")) ? say("Done.") : shown ? use("to_dos", { action: "done", id: shown }) : use("to_dos", { action: "list" });
+  });
+  await it.open();
+  await it.home.tasks.create([], undefined, { list: "remy", title: "Pay rent" }, "America/Los_Angeles");
+  const bot = async (name: string, groups: ("tasks" | "calendar")[]) => (await it.change({ op: "agent.create", agent: { name, instructions: "", tools: groups, connections: [] } })).made;
+  const open = async () => (await it.home.tasks.get([], undefined, "America/Los_Angeles")).tasks.filter((task: Item) => !task.done).length;
+  await it.ended((await it.change({ op: "thread.create", agent: await bot("Dates", ["calendar"]), text: "Go" })).made);
+  assert.deepEqual([tools(it.asks[0]).includes("agenda"), tools(it.asks[0]).includes("to_dos")], [true, false]);
+  await it.ended((await it.change({ op: "thread.create", agent: await bot("Lists", ["tasks"]), text: "Just look", read_only: true })).made);
+  assert.deepEqual([await open(), tools(it.asks.at(-1)!).includes("add_task")], [1, false]);
+  await it.ended((await it.change({ op: "thread.create", agent: await bot("Ticks", ["tasks"]), text: "Go" })).made);
+  assert.equal(await open(), 0);
+});
+
 test("work on an issue from another app starts with the issue in it, marked as data", async (t) => {
   const it = lab(t, () => say("Done."));
   await it.open();

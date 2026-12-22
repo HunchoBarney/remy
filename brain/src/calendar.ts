@@ -472,6 +472,12 @@ function checked(event: unknown): CalEvent {
   };
 }
 
+const ownEvent = (row: Record<string, unknown>): CalEvent => ({
+  id: String(row.id), calendar: REMY, title: String(row.title), start: Number(row.start_at), end: Number(row.end_at),
+  ...(Number(row.all_day) ? { all_day: true } : {}),
+  ...optional({ place: row.place as string | undefined, link: row.link as string | undefined, notes: row.notes as string | undefined }),
+});
+
 /** Remy's own calendar plus the connected calendar apps. Each app's reads are cached, and dropped on any write to that app. */
 export class Calendar {
   readonly cache: PlanCache;
@@ -717,11 +723,12 @@ export class Calendar {
   }
 
   private own(from: number, to: number): CalEvent[] {
-    return this.sql.exec("SELECT * FROM remy_events WHERE end_at > ? AND start_at < ? ORDER BY start_at", from, to).toArray().map((row) => ({
-      id: String(row.id), calendar: REMY, title: String(row.title), start: Number(row.start_at), end: Number(row.end_at),
-      ...(Number(row.all_day) ? { all_day: true } : {}),
-      ...optional({ place: row.place as string | undefined, link: row.link as string | undefined, notes: row.notes as string | undefined }),
-    }));
+    return this.sql.exec("SELECT * FROM remy_events WHERE end_at > ? AND start_at < ? ORDER BY start_at", from, to).toArray().map(ownEvent);
+  }
+
+  /** One event on Remy's own calendar. */
+  ownEvent(id: string): CalEvent | undefined {
+    return this.sql.exec("SELECT * FROM remy_events WHERE id = ?", id).toArray().map(ownEvent)[0];
   }
 
   /** Where a spoken "put it on my calendar" goes: the calendar called `name`, else the first connected app's default writable one, else Remy's. */

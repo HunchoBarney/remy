@@ -263,15 +263,16 @@ export class Tasks {
       .map(({ default: _, ...taskList }) => ({ ...taskList, ...(taskList.id === (chosen?.id ?? REMY) ? { default: true } : {}) }));
   }
 
-  /** The lists, and their open tasks plus what was completed today in `timeZone`. */
-  async get(apps: string[], run: Execute | undefined, timeZone: string): Promise<{ lists: TaskList[]; tasks: Task[] }> {
+  /** The lists, and their open tasks plus what was completed today in `timeZone`. An app that can't be read is left out, unless `strict`. */
+  async get(apps: string[], run: Execute | undefined, timeZone: string, strict = false): Promise<{ lists: TaskList[]; tasks: Task[] }> {
     const current = this.cache.guard();
-    const lists = await this.lists(apps, run);
+    const lists = await this.lists(apps, run, strict);
     current();
     const since = startOfDay(localDay(this.now(), timeZone), timeZone);
     const read = [...new Set(lists.map((taskList) => taskList.source))].filter((app) => app !== REMY);
     const found = await Promise.all(read.map((app) => this.cache.read(`tasks:${app}:tasks:${since}`,
       () => TASK_APPS[app].tasks(run!, lists.filter((taskList) => taskList.source === app), since, timeZone, this.cache)).catch((error) => {
+      if (strict) throw error;
       console.error(JSON.stringify({ event: "tasks_failed", app, error: error instanceof Error ? error.name : "error" }));
       return [] as Task[];
     })));

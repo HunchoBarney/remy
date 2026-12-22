@@ -53,6 +53,13 @@ test("the words of an answer reach the page as they are written, then its turn r
   assert.ok(frames.findLastIndex(({ type }) => type === "reply.partial") < frames.findIndex((one) => one.turn?.id === turn.id))
 })
 
+test("a to-do added in Chat can be read back and ticked off in Chat", async () => {
+  await me.ask("Add water the plants to my to-do list")
+  assert.match((await me.ask("What's on my to-do list?")).text, /Water the plants/i)
+  assert.match((await me.ask("Mark water the plants as done")).text, /Checked off .Water the plants./i)
+  assert.doesNotMatch((await me.ask("What's left on my to-do list?")).text, /Water the plants/i)
+})
+
 test("Wi-Fi dropping for two seconds doesn't lose the answer", { todo: "The Brain stops a Mac's request as soon as its connection closes" }, async () => {
   rig.model.thinks = 4_000
   try {
