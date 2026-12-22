@@ -42,12 +42,14 @@ export class Core {
   private timer?: ReturnType<typeof setTimeout>;
   private flushed = 0;
 
-  constructor(sql: Sql, transaction: <T>(work: () => T) => T, private readonly windows: () => Iterable<Window>, readonly devices: Devices, clock?: () => number, body?: Body) {
+  /** `before`: what to bring up to date before anything runs. */
+  constructor(sql: Sql, transaction: <T>(work: () => T) => T, private readonly windows: () => Iterable<Window>, readonly devices: Devices, clock?: () => number, body?: Body, before?: (work: Work) => void) {
     this.store = new CoreStore(sql, transaction, clock);
     this.work = new Work(this.store);
     this.store.change(() => this.work.seed());
     this.runners = new Runners(this);
     this.runners.restore();
+    if (before) this.change(before);
     if (body) {
       this.agents = new Agents(this, body);
       this.agents.tick();

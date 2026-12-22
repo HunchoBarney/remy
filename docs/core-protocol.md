@@ -57,7 +57,7 @@ The brain also sends, with no `id`:
 
 - `key` names one press, at least 8 characters, such as a UUID. Send the same key again after a lost connection: you get `made` and `unconfirmed` as they were, with no `changes`, and nothing happens twice. `sync` brings the objects. Keys last 7 days.
 - In an update's `set`, null clears a field and a field left out is kept. `expect` is the revision he was looking at; a newer copy refuses the change.
-- `thread.create` with `text` starts the first run. `thread.send` goes to the run in progress, or starts one.
+- `thread.create` with `text` starts the first run. For an issue someone is already working on it is refused with `conflict`, and `current` is that thread. `thread.send` goes to the run in progress, or starts one.
   With `queue: true` it always starts a new one that waits for what is going.
 - A question request has one or more `questions`. `request.answer {request, answers}` answers all of them at once, by question id. An approval takes `yes`.
 - `run.stop` takes a run, a thread or `all: true`, and reaches every run underneath. A run nothing has started ends at once. Others get `stopping: true` and are listed in `unconfirmed` until whoever runs them confirms.
@@ -119,9 +119,11 @@ Runs with `runner: "brain"` are Remy and the bots (`brain/src/core/agents.ts`). 
 - **Approvals.** A change that Chat would ask about becomes a `request` with the exact action in `details`. A yes runs that action once, as shown. The agent isn't held up: it goes on, and the answer reaches it as news. If he writes in the thread instead, the open approval is canceled.
 - **Durable.** Each step is stored before the next. After a restart a run goes on from its last step. A change that was cut off is never repeated: the agent is told it may have happened.
 - **At once:** 16 runs. One that waits for him or its helpers gives up its place.
-- **Schedules** run with no app open. One that is more than an hour late waits for its next time. `ask_first` puts "Run it now?" in Needs you.
+- **Schedules** run with no app open. One that is more than an hour late waits for its next time. `ask_first` puts "Run it now?" in Needs you. A schedule's runs share one thread. If he gives that thread to another agent, the schedule gets a new one.
+- **`ask_always`** asks before every run, whoever starts it: a schedule, he himself or another agent. The run stays `queued` with the request `<run>:start` until he says yes, and a no ends it.
 - **`read_only`** on an agent keeps it from changing anything, whatever its tools and connections. Work it starts is read only too.
-- **Bots from before the core** (`bots.*`) are copied in when a client first sends `open` (`brain/src/core/old-bots.ts`), with their instructions, daily time, pause and read-only access to Remy's own tasks and calendar. `old_bot` is the bot a copy came from: its earlier runs stay in `bots.get`. A daily bot that had no time asks at 8:00. From then on the core runs their schedules. With `CORE` off the old ones run them again, as they were, and nothing runs twice in a day. Opening again copies only new bots and what he changed in the old ones since; a copy he changed or deleted stays that way.
+- **`glance`** cuts what an agent sees of his to-dos and calendars to titles and times: open to-dos, and events from now until the end of tomorrow, 25 of each at most.
+- **Bots from before the core** (`bots.*`) are copied in when a client first sends `open` (`brain/src/core/old-bots.ts`), with their instructions, daily time and pause. A copy can do no more than the old bot: it is `read_only`, only glances at Remy's own tasks and calendar, and has `ask_always` if the old one asked. `old_bot` is the bot a copy came from: its earlier runs stay in `bots.get`. A daily bot that had no time asks at 8:00. From then on the core runs their schedules. With `CORE` off the old ones run them again, as they were, and nothing runs twice in a day. New old bots, and what he changes in the old ones, come over when he makes the change or, if `CORE` was off, before anything runs once it is on again. Where he changed the same thing in both, the copy keeps his change, except that access he took from the old bot is taken from the copy too. A copy he deleted stays deleted.
 
 ## Phone calls
 

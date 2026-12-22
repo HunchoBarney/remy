@@ -80,6 +80,20 @@ test("a refused change leaves no part of itself behind", () => {
   assert.equal(get({ op: "list", kind: "thread" }).changes!.length, 0);
 });
 
+test("an issue someone is working on can't be started again, and says where the work is", () => {
+  const { change, refused, core, object } = harness();
+  const issue = change({ op: "issue.create", issue: { title: "Fix the login" } }).made!;
+  const thread = change({ op: "thread.create", issue, text: "Work on this issue." }).made!;
+  const run = core.store.all("run", { issue })[0];
+  assert.equal(run.title, "Fix the login");
+  const error = refused({ op: "thread.create", issue, text: "Work on this issue." });
+  assert.deepEqual([error.code, error.current], ["conflict", { kind: "thread", object: object("thread", thread) }]);
+  assert.equal(core.store.all("thread").length, 1);
+  change({ op: "run.stop", thread });
+  change({ op: "thread.create", issue, text: "Try again." });
+  assert.equal(core.store.all("run", { issue }).length, 2);
+});
+
 test("a client catches up from its revision, hears deletions, and is told to open again when it can't", () => {
   const { change, get, core } = harness();
   const kept = change({ op: "issue.create", issue: { title: "Kept" } });

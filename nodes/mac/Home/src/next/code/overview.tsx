@@ -3,10 +3,10 @@ import type { ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { ago } from "@/lib/format"
-import { checksState, childrenOf, live, type Thread } from "@/work/model"
+import { blocked, checksState, childrenOf, live, type Thread } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { Ask, taker } from "../ask"
-import { agentOf, Face, IssueGlyph, lasted, Priority, useMinute } from "../bits"
+import { agentOf, Face, IssueGlyph, Since, Priority, useMinute } from "../bits"
 import { CheckMark, PullIcon } from "../pane"
 import { RequestCard } from "../request"
 import { threadPlace, type Route } from "../route"
@@ -24,7 +24,6 @@ const Sheet = ({ children }: { children: ReactNode }) => <div className="overflo
 
 function Working({ thread, route }: { thread: Thread; route: Route }) {
   const work = useWork()
-  const now = useMinute()
   const agent = agentOf(work, thread.agent)
   return (
     <button onClick={() => route.go(threadPlace(thread))} className="flex w-full items-center gap-3 px-3 py-2.5 text-left outline-none transition-colors duration-100 hover:bg-muted/60 focus-visible:bg-muted">
@@ -34,7 +33,7 @@ function Working({ thread, route }: { thread: Thread; route: Route }) {
         <span className="flex min-w-0 items-center gap-1 text-small text-muted-foreground">{agent?.name} · <TextShimmer as="span" duration={2} className="min-w-0 truncate">{thread.step ?? "Working"}</TextShimmer></span>
       </span>
       <span className="shrink-0 text-right text-small text-muted-foreground tabular">
-        <span className="block">{thread.started_at && lasted(thread.started_at, now)}</span>
+        <span className="block">{thread.started_at && <Since from={thread.started_at} />}</span>
         {thread.added !== undefined && <span className="text-meta"><span className="text-event-green">+{thread.added}</span> <span className="text-event-red">−{thread.removed}</span></span>}
       </span>
     </button>
@@ -69,12 +68,12 @@ export function CodeOverview({ route }: { route: Route }) {
             <Panel title="Up next" action={<Button size="xs" variant="ghost" className="text-muted-foreground" onClick={() => route.go({ area: "code", page: "issues" })}>Issues <ArrowRight /></Button>}>
               {next.length ? <Sheet>{next.map((i) => {
                 const bot = agentOf(work, i.assignee) ?? taker(work, i.project)
-                const blocked = i.blocked_by?.some((id) => work.issues.find((x) => x.id === id)?.state !== "done")
+                const held = blocked(work, i)
                 return (
                   <div key={i.id} className="flex h-10 items-center gap-2.5 px-3 transition-colors duration-100 hover:bg-muted/60">
                     <Priority level={i.priority} /><IssueGlyph state={i.state} />
                     <button className="min-w-0 flex-1 truncate rounded text-left text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/50" onClick={() => route.go({ area: "code", page: "issues", id: i.id })}>{i.title}</button>
-                    {blocked ? <span className="text-small text-muted-foreground">Blocked</span> : bot && <Button size="xs" variant="pill" className="rounded-full pl-1" onClick={() => void run({ type: "issue.update", issue: i.id, patch: { assignee: bot.id, state: "doing" } })}><Face agent={bot} size={15} /> Start</Button>}
+                    {held ? <span className="text-small text-muted-foreground">Blocked</span> : bot && <Button size="xs" variant="pill" className="rounded-full pl-1" onClick={() => void run({ type: "issue.update", issue: i.id, patch: { assignee: bot.id, state: "doing" } })}><Face agent={bot} size={15} /> Start</Button>}
                   </div>
                 )
               })}</Sheet> : <p className="px-1 text-body text-muted-foreground">No issues waiting</p>}

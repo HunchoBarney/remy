@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { CoreCommand, CoreInbound, CoreKind, CoreQuery, Run } from "../core-contract.ts";
+import { CoreError } from "./store.ts";
 import type { Work } from "./work.ts";
 
 /** A request's or result's id is its run's and the runner's key for it. */
@@ -56,7 +57,9 @@ const agent = z.strictObject({
   runner: id.optional(),
   schedule: z.strictObject({ minute: z.number().int().min(0).max(1439), days: z.array(z.number().int().min(0).max(6)).min(1).max(7).optional(), time_zone: line(80).refine((zone) => { try { return Boolean(new Intl.DateTimeFormat("en-US", { timeZone: zone })); } catch { return false; } }) }).optional(),
   ask_first: on.optional(),
+  ask_always: on.optional(),
   read_only: on.optional(),
+  glance: on.optional(),
 });
 const project = z.strictObject({
   name: line(80),
@@ -125,10 +128,12 @@ export interface Outcome { made?: string; unconfirmed?: string[]; imported?: { i
 export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | "agent" = "me"): Outcome {
   switch (command.op) {
     case "thread.create": {
-      const made = work.createThread(command).id;
+      const busy = command.issue && command.text !== undefined ? work.worker(command.issue) : undefined;
+      if (busy) throw new CoreError("conflict", `Someone is already working on ${command.issue}.`, { kind: "thread", object: work.store.need("thread", busy.thread) });
+      const { id: made, title } = work.createThread(command);
       if (command.text !== undefined) {
         work.say(made, command.text, "me");
-        work.startRun(made, { text: command.text });
+        work.startRun(made, { text: command.text, ...(command.issue ? { title } : {}) });
       }
       return { made };
     }
