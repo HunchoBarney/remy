@@ -539,23 +539,6 @@ test("a Mac hears bots.schedule only while BOT_SCHEDULES is on", async () => {
   }
 });
 
-test("the new app hears whether bot schedules are on, so it never promises a time they won't keep", async () => {
-  for (const [flag, expected] of [["on", true], [undefined, false]] as const) {
-    const sent: any[] = [];
-    const attachment: Record<string, unknown> = { home: "owner", node: "mac", conn: "1", kind: "mac", keyed: true, timeZone: "UTC" };
-    const ws = {
-      deserializeAttachment: () => attachment, serializeAttachment: (next: Record<string, unknown>) => Object.assign(attachment, next),
-      send: (message: string) => sent.push(JSON.parse(message)),
-    };
-    const home = new Home({ getWebSockets: () => [ws], storage: { sql: memorySql(), get: async () => undefined, put: async () => {}, delete: async () => {}, setAlarm: async () => {}, getAlarm: async () => null, transactionSync: <T>(work: () => T) => work() },
-      waitUntil: () => {} } as never, { CORE: "on", BOT_SCHEDULES: flag, DIRECTORY: { idFromName: String, get: () => ({ milestone: async () => {} }) } } as never);
-    await home.webSocketMessage(ws as never, JSON.stringify({ type: "hello", node: "mac", kind: "mac", name: "Mac", capabilities: ["core.v1"] }));
-    const features = sent.find((m) => m.type === "features")?.types ?? [];
-    assert.ok(features.includes("core.v1"));
-    assert.equal(features.includes("bots.schedule"), expected);
-  }
-});
-
 test("Brain refuses a new or changed daily time without consent, and keeps an unchanged one", () => {
   const { change, store } = fixture();
   assert.throws(() => change({ op: "save", bot: { ...draft, name: "Timed", trigger: "daily", time: 480 } }), /Confirm the daily time/);
