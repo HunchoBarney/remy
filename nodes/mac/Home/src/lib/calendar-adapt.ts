@@ -36,6 +36,9 @@ export function calendarAdd(event: NewEvent, epoch?: string) {
     ...(!event.calendar.startsWith("mac:") && { key, recheck: true as const, manual_key: key }) } as const
 }
 
+/** How far ahead Home looks for the next event, even across midnight. */
+export const NEXT_LOOKAHEAD = 3 * 60 * 60_000
+
 export function todaySchedule({ calendar, connection, errors, stale }: RemyState, now: number) {
   const start = new Date(now).setHours(0, 0, 0, 0)
   const end = new Date(now).setHours(24, 0, 0, 0)
@@ -51,7 +54,9 @@ export function todaySchedule({ calendar, connection, errors, stale }: RemyState
   const shown = new Set(sources.map(c => c.id))
   const left = covered ? calendar.events.filter(e => !e.all_day && shown.has(e.calendar) && e.end > now && e.start < end)
     .sort((a, b) => a.start - b.start) : []
-  const event = left.find(e => e.start >= now - 10 * 60_000) ?? left[0]
+  const upcoming = covered ? calendar.events.filter(e => !e.all_day && shown.has(e.calendar) && e.end > now && e.start < now + NEXT_LOOKAHEAD)
+    .sort((a, b) => a.start - b.start) : []
+  const event = left.find(e => e.start >= now - 10 * 60_000) ?? upcoming.find(e => e.start >= now - 10 * 60_000) ?? left[0] ?? upcoming[0]
   const color = sources.find(c => c.id === event?.calendar)?.color ?? "#507EEC"
   return { now, ready, event, color, left, sources, holdIssue }
 }

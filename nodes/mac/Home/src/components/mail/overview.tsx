@@ -67,7 +67,7 @@ export function Overview() {
   const threads = useMail((state) => state.revision)
   const stuck = useMail((state) => state.outbox).filter((out) => (out.state === "failed" || out.state === "unsure") && (!mailbox || out.account === mailbox))
   const now = clock()
-  const needs = useMemo(() => needsHim(desk.waiting(), clock()), [desk, list, mailbox, threads])
+  const needs = useMemo(() => needsHim(desk.waiting(), clock(), desk.fallback()), [desk, list, mailbox, threads])
   const drafts = desk.drafts()
   const read = list.rows.length > 0
   useEffect(() => { if (read) desk.readDrafts() }, [desk, read, mailbox])

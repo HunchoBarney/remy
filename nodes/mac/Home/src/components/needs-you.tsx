@@ -14,6 +14,7 @@ import { DRAFT_BATCH, type RemyState } from "@/bridge/client"
 import { ago } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { inboxItems, reviewMail, theirs } from "@/lib/inbox"
+import { useMailFallback } from "@/lib/mail-fallback"
 import { acceptInvite, inviteWhen } from "@/lib/invite"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
@@ -298,7 +299,7 @@ function useTriageKeys(on: boolean) {
 const ranked = (feed: FeedItem[]) => [...feed].sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50) || b.at - a.at)
 
 /** The items Home's Needs you shows before "Show more". */
-export const topNeeds = (state: RemyState, limit: number) => ranked(inboxItems(state).feed.filter((f) => !theirs(f) && !f.bundle)).slice(0, limit)
+export const topNeeds = (state: RemyState, limit: number, judged = false) => ranked(inboxItems(state, judged).feed.filter((f) => !theirs(f) && !f.bundle)).slice(0, limit)
 
 export function Approvals() {
   const { confirms } = useRemyState()
@@ -313,7 +314,7 @@ export function Approvals() {
   )
 }
 
-type NeedsYouProps = { title?: string; seeAll?: string; limit?: number; onMore?: (open: boolean) => void; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean; stream?: boolean; decisions?: ReactNode; decided?: number }
+type NeedsYouProps = { title?: string; seeAll?: string; limit?: number; onMore?: (open: boolean) => void; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean; stream?: boolean; judged?: boolean; decisions?: ReactNode; decided?: number }
 
 /** `decisions` are the caller's own cards and `decided` how many of them count. */
 export function NeedsYou(props: NeedsYouProps) {
@@ -337,11 +338,12 @@ export function NeedsYou(props: NeedsYouProps) {
   )
 }
 
-function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, onMore, onSeeAll, onConnect, full, cards, stream, decisions, decided = 0 }: NeedsYouProps) {
+function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, onMore, onSeeAll, onConnect, full, cards, stream, judged, decisions, decided = 0 }: NeedsYouProps) {
   const client = useClient()
   const state = useRemyState()
+  useMailFallback()
   const { apps, confirms, loaded, connection, errors, writing, replyEdits, paused, stale, reading } = state
-  const { feed, count: inboxCount, needs } = inboxItems(state)
+  const { feed, count: inboxCount, needs, pendingMail } = inboxItems(state, judged)
   const incomplete = issues(state)
   const checked = apps.length > 0 && accountRows(state).every(row => row.healthy)
   const byApp = new Map(apps.map((a) => [a.slug, a]))
@@ -426,7 +428,7 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
         <Approvals />
         {bare ? null : empty && (connection === "offline" || (paused && !(loaded.feed && loaded.apps))) ? (
           <Empty>{emptyReason({ apps, connection, paused })}</Empty>
-        ) : !loaded.feed || checkingApps || (empty && (reading.length > 0 || (stale.feed !== undefined && !paused && !errors["load-feed"]))) ? (
+        ) : !loaded.feed || checkingApps || (empty && (pendingMail || reading.length > 0 || (stale.feed !== undefined && !paused && !errors["load-feed"]))) ? (
           !errors["load-feed"] && !(checkingApps && errors["load-apps"]) && <div className="space-y-1 px-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-[62px] rounded-row" />)}</div>
         ) : empty && (incomplete.size || errors["load-apps"] || errors["load-feed"]) ? null : empty ? (
           tab === "you" && onConnect && apps.length === 0 ? (

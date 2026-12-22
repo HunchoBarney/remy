@@ -16,8 +16,16 @@ export function shiftDate(by) {
 /** Starts the rig's clock at the same moment whatever the real time is, so a journey never depends on when it runs. A second rig in the process keeps the clock going. */
 export function setClock() {
   if (offset) return
-  offset = START - Date.now()
-  shiftDate(offset)
+  setClockAt(START)
+}
+
+/** Starts the rig's clock at a chosen moment, for a journey about a particular time of day. */
+export function setClockAt(ms) {
+  const realNow = Date.now() - offset
+  const next = ms - realNow
+  const delta = next - offset
+  if (delta) shiftDate(delta)
+  offset = next
 }
 
 /** The same clock for a Worker started with `RIG_CLOCK`, whose alarms the runtime keeps by the real one. Without it, nothing changes. */
