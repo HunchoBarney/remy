@@ -73,12 +73,9 @@ function useSpeech(route: Route) {
   const speaks = Boolean(appOnly && settings?.talk)
   // While the page loads in the middle of a talk, the brain knows better than the page where he is talking.
   const knows = !(loading && said.length)
-  const front = next || away ? undefined : dock
-  const to = JSON.stringify(next ? next.id : away ? null : front ? front.thread ?? front.about ?? null : place.page === "chat" && place.id ? place.id : null)
-  // The Dock's chat may be about something else than what he has open beside it.
-  const onScreen = JSON.stringify((front?.thread && front.about) || null)
+  const to = JSON.stringify(next ? next.id : away ? null : dock ? dock.thread ?? dock.about ?? null : place.page === "chat" && place.id ? place.id : null)
   // Said again as the microphone opens and closes: the brain sends his next words to a conversation he started by voice, which may not have reached this page.
-  useEffect(() => { if (speaks && knows) source.talk?.(JSON.parse(to), JSON.parse(onScreen) ?? undefined) }, [source, speaks, knows, to, onScreen, talking])
+  useEffect(() => { if (speaks && knows) source.talk?.(JSON.parse(to)) }, [source, speaks, knows, to, talking])
 
   useEffect(() => {
     if (!next) return

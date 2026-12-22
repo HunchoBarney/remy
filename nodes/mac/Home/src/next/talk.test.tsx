@@ -9,7 +9,6 @@ import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import type { About, Thread, Work } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
-import { latestChat } from "./dock"
 import { Route } from "./route"
 import { NextShell } from "./shell"
 
@@ -28,11 +27,10 @@ afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; told
 /** Work that says where his words would go, and can gain a conversation he started by voice. */
 class Heard extends MockWork {
   to: (string | About | null)[] = []
-  onScreen: (About | undefined)[] = []
   private said: Thread[] = []
   private made?: { from: Work; work: Work }
   private told = new Set<() => void>()
-  talk = (to: string | About | null, onScreen?: About) => { this.to.push(to); this.onScreen.push(onScreen) }
+  talk = (to: string | About | null) => { this.to.push(to) }
   constructor(private late = false) {
     super("live")
     const { read, subscribe } = this
@@ -122,11 +120,7 @@ it("sends what he says to the conversation in front of him: the page's, the Dock
   const issue = work.read().issues.find((i) => i.project && !work.read().threads.some((t) => t.about?.id === i.id))!
   await act(async () => { route.go({ area: "code", page: "issues", id: issue.id }); await vi.dynamicImportSettled() })
   await act(async () => { [...el.querySelectorAll("button")].find((b) => b.title === "Remy (⌘J)")!.click() })
-  expect(work.to.at(-1)).toBe(latestChat(work.read())!.id)
-  expect(work.onScreen.at(-1)).toMatchObject({ kind: "issue", id: issue.id })
-  await act(async () => { el.querySelector<HTMLButtonElement>('aside[aria-label="Remy"] button[aria-label="New chat"]')!.click() })
   expect(work.to.at(-1)).toMatchObject({ kind: "issue", id: issue.id })
-  expect(work.onScreen.at(-1)).toBeUndefined()
   await act(async () => { el.querySelector<HTMLButtonElement>('aside[aria-label="Remy"] button[aria-label="Close"]')!.click() })
   expect(work.to.at(-1)).toBeNull()
 }, 30_000)

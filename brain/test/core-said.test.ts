@@ -73,18 +73,6 @@ test("a new conversation knows what he had open, and one whose thread is gone is
   assert.equal(threads().length, 2);
 });
 
-test("words said into a conversation say what is on his screen, for those words alone", async (t) => {
-  const { it, send, looks, speak } = await talking(t, () => say("Done."));
-  const thread = (await it.change({ op: "thread.create", text: "Plan my week" })).made;
-  await it.ended(thread);
-  await send({ type: "core.watch", id: "seeing", logs: [], talk: thread, on_screen: { kind: "event", id: "ev_1", label: "Dentist" } });
-  await speak("Move this to Friday");
-  assert.match(it.asks.at(-1)!.all, /so "this" there means it: a calendar event, id "ev_1"[\s\S]*Dentist/);
-  await looks(thread);
-  await speak("What's next?");
-  assert.doesNotMatch(it.asks.at(-1)!.all, /ev_1/);
-});
-
 test("a spoken yes approves nothing and leaves the card, a spoken no turns it down, and a tap still works", async (t) => {
   const { it, looks, speak } = await talking(t, (ask) => {
     const told = last(ask.input);

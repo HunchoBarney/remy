@@ -316,39 +316,6 @@ test("a message goes to the run in progress, or starts one", () => {
   assert.equal(core.store.list("run", { thread }).objects.length, 2);
 });
 
-test("words that reach a run too late take what he had on screen to the next one", () => {
-  const { core, change, object } = harness();
-  const thread = change({ op: "thread.create", text: "Plan my week" }).made!;
-  const first = object("thread", thread);
-  const [run] = core.store.all("run", { thread: first.id });
-  core.change((work) => work.moveRun(run.id, "running"));
-  change({ op: "thread.send", thread, text: "Move this to Friday", on_screen: { kind: "event", id: "ev_1", label: "Dentist" } });
-  core.change((work) => work.moveRun(run.id, "done"));
-  const next = core.store.all("run", { thread }).find((one) => one.id !== run.id)!;
-  assert.deepEqual(core.change((work) => work.seen(next.id)).value, [{ about: { kind: "event", id: "ev_1", label: "Dentist" }, words: "Move this to Friday" }]);
-});
-
-test("a bot already working in a conversation that became Remy's is not given what he has open", () => {
-  const { core, change } = harness();
-  const bot = change({ op: "agent.create", agent: { name: "Scout", instructions: "Look around." } }).made!;
-  const thread = change({ op: "thread.create", text: "Look around", agent: bot }).made!;
-  const [run] = core.store.all("run", { thread });
-  core.change((work) => work.moveRun(run.id, "running"));
-  change({ op: "thread.update", thread, set: { agent: "remy" } });
-  change({ op: "thread.send", thread, text: "Read this", on_screen: { kind: "mail", id: "19a", label: "Monday?", account: "ca_work" } });
-  assert.deepEqual(core.change((work) => [work.seen(run.id), work.handed(run)]).value, [[], []]);
-});
-
-test("an email linked while it works doesn't renumber the one he had open", () => {
-  const { core, change } = harness();
-  const issue = change({ op: "issue.create", issue: { title: "Sort the lease" } }).made!;
-  const thread = change({ op: "thread.create", text: "Read the lease", issue }).made!;
-  const [run] = core.store.all("run", { thread });
-  change({ op: "thread.send", thread, text: "And this", on_screen: { kind: "mail", id: "19a", label: "Monday?", account: "ca_work" } });
-  core.change((work) => work.link(issue, { kind: "mail", account: "ca_work", thread: "20b" }));
-  assert.deepEqual(core.change((work) => work.handed(run)).value.map((one) => one.thread), ["19a", "20b"]);
-});
-
 test("issues become ready when the last thing blocking them closes, and can't wait for each other", () => {
   const { change, refused, object, get } = harness();
   const project = change({ op: "project.create", project: { name: "Remy app", repos: [{ repo: "HunchoBarney/remy" }] } }).made!;

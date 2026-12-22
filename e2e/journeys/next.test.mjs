@@ -132,6 +132,7 @@ test("Home's box and Ask Remy are one conversation, and Enter pressed while Remy
   const askRemy = () => me.page.getByRole("button", { name: "Ask Remy" }).click()
   const reply = () => me.page.getByRole("main").getByRole("textbox", { name: "Reply" })
   const changes = (from, text) => rig.mac.pageFrames.slice(from).filter(({ to, message }) => to === "mac" && message.type === "core.change" && message.command.text === text).map(({ message }) => message.command)
+  const offer = () => panel.getByRole("button", { name: "Draft a reply", exact: true })
   const until = async (found) => { for (const end = Date.now() + 10_000; !found(); await settle(100)) assert.ok(Date.now() < end, "never happened") }
   const send = rig.mac.send
   try {
@@ -152,19 +153,20 @@ test("Home's box and Ask Remy are one conversation, and Enter pressed while Remy
     assert.equal(chat.op, "thread.send")
 
     await me.go("Mail")
-    await me.page.getByRole("region", { name: "Conversations" }).getByRole("button", { name: /Dinner Saturday\?/ }).first().click()
-    await me.page.getByRole("button", { name: "Reply", exact: true }).first().waitFor()
     await askRemy()
     await panel.getByText("What's on my calendar tomorrow?", { exact: true }).waitFor()
     from = rig.mac.pageFrames.length
-    const model = rig.model.requests.length
     await panel.getByRole("textbox", { name: "Reply" }).fill("Who needs to know by tonight?")
     await me.page.keyboard.press("Enter")
     await until(() => changes(from, "Who needs to know by tonight?").length)
     const beside = changes(from, "Who needs to know by tonight?")[0]
-    assert.deepEqual([beside.op, beside.thread, beside.on_screen?.kind], ["thread.send", chat.thread, "mail"])
-    await until(() => rig.model.requests.slice(model).some(({ body }) => JSON.stringify(body).includes("He had this open as he wrote")))
+    assert.deepEqual([beside.op, beside.thread], ["thread.send", chat.thread])
     await me.shot("one-conversation-beside-mail")
+
+    // Beside an open email it is that email's chat, as before.
+    await me.page.getByRole("region", { name: "Conversations" }).getByRole("button", { name: /Dinner Saturday\?/ }).first().click()
+    await offer().waitFor()
+    assert.equal(await panel.getByText("What's on my calendar tomorrow?", { exact: true }).count(), 0)
 
     // The Brain's record arrives late, as it does just after launch.
     const late = []

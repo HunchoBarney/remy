@@ -12,10 +12,9 @@ import { BRAIN_RUNNER, isActive, tookBy, type Work } from "./work.ts";
 /** Where what he says goes: the thread on his screen, or what a new one is about; null for a new one about nothing. */
 export type Talk = string | About | null;
 /** What a window's `core.watch` says about it, without `to` for Chat. Undefined when the message will be refused. */
-export function watches(message: unknown): { to?: Talk; on_screen?: About } | undefined {
+export function watches(message: unknown): { to?: Talk } | undefined {
   const { success, data } = inbound.safeParse(message);
-  if (!success || data.type !== "core.watch") return undefined;
-  return data.talk === undefined ? {} : { to: data.talk as Talk, ...(data.on_screen ? { on_screen: data.on_screen as About } : {}) };
+  return success && data.type === "core.watch" ? (data.talk === undefined ? {} : { to: data.talk as Talk }) : undefined;
 }
 /** Said to him for a spoken request. */
 export interface Heard { state: "done" | "error"; text: string }
@@ -33,7 +32,7 @@ interface Asked {
   gone(): boolean;
 }
 /** How things were as he spoke, so that whatever happens before his words are handled doesn't change what they mean. `open`: what waited for him. `runs` is missing when his last words are still on their way to that thread. */
-interface Spoke { thread: string; about?: About; on_screen?: About; there: boolean; open: string[]; cards: number; runs?: string[] }
+interface Spoke { thread: string; about?: About; there: boolean; open: string[]; cards: number; runs?: string[] }
 /** What one request did, kept so that sending it again does nothing more. `command` is how his words were handed to work that was already going. */
 type Did = { reply: string } | { stopped: string[]; title: string } | { thread: string; run: string; command?: string; from: number; old: string[] };
 
@@ -67,7 +66,7 @@ const waiting = ({ store }: Work, thread: string) =>
  * earlier are still on their way there. With a `phone`, stopping calls, and always stopping everything and a stop with nothing to stop here are Chat's to answer. The same
  * request sent again keeps its first answer.
  */
-export function takes({ store, work }: Core, node: string, id: string, text: string, talk: Talk | undefined, coming: (thread: string) => boolean, phone = false, on_screen?: About): { thread: string; first: boolean } | undefined {
+export function takes({ store, work }: Core, node: string, id: string, text: string, talk: Talk | undefined, coming: (thread: string) => boolean, phone = false): { thread: string; first: boolean } | undefined {
   const key = `${keyOf(node, id)}:at`;
   const before = store.answered(key)?.answer as Partial<Spoke> | undefined;
   if (before) return before.thread === undefined ? undefined : { thread: before.thread, first: false };
@@ -79,7 +78,7 @@ export function takes({ store, work }: Core, node: string, id: string, text: str
   const chat = talk === undefined || stopsEverything(text) || (phone && callStop(text) !== undefined) || (stopsThis(text) && !next && !runs.length && !cards);
   // Another install may have used the same id.
   const fresh = `thr_said_${id}`, made = store.get("thread", fresh) || coming(fresh) ? `thr_said_${crypto.randomUUID()}` : fresh;
-  const spoke: Partial<Spoke> = chat ? {} : { thread: there || next ? here : made, ...(talk && typeof talk === "object" ? { about: talk } : {}), ...(here !== undefined && on_screen ? { on_screen } : {}), there, open: open.map((request) => request.id), cards, ...(next ? {} : { runs }) };
+  const spoke: Partial<Spoke> = chat ? {} : { thread: there || next ? here : made, ...(talk && typeof talk === "object" ? { about: talk } : {}), there, open: open.map((request) => request.id), cards, ...(next ? {} : { runs }) };
   store.change(() => store.keep(key, "said", spoke));
   return spoke.thread === undefined ? undefined : { thread: spoke.thread, first: true };
 }
@@ -181,7 +180,7 @@ async function until<T>(core: Core, ms: number, found: () => T | undefined | fal
   }
 }
 
-function act(work: Work, { text, shows }: Asked, { thread, about, on_screen, there, open: seen, cards: had, runs }: Spoke): Did {
+function act(work: Work, { text, shows }: Asked, { thread, about, there, open: seen, cards: had, runs }: Spoke): Did {
   const { store } = work;
   work.expire();
   const here = store.get("thread", thread);
@@ -218,9 +217,7 @@ function act(work: Work, { text, shows }: Asked, { thread, about, on_screen, the
   const taker = work.taker(thread);
   work.say(thread, text, "me", taker);
   const command = taker && work.steer(taker, taker.runner === BRAIN_RUNNER ? text : ALOUD + text);
-  const { id: run } = taker ?? work.startRun(thread, { text });
-  if (on_screen) work.saw(run, on_screen, text, command);
-  return { thread, run, ...(command ? { command } : {}), from, old };
+  return { thread, run: (taker ?? work.startRun(thread, { text })).id, ...(command ? { command } : {}), from, old };
 }
 
 /** What came of it, once there is something to tell him: a new request, an end, or an agent that said something and now waits for its helpers. */

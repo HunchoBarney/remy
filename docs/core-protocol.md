@@ -55,7 +55,7 @@ The brain also sends, with no `id`:
 
 ## Talking
 
-A window that also takes speech (docs/node-protocol.md, "Talking in the app") says where his words go with `talk` in `core.watch`: the thread he is looking at, an `about` for a new thread on what he has open, or null for a new thread. Left out, they go to Chat. With a thread, `on_screen` (an `about`) says what he has open beside it, as on `thread.send`. The page says it again as the microphone opens and closes, and the Mac sends null itself when a talk starts before any open page has said. `brain/src/core/said.ts` does the rest.
+A window that also takes speech (docs/node-protocol.md, "Talking in the app") says where his words go with `talk` in `core.watch`: the thread he is looking at, an `about` for a new thread on what he has open, or null for a new thread. Left out, they go to Chat. The page says it again as the microphone opens and closes, and the Mac sends null itself when a talk starts before any open page has said. `brain/src/core/said.ts` does the rest.
 
 - Which thread they go to is settled as they arrive, and so is what was waiting or going there: nothing that happens before they are handled changes what they mean. The same request sent again keeps its first answer and starts nothing.
 - His words are sent as if typed there. A new thread is named `thr_said_` and the request's id, so the window that is talking can open it, and what he says next goes there too.
@@ -68,7 +68,7 @@ A window that also takes speech (docs/node-protocol.md, "Talking in the app") sa
 
 - `key` names one press, at least 8 characters, such as a UUID. Send the same key again after a lost connection: you get `made` and `unconfirmed` as they were, with no `changes`, and nothing happens twice. `sync` brings the objects. Keys last 7 days.
 - In an update's `set`, null clears a field and a field left out is kept. `expect` is the revision he was looking at; a newer copy refuses the change.
-- `thread.create` with `text` starts the first run. For an issue someone is already working on it is refused with `conflict`, and `current` is that thread. `repo` is the repository he was shown, and it is refused with `conflict` when that isn't the first in the project any more. `thread.send` goes to the run in progress, or starts one. A Brain that offers the `core.on_screen` feature also takes `on_screen` with it, the `about` of what he has open: the run that takes these words is told what "this" means in them and may read that item, later runs are not, and nothing he was already asked to approve changes.
+- `thread.create` with `text` starts the first run. For an issue someone is already working on it is refused with `conflict`, and `current` is that thread. `repo` is the repository he was shown, and it is refused with `conflict` when that isn't the first in the project any more. `thread.send` goes to the run in progress, or starts one.
   With `queue: true` it always starts a new one that waits for what is going.
 - A question request has one or more `questions`. `request.answer {request, answers}` answers all of them at once, by question id. An approval takes `yes`.
 - An approval to send an email has `mail`: `about` is the conversation it answers, `names` what that conversation calls the people it goes to, and `edit` the label in `details` of the words he may change. A yes with `text` sends exactly that in their place, and `details` then has it. `text` is refused with a no, and on a request without `mail.edit`.

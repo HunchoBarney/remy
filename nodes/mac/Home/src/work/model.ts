@@ -218,8 +218,7 @@ export interface About { kind: "mail" | "thread" | "issue" | "agent" | "event" |
 export type Command =
   /** The same `key` again is the same press, so trying again never does it twice. */
   | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; /** The computer to code on. */ runner?: string; /** The repository he was shown, so it never starts in another. */ repo?: string; about?: About; key?: string }
-  /** `about`: what is on screen beside this chat as he writes, for these words alone. */
-  | { type: "thread.say"; thread: string; text: string; about?: About; key?: string }
+  | { type: "thread.say"; thread: string; text: string; key?: string }
   | { type: "stop"; thread?: string }
   /** `text`, only with a yes: the words to send instead of the ones he was asked about. */
   | { type: "request.answer"; request: string; yes: boolean; text?: string }

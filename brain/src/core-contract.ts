@@ -301,11 +301,8 @@ export type CoreCommand =
   | { op: "thread.create"; title?: string; about?: About; agent?: string; project?: string; issue?: string; runner?: string; repo?: string; text?: string; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
   | { op: "thread.update"; thread: string; expect?: number; set: Patch<{ title: string; agent: string; project: string; issue: string; runner: string; base: string; read_only: true; model: string; effort: Effort; pinned: true; archived: true }> }
   | { op: "thread.delete"; thread: string }
-  /**
-   * Goes to the run in progress when there is one, and starts a run otherwise. With `queue` it always starts one, after what is going.
-   * `on_screen` is what he had open as he wrote, for the run that takes these words and no later one. Only a Brain that offers `core.on_screen` takes it.
-   */
-  | { op: "thread.send"; thread: string; text: string; queue?: true; on_screen?: About }
+  /** Goes to the run in progress when there is one, and starts a run otherwise. With `queue` it always starts one, after what is going. */
+  | { op: "thread.send"; thread: string; text: string; queue?: true }
   /** All or none, and starts nothing. One already here from the same `source` gets the messages it doesn't have, unless it went on here since. */
   | { op: "thread.import"; threads: ImportedThread[] }
   | { op: "run.stop"; run: string }
@@ -335,9 +332,7 @@ export type CoreInbound =
   /** The logs whose events this window shows, replacing the last ones; objects always arrive. */
   | { type: "core.watch"; id: string; logs: string[];
       /** Where what he says goes: the thread he is looking at, what a new one is about, or null for a new one. Left out, it goes to Chat. */
-      talk?: string | About | null;
-      /** As on `thread.send`, for words that go to a thread. Only a Brain that offers `core.on_screen` reads it. */
-      on_screen?: About }
+      talk?: string | About | null }
   /** All of a `full` result, read from its runner now, one part at a time: `next` in the answer is the next `offset`. */
   | { type: "core.fetch"; id: string; result: string; offset?: number };
 

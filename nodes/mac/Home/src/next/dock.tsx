@@ -54,25 +54,27 @@ export function Dock({ route, about, close }: { route: Route; about?: About; clo
   const run = useRun()
   const client = useClient()
   const place = usePlace(route)
-  const key = about ? about.kind + ":" + about.id : "area:" + place.area
-  // The chat it opened on stays, so another one getting a message doesn't swap it under him. Null is a new one.
-  const latest = latestChat(work)?.id
-  const [chat, setChat] = useState<string | null | undefined>(() => (typed(client, "dock:" + key) ? null : latest))
-  // Words he typed before there was one to show stay in front of him.
-  if (chat === undefined && latest) setChat(typed(client, "dock:" + key) ? null : latest)
+  const key = about ? about.kind + ":" + about.id : "area"
+  // Beside something open it is the chat about that, so "this" keeps its meaning; anywhere else, his latest.
+  const latest = about ? work.threads.find((t) => t.about?.kind === about.kind && t.about.id === about.id)?.id : latestChat(work)?.id
+  // The chat it opened on stays, so another one getting a message doesn't swap it under him. Null is a new one, and words he hasn't sent in one bring it back.
+  const [held, setHeld] = useState<Record<string, string | null | undefined>>({})
+  const chat = held[key] !== undefined ? held[key] : typed(client, "dock:" + key) ? null : latest
+  const take = (id: string | null | undefined) => setHeld((h) => ({ ...h, [key]: id }))
+  if (held[key] === undefined && chat !== undefined) take(chat)
   const thread = chat ?? undefined
   const shown = work.threads.find((t) => t.id === thread)
-  // One handed to a bot is no longer his to go on with here.
-  if (shown && shown.agent !== "remy") setChat(undefined)
+  // One of his latest that is handed to a bot is no longer his to go on with here.
+  if (!about && shown && shown.agent !== "remy") take(undefined)
   const Icon = about ? icons[about.kind] : areaInfo(place.area).icon
-  useBeside(thread, about, setChat)
+  useBeside(thread, about, take)
   const box = thread ? "thread:" + thread : "dock:" + key
   return (
     <aside aria-label="Remy" className="mr-3 mb-3 flex w-[332px] shrink-0 flex-col overflow-hidden rounded-card border bg-card/95 shadow-[0_8px_30px_-12px_rgb(0_0_0/0.18)]">
       <header className="flex h-11 shrink-0 items-center gap-2 pr-1.5 pl-3">
         <RemyMark size={20} /><span className="flex-1 text-body font-semibold">Remy</span>
         {shown && <Button size="icon-xs" variant="ghost" aria-label="Open the conversation" title="Open the conversation" onClick={() => route.go(threadPlace(shown))}><ArrowUpRight /></Button>}
-        {thread && <Button size="icon-xs" variant="ghost" aria-label="New chat" title="New chat" onClick={() => setChat(null)}><SquarePen /></Button>}
+        {thread && <Button size="icon-xs" variant="ghost" aria-label="New chat" title="New chat" onClick={() => take(null)}><SquarePen /></Button>}
         <Button size="icon-xs" variant="ghost" aria-label="Close" onClick={close}><X /></Button>
       </header>
       <p className="mx-3 mb-1 flex h-7 items-center gap-2 rounded-lg bg-muted/70 px-2 text-small text-muted-foreground">
@@ -80,10 +82,10 @@ export function Dock({ route, about, close }: { route: Route; about?: About; clo
       </p>
       {thread ? <Talk key={thread} thread={thread} route={route} /> : (
         <div className="flex min-h-0 flex-1 flex-col items-start justify-end gap-1 overflow-y-auto px-3 pb-2">
-          {offers[about?.kind ?? "area"].map((o) => <Button key={o} size="sm" variant="ghost" className="h-auto min-h-7 max-w-full rounded-full py-1 text-left font-normal whitespace-normal" onClick={async () => { const a = await run({ type: "thread.start", text: o, agent: "remy", about }); if (a?.id) setChat(a.id) }}>{o}</Button>)}
+          {offers[about?.kind ?? "area"].map((o) => <Button key={o} size="sm" variant="ghost" className="h-auto min-h-7 max-w-full rounded-full py-1 text-left font-normal whitespace-normal" onClick={async () => { const a = await run({ type: "thread.start", text: o, agent: "remy", about }); if (a?.id) take(a.id) }}>{o}</Button>)}
         </div>
       )}
-      <div className="shrink-0 p-2.5 pt-1"><Ask key={box} place={box} thread={thread} agent="remy" about={about ?? { kind: "area", id: place.area, label: areaInfo(place.area).label }} autoFocus placeholder={about ? "Ask or change this" : "Ask Remy"} onStarted={(t) => setChat(t.id)} /></div>
+      <div className="shrink-0 p-2.5 pt-1"><Ask key={box} place={box} thread={thread} agent="remy" about={about ?? { kind: "area", id: place.area, label: areaInfo(place.area).label }} autoFocus placeholder={about ? "Ask or change this" : "Ask Remy"} onStarted={(t) => take(t.id)} /></div>
     </aside>
   )
 }

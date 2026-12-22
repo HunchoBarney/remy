@@ -128,7 +128,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     if (work.loading) return setDraft((d) => ({ ...d, pressed: true }))
     if (!agent && !thread || codes && !coder || cannot) return
     const key = crypto.randomUUID()
-    const command: Sent = draft.sent ?? (thread ? { type: "thread.say", thread, text: words, about, key } : { type: "thread.start", text: words, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, key })
+    const command: Sent = draft.sent ?? (thread ? { type: "thread.say", thread, text: words, key } : { type: "thread.start", text: words, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, repo: coder && project?.repo, about, key })
     setSending(true)
     setDraft({ text: "" })
     const answer = await run(command)
