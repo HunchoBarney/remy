@@ -88,3 +88,4 @@ Everything else in the upstream repository (the web, desktop and mobile apps, ma
 - `0020-Sign-in-page-say-to-go-back-to-Remy-with-no-link-to-.patch`
 - `0021-Fixed-PATH-T3-keeps-the-PATH-Remy-started-it-with.patch`
 - `0022-Codex-plugins-off-so-Codex-never-updates-them-with-G.patch`
+- `0023-Answers-live-mode-passes-on-what-Codex-writes-as-it-.patch`
