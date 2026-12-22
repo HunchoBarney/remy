@@ -8,11 +8,12 @@ import { signature } from "../src/phone/twilio.ts";
 const SID = "AC" + "1".repeat(32), TOKEN = "2".repeat(32), BASE = "https://brain.test", NUMBER = "+14155550100";
 const READY = { number: NUMBER, voice: "ready", owner_number_set: false, pin_set: false, calls_for_you: false };
 
-function world(options: { account?: Record<string, unknown>; numbers?: unknown[]; found?: unknown; status?: number; refuses?: boolean; answers?: string[]; secrets?: string[] } = {}) {
+function world(options: { account?: Record<string, unknown>; numbers?: unknown[]; found?: unknown; status?: number; refuses?: boolean; garbled?: boolean; answers?: string[]; secrets?: string[] } = {}) {
   const said: string[] = [], puts: [string, string, string][] = [], connected: Record<string, string>[] = [];
   const answers = options.answers ?? [SID, TOKEN];
   const send = async (url: string, init: RequestInit) => {
     const { hostname, pathname } = new URL(url);
+    if (hostname === "brain.test" && options.garbled) return new Response("<html>");
     if (hostname === "brain.test") return Response.json(options.found ?? READY, { status: options.status ?? 200 });
     if (new Headers(init.headers).get("authorization") !== `Basic ${btoa(`${SID}:${TOKEN}`)}`) return new Response("{}", { status: 401 });
     if (init.method === "POST" && options.refuses) return new Response("{}", { status: 500 });
@@ -86,6 +87,9 @@ test("a phone that is being changed is off until everything fits, and stays off 
   await unready.run();
   assert.deepEqual(unready.puts.slice(-2), [[".", "PHONE", "off"], ["../jarvis-keys", "PHONE_LIVE", "off"]]);
   assert.match(unready.said.join("\n"), /refuses live voice[\s\S]*The phone is off/);
+  const garbled = world({ garbled: true });
+  await garbled.run();
+  assert.deepEqual(garbled.puts.slice(-2), [[".", "PHONE", "off"], ["../jarvis-keys", "PHONE_LIVE", "off"]]);
   const puts: string[] = [];
   await turnOff(async (folder: string, name: string, value: string) => { puts.push(`${folder} ${name} ${value}`); });
   assert.deepEqual(puts, [". PHONE off", "../jarvis-keys PHONE_LIVE off"]);
