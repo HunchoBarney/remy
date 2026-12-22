@@ -131,6 +131,11 @@ export function makeModel({ file, thinks = 900 } = {}) {
       if (/what do you/.test(said)) return step ? say(String(last.data).slice(0, 400)) : call("recall", {})
       return step ? say("I'll remember that.") : call("remember", { fact: asked.replace(/^.*?remember (that )?/i, "").replace(/\bmy\b/g, "his").replace(/\bI\b/g, "He"), kind: "preference", final: true })
     }
+    if (has("look") && /\b(coding|code) (work|tasks?)\b/.test(said)) {
+      if (step === 0) return call("look", { kind: "thread" })
+      const tasks = last.raw.split("\n").flatMap((line) => { try { return [JSON.parse(line)] } catch { return [] } }).filter((one) => one.runner && one.runner !== "brain")
+      return say(tasks.length ? tasks.map((one) => "- " + one.title + ": " + one.state).join("\n") : "You have no coding work.")
+    }
     if (/\b(code|bug|repo|pull request|branch|billing-service|fix)\b/.test(said)) return say("I can't start coding work from here. Open Code to do that.")
     if (/flight|confirmation|\bbill\b|permit|email|mail|find/.test(said)) {
       const query = /flight|seattle|confirmation/.test(said) ? "seattle confirmation" : /\bbill\b|pg&?e/.test(said) ? "bill is ready from:pge" : /permit/.test(said) ? "parking permit" : who ? "from:" + people[who] : asked.replace(/^(find|look for|search( for)?)\s+(the |my )?/i, "").replace(/\b(emails?|mail|from|about)\b/gi, "").trim()

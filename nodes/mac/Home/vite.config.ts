@@ -14,5 +14,5 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), oneFirstFile],
   resolve: { alias: { "@": path.resolve(__dirname, "./src") } },
   server: process.env.VITEST ? { fs: { allow: [__dirname, path.resolve(__dirname, "../release-notes")] } } : undefined,
-  build: { target: "safari16", assetsInlineLimit: 0 },
+  build: { target: "safari16", assetsInlineLimit: 0, chunkSizeWarningLimit: 1500 },
 })

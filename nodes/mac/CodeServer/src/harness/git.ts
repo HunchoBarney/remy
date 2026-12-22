@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { isAbsolute, resolve, sep } from "node:path";
+import { copyFileSync, existsSync, realpathSync, statSync, utimesSync } from "node:fs";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import type { Programs } from "./programs.ts";
 
 export class GitError extends Error {
@@ -119,9 +119,9 @@ export class Git {
   }
 
   /** Switches off the programs a folder's settings send files through, and names them. Call it before Git reads files there. */
-  async guard(cwd: string): Promise<string[]> {
+  async guard(cwd: string, at: readonly string[] = []): Promise<string[]> {
     const { programs } = this.environment;
-    const { text } = await this.run(cwd, ["config", "-z", "--name-only", "--get-regexp", "^(filter|lfs\\.extension)\\..*\\."], { allow: [1], env: { GIT_CONFIG_COUNT: "0" } });
+    const { text } = await this.run(cwd, [...at, "config", "-z", "--name-only", "--get-regexp", "^(filter|lfs\\.extension)\\..*\\."], { allow: [1], env: { GIT_CONFIG_COUNT: "0" } });
     const names = [...new Set(zeroSplit(text).map((key) => key.slice(0, key.lastIndexOf("."))))];
     programs?.add(names);
     return names.flatMap((name) => (name.startsWith("filter.") && programs?.off(name) !== false ? [name.slice("filter.".length)] : []));
@@ -229,5 +229,20 @@ export const inside = (path: string, folder: string): boolean =>
   path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
 
 export const absolute = (from: string, path: string): string => (isAbsolute(path) ? path : resolve(from, path));
+
+/**
+ * A copy of a folder's index to work in, so the real one stays as it is. It keeps the index's
+ * time: Git looks inside a file changed in the same second only when the index isn't newer.
+ */
+export const copyIndex = async (git: Git, cwd: string, scratch: string): Promise<NodeJS.ProcessEnv> => {
+  const index = join(scratch, "index");
+  const own = absolute(cwd, await git.line(cwd, ["rev-parse", "--git-path", "index"]));
+  if (existsSync(own)) {
+    const at = Math.floor(statSync(own).mtimeMs / 1000);
+    copyFileSync(own, index);
+    utimesSync(index, at, at);
+  }
+  return { GIT_INDEX_FILE: index };
+};
 
 export const zeroSplit = (text: string): string[] => text.split("\0").filter((part) => part !== "");

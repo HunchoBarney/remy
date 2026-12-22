@@ -51,7 +51,7 @@ export async function phoneRoute(request: Request, env: PhoneEnv, line: () => Ph
   const given = request.headers.get("x-twilio-signature");
   if (url.pathname === "/v1/phone/stream") {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return notFound();
-    if (!(await signed(setup.account.authToken, given, `${setup.base.replace(/^http/, "ws")}/v1/phone/stream`))) return refused("stream_signature");
+    if (url.search || !(await signed(setup.account.authToken, given, `${setup.base.replace(/^http/, "ws")}/v1/phone/stream`))) return refused("stream_signature");
     return line().fetch(request);
   }
   const kind = HOOK.exec(url.pathname)?.[1];

@@ -23,6 +23,11 @@ async function ask(message) {
   rig.mac.write({ ...message, id })
   return until(() => rig.mac.frames.find((frame) => frame.to === "mac" && frame.message.id === id && ["phone", "phone.call", "error"].includes(frame.message.type))?.message, message.type)
 }
+/** A window shows him the call Remy is about to make, as Home does. */
+async function shows(since) {
+  const { id } = await until(() => fromBrain("phone.call", since).find((frame) => frame.call.state === "starting")?.call, "the call shown before it's dialed")
+  return (await ask({ type: "phone.call.shown", call: id })).call
+}
 /** He calls Remy, types his PIN and hears it answer. */
 async function talking() {
   const call = await twilio.dial(HIM)
@@ -138,13 +143,18 @@ test("a noisy line doesn't cut Remy off, and he still can", async () => {
   await call.hangUp()
 })
 
-test("Remy calls him when he presses Call me now: a key gets him in, and voicemail hears nothing of his", async () => {
-  const starting = live.next()
+test("Remy calls him when he presses Call me now: a key and his PIN get him in, and voicemail hears nothing of his", async () => {
+  const before = live.sessions.length
   const reply = await ask({ type: "phone.ring" })
   assert.equal(reply.type, "phone.call", JSON.stringify(reply))
   const call = twilio.last(HIM)
+  await call.connected()
+  assert.match(call.said, /it's Remy, your AI assistant\. Press any key, then type your PIN/)
+  await sleep(300)
+  assert.equal(live.sessions.length, before, "whoever picked up gets nothing before the PIN")
+  const starting = live.next()
+  call.type(PIN)
   const voice = await starting
-  assert.match(call.said, /it's Remy, your AI assistant\. Press any key to talk/)
   assert.match(await answered(voice, "What's on my calendar tomorrow?"), /Lunch with Jordan/)
   await call.hangUp()
   await until(() => newest(reply.call.id)?.state === "done", "the call to end")
@@ -197,7 +207,7 @@ test("he asks for a store to be called: he sees it first, it says what it is, wo
   const starting = live.next(30_000)
   const started = Date.now()
   typed("Call Cole Hardware on 4th and see if they have a DeWalt 20V charger")
-  const shown = await until(() => fromBrain("phone.call", since).find((frame) => frame.call.state === "starting")?.call, "the call shown before it's dialed")
+  const shown = await shows(since)
   assert.deepEqual([shown.who, shown.number, shown.purpose], ["Cole Hardware, 4th Street", STORE, "ask if you have a DeWalt 20V charger in stock"])
   assert.equal(twilio.last(STORE), undefined, "not dialed while he can still stop it")
   const call = await until(() => twilio.last(STORE), "the call to the store", 20_000)
@@ -220,6 +230,7 @@ test("someone who says no is let go, nothing they said is kept, and Remy won't c
   const since = rig.mac.frames.length
   const starting = live.next(30_000)
   typed("Call Cole Hardware on 4th and see if they have a DeWalt 20V charger")
+  await shows(since)
   const voice = await starting
   const call = twilio.last(STORE)
   voice.hears("No, I don't talk to robots, take us off your list")
@@ -230,6 +241,22 @@ test("someone who says no is let go, nothing they said is kept, and Remy won't c
   const placed = twilio.placed.length
   typed("Call Cole Hardware on 4th and see if they have a DeWalt 20V charger")
   await sleep(11_000)
+  assert.equal(twilio.placed.length, placed)
+})
+
+test("a call no window shows waits for his tap, and Stop in Chat drops it", { skip: !isOpen() && "Remy only calls stores from 9 to 8 in San Francisco" }, async () => {
+  storeModel(rig, [])
+  rig.model.override = ((next) => (body) => {
+    const step = next(body)
+    return step?.tool === "call_for_him" ? { ...step, args: { ...step.args, who: "Mission Tools", number: "(415) 736-2151" } } : step
+  })(rig.model.override)
+  const since = rig.mac.frames.length
+  typed("Call Mission Tools, the one near Cole Hardware, and see if they have a DeWalt 20V charger")
+  const waiting = await until(() => fromBrain("phone.call", since).find((frame) => frame.call.state === "asking")?.call, "the call to wait for him")
+  const placed = twilio.placed.length
+  typed("Stop the call")
+  await until(() => newest(waiting.id)?.state === "cancelled", "the call to be dropped")
+  assert.equal((await ask({ type: "phone.call.answer", call: waiting.id, yes: true, action: waiting.action })).error, "gone")
   assert.equal(twilio.placed.length, placed)
 })
 

@@ -301,7 +301,7 @@ export function storeModel(rig, steps) {
     const items = Array.isArray(body.input) ? body.input : []
     const last = items.findLastIndex((item) => item.role === "user")
     const said = JSON.stringify(items[last] ?? "")
-    if (!tools.includes("call_for_him") || !/Call Cole Hardware/.test(said)) return
+    if (!tools.includes("call_for_him") || !/Call (?:Cole Hardware|Mission Tools)/.test(said)) return
     const result = items.slice(last + 1).find((item) => item.type === "function_call_output")
     return result ? "Calling Cole Hardware now, and I'll report back here."
       : { tool: "call_for_him", args: { who: "Cole Hardware, 4th Street", kind: "business", number: "(415) 736-2150", source_url: "https://www.colehardware.example/locations", purpose: "ask if you have a DeWalt 20V charger in stock", find_out: "In stock? Price? Can they hold one?", may_share: "" } }

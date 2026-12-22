@@ -5,6 +5,11 @@ import { storeModel } from "../lib/phone.mjs"
 import { startRig } from "../rig.mjs"
 
 const HIM = "(415) 736-2199", PIN = "482913"
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+async function until(find, why, ms = 15_000) {
+  for (const started = Date.now(); Date.now() - started < ms; await sleep(20)) if (find()) return find()
+  throw new Error("never happened: " + why)
+}
 let rig, me, page
 before(async () => {
   rig = await startRig({ connected: ["gmail", "googlecalendar"], phone: true })
@@ -39,9 +44,12 @@ test("he sets up the phone in Settings, and Remy calls him from there", async ()
   await me.shot("phone-settings")
   const voice = rig.phone.live.next()
   await me.click("Call me now")
-  await voice
-  const call = rig.phone.twilio.last("+14157362199")
+  const call = await until(() => rig.phone.twilio.last("+14157362199"), "his phone to ring")
+  await call.connected()
   assert.match(call.said, /it's Remy/)
+  await sleep(300)
+  call.type(PIN)
+  await voice
   await call.hangUp()
   assert.deepEqual(me.errors, [])
 })
@@ -56,6 +64,7 @@ test("he asks for a store to be called, watches it, answers what they ask, and r
   const starting = rig.phone.live.next(30_000)
   await me.ask("Call Cole Hardware on 4th and see if they have a DeWalt 20V charger")
   await me.sees("“I'm calling to ask if you have a DeWalt 20V charger in stock.”")
+  await me.sees("To find out: In stock? Price? Can they hold one?")
   await me.sees(/Calling in 0:0/)
   await me.shot("chat-calling")
   await me.go("Tasks")
