@@ -265,7 +265,10 @@ final class NodeTools {
         let confirm = { [unowned self] (question: String) in self.confirm(question, step: tool, approval: approval, tier: tier) }
         if Self.passthrough.contains(tool) {
             if namesOwnWindow(tool, args) { return .failed(Self.ownWindowRefusal) }
+            if Self.windowForChecks(args) == nil { return .failed(Self.targetRefusal) }
+            if tool == "run_steps", !(args["steps"]?.array ?? []).allSatisfy({ Self.batchStep($0) != nil }) { return .failed(Self.stepRefusal) }
             if Self.windowSpecs(args).contains(where: Self.hasLooseID) { return .failed("Give pid and window_id as plain numbers.") }
+            if tool == "launch_app", args.values.contains(where: { $0.string?.contains("/") == true }) { return .failed(Self.pathRefusal) }
         }
         if Self.passthrough.contains(tool) || ["computer", "scroll_page", "scroll_until"].contains(tool) { await showAgentCursor(agent) }
         do {
@@ -789,8 +792,12 @@ final class NodeTools {
 
     static let ownWindowRefusal = "Refused: Remy never reads or presses its own windows. Its questions are for the person to answer. Ask to show Remy Home, Settings, Chat or Activity instead."
 
+    private static let targetRefusal = "Give one window target with a valid pid and window_id, not both a target and separate window fields."
+    private static let stepRefusal = "Remy can't check that step. Write each step as {tool, args} with one of: \(batchable.sorted().joined(separator: ", "))."
+
     private static func namesRemy(_ name: String?) -> Bool {
-        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        guard var name = name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        if name.hasSuffix(".app") { name.removeLast(4) }
         return ["remy", "remy home", "remy settings", "remy chat", "remy activity", Bundle.main.bundleIdentifier?.lowercased()].compactMap { $0 }.contains(name)
     }
 
@@ -805,14 +812,14 @@ final class NodeTools {
     /// cua-driver, so a call refused for this never connects to it.
     private func namesOwnWindow(_ tool: String, _ args: [String: JSONValue]) -> Bool {
         if ["list_apps", "clipboard_read", "clipboard_write"].contains(tool) { return false }
-        if tool == "launch_app", Self.namesRemy(args["name"]?.string) || Self.namesRemy(args["bundle_id"]?.string) { return true }
+        if tool == "launch_app" { return Self.namesRemy(args["bundle_id"]?.string ?? args["name"]?.string) }
         if tool != "list_windows", touchesRemy(args) { return true }
         let own = ProcessInfo.processInfo.processIdentifier
         return Self.windowSpecs(args).contains { spec in
             if Self.namesRemy(spec["app"]?.string) || apps(of: spec).contains(own) { return true }
             guard ["pid", "app", "window_id"].allSatisfy({ spec[$0] == nil || spec[$0] == .null }),
-                  let title = spec["window"]?.string ?? spec["title"]?.string, !title.isEmpty else { return false }
-            return NSApp?.windows.contains { $0.isVisible && $0.title.localizedCaseInsensitiveContains(title) } ?? false
+                  let title = (spec["window"] ?? spec["title"])?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return false }
+            return NSApp?.windows.contains { $0.title.localizedCaseInsensitiveContains(title) } ?? false
         }
     }
 
@@ -2186,13 +2193,13 @@ final class NodeTools {
         var request = Self.inBackground(args)
         request["session"] = .string(session)
         guard let args = Self.windowForChecks(request) else {
-            return .failed("Give one window target with a valid pid and window_id, not both a target and separate window fields.")
+            return .failed(Self.targetRefusal)
         }
         adoptGazeRead(args)
         let steps = tool == "run_steps" ? args["steps"]?.array ?? [] : []
         let actions = steps.compactMap(Self.batchStep)
         guard actions.count == steps.count else {
-            return .failed("Remy can't check that step. Write each step as {tool, args} with one of: \(Self.batchable.sorted().joined(separator: ", ")).")
+            return .failed(Self.stepRefusal)
         }
         let stepTargets = zip(steps, actions).map { step, action in
             action.args.merging(["wait_for": step["wait_for"], "expect": step["expect"]].compactMapValues { $0 }) { $1 }
@@ -2250,7 +2257,6 @@ final class NodeTools {
             return .failed(Self.passwordManagerRefusal)
         }
         if !CuaPolicy.observationTools.contains(tool) { try claimTargets(tool == "launch_app" ? ["app": args["bundle_id"] ?? args["name"] ?? .null] : args) }
-        if tool == "launch_app", args.values.contains(where: { $0.string?.contains("/") == true }) { return .failed(Self.pathRefusal) }
         if tool == "launch_app", let why = CuaPolicy.neverReason(text: args.values.flatMap { $0.string.map { [$0] } ?? ($0.array ?? []).compactMap(\.string) }.joined(separator: " ")) {
             return .failed(why)
         }

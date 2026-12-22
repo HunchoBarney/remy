@@ -68,10 +68,16 @@ struct HomeLinkTests {
             throw DriverConnectionError.unavailable
         })
         let tools = NodeTools(consent: LocalConsent(), driverHost: host)
+        _ = NSApplication.shared
+        let hidden = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 80, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
+        hidden.isReleasedWhenClosed = false
+        hidden.title = "Hidden \(UUID().uuidString)"
+        defer { hidden.close() }
         let own = JSONValue.number(Double(ProcessInfo.processInfo.processIdentifier))
         let aimed: [(String, [String: JSONValue])] = [
             ("list_windows", ["app": .string("Remy")]),
-            ("launch_app", ["name": .string("Remy")]),
+            ("launch_app", ["name": .string("Remy.app")]),
+            ("run_steps", ["steps": .array([.object(["wait_for": .object(["window": .string(" \(hidden.title) "), "role": .string("AXButton")])])])]),
             ("get_window_state", ["pid": own]),
             ("get_window_state", ["pid": .number(1), "window": .object(["pid": own])]),
             ("run_steps", ["steps": .array([.object(["wait_for": .object(["pid": own])])])]),
@@ -81,14 +87,27 @@ struct HomeLinkTests {
             let result = await tools.run(tool, args)
             #expect(!result.ok && result.error == NodeTools.ownWindowRefusal, "\(tool) \(args)")
         }
-        let loose = await tools.run("get_window_state", ["pid": .string(String(ProcessInfo.processInfo.processIdentifier))])
-        #expect(!loose.ok)
+        let quoted = JSONValue.string(String(ProcessInfo.processInfo.processIdentifier))
+        let typed = JSONValue.object(["kind": .string("window"), "pid": quoted, "window_id": .number(1)])
+        let unclear: [(String, [String: JSONValue])] = [
+            ("get_window_state", ["pid": quoted]),
+            ("click", ["target": typed]),
+            ("run_steps", ["steps": .array([.object(["click": .object(["target": typed])])])]),
+            ("launch_app", ["name": .string("/Applications/Remy.app")]),
+        ]
+        for (tool, args) in unclear { #expect(await !tools.run(tool, args).ok, "\(tool) \(args)") }
         await tools.endRun()
         #expect(starts.withLock { $0 } == 0)
 
-        let others = await tools.run("list_apps", [:])
-        #expect(!others.ok)
-        #expect(starts.withLock { $0 } > 0)
+        let others: [(String, [String: JSONValue])] = [
+            ("list_apps", [:]),
+            ("get_window_state", ["pid": .number(1), "window": .string(hidden.title)]),
+        ]
+        for (tool, args) in others {
+            let before = starts.withLock { $0 }
+            #expect(await !tools.run(tool, args).ok)
+            #expect(starts.withLock { $0 } > before, "\(tool) reaches for the driver")
+        }
     }
 
     private func turns(_ home: HomeLink, who: String, text: String) -> Int {
