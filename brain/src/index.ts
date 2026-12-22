@@ -2523,10 +2523,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** Stops the call `run` placed, and keeps it from placing one. Without `run`, any call that hasn't dialed: his Mac also sends that when it sleeps or quits, which must not cut off a call that is going. */
   private dropCalls(run?: string): void {
-    const line = this.wiped ? undefined : this.phoneLine();
-    // The line is the owner's, and another home's run may carry the same id.
-    const stop = async () => { if ((await this.ctx.storage.get("homeName") ?? OWNER) === OWNER) await line!.stopCalls(run === undefined ? { undialed: true } : { request: run }); };
-    if (line) this.ctx.waitUntil(stop().catch(() => console.warn(JSON.stringify({ event: "phone_stop_failed" }))));
+    if (this.wiped) return;
+    const stop = async () => {
+      const line = this.phoneLine();
+      // The line is the owner's, and another home's run may carry the same id.
+      if (line && (await this.ctx.storage.get("homeName") ?? OWNER) === OWNER) await line.stopCalls(run === undefined ? { undialed: true } : { request: run });
+    };
+    this.ctx.waitUntil(stop().catch(() => console.warn(JSON.stringify({ event: "phone_stop_failed" }))));
   }
 
   private async phoneMessage(ws: WebSocket, message: PhoneMessage): Promise<void> {
@@ -7886,8 +7889,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** "Stop everything" while a card waits in Chat reaches the threads and calls too. */
-  private async stopsRest(ws: WebSocket, text: string): Promise<string> {
-    return stopsEverything(text) ? [this.stopThreads(ws), await this.hangUp(ws, false)].filter(Boolean).join(" ") : "";
+  private async stopsRest(ws: WebSocket): Promise<string> {
+    return [this.stopThreads(ws), await this.hangUp(ws, false)].filter(Boolean).join(" ");
   }
 
   /** A spoken stop or progress question about the runs going now, answered from their state. */
@@ -7955,8 +7958,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const requester = ws;
     const captured = ingress?.voiceConfirmation;
     const staleSocket = () => captured != null && (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester));
+    const stopsAll = stopsEverything(text) && (via !== "voice" || speechFinal);
     const confirmationChanged = async () => {
-      const reply = ["That confirmation changed. Answer the current question.", await this.stopsRest(ws, text)].filter(Boolean).join(" ");
+      const reply = ["That confirmation changed. Answer the current question.", stopsAll ? await this.stopsRest(ws) : ""].filter(Boolean).join(" ");
       if (captured === undefined) return this.say(ws, id, text, via, reply);
       this.receiptDone(id, "error");
       if (!(ws.readyState >= 2)) ws.send(JSON.stringify({ type: "reply", id, text: reply, state: "error", ms: 0, actions: [], history: false }));
@@ -8052,9 +8056,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           clarifyExclusion: withdrawal.clarifyExclusion }, prefix, withheld);
       }
       if (!selected.length) return void await this.steer(ws, id, text, via, { kind: "clarify" });
-      return void await this.say(ws, id, text, via, [dispatched ? warning : withheld ?? "Okay, I won't do that.", await this.stopsRest(ws, text)].filter(Boolean).join(" "));
+      return void await this.say(ws, id, text, via, [dispatched ? warning : withheld ?? "Okay, I won't do that.", stopsAll ? await this.stopsRest(ws) : ""].filter(Boolean).join(" "));
     }
-    if (captured != null && !stopsEverything(text) && (captured !== ingress?.confirmation || captured !== this.pendingConfirm?.id || !this.waiting(ws))) {
+    if (captured != null && !stopsAll && (captured !== ingress?.confirmation || captured !== this.pendingConfirm?.id || !this.waiting(ws))) {
       return void await confirmationChanged();
     }
     if (clarification && !clarification.recipient) {
@@ -8211,7 +8215,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       if (requester.readyState >= 2 || !this.ctx.getWebSockets().includes(requester)) return;
       const card = this.pendingConfirm;
       if (!card || card.id !== ingress.confirmation || !waiting()) {
-        if (stopsEverything(text) && "runs" in response && response.runs?.length) return void await this.steer(ws, id, text, via, { kind: "stop", runs: response.runs });
+        if (stopsAll && "runs" in response && response.runs?.length) return void await this.steer(ws, id, text, via, { kind: "stop", runs: response.runs });
         return void await confirmationChanged();
       }
       if (response.kind !== "decline") return void await this.steer(ws, id, text, via, response);
@@ -8220,7 +8224,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       if (response.runs?.length) {
         return void await this.steer(ws, id, text, via, { kind: "stop", runs: response.runs }, dispatched ? warning + " " : "I declined the pending action. ");
       }
-      return void await this.say(ws, id, text, via, [dispatched ? warning : "Okay, I won't do that.", await this.stopsRest(ws, text)].filter(Boolean).join(" "));
+      return void await this.say(ws, id, text, via, [dispatched ? warning : "Okay, I won't do that.", stopsAll ? await this.stopsRest(ws) : ""].filter(Boolean).join(" "));
     }
     const waitingOnMac = macReply();
     if (waitingOnMac) return void await this.say(ws, id, text, via, waitingOnMac);
@@ -8229,7 +8233,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }
     if (confirmId && !resuming && !tappedMac && (!approveArchive || archive.id !== confirmId)) return void await archiveGone();
     if (!archive && archiveAnswer === "yes") return void await this.say(ws, id, text, via, "I'm already running that Gmail cleanup.");
-    if (archive && stopsEverything(text)) {
+    if (archive && stopsAll) {
       const runs = steerable().map((run) => run.id);
       const his = archive.id === ingress?.confirmation;
       if (!his && !runs.length) return void await confirmationChanged();
@@ -8239,7 +8243,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       }
       const kept = his ? "Okay, I didn't archive anything. " : "";
       if (runs.length) return void await this.steer(ws, id, text, via, { kind: "stop", runs }, kept);
-      return void await this.say(ws, id, text, via, (kept + await this.stopsRest(ws, text)).trim());
+      return void await this.say(ws, id, text, via, (kept + await this.stopsRest(ws)).trim());
     }
     if (archive && archiveAnswer) {
       if (!this.cleanupLive()) {
@@ -8287,7 +8291,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       else if (steer) return void await this.steer(ws, id, text, via, steer);
       else if (!answering && stopsEverything(text) && this.usesCore(ws) && this.hasCore() && this.core().work.activeRuns().length) return void await this.steer(ws, id, text, via, { kind: "stop", runs: [] });
     }
-    if (!clarification && fresh === undefined && stopsEverything(text)) {
+    if (!clarification && fresh === undefined && stopsAll) {
       const said = await this.hangUp(ws, false);
       if (said) return void await this.say(ws, id, text, via, said);
     }

@@ -431,6 +431,13 @@ test("a phone line that breaks doesn't lose the answer to \"stop everything\", a
     assert.match(await says("Stop everything"), /won't do that\. Stopp(ing|ed) “Plan the trip”\. I couldn't reach the phone line/);
     await it.ended(thread);
   }
+  const busy = await busyHome(t);
+  void busy.it.home.webSocketMessage(busy.ws, JSON.stringify({ type: "request", id: "bikes", text: "Research bikes", via: "typed", card: null }));
+  await busy.it.until(() => busy.it.asks.length === 2, "Chat's work");
+  meanwhile(busy.it, () => busy.it.home.ask(busy.ws, { prompt: "Email Bea?", action: { tool: "GMAIL_SEND_EMAIL", arguments: {} } }, "Email Bea"));
+  busy.it.home.phoneLine = () => { throw new Error("gone"); };
+  assert.match(await busy.says("Stop everything"), /Stopped the bikes one\. Stopp(ing|ed) “Plan the trip”\. I couldn't reach the phone line/);
+
   const { it, thread, calls, card, says } = await busyHome(t);
   await card("Email Ada");
   assert.equal(await says("No"), "Okay, I won't do that.");
@@ -448,4 +455,15 @@ test("a window that may not approve can stop its own card and Chat's work, but n
     assert.match(await says("Stop everything"), /Stopped the bikes one\.$/);
     assert.deepEqual([it.home.pendingConfirm, it.object("thread", thread).state, calls], [undefined, "running", []]);
   }
+});
+
+test("words still being heard don't stop anything or drop a Gmail cleanup plan", async (t) => {
+  const { it, ws, thread, calls } = await busyHome(t);
+  ws.serializeAttachment({ ...ws.deserializeAttachment(), appOnly: false, voiceConfirmations: true });
+  plan(it, ws);
+  void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "stop", text: "Stop everything", via: "voice", quiet: true, final: false, voice_confirmation: it.home.pendingConfirm.id }));
+  const reply = () => ws.sent.find((message: any) => message.type === "reply" && message.id === "stop");
+  await it.until(reply, "the answer");
+  assert.equal(reply().text, "That confirmation changed. Answer the current question.");
+  assert.deepEqual([Boolean(it.home.pendingConfirm), it.object("thread", thread).state, calls], [true, "running", []]);
 });
