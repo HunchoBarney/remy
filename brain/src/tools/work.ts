@@ -8,7 +8,7 @@ import type { Core } from "../core/core.ts";
 import { may } from "../core/grants.ts";
 import { MAX_DEPTH } from "../core/runners.ts";
 import { CoreError } from "../core/store.ts";
-import { BRAIN_RUNNER, isActive, REMY_AGENT } from "../core/work.ts";
+import { BRAIN_RUNNER, isActive, REMY_AGENT, speaker } from "../core/work.ts";
 import { untrusted } from "../untrusted.ts";
 
 /** An action on Remy's own record that waits for his yes; its arguments are the CoreCommand. */
@@ -133,10 +133,10 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never): T
       if (kind === "thread") {
         found.runs = store.list("run", { thread: String(id), limit: 5 }).objects.map((run) => brief("run", run));
         found.results = store.list("result", { thread: String(id), limit: 10 }).objects.map((result) => brief("result", result));
-        found.log = store.events(String(id), { limit: 60 }).events.flatMap(({ body }) => body.type === "message" ? [`${body.from === "me" ? "He" : body.name ?? "Agent"}: ${body.text.slice(0, 3000)}`] : body.type === "step" && body.state !== "started" ? [`(${body.title}${body.state === "failed" ? ", failed" : ""})`] : []);
+        found.log = store.events(String(id), { limit: 60 }).events.flatMap(({ body }) => body.type === "message" ? [`${speaker(body)}: ${body.text.slice(0, 3000)}`] : body.type === "step" && body.state !== "started" ? [`(${body.title}${body.state === "failed" ? ", failed" : ""})`] : []);
       } else if (kind === "issue") {
         Object.assign(found, { body: store.body(String(id)), inside: store.all("issue", { parent: String(id) }).map(({ id, title, state }) => ({ id, title, state })),
-          comments: store.events(String(id), { limit: 60 }).events.flatMap(({ body }) => (body.type === "message" ? [`${body.from === "me" ? "He" : "Agent"}: ${body.text}`] : [])) });
+          comments: store.events(String(id), { limit: 60 }).events.flatMap(({ body }) => (body.type === "message" ? [`${speaker(body)}: ${body.text}`] : [])) });
       }
       return untrusted("Remy", JSON.stringify(found));
     }
