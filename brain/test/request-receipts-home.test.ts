@@ -10831,9 +10831,9 @@ for (const [body, reminder] of [["I got an email from Ada", "get milk"], ["Hi", 
 
 test("pressing yes on a card that is gone says so in the chat, and Not now stays quiet", async (t) => {
   for (const yes of [true, false]) {
-    const { ws, frame, ask, restart, drain, sent, access } = await mailFixture(t);
+    const { ws, frame, ask, drain, sent, access } = await mailFixture(t);
     const card = await ask();
-    restart();
+    access().clearConfirm();
     await frame(ws, "confirm.answer", { id: card, source: "tap", yes });
     await drain();
     assert.equal(ws.last("confirm.cleared")!.outcome, "expired");
