@@ -1,5 +1,5 @@
 import { feedFailure } from "./feed.ts";
-import type { MailSource } from "./mail-source.ts";
+import type { MailProvider, MailSource } from "./mail-source.ts";
 import type { Sql } from "./memory.ts";
 
 /** How often an open Home asks, less the time an answer takes. */
@@ -7,8 +7,8 @@ const GAP_MS = 20_000;
 const NEWEST = 25;
 /** One look can fail by chance. Two in a row, about a minute and a half of an open Home, are worth saying. */
 const MISSED = 2;
-const cacheKey = (source: MailSource) => (source.app ?? "gmail") + ":" + source.key + ":newest:v1";
-const lookKey = (source: MailSource) => (source.app ?? "gmail") + ":" + source.key + ":look:v1";
+const cacheKey = (source: Pick<MailSource, "app" | "key">) => (source.app ?? "gmail") + ":" + source.key + ":newest:v1";
+const lookKey = (source: Pick<MailSource, "app" | "key">) => (source.app ?? "gmail") + ":" + source.key + ":look:v1";
 
 /** How the looks at one mailbox have gone: the last that worked, how many failed since, and when he should have been told of a change. */
 interface Looked { good?: number; missed: number; turned?: number }
@@ -49,8 +49,19 @@ export class MailNews {
   }
 
   /** Counts a mailbox as changed at the next look, because reading what the last one found failed. */
-  forget(source: MailSource): void {
+  forget(source: Pick<MailSource, "app" | "key">): void {
     this.sql.exec("DELETE FROM feed_cache WHERE key = ?", cacheKey(source));
+  }
+
+  /** The mailboxes of `app` it has looked at that aren't among `kept` any more, such as when a sign-in ended; each is told once. */
+  lost(app: MailProvider, kept: ReadonlySet<string>): string[] {
+    const keys = this.sql.exec("SELECT key FROM feed_cache WHERE key LIKE ?", app + ":%:newest:v1").toArray().map(({ key }) => String(key).split(":")[1]);
+    const gone = keys.filter((key) => !kept.has(key));
+    for (const key of gone) {
+      this.forget({ app, key });
+      this.sql.exec("DELETE FROM feed_cache WHERE key = ?", lookKey({ app, key }));
+    }
+    return gone;
   }
 
   private looks(source: MailSource): { at: number; value: Looked } | undefined {
