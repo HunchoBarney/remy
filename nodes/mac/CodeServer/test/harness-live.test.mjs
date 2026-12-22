@@ -12,8 +12,9 @@ const SCENARIOS = "simple,turn_interrupt,tool_call_read_only_on_request,message_
 
 const scratches = [];
 const helpers = [];
-after(() => {
-  for (const helper of helpers) helper.child.kill("SIGKILL");
+after(async () => {
+  for (const helper of helpers) helper.child.stdin.end();
+  await Promise.all(helpers.map((helper) => helper.exited));
   scratches.forEach(removeScratch);
 });
 const scratch = () => {
@@ -244,7 +245,7 @@ describe("agents a task starts", { timeout: 300_000 }, () => {
     await until(() => received(run, "turn/start").length === 2, "the agent to start");
     await helper.ok("turn.answer", { turnId, approvalId, allow: true });
     assert.equal(await helper.ended(turnId), "completed");
-    const { path } = (await helper.thread(threadId)).workspace;
+    const { path } = await helper.thread(threadId);
     for (const discard of [false, true]) {
       const { removed, kept } = await helper.ok("workspace.remove", { threadId, discard }, 60_000);
       assert.deepEqual([removed, kept?.reason, existsSync(path)], [false, "running", true]);
