@@ -197,6 +197,7 @@ export class CoreSource implements WorkSource {
         await this.change({ op: "agent.update", agent: command.agent, set: {
           ...("name" in patch && { name: patch.name }), ...("instructions" in patch && { instructions: patch.instructions }), ...("face" in patch && { avatar: patch.face }),
           ...("schedule" in patch && { schedule: patch.schedule ?? null }), ...("project" in patch && { project: patch.project ?? null }), ...("paused" in patch && { paused: patch.paused || null }),
+          ...("asks" in patch && { ask_always: patch.asks === "always" || null, ask_first: patch.asks === "scheduled" || null }), ...("read_only" in patch && { read_only: patch.read_only || null }), ...("sees" in patch && { glance: patch.sees === "titles" || null }),
         } })
         return {}
       }

@@ -20,6 +20,7 @@ export function agent(a: CoreAgent, from: Lookup): Agent {
   return {
     id: a.id, name: a.name, face: kind === "lead" ? -1 : a.avatar % 6, kind, role: roleOf(kind, from.get("project", a.project)?.name), instructions: a.instructions,
     project: a.project, schedule: a.schedule, runner: a.runner && from.get("runner", a.runner)?.name, paused: a.paused,
+    asks: a.ask_always ? "always" : a.ask_first && "scheduled", read_only: a.read_only, sees: a.tools === "all" || a.tools.includes("tasks") || a.tools.includes("calendar") ? (a.glance ? "titles" : "all") : undefined,
   }
 }
 
@@ -46,7 +47,7 @@ export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<
 
 const kinds: Partial<Record<string, RequestKind>> = { send: "send", merge: "merge", delete: "delete", remove: "delete", buy: "spend", pay: "spend", call: "call", run: "command" }
 export const request = (r: CoreRequest, from: Lookup): Request => ({
-  id: r.id, agent: r.agent ?? from.get("thread", r.thread)?.agent ?? "remy", kind: r.kind === "question" ? "question" : kinds[r.yes?.split(" ")[0].toLowerCase() ?? ""] ?? "access",
+  id: r.id, agent: r.agent ?? from.get("thread", r.thread)?.agent ?? "remy", kind: r.kind === "question" ? "question" : r.id.startsWith(r.run + ":start") ? "access" : kinds[r.yes?.split(" ")[0].toLowerCase() ?? ""] ?? "access",
   title: r.title, facts: r.details, yes: r.yes ?? "Approve", questions: r.questions, at: r.created_at, expires_at: r.expires_at, thread: r.thread, issue: r.issue,
 })
 

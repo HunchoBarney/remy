@@ -243,6 +243,25 @@ it("changes who may use an account without undoing a change made a moment before
   expect(h.read().connections.map((c) => [c.id, c.allowed[bot], c.allowed.remy])).toEqual([["gmail:home", undefined, "act"], ["gmail:work", "read", "act"], ["slack", "act", "act"]])
 })
 
+it("shows and changes what holds a bot back, and asks for a run as a run", async () => {
+  const h = await open()
+  await h.connect()
+  const bot = h.elsewhere({ op: "agent.create", agent: { name: "Morning", instructions: "Say what is on", tools: ["tasks", "calendar"], read_only: true, glance: true, ask_always: true } }).made!
+  await settle()
+  const shown = () => h.read().agents.find((a) => a.id === bot)
+  expect(shown()).toMatchObject({ asks: "always", read_only: true, sees: "titles" })
+  const thread = await h.start("What is on today?", { agent: bot })
+  const run = h.runOf(thread)
+  h.core.change((work) => work.ask({ id: run.id + ":start", kind: "approval", title: "Run Morning now?", yes: "Run", run: run.id }))
+  await vi.waitFor(() => expect(h.read().requests).toMatchObject([{ title: "Run Morning now?", yes: "Run", kind: "access" }]))
+  await h.store.run({ type: "agent.update", agent: bot, patch: { asks: "scheduled", read_only: false } })
+  expect(shown()).toMatchObject({ asks: "scheduled", read_only: undefined, sees: "titles" })
+  await h.store.run({ type: "agent.update", agent: bot, patch: { asks: undefined, sees: "all" } })
+  const { ask_always, ask_first, read_only, glance } = h.core.store.need("agent", bot)
+  expect([ask_always, ask_first, read_only, glance]).toEqual([undefined, undefined, undefined, undefined])
+  expect(shown()).toMatchObject({ asks: undefined, sees: "all" })
+})
+
 it("asks him again when someone else changed the same account first", async () => {
   const h = await open()
   await h.connect()
