@@ -179,6 +179,7 @@ export class Runners {
       // What he said last is in the thread. Nothing is left to start it on.
       store.dropOrdersTo(runner);
       for (const run of work.activeRuns()) if (run.runner === runner) work.moveRun(run.id, "failed", { reason: run.stopping ? `${known.name} was removed before it said that this had stopped.` : `${known.name} was removed.` });
+      work.dropFolders(runner);
       store.remove("runner", runner);
     });
   }

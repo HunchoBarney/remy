@@ -284,6 +284,11 @@ export class CoreStore {
     return this.sql.exec("INSERT INTO core_folders (runner, folder) VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING 1", runner, folder).toArray().length > 0;
   }
 
+  forgetFolders(runner: string): void {
+    void this.open;
+    this.sql.exec("DELETE FROM core_folders WHERE runner = ?", runner);
+  }
+
   /** The answer a press already got. */
   answered(key: string): { op: string; answer: any } | undefined {
     const [row] = this.sql.exec("SELECT op, answer FROM core_keys WHERE key = ?", key).toArray();

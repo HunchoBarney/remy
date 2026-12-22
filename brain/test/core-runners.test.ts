@@ -487,3 +487,17 @@ test("a run that waits for him gives its place on the Mac to the next", () => {
   it.run();
   assert.deepEqual([state(first), state(second), state(third)], ["running", "running", "queued"]);
 });
+
+test("a computer that is removed takes its folders out of his projects, and one that is only away doesn't", () => {
+  const it = online();
+  const folders = Array.from({ length: 50 }, (_, n) => ({ folder: `f${n}`, name: "remy", repo: "HunchoBarney/remy" }));
+  it.core.runners.handle(MAC, "mac", { type: "runner.hello", name: "Studio Mac", engines: [], parallel: 2, folders, runs: [] });
+  const project = () => it.core.store.all("project").find(({ repos }) => repos.length)!;
+  it.drop();
+  assert.equal(project().folders.length, 50);
+  it.core.runners.removed(MAC);
+  assert.deepEqual(project().folders, []);
+  it.connect();
+  it.run();
+  assert.deepEqual(project().folders.map(({ folder }) => folder), ["f1"]);
+});

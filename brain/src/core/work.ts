@@ -587,6 +587,15 @@ export class Work {
     else this.createProject({ name: name.slice(0, 80), repos: at ? [{ repo: at }] : [], folders: [place] });
   }
 
+  /** `runner` is gone for good, and its folders with it. */
+  dropFolders(runner: string): void {
+    this.store.forgetFolders(runner);
+    for (const project of this.store.all("project")) {
+      const left = project.folders.filter((folder) => folder.runner !== runner);
+      if (left.length < project.folders.length) this.store.set("project", project, { folders: left });
+    }
+  }
+
   /** He decides where these folders are from now on. A folder is in one project: putting it in another takes it out of the one before. */
   private moveFolders(to: string | undefined, folders: Project["folders"]): void {
     for (const { runner, folder } of folders) this.store.firstSeen(runner, folder);
