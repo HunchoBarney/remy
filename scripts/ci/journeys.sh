@@ -12,13 +12,14 @@ node -e 'Promise.all([import("./rig.mjs"), import("./lib/cloud.mjs")]).then(([ri
 # Each journey starts from the app just built, never one left from an earlier run.
 rm -rf .cache/journeys
 export REMY_RIG_NO_BUILD=1
+# --test-force-exit: a journey that breaks before it can close its window would otherwise hold the machine until CI gives up.
 # The slowest first, so none of them starts when the others are nearly done.
-slow=(waiting-card chat phone next limits voice voice-receipts mail shell owner-limits phone-app)
+slow=(waiting-card chat phone next limits voice voice-receipts mail shell fresh owner-limits phone-app)
 { printf 'journeys/%s.test.mjs\n' "${slow[@]}"; ls journeys/*.test.mjs; } | awk '!seen[$0]++' | grep -vxF journeys/code.test.mjs | xargs -P 6 -I{} bash -c '
   name=$(basename "$1" .test.mjs)
   export REMY_RIG_CACHE_LOCAL="$PWD/.cache/journeys/$name"
   mkdir -p "$REMY_RIG_CACHE_LOCAL"
   cp -R .cache/home .cache/brain .cache/jarvis-keys "$REMY_RIG_CACHE_LOCAL"
-  code=0; node --test --test-timeout=240000 "$1" > "$REMY_RIG_CACHE_LOCAL/output.log" 2>&1 || code=$?
+  code=0; node --test --test-timeout=240000 --test-force-exit "$1" > "$REMY_RIG_CACHE_LOCAL/output.log" 2>&1 || code=$?
   echo "== $1"; cat "$REMY_RIG_CACHE_LOCAL/output.log"
   exit $code' _ {}
