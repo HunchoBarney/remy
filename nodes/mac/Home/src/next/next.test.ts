@@ -1,3 +1,4 @@
+import { namesPerson } from "./person"
 import { expect, it } from "vitest"
 import { emptyWork, type Agent, type Issue, type Thread, type Work } from "@/work/model"
 import { news } from "./alerts"
@@ -70,4 +71,13 @@ it("keeps his order and hidden areas, and Home always there", () => {
   expect(hidden.map((a) => a.area)).toEqual(["devices"])
   const moved = arrange(move({ order: [], hidden: [] }, "code", -1)).shown.map((a) => a.area)
   expect(moved.indexOf("code")).toBeLessThan(moved.indexOf("mail"))
+})
+
+it("takes a first name for someone only while nobody else here has it", () => {
+  const mike = { id: "1", name: "Mike Alvarez" }, other = { id: "2", name: "Mike Chen" }, jo = { id: "3", name: "Jo" }
+  const alone = namesPerson(mike, [mike, jo]), shared = namesPerson(mike, [mike, other])
+  expect([alone("Kitchen quote from Mike"), alone("Mikey’s birthday"), alone(undefined)]).toEqual([true, false, false])
+  expect([shared("Kitchen quote from Mike"), shared("Send to Mike Alvarez")]).toEqual([false, true])
+  expect(namesPerson(jo, [jo])("Jo called")).toBe(false)
+  for (const name of ["Anne-Marie Smith", "O'Brien", "sam+news@example.com", "J.P. (work)"]) expect(namesPerson({ id: "4", name }, [])("Lunch with " + name.split(" ")[0])).toBe(true)
 })

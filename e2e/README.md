@@ -61,6 +61,7 @@ await rig.mac.speak("What's on tomorrow?")         // what he says out loud, and
 rig.mac.setOnline(false)                           // Wi-Fi off, then true
 await rig.restart(); await me.reopen()             // quit and open again, same state
 Object.assign(rig.services.signedIn, { mailbox: "quiet", email: "sam@riverastudio.dev" }) // whose Gmail the next sign-in is: "quiet", "newsletters", "busy", or undefined for the usual
+await rig.cloud.crash()                            // the Brain and jarvis-keys die where they stand and start again on what they had stored
 await me.click("Connect Gmail"); await me.signInPage("allow")
 await startRig({ code: { signedIn: true } })       // the real Code engine; true alone starts signed out of ChatGPT
 rig.panel.folder = "/path/to/repo"                 // what the folder panel returns; null cancels. A small project by default
