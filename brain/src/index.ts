@@ -15,6 +15,7 @@ import { type Judged, judgeMail, MailJudge } from "./mail-judge.ts";
 import { triage } from "./triage.ts";
 import { type OpenMail, type RecentMail, RecentMails } from "./recent-mail.ts";
 import { MailNews } from "./mail-news.ts";
+import { MailTaught } from "./mail-taught.ts";
 import { ACCOUNT, type InstallAdmin, OWNER, route, sha256, SIGN_IN_TIMEOUT } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { type Catchup, catchup } from "./catchup.ts";
@@ -290,13 +291,14 @@ type Inbound =
   | RunnerInbound
   | { type: "bots.get"; id: string }
   | { type: "bots.change"; id: string; command: unknown }
-  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe"; /** The invite as its row showed it when he pressed Accept. */ shown?: InviteShown }
+  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute" | "teach"; until?: number; answer?: "yes" | "no" | "maybe"; /** For teach: whether this email needs him; null takes his answer back. */ needs?: boolean | null; /** The invite as its row showed it when he pressed Accept. */ shown?: InviteShown }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.detail"; id: string; item: string }
+  | { type: "feed.find"; id: string; query: string }
   | MailRequest
   | { type: "feed.send"; id: string; replies: { item: string; text: string }[] }
   | { type: "feed.mutes"; id: string }
-  | { type: "feed.unmute"; id: string; app: string; sender: string }
+  | { type: "feed.unmute"; id: string; app: string; sender: string; /** The mailbox to forget what he taught about this sender in, instead of a mute. */ taught?: string }
   | { type: "quick.pin"; id: string; text: string; pinned: boolean }
   | { type: "quick.remove"; id: string; text: string }
   | { type: "usage.get"; id: string }
@@ -384,7 +386,8 @@ interface Attachment { appTools?: string[] }
 interface ReceiptWork { abort: AbortController; conn?: string; node?: string; close?: () => void }
 /** Who the shared core works for while no window is open. */
 interface Seat { home: string; install?: string; timeZone: string }
-interface RunBudget { handoff: boolean; steps: number }
+/** `work` names the request for jarvis-keys. A yes that goes on with a request keeps its name. */
+interface RunBudget { handoff: boolean; steps: number; work?: string }
 const SEND_HINTS = ["message", "send"];
 const sendWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || remoteSendEffect(tool);
 interface MacProposal { identity: StopAction; resolved?: Promise<StopAction | undefined>; retired?: boolean; busy?: "press" | "send" }
@@ -635,7 +638,7 @@ const PRIVATE_CONFIRM = "A step needs your yes. Open Remy to see it.";
  * and anything added later) needs a socket that proved its device key once DEVICE_KEYS asks for it.
  */
 const OPEN_WINDOW = new Set<string>([
-  "history.get", "apps.list", "apps.catalog", "weather.get", "feed.get", "feed.draft", "feed.detail", "feed.mutes", "feed.unmute",
+  "history.get", "apps.list", "apps.catalog", "weather.get", "feed.get", "feed.draft", "feed.detail", "feed.find", "feed.mutes", "feed.unmute",
   "quick.pin", "quick.remove", "place.set", "confirm.answer", "memory.list", "memory.learning", "calendar.get", "calendar.show", "tasks.get",
   "suggestions.get", "suggestion.act", "suggestion.feedback", "suggestions.settings", "scan.status", "scan.retry", "catchup.get", "devices.list",
   "task.errand", "task.help",
@@ -710,7 +713,7 @@ const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; 
 /** How far back a second Send on an email he already answered looks for the same words before sending them again. */
 const REPLY_AGAIN_MS = 60 * 60 * 1000;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember"];
+const FEATURES = ["feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How soon the alarm looks again at a daily bot whose time has passed but that couldn't start: a full slot, or already working. */
@@ -1504,6 +1507,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     recipient?: string[]; requestedTo?: string; display?: string; mailbox?: string; continued?: boolean; following?: StopAction["following"]; draftRecipient?: string[]; group?: ReturnType<typeof intendedGroup>;
     stopAction?: StopAction; send?: SendApproval; possibleRecipients?: string[][]; editSpan?: StopAction["editSpan"];
     mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope; outlookSource?: string } };
+  /** Runs for as long as a card waits. Cloudflare drops an idle home from memory, and the card with it, unless a timer is pending. */
+  private cardAwake?: ReturnType<typeof setTimeout>;
+  /** Cards he said yes to: a second press on one did nothing, but what he approved went ahead, so it isn't told as gone. */
+  private readonly approvedCards = new Set<string>();
   private pendingRecipient?: RecipientQuestion;
   private readonly clarifications = new WeakMap<WebSocket, ClarificationPrompt>();
   /** Handles already said on a socket: a new question never reuses one, so a late reply can't name it. */
@@ -1522,6 +1529,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private readonly mailJudge = new MailJudge(this.ctx.storage.sql);
   private readonly recentMail = new RecentMails(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work), this.feed.whole, (id) => this.env.MAIL_JUDGE === "on" ? this.mailJudge.get(id) : undefined);
   private readonly mailNews = new MailNews(this.ctx.storage.sql);
+  private readonly mailTaught = new MailTaught(this.ctx.storage.sql);
   private readonly mail = new MailActions(this.ctx.storage.sql);
   private mailDesk?: { home: string; desk: MailDesk };
   private updateGeneration = 0;
@@ -1881,7 +1889,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     this.tasks.invalidate(slug, true);
     this.suggestions.removeConnection(slug, hash, key);
     if (slug === "slack" || slug === "googlecalendar" || slug === "outlook") this.catchups.clear();
-    if (slug === "gmail" || slug === "outlook") for (const kept of [this.mail, this.mailJudge]) kept.removeConnection(`${slug}:${hash}:`);
+    if (slug === "gmail" || slug === "outlook") for (const kept of [this.mail, this.mailJudge, this.mailTaught]) kept.removeConnection(`${slug}:${hash}:`);
     if (slug === "gmail") {
       this.writtenTo.forget(hash);
       this.writtenToReads.delete(hash);
@@ -2526,7 +2534,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const key = install ?? this.env.KEYS_TOKEN;
     const line = this.lines.get(key) ?? new ModelLine();
     this.lines.set(key, line);
-    return { line, rank };
+    return { line, rank, month: (percent: number, limit: number) => this.spendingSeen(percent, limit) };
+  }
+
+  /** From NOTICE_PERCENT of the owner's monthly cap on, his windows hear it with each call. Home shows it until he has seen it. */
+  private spendingSeen(percent: number, limit: number, now = new Date()): void {
+    if (percent < NOTICE_PERCENT || this.wiped) return;
+    const event = JSON.stringify({ type: "usage.notice", spending: { percent, limit }, resets_at: Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) });
+    for (const ws of this.ctx.getWebSockets()) if (this.reachable(ws)) this.pushToSocket(ws, event);
   }
 
   /**
@@ -4042,6 +4057,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       case "feed.act":
       case "feed.draft":
       case "feed.detail":
+      case "feed.find":
       case "feed.send":
       case "feed.mutes":
       case "feed.unmute":
@@ -4203,7 +4219,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const { home, install } = await this.coreSeat();
         const watched = () => [...this.coreWindows()].some(({ logs }) => logs.includes(run.thread));
         return keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: watched, progress: { handoff: false, steps: 0 } }), undefined,
-          { ...this.inLine(install, () => (watched() ? RANK.first : scheduled ? RANK.later : RANK.asked)), ms: AGENT_CALL_MS, waiting, family: "core" });
+          { ...this.inLine(install, () => (watched() ? RANK.first : scheduled ? RANK.later : RANK.asked)), ms: AGENT_CALL_MS, waiting, family: "core", work: run.root });
       },
       memory: async ({ text }) => {
         const facts = await this.memoryFor((await this.coreSeat()).home).context(text);
@@ -4652,7 +4668,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (apps && disconnectAudit) await apps.disconnect(String(message.slug ?? ""), disconnectAudit);
           if (message.slug === "gmail" || message.slug === "outlook") {
             this.suggestions.removeConnection(message.slug);
-            for (const kept of [this.mail, this.mailJudge]) kept.removeConnection(`${message.slug}:`);
+            for (const kept of [this.mail, this.mailJudge, this.mailTaught]) kept.removeConnection(`${message.slug}:`);
           }
           if (message.slug === "googlecalendar") this.suggestions.clearCalendarConnect();
           this.feed.disconnect(String(message.slug ?? ""));
@@ -4727,9 +4743,22 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           }
           return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
         }
+        if (message.action === "teach") {
+          const listed = item ?? this.feed.listed(String(message.item ?? ""));
+          if (!listed || (listed.app !== "gmail" && listed.app !== "outlook")) throw new Refusal("That email has gone; refresh the feed.");
+          if (message.needs === null) {
+            const until = this.mailTaught.undo(listed.id);
+            if (until !== undefined && until > Date.now()) this.feed.hide(listed.id, until);
+          } else if (typeof message.needs !== "boolean") throw new Refusal("Say whether that email needs you.");
+          const account = listed.gmailAccount ?? listed.outlookAccount;
+          const connection_key = listed.connection_key ?? (account && await connectionKey(listed.app, account));
+          const taught = message.needs === null ? undefined : this.mailTaught.teach({ ...listed, connection_key }, message.needs, message.needs ? this.feed.unhide(listed.id) : undefined);
+          return send({ type: "feed", id: message.id, ...(await feedForWindow()), ...(taught ? { taught } : {}) });
+        }
         if (message.action === "mute") {
           if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
           if (!this.feed.mute(item)) return send({ type: "error", id: message.id, error: "This one can't be muted." });
+          this.mailTaught.forget(item.app, item.from?.id ?? "");
           return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
         }
         if (message.action !== "reply" && message.action !== "rsvp") return send({ type: "error", id: message.id, error: "Unknown action." });
@@ -4770,6 +4799,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply && (item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised")));
         await this.draftFeed(ws, items, RANK.first, message.explicit === true);
         return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
+      }
+      case "feed.find": {
+        const query = String(message.query ?? "").trim().slice(0, 200);
+        const { gmail } = await this.cloudReads(home, false);
+        const { rows, failed } = query ? await this.recentMail.find(gmail, query) : { rows: [], failed: false };
+        return send({ type: "feed.found", id: message.id, items: rows, ...(failed ? { failed: true } : {}) });
       }
       case "feed.detail": {
         const current = this.feed.current();
@@ -4896,10 +4931,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         return send({ type: "feed", id: message.id, ...(await feedForWindow().catch(() => ({}))), sent, ...(failed.length ? { failed } : {}) });
       }
       case "feed.mutes":
-        return send({ type: "feed.mutes", id: message.id, senders: this.feed.mutes() });
+        return send({ type: "feed.mutes", id: message.id, senders: this.feed.mutes(), taught: this.mailTaught.senders() });
       case "feed.unmute":
-        this.feed.unmute(String(message.app ?? ""), String(message.sender ?? ""));
-        send({ type: "feed.mutes", id: message.id, senders: this.feed.mutes() });
+        if (message.taught) this.mailTaught.forget(String(message.taught), String(message.sender ?? ""));
+        else this.feed.unmute(String(message.app ?? ""), String(message.sender ?? ""));
+        send({ type: "feed.mutes", id: message.id, senders: this.feed.mutes(), taught: this.mailTaught.senders() });
         return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
       case "quick.pin":
         this.quick.pin(String(message.text ?? ""), message.pinned === true);
@@ -4944,9 +4980,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         }
         if (hold) return this.remoteAnswer(ws, message, hold);
         const decline = withdrawal?.send;
-        const expired = () => send(this.waiting(ws) && this.pendingConfirm?.id !== message.id
-          ? { type: "error", id: message.id, error: "confirmation_changed" }
-          : { type: "confirm.cleared", id: message.id, outcome: "expired" });
+        const expired = () => {
+          if (this.waiting(ws) && this.pendingConfirm?.id !== message.id) return send({ type: "error", id: message.id, error: "confirmation_changed" });
+          const elsewhere = this.pendingConfirm?.id === message.id && this.cleanupLive();
+          if (message.yes === true && !this.wiped && CARD_ID.test(message.id) && !elsewhere && !this.approvedCards.has(message.id)) send({ type: "turn", turn: this.transcript.add({ who: "remy", text: CARD_GONE }) });
+          send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
+        };
         if (decline) {
           const admitted = decline.receipt ? await this.receiptAdmission(ws) : await this.admitted(ws, true);
           if (!admitted || this.wiped || attached(ws).node !== decline.node || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws)) return;
@@ -5055,6 +5094,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const approval = this.pendingSend(ws);
         if (this.outlives(ws)) ws = this.outliving(ws);
         if (approval) this.tappedSends.add(approval);
+        this.approvedCards.add(message.id);
         this.clearConfirm(true);
         const remoteAllowed = () => !cloud || remoteYesHome(this.env.REMOTE_YES_HOMES, cloud.step.home);
         const canDispatch = cloud || receiptRun
@@ -5930,6 +5970,15 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     this.forgetCleanup();
     this.pending = this.pendingToken = this.pendingAction = this.pendingRun = this.pendingConfirm = undefined;
     this.pendingContested = false;
+    this.stayAwake();
+  }
+
+  /** Keeps the home in memory until the waiting card is answered or runs out; called whenever that card changes. */
+  private stayAwake(): void {
+    clearTimeout(this.cardAwake);
+    this.cardAwake = this.pendingConfirm && setTimeout(() => {}, this.pendingConfirm.at + CONFIRM_TTL_MS - Date.now());
+    // Does nothing on Cloudflare; under Node it lets a test end with a card still up.
+    this.cardAwake?.unref();
   }
 
   private trackLocal(node?: string, run?: string, conn?: string) {
@@ -6008,6 +6057,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     this.pendingAction = ask.action;
     this.receipts.set(ask.action, ask.receipt);
     this.pendingConfirm = confirm;
+    this.stayAwake();
     this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, app: ask.app, kind: ask.kind ?? "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS };
     ws.send(JSON.stringify(this.pendingConfirm.sent));
   }
@@ -6296,7 +6346,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   /** `judged` is null where the caller lays the mail judgment over the items itself. */
   private withMailReply(item: FeedItem, judged: boolean | null = this.recentMail.expects(item.id)): FeedItem {
     if ((item.app !== "gmail" && item.app !== "outlook") || item.kind !== "reply") return item;
-    if (this.feed.mailAnswered(item.id)) return { ...item, reply_expected: false, draft: undefined };
+    if (this.feed.mailAnswered(item.id) || this.mailTaught.says(item.id) === false) return { ...item, reply_expected: false, draft: undefined };
     if (item.reply_expected === false) return { ...item, draft: undefined };
     let reply_expected = judged;
     try { reply_expected ??= this.mail.get(item.id, item.at)?.reply_expected ?? null; }
@@ -6308,13 +6358,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private withJudgment(items: FeedItem[], rows: RecentMail[]): FeedItem[] {
     const judged = new Map(rows.map((row) => [row.id, row]));
     const soon = Date.now() + 2 * 86_400_000;
-    const asks = ({ mail_kind: _kind, matters: _matters, act: _act, unread: _unread, answered: _answered, ...row }: RecentMail): FeedItem => ({ ...row, draft: this.feed.draft(row), rank: row.due_at !== undefined && row.due_at <= soon ? -2 : -1 });
+    const asks = ({ mail_kind: _kind, matters: _matters, act: _act, unread: _unread, answered: _answered, needed: _needed, asks: _asks, clipped: _clipped, ...row }: RecentMail): FeedItem => ({ ...row, draft: this.feed.draft(row), rank: row.due_at !== undefined && row.due_at <= soon ? -2 : -1 });
     const have = new Set(items.map(({ id }) => id));
     return [...items.map((item) => {
       const row = item.kind === "reply" ? judged.get(item.id) : undefined;
-      if (!row || row.reply_expected === null) return item;
+      if (!row || (row.reply_expected === null && !row.needed)) return item;
+      if (row.needed && row.reply_expected !== true) return { ...item, reply_expected: null, why: row.why, rank: -1 };
       return row.reply_expected ? { ...asks(row), ...item, reply_expected: true, why: row.why, ...(row.ask ? { ask: row.ask } : {}), due_at: item.due_at ?? row.due_at, rank: asks(row).rank } : { ...item, reply_expected: false, draft: undefined };
-    }), ...rows.filter((row) => row.reply_expected && row.matters && !row.answered && !have.has(row.id) && row.at > Date.now() - 14 * 86_400_000).map(asks)];
+    }), ...rows.filter((row) => (row.reply_expected || row.needed) && row.matters && !row.answered && !have.has(row.id) && (row.needed === "said" || row.at > Date.now() - 14 * 86_400_000)).map(asks)];
   }
 
   /** The item behind an id he answers from: a card, or any email in his list that a person wrote. */
@@ -6472,6 +6523,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const muted = new Set(this.feed.mutes().map(({ app, id }) => `${app}:${id}`));
       for (const row of mail.rows) if (this.feed.hidden(row.id) || muted.has(`${row.app}:${row.from?.id}`)) row.matters = false;
         else if (shown.has(row.id) && !row.answered && row.reply_expected !== false) row.matters = true;
+      this.mailTaught.apply(mail.rows.filter((row) => !this.feed.hidden(row.id)));
       for (const row of mail.rows) {
         const draft = row.can_reply && !row.answered ? this.feed.draft(row) : undefined;
         if (draft) row.draft = draft;
@@ -7288,6 +7340,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const held = confirm && this.remoteHolds.get(confirm);
         if (!held) return;
         this.remoteHolds.delete(held.step.confirm);
+        if (outcome === "yes") this.approvedCards.add(held.step.confirm);
         if (outcome !== "yes" && held.checks.size) closing = held.checks;
         try { origin && origin.send(JSON.stringify({ type: "confirm.cleared", id: confirm, outcome })); } catch {}
       };
@@ -8193,7 +8246,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const matched = !tapOnly && liveApproval() && admittedCard?.mac ? admittedCard : undefined;
     const freshScreen = matched && legacyRepeat && heldMac && screenWrite(heldMac.tool, heldMac.args);
     const replay = matched && !freshScreen && (affirmative(text) || legacyRepeat) ? matched : undefined;
-    if (replay) replay.busy = true;
+    if (replay) {
+      replay.busy = true;
+      this.approvedCards.add(replay.id);
+    }
     mailScope ??= replay?.mac?.mailScope;
     let approvedBudget = replay ? this.pendingRun?.budget : undefined;
     const original = this.pendingRun && !isReceiptRun(this.pendingRun.id) ? this.pendingRun.id : undefined;
@@ -8204,6 +8260,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const outcome = expired || freshScreen ? "expired" : cleanupPending ? approvedCleanup ? "yes" : "no" : !affirmative(text) ? "no" : unkeyed ? "refused" : "yes";
       const answered = this.pendingConfirm.id;
       if (outcome === "yes") {
+        this.approvedCards.add(answered);
         approvedBudget = this.pendingRun?.budget;
         if (this.pendingAction) approvalFor = original;
         if (this.pendingConfirm === admittedCard && admittedAction === this.pendingAction) approval = this.pendingSend(requester);
@@ -8212,6 +8269,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       else if (cleanupPending) this.clearConfirm(resuming);
       else if (outcome === "expired" || this.pendingConfirm.cloud) this.pending = this.pendingToken = this.pendingAction = undefined;
       this.pendingConfirm = undefined;
+      this.stayAwake();
       ws.send(JSON.stringify({ type: "confirm.cleared", id: answered, outcome }));
     }
     const deletions = this.deletions;
@@ -8241,7 +8299,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     turn.forgetByCard = tapOnly || typedCard;
     turn.openApps = apps;
     turn.resumable = task === undefined;
-    const progress: RunBudget = { handoff: isHandoff(text), steps: 0, ...approvedBudget };
+    const progress: RunBudget = { handoff: isHandoff(text), steps: 0, work: crypto.randomUUID(), ...approvedBudget };
     const background = BACKGROUND_TIER.test(text);
     turn.agent = background || others.length > 0;
     for (const other of others) other.turn.agent = true;
@@ -8466,7 +8524,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     };
     const tellWaiting = (on: boolean) => { if (!turn.abort.signal.aborted) link.status(on ? { state: "acting", device: "cloud", step: "Waiting for its turn" } : { state: "thinking" }); };
     const clientFor = (family: CacheFamily) => keysClient(this.env, attachment.install, model, undefined, callBudget,
-      this.promptCache.for(attachment.install ? attachment.node : undefined, family), { ...this.inLine(attachment.install, background ? RANK.asked : RANK.first), waiting: tellWaiting, family, ...(family === "agent" ? { words } : {}) });
+      this.promptCache.for(attachment.install ? attachment.node : undefined, family), { ...this.inLine(attachment.install, background ? RANK.asked : RANK.first), waiting: tellWaiting, family, work: progress.work, ...(family === "agent" ? { words } : {}) });
     const weatherPlace = turn.location && "lat" in turn.location ? turn.location : undefined;
     const weatherZone = weatherPlace?.tz ?? timeZone;
     const forecast = weatherPlace && WEATHER.test(text) ? this.weather.get(weatherPlace, weatherZone).then(({ forecast }) => forecast) : undefined;
@@ -8825,6 +8883,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       if (keepConfirm?.mac && state === "confirm") {
         reply = keepConfirm.mac.reminded ? "It's still waiting for your approval." : keepConfirm.mac.reminder;
         keepConfirm.mac.reminded = true;
+        this.approvedCards.delete(keepConfirm.id);
       } else {
         this.clearConfirm(true);
         if (!legacyRearmed) ws.send(JSON.stringify({ type: "confirm.cleared", id: replay.id, outcome: "yes" }));
@@ -8927,6 +8986,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       this.pendingAction = turn.consentAction;
       const runTag = this.pendingRun = { ...tag, id, budget: progress };
       this.pendingConfirm = confirm;
+      this.stayAwake();
       const tool = this.pendingAction?.tool ?? "";
       const nodeTool = tool === REMY_MAC ? String(this.pendingAction?.arguments.tool ?? "").toUpperCase() : tool;
       if (!confirm.cloud && attachment.registered === "ios") this.ctx.waitUntil(this.notify({ ...attachment, node: this.pendingNode }, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
@@ -8990,6 +9050,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 }
 
+/** Every card's id is a crypto.randomUUID(); an answer naming anything else was never about a card. */
+const CARD_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const CARD_GONE = "That card had already gone when you pressed it, so this press did nothing. If you still want it, ask me again.";
 /** What a run says when its device's connection ended it: he didn't stop it, so it never says he did. */
 const leftReply = (kind?: Kind) => `Your ${KIND[kind ?? "mac"].label} lost its connection to Remy, so I didn't finish that. Check what already happened before asking again.`;
 

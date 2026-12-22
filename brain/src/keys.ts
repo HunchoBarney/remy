@@ -57,6 +57,7 @@ export function limitReply(error: unknown): string | undefined {
   switch ((error as { code?: unknown } | null)?.code) {
     case "daily_limit": return "You've reached today's limit. It resets at midnight UTC.";
     case "monthly_limit": return "I've paused tasks until your plan renews. You can upgrade in Settings to keep going.";
+    case "owner_monthly_limit": return "Remy has reached the spending limit you set for this month. It resets on the 1st.";
     case "service_daily_limit": return "Remy's service has reached its limit for today, so I can't do that right now.";
     case "revoked": return "This Mac's access to Remy has been turned off.";
     case "rate_limited": return "Too many requests at once. Try again in a moment.";
@@ -269,10 +270,14 @@ async function whole(reply: Response, words: (text: string) => void): Promise<Re
  * from being sent. `queued` hears each time it goes in line and leaves it, `waiting` only when that takes long enough to
  * tell him, and `ms` limits the call itself, not the wait. A waiting call holds none of the budget: each time its turn
  * comes the budget is asked again, and says what the call runs on.
+ *
+ * `work` names what the calls are for, or each client is work of its own. jarvis-keys lets work that began under the
+ * owner's monthly cap finish past it. `month` hears what that cap is, in cents, and how much of it is used, in percent.
  */
-export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { line?: ModelLine; rank?: Rank | (() => Rank); ms?: number; waiting?: (on: boolean) => void; queued?: (on: boolean) => void; retry?: boolean; family?: string; dispatch?: (again: boolean) => void; settled?: () => void; words?: (text: string) => void }): OpenAI {
+export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { line?: ModelLine; rank?: Rank | (() => Rank); ms?: number; waiting?: (on: boolean) => void; queued?: (on: boolean) => void; retry?: boolean; family?: string; dispatch?: (again: boolean) => void; settled?: () => void; words?: (text: string) => void; work?: string; month?: (percent: number, limit: number) => void }): OpenAI {
   const send = keysFetch(env);
   const line = options?.line ?? new ModelLine();
+  const work = options?.work ?? crypto.randomUUID();
   let cacheCalls = 0;
   const shaped: typeof fetch = async (input, init) => {
     const queued: Queued = { turn: line.turn(options?.rank ?? RANK.asked), dispatched: false, outstanding: false, ordinal: 0 };
@@ -362,11 +367,14 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
         clearTimeout(late);
         late = setTimeout(() => call.abort(new DOMException("The model call timed out.", "TimeoutError")), options?.ms ?? CALL_MS);
         const request = new Request(input as RequestInfo, { ...init, body, signal: call.signal });
+        request.headers.set("X-Remy-Work", work);
         options?.dispatch?.(queued.dispatched);
         queued.dispatched = true;
         queued.outstanding = !!options?.settled;
         let reply = await send(request);
         if (reply.ok) line.learn(reply.headers);
+        const month = Number(reply.headers.get("x-remy-month-percent"));
+        if (month) options?.month?.(month, Number(reply.headers.get("x-remy-month-limit")));
         if (parsed?.stream && reply.status === 400) {
           const refused = await reply.clone().json().catch(() => null) as { error?: { code?: string } } | null;
           if (refused?.error?.code === "field_not_allowed") {

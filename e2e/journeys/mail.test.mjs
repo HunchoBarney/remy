@@ -59,6 +59,18 @@ test("Home lists the trip, the bill and the appointment found in his mail, soone
   await me.go("Inbox")
 })
 
+test("one tap says a shared photo doesn't need him, and Undo brings it back", async () => {
+  const photos = me.page.getByRole("button", { name: /^[^:]+: Photos from Tahoe/ })
+  await photos.first().waitFor()
+  const row = me.page.locator("[data-press-row]").filter({ hasText: "Photos from Tahoe" }).first()
+  await row.hover()
+  await row.getByRole("button", { name: "Doesn't need me" }).click()
+  await me.sees("Moved out of Needs you")
+  await photos.first().waitFor({ state: "detached" })
+  await me.page.getByRole("button", { name: "Undo" }).first().click()
+  await photos.first().waitFor()
+})
+
 test("an invite accepted in the Inbox is accepted in the calendar", async () => {
   await me.go("Inbox")
   const row = me.page.locator("[data-item]").filter({ hasText: "All hands" })
@@ -78,11 +90,22 @@ test("an accepted invite leaves the Inbox", async () => {
   await me.page.getByRole("button", { name: /^events@acme\.co: All hands/ }).first().waitFor({ state: "detached", timeout: 10_000 })
 })
 
-test("search finds an email", { todo: "Search covers memory, chats, contacts and the short Inbox list, not mail" }, async () => {
+test("search finds an email", async () => {
   await me.page.getByRole("button", { name: /^Search/ }).first().click()
   try {
     await me.page.getByPlaceholder("Search or ask Remy…").fill("seattle")
     await me.page.getByRole("dialog").getByText(/Your trip to Seattle/).first().waitFor({ timeout: 5_000 })
+  } finally { await me.page.keyboard.press("Escape"); await me.page.keyboard.press("Escape") }
+})
+
+test("search finds an old email, and it opens in full with a reply box", async () => {
+  await me.page.getByRole("button", { name: /^Search/ }).first().click()
+  try {
+    await me.page.getByPlaceholder("Search or ask Remy…").fill("truckee")
+    await me.page.getByRole("option", { name: /Cabin keys/ }).click({ timeout: 5_000 })
+    const card = me.page.getByRole("dialog")
+    await card.getByText(/bring firewood/).first().waitFor()
+    await card.getByRole("textbox").first().waitFor()
   } finally { await me.page.keyboard.press("Escape"); await me.page.keyboard.press("Escape") }
 })
 
