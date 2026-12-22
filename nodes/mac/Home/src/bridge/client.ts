@@ -1963,7 +1963,7 @@ export class RemyClient {
         const current = message.id ? (this.pending.delete(message.id) || this.writes.has(message.id)) && !this.priorUpdateRequests.has(message.id)
           : message.updates_for === this.updateInventory || !message.updates
         const allowed = current && !message.updates_discarded && !this.updatesBlocked && s.connection === "online"
-        const receiptOnly = !message.items && !message.updates && (message.sent || message.failed)
+        const receiptOnly = !message.items && !message.updates && (message.sent || message.failed || message.accepted)
         const updates = allowed && !receiptOnly ? list(message.updates, []) : s.updates
         if (!message.items && message.updates) {
           if (!allowed) return
@@ -1986,7 +1986,7 @@ export class RemyClient {
         for (const failure of message.failed ?? []) {
           if (failure.maybe_sent && !this.sentReplies.has(failure.item)) this.unsureReplies.add(failure.item)
         }
-        const feed = this.feedWithReceipts(list(message.items, s.feed).filter(item => this.contacts.mailVisible(item.id)))
+        const feed = this.feedWithReceipts(list(message.items, s.feed).filter(item => item.id !== message.accepted && this.contacts.mailVisible(item.id)))
         const mail = message.mail ? message.mail.filter(row => this.contacts.mailVisible(row.id)) : s.mail
         const unavailableFeedDetails = { ...s.unavailableFeedDetails }
         if (Array.isArray(message.items)) {

@@ -173,4 +173,6 @@ npx wrangler secret put APNS_TEAM_ID
 
 Without all three APNs secrets the brain pushes nothing and logs `push_skipped`. The key must be an APNs key: an App Store Connect API key gets 403 `InvalidProviderToken`. The `APNS_TOPIC` var is the iPhone app's bundle id and defaults to `com.karanvirkang.remy.ios`. Pushes need the deployed Worker, since `wrangler dev` can't speak HTTP/2 to APNs.
 
+Remy's phone number (src/phone/) is off until `node scripts/phone-setup.mjs` sets its secrets: [docs/phone.md](../docs/phone.md).
+
 Without the Spotify keys, `spotify_play` opens Spotify's search and the agent picks the song on screen.

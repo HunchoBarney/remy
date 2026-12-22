@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 import { ComposioError } from "../src/apps.ts";
 import { activity, Refusal } from "../src/calendar.ts";
 import { Core } from "../src/core/core.ts";
-import { acted, botRan, connected, coreEnded, type Did, DID_DAYS, DID_ROWS, DidLog, drafted, mailed, notPlanned, onDevice, plain, planned, ranFor, removed, replied, told } from "../src/did.ts";
+import { acted, botRan, called, connected, coreEnded, type Did, DID_DAYS, DID_ROWS, DidLog, drafted, mailed, notPlanned, onDevice, plain, planned, ranFor, removed, replied, told } from "../src/did.ts";
 import { planReads } from "../src/tools/plans.ts";
 import { fakeComposio, type FakeAccount } from "./fake-composio.ts";
 import { memorySql } from "./sqlite.ts";
@@ -135,6 +135,43 @@ test("an event he adds can be undone from the record, and then says it was", asy
   assert.deepEqual([row.undo, row.run], [true, undefined]);
   const [after] = await window.did();
   assert.deepEqual([after.id, after.undone, after.undo], [row.id, true, undefined]);
+});
+
+test("an invite he accepts from its row is recorded by how it ended", async (t) => {
+  const id = `googlecalendar:${hash("cal")}:p:e1`;
+  const said = async (accept: () => Promise<unknown>) => {
+    const { instance, open } = home(t, []).start();
+    const invite = { id, app: "googlecalendar", kind: "invite", title: "Design review", ref: { event: "e1" } };
+    instance.feed.item = () => invite;
+    instance.acceptShown = accept;
+    const window = open();
+    await window.say({ type: "feed.act", id: "yes", item: id, action: "rsvp", answer: "yes", shown: { title: "Design review" } });
+    const [row, ...rest] = await window.did();
+    assert.deepEqual(rest, []);
+    const heard = window.sent.find((message) => message.type === "activity");
+    if (heard) assert.equal(heard.item.id, row.id);
+    return [row.text, row.state, row.about, row.item?.id];
+  };
+  const receipt = (verified: boolean) => async () => activity({ app: "googlecalendar", text: verified ? 'Accepted "Design review" on Friday' : 'Sent your yes to "Design review" on Friday, not confirmed', undoable: false, verified });
+  assert.deepEqual(await said(receipt(true)), ["Accepted “Design review” on Friday", "done", undefined, id]);
+  assert.deepEqual(await said(receipt(false)), ["Tried to set your answer to an invite, but couldn't confirm it", "unconfirmed", "Design review", undefined]);
+  assert.deepEqual((await said(async () => { throw new ComposioError(400, "/tools/execute", "private words"); })).slice(0, 2), ["Couldn't set your answer to an invite", "failed"]);
+});
+
+test("a call Remy made says who it was to and whether they were reached, never what was said", async (t) => {
+  const { instance, open } = home(t, []).start();
+  const call = { id: "c1", direction: "out", kind: "business", who: "Luigi's", number: "+15550100", purpose: "ask about marzipan", state: "done", at: 1, answered_at: 2, outcome: "answered", summary: "They have marzipan." };
+  await instance.phoneCall({ ...call, state: "live" });
+  await instance.phoneCall(call, [{ who: "them", text: "We have marzipan", at: 2 }]);
+  await instance.phoneCall({ ...call, id: "c2", kind: "you" }, []);
+  const rows = await open().did();
+  assert.deepEqual(rows.map((row) => [row.id, row.text, row.state, row.why]), [["call:c1", "Called Luigi's", "done", "You asked Remy to."]]);
+  assert.doesNotMatch(JSON.stringify(rows), /marzipan|555/);
+  const end = (outcome?: string) => { const { text, state } = called({ id: "x", who: "Luigi's", outcome } as never); return [text, state]; };
+  assert.deepEqual([end("no_answer"), end("busy"), end("dropped"), end("voicemail"), end("declined"), end()], [
+    ["Called Luigi's, but nobody answered", "failed"], ["Called Luigi's, but the line was busy", "failed"], ["Called Luigi's, but the call dropped", "failed"],
+    ["Called Luigi's and got voicemail", "done"], ["Called Luigi's, who didn't want the call", "done"], ["Couldn't call Luigi's", "failed"],
+  ]);
 });
 
 test("a window that was closed sees what a bot did while it was", async (t) => {

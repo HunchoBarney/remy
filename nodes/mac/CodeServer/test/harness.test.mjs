@@ -121,3 +121,31 @@ test("a message taken back while its turn is being readied never runs, and the n
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a message taken back while its turn waits for an earlier helper's command never runs", async () => {
+  const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-queue-"));
+  try {
+    const adapter = new harness.Adapter({
+      options: { baseDir: join(root, "base"), worktrees: join(root, "worktrees"), allowedRoots: [root], serverEntry: "unused", idleExitSeconds: 0 },
+      diagnostics: { log: () => {}, redact: () => {} }, write: () => {}, exit: () => {},
+    });
+    const path = join(root, "task");
+    adapter.harness.folder = () => path;
+    adapter.harness.state.saveTask({ threadId: "task", projectId: "p", root, commonDir: root, path, branch: "b", base: "main", baseCommit: "0", title: "t", createdAt: "0", updatedAt: "0", turnId: "done", firstTurnId: "done", mode: "readOnly", model: "m", launched: true, outcome: "completed", queue: [{ turnId: "only", text: "only" }] });
+    adapter.modelSelection = async () => ({ instanceId: "codex", model: "m", options: [] });
+    const waiting = [];
+    adapter.harness.install = () => new Promise((done) => waiting.push(done));
+    const sent = [];
+    Object.assign(adapter, { call: (run) => run({}), ensureProject: async () => "p", continueThread: async (_, turn) => void sent.push(turn.turnId), follow: () => {} });
+    adapter.resumeQueues(adapter.harness);
+    for (const end = Date.now() + 5_000; waiting.length === 0 && Date.now() < end; ) await new Promise((done) => setTimeout(done, 5));
+    const turn = adapter.turns.get("only");
+    const taken = adapter.unqueue(adapter.harness, "only");
+    waiting[0]();
+    assert.equal(await taken, true);
+    assert.equal(await turn.finished, "stopped");
+    assert.deepEqual(sent, []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

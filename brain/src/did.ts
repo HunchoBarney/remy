@@ -7,6 +7,7 @@ import { CALENDAR_APPS } from "./calendar.ts";
 import type { MailScanFrame } from "./mail-connect-scan.ts";
 import type { MailOut } from "./mail-contract.ts";
 import type { Sql } from "./memory.ts";
+import type { Call } from "./phone/store.ts";
 import { TASK_APPS } from "./tasks.ts";
 
 /**
@@ -356,6 +357,15 @@ export function notWritten(message: Write, unsure: boolean): Entry | undefined {
   const state = unsure ? "unconfirmed" : "failed";
   return { id: `write:${message.id}`, app: /^(?:remy$|[a-z_-]+:)/.exec(scope)?.[0].replace(":", ""), account: accountIn(scope), state, key: writeKey(message),
     text: told(`${verb} ${title ? `“${title}”` : noun}`, state), bare: told(`${verb} ${noun}`, state), item: { kind: area === "tasks" ? "task" : "event", title }, why: "You did this in Remy." };
+}
+
+/** A phone call Remy made for him, once it is over: who it was to and whether they were reached, never what was said. */
+export function called({ id, who, outcome, answered_at }: Pick<Call, "id" | "who" | "outcome" | "answered_at">): Entry {
+  const to = plain(who, 60) ?? "someone";
+  const [text, state = "failed"]: [string, DidState?] = outcome === "voicemail" ? [`Called ${to} and got voicemail`, "done"] : outcome === "declined" ? [`Called ${to}, who didn't want the call`, "done"]
+    : outcome === "dropped" ? [`Called ${to}, but the call dropped`] : outcome === "no_answer" ? [`Called ${to}, but nobody answered`] : outcome === "busy" ? [`Called ${to}, but the line was busy`]
+    : answered_at ? [`Called ${to}`, "done"] : [`Couldn't call ${to}`];
+  return { id: `call:${id}`, app: "Phone", state, text, why: ASKED };
 }
 
 type Plan = "calendar" | "tasks";
