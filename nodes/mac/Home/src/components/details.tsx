@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { addDays } from "date-fns"
 import { ArrowUpRight, Car, Check, Circle, Mail, MoreHorizontal, PenLine, TriangleAlert, Video } from "lucide-react"
 import { toast } from "sonner"
@@ -14,6 +14,7 @@ import { href } from "@/lib/calendar-adapt"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
 import { mailSourceLinks } from "@/lib/mail-sources"
 import { reviewMail } from "@/lib/inbox"
+import { suggestionKinds } from "@/lib/suggestions"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { StaleLine } from "./stale"
@@ -27,16 +28,7 @@ import { PlanSheet } from "./plan-sheet"
 import { logoOf, PersonAvatar } from "./person"
 import { SourceChips } from "./source-chips"
 import { SourceIcon } from "./source-icon"
-import { retryableLazy, ViewBoundary } from "./view-boundary"
-
-const TVSetup = retryableLazy(async () => ({ default: (await import("./tv-setup")).TVSetup }))
-
-export const suggestionKinds = {
-  nudge: { label: "Heads up", dot: "bg-blue" },
-  follow_up: { label: "Follow-up", dot: "bg-coral" },
-  offer: { label: "Offer", dot: "bg-lime-600 dark:bg-lime-400" },
-  brief: { label: "Brief", dot: "bg-amber-500" },
-} as const
+import { TVSetup } from "./tv-setup"
 
 const taskApps: Record<string, string> = { mac: "Reminders", remy: "Remy", linear: "Linear", todoist: "Todoist", asana: "Asana", notion: "Notion", googletasks: "Google Tasks", microsoft_todo: "Microsoft To Do", ticktick: "TickTick" }
 const unavailableFeedCopy = {
@@ -530,7 +522,7 @@ function EventDetail({ id, container, go, open }: { id: string; go: (view: View)
 function TvCard({ container, open }: CardProps) {
   return (
     <DetailCard open={open} onOpenChange={onOpenChange} container={container} layoutId={morphId({ kind: "tv", id: "setup" })} title="TV" size="sm">
-      <ViewBoundary><Suspense><TVSetup onDone={close} /></Suspense></ViewBoundary>
+      <TVSetup onDone={close} />
     </DetailCard>
   )
 }

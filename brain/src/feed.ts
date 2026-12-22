@@ -363,10 +363,16 @@ export function fileKind(mime: unknown, name: unknown): FileRef["kind"] {
   return "file";
 }
 
+const ASKS = /\?|\b(?:can|could|would|will) you\b|\blet me know\b|\bneeds? (?:your|you to|an answer)\b|\byour (?:ok|okay|approval|sign-?off|signature|decision|answer|reply)\b|\bif you (?:agree|approve|(?:are|'re|’re) (?:ok|okay|happy|good))\b|\bwaiting (?:for|on) you\b|\bplease (?:reply|confirm|review|send|sign|approve|check|look)\b/i;
+const HELD = /\bneeds? (?:your (?:ok|okay|approval|sign-?off|signature|decision|answer)|you to (?:approve|sign|decide|confirm)|an answer)\b|\bwaiting (?:for|on) you\b/i;
+const SOON = /\b(?:today|tonight|tomorrow|this (?:morning|afternoon|evening)|end of (?:the )?day|eod|asap|urgent(?:ly)?|right away|deadline|(?:by|before) (?:\d{1,2}(?::\d\d)?\s*(?:am|pm)|noon|mon|tues|wednes|thurs|fri|satur|sun))/i;
+/** Where a person's email ranks by its own words: one held up on him or wanted soon, one that asks, one that only says something. */
+const replyTier = ({ title, snippet }: FeedItem) => { const text = `${title}\n${snippet ?? ""}`; return !ASKS.test(text) ? 4 : HELD.test(text) || SOON.test(text) ? 2.5 : 3; };
+
 /**
  * Each item with its rank, its evidence chip and whether it bundles, in the order given. Rank runs 0..n: due or overdue,
- * invites starting within a day, then people waiting on him (direct messages, mentions, then replies, longest waiting first),
- * then money, then the rest, newest first.
+ * invites starting within a day, then people waiting on him (direct messages, emails held up on him or wanted soon, mentions and emails that ask,
+ * then the other emails, longest waiting first in each), then money, then the rest, newest first.
  */
 export function arrange(items: FeedItem[], now: number, timeZone: string): FeedItem[] {
   const day = (at: number) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
@@ -381,7 +387,7 @@ export function arrange(items: FeedItem[], now: number, timeZone: string): FeedI
     const machine = automated(item.from);
     const soon = item.kind === "invite" && item.due_at !== undefined && item.due_at > now && item.due_at - now <= DAY;
     const tier = item.kind === "due" ? 0 : soon || item.kind === "promised" ? 1 : machine ? (money ? 5 : 6)
-      : item.kind === "mention" ? (item.title === "Direct message" ? 2 : 3) : item.kind === "reply" ? 4 : money ? 5 : 6;
+      : item.kind === "mention" ? (item.title === "Direct message" ? 2 : 3) : item.kind === "reply" ? replyTier(item) : money ? 5 : 6;
     const chip = money ?? (item.kind === "due" && item.due_at !== undefined
       ? (item.due_at < now ? `overdue ${span(now - item.due_at)}` : day(item.due_at) === day(now) ? "due today" : day(item.due_at) === day(now + DAY) ? "due tomorrow" : `due ${weekday(item.due_at)}`)
       : item.kind === "invite" && item.due_at !== undefined ? (soon ? `starts in ${span(item.due_at - now)}` : clock(item.due_at))
@@ -525,7 +531,7 @@ export const SOURCES: Record<string, {
         const thread = /[?&]thread_ts=([\d.]+)/.exec(String(match.permalink ?? ""))?.[1];
         return {
         id: `slack:${match.channel?.id}:${match.ts}`, app: "slack", kind: "mention",
-        from: match.username || match.user ? { name: String(match.username || match.user), ...(match.user ? { handle: String(match.user), id: String(match.user) } : {}) } : undefined,
+        from: match.username || match.user ? { name: String(match.username || match.user), ...(match.user ? { id: String(match.user) } : {}) } : undefined,
         title: match.channel?.is_im ? "Direct message" : match.channel?.name ? `#${match.channel.name}` : "Slack",
         snippet: line(String(match.text ?? "").replace(/<@[A-Z0-9]+>/g, "@you")), at: time(match.ts, now), url: match.permalink,
         ref: { channel: String(match.channel?.id), ts: String(match.ts), ...(match.channel?.is_im ? { im: "1" } : {}), ...(thread ? { thread } : {}) },
@@ -573,7 +579,7 @@ export const SOURCES: Record<string, {
           const user = message.user ? String(message.user) : undefined;
           const name = message.user_profile?.real_name || message.user_profile?.display_name || (user && user === item.from?.id ? item.from.name : undefined)
             || (user && user === me ? "You" : message.username) || "Someone";
-          return { from: { name: String(name), ...(user ? { handle: user } : {}), ...(user && user === me ? { you: true } : {}) }, at: time(message.ts, 0),
+          return { from: { name: String(name), ...(user && user === me ? { you: true } : {}) }, at: time(message.ts, 0),
             text: String(message.text ?? "").replace(/<@([A-Z0-9]+)>/g, (_, id) => (id === me ? "@you" : "@someone")).slice(0, 2000), app: "slack", where: item.title, ...(item.url ? { url: item.url } : {}) };
         }),
         files: messages.flatMap((message) => list(message.files).filter((file) => file.name || file.title).map((file): FileRef => ({
