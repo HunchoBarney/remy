@@ -3812,27 +3812,86 @@ test("voice asks how a run is going and hears its last step", async () => {
   }
 });
 
-test("a home at its tier's limit hears which agents are working instead of starting another", async () => {
-  const { say, settle, sent, runs, done, home, ws } = setup({ runs: true, home: "acct_x" }, { RUN_LIMITS: '{"standard":2}' });
+test("requests past the tier's limit wait their turn and start in the order he asked, as places free up", async () => {
+  const { say, settle, sent, runs, models, done, home, ws } = setup({ runs: true, home: "acct_x" }, { RUN_LIMITS: '{"standard":2}' });
+  const steps = (id: string) => sent.filter((message) => message.type === "status" && message.id === id).map(({ state, step, slot }) => [state, step, slot]);
+  const slots = () => Object.fromEntries([...runs().values()].filter((run) => !run.turn.abort.signal.aborted).map((run) => [(run as any).id, run.slot]));
+  const stop = (run: string) => home.webSocketMessage(ws as never, JSON.stringify({ type: "stop", run }));
   try {
     await say("r1", "look for a standing desk on Amazon");
     await say("r2", "book a table at Nopa for 8 tonight");
-    await settle();
+    await settle(() => models.length === 2);
     await say("r3", "find me flights to Tokyo");
+    await say("r4", "summarize the news");
+    await say("r5", "research monitors");
     await settle();
-    assert.equal(runs().size, 2);
-    assert.deepEqual(replies(sent).map((reply) => [reply.id, reply.text]), [["r3", "You've got 2 agents working: the standing desk one and the table one. Stop one and I'll start this."]]);
+    assert.deepEqual([slots(), models.length, replies(sent)], [{ r1: 0, r2: 1, r3: -1, r4: -1, r5: -1 }, 2, []]);
+    assert.deepEqual([steps("r3"), steps("r4"), steps("r5")],
+      [[["queued", "Waiting to start", undefined]], [["queued", "Waiting to start, 1 ahead", undefined]], [["queued", "Waiting to start, 2 ahead", undefined]]]);
+    assert.deepEqual(sent.filter((message) => message.type === "turn").map(({ turn }) => turn.text).slice(2), ["find me flights to Tokyo", "summarize the news", "research monitors"], "his words are in Chat at once");
+
+    await stop("r3");
+    await settle(() => replies(sent).length === 1);
+    assert.match(replies(sent)[0].text, /^Okay, I stopped\.$/);
+    assert.deepEqual([slots(), models.length], [{ r1: 0, r2: 1, r4: -1, r5: -1 }, 2], "stopping one that waits starts nothing");
+    assert.deepEqual(steps("r4").at(-1), ["queued", "Waiting to start", undefined]);
+
+    await stop("r1");
+    await settle(() => models.length === 3);
+    assert.deepEqual(slots(), { r2: 1, r4: 0, r5: -1 });
+    await say("ask", "how's it going?");
+    await settle(() => replies(sent).some(({ id }) => id === "ask"));
+    assert.match(replies(sent).find(({ id }) => id === "ask").text, /waiting to start/);
+    assert.equal(runs().size, 3, "a question about them takes no place");
+    await say("r6", "check the weather in Oslo");
+    await stop("r2");
+    await stop("r4");
+    await settle(() => models.length === 5);
+    assert.deepEqual(Object.keys(slots()), ["r5", "r6"]);
+    assert.deepEqual(Object.values(slots()).sort(), [0, 1]);
   } finally {
     await done();
   }
 });
 
-test("the owner's home runs eight at once, one colour each", async () => {
-  const { say, settle, runs, sent, done } = setup({ runs: true });
+test("a request that waited leaves the question on screen alone when it starts, and its place doesn't block an answer", async () => {
+  const { ctx, say, settle, sent, runs, models, done, home, ws } = setup({ runs: true, home: "acct_x", node: "n1" }, { RUN_LIMITS: '{"standard":1}' });
+  const slots = () => Object.fromEntries([...runs().values()].map((run) => [run.id, run.slot]));
+  const state = () => home as unknown as { pendingConfirm?: { id: string }; pendingRecipient?: object };
+  ctx.getWebSockets = () => [ws];
+  try {
+    await say("r1", "look for a standing desk on Amazon");
+    await settle(() => models.length === 1);
+    const which = state().pendingRecipient = { node: "n1", at: Date.now() - 1, request: "text Alex hello", question: "Which one: Alex Kim or Alex Rivera?", args: { text: "hello" } };
+    (home as unknown as { ask(ws: unknown, ask: unknown): void }).ask(ws, { prompt: "Delete Lunch?", app: "Google Calendar", action: { tool: "REMY_DELETE_EVENT", arguments: { id: "e1" } }, receipt: { app: "Google Calendar", text: "Lunch" } });
+    const card = state().pendingConfirm!.id;
+    await say("r2", "find me flights to Tokyo", "typed");
+    await settle();
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop", run: "r1" }));
+    await settle(() => models.length === 2);
+    assert.equal(runs().get("r2")!.slot, 0);
+    assert.equal(state().pendingConfirm?.id, card);
+    assert.equal(state().pendingRecipient, which, "he can still say which Alex");
+    assert.equal(sent.some(({ type }) => type === "confirm.cleared"), false);
+    await say("which", "Alex Kim", "typed");
+    const asked = () => sent.find(({ type }) => type === "call");
+    await settle(asked);
+    assert.deepEqual([asked().tool, asked().args.chat], ["messages_send", "Alex Kim"]);
+    assert.deepEqual([replies(sent).map(({ id }) => id), Object.keys(slots())], [["r1"], ["r2", "which"]], "he isn't told that every place is taken");
+    assert.equal(state().pendingConfirm, undefined);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: asked().id, ok: false, error: "Messages is closed" }));
+  } finally {
+    await done();
+  }
+});
+
+test("the owner's home runs eight at once, one colour each, and the ninth waits", async () => {
+  const { say, settle, runs, sent, models, done } = setup({ runs: true });
   try {
     for (let i = 1; i <= 9; i++) await say(`r${i}`, `research topic number ${i}`);
-    await settle(() => runs().size === 8 && replies(sent).length === 1);
-    assert.deepEqual([...runs().values()].map((run) => run.slot), [0, 1, 2, 3, 4, 5, 6, 7]);
+    await settle(() => models.length === 8);
+    assert.deepEqual([...runs().values()].map((run) => run.slot), [0, 1, 2, 3, 4, 5, 6, 7, -1]);
+    assert.deepEqual([models.length, replies(sent)], [8, []]);
   } finally {
     await done();
   }
