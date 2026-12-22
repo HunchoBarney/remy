@@ -6,7 +6,7 @@ import { cpus, totalmem } from "node:os";
 import { Codex } from "./codex.ts";
 import { replace } from "./journal.ts";
 import { Runner } from "./runner.ts";
-import { readSignIn } from "./sign-in.ts";
+import { knows, readSignIn } from "./sign-in.ts";
 
 const GATEWAY = "http://gateway:8080";
 const SIGN_IN = "/secrets/sign-in.json";
@@ -34,7 +34,7 @@ const runner = new Runner({
       self: { uid: 10_002, gid: 10_002 },
     }),
   },
-  link: { url: `${brain.replace(/^http/, "ws")}/v1/runner`, online, token: () => { const { runner, secret } = readSignIn(SIGN_IN); return `${runner}.${secret}`; } },
+  link: { url: `${brain.replace(/^http/, "ws")}/v1/runner`, online, removed: async () => (await knows(readSignIn(SIGN_IN))) === 401, token: () => { const { runner, secret } = readSignIn(SIGN_IN); return `${runner}.${secret}`; } },
   ...(core && { core: { engine: "codex" } }),
   remote: (spec) => `${GATEWAY}/git/${spec.runId}/${spec.repo}.git`,
   // Seen only by the git that fetches and pushes, so a run can't use the gateway's Git itself.

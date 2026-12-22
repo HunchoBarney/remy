@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { TurnMode, TurnOutcome } from "../protocol.ts";
+import type { Seen } from "./pulls.ts";
 import type { SavedSetup } from "./setup.ts";
 
 export interface Task {
@@ -16,6 +17,8 @@ export interface Task {
   readonly title: string;
   readonly createdAt: string;
   readonly commandId?: string;
+  /** Its worktree is there. */
+  readonly ready?: boolean;
   /** The engine knows its thread. Until then nothing has run in its worktree. */
   readonly launched: boolean;
   readonly updatedAt: string;
@@ -27,8 +30,39 @@ export interface Task {
   readonly effort?: string;
   readonly outcome?: TurnOutcome;
   readonly lfs?: boolean;
+  /** Its folder still needs the project's packages. */
+  readonly installs?: boolean;
+  /** His uncommitted work that was put into its folder, as a tree. */
+  readonly copied?: string;
   /** Where its branch was when its folder was removed. */
   readonly tip?: string;
+  /** Its pull request is being watched. */
+  readonly watching?: { readonly autoFix: boolean; readonly pullRequest?: Seen };
+  /** Messages the engine doesn't have yet, in order. One a turn has begun with is `turnId`'s, and first. */
+  readonly queue?: readonly Queued[];
+}
+
+export interface Queued {
+  readonly turnId: string;
+  readonly text: string;
+}
+
+/** An agent that a task's agent started. */
+export interface Child {
+  readonly taskId: string;
+  readonly parentThreadId: string;
+  readonly title: string;
+  readonly status: "queued" | "running" | "waiting" | "completed" | "failed" | "stopped";
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** One run of a task's tests. */
+export interface Check {
+  readonly runId: string;
+  readonly threadId: string;
+  /** How it ended, as it was told. */
+  readonly ended?: Record<string, unknown>;
 }
 
 interface Command {
@@ -41,6 +75,9 @@ interface Saved {
   setups: Record<string, SavedSetup>;
   tasks: Record<string, Task>;
   commands: Record<string, Command>;
+  children?: Record<string, Child>;
+  /** By run, oldest first. */
+  checks?: Record<string, Check>;
 }
 
 const KEPT_COMMANDS = 1_000;
@@ -99,10 +136,38 @@ export class State {
     this.write();
   }
 
-  dropTask(threadId: string) {
-    const commandId = this.saved.tasks[threadId]?.commandId;
+  dropTask(threadId: string, receipt = true) {
+    const task = this.saved.tasks[threadId];
+    if (receipt && task?.commandId !== undefined) this.saved.commands[task.commandId] = { at: Date.now(), result: { turnId: task.firstTurnId, threadId } };
     delete this.saved.tasks[threadId];
-    if (commandId !== undefined) delete this.saved.commands[commandId];
+    for (const { runId } of this.checks) if (this.saved.checks![runId]!.threadId === threadId) delete this.saved.checks![runId];
+    for (const [id, child] of Object.entries(this.saved.children ?? {})) if (child.taskId === threadId) delete this.saved.children![id];
+    if (!receipt && task?.commandId !== undefined) delete this.saved.commands[task.commandId];
+    this.write();
+  }
+
+  child(threadId: string): Child | undefined {
+    return this.saved.children?.[threadId];
+  }
+
+  children(taskId: string): Array<readonly [string, Child]> {
+    return Object.entries(this.saved.children ?? {}).filter(([, child]) => child.taskId === taskId);
+  }
+
+  saveChild(threadId: string, child: Child) {
+    (this.saved.children ??= {})[threadId] = child;
+    this.write();
+  }
+
+  get checks(): Check[] {
+    return Object.values(this.saved.checks ?? {});
+  }
+
+  saveCheck(check: Check) {
+    const checks = (this.saved.checks ??= {});
+    checks[check.runId] = check;
+    // As many as there are commands that can be repeated.
+    for (const runId of Object.keys(checks).slice(0, -KEPT_COMMANDS)) delete checks[runId];
     this.write();
   }
 

@@ -203,7 +203,7 @@ export function OfflineNotice() {
           <div className="mx-5 mb-2 flex items-center gap-3 rounded-xl bg-muted px-3.5 py-2.5 text-[12.5px]">
             <WifiOff className="size-4 shrink-0 text-muted-foreground" />
             <p className="min-w-0 flex-1"><span role="status" className="font-medium">Can't reach Remy's servers</span> <span className="tabular text-muted-foreground">· {retrying(retryAt, now)}</span></p>
-            <Button size="xs" variant="outline" className="rounded-full" onClick={() => client.start()}>Try again</Button>
+            <Button size="xs" variant="outline" className="rounded-full" onClick={() => client.reconnect()}>Try again</Button>
           </div>
         </motion.div>
       )}

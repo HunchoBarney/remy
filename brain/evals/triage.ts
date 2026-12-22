@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { sha256 } from "../src/homes.ts";
 import { type Budget, keysClient } from "../src/keys.ts";
-import { JUDGE_BATCH, type Judged, judgeInput, judgeMail, settle } from "../src/mail-judge.ts";
+import { type Answer, JUDGE_BATCH, type Judged, judgeInput, judgeMail, keepable, settle } from "../src/mail-judge.ts";
 import { triage, type TriageMail } from "../src/triage.ts";
 
 /**
@@ -26,7 +26,7 @@ export function score(cases: Case[], judged: Record<string, Judged> = {}, header
   for (const test of cases) {
     const mail = mailOf(test, headers);
     const first = triage(mail);
-    const found = settle(first, judged[test.id], mail.at);
+    const found = settle(first, judged[test.id]);
     const wrong: string[] = [];
     if (test.matters === "must") { count.needed++; if (found.matters) count.needed_shown++; else wrong.push("missed"); }
     if (test.matters === "no") { count.noise++; if (found.matters) { count.noise_shown++; wrong.push("noise shown"); } }
@@ -75,7 +75,9 @@ if (process.argv[1]?.endsWith("evals/triage.ts")) {
   } else {
     const asked = flag("live") ? await live(cases, !flag("no-headers")) : undefined;
     if (asked) console.log(JSON.stringify(asked.cost));
-    const { count, misses } = score(cases, asked?.judged ?? (judgedFile ? JSON.parse(readFileSync(judgedFile, "utf8")) : {}), !flag("no-headers"));
+    const stored = judgedFile ? JSON.parse(readFileSync(judgedFile, "utf8")) as Record<string, Answer> : {};
+    const kept = Object.fromEntries(cases.flatMap((test) => stored[test.id] ? [[test.id, keepable(stored[test.id]!, mailOf(test))]] : []));
+    const { count, misses } = score(cases, asked?.judged ?? kept, !flag("no-headers"));
     if (flag("misses")) console.log(misses.join("\n"));
     console.log(JSON.stringify(count));
   }

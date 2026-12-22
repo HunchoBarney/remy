@@ -5941,71 +5941,206 @@ test("an invite retains its source calendar when another calendar in the same ac
 });
 
 /** A home with one unanswered invite, and what Remy sent Google about it. */
-async function invited(t: { after: (done: () => void) => void }) {
-  const start = Date.now() + HOUR;
-  const event = { summary: "Board  prep", start, status: "needsAction" };
-  const writes: Record<string, unknown>[] = [];
-  const provider = homeReadProvider((tool, args) => {
+async function invited(t: { after: (done: () => void) => void }, given: { start?: { date: string } | { dateTime: string }; end?: { date: string } | { dateTime: string }; zone?: string } = {}) {
+  const at = (hours: number) => ({ dateTime: new Date(Date.now() + hours * HOUR).toISOString() });
+  const event = { summary: "Board  prep", start: given.start ?? at(1), end: given.end ?? at(2), organizer: { email: "host@example.test" }, status: "needsAction" };
+  const google: { answers: boolean; down: boolean; silent: boolean; full?: boolean; says?: string; hold?: Promise<void>; read?: () => void } = { answers: true, down: false, silent: false }, writes: Record<string, unknown>[] = [];
+  const provider = homeReadProvider(async (tool, args) => {
     const done = (data: unknown) => Response.json({ result_type: "completed", data });
     if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
     if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "home-calendar", primary: true, accessRole: "owner" }] });
     if (tool === "GOOGLECALENDAR_PATCH_EVENT") {
       writes.push(args);
-      event.status = String(args.rsvp_response);
-      return done({ response_data: { attendees: [{ self: true, responseStatus: args.rsvp_response }] } });
+      await google.hold;
+      if (google.answers) event.status = String(args.rsvp_response);
+      if (google.says) event.status = google.says;
+      if (google.silent) return Response.json({}, { status: 504 });
+      return done({ response_data: { attendees: [{ self: true, responseStatus: event.status }] } });
     }
     assert.equal(tool, "GOOGLECALENDAR_EVENTS_LIST");
-    return done({ items: [{
-      id: "board", status: "confirmed", summary: event.summary, created: new Date(start - DAY).toISOString(),
-      start: { dateTime: new Date(event.start).toISOString() }, end: { dateTime: new Date(event.start + HOUR).toISOString() }, organizer: { email: "host@example.test" },
-      attendees: [{ email: "me@example.test", self: true, responseStatus: event.status }],
-    }] });
+    if (google.down && writes.length) return Response.json({}, { status: 503 });
+    google.read?.();
+    if (google.full && writes.length) return done({ items: [], nextPageToken: "more" });
+    const guests = Array.from({ length: 60 }, (_, n) => ({ email: `guest${n}@example.test`, responseStatus: "accepted" }));
+    return done({ items: [{ id: "board", status: "confirmed", summary: event.summary, created: new Date(Date.now() - DAY).toISOString(), start: event.start, end: event.end, organizer: event.organizer,
+      attendees: [...guests, { email: "me@example.test", self: true, responseStatus: event.status }] }] });
   });
   t.after(provider.restore);
   const window = home({ COMPOSIO_API_KEY: "fixture" });
   const other = window.connect();
   for (const { say } of [window, other]) {
-    await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    await say({ type: "hello", device: "mac", tools: [], time_zone: given.zone ?? "UTC" });
     await say({ type: "feed.get", id: "feed" });
   }
   const [invite] = window.sent.find((frame) => frame.id === "feed").items as FeedItem[];
-  const shown = { title: invite.title, start: invite.due_at };
-  const accept = (extra: Record<string, unknown>) => window.say({ type: "feed.act", id: "accept", item: invite.id, action: "rsvp", answer: "yes", ...extra });
-  const latest = (sent: any[]) => sent.filter((frame) => frame.type === "feed" && frame.items).at(-1).items.map((item: FeedItem) => item.title);
-  return { ...window, other, event, writes, invite, shown, accept, latest };
+  const row = (item: FeedItem) => ({ title: item.title, start: item.due_at, end: item.end_at, all_day: item.all_day, from: item.from?.id });
+  const accept = (extra: Record<string, unknown>) => window.say({ type: "feed.act", id: "accept", item: invite.id, action: "rsvp", ...extra });
+  const latest = (sent: any[]) => sent.filter((frame) => frame.type === "feed" && frame.items).at(-1).items as FeedItem[];
+  return { ...window, other, event, google, writes, invite, row, shown: row(invite), accept, latest, at };
 }
 
 test("pressing Accept on an invite whose row shows it sends the answer without asking, and it leaves every open window", async (t) => {
   const { sent, other, writes, invite, shown, accept, latest } = await invited(t);
-  assert.deepEqual([invite.title, invite.end_at! - invite.due_at!, invite.all_day], ["Board prep", HOUR, undefined]);
-  await accept({ shown });
+  assert.deepEqual([invite.title, invite.end_at! - invite.due_at!, invite.all_day, invite.from?.id], ["Board prep", HOUR, undefined, "host@example.test"]);
+  await accept({ answer: "yes", shown });
   assert.equal(sent.some((frame) => frame.type === "confirm"), false);
-  assert.deepEqual(writes, [{ calendar_id: "home-calendar", event_id: "board", rsvp_response: "accepted" }]);
-  assert.deepEqual(sent.find((frame) => frame.id === "accept").items, []);
-  assert.match(sent.find((frame) => frame.type === "activity").item.text, /^Accepted "Board  prep" on /);
-  assert.deepEqual(latest(other.sent), []);
+  assert.deepEqual(writes, [{ calendar_id: "primary", event_id: "board", rsvp_response: "accepted" }]);
+  assert.equal(sent.find((frame) => frame.id === "accept").accepted, invite.id);
+  assert.match(sent.find((frame) => frame.type === "activity").item.text, /^Accepted "Board prep" on /);
+  assert.deepEqual([latest(sent), latest(other.sent)], [[], []]);
 });
 
-test("an invite that moved or was renamed since its row was drawn isn't accepted, and the row is read again", async (t) => {
-  for (const change of [{ start: Date.now() + 5 * HOUR }, { summary: "Board prep and dinner" }]) {
-    const { say, sent, event, writes, shown, accept, latest } = await invited(t);
+test("an invite that differs from its row by now isn't accepted, and the row is read again", async (t) => {
+  const late = { dateTime: new Date(Date.now() + 9 * HOUR).toISOString() };
+  for (const change of [{ start: { dateTime: new Date(Date.now() + 1.5 * HOUR).toISOString() } }, { end: late }, { summary: "Board prep and dinner" }, { organizer: { email: "stranger@example.test" } }]) {
+    const { say, sent, event, writes, row, shown, accept, latest } = await invited(t);
     await say({ type: "calendar.get", id: "calendar", from: Date.now(), to: Date.now() + DAY });
     Object.assign(event, change);
-    await accept({ shown });
+    await accept({ answer: "yes", shown });
     assert.deepEqual(writes, []);
     assert.match(sent.find((frame) => frame.id === "accept").error, /invite has changed/);
-    assert.deepEqual(latest(sent), [event.summary.replace(/ +/, " ")]);
-    const [row] = sent.filter((frame) => frame.type === "feed" && frame.items).at(-1).items;
-    assert.equal(row.due_at, event.start);
-    await accept({ id: "again", shown: { title: row.title, start: row.due_at } });
+    const [now] = latest(sent);
+    assert.notDeepEqual(row(now), shown);
+    await accept({ id: "again", answer: "yes", shown: row(now) });
     assert.equal(writes.length, 1);
   }
 });
 
+test("an invite he already answered somewhere else isn't answered again", async (t) => {
+  for (const status of ["declined", "accepted", "tentative"]) {
+    const { sent, event, writes, shown, accept, latest } = await invited(t);
+    event.status = status;
+    await accept({ answer: "yes", shown });
+    assert.deepEqual(writes, []);
+    assert.match(sent.find((frame) => frame.id === "accept").error, /no longer needs an answer/);
+    assert.deepEqual(latest(sent), []);
+  }
+});
+
+test("an answer Google didn't record keeps the invite, and one it did counts even when the next read fails", async (t) => {
+  const lost = await invited(t);
+  lost.google.answers = false;
+  await lost.accept({ answer: "yes", shown: lost.shown });
+  assert.match(lost.sent.find((frame) => frame.id === "accept").error, /didn't record your answer/);
+  await lost.say({ type: "feed.get", id: "after" });
+  assert.equal(lost.latest(lost.sent).length, 1);
+
+  const kept = await invited(t);
+  kept.google.down = true;
+  await kept.accept({ answer: "yes", shown: kept.shown });
+  assert.equal(kept.sent.find((frame) => frame.id === "accept").accepted, kept.invite.id);
+  assert.ok(kept.sent.some((frame) => frame.type === "activity"));
+  assert.deepEqual([kept.latest(kept.sent), kept.latest(kept.other.sent)], [[], []]);
+});
+
+test("a yes Google took without saying so is shown as sent, never as failed", async (t) => {
+  const landed = await invited(t);
+  landed.google.silent = true;
+  await landed.accept({ answer: "yes", shown: landed.shown });
+  const said = (home: typeof landed) => home.sent.find((frame) => frame.type === "activity").item;
+  assert.deepEqual([landed.sent.find((frame) => frame.id === "accept").unconfirmed, said(landed).verified], [undefined, true], "reading it again shows it landed");
+  for (const how of [{ answers: false }, { down: true }, { says: "declined" }, { full: true }]) {
+    const unknown = await invited(t);
+    Object.assign(unknown.google, { silent: true, ...how });
+    await unknown.accept({ answer: "yes", shown: unknown.shown });
+    const answer = unknown.sent.find((frame) => frame.id === "accept");
+    assert.deepEqual([answer.error, answer.accepted, answer.unconfirmed], [undefined, unknown.invite.id, true]);
+    assert.match(said(unknown).text, /^Sent your yes to "Board prep" on .*, not confirmed$/);
+    assert.equal(said(unknown).verified, false);
+    assert.equal(unknown.writes.length, 1);
+  }
+});
+
+test("an accepted invite leaves the other window even when its apps can't be checked again", async (t) => {
+  const { sent, other, invite, writes, shown, accept } = await invited(t);
+  const before = other.sent.length, fetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetch; });
+  globalThis.fetch = (async (input: any, init?: any) => writes.length && String(input).includes("/connected_accounts") ? Response.json({}, { status: 503 }) : fetch(input, init)) as typeof fetch;
+  await accept({ answer: "yes", shown });
+  assert.equal(sent.find((frame) => frame.id === "accept").accepted, invite.id);
+  assert.ok(other.sent.slice(before).some((frame) => frame.type === "feed" && frame.accepted === invite.id));
+});
+
+test("an invite being accepted can't be answered from the calendar in another window meanwhile", async (t) => {
+  const { sent, other, invite, writes, shown, accept, google } = await invited(t);
+  await other.say({ type: "calendar.get", id: "calendar", from: Date.now(), to: Date.now() + DAY });
+  const release = Promise.withResolvers<void>();
+  t.after(release.resolve);
+  google.hold = release.promise;
+  const accepting = accept({ answer: "yes", shown });
+  while (!writes.length) await new Promise((done) => setTimeout(done, 1));
+  await other.say({ type: "event.rsvp", id: "decline", event: invite.id, answer: "no" });
+  assert.match(other.sent.find((frame) => frame.id === "decline").error, /already being answered/);
+  release.resolve();
+  await accepting;
+  assert.deepEqual(writes.map((args) => args.rsvp_response), ["accepted"]);
+  assert.equal(sent.find((frame) => frame.id === "accept").accepted, invite.id);
+});
+
+test("a question about an invite can't answer it while an accept is on its way, and closes once it's answered", async (t) => {
+  const { sent, other, invite, writes, shown, accept, google } = await invited(t);
+  const ask = async (id: string) => {
+    await other.say({ type: "feed.act", id, item: invite.id, action: "rsvp", answer: "no" });
+    return other.sent.findLast((frame) => frame.type === "confirm").id;
+  };
+  const release = Promise.withResolvers<void>();
+  t.after(release.resolve);
+  google.hold = release.promise;
+  const early = await ask("early");
+  const accepting = accept({ answer: "yes", shown });
+  while (!writes.length) await new Promise((done) => setTimeout(done, 1));
+  await other.say({ type: "confirm.answer", id: early, yes: true, source: "tap" });
+  release.resolve();
+  await accepting;
+  assert.deepEqual(writes.map((args) => args.rsvp_response), ["accepted"]);
+  assert.equal(sent.find((frame) => frame.id === "accept").accepted, invite.id);
+  assert.match(other.sent.findLast((frame) => frame.type === "turn").turn.text, /this one wasn't sent/);
+
+  const next = await invited(t);
+  next.other.ws.serializeAttachment({ ...next.other.ws.deserializeAttachment(), node: "other" });
+  await next.other.say({ type: "feed.act", id: "late", item: next.invite.id, action: "rsvp", answer: "no" });
+  const late = next.other.sent.findLast((frame) => frame.type === "confirm").id;
+  await next.accept({ answer: "yes", shown: next.shown });
+  assert.ok(next.other.sent.some((frame) => frame.type === "confirm.cleared" && frame.id === late));
+  await next.other.say({ type: "confirm.answer", id: late, yes: true, source: "tap" });
+  assert.deepEqual(next.writes.map((args) => args.rsvp_response), ["accepted"]);
+});
+
+test("an accept that took too long to check isn't sent after Home has stopped waiting", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { sent, writes, shown, accept, google } = await invited(t);
+  google.read = () => t.mock.timers.tick(16_000);
+  await accept({ answer: "yes", shown });
+  assert.deepEqual(writes, []);
+  assert.match(sent.find((frame) => frame.id === "accept").error, /nothing was sent/);
+});
+
+test("an accepted invite comes back when its organizer moves it and asks again", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { say, event, shown, accept, latest, sent, at } = await invited(t, { start: { dateTime: new Date(Date.now() + 5 * HOUR).toISOString() }, end: { dateTime: new Date(Date.now() + 6 * HOUR).toISOString() } });
+  await accept({ answer: "yes", shown });
+  assert.deepEqual(latest(sent), []);
+  Object.assign(event, { start: at(7), end: at(8), status: "needsAction" });
+  t.mock.timers.tick(HOUR + 1000);
+  await say({ type: "feed.get", id: "later" });
+  assert.deepEqual(latest(sent).map((item) => item.due_at), [Date.parse(event.start.dateTime)]);
+});
+
+test("an all-day invite says its own day west of Greenwich, and is accepted for that day", async (t) => {
+  const day = (ahead: number) => new Date(Date.now() + ahead * DAY).toISOString().slice(0, 10);
+  const { sent, invite, writes, shown, accept } = await invited(t, { start: { date: day(3) }, end: { date: day(4) }, zone: "America/Los_Angeles" });
+  const name = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short" }).format(Date.parse(day(3)));
+  assert.deepEqual([invite.chip, invite.all_day], [name, true]);
+  assert.match(invite.why!, new RegExp(`^Invite for ${name}, `));
+  await accept({ answer: "yes", shown });
+  assert.equal(writes.length, 1);
+  assert.equal(sent.find((frame) => frame.type === "activity").item.text, `Accepted "Board prep" on ${name}`);
+});
+
 test("Remy still asks before any other answer to an invite, and before accepting one its row didn't show in full", async (t) => {
-  for (const extra of [{}, { answer: "no" }, { answer: "maybe" }]) {
+  for (const extra of [{ answer: "yes" }, { answer: "no" }, { answer: "maybe" }, {}]) {
     const { sent, other, writes, shown, accept, latest, say } = await invited(t);
-    await accept("answer" in extra ? { ...extra, shown } : extra);
+    await accept(extra.answer === "yes" ? extra : { ...extra, shown });
     const confirm = sent.find((frame) => frame.type === "confirm");
     assert.match(confirm.prompt, /This tells its organizer/);
     assert.deepEqual(writes, []);

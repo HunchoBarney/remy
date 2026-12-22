@@ -7,6 +7,7 @@ import {
   codexFrames,
   codexPids,
   descendants,
+  fixtures,
   isAlive,
   makeScratch,
   removeScratch,
@@ -51,6 +52,63 @@ const assertAllGone = async (pids) => {
 };
 
 const lineIndex = (helper, predicate) => helper.lines.findIndex(predicate);
+
+test("a Codex that starts slowly is waited for, when it opens and after signing out", { timeout: 120_000 }, async () => {
+  const run = scratch();
+  const helper = start(run, { env: { FAKE_CODEX_START_MS: "4000" } });
+  assert.deepEqual((await greet(helper)).auth, { state: "connected", account: "replay@example.invalid" });
+  assert.deepEqual(await helper.ok("auth.disconnect", {}, 60_000), { state: "signedOut" });
+  assert.deepEqual(helper.events("auth").map(({ params }) => params.state).filter((state) => state === "unavailable"), []);
+});
+
+test("a question that is declined lets the turn go on", { timeout: 120_000 }, async () => {
+  const run = scratch();
+  const helper = start(run, { env: { FAKE_CODEX_SCENARIOS: "plan_questions" } });
+  await greet(helper);
+  const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: "Ask me.", mode: "readOnly" }, 60_000);
+  const { params } = await helper.event("turn.approval", (event) => event.turnId === turnId, 60_000);
+  assert.deepEqual([params.kind, "questions" in params], ["question", false]);
+  assert.deepEqual(await helper.ok("turn.answer", { turnId, approvalId: params.approvalId, allow: false }), { accepted: true });
+  assert.equal((await helper.event("turn.finished", (event) => event.turnId === turnId, 60_000)).params.outcome, "completed");
+});
+
+describe("an answer as it is written", { timeout: 120_000 }, () => {
+  test("arrives in parts while Codex writes it, and whole at the end", async () => {
+    const run = scratch();
+    const helper = start(run, { env: { FAKE_CODEX_SCENARIOS: "command_output_streaming", FAKE_CODEX_DELTA_MS: "150" } });
+    await greet(helper);
+    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: "x", mode: "readOnly" }, 60_000);
+    await helper.event("turn.finished", (event) => event.turnId === turnId, 60_000);
+    const parts = helper.events("turn.delta", turnId).map(({ params }) => params.text);
+    assert.equal(parts.join(""), "I’ll run the command in the foreground and wait for it to finish.command output fixture complete");
+    assert.ok(parts.length >= 5, `came in ${parts.length} parts`);
+    assert.ok(parts[0].length < 40, "the first part didn't wait for the sentence");
+  });
+
+  test("an answer Codex begins again after losing its connection replaces its draft", async () => {
+    const run = scratch();
+    const recorded = readFileSync(join(fixtures, "command_output_streaming", "codex_transcript.ndjson"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    const at = recorded.findIndex(({ frame }) => frame?.method === "item/started" && frame.params.item.phase === "final_answer");
+    const { item, threadId, turnId: codexTurn } = recorded[at].frame.params;
+    const draft = recorded.slice(at, at + 4).map((entry) => JSON.parse(JSON.stringify(entry).replaceAll(item.id, "msg_draft")));
+    const lost = { type: "emit_inbound", label: "error", frame: { method: "error", params: { threadId, turnId: codexTurn, willRetry: true, error: { message: "Reconnecting... 1/5", codexErrorInfo: null, additionalDetails: null } } } };
+    const folder = join(run.root, "fixtures");
+    mkdirSync(join(folder, "retried"), { recursive: true });
+    writeFileSync(join(folder, "retried", "codex_transcript.ndjson"), [...recorded.slice(0, at), ...draft, lost, ...recorded.slice(at)].map((entry) => JSON.stringify(entry)).join("\n"));
+
+    const helper = start(run, { env: { FAKE_CODEX_FIXTURES: folder, FAKE_CODEX_SCENARIOS: "retried", FAKE_CODEX_DELTA_MS: "300" } });
+    await greet(helper);
+    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: "x", mode: "readOnly" }, 60_000);
+    await helper.event("turn.finished", (event) => event.turnId === turnId, 60_000);
+    const shown = new Map();
+    for (const { event, params } of helper.lines) {
+      if (event === "turn.delta") shown.set(params.id, (shown.get(params.id) ?? "") + params.text);
+      if (event === "turn.correction") shown.set(params.id, params.text);
+    }
+    assert.equal(helper.events("turn.correction", turnId).length, 1);
+    assert.deepEqual([...shown.values()], ["I’ll run the command in the foreground and wait for it to finish.", "", "command output fixture complete"]);
+  });
+});
 
 describe("a Swift session against the real T3 server and replayed Codex", { timeout: 240_000 }, () => {
   let run;
@@ -456,7 +514,8 @@ describe("Git in a working copy", { timeout: 240_000 }, () => {
     assert.equal(run.ran(), false);
     assertEngineGit(run, join(run.base, "bin"));
     assert.deepEqual(helper.events("turn.diff"), []);
-    git(join(run.workspace, "again"), "status", "--porcelain");
+    // Not status, which only runs it for files written in the same second as Git's index.
+    git(join(run.workspace, "again"), "diff");
     assert.equal(run.ran(), true, "a plain Git runs it");
   });
 

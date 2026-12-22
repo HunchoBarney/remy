@@ -609,11 +609,13 @@ export class MockBrain implements Bridge {
     this.emit({ type: "feed", items: [] }, 0)
   }
 
+  private retries = 0
+
   /** The Mac's reconnect loop while Remy's servers are out of reach: 10 s, then 20 s, then every 30 s. */
-  private retryLoop(delay = 10_000) {
-    if (this.mode !== "offline") return
+  private retryLoop(delay = 10_000, loop = ++this.retries) {
+    if (this.mode !== "offline" || loop !== this.retries) return
     this.emit({ type: "connection", state: "connecting", retry_at: Date.now() + delay }, 0)
-    this.later(() => this.retryLoop(Math.min(delay * 2, 30_000)), delay)
+    this.later(() => this.retryLoop(Math.min(delay * 2, 30_000), loop), delay)
   }
 
   /** The brain's devices push when a device connects or drops: flips the PC. */
@@ -765,6 +767,11 @@ export class MockBrain implements Bridge {
     }
     const d = this.data
     switch (message.type) {
+      case "reconnect":
+        if (this.mode !== "offline") return this.emit({ type: "connection", state: "online" }, 220)
+        this.retries++
+        this.emit({ type: "connection", state: "connecting", retry_at: Date.now() }, 0)
+        return this.later(() => this.retryLoop(1_000), 700)
       case "hello":
         if (this.mode === "offline") {
           this.later(() => this.retryLoop(), 300)
@@ -1192,6 +1199,7 @@ export class MockBrain implements Bridge {
         if (item && message.action === "rsvp" && message.shown) {
           this.hidden.add(item.id)
           this.addActivity({ id: `a-${item.id}`, at: clock(), app: "googlecalendar", text: `Accepted "${item.title}"`, undoable: false, verified: true })
+          return this.emit({ type: "feed", id: message.id, accepted: item.id }, 220)
         } else if (item && message.action === "rsvp") {
           const confirm: Confirm = { id: `c-${item.id}`, prompt: `Tell ${item.from?.name ?? "them"} you'll attend “Quarterly planning”?`, app: "Google Calendar", kind: "send", expires_at: clock() + 5 * MIN }
           d.confirms.push(confirm)
