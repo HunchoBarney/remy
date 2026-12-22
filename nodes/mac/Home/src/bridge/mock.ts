@@ -246,7 +246,7 @@ function seed(now: number, mode: MockMode = "live") {
     { id: "gmail:18f2a", app: "gmail", kind: "reply", from: { name: "Alex Chen" }, title: "Re: Friday design sync", snippet: "Does 3 pm work for you? I can book the big room.", at: now - 3 * HOUR, url: "https://mail.google.com", draft: "3 pm Friday works. Book the big room and I'll be there." },
     { id: "gmail:18f19", app: "gmail", kind: "reply", from: { name: "Dana Whitfield" }, title: "Lease renewal for 2026", snippet: "Attached is the renewal. Please sign by Monday so I can file it.", at: now - 26 * HOUR, due_at: now + 5 * 24 * HOUR, url: "https://mail.google.com", draft: "Thanks Dana, I'll sign it this weekend and send it back Sunday." },
     { id: "github:remy#41", app: "github", kind: "review", from: { name: "maya-dev" }, title: "Per-user homes and billing #41", snippet: "Review requested", at: now - 2 * HOUR, url: "https://github.com", why: "You're the only reviewer requested" },
-    { id: "googlecalendar:qp", app: "googlecalendar", kind: "invite", from: { name: "Sam Lee" }, title: "Quarterly planning", at: now - 5 * HOUR, due_at: at(10, 0, 2), end_at: at(11, 30, 2) },
+    { id: "googlecalendar:qp", app: "googlecalendar", kind: "invite", from: { name: "Sam Lee" }, title: "Quarterly planning · Thu 10:00 AM", snippet: "You haven't replied", at: now - 5 * HOUR },
     { id: "linear:REM-212", app: "linear", kind: "due", title: "REM-212 Ship the Home window prototype", snippet: "In progress · High", at: now - 24 * HOUR, due_at: now + 6 * HOUR, url: "https://linear.app" },
   ]
 
@@ -1189,10 +1189,7 @@ export class MockBrain implements Bridge {
           d.confirms.push(confirm)
           this.emit({ type: "confirm", ...confirm }, 1100)
         }
-        if (item && message.action === "rsvp" && message.shown) {
-          this.hidden.add(item.id)
-          this.addActivity({ id: `a-${item.id}`, at: clock(), app: "googlecalendar", text: `Accepted "${item.title}"`, undoable: false, verified: true })
-        } else if (item && message.action === "rsvp") {
+        if (item && message.action === "rsvp") {
           const confirm: Confirm = { id: `c-${item.id}`, prompt: `Tell ${item.from?.name ?? "them"} you'll attend “Quarterly planning”?`, app: "Google Calendar", kind: "send", expires_at: clock() + 5 * MIN }
           d.confirms.push(confirm)
           this.emit({ type: "confirm", ...confirm }, 500)
