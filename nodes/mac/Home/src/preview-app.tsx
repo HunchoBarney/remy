@@ -3,7 +3,7 @@ import { MotionConfig } from "motion/react"
 import { RemyClient } from "@/bridge/client"
 import { MockBrain, scanScenes, type MockMode } from "@/bridge/mock"
 import { withBotFixtures } from "@/bridge/mock-bots"
-import { withContactFixtures } from "@/bridge/mock-contacts"
+import { contactScenes, withContactFixtures } from "@/bridge/mock-contacts"
 import { mailScenes, mockMailOffers } from "@/bridge/mock-mail"
 import { phoneScenes, withPhoneFixtures } from "@/bridge/mock-phone"
 import { RemyProvider } from "@/state"
@@ -53,7 +53,7 @@ function TodayPreview() {
     else setClockHour(hour === "now" ? null : Number(hour))
     mock.setMode(mode, mail, scan)
     const scene = params.get("contacts")
-    const contacts = withContactFixtures(mock, scene === "denied" || scene === "unavailable" ? scene : mode === "worst" ? "long" : mode === "empty" ? "empty" : "default")
+    const contacts = withContactFixtures(mock, contactScenes.find(id => id === scene) ?? (mode === "worst" ? "long" : mode === "empty" ? "empty" : "default"))
     return new RemyClient(withPhoneFixtures(withBotFixtures(contacts, mode === "empty", params.get("schedules") !== "off"), phone, () => mock.failWrites))
   }, [epoch])
   const changeHour = (next: string) => {
