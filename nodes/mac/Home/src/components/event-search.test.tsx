@@ -239,6 +239,18 @@ it("drops an account's cached events as soon as the search says it can't use it,
   expect(titles()).toEqual(["Dinner"])
 })
 
+it("keeps an account that has to sign in again hidden once the account list is out of date", () => {
+  const { type, press, titles, apps, client, push } = mount({ events: [held("Dinner", 1)], calendars: [family] })
+  type("dinner", 100)
+  press("Dinner")
+  act(() => client.loadApps())
+  apps([{ ...work, status: "needs_auth" }])
+  push({ type: "connection", state: "offline" })
+  type("dinne")
+  expect(titles()).toEqual(["Couldn’t search Calendar"])
+  expect(document.querySelector("[role=dialog]")?.textContent ?? "").not.toContain("Dinner")
+})
+
 it("reads today's calendar again when he searches, so a cancelled event doesn't stay", () => {
   const { type, answer, titles, sent, push } = mount({ events: [held("Dinner", 1)], calendars: [family] })
   const reads = sent.filter((m) => m.type === "calendar.get").length
