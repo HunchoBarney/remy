@@ -68,7 +68,7 @@ A window that also takes speech (docs/node-protocol.md, "Talking in the app") sa
 
 - `key` names one press, at least 8 characters, such as a UUID. Send the same key again after a lost connection: you get `made` and `unconfirmed` as they were, with no `changes`, and nothing happens twice. `sync` brings the objects. Keys last 7 days.
 - In an update's `set`, null clears a field and a field left out is kept. `expect` is the revision he was looking at; a newer copy refuses the change.
-- `thread.create` with `text` starts the first run. For an issue someone is already working on it is refused with `conflict`, and `current` is that thread. `thread.send` goes to the run in progress, or starts one.
+- `thread.create` with `text` starts the first run. For an issue someone is already working on it is refused with `conflict`, and `current` is that thread. `repo` is the repository he was shown, and it is refused with `conflict` when that isn't the first in the project any more. `thread.send` goes to the run in progress, or starts one.
   With `queue: true` it always starts a new one that waits for what is going.
 - A question request has one or more `questions`. `request.answer {request, answers}` answers all of them at once, by question id. An approval takes `yes`.
 - `run.stop` takes a run, a thread or `all: true`, and reaches every run underneath. A run nothing has started ends at once. Others get `stopping: true` and are listed in `unconfirmed` until whoever runs them confirms.
@@ -122,6 +122,7 @@ What the brain does:
 - He can start and continue coding on the device with no connection. That run arrives later as `runner.begin` with `by: "me"`, in a new thread or one that runs on that device. Work the brain has queued in the same thread waits until it ends. What he types to a run that is going comes as a `message` report with `from: "me"`.
 - Any other run the device begins must be in that device's own work, at most 3 levels deep, never gets more `access` than its parent, and can't join a thread where another device is at work. Otherwise it gets a `stop`.
 - `include_uncommitted` on a `start` copies his uncommitted changes into the new workspace. The runner refuses when `base` isn't what he has checked out.
+- A run keeps the `repo` that was first in its project when he sent it, and `project.repos` on its `start` has that one first, whatever changed while it waited. If it has left the project since, the run fails and says so, unless the device has the project's folder or the thread's workspace.
 - `project.repos` on a `start` carries each repository's `setup` and `checks`: commands to run in a new copy before the work, and to know that it is right.
 - `context` on a `start` is the issue the work is for, with its description. Give it to the engine ahead of `text`, in the first run of a conversation and whenever it changed. What came from another app is marked as data in it.
 - After a run ends, `result`, `workspace` and `usage` reports still count, so a pull request's checks stay current. Anything else is ignored.

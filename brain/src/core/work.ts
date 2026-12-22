@@ -88,6 +88,13 @@ export class Work {
     return object;
   }
 
+  /** Refuses when work in `project` would start in another repository than the one he was shown. */
+  expectRepo(repo: string, project?: string): void {
+    const object = project ? this.store.need("project", project) : undefined;
+    if (object?.repos[0]?.repo.toLowerCase() === repo.toLowerCase()) return;
+    throw new CoreError("conflict", `${object?.name ?? "This"} no longer starts in ${repo}. Check its repositories and try again.`, object && { kind: "project", object });
+  }
+
   createThread(draft: Partial<Pick<Thread, "title" | "agent" | "project" | "issue" | "parent" | "about" | "runner" | "base" | "include_uncommitted" | "read_only" | "model" | "effort">> & { id?: string; text?: string }): Thread {
     const { store } = this;
     store.need("agent", draft.agent ?? REMY_AGENT);
@@ -173,9 +180,10 @@ export class Work {
     const where = runner ?? thread.runner ?? thread.workspace?.runner ?? who.runner ?? BRAIN_RUNNER;
     store.need("runner", where);
     const run = begun ?? id("run");
+    const repo = !begun && where !== BRAIN_RUNNER && thread.workspace?.runner !== where && thread.project ? store.get("project", thread.project)?.repos[0]?.repo : undefined;
     const may = access ?? (thread.read_only || who.read_only || above?.access === "read" || (who.tools !== "all" && !who.tools.includes("code")) ? "read" : "write");
     const started = store.add("run", {
-      id: run, thread: name, agent: who.id, title: firstLine(title ?? text, 80) || thread.title, state: "queued", runner: where, access: may, sent: begun ? true : undefined,
+      id: run, thread: name, agent: who.id, title: firstLine(title ?? text, 80) || thread.title, state: "queued", runner: where, repo, access: may, sent: begun ? true : undefined,
       parent, root: above?.root ?? run, depth: above ? above.depth + 1 : 0, issue: issue ?? thread.issue,
     });
     store.setBody(run, text);
@@ -206,11 +214,16 @@ export class Work {
     const agent = store.need("agent", run.agent);
     const project = thread.project ? store.get("project", thread.project) : undefined;
     const issue = run.issue ? store.get("issue", run.issue) : undefined;
+    const folder = this.folderOn(run.runner!, project);
+    const settled = thread.workspace?.runner === run.runner;
+    const asked = project?.repos.find(({ repo }) => repo.toLowerCase() === run.repo?.toLowerCase());
+    if (run.repo && !asked && !folder && !settled) return void this.moveRun(run.id, "failed", { reason: `${run.repo} is no longer in ${project?.name ?? "its project"}, so this didn't start.` });
+    const repos = asked ? [asked, ...project!.repos.filter((one) => one !== asked)] : project?.repos;
     this.order(store.set("run", run, { sent: true, reason: undefined }), {
       op: "start", thread: thread.id, title: run.title, text: store.body(run.id), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
       model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access: run.access,
-      project: project && { id: project.id, name: project.name, repos: project.repos }, folder: this.folderOn(run.runner!, project),
-      ...(thread.workspace?.runner === run.runner ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, ...(issue ? { context: this.brief(issue) } : {}), parent: run.parent,
+      project: project && { id: project.id, name: project.name, repos: repos! }, folder,
+      ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, ...(issue ? { context: this.brief(issue) } : {}), parent: run.parent,
     });
   }
 

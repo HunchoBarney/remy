@@ -9,7 +9,8 @@ import { Ask, taker } from "../ask"
 import { agentOf, Face, IssueGlyph, Since, Priority, useMinute } from "../bits"
 import { CheckMark, PullIcon } from "../pane"
 import { RequestCard } from "../request"
-import { threadPlace, type Route } from "../route"
+import { addDevice, threadPlace, type Route } from "../route"
+import { Repositories } from "./repos"
 import { useProject } from "./side"
 
 export function Panel({ title, action, children, className }: { title: string; action?: ReactNode; children: ReactNode; className?: string }) {
@@ -20,7 +21,7 @@ export function Panel({ title, action, children, className }: { title: string; a
     </section>
   )
 }
-const Sheet = ({ children }: { children: ReactNode }) => <div className="overflow-hidden rounded-card border bg-card/90 [&>*+*]:border-t">{children}</div>
+export const Sheet = ({ children }: { children: ReactNode }) => <div className="overflow-hidden rounded-card border bg-card/90 [&>*+*]:border-t">{children}</div>
 
 function Working({ thread, route }: { thread: Thread; route: Route }) {
   const work = useWork()
@@ -54,10 +55,11 @@ export function CodeOverview({ route }: { route: Route }) {
   const next = work.issues.filter((i) => here(i.project) && i.state === "todo" && !i.threads.some((id) => live(work.threads.find((t) => t.id === id)?.state))).sort((a, b) => b.priority - a.priority).slice(0, 6)
   const recent = threads.filter((t) => !live(t.state)).sort((a, b) => b.at - a.at).slice(0, 5)
   const target = project ?? work.projects[0]
+  const only = project ?? (work.projects.length === 1 ? target : undefined)
   return (
     <div className="@container h-full overflow-y-auto px-6 pt-1 pb-10">
       <div className="mx-auto max-w-[1040px]">
-        <Ask key={target?.id} place={"code:" + (target?.id ?? "")} project={target?.id} autoFocus placeholder={target ? "What should change in " + target.name + "?" : "What should change?"} onStarted={(t) => route.go(threadPlace(t))} />
+        <Ask key={target?.id} place={"code:" + (target?.id ?? "")} project={target?.id} autoFocus placeholder={target ? "What should change in " + target.name + "?" : "What should change?"} onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />
         <div className="mt-6 grid gap-x-6 gap-y-7 @min-[760px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           <div className="space-y-7">
             {waiting.length > 0 && <Panel title="Needs you"><div className="space-y-2">{waiting.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div></Panel>}
@@ -83,6 +85,7 @@ export function CodeOverview({ route }: { route: Route }) {
                 <PullIcon pull={t.pull!} /><span className="text-small text-muted-foreground tabular">#{t.pull!.number}</span><span className="min-w-0 flex-1 truncate text-body">{t.pull!.title}</span><CheckMark state={checksState(t.pull!)} />
               </button>
             ))}</Sheet></Panel>}
+            {only && <Repositories key={only.id} project={only} />}
             {recent.length > 0 && <Panel title="Lately"><Sheet>{recent.map((t) => (
               <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex h-10 w-full items-center gap-2.5 px-3 text-left outline-none hover:bg-muted/60 focus-visible:bg-muted">
                 <Face agent={agentOf(work, t.agent)} size={20} state={t.state === "failed" ? "failed" : undefined} /><span className="min-w-0 flex-1 truncate text-body">{t.title}</span><span className="text-small text-faint tabular">{ago(t.at, now)}</span>

@@ -1,9 +1,14 @@
 import { useEffect, useEffectEvent, useRef } from "react"
 import { toast } from "sonner"
 import type { Work } from "@/work/model"
+import { NO_CODER } from "@/work/from-core"
 import { useWork } from "@/work/store"
 import { nameOf } from "./bits"
-import { threadPlace, type Place, type Route } from "./route"
+import { addDevice, threadPlace, type Place, type Route } from "./route"
+
+/** Says what didn't go through, with the way to fix it when there is one. */
+export const sayRefused = (route: () => Route) => (message: string) =>
+  void toast.error(message, message === NO_CODER ? { action: { label: "Add a device", onClick: () => route().go(addDevice) } } : undefined)
 
 export interface Alert { id: string; title: string; detail: string; place: Place }
 /** What changed between two looks that he should hear about: something needs him, finished or failed. A child reports to its parent, so only a child that needs him is news. */

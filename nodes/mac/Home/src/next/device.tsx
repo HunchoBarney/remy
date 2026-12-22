@@ -8,11 +8,13 @@ import { useWork } from "@/work/store"
 import { useComputers } from "./computer"
 import { projectChoice } from "./nav"
 import { agentOf, Dot, Face, stateWords, useMinute } from "./bits"
-import { threadPlace, type Route } from "./route"
+import { addDevice, threadPlace, usePlace, type Route } from "./route"
 
 export function Devices({ route }: { route: Route }) {
   const computers = useComputers((id) => <Work here={id} route={route} />)
-  return <DevicesView computers={computers} more={(device: Device) => <Work here={"dev_" + device.id.slice(0, 16)} route={route} />} />
+  const place = usePlace(route)
+  const adding = { on: place.area === "devices" && place.page === "add", set: (on: boolean) => route.go(on ? addDevice : { area: "devices" }) }
+  return <DevicesView computers={computers} adding={adding} more={(device: Device) => <Work here={"dev_" + device.id.slice(0, 16)} route={route} />} />
 }
 
 /** The coding work that runs on a computer, and the projects it holds. */
