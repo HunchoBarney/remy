@@ -1,7 +1,7 @@
 import type { RemyState } from "./client"
 import type { CalEvent, ConnectedApp, FeedItem, Inbound, SourceCheck, Suggestion } from "./types"
 
-export type Attempt = { phase: "opening" | "browser" | "unverified" | "reading"; key?: string; name?: string; startedEmpty?: boolean; id: string; /** When Connect was pressed, in ms. */ at?: number }
+export type Attempt = { phase: "opening" | "browser" | "unverified" | "reading"; key?: string; name?: string; startedEmpty?: boolean; id: string; /** When Connect was pressed, in ms. */ at?: number; /** Another account beside the ones connected. */ add?: true }
 export type Check = Omit<SourceCheck, "status"> & { channel: "calendar" | "feed"; status: SourceCheck["status"] | "unchecked" }
 export type Removal = { slug: string; key: string }
 

@@ -116,8 +116,8 @@ export async function makeServices({ model, phone, file, now = Date.now(), mailb
       const of = world.gmail.all.find((one) => one.messageId === args.message_id)
       return deliver([args.recipients].flat().join(", "), "Fwd: " + (of?.subject ?? ""), (args.additional_text ?? "") + "\n\n" + (of?.body ?? ""))
     },
-    GMAIL_LIST_SEND_AS: () => ({ sendAs: [{ sendAsEmail: ME.email, displayName: ME.name, isPrimary: true, isDefault: true, signature: "" }] }),
-    GMAIL_GET_PROFILE: () => ({ emailAddress: ME.email }),
+    GMAIL_LIST_SEND_AS: (_, address) => ({ sendAs: [{ sendAsEmail: address, displayName: ME.name, isPrimary: true, isDefault: true, signature: "" }] }),
+    GMAIL_GET_PROFILE: (_, address) => ({ emailAddress: address }),
     GMAIL_MODIFY_THREAD_LABELS: ({ thread_id, add_label_ids, remove_label_ids }) => relabel(thread_id, add_label_ids, remove_label_ids),
     GMAIL_MOVE_THREAD_TO_TRASH: ({ thread_id }) => relabel(thread_id, ["TRASH"], ["INBOX"]),
     GMAIL_UNTRASH_THREAD: ({ thread_id }) => relabel(thread_id, [], ["TRASH"]),
@@ -144,7 +144,8 @@ export async function makeServices({ model, phone, file, now = Date.now(), mailb
         const from = Number(args.page_token ?? 0), to = from + (args.max_results ?? 10)
         return [200, { result_type: "completed", data: { messages: found.slice(from, to).map(mail), nextPageToken: to < found.length ? String(to) : "", resultSizeEstimate: found.length }, error: null }]
       }
-      answer = own[slug] ? own[slug](args) : world.fetch("https://backend.composio.dev/api/v3.1/tool_router/session/x/execute", { method: "POST", body: JSON.stringify({ tool_slug: slug, arguments: args }) })
+      const address = row.state.val.displayName?.includes("@") ? row.state.val.displayName : ME.email
+      answer = own[slug] ? own[slug](args, address) : world.fetch("https://backend.composio.dev/api/v3.1/tool_router/session/x/execute", { method: "POST", body: JSON.stringify({ tool_slug: slug, arguments: args }) })
     } catch (error) {
       if (error.status) return [error.status, { error: { message: error.message } }]
       throw error
@@ -175,6 +176,7 @@ export async function makeServices({ model, phone, file, now = Date.now(), mailb
       const mine = rows.filter((row) => row.user_id === query.get("user_ids") && (!query.get("toolkit_slugs") || row.toolkit.slug === query.get("toolkit_slugs")) && (!query.get("connected_account_ids") || row.id === query.get("connected_account_ids")))
       return [200, { items: mine, next_cursor: null, total_items: mine.length, total_pages: mine.length ? 1 : 0 }]
     }
+    if (method === "GET" && path.startsWith("/connected_accounts/")) { const row = rows.find((row) => row.id === path.split("/")[2]); return row ? [200, row] : [404, {}] }
     if (method === "DELETE" && path.startsWith("/connected_accounts/")) { const at = rows.findIndex((row) => row.id === path.split("/")[2]); if (at < 0) return [404, {}]; rows.splice(at, 1); return [200, { success: true }] }
     if (path === "/toolkits/categories") return [200, { items: [{ id: "email", name: "Email" }, { id: "productivity", name: "Productivity" }, { id: "developer-tools", name: "Developer tools" }] }]
     if (path === "/toolkits") {

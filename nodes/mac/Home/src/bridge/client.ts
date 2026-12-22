@@ -10,7 +10,7 @@ import type { SourceCheck, TaughtSender } from "./types"
 import type { HeldEventDraft } from "@/components/calendar-types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
 import { clearSnapshot, freshParts, homeKey, readSnapshot, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
-import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
+import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, SignIn, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 export const DRAFT_BATCH = 10
@@ -631,9 +631,17 @@ export class RemyClient {
     this.send({ type: "memory.list", id: "memory-load-" + nextId() }, "load-memory")
   }
 
-  connectApp(slug: string) {
+  /** With `add`, another account beside the ones connected. */
+  connectApp(slug: string, add?: true) {
     if (["opening", "browser"].includes(this.state.connectingApps[slug]?.phase ?? "")) return
-    this.send({ type: "apps.connect", slug }, "connect-" + slug)
+    this.send({ type: "apps.connect", slug, ...(add && { add }) }, "connect-" + slug)
+  }
+
+  private signInEnded({ slug, result, account, key }: SignIn) {
+    if (!this.state.features.includes("core.v1")) return
+    // Another window's sign-in, or one he has since replaced, says nothing about the one waiting here.
+    if (!key || this.state.connectingApps[slug]?.key === key) this.attempt(slug)
+    toast(result === "repeat" ? `${account} is already connected. Nothing changed.` : `Couldn’t sign in to ${slug === "gmail" ? "Gmail" : "Google Calendar"}. Nothing changed.`)
   }
 
   private attemptFor(id: string) {
@@ -674,7 +682,7 @@ export class RemyClient {
   private keepHidden(ids: string[]) {
     this.set({ hiddenNotices: ids })
     if (!this.key) return
-    try { localStorage.setItem(`remy.hidden.${this.key}`, JSON.stringify(ids.filter(id => /^[a-f0-9]{64}$/.test(id)))) } catch {}
+    try { localStorage.setItem(`remy.hidden.${this.key}`, JSON.stringify(ids.filter(id => id === "calendar-offer" || /^[a-f0-9]{64}$/.test(id)))) } catch {}
   }
 
   private resetConnections() {
@@ -1195,7 +1203,7 @@ export class RemyClient {
         return id
       }
       const startedEmpty = this.state.loaded.apps && this.state.stale.apps === undefined && !active(this.state.apps.find(a => a.slug === message.slug)).length
-      this.attempt(message.slug, { phase: "opening", id, startedEmpty, at: Date.now() })
+      this.attempt(message.slug, { phase: "opening", id, startedEmpty, at: Date.now(), add: message.add })
     }
     if (message.type === "apps.disconnect" || message.type === "apps.remove") this.appRemovals.add(id)
     if (message.type === "account.sign_out" || ((message.type === "apps.disconnect" || message.type === "apps.remove") && message.slug === "gmail")) {
@@ -1680,6 +1688,7 @@ export class RemyClient {
       }
       return
     }
+    if (message.type === "apps" && message.signin) this.signInEnded(message.signin)
     if (message.type === "apps" && !this.verifyRemoval(message)) return
     const load = id?.match(/^(apps|feed|tasks|calendar|suggestions)-load-/)?.[1]
     const mac = wholeMacPart(message, this.state.calendar)
