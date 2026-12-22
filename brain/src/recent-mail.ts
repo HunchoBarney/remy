@@ -3,7 +3,7 @@ import { feedFailure, line, person as parsePerson, time } from "./feed.ts";
 import { connectionKey } from "./apps.ts";
 import { zonedInstant } from "./itinerary.ts";
 import { gmailAddresses, gmailHeaders, gmailLabels } from "./gmail-metadata.ts";
-import { type MailKind, personLike } from "./mail-kind.ts";
+import { ASK, type MailKind, personLike } from "./mail-kind.ts";
 import { type Judged, settle } from "./mail-judge.ts";
 import { type WholeMail, wholeWords } from "./mail-facts.ts";
 import { type IncomingMail, mailBody, type MailSource, ownMail } from "./mail-source.ts";
@@ -11,11 +11,13 @@ import type { Sql } from "./memory.ts";
 import { type MailAct, triage, type Triage, type TriageMail } from "./triage.ts";
 
 /** One conversation in his inbox as Home lists it: every kind of mail, whether or not it needs him. */
-export interface RecentMail extends FeedItem { mail_kind: MailKind; matters: boolean; act?: MailAct; /** What the judge says it wants from him. */ ask?: string; unread?: true; answered?: true; /** A person wrote it, so he can answer it whatever anyone judges. */ can_reply?: true }
+export interface RecentMail extends FeedItem { mail_kind: MailKind; matters: boolean; act?: MailAct; /** What the judge says it wants from him. */ ask?: string; unread?: true; answered?: true; /** A person wrote it, so he can answer it whatever anyone judges. */ can_reply?: true; /** He said it needs him, or that this sender's mail does. */ needed?: "said" | "sender"; /** A person wrote it, and what Remy read of it asks something. */ asks?: true; /** A person wrote it, and Remy read only its first words, so it may ask something further on. */ clipped?: true }
 /** An email the rules couldn't settle, with the words the judge needs. */
 export interface OpenMail { id: string; mail: TriageMail; /** Only its preview was read. */ cut?: true }
 
 const ROWS = 50;
+/** A preview this long may have been cut off: Gmail stops near 200 characters, Outlook at 255. */
+const CLIPPED = 150;
 const SHOWN = 80;
 const FRESH_MS = 5 * 60_000;
 const RETRY_MS = 30_000;
@@ -43,7 +45,7 @@ export function gist(value: unknown, max = 160): string {
   return cut.slice(0, Math.max(cut.lastIndexOf(" "), max - 24)).replace(/[\s,;:\u2013\u2014-]+$/, "") + "…";
 }
 
-interface Read { id: string; thread: string; from?: FeedItem["from"]; to: string[]; subject: string; text: string; cut?: true; at: number; sent: boolean; unread: boolean; url?: string; labels?: string[]; headers?: Map<string, string> }
+interface Read { id: string; thread: string; from?: FeedItem["from"]; to: string[]; subject: string; text: string; cut?: true; clipped?: boolean; at: number; sent: boolean; unread: boolean; url?: string; labels?: string[]; headers?: Map<string, string> }
 
 type Sent = Record<string, number>;
 /** The later time for each conversation, for 30 days after it. */
@@ -73,7 +75,7 @@ function conversations(messages: Read[], now: number, wrote: Sent = {}): Pick<Pa
     const first = triage(mail);
     return { id: last.id, kind: "reply", from: last.from, title: line(last.subject, 200) ?? "(no subject)", snippet: gist(last.text) || undefined, at: last.at,
       ...(last.url ? { url: last.url } : {}), first, ...(first.sure ? {} : { text: mailBody(last.text).slice(0, 1200), ...(last.cut ? { cut: true as const } : {}), ...(written ? { known: true as const } : {}), ...(last.labels ? { labels: last.labels } : {}) }),
-      ...(personLike(mail) ? { can_reply: true as const } : {}), ...(last.unread ? { unread: true as const } : {}), ...(answered ? { answered: true as const } : {}), ref: { message: last.id, thread: last.thread } };
+      ...(personLike(mail) ? { can_reply: true as const, ...(ASK.test(ownMail(last.text)) ? { asks: true as const } : {}), ...(last.clipped ? { clipped: true as const } : {}) } : {}), ...(last.unread ? { unread: true as const } : {}), ...(answered ? { answered: true as const } : {}), ref: { message: last.id, thread: last.thread } };
   });
   return { rows, sent };
 }
@@ -101,7 +103,7 @@ async function readGmail(source: MailSource, now: number, wrote?: Sent): Promise
     const labels = gmailLabels(message);
     const from = sender(message.sender);
     return { id: String(message.messageId), thread: String(message.threadId), from, to: gmailAddresses([message.to].flat().join(" ")), subject: String(message.subject ?? ""),
-      text: String(message.messageText || message.preview?.body || ""), ...(message.messageText ? {} : { cut: true as const }), at: time(message.messageTimestamp, 0), sent: labels.has("SENT") && !labels.has("INBOX"), unread: labels.has("UNREAD"),
+      text: String(message.messageText || message.preview?.body || ""), ...(message.messageText ? {} : { cut: true as const, clipped: String(message.preview?.body ?? "").length >= CLIPPED }), at: time(message.messageTimestamp, 0), sent: labels.has("SENT") && !labels.has("INBOX"), unread: labels.has("UNREAD"),
       url: "https://mail.google.com/mail/u/0/#inbox/" + message.threadId, labels: [...labels], headers: gmailHeaders(message) };
   });
   return { ...conversations(messages, now, wrote), more: inbox.more };
@@ -124,7 +126,7 @@ async function readOutlook(source: MailSource, now: number, wrote?: Sent): Promi
     const from = address(message.from);
     const url = /^https:\/\/outlook\.(?:live|office|office365)\.com\//.test(String(message.webLink ?? "")) ? String(message.webLink) : undefined;
     return { id: String(message.id), thread: String(message.conversationId), from, to: [message.toRecipients].flat().flatMap((one) => address(one)?.id ?? []), subject: String(message.subject ?? ""),
-      text: String(message.bodyPreview ?? ""), at: time(sent ? message.sentDateTime : message.receivedDateTime, 0), sent, unread: message.isRead === false, url };
+      text: String(message.bodyPreview ?? ""), clipped: String(message.bodyPreview ?? "").length >= CLIPPED, at: time(sent ? message.sentDateTime : message.receivedDateTime, 0), sent, unread: message.isRead === false, url };
   };
   const [inbox, sent] = await Promise.all([page("inbox", "receivedDateTime"), page("sentitems", "sentDateTime").catch(() => [])]);
   return { ...conversations([...inbox.map(read(false)), ...sent.map(read(true))], now, wrote), more: inbox.length >= ROWS };

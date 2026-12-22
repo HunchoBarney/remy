@@ -52,6 +52,7 @@ await me.ask("What's on my calendar tomorrow?")
 await me.sees("Lunch with Jordan")
 await me.shot("tomorrow")                          // e2e/shots/01-tomorrow.png
 
+await startRig({ owner: true })                    // in the owner's home instead of an invited person's
 rig.fault("GMAIL_FETCH_EMAILS", { delay: 8000 })   // slow, by any part of the address or tool name
 rig.fault("backend.composio.dev", { status: 503, times: 1 })
 await startRig({ mailbox: "huge" })                // more old mail than Remy reads in one go; the usual is about 13 a day
