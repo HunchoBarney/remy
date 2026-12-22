@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import { memorySql } from "./sqlite.ts";
-import { MAC_UNCONFIRMED, screenWrite } from "../src/done.ts";
+import { CONTESTED_YES, MAC_UNCONFIRMED, screenWrite } from "../src/done.ts";
 import { runLabel } from "../src/runs.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -11,7 +11,8 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
     : next(specifier, context),
 });
-const { CONTESTED_YES, Home } = await import("../src/index.ts");
+const worker = await import("../src/index.ts");
+const { Home } = worker;
 
 /** A home whose model calls hang until their run is stopped, so runs stay going; `sent` is everything the node got. */
 function setup(attachment: Record<string, unknown>, env: Record<string, unknown> = {}) {
@@ -104,6 +105,10 @@ for (const [account, TV, appOnly, expected] of [
     } finally { await done(); }
   });
 }
+
+test("the Worker exports only what the runtime can start: classes, functions and its handler", () => {
+  for (const [name, value] of Object.entries(worker)) assert.ok(typeof value === "function" || (name === "default" && typeof (value as { fetch?: unknown }).fetch === "function"), `${name} stops the Worker from starting`);
+});
 
 test("KAR-556: typed Chat offers Worker tools only, even after hibernation and another socket writing the install's tools", async () => {
   const prompts: any[] = [];
@@ -3884,3 +3889,89 @@ for (const observed of [true, false]) {
     }
   });
 }
+
+const streamed = (events: [type: string, rest: object, wait?: number][]) => new Response(new ReadableStream({
+  async start(out) {
+    for (const [type, rest, wait] of events) {
+      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+      out.enqueue(new TextEncoder().encode(`event: ${type}\ndata: ${JSON.stringify({ type, ...rest })}\n\n`));
+    }
+    out.close();
+  },
+}), { headers: { "content-type": "text/event-stream" } });
+const whole = (n: number, output: object) => ({ id: `response-${n}`, object: "response", status: "completed", output: [output], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } });
+const delta = (text: string) => ["response.output_text.delta", { delta: text }] as [string, object];
+const typing = { ...appHello, capabilities: ["reply.partial.v1"] };
+const partials = (sent: any[]) => sent.filter((message) => message.type === "reply.partial");
+
+test("a typed answer's words go to the window that asked as they are written, around tool use, and its turn replaces them", async () => {
+  const bodies: any[] = [];
+  const { home, ws, ctx, sent, say, settle, done } = setup({ node: "n1", cancels: true, kind: "mac" }, { KEYS: { fetch: async (request: Request) => {
+    const body: any = await request.json();
+    bodies.push(body);
+    const n = bodies.length;
+    const answer = "**Two** things:\n\n- Lunch ([site](https://example.com))\n- Call";
+    if (!body.stream) return Response.json(whole(n, modelSays(answer)));
+    if (n === 1) return streamed([["response.output_item.added", { item: { type: "message" } }], delta("Let me look."),
+      ["response.completed", { response: whole(n, toolCall(n, "recall", { query: "tomorrow" })) }, 150]]);
+    return streamed([["response.output_item.added", { item: { type: "message" } }], delta("**Two** things:\n\n- Lunch ([si"),
+      [...delta("te](https://example.com))\n- Ca"), 150], [...delta("ll"), 150], ["response.completed", { response: whole(n, modelSays(answer)) }, 150]]);
+  } } });
+  const others: any[] = [];
+  const other = { ...ws, send: (message: string) => { others.push(JSON.parse(message)); } };
+  try {
+    ctx.getWebSockets = () => [ws, other];
+    Object.assign(ws, { readyState: 1 });
+    await home.webSocketMessage(ws as never, JSON.stringify(typing));
+    await say("asked", "What matters tomorrow?", "typed");
+    await settle(() => replies(sent).length > 0);
+    assert.deepEqual(partials(sent).map(({ id, text }) => [id, text]), [
+      ["asked", "Let me look."], ["asked", "**Two** things:\n\n- Lunch"], ["asked", "**Two** things:\n\n- Lunch\n- Ca"], ["asked", "**Two** things:\n\n- Lunch\n- Call"],
+    ]);
+    const turn = sent.findIndex((message) => message.turn?.who === "remy");
+    assert.equal(sent[turn].turn.markdown, "**Two** things:\n\n- Lunch\n- Call");
+    assert.ok(sent.findLastIndex((message) => message.type === "reply.partial") < turn);
+    assert.deepEqual(partials(others), []);
+
+    await home.webSocketMessage(ws as never, JSON.stringify(appHello));
+    const before = partials(sent).length;
+    await say("older", "What matters tomorrow?", "typed");
+    await settle(() => replies(sent).length > 1);
+    assert.deepEqual([bodies.at(-1).stream, partials(sent).length, replies(sent).length], [undefined, before, 2], "a window that never asked for them");
+  } finally { await done(); }
+});
+
+test("Stop ends the words at once, a cut-off answer is never passed off as whole, and a jarvis-keys that can't stream still answers", async () => {
+  let reply: (body: any) => Response = () => streamed([delta("One"), [...delta(" two"), 250], [...delta(" three"), 250], ["response.completed", { response: whole(1, modelSays("One two three")) }]]);
+  const bodies: any[] = [];
+  const { home, ws, sent, say, settle, done } = setup({ node: "n1", cancels: true, kind: "mac" }, { KEYS: { fetch: async (request: Request) => {
+    const body: any = await request.json();
+    bodies.push(body);
+    return reply(body);
+  } } });
+  try {
+    Object.assign(ws, { readyState: 1 });
+    await home.webSocketMessage(ws as never, JSON.stringify(typing));
+    await say("stopped", "Count to three", "typed");
+    await settle(() => partials(sent).length > 0);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop", run: "stopped" }));
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.deepEqual(partials(sent).map(({ text }) => text), ["One"]);
+    assert.match(replies(sent)[0].text, /stopped/);
+
+    reply = () => streamed([delta("Half an ans")]);
+    await say("cut", "Tell me more", "typed");
+    await settle(() => replies(sent).length > 1);
+    assert.equal(replies(sent)[1].state, "error");
+    assert.doesNotMatch(replies(sent)[1].text, /Half/);
+
+    bodies.length = 0;
+    reply = (body) => body.stream ? Response.json({ error: { code: "field_not_allowed" } }, { status: 400 }) : Response.json(whole(3, modelSays("Hello.")));
+    await say("old-keys", "Say hello", "typed");
+    await settle(() => replies(sent).length > 2);
+    await say("again", "Say hello again", "typed");
+    await settle(() => replies(sent).length > 3);
+    assert.deepEqual(replies(sent).slice(2).map(({ text }) => text), ["Hello.", "Hello."]);
+    assert.deepEqual(bodies.map(({ stream }) => stream), [true, undefined, undefined]);
+  } finally { await done(); }
+});

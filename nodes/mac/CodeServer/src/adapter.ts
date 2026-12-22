@@ -8,15 +8,18 @@ import {
   type OrchestrationV2RuntimeRequest,
   type RunId,
 } from "@t3tools/contracts";
+import { join } from "node:path";
 import type { Options } from "./args.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import { history } from "./harness/history.ts";
 import { Children } from "./harness/children.ts";
 import { page } from "./harness/conversation.ts";
+import { engineEnvironment } from "./harness/git.ts";
 import { Harness, type Plan, type ThreadStatus } from "./harness/harness.ts";
 import { CODEX, effortOf, listModels, selectModel, type ModelChoice } from "./harness/models.ts";
 import { Slots, defaultLimit } from "./harness/slots.ts";
 import type { Queued, Task } from "./harness/state.ts";
+import { findTools } from "./harness/tools.ts";
 import { encodeLine, probeId, type Line } from "./jsonl.ts";
 import { AllowedRoots } from "./paths.ts";
 import {
@@ -30,7 +33,7 @@ import {
   type TurnMode,
 } from "./protocol.ts";
 import { T3Client } from "./t3client.ts";
-import { authFrom, unchecked, isUnknownThread, turnDiffText } from "./t3results.ts";
+import { authFrom, isUnknownThread, unchecked } from "./t3results.ts";
 import { T3Server } from "./t3server.ts";
 import { WorkingThreads } from "./workingThreads.ts";
 import { Turn, isTerminalRun } from "./turns.ts";
@@ -41,7 +44,6 @@ const FORCE_STOP_CONFIRM_MS = 5_000;
 const STRAY_STOP_ROUNDS = 3;
 const STRAY_SETTLE_MS = 1_000;
 const THREAD_WATCH_RETRY_MS = 1_000;
-const CHECKPOINT_WAIT_MS = 10_000;
 const SIGN_IN_URL_WAIT_MS = 30_000;
 const SIGN_IN_HOLD_MS = 10 * 60_000;
 /** How long T3 may take to look at Codex for the first time. */
@@ -62,6 +64,10 @@ interface Connection {
 type Handled = { readonly result: Record<string, unknown>; readonly after?: () => void };
 
 interface SignInHold {
+  phase: string;
+  readonly flowId: string | null;
+  /** The page to open, `null` for one that must not be, `undefined` when the flow ended without one. */
+  readonly link: Promise<string | null | undefined>;
   readonly cancel: () => Promise<void>;
   readonly timer: NodeJS.Timeout;
 }
@@ -119,6 +125,8 @@ export class Adapter {
   private idleTimer: NodeJS.Timeout | undefined;
   private approvalCounter = 0;
   private signIn: SignInHold | undefined;
+  /** T3's last sign-in succeeded; its account may not have reached Swift yet. */
+  private signedIn = false;
   private readonly signInHoldMs: number;
   private readonly harness: Harness | undefined;
   private readonly slots: Slots;
@@ -352,7 +360,7 @@ export class Adapter {
         baseDir: this.options.baseDir,
         serverEntry: this.options.serverEntry,
         diagnostics: this.diagnostics,
-        ...(this.harness ? { environment: this.harness.environment } : {}),
+        environment: this.harness?.environment ?? this.enginePaths(),
       });
       const ticket = await server.ticket();
       this.diagnostics.redact(ticket);
@@ -373,6 +381,12 @@ export class Adapter {
       await server?.stop();
       return fail("unavailable", "The code server could not start.");
     }
+  }
+
+  /** T3 and Codex run no Git of their own: a working copy's repositories and settings are the agent's to edit. */
+  private enginePaths(): NodeJS.ProcessEnv {
+    const tools = findTools(undefined, process.env.PATH ?? "");
+    return engineEnvironment(join(this.options.baseDir, "bin"), tools.path, tools.find("git"));
   }
 
   /** Follows every thread's activity; a stream that ends early is opened again, from a fresh snapshot. */
@@ -491,55 +505,68 @@ export class Adapter {
   }
 
   /**
-   * Starts T3's sign-in and relays its URL. Until T3's flow leaves the in-progress phases, or
-   * the hold's cap passes, the helper stays busy: T3's loopback callback must outlive idle exit.
+   * Relays the URL of T3's sign-in, starting one unless one is already waiting for him. Until T3's
+   * flow leaves the in-progress phases, or the hold's cap passes, the helper stays busy: T3's
+   * loopback callback must outlive idle exit. A sign-in he has already finished has no page to open.
    */
   private async authConnect(): Promise<Handled> {
-    this.releaseSignIn();
+    const finishing = this.signIn?.phase === "verifying" || (this.signedIn && (await this.authStatus(true)).state !== "signedOut");
+    if (finishing) fail("stale", "ChatGPT sign-in is already finishing.");
     const url = await this.call(async (client) => {
-      const started = await client.call(client.rpc["provider.auth.start"]({ instanceId: CODEX, methodId: "chatgpt" }));
-      let phase: string = started.phase;
-      let holding = false;
-      let found!: (link: string | null | undefined) => void;
-      const link = new Promise<string | null | undefined>((resolve) => (found = resolve));
-      const onState = (state: { phase: string; authorizationUrl: string | null; interaction?: unknown }) => {
-        phase = state.phase;
-        const candidate = signInLink(state);
-        if (candidate !== undefined || !SIGN_IN_IN_PROGRESS.has(phase)) found(candidate);
-        if (holding && !SIGN_IN_IN_PROGRESS.has(phase)) this.releaseSignIn(cancel);
-      };
-      const cancel = client.subscribe(
-        client.rpc["provider.auth.subscribe"]({ instanceId: CODEX }),
-        onState,
-        () => {
-          found(undefined);
-          if (holding) this.releaseSignIn(cancel);
-        },
-      );
-      onState(started);
-      const relayed = await within(link, SIGN_IN_URL_WAIT_MS);
-      if (relayed && SIGN_IN_IN_PROGRESS.has(phase) && !this.shutdownResult) {
-        holding = true;
-        this.signIn = { cancel, timer: setTimeout(() => this.releaseSignIn(cancel), this.signInHoldMs) };
-        return relayed;
-      }
-      void cancel().catch(() => {});
-      if (relayed === null && started.flowId) {
+      const hold = this.signIn ?? (await this.startSignIn(client));
+      const relayed = await within(hold.link, SIGN_IN_URL_WAIT_MS);
+      if (relayed === null) {
+        this.releaseSignIn(hold);
         this.diagnostics.log("refused a sign-in URL that is not a bare https://auth.openai.com link");
-        await client
-          .call(client.rpc["provider.auth.cancel"]({ instanceId: CODEX, flowId: started.flowId }))
-          .catch((error) => this.diagnostics.log(`sign-in cancel refused: ${tagOf(error)}`));
+        if (hold.flowId) {
+          await client
+            .call(client.rpc["provider.auth.cancel"]({ instanceId: CODEX, flowId: hold.flowId }))
+            .catch((error) => this.diagnostics.log(`sign-in cancel refused: ${tagOf(error)}`));
+        }
       }
-      return undefined;
+      return this.signIn === hold ? relayed : undefined;
     }, "Could not start ChatGPT sign-in.");
     if (!url) fail("unavailable", "Could not start ChatGPT sign-in.");
     return { result: { url } };
   }
 
+  private async startSignIn(client: T3Client): Promise<SignInHold> {
+    this.signedIn = false;
+    const started = await client.call(client.rpc["provider.auth.start"]({ instanceId: CODEX, methodId: "chatgpt" }));
+    let found!: (link: string | null | undefined) => void;
+    const link = new Promise<string | null | undefined>((resolve) => (found = resolve));
+    let unsubscribe: (() => Promise<void>) | undefined;
+    const hold: SignInHold = {
+      phase: started.phase,
+      flowId: started.flowId,
+      link,
+      cancel: async () => unsubscribe?.(),
+      timer: setTimeout(() => this.releaseSignIn(hold), this.signInHoldMs),
+    };
+    const ended = () => {
+      found(undefined);
+      this.releaseSignIn(hold);
+    };
+    const onState = (state: { phase: string; authorizationUrl: string | null; interaction?: unknown }) => {
+      hold.phase = state.phase;
+      const candidate = signInLink(state);
+      if (candidate !== undefined) found(candidate);
+      if (SIGN_IN_IN_PROGRESS.has(state.phase)) return;
+      if (state.phase === "succeeded" && this.signIn === hold) this.signedIn = true;
+      ended();
+    };
+    this.signIn = hold;
+    onState(started);
+    unsubscribe = client.subscribe(client.rpc["provider.auth.subscribe"]({ instanceId: CODEX }), onState, ended);
+    if (this.shutdownResult) this.releaseSignIn(hold);
+    if (this.signIn !== hold) void unsubscribe().catch(() => {});
+    return hold;
+  }
+
   /** Ends the sign-in hold (only `owner`'s, when given) and lets idle exit apply again. */
-  private releaseSignIn(owner?: () => Promise<void>) {
+  private releaseSignIn(owner?: SignInHold) {
     const hold = this.signIn;
-    if (!hold || (owner && hold.cancel !== owner)) return;
+    if (!hold || (owner && hold !== owner)) return;
     this.signIn = undefined;
     clearTimeout(hold.timer);
     void hold.cancel().catch(() => {});
@@ -547,6 +574,7 @@ export class Adapter {
   }
 
   private async authDisconnect(): Promise<AuthState> {
+    this.signedIn = false;
     await this.call(
       (client) => client.call(client.rpc["provider.auth.logout"]({ instanceId: CODEX })),
       "Could not sign out.",
@@ -638,7 +666,6 @@ export class Adapter {
       cwd,
       emit: this.emit,
       nextApprovalId: () => `approval-${++this.approvalCounter}`,
-      onComplete: (finished) => this.attachDiff(finished),
       readOnly: mode === "readOnly",
       harness: this.harness?.task(threadId) !== undefined,
       decline: (requestId) => void this.declineAtIntake(turn, requestId),
@@ -1026,24 +1053,6 @@ export class Adapter {
   private pruneTurns() {
     const finished = [...this.turns.values()].filter((turn) => !turn.running);
     for (const turn of finished.slice(0, Math.max(0, finished.length - KEPT_FINISHED_TURNS))) this.turns.delete(turn.turnId);
-  }
-
-  private async attachDiff(turn: Turn) {
-    const client = this.connection?.client;
-    // In a task's folder T3 runs no Git, so it has no changes to tell.
-    if (!client || turn.ordinal === undefined || this.harness?.task(turn.threadId)) return;
-    const range = { threadId: ThreadId.make(turn.threadId), fromTurnCount: turn.ordinal - 1, toTurnCount: turn.ordinal };
-    const read = () => client.call(client.rpc["orchestration.getTurnDiff"](range));
-    let result = await read().catch(() => undefined);
-    if (!result) {
-      await turn.checkpoint(CHECKPOINT_WAIT_MS);
-      result = await read().catch((error) => {
-        this.diagnostics.log(`turn diff unavailable: ${tagOf(error)}`);
-        return undefined;
-      });
-    }
-    if (!result) return;
-    turn.emitDiff(turnDiffText(result));
   }
 
   private turnFor(params: Record<string, unknown>) {

@@ -82,6 +82,7 @@ export function transient(error: unknown): boolean {
 /** The one sentence a failed run ends on: what failed and what to do, never the error's own text. */
 export function failedReply(error: unknown, acted: boolean): string {
   if (acted) return "I stopped partway because of an error, so ask me to finish and I'll check what's already done first.";
+  if (error instanceof ComposioError && error.refusedRemy) return "The service that links me to your apps turned me away. That's a problem on my side, not with your account, so there's nothing to reconnect. Try again later.";
   if (error instanceof ComposioError && (error.status === 401 || error.status === 403)) return "One of your apps signed Remy out, so reconnect it at the top of Home and ask again.";
   if (error instanceof ComposioError && transient(error)) return "Your connected apps didn't answer, so try again in a minute.";
   if (transient(error)) return "My AI model didn't answer, so try again in a moment.";
@@ -203,11 +204,42 @@ const modelLabel = (value: unknown) => typeof value === "string" && /^gpt-[\w.-]
 const tiers = new Set(["default", "auto", "standard", "fast", "priority", "ultrafast", "flex", "scale"]);
 const tierLabel = (value: unknown) => typeof value === "string" && tiers.has(value) ? value : undefined;
 
+/** False once this jarvis-keys refused to stream, until the Brain restarts: an older one takes whole answers only. */
+let streams = true;
+
+/** Reads a streamed answer to its end, telling `words` the whole message so far each time it grows, and returns it as if it had come whole. */
+async function whole(reply: Response, words: (text: string) => void): Promise<Response> {
+  const reader = reply.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let left = "", said = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    left += value ?? "";
+    const events = left.split(/\r?\n\r?\n/);
+    left = done ? "" : events.pop()!;
+    const before = said;
+    for (const event of events) {
+      const data = event.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("");
+      if (!data || data === "[DONE]") continue;
+      const { type, delta, item, response } = JSON.parse(data) as { type: string; delta?: string; item?: { type?: string }; response?: unknown };
+      if (type === "response.output_text.delta") said += delta ?? "";
+      else if (type === "response.output_item.added" && item?.type === "message") said = "";
+      else if (/^response\.(completed|incomplete|failed)$/.test(type)) {
+        if (said !== before) words(said);
+        void reader.cancel().catch(() => {});
+        return Response.json(response, { headers: reply.headers.has("x-request-id") ? { "x-request-id": reply.headers.get("x-request-id")! } : {} });
+      }
+    }
+    if (said !== before) words(said);
+    if (done) throw new TypeError("The answer was cut off.");
+  }
+}
+
 /**
  * An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the
  * brain's own. Its calls run on `tier` (or the model and tier the budget picks), unless a call asks for another tier.
+ * `words` hears each answer's text as it is written; the call itself still returns the whole answer.
  */
-export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { retry?: boolean; family?: string; dispatch?: () => void; settled?: () => void }): OpenAI {
+export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { retry?: boolean; family?: string; dispatch?: () => void; settled?: () => void; words?: (text: string) => void }): OpenAI {
   const send = keysFetch(env);
   let cacheCalls = 0;
   const shaped: typeof fetch = async (input, init) => {
@@ -249,6 +281,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
     let baseline = observed?.prior(before);
     let comparisonRejected = false;
     if (parsed) {
+      if (options?.words && streams) parsed.stream = true;
       if (baseline) parsed.prompt_cache_options = { ...cacheOptions(parsed), comparison_response_id: baseline.id };
       body = JSON.stringify(parsed);
     }
@@ -265,7 +298,18 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
         const request = new Request(input as RequestInfo, { ...init, body });
         options?.dispatch?.();
         outstanding = !!options?.dispatch;
-        const reply = await send(request);
+        let reply = await send(request);
+        if (parsed?.stream && reply.status === 400) {
+          const refused = await reply.clone().json().catch(() => null) as { error?: { code?: string } } | null;
+          if (refused?.error?.code === "field_not_allowed") {
+            streams = false;
+            delete parsed.stream;
+            body = JSON.stringify(parsed);
+            await reply.body?.cancel();
+            continue;
+          }
+        }
+        if (options?.words && reply.ok && reply.headers.get("content-type")?.startsWith("text/event-stream")) reply = await whole(reply, options.words);
         if (baseline && parsed && reply.status === 400) {
           const refused = await reply.clone().json().catch(() => null) as { error?: { code?: string } } | null;
           if (refused?.error?.code === "comparison_not_owned") {
