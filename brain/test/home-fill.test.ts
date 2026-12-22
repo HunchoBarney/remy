@@ -326,6 +326,25 @@ test("an Outlook mailbox whose sign-in ended leaves every window the same way, a
   assert.deepEqual([told(), reading(`outlook:${key}:one`)], [before + 1, false]);
 });
 
+test("a mailbox that could never be looked at leaves every window too when its sign-in ends", async (t) => {
+  const { inside, say, settle } = await window(t, []);
+  let valid = true;
+  inside.outlookMailEnabled = () => true;
+  inside.outlookLinks.list = () => [{ id: "link" }];
+  inside.outlookReader = async () => ({ run: async () => { throw new Error("no answer"); }, allowed: () => true, verify: async () => valid });
+  await say({ type: "feed.get", id: "first" });
+  await inside.lookForMail("owner");
+  await settle();
+  const [{ key }] = await inside.outlookSources("owner");
+  const looks = () => inside.ctx.storage.sql.exec("SELECT key FROM feed_cache WHERE key LIKE 'outlook:%:look:v1'").toArray().length;
+  const reading = inside.feed.current();
+  assert.equal(looks(), 1);
+  valid = false;
+  await inside.outlookSources("owner");
+  await settle();
+  assert.deepEqual([reading(`outlook:${key}:one`), looks()], [false, 0]);
+});
+
 /** Home after a whole scan of this mailbox, listed again. */
 const scanned = async (t: TestContext, accounts: FakeAccount[], change: (home: Awaited<ReturnType<typeof digest>>) => unknown = () => {}) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
