@@ -5,7 +5,7 @@ import { zonedInstant } from "./itinerary.ts";
 import { gmailAddresses, gmailHeaders, gmailLabels } from "./gmail-metadata.ts";
 import type { MailKind } from "./mail-kind.ts";
 import { type Judged, settle } from "./mail-judge.ts";
-import { mailBody, type MailSource, ownMail } from "./mail-source.ts";
+import { type IncomingMail, mailBody, type MailSource, ownMail } from "./mail-source.ts";
 import type { Sql } from "./memory.ts";
 import { type MailAct, triage, type Triage, type TriageMail } from "./triage.ts";
 
@@ -23,8 +23,9 @@ const VERSION = ":recent:v2";
 const cacheKey = (source: MailSource) => (source.app ?? "gmail") + ":" + source.key + VERSION;
 
 type Row = RecentMail & Pick<Kept, "ref" | "gmailAccount" | "gmailMulti" | "outlookAccount" | "outlookMulti"> & { first: Triage; text?: string; known?: true; labels?: string[] };
-interface Saved { rows: Row[]; good_at?: number; failed?: true }
+interface Saved { rows: Row[]; /** There is older mail the page left out. */ more?: true; good_at?: number; failed?: true }
 type NewRow = Omit<Row, "app" | "mail_kind" | "matters">;
+interface Page { rows: NewRow[]; more: boolean }
 
 /** The first words worth reading: no markup, links, preheader padding or greeting. */
 export function gist(value: unknown, max = 160): string {
@@ -75,24 +76,24 @@ const sender = (value: unknown): FeedItem["from"] => {
   return found && { name: found.name, ...(handle ? { handle, id: handle.toLowerCase() } : {}) };
 };
 
-async function readGmail(source: MailSource, now: number): Promise<NewRow[]> {
+async function readGmail(source: MailSource, now: number): Promise<Page> {
   const page = async (query: string) => {
     const data = await source.run("GMAIL_FETCH_EMAILS", { query, max_results: ROWS, include_payload: false, verbose: false }) as Record<string, any> | null;
     if (!Array.isArray(data?.messages) && data?.resultSizeEstimate !== 0) throw new Error("Gmail didn't return an inbox list.");
-    return ((data?.messages ?? []) as unknown[]).filter((one): one is Record<string, any> => !!one && typeof one === "object" && ID.test(String((one as any).messageId ?? "")) && ID.test(String((one as any).threadId ?? "")));
+    return { more: Boolean(data?.nextPageToken ?? data?.next_page_token), found: ((data?.messages ?? []) as unknown[]).filter((one): one is Record<string, any> => !!one && typeof one === "object" && ID.test(String((one as any).messageId ?? "")) && ID.test(String((one as any).threadId ?? ""))) };
   };
-  const [inbox, sent] = await Promise.all([page("in:inbox -in:chats"), page("in:sent newer_than:30d -in:chats").catch(() => [])]);
-  const messages = [...new Map([...inbox, ...sent].map((message) => [String(message.messageId), message])).values()].map((message): Read => {
+  const [inbox, sent] = await Promise.all([page("in:inbox -in:chats"), page("in:sent newer_than:30d -in:chats").catch(() => ({ found: [] }))]);
+  const messages = [...new Map([...inbox.found, ...sent.found].map((message) => [String(message.messageId), message])).values()].map((message): Read => {
     const labels = gmailLabels(message);
     const from = sender(message.sender);
     return { id: String(message.messageId), thread: String(message.threadId), from, to: gmailAddresses([message.to].flat().join(" ")), subject: String(message.subject ?? ""),
       text: String(message.messageText || message.preview?.body || ""), at: time(message.messageTimestamp, 0), sent: labels.has("SENT") && !labels.has("INBOX"), unread: labels.has("UNREAD"),
       url: "https://mail.google.com/mail/u/0/#inbox/" + message.threadId, labels: [...labels], headers: gmailHeaders(message) };
   });
-  return conversations(messages, now);
+  return { rows: conversations(messages, now), more: inbox.more };
 }
 
-async function readOutlook(source: MailSource, now: number): Promise<NewRow[]> {
+async function readOutlook(source: MailSource, now: number): Promise<Page> {
   const page = async (folder: string, field: string) => {
     const raw = await source.run("OUTLOOK_LIST_MESSAGES", { user_id: "me", folder, top: ROWS, orderby: [field + " desc"],
       select: ["id", "conversationId", "subject", "from", "toRecipients", field, "bodyPreview", "isRead", "isDraft", "webLink"] }) as Record<string, any> | null;
@@ -112,7 +113,7 @@ async function readOutlook(source: MailSource, now: number): Promise<NewRow[]> {
       text: String(message.bodyPreview ?? ""), at: time(sent ? message.sentDateTime : message.receivedDateTime, 0), sent, unread: message.isRead === false, url };
   };
   const [inbox, sent] = await Promise.all([page("inbox", "receivedDateTime"), page("sentitems", "sentDateTime").catch(() => [])]);
-  return conversations([...inbox.map(read(false)), ...sent.map(read(true))], now);
+  return { rows: conversations([...inbox.map(read(false)), ...sent.map(read(true))], now), more: inbox.length >= ROWS };
 }
 
 /** The kept row behind an id, with what opening it needs. */
@@ -143,9 +144,9 @@ export class RecentMails {
 
   private read(source: MailSource, key: string, last?: Saved): Promise<void> {
     const app = source.app ?? "gmail";
-    const reading: Promise<void> = (app === "outlook" ? readOutlook : readGmail)(source, this.now()).then(async (rows): Promise<Saved> => {
+    const reading: Promise<void> = (app === "outlook" ? readOutlook : readGmail)(source, this.now()).then(async ({ rows, more }): Promise<Saved> => {
       const connection_key = await connectionKey(app, source.account);
-      return { good_at: this.now(), rows: rows.map((row) => ({ ...row, mail_kind: row.first.kind, matters: row.first.matters, app, id: app + ":" + source.key + ":" + row.id, connection_key,
+      return { good_at: this.now(), ...(more ? { more: true as const } : {}), rows: rows.map((row) => ({ ...row, mail_kind: row.first.kind, matters: row.first.matters, app, id: app + ":" + source.key + ":" + row.id, connection_key,
         ...(app === "outlook" ? { outlookAccount: source.account, ...(source.multi ? { outlookMulti: true as const } : {}) }
           : { gmailAccount: source.account, ...(source.multi ? { gmailMulti: true as const } : {}) }),
         ...(source.multi ? { url: undefined } : {}) })) };
@@ -162,6 +163,24 @@ export class RecentMails {
     return reading;
   }
 
+  /** What the two-week scan found worth his time in this mailbox that the newest page doesn't reach. */
+  private async beyond(source: MailSource, value: Saved | undefined, scanned: readonly IncomingMail[]): Promise<Row[]> {
+    const app = source.app ?? "gmail";
+    const until = !value?.good_at ? Infinity : value.more ? value.rows.at(-1)?.at ?? Infinity : 0;
+    const threads = new Set(value?.rows.map(({ ref }) => ref?.thread));
+    const found = scanned.filter((mail) => mail.id.startsWith(`${app}:${source.key}:`) && mail.at < until && !threads.has(mail.thread) && (app === "outlook" || mail.labels?.includes("INBOX")));
+    if (!found.length) return [];
+    const connection_key = await connectionKey(app, source.account);
+    return found.flatMap((mail): Row[] => {
+      const text = mail.body ?? mail.text;
+      const first = triage({ from: mail.from, subject: mail.subject, text, labels: mail.labels, at: mail.at });
+      if (!first.matters) return [];
+      return [{ id: mail.id, app, connection_key, kind: "reply", from: mail.from, title: mail.subject, snippet: gist(text) || undefined, at: mail.at, mail_kind: first.kind, matters: true, first,
+        ...(first.sure ? {} : { text: text.slice(0, 1200), ...(mail.labels ? { labels: mail.labels } : {}) }), ...(mail.labels?.includes("UNREAD") ? { unread: true as const } : {}),
+        ...(source.multi ? {} : { url: mail.url ?? (app === "gmail" ? "https://mail.google.com/mail/u/0/#inbox/" + mail.thread : undefined) }) }];
+    });
+  }
+
   /** Whether a listed email deserves an answer, as Home shows it; null when it isn't listed or nobody can say yet. */
   expects(id: string): boolean | null {
     const [app, key] = id.split(":");
@@ -170,8 +189,8 @@ export class RecentMails {
     return !reply || reply === "maybe" ? null : reply === "yes";
   }
 
-  /** What it has now, waiting up to `wait` for a read, and the apps still being read or that couldn't be. */
-  async get(sources: readonly MailSource[], wait: number, retry = false, timeZone = "UTC"): Promise<{ rows: RecentMail[]; open: OpenMail[]; reading: string[]; failed: string[] }> {
+  /** What it has now, waiting up to `wait` for a read, with what the scan found further back; whether his inbox holds more than that, and the apps still being read or that couldn't be. */
+  async get(sources: readonly MailSource[], wait: number, retry = false, timeZone = "UTC", scanned: () => readonly IncomingMail[] = () => []): Promise<{ rows: RecentMail[]; more: boolean; open: OpenMail[]; reading: string[]; failed: string[] }> {
     const wanted = sources.filter((source) => source.allowed?.() !== false).map((source) => ({ source, key: cacheKey(source) }));
     const reads = wanted.flatMap(({ source, key }) => {
       const running = this.reading.get(key);
@@ -185,18 +204,24 @@ export class RecentMails {
     const open: OpenMail[] = [];
     const reading = new Set<string>();
     const failed = new Set<string>();
+    const older = scanned();
+    let more = false;
     for (const { source, key } of wanted) {
       if (this.reading.has(key)) reading.add(source.app ?? "gmail");
       if (source.allowed?.() === false) continue;
       const value = this.saved(key)?.value;
       if (value?.failed) failed.add(source.app ?? "gmail");
-      for (const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, first, text, known, labels, ...row } of value?.rows ?? []) {
+      more ||= value?.more === true;
+      const beyond = await this.beyond(source, value, older);
+      if (source.allowed?.() === false) continue;
+      for (const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, first, text, known, labels, ...row } of [...value?.rows ?? [], ...beyond]) {
         const judged = first.sure ? undefined : this.judged(row.id);
         if (!first.sure && !judged) open.push({ id: row.id, mail: { from: row.from!, subject: row.title, text: text ?? "", labels, known, at: row.at } });
         const { matters, reply, act, why, due } = settle(first, judged, row.at);
         rows.push({ ...row, matters, reply_expected: reply === "maybe" ? null : reply === "yes", act, why, ...(judged ? { ask: why } : {}), ...(due === undefined ? {} : { due_at: endOfDay(due, timeZone) }) });
       }
     }
-    return { rows: rows.sort((a, b) => b.at - a.at).slice(0, SHOWN), open: open.sort((a, b) => b.mail.at - a.mail.at), reading: [...reading], failed: [...failed] };
+    const shown = rows.sort((a, b) => Number(b.matters) - Number(a.matters) || b.at - a.at).slice(0, SHOWN).sort((a, b) => b.at - a.at);
+    return { rows: shown, more: more || shown.length < rows.length, open: open.sort((a, b) => b.mail.at - a.mail.at), reading: [...reading], failed: [...failed] };
   }
 }

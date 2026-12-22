@@ -36,6 +36,8 @@ export interface RemyState {
   feed: FeedItem[]
   /** The newest mail in every connected mailbox, all kinds, or null until the brain first sends it. */
   mail: MailRow[] | null
+  /** His inbox holds more than `mail` lists. */
+  mailMore: boolean
   bots?: BotSnapshot
   waitingOn?: WaitingOn[]
   updates: string[]
@@ -114,6 +116,7 @@ const initial: RemyState = {
   deviceCode: null,
   feed: [],
   mail: null,
+  mailMore: false,
   updates: [],
   unavailableFeedDetails: {},
   partial: [],
@@ -247,6 +250,7 @@ export class RemyClient {
   private search?: { id: string; query: string }
   private browsing?: string
   private scanAsk?: string
+  private rescanned?: number
   private tvAsk?: string
   private tvChange?: { id: string; value: boolean | "forget" }
   private linking?: string
@@ -299,7 +303,7 @@ export class RemyClient {
     return {
       stale,
       loaded: { ...initial.loaded, feed: Boolean(snap.feed), tasks: Boolean(snap.tasks), apps: Boolean(snap.apps) },
-      ...(snap.feed ? { feed: snap.feed.items, mail: snap.feed.mail ?? null, partial: snap.feed.partial, checks: snap.feed.checks ?? [] } : {}),
+      ...(snap.feed ? { feed: snap.feed.items, mail: snap.feed.mail ?? null, mailMore: snap.feed.more === true, partial: snap.feed.partial, checks: snap.feed.checks ?? [] } : {}),
       ...(snap.suggestions ? { suggestions: snap.suggestions.items, suggestionsUsed: snap.suggestions.used } : {}),
       ...(snap.tasks ? { tasks: merged(snap.tasks.parts, ["lists", "tasks"]) } : {}),
       ...(snap.calendar ? { calendar: { from: snap.calendar.from, to: snap.calendar.to, ...merged(snap.calendar.parts, ["calendars", "events"]), loading: false } } : {}),
@@ -317,7 +321,7 @@ export class RemyClient {
     this.saved = now
     const at = this.freshAt
     const snap: Snapshot = { v: 2, key: this.key }
-    if (at.feed) snap.feed = { at: at.feed, items: s.feed, ...(s.mail ? { mail: s.mail } : {}), partial: s.partial, checks: s.checks }
+    if (at.feed) snap.feed = { at: at.feed, items: s.feed, ...(s.mail ? { mail: s.mail } : {}), ...(s.mailMore ? { more: true as const } : {}), partial: s.partial, checks: s.checks }
     if (at.suggestions) snap.suggestions = { at: at.suggestions, items: s.suggestions, used: s.suggestionsUsed }
     if (at.tasks) snap.tasks = { at: at.tasks, parts: this.taskParts }
     if (at.calendar && s.calendar) snap.calendar = { at: at.calendar, from: s.calendar.from, to: s.calendar.to, parts: this.calParts }
@@ -429,7 +433,7 @@ export class RemyClient {
       homeGeneration: this.state.homeGeneration + 1, settings: null, sent: {}, composerDraft: "", confirms: [], runs: [],
       catchups: {}, errands: {}, travel: {}, link: null,
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
-      feed: [], mail: null, updates: [], partial: [], reading: [], mutes: [], replyEdits: {}, unavailableFeedDetails: {},
+      feed: [], mail: null, mailMore: false, updates: [], partial: [], reading: [], mutes: [], replyEdits: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
       suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
       loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
@@ -1303,6 +1307,15 @@ export class RemyClient {
     this.send({ type: "scan.status", id: this.scanAsk })
   }
 
+  /** Mail that can be read again: the scan that failed with it runs once more, without waiting for him. */
+  private scanAgain(checks: SourceCheck[] = []) {
+    const scan = this.state.scan
+    if (scan?.state !== "failed" || !scan.retry || this.rescanned === scan.connected_at) return
+    if (!checks.some(c => c.slug === scan.source && c.status === "ok" && (!scan.connection_key || c.key === scan.connection_key))) return
+    this.rescanned = scan.connected_at
+    this.once({ type: "scan.retry", scan: scan.scan }, "scan-again")
+  }
+
   /** Runs a partial or failed connection scan again. */
   retryScan() {
     const scan = this.state.scan
@@ -1845,6 +1858,8 @@ export class RemyClient {
         if (Array.isArray(message.items)) {
           this.checked("feed", message.checks, partial, reading)
           this.followFeed(reading, partial)
+          if (requested && this.state.checks.some(c => c.channel === "feed" && c.status === "unchecked" && c.last_success !== undefined)) this.loadApps()
+          this.scanAgain(message.checks)
         }
         const replyEdits = { ...s.replyEdits }
         for (const id of message.sent ?? []) {
@@ -1868,6 +1883,7 @@ export class RemyClient {
         return this.set({
           feed,
           mail,
+          mailMore: message.mail ? message.mail_more === true : s.mailMore,
           updates,
           ...this.waiting(message.waitingOn, message.botRevision),
           unavailableFeedDetails,

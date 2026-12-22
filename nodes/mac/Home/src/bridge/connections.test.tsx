@@ -97,6 +97,18 @@ describe("from sign-in to first read", () => {
     expect(document.body.textContent).not.toContain("Not checked")
   })
 
+  it("asks which sign-ins still work when a mailbox it was reading drops out", () => {
+    const { client, sent, push, list, last } = harness()
+    list([{ ...gmail, accounts: [work] }])
+    const asked = () => sent.filter(m => m.type === "apps.list").length
+    const before = asked()
+    push({ type: "feed", id: last("feed.get").id, items: [], checks: [{ slug: "gmail", key: work.key, checked_at: Date.now(), status: "ok" }] })
+    expect(asked()).toBe(before)
+    act(() => client.refreshFeed())
+    push({ type: "feed", id: last("feed.get").id, items: [] })
+    expect(asked()).toBe(before + 1)
+  })
+
   it("does not ask a calendar-only Outlook connection to retry mail", () => {
     const { push, list, last } = harness(<NeedsYou cards />)
     list([{ slug: "outlook", name: "Outlook", status: "connected", accounts: [work] }])

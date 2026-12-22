@@ -119,7 +119,7 @@ export function FeedRow({ item, app, stream }: { item: FeedItem; app?: Connected
       <div className="min-w-0 flex-1">
         <p className="flex items-baseline gap-1.5 text-small text-muted-foreground">
           {item.from && <span className="truncate font-medium text-foreground">{item.from.name}</span>}
-          <span className="shrink-0">{reviewMail(item) ? "For review" : item.from?.handle ? `in ${item.from.handle}` : verb[item.kind]}</span>
+          <span className="shrink-0">{reviewMail(item) ? "For review" : item.from?.handle && item.app !== "gmail" && item.app !== "outlook" ? `in ${item.from.handle}` : verb[item.kind]}</span>
           <span className="text-faint">·</span>
           <span className={cn("shrink-0 tabular", urgent(item) && "text-coral")}>{when(item)}</span>
         </p>

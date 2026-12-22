@@ -41,12 +41,12 @@ const PROMO_BODY = /\b(?:view (?:this email )?in (?:your |a )?browser|shop now|u
 const NEWSLETTER = /\b(?:newsletter|digest|weekly (?:roundup|recap|update|brief)|this week in|issue #?\d+|edition|daily brief|top stories|read (?:it )?online)\b/i;
 const NEWSLETTER_DOMAIN = /(?:^|\.)(?:substack\.com|beehiiv\.com|mailchimpapp\.com|mail\.beehiiv\.com|medium\.com|morningbrew\.com|tldrnewsletter\.com|convertkit\.com|buttondown\.email)$/;
 const BOT_DOMAIN = /(?:^|\.)(?:github\.com|githubstatus\.com|vercel\.com|linear\.app|gitlab\.com|slack\.com|linkedin\.com|facebookmail\.com|instagram\.com|x\.com|twitter\.com|discord\.com|reddit(?:mail)?\.com|figma\.com|notion\.so|atlassian\.net|zoom\.us|nextdoor\.com|quora\.com|youtube\.com|tiktok\.com|pinterest\.com|strava\.com|venmo\.com|cash\.app)$/;
-const NOTIFY_LOCAL = /^(?:notifications?|notify|alerts?|mailer-daemon|bounces?|automated|bot|updates?|digest|info|news|team|hello|hi|community|social|feedback|survey|marketing|offers?|deals|rewards?|members?|membership|newsletters?|promo(?:tions)?|store|shop|crew|editors?)(?:$|[+._-])/;
+const NOTIFY_LOCAL = /^(?:notifications?|notify|alerts?|mailer-daemon|bounces?|automated|bot|builds?|ci|monitoring|updates?|digest|info|news|team|hello|hi|community|social|feedback|survey|marketing|offers?|deals|rewards?|members?|membership|newsletters?|promo(?:tions)?|store|shop|crew|editors?)(?:$|[+._-])/;
 const ROLE_LOCAL = /^(?:no[._-]?reply|do[._-]?not[._-]?reply|billing|invoices?|receipts?|orders?|shipping|shipment|tracking|delivery|support|help|care|customer[._-]?(?:service|care|support)|service|accounts?|account[._-]?(?:security|services)|security|verify|auth|admin|sales|events?|tickets?|ticketing|reservations?|bookings?|travel|trips?|itinerary|confirm(?:ation)?s?|statements?|payments?|appointments?|scheduling|calendar(?:[._-]notification)?|invitations?|invites?|contact|mail|email|rentals?|express|fly|flights?)(?:$|[+._-])/;
 const SENDING_DOMAIN = /^(?:e|em|email|emails|mail|mailer|mailing|news|info|t|go|marketing|reply|notify|notifications|txn|transactional|messages?|digest|newsletters?|offers|promo)\./;
 const NEWSLETTER_SENDER = /\b(?:newsletter|digest|daily|weekly|briefing)\b/i;
 const MARKETING_LOCAL = /^(?:offers?|news(?:letters?)?|marketing|promo(?:tions)?|deals|digests?|hello|info|team|store|shop|rewards?|members?)(?:$|[+._-])/;
-const BRAND_NAME = /\b(?:team|support|notifications?|news|store|shop|rewards|club|newsletter|inc\.?|llc|crew|digest|alerts?|via)\b/i;
+const BRAND_NAME = /\b(?:team|support|notifications?|news|store|shop|rewards|club|newsletter|inc\.?|llc|crew|digest|alerts?|bot|via)\b/i;
 
 const KINDS: [MailKind, RegExp][] = [
   ["invite", /\b(?:invitation:|updated invitation|invited you|you(?:'re| are) invited|invites you|rsvp|calendar invite|save the date)/i],
@@ -66,7 +66,7 @@ const SURVEY = /\b(?:how (?:was|did|would you rate)|rate your|tell us (?:about|h
 const EXPECTED_ALERT = /\b(?:security alert|new sign[- ]?in|third.party access)\b/i;
 
 const OUTREACH = /\b(?:i came across (?:your|you)|(?:15|20|30)[- ]?min(?:ute)? (?:call|chat|meeting|demo)|book a (?:time|call|demo|meeting)|schedule a (?:demo|call)|(?:our|my) (?:platform|agency|team|solution|services?|tool|software) (?:helps?|can help|could help)|i help (?:companies|founders|teams|businesses|startups)|partnership opportunit|would love to (?:connect|show you|share how)|worth a (?:chat|conversation|call)\?|are you the right person|lead generation|increase your (?:revenue|sales|pipeline)|calendly\.com)/i;
-const ASK = /\?|\b(?:can|could|would|will) you\b|\bplease\b|\blet me know\b|\blmk\b|\bare you (?:free|around|available|able|coming|in|up for|ok|okay)\b|\bwhen (?:works|are you|can you|is (?:good|best))\b|\bthoughts\b|\bneed (?:you|your)\b|\bget back to me\b|\bwhat do you think\b|\bsend (?:me|over)\b|\bcall me\b|\btext me\b|\bconfirm (?:by|if|whether|that you)\b/i;
+export const ASK = /\?|\b(?:can|could|would|will) you\b|\bplease\b|\blet me know\b|\blmk\b|\bare you (?:free|around|available|able|coming|in|up for|ok|okay)\b|\bwhen (?:works|are you|can you|is (?:good|best))\b|\bthoughts\b|\bneed (?:you|your)\b|\bget back to me\b|\bwhat do you think\b|\bsend (?:me|over)\b|\bcall me\b|\btext me\b|\bconfirm (?:by|if|whether|that you)\b/i;
 
 const commitment = (text: string): MailKind | undefined => KINDS.find(([, pattern]) => pattern.test(text))?.[0];
 /** Single words that point at a commitment, trusted only from a sender with no list, promotion or marketing signal. */

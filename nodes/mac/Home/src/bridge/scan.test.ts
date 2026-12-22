@@ -67,6 +67,28 @@ describe("connection scan", () => {
     expect(client.state.scan).toBeNull()
   })
 
+  it("runs a scan that failed with the mail once more by itself when that mailbox reads again", () => {
+    const { client, push, outbound } = harness()
+    const retries = () => outbound.filter((m) => m.type === "scan.retry")
+    push({ type: "scan", ...frame({ state: "failed", retry: true, connection_key: "a" }) })
+    push({ type: "feed", items: [], checks: [{ slug: "gmail", key: "a", status: "failed", checked_at: 1 }] })
+    push({ type: "feed", items: [], checks: [{ slug: "gmail", key: "b", status: "ok", checked_at: 1 }] })
+    expect(retries()).toHaveLength(0)
+    push({ type: "feed", items: [], checks: [{ slug: "gmail", key: "a", status: "ok", checked_at: 2 }] })
+    expect(retries()).toHaveLength(1)
+    push({ type: "error", id: retries()[0].id, error: "No." })
+    push({ type: "scan", ...frame({ scan: "b", state: "failed", retry: true, connection_key: "a", started_at: 2_000 }) })
+    push({ type: "feed", items: [], checks: [{ slug: "gmail", key: "a", status: "ok", checked_at: 3 }] })
+    expect(retries()).toHaveLength(1)
+    expect(client.state.errors.scan).toBeUndefined()
+  })
+
+  it("says nothing needs him only when no mail is waiting, and offers no retry for a full read", () => {
+    expect(scanCopy(frame({ state: "done", read: 7 }), true)).toEqual({ title: "Looked through your last 14 days of email", detail: "Read 7 emails. Remy keeps watching for new ones." })
+    expect(scanCopy(frame({ state: "partial", read: 2000 })).detail).toBe("Read 2000 emails, as many as Remy reads at once.")
+    expect(scanCopy(frame({ state: "partial", read: 131, retry: true })).detail).toBe("Stopped after 131 emails.")
+  })
+
   it("says honestly what came of the scan, and leaves found offers to speak for themselves", () => {
     const now = 1_000 + 60_000
     expect(scanShown(null, now)).toBe(false)
