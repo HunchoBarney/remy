@@ -1046,3 +1046,24 @@ test("what he writes stops only the calls it plainly names, and a message that s
       "If they get rude, hang up", "Hang up if they get rude", "Hang up on them if they're rude", "Don't call the store until noon", "Don't call me today", "Don't call me right now", "No need to call me now", "Don't call them today", "Hang up on me now", "hang up on me", "Don't forget to call me at five", "Call me when it stops raining", "Call the store", "Summarize the email"]],
   ] as const) for (const text of said) assert.equal(await stops(text), covers, text);
 });
+
+test("a stop also refuses the calls it covers that haven't been placed: one being looked up when it is tried again, and one not asked for yet", async (t) => {
+  const world = setup(t);
+  await ready(world.line, { calls_for_you: true });
+  const { line } = world, errand = { ...ERRAND, who: "Main Street Hardware" };
+  const looking = line.propose({ ...errand, request: "r1" });
+  assert.deepEqual(await line.stopCalls({ who: "Main Street Hardware" }), [{ who: "Main Street Hardware", dialed: false }]);
+  await assert.rejects(looking, /stopped it before it dialed/);
+  await assert.rejects(line.propose({ ...errand, request: "r1" }), /was stopped/, "the same request can't try again");
+  line.ringAt(Date.now() + 60 * 60_000, "Leave now", "him:other");
+  assert.equal((await line.stopCalls({ later: true, never: ["r2"] })).length, 1, "only the call to him was there to stop");
+  await assert.rejects(line.propose({ ...errand, request: "r2" }), /was stopped/);
+  assert.throws(() => line.ringAt(Date.now() + 60_000, "Leave now", "him:r2"), /was stopped/);
+  await line.stopCalls({ mine: true, later: true, never: ["r3"] });
+  const kept = await line.propose({ ...errand, request: "r3" });
+  assert.deepEqual(await line.stopCalls({ who: "Bob" }), []);
+  assert.deepEqual(await line.stopCalls({ who: "Mom", never: ["r3"] }), [{ who: "Main Street Hardware", dialed: false }], "the call his own words made, whatever name it got");
+  assert.equal(line.store.get(kept.id)!.state, "cancelled");
+  await pass(9_000);
+  assert.equal(world.placed.length, 0);
+});

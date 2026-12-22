@@ -162,7 +162,7 @@ test("words about calls in Chat never stop other work, nor the answer whose call
   (it.home as any).phoneLine = () => ({
     propose: async () => { going++; return { call: { id: "c1", state: "starting", who: "Main Street Hardware", number: "+14157362150", purpose: "ask" } }; },
     message: async () => ({}),
-    stopCalls: async ({ who, mine, request }: { who?: string; mine?: boolean; request?: string }) => { if (request) never.push(request); if (!going || who || mine || (request && request !== "call")) return []; going = 0; return [{ who: "Main Street Hardware", dialed: true }]; },
+    stopCalls: async ({ who, mine, request, never: blocked = [] }: { who?: string; mine?: boolean; request?: string; never?: string[] }) => { never.push(...blocked); if (!going || who || mine || (request && request !== "call")) return []; going = 0; return [{ who: "Main Street Hardware", dialed: true }]; },
   });
   let n = 0;
   const ask = (text: string, id = `a${++n}`) => { void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id, text, via: "typed" })); return id; };

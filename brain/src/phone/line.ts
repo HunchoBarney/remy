@@ -1,7 +1,7 @@
 import { clockMinute, decentHour, dialable, namesCall, quietAt, shown, usNumber } from "./numbers.ts";
 import { checkPin, Gate, hashPin, PIN, TRIES_PER_CALL, weakPin } from "./gate.ts";
 import { PIN_TONE, RIGHT_TONE, WRONG_TONE } from "./audio.ts";
-import { OPEN, type Call, type CallStop, type Line as Said, type Outcome, type PhoneRequest, PhoneStore, type Row, type Settings, shownCall, type Stopped } from "./store.ts";
+import { OPEN, type Call, type CallStops, type Line as Said, type Outcome, type PhoneRequest, PhoneStore, type Row, type Settings, shownCall, type Stopped } from "./store.ts";
 import { CALL_SID, connect, hangup, pause, pressKey, reject, say, type Twilio, type TwilioAccount, TwilioError, twiml } from "./twilio.ts";
 import { PhoneError, Voice, type Socket } from "./voice.ts";
 import { closing, digits, disclosure, errandStart, farewell, ownerStart } from "./words.ts";
@@ -799,19 +799,21 @@ export class Line {
     if (row.inner.sid) await this.deps.twilio.end(row.inner.sid);
   }
 
-  /**
-   * Stops every call for him to someone else, dialed or not, and says who they were to. With `request`, only those it or
-   * any request under it made, and it can't make any more. With `undialed`, only those that haven't dialed. With `who`, only the
-   * one with that name. With `later`, also the call that is ringing him and those set for later; with `mine`, nothing else.
-   * One Twilio can't be told about now is `unsure` and ended by `tick`.
-   */
-  async stopCalls({ request, undialed, later, who, mine }: { request?: string; undialed?: boolean } & CallStop = {}): Promise<Stopped[]> {
+  /** Stops every call for him to someone else, dialed or not, or those `CallStops` says, and says who they were to. One Twilio can't be told about now is `unsure` and ended by `tick`. */
+  async stopCalls({ request, undialed, later, who, mine, never = [] }: CallStops = {}): Promise<Stopped[]> {
     const only = request ? this.store.made(`call:${request}`) : [], him = request ? this.store.made(`him:${request}`) : [];
-    if (request) for (const kind of ["call", "him"]) this.store.askOnce(`${kind}:${request}`, "", this.now());
+    // A call the request named made under another name is still the one he means.
+    const asked = mine ? [] : never.flatMap((one) => this.store.made(`call:${one}`));
+    const now = this.now();
+    if (request) for (const kind of ["call", "him"]) this.store.askOnce(`${kind}:${request}`, "", now);
+    for (const one of never) for (const kind of mine ? ["him"] : later ? ["call", "him"] : ["call"]) this.store.askOnce(`${kind}:${one}`, "", now);
     const his = (one: { who: string }) => !mine && (who === undefined || namesCall(one.who, who));
-    const looked = [...this.looking].filter((one) => !one.stopped && his(one) && (!request || within(request, one.request)));
-    for (const one of looked) one.stopped = true;
-    const rows = [...this.store.waiting(), ...(undialed ? [] : this.store.open())].filter((row) => row.kind === "you" ? row.state === "dialing" && (later || him.includes(row.id)) : his(row) && (!request || only.includes(row.id)));
+    const looked = [...this.looking].filter((one) => !one.stopped && (his(one) || (!mine && never.some((by) => within(by, one.request)))) && (!request || within(request, one.request)));
+    for (const one of looked) {
+      one.stopped = true;
+      if (one.request) this.store.askOnce(`call:${one.request}`, "", now);
+    }
+    const rows = [...this.store.waiting(), ...(undialed ? [] : this.store.open())].filter((row) => row.kind === "you" ? row.state === "dialing" && (later || him.includes(row.id)) : (his(row) || asked.includes(row.id)) && (!request || only.includes(row.id)));
     const rings = later || request ? this.store.dropRings(request && `him:${request}`) : [];
     const stopped = await Promise.all(rows.map((row) => this.stop(row).then(() => ({}), () => {
       this.log("phone_stop_failed");

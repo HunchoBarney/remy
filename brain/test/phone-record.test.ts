@@ -508,6 +508,29 @@ test("asking in a thread to stop calling reaches a phone that is ringing, and sa
   assert.deepEqual(ended, placed);
 });
 
+test("cancelling all calls in Chat or another thread reaches a call a thread hasn't placed yet, though a call to him is stopped too", async (t) => {
+  for (const where of ["Chat", "a thread"]) {
+    const held = gate();
+    const { it, line, placed } = phone(t, async (ask) => {
+      if (last(ask.input) === "Cancel all calls") return use("stop_calls", {});
+      if (/^Call Main/.test(last(ask.input))) await held.until;
+      return callThem(ask);
+    });
+    line.store.set({ pin: { salt: "s", hash: "h" } as never });
+    const ws = await it.open();
+    const { made } = await it.change({ op: "thread.create", text: WORDS });
+    await it.until(() => it.asks.length === 1, "Remy to think");
+    line.ringAt(Date.now() + 60 * 60_000, "Leave now");
+    if (where === "Chat") void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "stop", text: "Cancel all calls", via: "typed" }));
+    else await it.change({ op: "thread.create", text: "Cancel all calls" });
+    await it.until(() => line.store.nextRing() === undefined, "the stop");
+    held.go();
+    await it.ended(made);
+    assert.deepEqual([line.store.waiting(), placed], [[], []], where);
+    it.close();
+  }
+});
+
 test("a correction takes back an earlier word to stop calling", async (t) => {
   const held = gate();
   const { it, line } = phone(t, async (ask) => { await held.until; return say(`Remy: ${last(ask.input)}`); });

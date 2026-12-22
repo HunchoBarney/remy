@@ -36,7 +36,7 @@ import { type PhoneEnv, phoneRoute, phoneSetup } from "./phone/routes.ts";
 import { nextStep, report as callReport } from "./phone/errand.ts";
 import { Twilio } from "./phone/twilio.ts";
 import { Gate } from "./phone/gate.ts";
-import { type Call as PhoneCall, type CallStop, type Line as PhoneSaid, PhoneStore, type Stopped } from "./phone/store.ts";
+import { type Call as PhoneCall, type CallStop, type CallStops, type Line as PhoneSaid, PhoneStore, type Stopped } from "./phone/store.ts";
 import { PhoneError, type Socket as PhoneSocket } from "./phone/voice.ts";
 import { cloudLabel, pays, remoteConfirm, remoteSendEffect, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
@@ -1014,7 +1014,7 @@ export class PhoneLine extends DurableObject<Env> {
     return this.line.look(call);
   }
 
-  stopCalls(which?: { request?: string; undialed?: boolean } & CallStop): Promise<Stopped[]> {
+  stopCalls(which?: CallStops): Promise<Stopped[]> {
     return this.line.stopCalls(which);
   }
 
@@ -2568,7 +2568,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** Stops the calls Remy is making for him and says so; "" when there were none. */
-  private async hangUp(ws: WebSocket, which: CallStop): Promise<string> {
+  private async hangUp(ws: WebSocket, which: CallStops): Promise<string> {
     const { home, timeZone } = attached(ws);
     if (home !== OWNER || !this.mayApprove(ws)) return "";
     const calls = await (async () => await this.phoneLine()?.stopCalls({ later: false, ...which }) ?? [])().catch(() => undefined);
@@ -2577,11 +2577,27 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return calls.map(({ who, dialed, at, unsure }) => at ? `I won't call you ${clock(at)}.` : unsure ? `I'm still trying to hang up the call to ${who}.` : dialed ? `I hung up the call to ${who}.` : `I won't call ${who}.`).join(" ");
   }
 
-  /** Keeps `runs` from placing a call they haven't placed yet, and says so. The rest of their work goes on. */
-  private async neverCall(runs: string[]): Promise<string> {
-    if (!runs.length) return "";
-    const line = this.phoneLine()!;
-    return await Promise.all(runs.map(async (request) => line.stopCalls({ request }))).then(() => "Okay, I won't make that call.", () => "I couldn't reach the phone line, so I may still call. Press Cancel when it shows.");
+  /** The requests still being worked on, in Chat and in threads, that ask for a call `which` covers. */
+  private yetToCall(which: CallStop): string[] {
+    const chat = [...this.runs.values()].filter((run) => leadsToCall(run.request, which)).map((run) => run.id);
+    if (!this.hasCore()) return chat;
+    const { store, work } = this.core();
+    return [...chat, ...work.activeRuns().flatMap((run) => {
+      const added = this.wroteTo(run);
+      return [store.body(run.id) ?? "", ...added].some((text) => leadsToCall(text, which)) ? [0, ...added.map((_, n) => n + 1)].map((n) => `${run.id}:${n}`) : [];
+    })];
+  }
+
+  /** What he added to `run` after he asked for it. */
+  private wroteTo(run: CoreRun): string[] {
+    const { store } = this.core();
+    const words: string[] = [];
+    for (let before: number | undefined; ;) {
+      const { events, more } = store.events(run.thread, { run: run.id, before, limit: 200 });
+      words.unshift(...events.flatMap(({ body }) => (body.type === "message" && body.from === "me" ? [body.text] : [])));
+      if (!more) return words;
+      before = events[0].seq;
+    }
   }
 
   /** Stops the call `run` placed, and keeps it from placing one. Without `run`, any call that hasn't dialed: his Mac also sends that when it sleeps or quits, which must not cut off a call that is going. */
@@ -4468,15 +4484,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const [start] = store.events(run.thread, { run: run.id, after: 0, limit: 1 }).events;
     const [asked] = start ? store.events(run.thread, { before: start.seq, limit: 1 }).events : [];
     const his = asked?.body.type === "message" && asked.body.from === "me" && asked.body.text === text;
-    const wrote = () => {
-      const words: string[] = [];
-      for (let before: number | undefined; ;) {
-        const { events, more } = store.events(run.thread, { run: run.id, before, limit: 200 });
-        words.unshift(...events.flatMap(({ body }) => (body.type === "message" && body.from === "me" ? [body.text] : [])));
-        if (!more) return words;
-        before = events[0].seq;
-      }
-    };
+    const wrote = () => this.wroteTo(run);
     const more = wrote(), added = more.length;
     // Neither is what he asked before he added something, nor anything he isn't known to have typed: the microphone may have heard someone else.
     turn.tapOnly = added > 0 || !his || asked.body.type !== "message" || !asked.body.typed;
@@ -4495,7 +4503,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       callHim: (brief, at) => line.callHim(brief, at, request),
       stop: async () => { await line.stopCalls({ request }); },
       // Only the last thing he wrote, so a correction takes an earlier "stop" back.
-      ...(stop ? { stopAsked: () => line.stopCalls(stop) } : {}),
+      ...(stop ? { stopAsked: () => line.stopCalls({ ...stop, never: this.yetToCall(stop) }) } : {}),
     };
     return callTools(turn.calls, turn).filter(({ name }) => name !== "call_him" || !turn.tapOnly);
   }
@@ -8598,14 +8606,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     let carried: Pick<Run, "label" | "slot" | "sendHints" | "editOf"> | undefined;
     const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
     const calls = callStop(text, !answering && !steerable().length);
-    if (!clarification && fresh === undefined && calls && !stopsEverything(text)) {
-      const said = await this.hangUp(ws, calls);
-      if (said) return void await this.say(ws, id, text, via, said);
-    }
     // Words about calls stop only calls, never other work, and a question or a change of mind stops nothing.
     const ofCalls = !stopsEverything(text) && this.hasPhone(ws) && speaksOfCalls(text);
-    if (!clarification && fresh === undefined && ofCalls && calls) {
-      const said = await this.neverCall(steerable().filter((run) => leadsToCall(run.request, calls)).map((run) => run.id));
+    if (!clarification && fresh === undefined && calls && !stopsEverything(text)) {
+      const never = ofCalls && this.mayApprove(ws) ? this.yetToCall(calls) : [];
+      const said = await this.hangUp(ws, { ...calls, never }) || (never.length ? "Okay, I won't make that call." : "");
       if (said) return void await this.say(ws, id, text, via, said);
     }
     if (!clarification && concurrent && fresh === undefined) {
