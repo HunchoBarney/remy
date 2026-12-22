@@ -67,7 +67,7 @@ export const layout = () => {
   const vendor = join(repo, "vendor/t3code");
   const adapterSource = join(repo, "nodes/mac/CodeServer");
   const engine = join(cache, "engine", hashOf(`node ${NODE.version} pnpm ${PNPM.version}`, vendor));
-  const adapterHash = hashOf("adapter", join(adapterSource, "src"), join(adapterSource, "build.mjs"), join(adapterSource, "package-lock.json"), join(vendor, "packages/contracts/src"));
+  const adapterHash = hashOf("adapter", join(adapterSource, "src"), join(adapterSource, "build.mjs"), join(adapterSource, "package-lock.json"), join(repo, "runner/src"), join(vendor, "packages/contracts/src"));
   const bridgeHash = hashOf(`swift ${SWIFT.version}`, join(here, "bridge"), join(repo, "nodes/mac/RemyCode/Package.swift"), join(repo, "nodes/mac/RemyCode/Sources"));
   const node = join(cache, `node-${NODE.version}`);
   return {
@@ -220,13 +220,16 @@ export const setup = async () => {
   });
 
   await step("Adapter", at.adapter, async () => {
-    // Built beside the engine's own copy of vendor/t3code, at the same relative path as in the repo.
+    // Built beside the engine's own copy of vendor/t3code, at the same relative path as in the repo. So is what it takes from the runner.
     const work = join(at.engine, "nodes/mac/CodeServer");
     mkdirSync(work, { recursive: true });
     for (const name of ["src", "build.mjs", "package.json", "package-lock.json", "tsconfig.json"]) {
       rmSync(join(work, name), { recursive: true, force: true });
       cpSync(join(at.adapterSource, name), join(work, name), { recursive: true });
     }
+    const shared = join(at.engine, "runner/src");
+    rmSync(shared, { recursive: true, force: true });
+    cpSync(join(repo, "runner/src"), shared, { recursive: true });
     await run("Adapter install", join(at.nodeDir, "bin/npm"), ["ci", "--no-audit", "--no-fund"], { cwd: work, env });
     mkdirSync(dirname(at.adapter), { recursive: true });
     await run("Adapter build", at.node, ["build.mjs", `${at.adapter}.next.mjs`], { cwd: work, env });
