@@ -535,6 +535,14 @@ describe("writing", () => {
     expect(t.writer()).toMatchObject({ before: "Mine" })
   })
 
+  it("says so when a draft Remy was asked for doesn't come, so the note can be put back", async () => {
+    const t = await reply()
+    const asked = t.desk.draftReply(t.key, "say yes")
+    t.say({ type: "error", id: t.last("mail.help").id, error: "Remy is offline." })
+    expect(await asked).toBe(false)
+    expect(t.writer()).toMatchObject({ text: "", drafting: false })
+  })
+
   it("sends once, and Undo opens it again as a new message", async () => {
     const t = await reply()
     t.desk.composer(t.key, { text: "Yes" })

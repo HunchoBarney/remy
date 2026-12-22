@@ -1,0 +1,161 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { afterEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import type { CalEvent, Inbound, Outbound } from "@/bridge/types"
+import { CalendarRail } from "@/components/calendar-rail"
+import { CalendarProvider, useCalendar, useCalendarEventDraft } from "@/components/calendar-provider"
+import type { HeldEventDraft } from "@/components/calendar-types"
+import { useLine } from "@/next/bits"
+import { RemyProvider } from "@/state"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), dismiss: vi.fn() }) }))
+
+const cleanup: (() => void)[] = []
+afterEach(() => cleanup.splice(0).forEach(fn => fn()))
+
+function mount(node: React.ReactNode) {
+  const el = document.createElement("div")
+  document.body.append(el)
+  const root = createRoot(el)
+  const unmount = () => { act(() => root.unmount()); el.remove() }
+  cleanup.push(unmount)
+  act(() => root.render(node))
+  return { el, unmount, render: (next: React.ReactNode) => act(() => root.render(next)) }
+}
+
+const day = (n: number, hour = 0) => new Date(2026, 11, n, hour).getTime()
+const work = { id: "work", name: "Studio", source: "googlecalendar", writable: true, shown: true, color: "#507EEC" }
+const review = { id: "review", calendar: work.id, title: "Review", start: day(15, 10), end: day(15, 11) }
+
+function home() {
+  const sent: Outbound[] = []
+  let receive!: (m: Inbound) => void
+  const client = new RemyClient({ send: m => sent.push(m), subscribe: fn => { receive = fn; return () => {} } })
+  client.start()
+  cleanup.push(() => client.dispose())
+  const push = (message: Inbound) => act(() => receive(message))
+  push({ type: "connection", state: "online" })
+  /** Opens a week of the grid, and answers it while there is a connection. */
+  const week = (from: number, events?: CalEvent[]) => {
+    act(() => client.browseCalendar(day(from), day(from + 7)))
+    if (events) push({ ...sent.filter(m => m.type === "calendar.get").at(-1)!, type: "calendar", calendars: [work], events, incomplete: [] } as Inbound)
+    return client.state.calendarGrid!
+  }
+  return { client, sent, push, week }
+}
+
+it("keeps the days he has seen readable offline, and says which days weren't loaded", () => {
+  const { push, week } = home()
+  week(13, [review])
+  week(20, [])
+  push({ type: "connection", state: "offline" })
+  expect(week(13)).toMatchObject({ events: [review], calendars: [work], unseen: false })
+  expect(week(27)).toMatchObject({ events: [], unseen: true })
+})
+
+it.each([
+  ["signing out", { type: "snapshot.clear" }],
+  ["removing the account", { type: "apps", apps: [], removals: [{ slug: "googlecalendar", key: "studio" }] }],
+])("clears the kept days at once on %s, offline too", (_, message) => {
+  const { client, sent, push, week } = home()
+  act(() => client.loadApps())
+  const loaded = sent.filter(m => m.type === "apps.list").at(-1)!
+  week(13, [review])
+  week(20, [])
+  push({ type: "connection", state: "offline" })
+  push({ ...message, id: "id" in loaded ? loaded.id : undefined } as Inbound)
+  expect(week(13).events).toEqual([])
+})
+
+it("forgets an unsaved event on sign out", () => {
+  const { client, push } = home()
+  client.heldEvent.current = { event: {} as never, base: {} as never, isEvent: true }
+  push({ type: "snapshot.clear" })
+  expect(client.heldEvent.current).toBeNull()
+})
+
+it("says Find needs a connection instead of looking", () => {
+  const { client, push, sent } = home()
+  const { el } = mount(<RemyProvider client={client}><CalendarRail /></RemyProvider>)
+  push({ type: "connection", state: "offline" })
+  act(() => [...el.querySelectorAll("button")].find(b => b.textContent?.includes("Find a time"))!.click())
+  const find = [...document.querySelectorAll("button")].find(b => b.textContent === "Find")!
+  expect(find.disabled).toBe(true)
+  expect(document.body.textContent).toContain("Offline. Find needs a connection.")
+  expect(sent.filter(m => m.type === "calendar.find")).toEqual([])
+})
+
+it("puts a line back when it didn't go out, unless he has started another", async () => {
+  let line!: ReturnType<typeof useLine>
+  function Probe() { line = useLine(); return null }
+  mount(<Probe />)
+  const write = (text: string) => act(() => line[1](text))
+  write("Water the ferns")
+  await act(() => line[2](async () => undefined))
+  expect(line[0]).toBe("Water the ferns")
+  await act(() => line[2](async () => ({ id: "todo" })))
+  expect(line[0]).toBe("")
+  write("First")
+  let answer!: (value: undefined) => void
+  let sending!: Promise<void>
+  act(() => { sending = line[2](() => new Promise(done => { answer = done })) })
+  write("Second")
+  await act(async () => { answer(undefined); await sending })
+  expect(line[0]).toBe("Second")
+})
+
+function calendar() {
+  const box: { current: HeldEventDraft | null } = { current: null }
+  const onEventCreate = vi.fn()
+  const api = {} as { calendar: ReturnType<typeof useCalendar>; draft: ReturnType<typeof useCalendarEventDraft> }
+  function Probe() { api.calendar = useCalendar(); api.draft = useCalendarEventDraft(); return null }
+  const at = (offline: boolean) => <CalendarProvider defaultEvents={[{ id: "review", title: "Review", start: new Date(day(15, 10)), end: new Date(day(15, 11)) }]}
+    holdDrafts={offline} heldDraft={box} onEventCreate={onEventCreate}><Probe /></CalendarProvider>
+  const view = mount(at(true))
+  /** Draws an event on an empty hour and names it, then presses Enter. */
+  const type = (title: string) => {
+    act(() => api.calendar.startEventDraft({ start: new Date(day(16, 14)), end: new Date(day(16, 15)) }))
+    act(() => api.calendar.updateEventDraft({ ...api.calendar.eventDraft!, title }))
+    act(() => api.calendar.updateEvent(api.calendar.eventDraft!))
+  }
+  return { api, box, onEventCreate, view, at, type }
+}
+
+it("keeps a new event a draft offline, and saves it only when he presses again", () => {
+  const { api, onEventCreate, view, at, type } = calendar()
+  type("Dentist")
+  const id = api.calendar.eventDraft!.id
+  act(() => api.calendar.selectEvent("review"))
+  expect(api.calendar.eventDraft?.title).toBe("Dentist")
+  expect(api.calendar.selectedEvent?.title).toBe("Review")
+  expect(api.draft.isOpen).toBe(false)
+
+  view.render(at(false))
+  act(() => api.calendar.clearSelection())
+  act(() => api.calendar.startEventDraft({ start: new Date(day(17, 9)), end: new Date(day(17, 10)) }))
+  expect(onEventCreate).not.toHaveBeenCalled()
+  expect(api.calendar.eventDraft).toMatchObject({ id, title: "Dentist" })
+  expect(api.draft.isOpen).toBe(true)
+
+  act(() => api.draft.closePopover(id))
+  expect(onEventCreate).toHaveBeenCalledOnce()
+  expect(onEventCreate.mock.calls[0][0]).toMatchObject({ id, title: "Dentist" })
+  expect(api.calendar.eventDraft).toBeNull()
+})
+
+it("has the unsaved event still there when the calendar is opened again", () => {
+  const { api, box, view, at, type } = calendar()
+  type("Dentist")
+  act(() => api.calendar.clearSelection())
+  view.render(null)
+  expect(box.current?.event.title).toBe("Dentist")
+  view.render(at(true))
+  expect(api.calendar.eventDraft?.title).toBe("Dentist")
+  act(() => api.calendar.deleteEvent(api.calendar.eventDraft!.id))
+  expect(api.calendar.eventDraft).toBeNull()
+  expect(box.current).toBeNull()
+})

@@ -68,6 +68,14 @@ test("what he writes offline stays where he wrote it", async () => {
   await holds("Comment", "The washer is worn")
   await page.keyboard.press("Escape")
 
+  await page.keyboard.press("Meta+k")
+  await page.getByRole("combobox").fill("Plan the offsite")
+  await page.getByRole("option", { name: /Ask Remy/ }).click()
+  await settle(500)
+  assert.equal(await page.getByRole("combobox").inputValue(), "Plan the offsite")
+  await page.keyboard.press("Escape")
+  await page.getByRole("combobox").waitFor({ state: "hidden" })
+
   // An event typed onto an empty hour of the week
   await area("Calendar")
   await shown("Lunch with Jordan")
