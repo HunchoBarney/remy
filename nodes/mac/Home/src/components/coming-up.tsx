@@ -3,7 +3,6 @@ import { AnimatePresence, motion, useIsPresent } from "motion/react"
 import { ChevronRight } from "lucide-react"
 import type { Suggestion, TypedCard } from "@/bridge/types"
 import { clock } from "@/lib/clock"
-import { dayLabel } from "@/lib/format"
 import { inboxItems } from "@/lib/inbox"
 import { cn } from "@/lib/utils"
 import { spring, useRemyState } from "@/state"
@@ -18,9 +17,10 @@ const DATED = /, (?:due )?(?:(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)\b|(?:Jan|Feb|Mar|Ap
 const startOf = (card: TypedCard) => card.type === "bill" || card.type === "renewal" ? card.ends_at
   : Math.min(card.ends_at, ...card.steps.flatMap((step) => step.events ?? []).map((event) => event.start))
 
-const dayOf = (at: number, now: number) => {
-  const label = dayLabel(at, now)
-  return label === "Today" || label === "Tomorrow" ? label : new Date(at).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })
+/** The day as it is where the thing happens, which is what its card says too. */
+const dayOf = (at: number, now: number, timeZone?: string) => {
+  const day = (ms: number) => new Date(ms).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone })
+  return day(at) === day(now) ? "Today" : day(at) === day(now + 86_400_000) ? "Tomorrow" : day(at)
 }
 
 /** One line for a card: what it is without its date, and the detail worth knowing before opening it. */
@@ -63,7 +63,7 @@ export function ComingUp() {
                 <button data-live aria-expanded={shown} onClick={() => toggle(s.id)} className="flex w-full items-center gap-2.5 rounded-row px-3 py-1.5 text-left text-body outline-none transition-colors duration-100 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
                   <Icon className="size-4 shrink-0 text-muted-foreground" aria-label={label} />
                   <span className="min-w-0 flex-1 truncate"><span className="font-medium">{title}</span>{detail && <span className="text-muted-foreground"> {detail}</span>}</span>
-                  <span className="shrink-0 text-small text-muted-foreground tabular">{at <= now ? "Now" : dayOf(at, now)}</span>
+                  <span className="shrink-0 text-small text-muted-foreground tabular">{at <= now ? "Now" : dayOf(at, now, s.card.zone)}</span>
                   <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", shown && "rotate-90")} aria-hidden />
                 </button>
                 {opened.has(s.id) && <div hidden={!shown} className="px-3 py-1"><TypedCardView s={s} card={s.card} feedback={<Feedback s={s} />} /></div>}

@@ -24,8 +24,8 @@ const trip = offer("trip", "Alaska Airlines", { type: "trip", title: "Flight to 
 
 afterEach(() => vi.useRealTimers())
 
-function show(suggestions: Suggestion[]) {
-  vi.useFakeTimers({ now, toFake: ["Date"] })
+function show(suggestions: Suggestion[], at = now) {
+  vi.useFakeTimers({ now: at, toFake: ["Date"] })
   const client = new RemyClient({ send: () => {}, subscribe: () => () => {} })
   client.state = { ...client.state, suggestions }
   const el = document.createElement("div")
@@ -51,6 +51,15 @@ it("lists the soonest first and opens one at a time to its checklist", () => {
   act(() => rows()[0].click())
   expect(rows().map((row) => row.getAttribute("aria-expanded"))).toEqual(["true", "false", "false"])
   done()
+})
+
+it("says the day it is where the flight leaves from", () => {
+  const start = Date.UTC(2027, 0, 10, 5, 45)
+  const early = offer("early", "JetBlue", { type: "flight", title: "Flight to SFO, Sun 12:45 am", facts: [], ends_at: start + 6 * 3_600_000, zone: "America/New_York",
+    steps: [{ id: "cal", kind: "event", label: "Add the flight", checked: true, events: [{ title: "Flight", start, end: start + 1 }] }] })
+  const day = (now: number, zone = "America/New_York") => { const { rows, done } = show([{ ...early, card: { ...early.card, zone } }], now); const said = rows()[0].textContent; done(); return said }
+  expect([day(now), day(now, "America/Los_Angeles"), day(start - 8 * 3_600_000), day(start - 3_600_000 / 2)]).toEqual(
+    ["Sun, Jan 10", "Sat, Jan 9", "Tomorrow", "Today"].map((when) => "Flight to SFO JetBlue" + when))
 })
 
 it("keeps a card he closes, with what he unchecked", () => {
