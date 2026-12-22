@@ -869,7 +869,8 @@ export class Adapter {
   private async nextTurn(harness: Harness, task: Task, message: Queued & { readonly commandId?: string }, still: () => boolean, asked: ModelChoice & { readonly mode?: TurnMode } = {}): Promise<Handled> {
     const { threadId } = task;
     const mode = asked.mode ?? task.mode;
-    const plan = harness.unmade(task);
+    const unmade = harness.unmade(task);
+    const plan = unmade && (await harness.stillThere(unmade));
     if (!plan) harness.folder(task);
     const modelSelection = await this.modelSelection(mode, asked, task);
     const cwd = plan?.path ?? harness.folder(task);

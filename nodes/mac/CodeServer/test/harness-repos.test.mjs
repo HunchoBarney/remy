@@ -383,6 +383,33 @@ test("a task whose helper died while making its folder is made again, with the c
   assert.deepEqual(fingerprint(folder), before);
 });
 
+test("a task is made in the project it was started in, though his folder holds another one by now", async () => {
+  const root = scratch();
+  const first = plainRepo(root);
+  const folder = join(root, "picked");
+  git(first, "worktree", "add", "-q", "-b", "picked", folder);
+  const before = makeHarness(root);
+  const { projectId } = await before.handle("project.open", { path: folder });
+  for (const [threadId, includeUncommitted] of [["plain", false], ["with his changes", true]]) {
+    const plan = await before.plan({ projectId, includeUncommitted }, "Go", undefined);
+    before.begin(plan, { threadId, turnId: `turn ${threadId}`, prompt: "Go", commandId: undefined, mode: "readOnly", model: "m", effort: undefined });
+  }
+  git(first, "worktree", "move", folder, join(root, "his"));
+  git(root, "clone", "-q", first, folder);
+  write(folder, { "mine.txt": "another project's\n" });
+  const another = fingerprint(folder);
+
+  const later = makeHarness(root);
+  await later.threads({}, () => undefined);
+  await assert.rejects(later.stillThere(later.unmade(later.task("with his changes"))), (error) => error.extra.reason === "notFound");
+  await later.build(await later.stillThere(later.unmade(later.task("plain"))), new AbortController().signal, () => {});
+  const { path, branch } = later.task("plain");
+  assert.equal(git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"), join(realpathSync(first), ".git"));
+  assert.equal(git(first, "branch", "--list", "--format=%(refname:short)", branch), branch);
+  assert.equal(readFileSync(join(path, "src/a.txt"), "utf8"), readFileSync(join(first, "src/a.txt"), "utf8"));
+  assert.deepEqual(fingerprint(folder), another);
+});
+
 test("changes a helper died before copying are taken when the folder is made again, and that is said", async () => {
   const root = scratch();
   const folder = plainRepo(root);

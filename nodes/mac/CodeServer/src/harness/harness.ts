@@ -4,7 +4,7 @@ import { Diffs, changedFiles, changesSize, changesStatus, commit, keptBecause, r
 import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
 import { Git, GitError, engineEnvironment, inside, isWorktree, real } from "./git.ts";
 import { Programs } from "./programs.ts";
-import { currentBranch, inspect, pushRemote, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
+import { currentBranch, inspect, locate, pushRemote, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
 import { fetchBranch, push } from "./push.ts";
 import { planTests } from "./affected.ts";
 import { Checks } from "./checks.ts";
@@ -668,6 +668,16 @@ export class Harness {
       ...(fetch === undefined ? {} : { fetch }),
       ...(task.copied === undefined ? {} : { copied: task.copied }),
     };
+  }
+
+  /** A plan made earlier, for the project it was made for: his folder may hold another one by now. */
+  async stillThere(plan: Plan): Promise<Plan> {
+    const now = await locate(this.git, plan.root).catch(() => undefined);
+    if (now?.commonDir === plan.commonDir) return plan;
+    if (plan.includeUncommitted || !existsSync(plan.commonDir)) {
+      return refuse("notFound", "The project folder of this task was moved or replaced. Put it back, or start a new task.");
+    }
+    return { ...plan, root: plan.commonDir };
   }
 
   /** The newest commit of the branch a task starts from. Undefined when the remote can't be asked. */
