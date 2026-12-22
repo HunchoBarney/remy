@@ -73,8 +73,8 @@ import { askHimTool } from "./tools/ask-him.ts";
 import { gmailTool, MAIL_SEND, type MailGiven, sendApproved } from "./tools/gmail.ts";
 import { forgetIn, forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.ts";
 import { actOnCore, type Asker, REMY_CORE, workTools } from "./tools/work.ts";
-import { copied, copyBots } from "./core/old-bots.ts";
-import { REMY_AGENT } from "./core/work.ts";
+import { copied, copyBots, ranHere } from "./core/old-bots.ts";
+import { REMY_AGENT, type Work } from "./core/work.ts";
 import { messagingNote } from "./tools/messages.ts";
 import { type Plans, planReads, planTools } from "./tools/plans.ts";
 import { masked } from "./tools/phone.ts";
@@ -1171,6 +1171,7 @@ export class Directory extends DurableObject<Env> {
     if (this.env.PC_SIGN_IN !== "on" && !pending && !this.pcJoins.pending().some((ticket) => ticket.issuer === install && ticket.authorization)) {
       if (this.accounts.home(install) !== home) return "not_found";
       if (await revokeAll(this.env.KEYS_ADMIN, [install])) return "unavailable";
+      if (adminRemoval && !(await this.leftHome(home, install))) return "unavailable";
       this.accounts.unbind(install);
       this.devices.forget([install]);
       if (adminRemoval) await dropApprovals(this.deps(), [install]);
@@ -1178,10 +1179,21 @@ export class Directory extends DurableObject<Env> {
       return "removed";
     }
     if (!this.accounts.startDeviceRemoval(install, home)) return "not_found";
-    return await this.removeDevice(home, install, !pending) ? "removed" : "unavailable";
+    return await this.removeDevice(home, install, !pending, false, adminRemoval) ? "removed" : "unavailable";
   }
 
-  private removeDevice(home: string, install: string, justStarted = false, recovering = false): Promise<boolean> {
+  /** Has `home` retire an install it didn't remove itself, connected or not; false when it couldn't yet. */
+  private async leftHome(home: string, install: string): Promise<boolean> {
+    try {
+      await this.env.HOME.get(this.env.HOME.idFromName(home)).installSignedOut(install);
+      return true;
+    } catch {
+      console.error(JSON.stringify({ event: "device_removal_close_failed", install: install.slice(0, 12) }));
+      return false;
+    }
+  }
+
+  private removeDevice(home: string, install: string, justStarted = false, recovering = false, adminRemoval = false): Promise<boolean> {
     const existing = this.removalFlights.get(install);
     if (existing) return existing;
     const operation = Promise.resolve().then(async () => {
@@ -1197,10 +1209,10 @@ export class Directory extends DurableObject<Env> {
         const state = await this.env.KEYS_ADMIN.revoke({ tokenHash: install }).catch(() => null);
         if (!(state?.ok ? state.revoked : state?.error === "unknown_install")) return false;
       }
+      if ((recovering || adminRemoval) && !(await this.leftHome(home, install))) return false;
       this.accounts.finishDeviceRemoval(install, home);
       this.devices.forget([install]);
       this.ctx.waitUntil(dropApprovals(this.deps(), [install]));
-      if (recovering) this.ctx.waitUntil(this.env.HOME.get(this.env.HOME.idFromName(home)).installSignedOut(install).catch(() => {}));
       console.log(JSON.stringify({ event: "device_removed", install: install.slice(0, 12) }));
       return true;
     }).finally(() => this.removalFlights.delete(install));
@@ -1504,7 +1516,7 @@ export class Home extends DurableObject<Env> {
   private readonly calendar = new Calendar(this.ctx.storage.sql);
   private readonly tasks = new Tasks(this.ctx.storage.sql);
   private readonly scopedPlans = new Map<string, { calendar: Calendar; tasks: Tasks }>();
-  private readonly bots = new Bots(this.ctx.storage.sql, () => this.hasCore() && copied(this.core().store));
+  private readonly bots = new Bots(this.ctx.storage.sql, () => this.hasCore() && copied(this.core().store.sql));
   private readonly botSessions = new WeakMap<WebSocket, object>();
   private shared?: Core;
   private callRecord?: CallRecord;
@@ -4049,12 +4061,23 @@ export class Home extends DurableObject<Env> {
         const ws = this.runnerSocket(runner);
         return ws !== undefined && this.pushToSocket(ws, JSON.stringify(message));
       },
-    }, undefined, agentBody(this.agentHome()));
+    }, undefined, agentBody(this.agentHome()), (work) => { if (copied(this.ctx.storage.sql)) this.oldBots(work); });
     if (this.phoneLine()) {
       this.callRecord = new CallRecord(this.shared, this.recordLine(), (work) => this.ctx.waitUntil(work.catch((error) => console.error(JSON.stringify({ event: "phone_record_failed", error: error instanceof Error ? error.name : "error" })))));
       this.ctx.waitUntil(this.callRecord.catchUp().catch(() => console.warn(JSON.stringify({ event: "phone_record_late" }))));
     }
     return this.shared;
+  }
+
+  /** Brings his bots from before the core into it, or up to date there. The new app asks for that first. */
+  private readonly oldBots = (work: Work): void => {
+    const mac = this.ctx.getWebSockets().map(attached).find(({ kind, timeZone }) => kind === "mac" && timeZoneOf(timeZone));
+    copyBots(work, this.bots.snapshot().bots, this.bots.visits, timeZoneOf(mac?.timeZone) ?? this.seat?.timeZone ?? "America/Los_Angeles");
+  };
+
+  private takeOldBots(): void {
+    this.core().change(this.oldBots);
+    this.core().agents!.tick();
   }
 
   /** The phone line as the shared record uses it, found again for each use so it stays right after the line restarts. */
@@ -4154,7 +4177,7 @@ export class Home extends DurableObject<Env> {
           askHimTool(ask),
           ...(may(agent, "memory") ? memoryTools(this.memoryFor(home), turn).filter(({ name }) => name === "recall" || (name === "remember" && !readOnly)) : []),
           ...(may(agent, "memory") && !readOnly ? [forgetTool(this.memoryFor(home), ask)] : []),
-          ...[...(readOnly ? [] : planTools(plans, turn)), ...planReads(plans, turn, readOnly)].filter(({ name }) => may(agent, name === "add_event" || name === "agenda" ? "calendar" : "tasks")),
+          ...[...(readOnly ? [] : planTools(plans, turn)), ...planReads(plans, turn, readOnly, agent.glance)].filter(({ name }) => may(agent, name === "add_event" || name === "agenda" ? "calendar" : "tasks")),
           ...(apps ? [appsTool(apps, turn, undefined)] : []),
           ...(mail ? [mail] : []),
           ...workTools(this.core(), job, ask),
@@ -4196,7 +4219,7 @@ export class Home extends DurableObject<Env> {
           if (set === null || set > at) await this.ctx.storage.setAlarm(at);
         })());
       },
-      due: ({ old_bot, schedule }) => { if (old_bot && schedule) this.bots.ran(old_bot, schedule.time_zone); },
+      due: ({ old_bot, schedule }) => { if (old_bot && schedule) ranHere(this.ctx.storage.sql, old_bot, this.bots.ran(old_bot, schedule.time_zone)); },
     };
   }
 
@@ -4249,7 +4272,7 @@ export class Home extends DurableObject<Env> {
     const started = Date.now();
     let reply: CoreOutbound;
     try {
-      if (message.type === "core.get" && message.query?.op === "open") this.core().change((work) => copyBots(work, this.bots.snapshot().bots, this.seat?.timeZone ?? "America/Los_Angeles"));
+      if (message.type === "core.get" && message.query?.op === "open" && !copied(this.core().store.sql)) this.takeOldBots();
       reply = message.type === "core.fetch" ? await this.core().fetch(message) : this.core().handle(message, node);
     } catch (error) {
       console.error(JSON.stringify({ event: "core_failed", type: message.type, error: error instanceof Error ? error.name : "error" }));
@@ -4332,6 +4355,7 @@ export class Home extends DurableObject<Env> {
           });
           const changed = this.bots.snapshot().revision;
           if (changed !== revision) this.botsChanged(home, changed, ws);
+          if ((op === "save" || op === "pause") && this.hasCore() && copied(this.core().store.sql)) this.takeOldBots();
           if (op === "save" || op === "pause" || op === "approve" || op === "stop") await this.schedule();
         }
         const snapshot = this.bots.snapshot(node);
@@ -4344,7 +4368,7 @@ export class Home extends DurableObject<Env> {
         const github = this.gitHub(home);
         const live = () => attached(ws).node === node && attached(ws).home === home && this.gitHubMac(ws);
         if (!github || !node || !live() || (message.type !== "github.status" && !(await this.admitted(ws, true))) || !live()) throw new Refusal("Reconnect this Mac to use GitHub.");
-        if (message.type === "github.disconnect") {
+        if (message.type === "github.disconnect" && message.removed !== true) {
           await this.apps(home, false).then((apps) => apps?.disconnect("github", connectorRemoval("home.mac.github.disconnect")))
             .catch((error) => console.error(JSON.stringify({ event: "github_old_connection_kept", error: error instanceof ComposioError ? error.summary : "error" })));
         }

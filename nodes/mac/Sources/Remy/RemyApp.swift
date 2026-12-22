@@ -1036,6 +1036,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Coding tasks too, which run on while Remy is paused.
     @objc private func stopEverything() {
         stopRun()
+        home.stopSharedWork()
         Task { await home.window.stopCode() }
     }
 

@@ -23,6 +23,8 @@ const seconds = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 
 
 /** The most to-dos or events one look answers with. */
 const SHOWN = 100;
+/** The most a glance shows. */
+const GLANCE = 25;
 const DAY = 24 * HOUR;
 
 /** `ms` on his clock, as the changes take it: a bare date for a whole day. */
@@ -37,9 +39,9 @@ const local = (ms: number, timeZone: string, allDay?: boolean) => {
 /**
  * to_dos and agenda: what is on his lists and calendars, Remy's own and the connected ones, read together. They tick off and
  * change to-dos anywhere, but only events on Remy's own calendar: a change to any other goes through apps, which knows its guests.
- * `readOnly` leaves only the reading.
+ * `readOnly` leaves only the reading. `glance` leaves the titles and times of what is open and what is on until the end of tomorrow.
  */
-export function planReads(plans: Plans, turn: Turn, readOnly = false): Tool[] {
+export function planReads(plans: Plans, turn: Turn, readOnly = false, glance = false): Tool[] {
   const guarded = (step: string, work: (args: any) => Promise<string>) => async (args: any) => {
     try {
       turn.abort.signal.throwIfAborted();
@@ -73,6 +75,29 @@ export function planReads(plans: Plans, turn: Turn, readOnly = false): Tool[] {
     const missed = found.checks?.some(({ status }) => status !== "ok") || apps.some((app) => CALENDAR_APPS[app] && !found.calendars.some(({ source }) => source === app));
     return { ...found, missed };
   };
+  if (glance) {
+    const none = { type: "object", properties: {}, required: [], additionalProperties: false } as any;
+    const some = (rows: object[]) => [rows.slice(0, GLANCE), rows.length > GLANCE ? `${rows.length - GLANCE} more aren't shown.` : ""] as const;
+    return [
+      tool({
+        name: "to_dos", description: "The titles and due times of the person's open to-dos.", parameters: none, strict: false,
+        execute: guarded("to_dos", async () => {
+          const { tasks, missed } = await toDos();
+          const [rows, more] = some(tasks.filter((task) => !task.done).map(({ title, due, due_all_day }) => ({ title, ...(due === undefined ? {} : { due: local(due, timeZone, due_all_day) }) })));
+          return shown("to-dos", rows, [more, missed ? "One of their task apps couldn't be read, so some may be missing. Say so." : ""].filter(Boolean).join("\n"));
+        }),
+      }),
+      tool({
+        name: "agenda", description: "The titles and times of what is on the person's calendar from now until the end of tomorrow.", parameters: none, strict: false,
+        execute: guarded("agenda", async () => {
+          const now = Date.now();
+          const { events: found, missed } = await events(now, startOfDay(nextDay(localDay(now, timeZone), 2), timeZone));
+          const [rows, more] = some(found.map(({ title, start, end, all_day }) => ({ title, start: local(start, timeZone, all_day), end: local(all_day ? end - 1 : end, timeZone, all_day) })));
+          return shown("events", rows, [more, missed ? "One of their calendars couldn't be read, so some may be missing. Say so." : ""].filter(Boolean).join("\n"));
+        }),
+      }),
+    ];
+  }
   const change = (allowed: string[]) => ({ type: "string", enum: ["list", ...(readOnly ? [] : allowed)] });
   return [
     tool({

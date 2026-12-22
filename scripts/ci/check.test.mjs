@@ -16,15 +16,18 @@ const base = { "brain/src/index.ts": "1", "brain/src/bot-templates.ts": "1", "no
 const after = (changed) => affected(tree(base), tree({ ...base, ...changed })).sort()
 
 test("a change runs the checks that read it, and no others", () => {
-  assert.deepEqual(after({ "brain/src/index.ts": "2" }), ["brain", "test-isolation"])
+  assert.deepEqual(after({ "brain/src/index.ts": "2" }), ["brain", "journeys", "test-isolation"])
   assert.deepEqual(after({ "nodes/mac/README.md": "2" }), ["test-isolation"])
   assert.deepEqual(after({ "vendor/t3code/apps/server/src/x.ts": "2" }), [])
   assert.deepEqual(after({}), [])
 })
 
 test("a file two parts of the app share runs both parts' checks", () => {
-  assert.deepEqual(after({ "nodes/mac/Sources/Remy/HomeLink.swift": "2" }), ["home", "home-budget", "swift", "test-isolation"])
-  assert.deepEqual(after({ "brain/src/bot-templates.ts": "2" }), ["brain", "home", "home-budget", "test-isolation"])
+  assert.deepEqual(after({ "nodes/mac/Sources/Remy/HomeLink.swift": "2" }), ["home", "home-budget", "journeys", "swift", "test-isolation"])
+  assert.deepEqual(after({ "brain/src/bot-templates.ts": "2" }), ["brain", "home", "home-budget", "journeys", "test-isolation"])
+  assert.deepEqual(after({ "brain/src/core-contract.ts": "2" }), ["brain", "home", "home-budget", "journeys", "test-isolation"])
+  assert.deepEqual(after({ "brain/src/core/work.ts": "2" }), ["brain", "home", "home-budget", "journeys", "test-isolation"])
+  assert.ok(after({ "nodes/mac/package.json": "1" }).includes("journeys"), "settings above a folder whose packages it needs")
 })
 
 test("adding, removing or changing the mode of a file counts as a change", () => {
@@ -56,7 +59,7 @@ test("a settings file above or beside a check's code runs it, and a document doe
 })
 
 test("a file that would be imported instead of an input runs the check", () => {
-  for (const file of ["brain/src/bot-templates.js", "brain/src/bot-templates.mjs"]) assert.deepEqual(after({ [file]: "1" }), ["brain", "home", "home-budget", "test-isolation"], file)
+  for (const file of ["brain/src/bot-templates.js", "brain/src/bot-templates.mjs"]) assert.deepEqual(after({ [file]: "1" }), ["brain", "home", "home-budget", "journeys", "test-isolation"], file)
   assert.ok(!after({ "brain/src/bot-templates-old.ts": "1" }).includes("home"))
 })
 
@@ -70,6 +73,11 @@ test("only a successful ci.yml job that a person started here, and that recorded
   assert.equal(proven({ head_repository: null }), false)
   assert.equal(proven({ path: ".github/workflows/other.yml" }), false)
   assert.equal(proven({ actor: { type: "Bot" } }), false)
+  assert.equal(proven({ triggering_actor: { type: "Bot" } }), true)
+  const bot = { actor: { type: "Bot" }, head_branch: "main" }
+  assert.equal(proven({ ...bot, event: "push" }), true)
+  assert.equal(proven({ ...bot, event: "pull_request" }), false)
+  assert.equal(proven({ ...bot, event: "push", head_repository: { id: 2 } }), false)
   assert.equal(proven({ head_branch: "dependabot/npm/x" }), false)
   assert.equal(proven({}, { conclusion: "failure" }), false)
   assert.equal(proven({}, { name: "home" }), false)
@@ -108,14 +116,19 @@ test("a check reads every repository file its own code imports", () => {
   for (const [id, check] of Object.entries(checks)) {
     if (!check.cwd || check.os === "macos") continue
     const code = /\.(m?[jt]sx?|cts)$/
-    const queue = files.filter((f) => f.startsWith(check.cwd + "/") && code.test(f)), queued = new Set(queue)
-    for (let file; (file = queue.shift());) {
-      for (const [, spec] of readFileSync(join(ROOT, file), "utf8").matchAll(/(?:from\s+|import\s*\(?\s*)["'](\.[^"']+)["']/g)) {
+    const queue = files.filter((f) => f.startsWith(check.cwd + "/") && code.test(f)).map((file) => ({ file })), queued = new Set(queue.map((q) => q.file))
+    for (let next; (next = queue.shift());) {
+      const { file, globbed } = next
+      let text = readFileSync(join(ROOT, file), "utf8")
+      // The type checker doesn't follow a glob, so what it loads needs only the imports that remain when it runs.
+      if (globbed) text = text.replace(/^(?:import|export) type [^"']*?from\s*["'][^"']+["']/gm, "")
+      for (const [, glob, spec] of text.matchAll(/(?:from\s+|import\s*\(?\s*|(import\.meta\.glob)(?:<.*>)?\(\s*)["'](\.[^"']+)["']/g)) {
         const target = join(file, "..", spec.replace(/\?.*$/, ""))
         const found = [target, target + ".ts", target + ".tsx"].find((t) => known.has(t))
         if (!found) continue
         if (!reads(check, found)) missing.push(`${id}: ${file} imports ${found}`)
-        if (code.test(found) && !queued.has(found)) { queued.add(found); queue.push(found) }
+        const loaded = globbed || !!glob, key = loaded ? `${found} globbed` : found
+        if (code.test(found) && !queued.has(found) && !queued.has(key)) { queued.add(key); queue.push({ file: found, globbed: loaded }) }
       }
     }
   }
@@ -200,6 +213,8 @@ test("aborted", async () => {
   stop.abort()
   await assert.rejects(waiting, /stopped/)
   assert.ok(new Request("https://example.test").clone() instanceof Request)
+  class Mine extends Request {}
+  assert.ok(new Mine("https://example.test") instanceof Mine)
 })`
   assert.equal((await run({ "abort.test.mjs": code })).ok, true)
 })

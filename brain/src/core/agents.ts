@@ -2,7 +2,7 @@ import type { AppAction } from "../apps.ts";
 import type { About, Agent, CoreChange, Effort, Request, Run, Schedule, Usage } from "../core-contract.ts";
 import { type Changed, CoreError, type CoreStore } from "./store.ts";
 import { nextRun } from "./schedule.ts";
-import { BRAIN_RUNNER, isActive, REMY_AGENT, type Work } from "./work.ts";
+import { BRAIN_RUNNER, isActive, REMY_AGENT, startOf, type Work } from "./work.ts";
 
 /** Model calls one run may make before it stops and says how far it got. */
 export const MAX_TURNS = 80;
@@ -371,7 +371,7 @@ export class Agents {
         store.setFired(agent.id, due);
         if (now - due > CATCHUP_MS) return;
         this.body.due(agent);
-        if (!agent.ask_first) return void this.scheduled(work, agent);
+        if (!agent.ask_first || agent.ask_always) return void this.scheduled(work, agent);
         for (const old of store.all("request", { state: ["open"], agent: agent.id })) if (old.id.startsWith(START)) work.withdraw(old.id);
         work.ask({ id: `${START}${agent.id}:${due}`, kind: "approval", title: `Run ${agent.name} now?`, yes: "Run", details: [{ label: "What it does", value: agent.instructions }], agent: agent.id });
       });
@@ -395,12 +395,17 @@ export class Agents {
     if (agent && !agent.paused) this.hub.change((work) => this.scheduled(work, agent));
   }
 
-  /** A bot's scheduled runs share one thread, one after another. */
+  /** A bot's scheduled runs share one thread, one after another, and get a new one if he gave that to another agent. */
   private scheduled(work: Work, agent: Agent): void {
-    const id = `thr_${agent.id}`;
-    const thread = this.hub.store.get("thread", id) ?? work.createThread({ id, title: agent.name, agent: agent.id, project: agent.project });
-    if (work.activeRuns(id).some((run) => run.state === "queued")) return;
-    work.startRun(thread.id, { title: agent.name, text: SCHEDULED });
+    const { store } = this.hub;
+    let id = `thr_${agent.id}`;
+    for (let n = 2; (store.get("thread", id)?.agent ?? agent.id) !== agent.id; n++) id = `thr_${agent.id}_${n}`;
+    if (!store.get("thread", id)) work.createThread({ id, title: agent.name, agent: agent.id, project: agent.project });
+    const queued = work.activeRuns(id).filter((run) => run.state === "queued");
+    const unanswered = queued.filter((run) => store.body(run.id) === SCHEDULED && store.get("request", startOf(run))?.state === "open");
+    work.stopRuns(unanswered.map((run) => run.id));
+    if (queued.length > unanswered.length) return;
+    work.startRun(id, { title: agent.name, text: SCHEDULED });
   }
 
   // What a run keeps while it goes. All of it is dropped when the run ends: the thread's log has what matters.

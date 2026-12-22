@@ -40,8 +40,12 @@ export interface Agent extends Row {
   schedule?: Schedule;
   /** Ask before each run it starts by itself. */
   ask_first?: true;
+  /** Ask before every run, whoever starts it. */
+  ask_always?: true;
   /** It may look but change nothing, whatever its tools and connections. */
   read_only?: true;
+  /** Of his to-dos and calendars it sees only what is open and what is on until the end of tomorrow, and of those only titles and times. */
+  glance?: true;
   paused?: true;
   /** Its id in `bots.get`, where the runs it had before the core are. */
   old_bot?: string;
@@ -239,7 +243,7 @@ export type CoreQuery =
   /** A log's events, newest last: the last page, the page before `before`, or what came after `after`. */
   | { op: "events"; log: string; run?: string; before?: number; after?: number; limit?: number };
 
-export type AgentDraft = Pick<Agent, "name" | "instructions"> & Partial<Pick<Agent, "avatar" | "tools" | "connections" | "model" | "effort" | "project" | "runner" | "schedule" | "ask_first" | "read_only">>;
+export type AgentDraft = Pick<Agent, "name" | "instructions"> & Partial<Pick<Agent, "avatar" | "tools" | "connections" | "model" | "effort" | "project" | "runner" | "schedule" | "ask_first" | "ask_always" | "read_only" | "glance">>;
 export type ProjectDraft = Pick<Project, "name"> & Partial<Pick<Project, "prefix" | "repos" | "folders">>;
 export type IssueDraft = Pick<Issue, "title"> & { body?: string } & Partial<Pick<Issue, "state" | "priority" | "labels" | "assignee" | "project" | "parent" | "blocked_by" | "links" | "due">>;
 /**

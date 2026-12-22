@@ -51,7 +51,7 @@ const foldersOf = (cwd = "") => ["", ...cwd.split("/").filter(Boolean).map((_, i
  */
 export function reads(check, path) {
   if (COMMON.includes(path)) return true
-  if (!path.endsWith(".md") && foldersOf(check.cwd).includes(path.slice(0, path.lastIndexOf("/") + 1))) return true
+  if (!path.endsWith(".md") && [check, ...(check.uses ?? []).map((other) => checks[other])].some(({ cwd }) => foldersOf(cwd).includes(path.slice(0, path.lastIndexOf("/") + 1)))) return true
   if (path.endsWith("/.gitattributes") && check.inputs.some((i) => i.startsWith(path.slice(0, -".gitattributes".length)))) return true
   return check.inputs.some((i) => !i.startsWith("!") && covers(i, path)) && !check.inputs.some((i) => i.startsWith("!") && covers(i.slice(1), path))
 }
@@ -90,16 +90,20 @@ for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => {
 })
 
 const PACKAGES = ["package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc"]
-/** Runs the install only when the package files, their settings or Node changed since the last one that worked. */
-async function install(check, cwd, io) {
-  if (!check.install) return 0
-  const stamp = join(cwd, "node_modules/.remy-install")
-  const settings = foldersOf(check.cwd).flatMap((folder) => PACKAGES.map((f) => folder + f)).filter((f) => existsSync(join(ROOT, f)))
-  const want = sha256([process.version, check.install.run, ...settings.map((f) => f + "\0" + readFileSync(join(ROOT, f), "utf8"))].join("\0"))
-  if (!process.argv.includes("--force") && existsSync(stamp) && readFileSync(stamp, "utf8") === want) return 0
-  const code = await shell(check.install.run, io)
-  if (code === 0) writeFileSync(stamp, want)
-  return code
+const installs = new Map()
+/** Installs one folder's packages, once however many checks share it, and only when the package files, their settings or Node changed. */
+function install(check, io) {
+  const cwd = join(ROOT, check.cwd)
+  if (!installs.has(cwd)) installs.set(cwd, (async () => {
+    const stamp = join(cwd, "node_modules/.remy-install")
+    const settings = foldersOf(check.cwd).flatMap((folder) => PACKAGES.map((f) => folder + f)).filter((f) => existsSync(join(ROOT, f)))
+    const want = sha256([process.version, check.install.run, ...settings.map((f) => f + "\0" + readFileSync(join(ROOT, f), "utf8"))].join("\0"))
+    if (!process.argv.includes("--force") && existsSync(stamp) && readFileSync(stamp, "utf8") === want) return 0
+    const code = await shell(check.install.run, { ...io, cwd })
+    if (code === 0) writeFileSync(stamp, want)
+    return code
+  })())
+  return installs.get(cwd)
 }
 
 /**
@@ -110,7 +114,9 @@ async function runSteps(id, { base, out }) {
   const check = checks[id]
   const cwd = join(ROOT, check.cwd ?? "")
   const io = { cwd, out, env: { CHECK_BASE: base ?? "", CI: process.env.CI ?? "" } }
-  if (await install(check, cwd, io)) return check.install.run
+  for (const needed of [check, ...(check.uses ?? []).map((other) => checks[other])]) {
+    if (needed.install && await install(needed, io)) return `${needed.install.run} in ${needed.cwd}`
+  }
   for (const step of check.steps) {
     const commands = step.map((s) => commandOf(id, s))
     const codes = await Promise.all(commands.map(async (command) => {
@@ -221,11 +227,13 @@ const recordName = (id, hash) => `passed-${id}-${hash}`
 /**
  * Whether a run is proof that a check passed on the files behind `record`. An artifact's name isn't: any job in the
  * repository can upload one, and so can a package that a job installs. A job's name, its result and its steps' names come
- * from GitHub and the workflow. Runs of forks and bots, whose code nobody here has read yet, never count.
+ * from GitHub and the workflow. Runs of forks and bots, whose code nobody here has read yet, never count. A run on main does,
+ * whoever pressed merge, and so does a rerun, whoever asked for it: neither changes whose code it is.
  */
 export function proves(run, jobs, id, record) {
   if (run.path !== ".github/workflows/ci.yml" || !run.repository?.id || run.head_repository?.id !== run.repository.id) return false
-  if ([run.actor, run.triggering_actor].some((who) => who?.type !== "User") || run.head_branch?.startsWith("dependabot/")) return false
+  const landed = run.head_branch === "main" && run.event !== "pull_request"
+  if (!landed && (run.actor?.type !== "User" || run.head_branch?.startsWith("dependabot/"))) return false
   return jobs.some((job) => job.name === id && job.conclusion === "success" && job.steps?.some((step) => step.name === `Record ${record}` && step.conclusion === "success"))
 }
 

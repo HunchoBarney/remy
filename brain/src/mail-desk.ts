@@ -288,7 +288,8 @@ export class MailDesk {
     const signal = AbortSignal.any([gone, AbortSignal.timeout(HELP_MS)]);
     const to = kind === "reply" ? messages.filter((one) => !one.from.you).pop()?.from.email : undefined;
     const samples = to ? await sentWords(run, 4, to, signal).catch(() => []) : [];
-    const style = kind === "reply" ? await this.style(route, run, mind, samples.length < 2, signal).catch((error) => { void this.failed("mail.style", error); return undefined; }) : undefined;
+    const style = kind === "reply" ? await this.style(route, run, mind, samples.length < 2, signal, gone).catch((error) => { void this.failed("mail.style", error); return undefined; }) : undefined;
+    gone.throwIfAborted();
     const help = await mailHelp(mind.client, mind.model, {
       kind, subject, messages, now: Date.now(), timeZone: await this.host.timeZone?.() ?? "America/Los_Angeles", samples, ...(style ? { style } : {}), ...(typeof message.note === "string" ? { note: message.note } : {}),
     }, gone).catch((error) => {
@@ -306,11 +307,11 @@ export class MailDesk {
   }
 
   /** How he writes from this mailbox: learned once from his sent mail, and only when there's nothing better to go by. */
-  private async style(route: Route, run: MailRun, mind: MailMind, learn: boolean, signal: AbortSignal): Promise<MailStyle | undefined> {
+  private async style(route: Route, run: MailRun, mind: MailMind, learn: boolean, signal: AbortSignal, gone: AbortSignal): Promise<MailStyle | undefined> {
     const kept = (await this.styles())[route.key];
     if ((kept && Date.now() - kept.at < STYLE_MS) || !learn) return kept;
     const revision = this.revision;
-    const style = await mailStyle(mind.client, mind.model, await sentWords(run, 12, undefined, signal), Date.now());
+    const style = await mailStyle(mind.client, mind.model, await sentWords(run, 12, undefined, signal), Date.now(), gone);
     if (style && revision === this.revision) await this.host.storage.put(STYLES, { ...await this.styles(), [route.key]: style });
     return style;
   }
