@@ -14,10 +14,10 @@ export async function teachMail(client: RemyClient, item: FeedItem, needs: boole
   const result = await client.write({ type: "feed.act", item: item.id, action: "teach", needs }, target, "feed")
   if (!result) return
   const undo = { label: "Undo", onClick: () => void client.write({ type: "feed.act", item: item.id, action: "teach", needs: null }, target, "feed") }
-  const name = result.taught?.name
-  if (!name) toast(needs ? "Added to Needs you" : "Moved out of Needs you", { action: undo })
+  const name = result.taught?.name, id = `teach-${item.id}`
+  if (!name) toast(needs ? "Added to Needs you" : "Moved out of Needs you", { id, action: undo })
   else toast(needs ? `New mail from ${name} goes to Needs you now` : `Mail from ${name} stays out of Needs you now`, {
-    description: needs ? "Change this in Settings, Apps." : "Unless it asks you something. Change this in Settings, Apps.", action: undo })
+    id, description: needs ? "Change this in Settings, Apps." : "Unless it seems to ask you something. Change this in Settings, Apps.", action: undo })
 }
 
 /** One tap on a mail row that says Remy put it in the wrong place. */

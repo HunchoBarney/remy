@@ -478,16 +478,16 @@ export class MockBrain implements Bridge {
   private parked = new Map<string, Suggestion>()
   private drafted = new Set<string>()
   private muted: { app: string; id: string; name: string }[] = []
-  private taught: { item: string; app: string; id: string; name: string; needs: boolean }[] = []
+  private taught: (TaughtSender & { item: string; was?: boolean })[] = []
   private taughtSenders(): TaughtSender[] {
     return [...new Set(this.taught.map(({ id }) => id))].flatMap((id) => {
       const [last, earlier] = this.taught.filter((one) => one.id === id).reverse()
-      return earlier && last.needs === earlier.needs ? [{ app: last.app, id, name: last.name, needs: last.needs }] : []
+      return earlier && last.needs === earlier.needs ? [{ box: last.box, app: last.app, id, name: last.name, needs: last.needs }] : []
     })
   }
   private mailRows() {
     const said = new Map(this.taught.map(({ item, needs }) => [item, needs]))
-    return mockRecentMail(clock()).map((row): MailRow => said.has(row.id) ? { ...row, matters: said.get(row.id)!, reply_expected: said.get(row.id) ? row.reply_expected : false, ...(said.get(row.id) ? { needed: true as const } : {}) } : row)
+    return mockRecentMail(clock()).map((row): MailRow => said.has(row.id) ? { ...row, matters: said.get(row.id)!, reply_expected: said.get(row.id) ? row.reply_expected : false, ...(said.get(row.id) ? { needed: "said" as const } : {}) } : row)
   }
   private calRange = { from: 0, to: 0 }
   private calendarDelete?: { confirm: string; event: Pick<CalEvent, "id" | "calendar"> }
@@ -1062,7 +1062,7 @@ export class MockBrain implements Bridge {
       case "feed.mutes":
         return this.emit({ type: "feed.mutes", id: message.id, senders: this.muted, taught: this.taughtSenders() }, 160)
       case "feed.unmute":
-        if (message.taught) this.taught = this.taught.filter((one) => !(one.app === message.app && one.id === message.sender))
+        if (message.taught) this.taught = this.taught.filter((one) => !(one.box === message.taught && one.id === message.sender))
         else this.muted = this.muted.filter((m) => !(m.app === message.app && m.id === message.sender))
         this.emit({ type: "feed.mutes", id: message.id, senders: this.muted, taught: this.taughtSenders() }, 120)
         return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 160)
@@ -1200,8 +1200,10 @@ export class MockBrain implements Bridge {
         if (message.action === "teach") {
           const listed = item ?? this.mailRows().find((row) => row.id === message.item)
           const before = this.taughtSenders()
+          const said = this.taught.find((one) => one.item === message.item)
+          const needs = message.needs === null ? said?.was : message.needs
           this.taught = this.taught.filter((one) => one.item !== message.item)
-          if (listed && typeof message.needs === "boolean") this.taught.push({ item: listed.id, app: listed.app, id: listed.from?.id ?? listed.from?.name ?? "", name: listed.from?.name ?? "", needs: message.needs })
+          if (listed && typeof needs === "boolean") this.taught.push({ item: listed.id, was: message.needs === null ? undefined : said?.needs, box: listed.id.split(":", 2).join(":"), app: listed.app, id: listed.from?.id ?? listed.from?.name ?? "", name: listed.from?.name ?? "", needs })
           const taught = message.needs === null ? undefined : this.taughtSenders().find((one) => !before.some(({ id, needs }) => id === one.id && needs === one.needs))
           return this.emit({ type: "feed", id: message.id, items: this.feedItems(), ...(this.mode === "live" && !this.mailScene ? { mail: this.mailRows() } : {}), ...(taught ? { taught } : {}) }, 220)
         }

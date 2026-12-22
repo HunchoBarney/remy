@@ -900,6 +900,7 @@ export class RemyClient {
       ...(unlinked ? { apps: s.apps.filter(app => app.slug !== removed.slug) } : {}),
       feed, mail: s.mail && s.mail.filter(item => visible(item.id)), suggestions,
       waitingOn: s.waitingOn?.filter(row => !row.item || visible(row.item)),
+      taught: s.taught.filter(({ box }) => visible(box)),
       replyEdits: Object.fromEntries(Object.entries(s.replyEdits).filter(([id]) => visible(id))),
       unavailableFeedDetails: Object.fromEntries(Object.entries(s.unavailableFeedDetails).filter(([id]) => visible(id))),
     })
@@ -1692,7 +1693,7 @@ export class RemyClient {
         return
       }
       case "feed.mutes":
-        return this.set({ mutes: list(message.senders, s.mutes), taught: list(message.taught, s.taught) })
+        return this.set({ mutes: list(message.senders, s.mutes), taught: list(message.taught, s.taught).filter(({ box }) => this.contacts.mailVisible(box)) })
       case "calendar": {
         if (s.calendar && (message.from !== s.calendar.from || message.to !== s.calendar.to)) return
         if (message.part !== "mac" && Array.isArray(message.events) && Array.isArray(message.calendars)) this.checked("calendar", message.checks)

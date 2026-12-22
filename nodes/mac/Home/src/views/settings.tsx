@@ -296,9 +296,9 @@ function Apps({ personal }: { personal?: PersonalApp }) {
       {taught.length > 0 && (
         <Group title="What you taught Remy about mail">
           {taught.map((t) => (
-            <Row key={t.app + t.id} label={t.name} hint={t.needs ? "New mail goes to Needs you" : "Stays out of Needs you unless it asks you something"}>
+            <Row key={t.box + t.id} label={t.name} hint={t.needs ? "New mail goes to Needs you" : "Stays out of Needs you unless it seems to ask you something"}>
               <span className="-order-1"><AppLogo src={apps.find((a) => a.slug === t.app)?.logo ?? "https://logos.composio.dev/api/" + t.app} name={t.app} className="size-6" /></span>
-              <Button size="xs" variant="ghost" className="shrink-0 rounded-full px-2.5 text-muted-foreground" onClick={() => client.send({ type: "feed.unmute", app: t.app, sender: t.id, taught: true }, "settings")}>Forget</Button>
+              <Button size="xs" variant="ghost" className="shrink-0 rounded-full px-2.5 text-muted-foreground" onClick={() => client.send({ type: "feed.unmute", app: t.app, sender: t.id, taught: t.box }, "settings")}>Forget</Button>
             </Row>
           ))}
         </Group>

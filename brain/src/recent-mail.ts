@@ -3,7 +3,7 @@ import { feedFailure, line, person as parsePerson, time } from "./feed.ts";
 import { connectionKey } from "./apps.ts";
 import { zonedInstant } from "./itinerary.ts";
 import { gmailAddresses, gmailHeaders, gmailLabels } from "./gmail-metadata.ts";
-import { type MailKind, personLike } from "./mail-kind.ts";
+import { ASK, type MailKind, personLike } from "./mail-kind.ts";
 import { type Judged, settle } from "./mail-judge.ts";
 import { type WholeMail, wholeWords } from "./mail-facts.ts";
 import { mailBody, type MailSource, ownMail } from "./mail-source.ts";
@@ -11,7 +11,7 @@ import type { Sql } from "./memory.ts";
 import { type MailAct, triage, type Triage, type TriageMail } from "./triage.ts";
 
 /** One conversation in his inbox as Home lists it: every kind of mail, whether or not it needs him. */
-export interface RecentMail extends FeedItem { mail_kind: MailKind; matters: boolean; act?: MailAct; /** What the judge says it wants from him. */ ask?: string; unread?: true; answered?: true; /** A person wrote it, so he can answer it whatever anyone judges. */ can_reply?: true; /** He said it needs him, or that this sender's mail does. */ needed?: true }
+export interface RecentMail extends FeedItem { mail_kind: MailKind; matters: boolean; act?: MailAct; /** What the judge says it wants from him. */ ask?: string; unread?: true; answered?: true; /** A person wrote it, so he can answer it whatever anyone judges. */ can_reply?: true; /** He said it needs him, or that this sender's mail does. */ needed?: "said" | "sender"; /** A person wrote it, and what Remy read of it asks something. */ asks?: true }
 /** An email the rules couldn't settle, with the words the judge needs. */
 export interface OpenMail { id: string; mail: TriageMail; /** Only its preview was read. */ cut?: true }
 
@@ -62,7 +62,7 @@ function conversations(messages: Read[], now: number): NewRow[] {
     const first = triage(mail);
     return { id: last.id, kind: "reply", from: last.from, title: line(last.subject, 200) ?? "(no subject)", snippet: gist(last.text) || undefined, at: last.at,
       ...(last.url ? { url: last.url } : {}), first, ...(first.sure ? {} : { text: mailBody(last.text).slice(0, 1200), ...(last.cut ? { cut: true as const } : {}), ...(written ? { known: true as const } : {}), ...(last.labels ? { labels: last.labels } : {}) }),
-      ...(personLike(mail) ? { can_reply: true as const } : {}), ...(last.unread ? { unread: true as const } : {}), ...(answered ? { answered: true as const } : {}), ref: { message: last.id, thread: last.thread } };
+      ...(personLike(mail) ? { can_reply: true as const, ...(ASK.test(ownMail(last.text)) ? { asks: true as const } : {}) } : {}), ...(last.unread ? { unread: true as const } : {}), ...(answered ? { answered: true as const } : {}), ref: { message: last.id, thread: last.thread } };
   });
 }
 

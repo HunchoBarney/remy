@@ -440,9 +440,28 @@ test("he can say what needs him from any row: it moves at once, holds through th
   await say({ type: "feed.mutes", id: "mutes" });
   const list = sent.findLast(({ type }) => type === "feed.mutes");
   assert.deepEqual(list.taught.map(({ name }: any) => name), ["Morning Brew"]);
-  await say({ type: "feed.unmute", id: "forget", app: "gmail", sender: list.taught[0].id, taught: true });
+  await say({ type: "feed.unmute", id: "forget", app: "gmail", sender: list.taught[0].id, taught: list.taught[0].box });
   await settle();
   assert.deepEqual(needs(), ["Contract question"]);
+});
+
+test("he can bring up mail older than two weeks, a snooze survives Undo, and a question past the preview line still shows", async (t) => {
+  const later = (n: number, text: string): FakeMail => ({ id: "kim" + n, thread: "kim" + n, from: "Kim Oduya <kim@studio.test>", subject: "Mural " + n, text, at: Date.now() - n * HOUR, labels: ["INBOX", "UNREAD", "CATEGORY_PERSONAL"] });
+  const old = { ...newsletter(9, 21 * 24 * HOUR), labels: ["INBOX", "CATEGORY_PROMOTIONS"] };
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask(), old, later(1, "The wall is primed."), later(2, "The sketch is done."), later(3, "The paint came in today. ".repeat(6) + "Could you confirm the final price?")] }];
+  const { say, settle, feeds, mail: rows } = await digest(t, accounts);
+  const needs = () => feeds().at(-1).items.map((item: any) => item.title);
+  const act = async (title: string, more: object) => { await say({ type: "feed.act", id: "act", item: rows().find((row) => row.title.startsWith(title)).id, ...more }); await settle(); };
+  await act("Issue #9", { action: "teach", needs: true });
+  assert.ok(needs().includes("Issue #9: top stories"));
+  await act("Contract", { action: "snooze", until: Date.now() + HOUR });
+  await act("Contract", { action: "teach", needs: true });
+  assert.ok(needs().includes("Contract question"));
+  await act("Contract", { action: "teach", needs: null });
+  assert.ok(!needs().includes("Contract question"), "the snooze holds");
+  await act("Mural 1", { action: "teach", needs: false });
+  await act("Mural 2", { action: "teach", needs: false });
+  assert.deepEqual(rows().filter((row) => row.title.startsWith("Mural")).map((row) => [row.title, row.matters]), [["Mural 1", false], ["Mural 2", false], ["Mural 3", true]]);
 });
 
 const looks = (calls: { tool: string; arguments: any }[]) => calls.filter(({ arguments: args }) => args.ids_only === true).length;
