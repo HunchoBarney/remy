@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { format } from "date-fns"
+import { addDays, differenceInCalendarDays, format, startOfDay } from "date-fns"
 import { Plus } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -13,7 +13,7 @@ import { calendarAdd, todaySchedule } from "@/lib/calendar-adapt"
 import { getPeriodStart } from "@/lib/event-utils"
 import { parseQuickEvent, repeatedHour } from "@/lib/quick-event"
 import { useClient, useRemyState } from "@/state"
-import type { CalendarSource } from "@/bridge/types"
+import type { CalendarSource, NewEvent } from "@/bridge/types"
 import type { MailEventDraft } from "@/lib/mail"
 
 const SOURCE: Record<string, string> = { mac: "On this Mac", googlecalendar: "Google Calendar", outlook: "Outlook", remy: "Remy" }
@@ -52,8 +52,8 @@ export function QuickEvent() {
 
 const selectStyle = "h-8 w-full min-w-0 truncate rounded-lg border border-input bg-transparent px-2 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
 
-/** The new event he types, or the one Remy read in a message, to check and add. */
-export function EventDraft({ close, onAdded, draft }: { close: () => void; onAdded?: (start: number) => void; draft?: MailEventDraft }) {
+/** The new event he types, the one Remy read in a message, or one drawn on the grid that isn't saved yet, to check and add. */
+export function EventDraft({ close, onAdded, draft, drawn, error }: { close: () => void; onAdded?: (start: number) => void; draft?: MailEventDraft; drawn?: NewEvent; error?: string }) {
   const client = useClient()
   const state = useRemyState()
   const active = useRef(true)
@@ -63,22 +63,30 @@ export function EventDraft({ close, onAdded, draft }: { close: () => void; onAdd
   }, [])
   const { ready, sources } = todaySchedule(state, clock())
   const timed = draft?.start !== undefined && !draft.all_day ? { title: draft.title, start: draft.start, end: draft.end !== undefined && draft.end > draft.start ? draft.end : draft.start + 3_600_000 } : undefined
-  const given = draft ? draft.start === undefined ? draft.title : `${draft.title} ${format(draft.start, timed ? "MMMM d 'at' h:mm a" : "MMMM d")}` : ""
+  const given = drawn ? drawn.title : draft ? draft.start === undefined ? draft.title : `${draft.title} ${format(draft.start, timed ? "MMMM d 'at' h:mm a" : "MMMM d")}` : ""
   const [text, setText] = useState(given)
   const [date, setDate] = useState<string>()
   const [time, setTime] = useState<string>()
   const [duration, setDuration] = useState<number>()
-  const [target, setTarget] = useState(() => pickCalendar(sources)?.id)
+  const [target, setTarget] = useState(() => drawn?.calendar || pickCalendar(sources)?.id)
+  const [failed, setFailed] = useState(error)
   const typed = useMemo(() => parseQuickEvent(text, clock()), [text])
-  const parsed = timed && text === given ? timed : typed
-  const day = date ?? (parsed ? format(parsed.start, "yyyy-MM-dd") : "")
-  const hour = time ?? (parsed ? format(parsed.start, "HH:mm") : "")
+  // What he drew keeps its time unless the words he types here name another
+  const atDrawn = drawn && text.trim() ? { title: text.trim(), start: drawn.start, end: drawn.end } : undefined
+  const parsed = timed && text === given ? timed : drawn && text === given ? atDrawn : typed ?? atDrawn
+  const base = parsed ?? drawn
+  const allDay = drawn?.all_day
+  const day = date ?? (base ? format(base.start, "yyyy-MM-dd") : "")
+  const hour = time ?? (base ? format(base.start, "HH:mm") : "")
   const start = new Date(`${day}T${hour}`).getTime()
-  const minutes = duration ?? (parsed ? (parsed.end - parsed.start) / 60_000 : 30)
-  const end = start + minutes * 60_000
-  const validTime = Number.isFinite(start) && Number.isFinite(new Date(end).getTime()) && start > clock() &&
-    Number.isInteger(minutes) && minutes > 0 && format(start, "yyyy-MM-dd'T'HH:mm") === `${day}T${hour}`
-  const ambiguous = validTime && (repeatedHour(start) || repeatedHour(end) || new Date(start).getTimezoneOffset() < new Date(end).getTimezoneOffset())
+  const minutes = duration ?? (base ? (base.end - base.start) / 60_000 : 30)
+  // A whole day ends on its last day's midnight, the same one for a single day
+  const end = allDay && Number.isFinite(start) ? addDays(start, differenceInCalendarDays(drawn.end, drawn.start)).getTime() : start + minutes * 60_000
+  // A time he drew himself may be in the past, as on the grid
+  const notPast = (at: number) => at === drawn?.start || (allDay ? at >= startOfDay(clock()).getTime() : at > clock())
+  const validTime = Number.isFinite(start) && Number.isFinite(new Date(end).getTime()) && notPast(start) &&
+    (allDay || Number.isInteger(minutes) && minutes > 0) && format(start, "yyyy-MM-dd'T'HH:mm") === `${day}T${hour}`
+  const ambiguous = validTime && !allDay && (repeatedHour(start) || repeatedHour(end) || new Date(start).getTimezoneOffset() < new Date(end).getTimezoneOffset())
   const longTitle = parsed && parsed.title.length > 200
   const calendars = sources.filter(c => c.writable)
   const calendar = calendars.find(c => c.id === (target ?? pickCalendar(sources)?.id))
@@ -92,11 +100,14 @@ export function EventDraft({ close, onAdded, draft }: { close: () => void; onAdd
   const writeTarget = `quick-event-${state.homeGeneration}`
   const saving = state.writing[writeTarget]
   const canSave = ready && parsed && calendar && name && supported && validTime && !ambiguous && !longTitle && !saving
+  const more = drawn ?? draft
+  const when = () => !allDay ? format(start, "EEE, MMM d · h:mm a") : [...new Set([start, end].map(at => format(at, "EEE, MMM d")))].join(" – ")
   const save = async () => {
     const current = todaySchedule(client.state, clock())
-    if (!canSave || !current.ready || start <= clock() || client.state.writing[writeTarget] ||
+    if (!canSave || !current.ready || !notPast(start) || client.state.writing[writeTarget] ||
         !isCurrent() || !current.sources.some(c => c.writable && c.id === calendar.id && c.manual === calendar.manual)) return
-    const event = { title: parsed.title, calendar: calendar.id, start, end, ...(draft?.place && { place: draft.place }), ...(draft?.notes && { notes: draft.notes }) }
+    const event = { title: parsed.title, calendar: calendar.id, start, end, ...(allDay && { all_day: true }), ...(more?.place && { place: more.place }), ...(more?.notes && { notes: more.notes }), ...(drawn?.link && { link: drawn.link }) }
+    setFailed(undefined)
     const result = await client.write(calendarAdd(event, epoch), writeTarget, "ok")
     if (!isCurrent()) return
     client.refreshCalendar()
@@ -131,7 +142,7 @@ export function EventDraft({ close, onAdded, draft }: { close: () => void; onAdd
       id: "quick-event",
       onDismiss: () => { revoke() },
       onAutoClose: () => { revoke() },
-      description: `${format(start, "EEE, MMM d · h:mm a")} · ${name}${action ? "" : " · Undo unavailable"}`,
+      description: `${when()} · ${name}${action ? "" : " · Undo unavailable"}`,
       duration: 10_000,
       action,
     })
@@ -148,28 +159,30 @@ export function EventDraft({ close, onAdded, draft }: { close: () => void; onAdd
             setDuration(undefined)
           }
           client.clearError(writeTarget)
+          setFailed(undefined)
         }} />
       <DialogDescription aria-live="polite" className="wrap-anywhere">
-        {!parsed ? "Include a title, day and time." : longTitle ? "Shorten the title to 200 characters." :
+        {!parsed ? drawn ? "Add a title." : "Include a title, day and time." : longTitle ? "Shorten the title to 200 characters." :
           ambiguous ? "Choose a time outside the repeated hour." : !validTime ? "Choose a future date and time." :
-          `${parsed.title} · ${format(start, "EEE, MMM d · h:mm a")} – ${format(end, day === format(end, "yyyy-MM-dd") ? "h:mm a" : "EEE, MMM d · h:mm a")}`}
+          allDay ? `${parsed.title} · ${when()} · All day` :
+          `${parsed.title} · ${when()} – ${format(end, day === format(end, "yyyy-MM-dd") ? "h:mm a" : "EEE, MMM d · h:mm a")}`}
       </DialogDescription>
-      {parsed && <div className="grid grid-cols-2 gap-2">
+      {base && <div className="grid grid-cols-2 gap-2">
         <Input type="date" aria-label="Date" value={day} disabled={saving} onChange={e => setDate(e.target.value)} />
-        <Input type="time" aria-label="Time" value={hour} disabled={saving} onChange={e => setTime(e.target.value)} />
+        {!allDay && <><Input type="time" aria-label="Time" value={hour} disabled={saving} onChange={e => setTime(e.target.value)} />
         <select aria-label="Duration" className={selectStyle} value={minutes} disabled={saving} onChange={e => setDuration(Number(e.target.value))}>
-          {[...new Set([15, 30, 45, 60, 90, 120, minutes, (parsed.end - parsed.start) / 60_000])].sort((a, b) => a - b).map(m => <option key={m} value={m}>{m} min</option>)}
-        </select>
+          {[...new Set([15, 30, 45, 60, 90, 120, minutes, (base.end - base.start) / 60_000])].sort((a, b) => a - b).map(m => <option key={m} value={m}>{m} min</option>)}
+        </select></>}
         <select aria-label="Calendar" className={selectStyle} value={calendar?.id ?? ""} disabled={saving} onChange={e => setTarget(e.target.value)}>
           {!calendar && <option value="">Choose calendar</option>}
           {calendars.map(c => <option key={c.id} value={c.id} disabled={!labels.get(c.id)}>{labels.get(c.id) ?? `${c.name || "Unnamed calendar"} (same name as another)`}</option>)}
         </select>
       </div>}
-      {draft?.place && <p className="truncate text-small">{draft.place}</p>}
-      {draft?.notes && <p className="line-clamp-3 text-small whitespace-pre-wrap text-muted-foreground">{draft.notes}</p>}
-      {parsed && <p className="wrap-anywhere text-small text-muted-foreground">{!ready ? state.connection === "offline" ? "Offline. Reconnect to add an event." : state.errors["load-calendar"] || "Waiting for current calendars" : !calendar ? "Choose a visible, writable calendar." : !name ? "Two calendars share this name. Rename one to add here." : !supported ? "Quick add isn’t available on this calendar yet." : `Add to ${name}${calendar.id === "remy" ? "" : " · Undo unavailable"}`}</p>}
+      {more?.place && <p className="truncate text-small">{more.place}</p>}
+      {more?.notes && <p className="line-clamp-3 text-small whitespace-pre-wrap text-muted-foreground">{more.notes}</p>}
+      {base && <p className="wrap-anywhere text-small text-muted-foreground">{!ready ? state.connection === "offline" ? "Offline. Reconnect to add an event." : state.errors["load-calendar"] || "Waiting for current calendars" : !calendar ? "Choose a visible, writable calendar." : !name ? "Two calendars share this name. Rename one to add here." : !supported ? "Quick add isn’t available on this calendar yet." : `Add to ${name}${calendar.id === "remy" ? "" : " · Undo unavailable"}`}</p>}
       {validTime && overlap && <p className="truncate text-small text-coral">Overlaps {overlap.title}</p>}
-      <InlineError message={state.errors[writeTarget]} />
+      <InlineError message={state.errors[writeTarget] ?? failed} />
       <DialogFooter>
         <DialogClose asChild><Button size="sm" variant="ghost">{saving ? "Close" : "Cancel"}</Button></DialogClose>
         <Button size="sm" className="rounded-full" disabled={!canSave} onClick={save}>{saving ? "Adding…" : "Add event"}</Button>

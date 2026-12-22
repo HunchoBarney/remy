@@ -7,7 +7,6 @@ import { MailLoader } from "./mail-loader"
 import { PHONE_FEATURE, PhoneLine } from "./phone"
 import { toast } from "sonner"
 import type { SourceCheck, TaughtSender } from "./types"
-import type { HeldEventDraft } from "@/components/calendar-types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
 import { clearSnapshot, freshParts, homeKey, readSnapshot, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
 import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, SignIn, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
@@ -306,8 +305,6 @@ export class RemyClient {
   private gridParts: typeof this.calParts = {}
   /** Which halves the open grid read has brought; `gridParts` may also hold kept ones. */
   private gridArrived = new Set<Part>()
-  /** A new event typed offline and not saved yet, kept while the calendar is closed. */
-  readonly heldEvent: { current: HeldEventDraft | null } = { current: null }
   /** The days he has seen, kept while the app runs so they stay readable offline. */
   private seenDays = { spans: [] as [number, number][], calendars: [] as CalendarSource[], events: [] as CalEvent[] }
   private todayRead?: { id: string; mac: boolean; brain: boolean; incomplete?: string[]; observed: CalEvent[] }
@@ -442,7 +439,6 @@ export class RemyClient {
     this.refreshOnSignIn = true
     this.closeCalendarGrid()
     this.seenDays = { spans: [], calendars: [], events: [] }
-    this.heldEvent.current = null
     this.todayRead = undefined
     this.resetConnections()
     this.contacts.clear(true)
@@ -901,8 +897,6 @@ export class RemyClient {
       events: this.seenDays.events.filter(e => !seenGone.has(e.calendar)).map(event => withoutPrep(event, slug)) }
     const shownGrid = s.calendarGrid
     const gridGone = new Set((shownGrid?.calendars ?? []).filter(c => c.connection_key ? c.connection_key === key : c.source === slug).map(c => c.id))
-    const typedFor = (this.heldEvent.current?.event as { calendarId?: string } | undefined)?.calendarId
-    if (typedFor && (seenGone.has(typedFor) || gridGone.has(typedFor))) this.heldEvent.current = null
     const { brain: tasks, mac: local } = this.taskParts
     if (tasks) {
       const gone = new Set(tasks.lists.filter(l => l.connection_key ? l.connection_key === key : l.source === slug).map(l => l.id))

@@ -9,8 +9,7 @@ import { CalendarRail } from "@/components/calendar-rail"
 import { DetailHost } from "@/components/details"
 import { Message } from "@/components/mail/message"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { CalendarProvider, useCalendar, useCalendarEventDraft } from "@/components/calendar-provider"
-import type { HeldEventDraft } from "@/components/calendar-types"
+import { CalendarProvider, useCalendar } from "@/components/calendar-provider"
 import { openDetail } from "@/lib/detail"
 import { useLine } from "@/next/bits"
 import { RemyProvider } from "@/state"
@@ -74,13 +73,6 @@ it.each([
   push({ type: "connection", state: "offline" })
   push({ ...message, id: "id" in loaded ? loaded.id : undefined } as Inbound)
   expect(week(13).events).toEqual([])
-})
-
-it("forgets an unsaved event on sign out", () => {
-  const { client, push } = home()
-  client.heldEvent.current = { event: {} as never, base: {} as never, isEvent: true }
-  push({ type: "snapshot.clear" })
-  expect(client.heldEvent.current).toBeNull()
 })
 
 it("keeps both lines when a second is sent before the first is refused", async () => {
@@ -160,63 +152,6 @@ it("puts a line back when it didn't go out, unless he has started another", asyn
   expect(line[0]).toBe("Second")
 })
 
-function calendar() {
-  const box: { current: HeldEventDraft | null } = { current: null }
-  const onEventCreate = vi.fn()
-  const api = {} as { calendar: ReturnType<typeof useCalendar>; draft: ReturnType<typeof useCalendarEventDraft> }
-  function Probe() { api.calendar = useCalendar(); api.draft = useCalendarEventDraft(); return null }
-  const at = (offline: boolean) => <CalendarProvider defaultEvents={[{ id: "review", title: "Review", start: new Date(day(15, 10)), end: new Date(day(15, 11)) }]}
-    holdDraft={() => offline} heldDraft={box} onEventCreate={onEventCreate}><Probe /></CalendarProvider>
-  const view = mount(at(true))
-  /** Draws an event on an empty hour and names it, then presses Enter. */
-  const type = (title: string) => {
-    act(() => api.calendar.startEventDraft({ start: new Date(day(16, 14)), end: new Date(day(16, 15)) }))
-    act(() => api.calendar.updateEventDraft({ ...api.calendar.eventDraft!, title }))
-    act(() => api.calendar.updateEvent(api.calendar.eventDraft!))
-  }
-  return { api, box, onEventCreate, view, at, type }
-}
-
-it("keeps a new event a draft offline, and saves it only when he presses again", () => {
-  const { api, onEventCreate, view, at, type } = calendar()
-  type("Dentist")
-  const id = api.calendar.eventDraft!.id
-  act(() => api.calendar.selectEvent("review"))
-  expect(api.calendar.eventDraft?.title).toBe("Dentist")
-  expect(api.calendar.selectedEvent?.title).toBe("Review")
-  expect(api.draft.isOpen).toBe(false)
-
-  view.render(at(false))
-  act(() => api.calendar.clearSelection())
-  act(() => api.calendar.startEventDraft({ start: new Date(day(17, 9)), end: new Date(day(17, 10)) }))
-  expect(onEventCreate).not.toHaveBeenCalled()
-  expect(api.calendar.eventDraft).toMatchObject({ id, title: "Dentist" })
-  expect(api.draft.isOpen).toBe(true)
-
-  // Neither closing its details nor clicking another meeting is a press on it
-  act(() => api.draft.closePopover(id))
-  act(() => api.calendar.selectEvent(id))
-  act(() => api.calendar.selectEvent("review"))
-  expect(onEventCreate).not.toHaveBeenCalled()
-
-  act(() => api.calendar.selectEvent(id))
-  expect(api.draft.isHeld).toBe(true)
-  act(() => api.draft.updateEvent(api.calendar.eventDraft!))
-  expect(onEventCreate).toHaveBeenCalledOnce()
-  expect(onEventCreate.mock.calls[0][0]).toMatchObject({ id, title: "Dentist" })
-  expect(api.calendar.eventDraft).toBeNull()
-})
-
-it("doesn't send words typed offline when he clicks away after the connection is back", () => {
-  const { api, onEventCreate, view, at } = calendar()
-  act(() => api.calendar.startEventDraft({ start: new Date(day(16, 14)), end: new Date(day(16, 15)) }))
-  act(() => api.calendar.updateEventDraft({ ...api.calendar.eventDraft!, title: "Dentist" }))
-  view.render(at(false))
-  act(() => api.calendar.selectEvent("review"))
-  expect(onEventCreate).not.toHaveBeenCalled()
-  expect(api.calendar.eventDraft?.title).toBe("Dentist")
-})
-
 it("shows a moved event once, at its new time", () => {
   const { push, week } = home()
   week(13, [review])
@@ -247,15 +182,15 @@ it("shows what the Mac saves to its own calendar offline", () => {
   expect(week(13).events).toEqual(expect.arrayContaining([review, own]))
 })
 
-it("has the unsaved event still there when the calendar is opened again", () => {
-  const { api, box, view, at, type } = calendar()
-  type("Dentist")
-  act(() => api.calendar.clearSelection())
-  view.render(null)
-  expect(box.current?.event.title).toBe("Dentist")
-  view.render(at(true))
-  expect(api.calendar.eventDraft?.title).toBe("Dentist")
-  act(() => api.calendar.deleteEvent(api.calendar.eventDraft!.id))
+it("leaves no draft behind for a drawn event the app takes over", () => {
+  const api = {} as { calendar: ReturnType<typeof useCalendar> }
+  function Probe() { api.calendar = useCalendar(); return null }
+  const takeDraft = vi.fn(() => true)
+  const onEventCreate = vi.fn()
+  mount(<CalendarProvider defaultEvents={[]} takeDraft={takeDraft} onEventCreate={onEventCreate}><Probe /></CalendarProvider>)
+  act(() => api.calendar.startEventDraft({ start: new Date(day(16, 14)), end: new Date(day(16, 15)) }))
+  expect(takeDraft).toHaveBeenCalledOnce()
   expect(api.calendar.eventDraft).toBeNull()
-  expect(box.current).toBeNull()
+  expect(api.calendar.selectedEvent).toBeNull()
+  expect(onEventCreate).not.toHaveBeenCalled()
 })

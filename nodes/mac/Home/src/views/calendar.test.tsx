@@ -13,11 +13,11 @@ import { CalendarView } from "./calendar"
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }))
-const provider = vi.hoisted(() => ({ holdDraft: (_: object) => false }))
+const provider = vi.hoisted(() => ({ props: {} as { takeDraft: (e: object) => boolean; onEventCreate: (e: object) => void } }))
 vi.mock("@/components/calendar-provider", async (load) => ({
   ...await load<typeof import("@/components/calendar-provider")>(),
-  CalendarProvider: ({ onVisibleRangeChange, events, holdDraft }: { onVisibleRangeChange: (range: { start: Date; end: Date }) => void; events: CalEvent[]; holdDraft: typeof provider.holdDraft }) =>
-    (provider.holdDraft = holdDraft) && <button onClick={() => onVisibleRangeChange({ start: new Date(at(7 * 24)), end: new Date(at(14 * 24)) })}>Next week: {events.map(e => e.title).join(", ")}</button>,
+  CalendarProvider: (props: typeof provider.props & { onVisibleRangeChange: (range: { start: Date; end: Date }) => void; events: CalEvent[] }) =>
+    (provider.props = props) && <button onClick={() => props.onVisibleRangeChange({ start: new Date(at(7 * 24)), end: new Date(at(14 * 24)) })}>Next week: {props.events.map(e => e.title).join(", ")}</button>,
 }))
 
 const at = (hour: number, minute = 0) => new Date(2026, 11, 15, hour, minute).getTime()
@@ -365,11 +365,66 @@ it("keeps card receipts but checks both ranges when a card creates an event else
   expect(reads().slice(-2).map(m => m.from)).toEqual([at(0), at(7 * 24)])
 })
 
-it("holds a new event offline, except on the Mac's own calendars, which it can write", () => {
-  const { push } = open()
-  expect(provider.holdDraft({ calendarId: work.id })).toBe(false)
+/** Answers the latest read of today, as the brain does for one that can be added to by hand. */
+const today = ({ push, reads }: ReturnType<typeof open>, rows: CalEvent[]) =>
+  push({ ...reads().filter(m => m.from === at(0)).at(-1)!, type: "calendar", calendars: [{ ...work, manual: true }], events: rows, incomplete: [] })
+const drawnEvent = (title: string, more = {}) => ({ id: "drawn", title, start: new Date(at(16)), end: new Date(at(17)), ...more })
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')
+const field = (label: string) => dialog()!.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!
+const press = (text: string) => [...dialog()!.querySelectorAll("button")].find(b => b.textContent === text)!
+const type = (input: HTMLInputElement, value: string) => act(() => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value)
+  input.dispatchEvent(new Event("input", { bubbles: true }))
+})
+
+it("takes an event drawn offline into the New event dialog, and sends it only when he adds it", () => {
+  const view = open()
+  const { push, client, creates } = view
+  expect(provider.props.takeDraft(drawnEvent(""))).toBe(false)
   push({ type: "connection", state: "offline" })
-  expect(provider.holdDraft({ calendarId: work.id })).toBe(true)
-  expect(provider.holdDraft({ calendarId: "mac:home" })).toBe(false)
-  expect(provider.holdDraft({})).toBe(true)
+  act(() => void expect(provider.props.takeDraft(drawnEvent(""))).toBe(true))
+  expect(field("Event title and time").value).toBe("")
+  expect(field("Time").value).toBe("16:00")
+  type(field("Event title and time"), "Dentist")
+  expect(dialog()!.textContent).toContain("Offline. Reconnect to add an event.")
+  expect(press("Add event").disabled).toBe(true)
+  push({ type: "connection", state: "online" })
+  act(() => client.loadCalendar(at(0), at(24)))
+  today(view, [review])
+  expect(creates()).toEqual([])
+  act(() => press("Add event").click())
+  expect(creates()).toMatchObject([{ event: { title: "Dentist", calendar: work.id, start: at(16), end: at(17) } }])
+  expect(field("Event title and time").value).toBe("Dentist")
+})
+
+it("keeps the Mac's own calendar on the grid offline, which it can write", () => {
+  const { push } = open()
+  push({ type: "connection", state: "offline" })
+  expect(provider.props.takeDraft(drawnEvent("", { calendarId: "mac:home" }))).toBe(false)
+})
+
+it("brings back an event from the grid with its words when the save fails while the app looks connected", async () => {
+  const { push, creates } = open()
+  act(() => void provider.props.onEventCreate(drawnEvent("Plumber", { location: "Back door" })))
+  expect(dialog()).toBeNull()
+  push({ type: "error", id: creates()[0].id, error: "That calendar is busy." })
+  await act(async () => {})
+  expect(field("Event title and time").value).toBe("Plumber")
+  expect(dialog()!.textContent).toContain("That calendar is busy.")
+  expect(dialog()!.textContent).toContain("Back door")
+  expect(creates()).toHaveLength(1)
+})
+
+it("adds an all-day event drawn offline as all day", () => {
+  const view = open()
+  const { push, client, creates } = view
+  push({ type: "connection", state: "offline" })
+  act(() => void provider.props.takeDraft(drawnEvent("", { start: new Date(at(0)), end: new Date(at(24)), isAllDay: true })))
+  expect(dialog()!.querySelector('[aria-label="Time"]')).toBeNull()
+  type(field("Event title and time"), "Away")
+  push({ type: "connection", state: "online" })
+  act(() => client.loadCalendar(at(0), at(24)))
+  today(view, [])
+  act(() => press("Add event").click())
+  expect(creates()).toMatchObject([{ event: { title: "Away", all_day: true, start: at(0), end: at(24) } }])
 })

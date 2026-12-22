@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { toast } from "sonner"
+import { Dialog } from "@/components/ui/dialog"
 import { PanelLeftOpen } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { CalendarProvider, createDefaultEvent, useCalendar } from "@/components/calendar-provider"
+import { CalendarProvider, useCalendar } from "@/components/calendar-provider"
 import { CalendarShortcuts } from "@/components/calendar"
 import { HomeEventDetails } from "@/components/event-detail-parts"
 import { CalendarNavigation, CalendarPeriodLabel, CalendarViewSwitcher } from "@/components/calendar-header"
@@ -12,13 +14,13 @@ import { MonthView } from "@/components/month-view"
 import { AgendaView } from "@/components/agenda-view"
 import { YearView } from "@/components/year-view"
 import { MiniCalendar } from "@/components/mini-calendar"
-import { QuickEvent } from "@/components/quick-event"
+import { EventDraft, QuickEvent } from "@/components/quick-event"
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { getPeriodStart } from "@/lib/event-utils"
 import { askDay, useAskedDay } from "@/lib/show-day"
 import { isWeekend } from "date-fns"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
-import type { CalEvent, CalendarSource } from "@/bridge/types"
+import type { CalEvent, CalendarSource, NewEvent } from "@/bridge/types"
 import { calendarEventKey, colorName, conferenceProvider, draftEvent, editEvent, eventDeletion, href } from "@/lib/calendar-adapt"
 import { useClient, useRemyState } from "@/state"
 import type { ReactNode } from "react"
@@ -115,10 +117,36 @@ function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
 
 export function CalendarCN({ events, calendars, fallback, rail, filter }: { events: CalEvent[]; calendars: CalendarSource[]; fallback: string; rail: ReactNode; filter: ReactNode }) {
   const client = useClient()
-  const { settings, connection } = useRemyState()
-  const offline = connection !== "online"
+  const { settings, connection, homeGeneration } = useRemyState()
   // The Mac writes its own calendars without a connection
-  const held = useCallback((event: object) => offline && !((event as { calendarId?: string }).calendarId ?? fallback).startsWith("mac:"), [offline, fallback])
+  const offline = useCallback((event: object) => connection !== "online" && !((event as { calendarId?: string }).calendarId ?? fallback).startsWith("mac:"), [connection, fallback])
+  const home = `${homeGeneration}:${settings?.epoch}`
+  const [unsaved, setUnsaved] = useState<{ id: string; home: string; event: NewEvent; error?: string }[]>([])
+  const waiting = unsaved.find((u) => u.home === home)
+  const drop = () => setUnsaved((list) => list.filter((u) => u !== waiting))
+  /** Puts an event from the grid in the New event dialog, for him to add; one with a title is never replaced by a blank one. */
+  const keep = (e: DetailedCalendarEvent, error?: string) => {
+    const calendar = e.calendarId ?? (calendars.length ? fallback : "")
+    const next = { id: e.id, home, error, event: { ...draftEvent(e, fallback), calendar, title: e.title.trim() } }
+    setUnsaved((list) => next.event.title ? [...list.filter((u) => u.event.title), next] : list.length ? list : [next])
+  }
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const create = async (e: DetailedCalendarEvent) => {
+    if (offline(e)) return keep(e)
+    const target = `grid-create-${e.id}`
+    const made = await client.write({ type: "calendar.create", event: draftEvent(e, fallback) }, target, "ok")
+    if (home !== `${client.state.homeGeneration}:${client.state.settings?.epoch}`) return
+    client.refreshCalendar()
+    if (made) return
+    const error = client.state.errors[target]
+    client.clearError(target)
+    if (mounted.current) keep(e, error)
+    else toast.error(`${e.title.trim() || "New event"}: ${error}`)
+  }
   const [range, setRange] = useState<{ start: Date; end: Date }>()
   useEffect(() => {
     if (!range) return
@@ -152,15 +180,16 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         calendars={infos}
         eventColors={NO_EVENT_COLORS}
         defaultView="week"
-        // It keeps the calendar it was drawn for, whatever is writable when he saves it
-        createEvent={(range) => ({ ...createDefaultEvent(range), ...(calendars.length > 0 && { calendarId: fallback }) })}
-        holdDraft={held}
-        heldDraft={client.heldEvent}
         onVisibleRangeChange={setRange}
-        onEventCreate={(e) => client.send({ type: "calendar.create", event: draftEvent(e, fallback) }, "calendar-edit")}
+        takeDraft={(e) => {
+          if (!offline(e)) return false
+          keep(e)
+          return true
+        }}
+        onEventCreate={create}
         onEventUpdate={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit") }}
       >
-        <HomeEventDetails.Provider value={{ requestDelete, held }}>
+        <HomeEventDetails.Provider value={{ requestDelete, offline }}>
           <CalendarShortcuts enabled viewOnly />
           <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border focus-visible:outline-ring">
             <Sidebar rail={rail} />
@@ -168,6 +197,9 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
           </div>
         </HomeEventDetails.Provider>
       </CalendarProvider>
+      <Dialog open={!!waiting} onOpenChange={(open) => { if (!open) drop() }}>
+        {waiting && <EventDraft key={waiting.id} drawn={waiting.event} error={waiting.error} close={drop} />}
+      </Dialog>
     </SidebarProvider>
   )
 }

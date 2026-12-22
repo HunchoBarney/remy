@@ -1321,16 +1321,6 @@ type CalendarCreateEventProps<TEvent extends CalendarEvent> =
 /**
  * CalendarProvider props other than `createEvent`
  */
-/**
- * A new event held unsaved (`holdDraft`): the event with what was typed, and
- * the untouched one it was drawn as
- */
-export interface HeldEventDraft {
-  event: CalendarEvent;
-  base: CalendarEvent;
-  isEvent: boolean;
-}
-
 interface CalendarProviderBaseProps<
   TEvent extends CalendarEvent,
 > extends CalendarRenderSlots<TEvent> {
@@ -1574,13 +1564,10 @@ interface CalendarProviderBaseProps<
   loading?: boolean;
 
   /**
-   * Whether a new event can't be saved yet. It then stays a draft on the
-   * calendar, with what was typed, until he saves or deletes it
+   * Takes over a new event once it has been drawn, leaving no draft on the
+   * calendar; `false` drafts it here
    */
-  holdDraft?: (event: CalendarEvent) => boolean;
-
-  /** Keeps a held draft while the calendar isn't mounted */
-  heldDraft?: { current: HeldEventDraft | null };
+  takeDraft?: (event: CalendarEvent) => boolean;
   children?: React.ReactNode;
 }
 

@@ -26,7 +26,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useCalendarConfig, useCalendarEventDraft } from "./calendar-provider";
+import { useCalendarConfig } from "./calendar-provider";
 import { EventDetailAvailability } from "./event-detail-availability";
 import { EventDetailCalendar } from "./event-detail-calendar";
 import { EventDetailConferencing } from "./event-detail-conferencing";
@@ -284,14 +284,12 @@ export function EventDetailPanel<
   onTitleAutoFocused,
 }: EventDetailPanelProps<TEvent>) {
   const isHome = React.useContext(HomeEventDetails);
-  const held = isHome?.held(event);
-  const { isHeld } = useCalendarEventDraft();
-  const unsaved = Boolean(onTitlePreview) && isHeld;
-  /** This event was open while it couldn't be saved, so what the field shows may never have arrived */
-  const missed = React.useRef<string | null>(null);
-  if (held) missed.current = event.id;
   // Offline a change to a stored event would be lost, so none is taken
-  const onEventChange = held && !onTitlePreview ? undefined : change;
+  const readOnly = !onTitlePreview && Boolean(isHome?.offline(event));
+  const onEventChange = readOnly ? undefined : change;
+  /** The connection dropped with this event open, so what the title shows may never have arrived */
+  const missed = React.useRef<string | null>(null);
+  if (readOnly) missed.current = event.id;
   const kind = event.kind ?? "event";
   const [kindMenuOpen, setKindMenuOpen] = React.useState(false);
   const [hoveredOther, setHoveredOther] = React.useState(false);
@@ -344,7 +342,11 @@ export function EventDetailPanel<
   const title = useInlineEdit({
     inputRef: titleRef,
     value: event.title,
-    onInput: (text) => previewTitle?.({ ...event, title: text }),
+    // A keystroke sends the title itself, so nothing is left for Enter to send again
+    onInput: (text) => {
+      missed.current = null;
+      previewTitle?.({ ...event, title: text });
+    },
     onRestore: (text) => previewTitle?.({ ...event, title: text }),
     onCommit: (text, { textOnFocus, isEnter }) => {
       const trimmed = text.trim();
@@ -609,13 +611,9 @@ export function EventDetailPanel<
             EVENT_DETAIL_INPUT_CLASS,
           )}
         />
-        {(held || unsaved) && (
+        {readOnly && (
           <p role="status" className="px-[7px] text-small text-muted-foreground">
-            {!held
-              ? "Not saved yet. Press Enter on the title to save it."
-              : onTitlePreview
-                ? "Offline. This isn’t saved yet."
-                : "Offline. Changes need a connection."}
+            Offline. Changes need a connection.
           </p>
         )}
       </div>
