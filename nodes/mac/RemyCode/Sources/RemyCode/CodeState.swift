@@ -95,6 +95,8 @@ public struct CodeThread: Encodable, Sendable {
         case .thread:
             if status == .starting { status = .running }
         case .delta(let text): append(.assistant, text, continuing: true)
+        case .correction(let drop, let text):
+            if let last = steps.lastIndex(where: { $0.kind == .assistant }) { steps[last].text.correct(drop: drop, text) }
         case .step(let text): append(.tool, text)
         case .output(let text): append(.tool, text, continuing: true)
         case .approval(let request):
@@ -145,4 +147,11 @@ public protocol ClaudeTerminal: Sendable {
 public struct TerminalRefusal: Error, Sendable, Equatable {
     public let message: String
     public init(_ message: String) { self.message = message }
+}
+
+extension String {
+    mutating func correct(drop: Int, _ text: String) {
+        unicodeScalars.removeLast(min(drop, unicodeScalars.count))
+        append(text)
+    }
 }

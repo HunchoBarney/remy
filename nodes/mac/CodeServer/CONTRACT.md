@@ -50,6 +50,7 @@ This is the only interface between Swift (`nodes/mac/RemyCode`, owned by JARA-36
 - Events for a turn. Every event carries `turnId`, and they arrive in causal order:
   - `turn.thread {threadId}`, sent once before any other event for the turn.
   - `turn.delta {text}`: assistant text, passed on up to four times a second while it is written.
+  - `turn.correction {drop, text}`: the finished answer differs from what was passed on. Take the last `drop` Unicode scalars off the assistant text shown last, then add `text`, which may be empty.
   - `turn.step {text}`: a short step label.
   - `turn.output {text}`: bounded command output.
   - `turn.approval {approvalId, kind, command:String?, changes:String?, cwd:String, reason:String?}`

@@ -42,3 +42,14 @@ private func task() -> CodeThread {
     thread.ingest(.approval(.init(id: "2", command: nil, changes: "+++ ../outside", cwd: "/copy", reason: nil)))
     #expect(thread.approval?.detail.hasPrefix("Allow this patch once. It will write outside the sandbox.") == true)
 }
+
+@Test func finishedAnswerReplacesWhatWasStreamed() {
+    #expect(CodeHelper.event("turn.correction", .object(["drop": .number(2), "text": .string("😁42")])) == .correction(drop: 2, text: "😁42"))
+    var thread = task()
+    thread.ingest(.delta("The value is 😀2"))
+    thread.ingest(.step("Checking"))
+    thread.ingest(.correction(drop: 2, text: "😁42"))
+    #expect(thread.steps.map(\.text) == ["The value is 😁42", "Checking"])
+    thread.ingest(.correction(drop: 900, text: ""))
+    #expect(thread.steps.first?.text == "")
+}

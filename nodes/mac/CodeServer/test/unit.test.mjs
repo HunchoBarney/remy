@@ -284,3 +284,28 @@ test("a Read-only turn declines each non-question request once, across replays a
     [["turn.approval", "command"], ["turn.approval", "question"], ["turn.resolved", undefined]],
   );
 });
+
+test("an answer that ends up different from what was streamed is corrected", () => {
+  const run = { id: "run-1", ordinal: 1, userMessageId: "message-1", status: "running" };
+  const events = [];
+  const turn = new Turn({
+    turnId: "turn-1", threadId: "thread-1", messageId: run.userMessageId, cwd: "/w",
+    emit: (event, { turnId: _, ...params }) => events.push([event, params]),
+    nextApprovalId: () => "", onComplete: async () => {}, readOnly: true, decline: () => {},
+  });
+  turn.applySnapshot({ runs: [run], turnItems: [], runtimeRequests: [], messages: [], checkpoints: [] });
+  const item = (text, streaming) => turn.applyEvent({ type: "turn-item.updated", payload: { type: "assistant_message", id: "item-1", runId: run.id, messageId: "answer", text, streaming } });
+  const message = (text, streaming) => turn.applyEvent({ type: "message.updated", payload: { id: "answer", role: "assistant", runId: run.id, text, streaming } });
+  item("The value is", true);
+  item("The value is 😀2", true);
+  message("The value", true);
+  item("The value is 😁42", false);
+  message("The value is 😁42", false);
+  item("The value", false);
+  assert.deepEqual(events, [
+    ["turn.delta", { text: "The value is" }],
+    ["turn.delta", { text: " 😀2" }],
+    ["turn.correction", { drop: 2, text: "😁42" }],
+    ["turn.correction", { drop: 7, text: "" }],
+  ]);
+});

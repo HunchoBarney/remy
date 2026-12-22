@@ -144,6 +144,8 @@ public struct CodexRequest: Sendable, Equatable {
 public enum CodexEvent: Sendable, Equatable {
     case thread(String)
     case delta(String)
+    /// The finished answer differs: takes `drop` Unicode scalars off its end, then adds `text`.
+    case correction(drop: Int, text: String)
     case step(String)
     case output(String)
     case approval(CodexApproval)

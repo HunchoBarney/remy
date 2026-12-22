@@ -45,7 +45,8 @@ import Testing
     let next = try #require(await sessions.lives[task.id]?.messages.first?.turn)
     trial.world.helper.event("turn.thread", ["turnId": next, "threadId": task.thread])
     trial.world.helper.finish(task.thread)
-    trial.world.helper.event("turn.delta", ["turnId": next, "text": "Docs done"])
+    trial.world.helper.event("turn.delta", ["turnId": next, "text": "Docs dine"])
+    trial.world.helper.event("turn.correction", ["turnId": next, "drop": 3, "text": "one"])
     try await sessions.until { $0.thread(task.id)?.steps.last?.text == "Docs done" }
     let thread = try #require(await sessions.snapshot.thread(task.id))
     #expect(thread.steps.map(\.text) == ["Fix the cart", "Use cents", "Then docs", "Docs done"])
