@@ -817,6 +817,23 @@ it("keeps an issue someone added to before the Undo ran out, and starts nothing 
   expect(h.core.store.body(issue)).toBe("New words.")
 })
 
+it("takes no follow-up on an issue while his edit to it is on its way, not even later", async () => {
+  const h = await coding()
+  const issue = (await h.store.run({ type: "issue.create", title: "Fix it", patch: { body: "Old words.", project: h.project } }))!.id!
+  const thread = h.core.change((work) => work.createThread({ issue })).value.id
+  await vi.waitFor(() => expect(h.read().threads.map((t) => t.id)).toContain(thread))
+
+  h.hold()
+  const saving = h.store.run({ type: "issue.update", issue, patch: { body: "New words." }, was: { body: "Old words." } })
+  const followUp = h.store.run({ type: "thread.say", thread, text: "Go on." })
+  await settle()
+  expect(h.said()).toEqual(["Your edit to this issue is still being saved. Try again in a moment."])
+  h.release()
+  await Promise.all([saving, followUp])
+  await settle()
+  expect(h.core.store.all("run")).toEqual([])
+})
+
 it("says which bots can't code, and starts none of them on a project's issue", async () => {
   const h = await coding()
   const bot = (await h.store.run({ type: "agent.create", agent: { name: "Day planner", face: 1, kind: "plan", role: "", instructions: "Plan", connections: {} } }))!.id!

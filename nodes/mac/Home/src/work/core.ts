@@ -232,7 +232,9 @@ export class CoreSource implements WorkSource {
         const { made } = await this.change({ op: "thread.create", text: command.text, agent: command.agent, project: command.project, issue: command.issue, runner: command.runner, repo: command.repo, about: command.about?.kind === "area" ? undefined : command.about as About | undefined }, command.key)
         return { id: made }
       }
-      case "thread.say": await this.change({ op: "thread.send", thread: command.thread, text: command.text }, command.key); return {}
+      case "thread.say":
+        this.saved(undefined, copy.get("thread", command.thread)?.issue)
+        await this.change({ op: "thread.send", thread: command.thread, text: command.text }, command.key); return {}
       case "stop": {
         const { unconfirmed = [] } = await this.change(command.thread ? { op: "run.stop", thread: command.thread } : { op: "run.stop", all: true })
         const left = await this.stopped(unconfirmed)
