@@ -43,6 +43,8 @@ interface Details {
   readonly questionIds?: readonly string[];
   readonly questions?: readonly Question[];
   readonly command?: string;
+  /** The whole of what T3 says about the command: also where it runs, and what it reaches. */
+  readonly prompt?: string;
   readonly changes?: string;
   readonly reason?: string;
 }
@@ -123,6 +125,7 @@ export class Turn {
   waiting = false;
 
   private readonly emit: Emit;
+  private readonly whole: ((id: string, text: string) => void) | undefined;
   private readonly nextApprovalId: () => string;
   private readonly readOnly: boolean;
   private readonly decline: (requestId: OrchestrationV2RuntimeRequest["id"]) => void;
@@ -147,6 +150,8 @@ export class Turn {
     readOnly: boolean;
     harness: boolean;
     decline: (requestId: OrchestrationV2RuntimeRequest["id"]) => void;
+    /** Told each message the agent has finished. */
+    whole?: (id: string, text: string) => void;
   }) {
     this.turnId = input.turnId;
     this.threadId = input.threadId;
@@ -157,12 +162,24 @@ export class Turn {
     this.readOnly = input.readOnly;
     this.harness = input.harness;
     this.decline = input.decline;
+    this.whole = input.whole;
     this.finished = new Promise((resolve) => (this.resolveFinished = resolve));
     this.begun = new Promise((resolve) => (this.resolveBegun = resolve));
   }
 
   get running() {
     return this.outcome === undefined;
+  }
+
+  /** The command an approval is about, with everything that sets it apart from one in the turn's own folder. */
+  asks(approvalId: string): string | undefined {
+    const { command, prompt } = this.details.get(this.approvals.get(approvalId)?.requestId ?? "") ?? {};
+    return prompt === `${command}\ncwd ${this.cwd}` ? command : prompt;
+  }
+
+  /** What the engine said about its failure. */
+  get why(): string | undefined {
+    return this.failure?.type === "error" ? this.failure.failure.message : undefined;
   }
 
   get pendingApprovals() {
@@ -260,6 +277,7 @@ export class Turn {
    */
   private speak(messageId: string, itemId: string | undefined, text: string, whole: boolean) {
     const said = this.spoken.get(messageId) ?? { id: itemId ?? messageId, text: "" };
+    if (whole && this.outcome === undefined) this.whole?.(said.id, text);
     if (text === said.text) return;
     if (text.startsWith(said.text)) this.send("turn.delta", { id: said.id, text: text.slice(said.text.length) });
     else if (whole) this.send("turn.correction", { id: said.id, text });
@@ -305,7 +323,7 @@ export class Turn {
             ? {}
             : item.requestKind === "file-change"
               ? { changes: item.prompt }
-              : { command: commandOf(item.prompt) }),
+              : { command: commandOf(item.prompt), prompt: item.prompt }),
           ...(item.reason === undefined ? {} : { reason: item.reason }),
         });
         return;

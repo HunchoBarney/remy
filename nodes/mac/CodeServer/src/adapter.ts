@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import { join } from "node:path";
 import type { Options } from "./args.ts";
+import { CoreRuns, taskName, type Host } from "./core/runs.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import { history } from "./harness/history.ts";
 import { Children } from "./harness/children.ts";
@@ -137,6 +138,10 @@ export class Adapter {
   private readonly harness: Harness | undefined;
   private readonly slots: Slots;
   private readonly children: Children | undefined;
+  /** The Brain's runs, each a task here. */
+  private readonly core: CoreRuns | undefined;
+  /** Counts what Swift says about the link to the Brain, so a folder list read for an earlier one is dropped. */
+  private links = 0;
   /** What a task is asked, one at a time and in order. */
   private readonly asks = new Map<string, Promise<unknown>>();
   /** How often each task was stopped whole, so what was asked before a stop never starts after it. */
@@ -186,6 +191,11 @@ export class Adapter {
           return client.subscribe(client.rpc["orchestration.subscribeThread"]({ threadId: ThreadId.make(threadId) }), onItem, () => {});
         },
       });
+      this.core = new CoreRuns({
+        root: join(baseDir, "harness", "runs"),
+        host: this.hostFor(this.harness),
+        send: (text) => this.emit("runner.send", { text }),
+      });
     }
     this.armIdle();
   }
@@ -229,7 +239,8 @@ export class Adapter {
       return this.reply(request.id, { error: { code: "busy", message: "Too many requests in flight." } });
     }
     this.inFlight++;
-    this.disarmIdle();
+    // A frame from the Brain is no use of Code by itself.
+    if (request.method !== "runner.receive") this.disarmIdle();
     void this.dispatch(request);
   }
 
@@ -306,7 +317,7 @@ export class Adapter {
         return { result: listModels((await this.codex())?.models ?? []) };
       case "thread.list": {
         await harness.recover();
-        const cutOff = harness.state.tasks.filter(({ threadId, sent }) => sent && !this.activeByThread.has(threadId));
+        const cutOff = harness.state.tasks.filter(({ threadId, sent }) => sent && !this.activeByThread.has(threadId) && !this.core?.drives(threadId));
         const begins = await Promise.all(cutOff.map(({ threadId }) => this.ask(threadId, (task) => this.adopt(harness, task)).catch((error) => this.diagnostics.log(`messages: ${messageOf(error)}`))));
         return {
           result: await harness.threads(params, (threadId) => this.liveStatus(threadId), (childId) => this.children?.working(childId) === true),
@@ -327,6 +338,17 @@ export class Adapter {
         return this.turnMessage(harness, params);
       case "turn.revoke":
         return { result: { stopped: await this.revoke(harness, params.commandIds) } };
+      case "runner.connect":
+        return this.runnerConnect(harness, params);
+      case "runner.disconnect":
+        this.links++;
+        this.core?.disconnect();
+        return { result: {} };
+      case "runner.receive":
+        if (typeof params.text !== "string") return fail("invalid", "text must be a string.");
+        this.core?.receive(params.text, params.more === true);
+        if (this.core?.busy) this.disarmIdle();
+        return { result: {} };
       case "turn.unqueue":
         return { result: { removed: await this.unqueue(harness, params.turnId) } };
       default: {
@@ -336,10 +358,96 @@ export class Adapter {
     }
   }
 
+  // ---- the Brain's runs
+
+  /** The Brain can be reached through Swift, or his folders changed. */
+  private async runnerConnect(harness: Harness, params: Record<string, unknown>): Promise<Handled> {
+    const name = optionalString(params.name, "name") ?? fail("invalid", "name is required.");
+    if (!Array.isArray(params.folders)) return fail("invalid", "folders must be a list of open projects.");
+    const link = ++this.links;
+    const folders = await harness.offered(params.folders);
+    return { result: { folders: folders.map(({ projectId }) => projectId) }, after: () => void (link === this.links && this.core?.connect(name, folders.map(({ folder }) => folder))) };
+  }
+
+  private hostFor(harness: Harness): Host {
+    const begun = ({ result, after }: Handled) => ({ threadId: String(result.threadId), go: () => after?.() });
+    return {
+      log: (message) => this.diagnostics.log(message),
+      parallel: this.options.maxRunning ?? defaultLimit(),
+      look: (work) => {
+        const task = harness.state.tasks.find(({ commandId }) => commandId === work);
+        if (!task) return undefined;
+        const { threadId, branch, base, outcome, queue, sent, turnId } = task;
+        return {
+          ...{ threadId, branch, base, outcome },
+          active: this.activeByThread.has(threadId),
+          queued: queue?.[0] !== undefined && (outcome === "completed" || queue[0].turnId === turnId),
+          sent: sent !== undefined,
+          agents: (this.children?.active(threadId).length ?? 0) > 0,
+          why: [...this.turns.values()].findLast((turn) => turn.threadId === threadId)?.why,
+        };
+      },
+      had: (commandId) => harness.had(commandId),
+      begin: async ({ text, ...message }, { folder, title, repo, base, includeUncommitted }, listed) => {
+        const [found] = await harness.offered([folder?.split(".")[0]]);
+        if (!found) return fail("stale", "That folder isn't in Remy on this computer any more.");
+        const { projectId, repository, folder: now } = found;
+        if (repo !== undefined && (now.repo ?? listed) !== undefined && now.repo?.toLowerCase() !== repo.toLowerCase()) fail("stale", `This work is for ${repo}, but ${now.name} is ${now.repo ?? "another project"} now.`);
+        // The same GitHub repository, cloned again, is the same project.
+        if (now.folder !== folder && (repo === undefined || now.repo?.toLowerCase() !== repo.toLowerCase())) fail("stale", `${now.name} is another project now, so this didn't start.`);
+        return begun(await this.taskStart(harness, { ...message, prompt: text, title, workspace: { projectId, repository, base, includeUncommitted } }));
+      },
+      next: async (threadId, { commandId, text, ...asked }) => {
+        await harness.recover();
+        return this.ask(threadId, async (task, still) => {
+          if (this.activeByThread.has(threadId)) fail("busy", "A turn is already running on this thread.");
+          return begun(await this.nextTurn(harness, task, { turnId: newTurnId(), text, ...said({ commandId }) }, still, asked));
+        });
+      },
+      steer: (threadId, commandId, text) =>
+        this.ask(threadId, async (_, still) => {
+          const turn = this.activeByThread.get(threadId);
+          if (!turn?.running || turn.stopRequested) return fail("stale", "This turn is over.");
+          (await this.steer(harness, turn, text, still, commandId)).after?.();
+        }),
+      advance: async (threadId) => {
+        await harness.recover();
+        await this.advanceOrFail(harness, threadId);
+      },
+      answer: async (params) => (await this.turnAnswer(params)).result.accepted === true,
+      stop: async (threadId) => {
+        const [{ stopped }] = await Promise.all([this.endedBy(threadId, this.stopWhole(harness, threadId)), harness.checks.stopOn(threadId)]);
+        await harness.recover();
+        // One that never began leaves nothing behind.
+        if (!this.activeByThread.has(threadId)) await harness.abandon(threadId);
+        return stopped === true;
+      },
+      remove: async (threadId) => {
+        try {
+          // T3 says a moment after a turn's end that its thread rests.
+          await this.working.settled(this.straysOf(threadId), CHILDREN_STOP_CONFIRM_MS);
+          const { kept } = ((await harness.handle("workspace.remove", { threadId })) ?? {}) as { kept?: { detail: string } };
+          if (kept) return kept.detail;
+          await this.threadForget({ threadId });
+          return undefined;
+        } catch (error) {
+          if (error instanceof ProtocolError) return error.message;
+          throw error;
+        }
+      },
+      idle: () => this.armIdle(),
+    };
+  }
+
+  /** Whether this turn, begun or waiting, is a run of the Brain's. A Stop of it is one of the whole run. */
+  private ofCore(harness: Harness, threadId: string, turnId: string): boolean {
+    return this.core?.works(threadId) === true && harness.task(threadId)?.turnId === turnId;
+  }
+
   // ---- idle
 
   private get busy() {
-    return this.inFlight > 0 || this.activeByThread.size > 0 || this.signIn !== undefined || this.strays().length > 0 || this.harness?.watches.busy === true || this.harness?.checks.busy === true;
+    return this.core?.busy === true || this.inFlight > 0 || this.activeByThread.size > 0 || this.signIn !== undefined || this.strays().length > 0 || this.harness?.watches.busy === true || this.harness?.checks.busy === true;
   }
 
   /** Threads T3 is working on that are no running turn of Swift's, such as a child run. */
@@ -488,6 +596,7 @@ export class Adapter {
 
   private async stopEverything(): Promise<boolean> {
     this.disarmIdle();
+    this.core?.shut();
     this.harness?.watches.close();
     this.releaseSignIn();
     const checks = this.harness?.checks.close();
@@ -707,7 +816,11 @@ export class Adapter {
       threadId,
       messageId,
       cwd,
-      emit: this.emit,
+      emit: (event, params) => {
+        this.emit(event, params);
+        this.core?.heard(threadId, event, event === "turn.approval" ? { ...params, command: turn.asks(String(params.approvalId)) ?? params.command } : params);
+      },
+      whole: (id, text) => this.core?.spoke(threadId, id, text),
       nextApprovalId: () => `approval-${++this.approvalCounter}`,
       readOnly: mode === "readOnly",
       harness: this.harness?.task(threadId) !== undefined,
@@ -721,7 +834,10 @@ export class Adapter {
       this.harness?.update(threadId, { outcome }, kept ? undefined : turn.messageId);
       void this.harness?.announceSize(threadId);
       this.pruneTurns();
-      if (this.harness) void this.goOn(this.harness, turn, outcome);
+      if (this.core?.drives(threadId)) {
+        this.again.delete(turnId);
+        this.core.ended(threadId);
+      } else if (this.harness) void this.goOn(this.harness, turn, outcome);
       this.armIdle();
     });
     return turn;
@@ -822,6 +938,7 @@ export class Adapter {
     }
     turn.sent = true;
     const text = harness.queued(threadId, turnId) ?? "";
+    note = [note, this.core?.note(threadId, text.length + (note?.length ?? 0))].filter((one) => one !== undefined).join("\n\n") || undefined;
     // From here the engine may work in the worktree, so it is never undone again.
     harness.update(threadId, { launched: true });
     harness.sending(threadId, { messageId: turn.messageId, turnId, text });
@@ -887,6 +1004,10 @@ export class Adapter {
 
   /** Runs a task's next message: one its last turn didn't read, or the first in the queue when that turn ended well. */
   private advance(harness: Harness, threadId: string, hold = false): Promise<void> {
+    return this.advanceOrFail(harness, threadId, hold).catch((error) => this.diagnostics.log(`queue: ${messageOf(error)}`));
+  }
+
+  private advanceOrFail(harness: Harness, threadId: string, hold = false): Promise<void> {
     return this.ask(threadId, async (asked, still) => {
       const begin = await this.adopt(harness, asked, hold);
       if (typeof begin === "function") return begin();
@@ -894,7 +1015,7 @@ export class Adapter {
       const next = task?.queue?.[0];
       if (!task || !next || !still() || this.activeByThread.has(threadId) || !(task.outcome === "completed" || next.turnId === task.turnId)) return;
       (await this.queuedTurn(harness, task, next, still))?.after?.();
-    }).catch((error) => this.diagnostics.log(`queue: ${messageOf(error)}`));
+    });
   }
 
   /** Starts a queued message's turn, or the one after it when that message is taken back meanwhile. Undefined when none is left. */
@@ -918,7 +1039,7 @@ export class Adapter {
   }
 
   private resumeQueues(harness: Harness) {
-    for (const { threadId, queue, sent } of harness.state.tasks) if (queue?.length || sent) void this.advance(harness, threadId);
+    for (const { threadId, queue, sent } of harness.state.tasks) if ((queue?.length || sent) && !this.core?.drives(threadId)) void this.advance(harness, threadId);
   }
 
   private turnMessage(harness: Harness, params: Record<string, unknown>): Promise<Handled> {
@@ -1136,6 +1257,7 @@ export class Adapter {
     const turn = this.turns.get(turnId);
     if (turn?.running) return !turn.sent && turn.preparing !== undefined && (await this.cancel(turn));
     const task = harness.queuedOn(turnId);
+    if (task && this.ofCore(harness, task.threadId, turnId)) return this.core!.stop(task.threadId);
     return task !== undefined && harness.unqueue(task.threadId, turnId);
   }
 
@@ -1144,6 +1266,8 @@ export class Adapter {
     const threadId = optionalString(params.threadId, "threadId") ?? fail("invalid", "threadId is required.");
     if (harness.state.child(threadId)) return refuseChild();
     if (!harness.task(threadId)) return fail("stale", "The code server does not know this thread.");
+    // A run may wait for a turn he began here, so that one is stopped too.
+    if (this.core?.drives(threadId)) await this.core.stop(threadId);
     return this.endedBy(threadId, this.stopWhole(harness, threadId));
   }
 
@@ -1278,9 +1402,11 @@ export class Adapter {
       },
     );
     this.unsubscribe.set(turn.turnId, cancel);
+    this.core?.launched(turn.threadId);
     void turn.finished.then(async () => {
       // Agents it started can go on after it.
       await this.children?.settled(turn.threadId);
+      this.core?.kickAll();
       this.unsubscribe.delete(turn.turnId);
       void cancel().catch(() => {});
     });
@@ -1378,6 +1504,7 @@ export class Adapter {
   private async stopCarried(harness: Harness, threadId: string, turnId: string): Promise<boolean> {
     const turn = this.turns.get(turnId);
     if (turn?.running) return this.cancel(turn);
+    if (this.ofCore(harness, threadId, turnId)) return this.core!.stop(threadId);
     if (harness.unqueue(threadId, turnId)) return true;
     harness.overSent(threadId, { turnId });
     return this.isOver(harness, threadId);
@@ -1401,6 +1528,10 @@ export class Adapter {
 
   /** The person's own Stop. Its message is forgotten first, or a helper that ends meanwhile would leave it for the next one. */
   private async cancel(turn: Turn): Promise<boolean> {
+    if (this.core?.works(turn.threadId)) {
+      // One that is over, with a later one in its place, may be of an earlier run than the one that works now.
+      return turn.running || this.harness?.task(turn.threadId)?.turnId === turn.turnId ? this.core.stop(turn.threadId) : true;
+    }
     this.harness?.unqueue(turn.threadId, turn.turnId);
     this.harness?.overSent(turn.threadId, { turnId: turn.turnId });
     const stopped = await this.stopTurn(turn);
