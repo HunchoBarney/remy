@@ -146,6 +146,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
       const busy = command.issue && command.text !== undefined ? work.worker(command.issue) : undefined;
       if (busy) throw new CoreError("conflict", `Someone is already working on ${command.issue}.`, { kind: "thread", object: work.store.need("thread", busy.thread) });
       if (command.repo) work.expectRepo(command.repo, command.project ?? (command.issue && work.store.need("issue", command.issue).project));
+      if (command.issue && command.text !== undefined) work.expectCoder(command.issue, command.agent);
       const { id: made, title } = work.createThread(command);
       if (command.text !== undefined) {
         work.say(made, command.text, "me", undefined, undefined, from === "me");
@@ -168,8 +169,8 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
       const runs = "run" in command ? [command.run] : ("thread" in command ? work.store.all("run", { thread: command.thread }) : work.activeRuns()).map((run) => run.id);
       return { unconfirmed: work.stopRuns(runs).map((run) => run.id) };
     }
-    case "issue.create": return { made: work.createIssue(command.issue).id };
-    case "issue.update": return { made: work.updateIssue(command.issue, command.set, command.expect).id };
+    case "issue.create": return { made: work.createIssue(command.issue, undefined, from).id };
+    case "issue.update": return { made: work.updateIssue(command.issue, command.set, command.expect, from).id };
     case "issue.comment": work.comment(command.issue, command.text, from, run); return { made: command.issue };
     case "issue.import": return { imported: command.issues.map((issue) => work.importIssue(issue)) };
     case "issue.delete": work.deleteIssue(command.issue); return {};

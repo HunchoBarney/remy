@@ -195,7 +195,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     if (who.id !== agent.id && who.id === REMY_AGENT) throw new CoreError("refused", "A bot can't start Remy, which may use more than the bot may.");
     if (args.code === true && (!may(agent, "code") || !may(who, "code"))) throw new CoreError("refused", `${may(agent, "code") ? who.name : agent.name} isn't allowed to work on code.`);
     const issue = args.issue ? store.need("issue", String(args.issue)) : undefined;
-    if (issue) checkIssue(issue);
+    if (issue) { checkIssue(issue); core.work.expectCoder(issue.id, who.id); }
     checkLimits();
     const project = args.project ? store.need("project", String(args.project)).id : issue?.project ?? (run && store.need("thread", run.thread).project) ?? who.project;
     const runner = args.code === true ? device(args.runner, project).id : BRAIN_RUNNER;
