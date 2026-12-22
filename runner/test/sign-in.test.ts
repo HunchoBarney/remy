@@ -75,3 +75,37 @@ test("a Brain that takes no hello is left alone for longer each time", async (t)
   brain.busy = false;
   await brain.command("run.start", spec("a", []));
 });
+
+test("a Brain that keeps refusing a message is left alone for longer each time", async (t) => {
+  const { brain, start } = await setUp(t);
+  start();
+  await brain.command("run.start", spec("a", [{ wait: 200 }, { text: "Not taken" }]));
+  brain.picky = true;
+  await sleep(2_700);
+  assert.ok(brain.hellos.length >= 3 && brain.hellos.length <= 6, `${brain.hellos.length} hellos`);
+  brain.picky = false;
+  assert.equal((await brain.ended("a")).state, "done");
+});
+
+test("a runner whose place was taken doesn't take it back", async (t) => {
+  const { brain, start } = await setUp(t);
+  start();
+  await brain.command("run.start", spec("a", []));
+  await brain.ended("a");
+  brain.replace();
+  await sleep(1_500);
+  assert.deepEqual([brain.hellos.length, brain.connected], [1, false]);
+});
+
+test("being told of a removal late doesn't stop the work of a runner that is connected again", async (t) => {
+  const { brain, start } = await setUp(t);
+  await brain.down();
+  const late: ((is: boolean) => void)[] = [];
+  start({ link: { url: brain.url, token: () => "ticket", removed: () => new Promise((done) => late.push(done)) } });
+  while (!late.length) await sleep(20);
+  await brain.listen();
+  await brain.command("run.start", spec("a", [{ text: "Working" }, { wait: 500 }]));
+  await brain.event("a", (event) => event.data.text === "Working");
+  for (const tell of late) tell(true);
+  assert.equal((await brain.ended("a")).state, "done");
+});

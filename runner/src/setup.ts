@@ -46,7 +46,9 @@ if (step === "prepare") {
   }
 } else if (step === "known") {
   // Two of different joins are what a join that was cut short leaves.
-  process.exitCode = SIGN_INS.every((file) => existsSync(file)) && new Set(SIGN_INS.map((file) => readSignIn(file).runner)).size === 1 && (await knows(readSignIn(SIGN_INS[0]!))) !== 401 ? 0 : 1;
+  const joined = SIGN_INS.every((file) => existsSync(file)) && new Set(SIGN_INS.map((file) => readSignIn(file).runner)).size === 1 && (await knows(readSignIn(SIGN_INS[0]!))) !== 401;
+  if (joined) forget("joining");
+  else process.exitCode = 1;
 } else if (step === "forget") {
   forget("sign-in.json", "joining");
 } else {

@@ -17,14 +17,17 @@ interface Handlers {
 const BUSY_PING_MS = 15_000;
 const IDLE_PING_MS = 240_000;
 const PONG_MS = 10_000;
-/** Why the Brain ended a connection for good, and how long to leave it alone. A second copy of this runner took its place: the two mustn't keep taking it from each other. Or he removed this computer. */
-const REPLACED = 4000, REMOVED = 4001;
-const TURNED_AWAY: Record<number, number> = { [REPLACED]: 5 * 60_000, [REMOVED]: 30_000 };
+/** Why the Brain ended a connection. A second copy of this runner took its place, he removed this computer, or it didn't take a message. */
+const REPLACED = 4000, REMOVED = 4001, NOT_TAKEN = 1013;
+/** A connection that lasted this long was a good one, however it ended. */
+const LASTING_MS = 30_000;
 
 /** The runner's one connection, always opened from its side, so a computer behind a home router needs no open port. */
 export class Link {
   private socket: WebSocket | undefined;
   private closed = false;
+  /** How many connections have opened. */
+  private opens = 0;
   private readonly waking = new AbortController();
   private readonly options: LinkOptions;
   private readonly handlers: Handlers;
@@ -59,9 +62,13 @@ export class Link {
 
   private async keep(): Promise<void> {
     for (let wait = 250; !this.closed; wait = Math.min(wait * 2, 30_000)) {
+      const began = Date.now();
       const { welcomed, code } = await this.once();
-      if (code !== undefined && TURNED_AWAY[code]) wait = TURNED_AWAY[code];
-      else if (welcomed) wait = 125;
+      // Taking the place back would fail the other copy's work, so this one stays away until it is started again.
+      while (code === REPLACED && !this.closed) await sleep(86_400_000, undefined, { signal: this.waking.signal }).catch(() => {});
+      if (code === REMOVED) wait = 30_000;
+      // A message it didn't take is sent again, and may be refused again at once.
+      else if (welcomed && (code !== NOT_TAKEN || Date.now() - began > LASTING_MS)) wait = 125;
       if (this.closed) return;
       await sleep(wait * (0.5 + Math.random()), undefined, { signal: this.waking.signal }).catch(() => {});
     }
@@ -87,7 +94,11 @@ export class Link {
         if (this.socket === socket) this.socket = undefined;
         socket.close();
         if (opened) this.options.online?.(false);
-        else if (!this.closed) void this.options.removed?.().then((is) => { if (is) this.handlers.removed(); }, () => {});
+        else if (!this.closed) {
+          // An answer that comes once it is connected again is about a sign-in from before.
+          const { opens } = this;
+          void this.options.removed?.().then((is) => { if (is && opens === this.opens) this.handlers.removed(); }, () => {});
+        }
         if (code === REMOVED) this.handlers.removed();
         resolve({ welcomed, code });
       };
@@ -103,6 +114,7 @@ export class Link {
       socket.onopen = () => {
         if (ended) return;
         opened = true;
+        this.opens++;
         clearTimeout(connecting);
         this.socket = socket;
         this.hello();
