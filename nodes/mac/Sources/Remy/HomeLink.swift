@@ -23,10 +23,12 @@ final class HomeLink {
         "devices.link", "devices.list", "device.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry",
         "mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file", "mail.change", "mail.send", "mail.unsend",
         "mail.outbox", "mail.outbox.item", "mail.outbox.clear", "mail.draft.save", "mail.draft.discard", "mail.upload", "mail.help",
+        "phone.get", "phone.set", "phone.ring", "phone.call.shown", "phone.call.get", "phone.call.answer", "phone.call.stop", "phone.call.delete",
+        "phone.call.reply", "phone.request.answer",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
-    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get",
+    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get", "phone.get",
                                               "mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.outbox", "mail.file"]
 
     let window: HomeWindow

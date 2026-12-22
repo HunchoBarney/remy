@@ -15,7 +15,8 @@ import type { Sql } from "./memory.ts";
 const READ_MS = 20_000;
 const RETRY_MS = 600;
 /** How long Remy gets to write or read one for him, and how long what it learned of his style is used. */
-const HELP_MS = 45_000;
+/** How long he waits for the mail help reads, and for each answer of its model. */
+export const HELP_MS = 45_000;
 const STYLE_MS = 30 * 24 * 60 * 60_000;
 /** One record of every mailbox's style, so disconnecting Gmail deletes them all without knowing which there were. */
 const STYLES = "mailStyles";
@@ -96,6 +97,8 @@ export class MailDesk {
   private readonly drafts = new Map<string, Promise<string>>();
   /** Whom he has written to lately and when, by mailbox. Never stored. */
   private readonly sent = new Map<string, { at: number; read: Promise<MailSent | undefined> }>();
+  /** What Remy is making from a conversation, by its mailbox. Removing that mailbox ends it, also while it waits for a place. */
+  private readonly helping = new Map<AbortController, string>();
   readonly outbox: MailOutbox;
 
   constructor(private readonly host: MailHost) {
@@ -113,6 +116,7 @@ export class MailDesk {
   /** Gmail was disconnected, or one mailbox of it was: forget which there are, and send nothing more from it. */
   async removed(key?: string): Promise<void> {
     const kept = await this.host.storage.get<{ routes: Route[] }>(MAIL_ROUTES);
+    for (const [gone, account] of this.helping) if (!key || key === account) gone.abort(new Refusal("That mailbox isn't connected"));
     const accounts = key ? [key] : new Set([...(kept?.routes ?? []), ...this.outbox.items().map((item) => ({ key: item.account }))].map((one) => one.key));
     await this.forget();
     for (const account of accounts) this.outbox.drop(account);
@@ -289,17 +293,27 @@ export class MailDesk {
     const { kind } = message;
     if (!mind || !HELPS.includes(kind)) throw new Refusal("Mail can't do that yet");
     if (!gmailId(message.thread)) throw new Refusal("That conversation is gone");
+    const gone = new AbortController();
+    this.helping.set(gone, message.account);
+    try { return await this.helped(message, mind, gone.signal); } finally { this.helping.delete(gone); }
+  }
+
+  private async helped(message: Extract<MailRequest, { type: "mail.help" }>, mind: MailMind, gone: AbortSignal) {
+    const { kind } = message;
     const route = await this.route(message.account);
     const run = this.reader(route);
     const { subject, messages } = await mailWords(run, message.thread);
+    gone.throwIfAborted();
     if (!messages.length) throw new Refusal("That conversation is gone");
-    const signal = AbortSignal.timeout(HELP_MS);
+    const signal = AbortSignal.any([gone, AbortSignal.timeout(HELP_MS)]);
     const to = kind === "reply" ? messages.filter((one) => !one.from.you).pop()?.from.email : undefined;
     const samples = to ? await sentWords(run, 4, to, signal).catch(() => []) : [];
-    const style = kind === "reply" ? await this.style(route, run, mind, samples.length < 2, signal).catch((error) => { void this.failed("mail.style", error); return undefined; }) : undefined;
+    const style = kind === "reply" ? await this.style(route, run, mind, samples.length < 2, signal, gone).catch((error) => { void this.failed("mail.style", error); return undefined; }) : undefined;
+    gone.throwIfAborted();
     const help = await mailHelp(mind.client, mind.model, {
       kind, subject, messages, now: Date.now(), timeZone: await this.host.timeZone?.() ?? "America/Los_Angeles", samples, ...(style ? { style } : {}), ...(typeof message.note === "string" ? { note: message.note } : {}),
-    }, signal).catch((error) => {
+    }, gone).catch((error) => {
+      gone.throwIfAborted();
       if (error instanceof Refusal || limitReply(error)) throw error;
       void this.failed("mail.help", error);
       throw new Refusal("Remy couldn't finish that");
@@ -313,11 +327,11 @@ export class MailDesk {
   }
 
   /** How he writes from this mailbox: learned once from his sent mail, and only when there's nothing better to go by. */
-  private async style(route: Route, run: MailRun, mind: MailMind, learn: boolean, signal: AbortSignal): Promise<MailStyle | undefined> {
+  private async style(route: Route, run: MailRun, mind: MailMind, learn: boolean, signal: AbortSignal, gone: AbortSignal): Promise<MailStyle | undefined> {
     const kept = (await this.styles())[route.key];
     if ((kept && Date.now() - kept.at < STYLE_MS) || !learn) return kept;
     const revision = this.revision;
-    const style = await mailStyle(mind.client, mind.model, await sentWords(run, 12, undefined, signal), Date.now(), signal);
+    const style = await mailStyle(mind.client, mind.model, await sentWords(run, 12, undefined, signal), Date.now(), gone);
     if (style && revision === this.revision) await this.host.storage.put(STYLES, { ...await this.styles(), [route.key]: style });
     return style;
   }
