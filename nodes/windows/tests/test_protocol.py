@@ -38,12 +38,14 @@ async def session(answer: str = "yes", desktop: FakeDesktop | None = None, known
         await brain.stop()
 
 
-def test_hello_shape():
+def test_hello_shape(monkeypatch):
+    monkeypatch.setenv("COMPUTERNAME", "KARANVIR-PC")
+
     async def body():
         async with session() as (brain, node, surface, _):
             hello = brain.hellos[0]
             assert hello_problems(hello) == []
-            assert hello["device"] == {"kind": "windows", "name": "Karanvir's PC", "remote": True}
+            assert hello["device"] == {"kind": "windows", "name": "Karanvir's PC", "remote": True, "computer": "KARANVIR-PC"}
             assert [t["name"] for t in hello["tools"]] == TOOL_NAMES
             assert hello["runs"] is True and hello["time_zone"] == "America/Los_Angeles"
             await brain.until(lambda: node.state == "connected")
