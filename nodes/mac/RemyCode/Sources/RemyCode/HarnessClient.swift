@@ -142,7 +142,7 @@ enum HarnessEvent: Sendable, Equatable {
 }
 
 /// What starts or continues a task.
-struct HarnessStart: Sendable {
+struct HarnessStart: Codable, Sendable {
     var prompt: String
     var mode: Permission
     var threadId: String?

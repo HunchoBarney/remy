@@ -1,7 +1,8 @@
 import Foundation
 
 /// What the harness keeps between launches: folders and task ids, never
-/// titles, prompts or conversations, which come back from the helper. The
+/// titles or conversations, which come back from the helper. His own words are
+/// here only until the helper has taken them. The
 /// index before it (`SessionStore`) is only ever read, so turning the switch
 /// off again finds everything as it was.
 struct HarnessStore {
@@ -23,10 +24,32 @@ struct HarnessStore {
         var status: CodeThread.Status
     }
 
+    /// Something he sent that isn't safe with the helper yet: a message until it is answered, and a new task until it
+    /// has its folder, since a helper that ends before that undoes it. Sent again under the same command, it is never done twice.
+    struct Start: Codable, Sendable {
+        var commandId = UUID().uuidString
+        /// The page's id for the task, also before the helper has one.
+        let taskId: String
+        let folderId: String
+        var at = HarnessSessions.now()
+        let text: String
+        var context: String?
+        /// What starts a turn, or nil for a message, which has its delivery instead.
+        var request: HarnessStart?
+        var steer: Bool?
+        /// He stopped it, or was told it failed: it is shown and never sent again.
+        var ended: CodeThread.Status?
+        var error: String?
+
+        /// It makes the task.
+        var begins: Bool { request != nil && request?.threadId == nil }
+    }
+
     private struct Index: Codable {
         var version = 1
         var folders: [Folder] = []
         var tasks: [Task] = []
+        var starts: [Start]?
     }
 
     let old: SessionStore
@@ -70,6 +93,8 @@ struct HarnessStore {
 
     var folders: [Folder] { index.folders.filter { !$0.removed } }
     var tasks: [Task] { index.tasks }
+    var starts: [Start] { index.starts ?? [] }
+    func start(_ commandId: String) -> Start? { starts.first { $0.commandId == commandId } }
 
     func folder(_ id: String) -> Folder? { index.folders.first { $0.id == id || $0.aliases.contains(id) } }
     func folder(project: String) -> Folder? { index.folders.first { $0.projectId == project } }
@@ -124,7 +149,24 @@ struct HarnessStore {
     }
 
     mutating func forget(_ id: String) throws {
-        guard task(id) != nil else { return }
-        try commit { $0.tasks.removeAll { $0.id == id } }
+        guard task(id) != nil || starts.contains(where: { $0.taskId == id }) else { return }
+        try commit {
+            $0.tasks.removeAll { $0.id == id }
+            $0.starts?.removeAll { $0.taskId == id }
+        }
+    }
+
+    mutating func put(_ start: Start) throws {
+        try commit { $0.starts = ($0.starts ?? []).filter { $0.commandId != start.commandId } + [start] }
+    }
+
+    /// The helper's id for a task that is started again says nothing any more.
+    mutating func release(_ id: String) throws {
+        if task(id) != nil { try commit { $0.tasks.removeAll { $0.id == id } } }
+    }
+
+    mutating func drop(starts gone: (Start) -> Bool) throws {
+        guard starts.contains(where: gone) else { return }
+        try commit { $0.starts?.removeAll(where: gone) }
     }
 }

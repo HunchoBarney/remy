@@ -98,6 +98,7 @@ struct HarnessItem: Decodable, Equatable, Sendable {
     }
 
     let id: String
+    let at: String?
     let kind: Kind
     let text: String
 }

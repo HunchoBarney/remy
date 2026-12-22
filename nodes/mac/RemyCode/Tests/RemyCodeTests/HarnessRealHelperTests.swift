@@ -14,13 +14,14 @@ private struct RealHelper: Decodable {
 
     static var prepared: String? { ProcessInfo.processInfo.environment["REMY_REAL_HELPER"] }
 
-    func sessions(_ account: UUID, _ more: [String] = [], repo: String? = nil, github: (any GitHubTokens)? = nil) throws -> HarnessSessions {
+    func sessions(_ account: UUID, _ more: [String] = [], repo: String? = nil, github: (any GitHubTokens)? = nil,
+                  through: @escaping @Sendable (HelperProcess) -> any HelperChannel = { $0 }) throws -> HarnessSessions {
         let place = HarnessPlace(worktrees: URL(fileURLWithPath: root + "/worktrees"), userHome: URL(fileURLWithPath: home))
         let link = HelperLink {
-            CodeHelper(channel: try HelperProcess(
+            CodeHelper(channel: through(try HelperProcess(
                 executable: URL(fileURLWithPath: executable),
                 arguments: arguments + CodeHelper.arguments(base: URL(fileURLWithPath: base), roots: [URL(fileURLWithPath: copies)], harness: place) + more,
-                environment: environment, directory: URL(fileURLWithPath: root)))
+                environment: environment, directory: URL(fileURLWithPath: root))))
         }
         return try HarnessSessions(directory: URL(fileURLWithPath: root), account: account, link: link, github: github,
                                    pick: { [repo = repo ?? self.repo] in URL(fileURLWithPath: repo) })
@@ -130,12 +131,17 @@ private struct RealTrial {
         return try #require(state.threads.first { !known.contains($0.id) }?.id)
     }
 
+    /// How often Codex itself was given a message with these words.
+    func times(_ text: String) -> Int {
+        let log = URL(fileURLWithPath: real.root + "/codex.ndjson")
+        let frames = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n")
+        return frames.count { $0.contains("turn/start") && $0.contains(text) && $0.contains("\"in\"") }
+    }
+
     /// Waits until Codex itself was given a message starting with these words, this many times.
     func reached(_ text: String, _ times: Int = 1) async throws {
-        let log = URL(fileURLWithPath: real.root + "/codex.ndjson")
         for _ in 0..<1200 {
-            let frames = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n")
-            if frames.count(where: { $0.contains("turn/start") && $0.contains(text) && $0.contains("\"in\"") }) >= times { return }
+            if self.times(text) >= times { return }
             try await Task.sleep(for: .milliseconds(50))
         }
         Issue.record("Codex never got \(text)")
@@ -351,5 +357,146 @@ func aRealTasksPullRequestIsFollowedAndMergedOnlyAsHeSawIt() async throws {
     let after = await sessions.snapshot.thread(id)
     #expect(after?.pullRequest?.state == .merged && after?.watching == nil)
     #expect(try JSONDecoder().decode([String].self, from: await hub.call("merges")) == [seen.headCommit])
+    #expect(await sessions.close())
+}
+
+/// Remy closing right after it sent something: from then on nothing reaches it, and its helper loses its other end.
+private final class Closing: HelperChannel, @unchecked Sendable {
+    let lines: AsyncThrowingStream<Data, Error>
+    private let process: HelperProcess
+    private let lock = NSLock()
+    private var plan: (method: String, after: Duration?)?
+    private var cut = false
+    private var starts = 0
+    /// How often it was asked to start something.
+    var started: Int { lock.withLock { starts } }
+    private var ended: Task<Bool, Never>?
+
+    init(_ process: HelperProcess) {
+        self.process = process
+        let (lines, sink) = AsyncThrowingStream<Data, Error>.makeStream()
+        self.lines = lines
+        Task { [weak self] in
+            do {
+                for try await line in process.lines { if self?.isCut != true { sink.yield(line) } }
+            } catch {}
+            if self?.isCut != true { sink.finish() }
+        }
+    }
+
+    private var isCut: Bool { lock.withLock { cut } }
+    /// Closes with the next request of this kind: before the helper gets it, or this long after.
+    func close(at method: String, after: Duration?) { lock.withLock { plan = (method, after) } }
+
+    func send(_ line: Data) throws {
+        let text = String(decoding: line, as: UTF8.self)
+        let after: Duration?? = lock.withLock {
+            if text.contains("\"turn.start\"") { starts += 1 }
+            guard let plan, text.contains("\"\(plan.method)\"") else { return nil }
+            cut = true
+            return .some(plan.after)
+        }
+        guard let after else { return try process.send(line) }
+        if after != nil { try process.send(line) }
+        let ended = Task { [process] in
+            if let after { try? await Task.sleep(for: after) }
+            return await process.terminate()
+        }
+        lock.withLock { self.ended = ended }
+    }
+
+    /// True once the helper is gone.
+    func closed() async -> Bool {
+        while lock.withLock({ ended }) == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        return await lock.withLock { ended }!.value
+    }
+
+    func exited(within limit: Duration) async -> Bool { await process.exited(within: limit) }
+    func terminate() async -> Bool { await process.terminate() }
+}
+
+private final class Closings: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [Closing] = []
+    var last: Closing { lock.withLock { all.last! } }
+    func add(_ process: HelperProcess) -> Closing {
+        let one = Closing(process)
+        lock.withLock { all.append(one) }
+        return one
+    }
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func whatHeSentToTheRealHelperRunsOnceHoweverRemyClosed() async throws {
+    let trial = try await RealTrial(), helpers = Closings()
+    #expect(await trial.sessions.close())
+    var sessions = try trial.real.sessions(trial.account, through: helpers.add)
+    try await sessions.run(["type": "wake"])
+    /// Remy closed, and is opened again.
+    func reopen() async throws {
+        #expect(await helpers.last.closed())
+        sessions = try trial.real.sessions(trial.account, through: helpers.add)
+    }
+    func users(_ id: String) async throws -> [String] {
+        try await sessions.run(["type": "open", "threadId": id])
+        return await sessions.snapshot.thread(id)?.steps.filter { $0.kind == .user }.map(\.text) ?? []
+    }
+
+    var last = ""
+    for (i, after) in [nil, .zero, .milliseconds(15), .milliseconds(60), .milliseconds(200)].enumerated() as EnumeratedSequence<[Duration?]> {
+        let comment: Comment = "\(after.map { "\($0) after" } ?? "before") it was sent", text = "Pear number \(i) please."
+        let known = Set(await sessions.snapshot.threads.map(\.id))
+        helpers.last.close(at: "turn.start", after: after)
+        let id = try #require(try await sessions.run(["type": "send", "folderId": trial.folder, "text": text]).threads.first { !known.contains($0.id) }?.id)
+        try await reopen()
+        #expect(await sessions.snapshot.thread(id)?.steps.map(\.text) == [text], comment)
+        try await sessions.run(["type": "wake"])
+        #expect(await sessions.snapshot.threads.filter { !known.contains($0.id) }.map(\.id) == [id], comment)
+        // One the engine had begun with is over, as with any other end. None is lost, and none runs twice.
+        try await sessions.until(seconds: 60) { $0.thread(id).map { [.completed, .interrupted].contains($0.status) } == true }
+        #expect(await sessions.snapshot.threads.filter { !known.contains($0.id) }.map(\.id) == [id], comment)
+        #expect(trial.times(text) <= 1, comment)
+        #expect(helpers.last.started <= 1, comment)
+        if after == nil || after == .zero { #expect(await sessions.snapshot.thread(id)?.status == .completed, comment) }
+        #expect(try await users(id) == [text], comment)
+        last = id
+    }
+
+    // A message, never sent and already answered. What happens between is the helper's to keep (HARNESS.md).
+    let id = last
+    for (i, after) in [nil, .seconds(1)].enumerated() as EnumeratedSequence<[Duration?]> {
+        let text = "Plum number \(i) please.", before = try await users(id)
+        helpers.last.close(at: "turn.message", after: after)
+        try await sessions.run(["type": "message", "threadId": id, "text": text, "delivery": "steer"])
+        try await reopen()
+        try await sessions.run(["type": "wake"])
+        try await trial.reached(text)
+        try await sessions.until(seconds: 60) { $0.thread(id).map { [.completed, .interrupted].contains($0.status) } == true }
+        #expect(trial.times(text) == 1)
+        #expect(try await users(id) == before + [text])
+    }
+    #expect(await sessions.close())
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func whatHeSentRunsOnceWhenHeQuitsRemyRightAfter() async throws {
+    let trial = try await RealTrial(), helpers = Closings()
+    #expect(await trial.sessions.close())
+    var sessions = try trial.real.sessions(trial.account, through: helpers.add)
+    try await sessions.run(["type": "wake"])
+    for (i, after) in [Duration.zero, .milliseconds(15), .milliseconds(60), .milliseconds(200)].enumerated() {
+        let comment: Comment = "\(after) after it was sent", text = "Fig number \(i) please."
+        let known = Set(await sessions.snapshot.threads.map(\.id))
+        let id = try #require(try await sessions.run(["type": "send", "folderId": trial.folder, "text": text]).threads.first { !known.contains($0.id) }?.id)
+        try await Task.sleep(for: after)
+        #expect(await sessions.close(), comment)
+        sessions = try trial.real.sessions(trial.account, through: helpers.add)
+        try await sessions.run(["type": "wake"])
+        try await sessions.until(seconds: 60) { $0.thread(id).map { [.completed, .interrupted].contains($0.status) } == true }
+        #expect(await sessions.snapshot.threads.filter { !known.contains($0.id) }.map(\.id) == [id], comment)
+        #expect(trial.times(text) <= 1 && helpers.last.started <= 1, comment)
+        try await sessions.run(["type": "open", "threadId": id])
+        #expect(await sessions.snapshot.thread(id)?.steps.filter { $0.kind == .user }.map(\.text) == [text], comment)
+    }
     #expect(await sessions.close())
 }

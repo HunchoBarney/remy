@@ -1,0 +1,149 @@
+import Foundation
+
+/// What he sent that the helper doesn't surely have yet. It is saved before it is sent and dropped with the answer, or
+/// once a new task has its folder, so it outlives Remy: the next launch shows it at once and sends it again under the
+/// same command, which does nothing twice.
+extension HarnessSessions {
+    /// Does what sends this, with it saved meanwhile. What the page is told failed it gets back there.
+    func sending(_ start: HarnessStore.Start, _ body: (HarnessStore.Start) async throws -> Void) async throws {
+        try? store.put(start)
+        do { try await body(start) } catch {
+            if !closed { answered(start) }
+            throw error
+        }
+    }
+
+    func answered(_ start: HarnessStore.Start) { try? store.drop { $0.commandId == start.commandId } }
+
+    /// It is over without having begun: shown from now on, never sent.
+    func end(_ start: HarnessStore.Start, _ status: CodeThread.Status, _ error: String? = nil) {
+        var saved = start
+        (saved.ended, saved.error) = (status, error)
+        try? store.put(saved)
+    }
+
+    /// A task as he sent it, before the helper has it.
+    static func made(by start: HarnessStore.Start, in folder: String) -> HarnessThread {
+        let request = start.request
+        var thread = HarnessThread(id: start.taskId, folderId: folder, title: request?.title ?? String(start.text.prefix(80)), status: .starting, createdAt: start.at)
+        (thread.mode, thread.model, thread.effort, thread.base, thread.loaded) = (request?.mode, request?.model, request?.effort, request?.base, true)
+        return thread
+    }
+
+    /// The task he started, for the helper. One from before Remy closed names its project again, which may be gone by now.
+    func call(_ start: HarnessStore.Start) async throws -> @Sendable (CodeHelper, String) async throws -> CodeHelper.Started {
+        guard var request = start.request else {
+            guard let thread = lives[start.taskId]?.thread else { throw CodeRefusal("This task can’t go on. Start a new one.") }
+            return { try await $0.message(thread: thread, text: start.text, steer: start.steer == true, commandId: $1) }
+        }
+        if start.begins {
+            do { request.projectId = try await project(start.folderId).1 } catch CodeError.stale {
+                throw CodeRefusal("This project isn’t in Remy any more. Add it again to start this task.")
+            }
+        }
+        return { [request] in try await $0.begin(request, commandId: $1) }
+    }
+
+    /// Whether the helper surely has no such task: what was still being made when it ended is undone.
+    func lacks(_ thread: String, in folder: String) async -> Bool {
+        guard let all = try? await current?.threads(project: store.folder(folder)?.projectId) else { return false }
+        return !all.more && !all.threads.contains { $0.threadId == thread }
+    }
+
+    // MARK: after a restart
+
+    /// What was still unanswered when Remy closed: tasks to show already, and what to send once there is a helper.
+    static func left(_ store: inout HarnessStore) -> (tasks: [HarnessThread], unsent: [HarnessStore.Start]) {
+        for start in store.starts where start.begins && store.task(start.taskId) != nil {
+            // Stopped, it is the helper's to tell of. Otherwise it had no folder yet, and may be gone.
+            if start.ended != nil { try? store.drop { $0.commandId == start.commandId } } else { try? store.release(start.taskId) }
+        }
+        let shown = store.starts.compactMap { start in
+            start.begins ? store.folder(start.folderId).flatMap { $0.removed ? nil : card(start, in: $0.id) } : nil
+        }
+        let ids = Set(shown.map(\.id))
+        return (shown, store.starts.filter { start in start.begins ? start.ended == nil && ids.contains(start.taskId) : true })
+    }
+
+    private static func card(_ start: HarnessStore.Start, in folder: String) -> HarnessThread {
+        var thread = made(by: start, in: folder)
+        (thread.status, thread.error, thread.restored) = (start.ended ?? .starting, start.error, start.ended == nil)
+        thread.append(.user, start.text, at: start.at)
+        return thread
+    }
+
+    /// New tasks go first, while the helper's list is read: one it has already is told from the others by its answer.
+    func beginUnsent() {
+        let new = unsent.filter(\.begins)
+        unsent.removeAll(where: \.begins)
+        for start in new {
+            edit(start.taskId) { $0.steps = [] }
+            begin(start, again: true)
+        }
+    }
+
+    /// Messages go once it is known what their tasks do.
+    func sendUnsent() {
+        let messages = unsent
+        unsent = []
+        for start in messages where start.ended != nil { tell(start) }
+        guard messages.contains(where: { $0.ended == nil }) else { return }
+        Task {
+            for start in messages where start.ended == nil {
+                do {
+                    guard position(start.taskId) != nil else { throw CodeRefusal("This task can’t go on. Start a new one.") }
+                    if start.request == nil { try await deliver(start, again: true) } else { begin(start, again: true) }
+                } catch {
+                    guard !closed else { return }
+                    let error = (error as? HelperError).map(Self.plain) ?? error
+                    end(start, .failed, (error as? CodeRefusal)?.message ?? "Your message wasn’t sent. Send it again.")
+                    if let ended = store.start(start.commandId) { tell(ended) }
+                }
+                publish()
+            }
+        }
+    }
+
+    /// A message that came to nothing goes back to him, in its task and with the reason.
+    private func tell(_ start: HarnessStore.Start) {
+        let words = HarnessStep(kind: .user, text: start.text, at: start.at)
+        guard position(start.taskId) != nil else {
+            guard let folder = store.folder(start.folderId), !folder.removed else { return }
+            lives[start.taskId] = Live()
+            return snapshot.threads.append(Self.card(start, in: folder.id))
+        }
+        lives[start.taskId]?.said.append(words)
+        edit(start.taskId) {
+            if $0.loaded { $0.append(.user, words.text, at: words.at) }
+            if !$0.status.active { $0.status = start.ended ?? .failed }
+            $0.error = start.error
+        }
+    }
+
+    /// Takes back what wasn't sent again yet, for one task or for all. True when that was all there was of the task.
+    @discardableResult
+    func withdraw(_ id: String? = nil) -> Bool {
+        let mine = unsent.filter { $0.ended == nil && (id == nil || $0.taskId == id) }
+        for start in mine {
+            end(start, .interrupted)
+            if start.begins { edit(start.taskId) { ($0.status, $0.restored) = (.interrupted, false) } }
+        }
+        unsent = unsent.compactMap { store.start($0.commandId) }.filter { !$0.begins || $0.ended == nil }
+        if !mine.isEmpty { publish() }
+        return mine.contains(where: \.begins)
+    }
+
+    // MARK: his words
+
+    /// What he said in the turn at hand that a conversation just read doesn't have: the engine gets it only when the turn begins.
+    func unread(_ id: String, in steps: [HarnessStep], more: Bool) -> [HarnessStep] {
+        guard let said = lives[id]?.said, let since = said.compactMap(\.at).min() else { return [] }
+        // Read only this far back, nothing says it isn't there.
+        if more, let first = steps.first?.at, first >= since { return [] }
+        let there = steps.filter { $0.kind == .user && ($0.at ?? "") >= since }.map(\.text)
+        return said.filter { words in
+            let start = words.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)
+            return !there.contains { $0.contains(start) }
+        }
+    }
+}

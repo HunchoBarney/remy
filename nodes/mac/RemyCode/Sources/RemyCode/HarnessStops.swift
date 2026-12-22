@@ -36,9 +36,15 @@ extension HarnessSessions {
     /// Stops what a task is doing, and the helper the agents that turn started. Messages waiting behind it are held until
     /// the person sends something or takes them back.
     func stop(_ id: String, turnId: String?) async throws {
-        let thread = try own(id)
+        let thread = try own(id), number = count()
         guard thread.status.active, thread.turnId == turnId ?? "" else { throw CodeError.stale }
-        guard let pressed = press(id, count(), everything: false) else { throw CodeError.stale }
+        if thread.restored {
+            if withdraw(id) { return }
+            // The helper knows what it does.
+            _ = try await engine()
+            guard try own(id).status.active else { return }
+        }
+        guard let pressed = press(id, number, everything: false) else { throw CodeError.stale }
         guard await carryOut(pressed) else { throw CodeError.unconfirmed }
     }
 
@@ -46,6 +52,8 @@ extension HarnessSessions {
     /// so what began after he pressed it makes it false.
     public func stopAll() async -> Bool {
         let number = count()
+        withdraw()
+        if snapshot.threads.contains(where: \.restored) { _ = try? await engine() }
         if current != nil { await attaching?.value }
         let tasks = Set(snapshot.threads.filter(busy).map { root($0.id) })
         let pressed = tasks.compactMap { press($0, number, everything: true) }
@@ -58,7 +66,7 @@ extension HarnessSessions {
             return all
         }
         publish()
-        return stopped && !snapshot.threads.contains(where: busy)
+        return stopped && !snapshot.threads.contains { busy($0) || $0.restored }
     }
 
     /// Stops the test run a task has now. True once it is over.
@@ -104,6 +112,10 @@ extension HarnessSessions {
         let pressed = Pressed(id: id, number: number, everything: everything, work: task.work, waiting: waiting,
                               agents: Dictionary(agents.map { ($0.id, $0.work) }, uniquingKeysWith: { $1 }), before: task.stop)
         snapshot.threads[i].stop = HarnessStop(number: number, work: task.work, turn: task.stop.work == task.work ? task.stop.turn : nil, state: .asked)
+        // Should Remy close before this is done, none of it is sent again.
+        var unanswered = Set([lives[id]?.beginning].compactMap(\.self) + store.starts.filter { $0.taskId == id && $0.begins }.map(\.commandId))
+        if everything { unanswered.formUnion((lives[id]?.messages ?? []).filter { $0.turn == nil && $0.work < number }.map(\.id)) }
+        for start in store.starts where unanswered.contains(start.commandId) { end(start, .interrupted) }
         if task.status.active {
             lives[id]?.requests = []
             edit(id) { ($0.status, $0.approval, $0.questions, $0.context, $0.waitingFor, $0.error) = (.stopping, nil, nil, nil, nil, nil) }

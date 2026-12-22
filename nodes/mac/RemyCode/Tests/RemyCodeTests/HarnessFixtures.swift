@@ -54,7 +54,7 @@ final class HarnessWorld: @unchecked Sendable {
     }
 
     func say(_ thread: String, _ kind: String, _ text: String) {
-        sync { items[thread, default: []].append(["id": "i\(next("n"))", "at": "2026-12-21T10:00:00.000Z", "kind": kind, "text": text]) }
+        sync { items[thread, default: []].append(["id": "i\(next("n"))", "at": HarnessSessions.now(), "kind": kind, "text": text]) }
     }
 
     var list: [Fields] { sync { records } }
@@ -138,11 +138,12 @@ final class FakeHarness: HelperChannel, @unchecked Sendable {
         case "turn.start":
             let turn = world.next("turn")
             let key = thread.isEmpty ? world.next("t3") : thread
-            world.record(key, ["status": "running", "turnId": turn, "title": params["title"] as? String ?? "Task",
+            world.record(key, ["status": "running", "turnId": turn, "title": params["title"] as? String ?? "Task", "path": "/worktrees/\(key)",
                                "projectId": (params["workspace"] as? Fields)?["projectId"] ?? "p1"])
             world.say(key, "user", params["prompt"] as! String)
             done(["turnId": turn, "threadId": key])
             event("turn.thread", ["turnId": turn, "threadId": key])
+            if thread.isEmpty { event("turn.workspace", ["turnId": turn, "threadId": key, "path": "/worktrees/\(key)", "branch": "remy/task-abcd", "base": "main", "baseCommit": "abcdef0123"]) }
         case "turn.message":
             let running = world.list.first { $0["threadId"] as? String == thread }
             if params["delivery"] as? String == "steer", running?["status"] as? String == "running" {
@@ -333,7 +334,7 @@ struct HarnessTrial {
     func start(_ sessions: HarnessSessions, _ folder: String, _ text: String) async throws -> (id: String, thread: String) {
         let before = Set(await sessions.snapshot.threads.map(\.id))
         let id = try #require(try await sessions.run(["type": "send", "folderId": folder, "text": text]).threads.first { !before.contains($0.id) }?.id)
-        try await sessions.until { $0.thread(id)?.status == .running }
+        try await sessions.until { $0.thread(id)?.status == .running && $0.thread(id)?.path != nil }
         return (id, try #require(await sessions.lives[id]?.thread))
     }
 
