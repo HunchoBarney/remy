@@ -161,8 +161,8 @@ export function timesIn(text: string): Found<number>[] {
   return found.sort((a, b) => a.at - b.at);
 }
 
-const plain = (text: string, cellBreak = "\n") => text.replace(/<\/t[dh]\b[^>]*>/gi, cellBreak)
-  .replace(/<(?:br|\/p|\/div|\/tr|\/li|\/h\d)[^>]*>/gi, "\n").replace(/<[^>]+>/g, " ")
+const plain = (text: string, cellBreak = "\n") => text.replace(/<\/t[dh]\b[^<>]*>/gi, cellBreak)
+  .replace(/<(?:br|\/p|\/div|\/tr|\/li|\/h\d)[^<>]*>/gi, "\n").replace(/<[^<>]+>/g, " ")
   .replace(/&rarr;|&#8594;/g, "→").replace(/&nbsp;|&#160;/g, " ").replace(/&amp;/g, "&").replace(/[ \t]+/g, " ");
 const instant = (day: Day, minutes: number, zone: string) => zonedInstant(day.y, day.m, day.d, Math.floor(minutes / 60), minutes % 60, zone);
 const allDay = (day: Day, zone: string) => zonedInstant(day.y, day.m, day.d, 0, 0, zone);
@@ -324,7 +324,9 @@ function flights(text: string, source: string, sentAt: number): Segment[] {
 
 const NAME = "([A-Z][\\w'’&.-]*(?:[ \\t](?:[A-Z][\\w'’&.-]*|at|by|of|the|on|&)){0,6})";
 const label = (words: string) => new RegExp(`\\b(?:${words})\\s*(?:date|time|date and time)?\\s*(?::|on\\b|-|–)?\\s*`, "gi");
-const trimName = (name: string | undefined) => name?.replace(/(?<!\b(?:Dr|St|Mr|Mrs|Ms|Mt|Jr|Sr|Ste|Ave))\.\s.*$/, "").replace(/\s+(?:on|at|by|of|the|&)$/i, "").trim() || undefined;
+/** The day that follows a name in a sentence, which starts with a capital too: "with Dr. Maya Chen on January". */
+const DAY_AFTER = new RegExp(`\\s+(?:on|at)(?:\\s+(?:Mon(?:day)?|Tue(?:s(?:day)?)?|Wed(?:nesday)?|Thu(?:r(?:s(?:day)?)?)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?|${MONTH})\\.?)+$`);
+const trimName = (name: string | undefined) => name?.replace(DAY_AFTER, "").replace(/(?<!\b(?:Dr|St|Mr|Mrs|Ms|Mt|Jr|Sr|Ste|Ave))\.\s.*$/, "").replace(/\s+(?:on|at|by|of|the|&)$/i, "").trim() || undefined;
 const NAMED_ZONES: Record<string, string> = { P: "America/Los_Angeles", M: "America/Denver", C: "America/Chicago", E: "America/New_York", A: "America/Halifax" };
 /** The zone printed right after a clock time ("3:00 PM PST", "10 am (ET)"), when Remy knows it. */
 const statedZone = (text: string, end: number | undefined) => {
@@ -473,6 +475,10 @@ export function withoutReferences(line: string): string {
     .replace(/\(\s*\)|\[\s*\]/g, "").replace(/\s*[-–|:,]\s*(?=[-–|:,]|$)/g, "").replace(/\s{2,}/g, " ").trim();
 }
 
+/** What an appointment is called when the email names nobody it is with. */
+export const appointmentTitle = (subject: string) =>
+  withoutReferences(subject.replace(/^(?:re|fwd?):\s*/i, "").replace(/\s*(?:is )?(?:confirmed|booked)\.?$/i, "")).slice(0, 80) || "Appointment";
+
 function appointment(text: string, subject: string, source: string, sentAt: number, home: string): Segment | undefined {
   const all = subject + " " + text;
   if (!/\bappointments?\b|\b(?:your )?visit (?:is )?(?:confirmed|booked|scheduled)\b|\bservice (?:appointment|booking)\b/i.test(all)) return;
@@ -486,7 +492,7 @@ function appointment(text: string, subject: string, source: string, sentAt: numb
   }).find((one) => one.minutes !== undefined);
   if (!when || when.minutes === undefined) return;
   const who = trimName(new RegExp(`\\b[Aa]ppointment (?:with|at)\\s+(?:the\\s+)?${NAME}`).exec(subject + "\n" + text)?.[1]);
-  const title = who ? `Appointment with ${who}` : withoutReferences(subject.replace(/^(?:re|fwd?):\s*/i, "").replace(/\s*(?:is )?(?:confirmed|booked)\.?$/i, "")).slice(0, 80) || "Appointment";
+  const title = who ? `Appointment with ${who}` : appointmentTitle(subject);
   const place = /\b(?:location|address|where|clinic|office)\s*:\s*([^;\n]{3,100}?)(?=\s+(?:date|time|when|phone|please|to cancel)\b|[;\n]|\.\s|$)/i.exec(text)?.[1]?.trim();
   const zone = statedZone(text, when.clockEnd) ?? home;
   const start = instant(when.day.value, when.minutes, zone);

@@ -1,0 +1,72 @@
+// Every check this repository runs, in one place: `scripts/check` runs the ones a change needs on your machine, and
+// .github/workflows/ci.yml runs the same ones on GitHub. scripts/ci/README.md explains the fields.
+//
+// `inputs` decides when a check runs, so list everything it reads: a folder ends in "/", and "!" leaves a path out.
+
+const NODE = 24
+const pnpm = { run: "corepack pnpm install --frozen-lockfile" }
+const npm = { run: "npm ci --no-audit --no-fund" }
+const home = {
+  inputs: ["nodes/mac/Home/", "nodes/mac/release-notes/", "nodes/mac/Resources/TVGuide/", "nodes/mac/Sources/Remy/HomeLink.swift",
+    "brain/src/bot-templates.ts", "brain/src/bot-contract.ts", "brain/src/core-contract.ts", "brain/package.json", "brain/tsconfig.json"],
+  cwd: "nodes/mac/Home", node: NODE, install: npm,
+}
+
+export const checks = {
+  brain: {
+    inputs: ["brain/"],
+    cwd: "brain", node: NODE, install: pnpm, cores: 4,
+    steps: [
+      ["corepack pnpm typecheck", {
+        nodeTests: "test/*.test.ts",
+        // Files whose tests take over 20 s in one process, and how many processes share them.
+        split: { "test/runs-home.test.ts": 6, "test/request-receipts-home.test.ts": 6, "test/cleanup.test.ts": 4, "test/devices.test.ts": 3 },
+      }],
+    ],
+  },
+  admin: {
+    inputs: ["admin/"],
+    cwd: "admin", node: NODE, install: npm, cores: 2,
+    steps: [["npm run build", { nodeTests: "test/*.test.ts" }]],
+  },
+  // Its tests also run Home against the Brain's real core.
+  home: { ...home, inputs: [...home.inputs, "brain/src/core/"], cores: 4, steps: [["npm run build", "npx vitest run"]] },
+  "home-budget": {
+    ...home, cores: 2,
+    needs: { command: "google-chrome", why: "Google Chrome on Linux (it reads /proc)" },
+    steps: [["npm run build"], ['CHROME="$(command -v google-chrome)" npm run bench:load -- --guard --no-build']],
+  },
+  "mac-evals": { inputs: ["nodes/mac/evals/"], cwd: "nodes/mac/evals", node: NODE, cores: 1, steps: [["npm test"]] },
+  "jarvis-keys": {
+    inputs: ["jarvis-keys/"],
+    cwd: "jarvis-keys", node: NODE, install: pnpm, cores: 2,
+    steps: [["corepack pnpm typecheck", "corepack pnpm test"]],
+  },
+  "release-version": {
+    inputs: ["nodes/mac/Info.plist", "nodes/mac/CHANGELOG.md", "nodes/mac/Makefile", "nodes/windows/pyproject.toml", "nodes/windows/CHANGELOG.md",
+      "nodes/windows/packaging/build.ps1", "nodes/windows/tests/test_release_build.py",
+      "scripts/ci/check-release-version.py", "scripts/ci/test-release-version.py", "scripts/ci/install-guard-python.ps1"],
+    python: true, cores: 1,
+    // It compares with the base commit, so the same files can pass on one base and fail on another.
+    base: true,
+    steps: [["python3 -I -B scripts/ci/test-release-version.py", 'python3 -I -B scripts/ci/check-release-version.py pr "$CHECK_BASE"']],
+  },
+  "test-isolation": {
+    inputs: ["", "!vendor/t3code/", "!vendor/t3code-patches/"],
+    inPlan: true, cores: 1,
+    steps: [["python3 -I -B scripts/ci/test-test-isolation.py", "python3 -I -B scripts/ci/check-test-isolation.py", "node --test scripts/ci/check.test.mjs"]],
+  },
+  remycode: {
+    inputs: ["nodes/mac/RemyCode/"],
+    cwd: "nodes/mac/RemyCode", cores: 4,
+    needs: { command: "swift", why: "a Swift toolchain" },
+    steps: [[{ swiftTests: "-Xswiftc -warnings-as-errors" }]],
+  },
+  swift: {
+    inputs: ["nodes/mac/Sources/", "nodes/mac/Tests/", "nodes/mac/Resources/", "nodes/mac/ThirdParty/", "nodes/mac/Package.swift", "nodes/mac/Package.resolved",
+      "nodes/mac/Info.plist", "nodes/mac/Makefile", "nodes/mac/scripts/tree-sha256.sh", "nodes/mac/RemyCode/"],
+    cwd: "nodes/mac", os: "macos", cores: 8, exclusive: true, buildCache: true,
+    needs: { command: "swift", why: "a Mac with Swift 6.3" },
+    steps: [["make vendor"], [{ swiftTests: "--force-resolved-versions" }]],
+  },
+}

@@ -41,8 +41,8 @@ const INJECTED = `(() => {
 })()`
 
 export class Mac {
-  constructor({ next = false, dir, home, brain, keys, WebSocket, open = () => {}, code, panel = {}, local = {}, version = { version: "0.2.0", build: "14" }, timeZone = "America/Los_Angeles", port = 0, log = () => {} }) {
-    Object.assign(this, { next, dir, home, brainURL: brain, keysCall: keys, WebSocket, onOpen: open, codeFactory: code, panel, version, timeZone, port, log })
+  constructor({ next = false, namesCard = true, dir, home, brain, keys, WebSocket, open = () => {}, code, panel = {}, talk = false, local = {}, version = { version: "0.2.0", build: "14" }, timeZone = "America/Los_Angeles", port = 0, log = () => {} }) {
+    Object.assign(this, { next, namesCard, dir, home, brainURL: brain, keysCall: keys, WebSocket, onOpen: open, codeFactory: code, panel, offersTalk: talk, version, timeZone, port, log })
     mkdirSync(dir, { recursive: true })
     this.file = join(dir, "mac.json")
     this.saved = existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : { hidden: [], permissions: {}, receipts: {}, local: { calendars: [], events: [], lists: [], tasks: [], ...local } }
@@ -53,7 +53,34 @@ export class Mac {
     this.reset()
     this.frames = []
     this.pageFrames = []
+    /** What Live would have read out, with when each request went and its answer came. */
+    this.said = []
   }
+
+  get talks() { return this.offersTalk && this.features?.includes("app-only.voice.v1") === true }
+
+  /** The talk button's state, as `HomeLink.show` sends it. */
+  talk(state, partial = "") { this.talking = state !== "standby"; this.send({ type: "voice", state, partial }) }
+
+  /** He says `text` to an open microphone, and Live hands it over as a request (`AppVoice.wired`). Returns what is read out. */
+  async speak(text, { wait = 30_000 } = {}) {
+    if (!this.talking) throw new Error("The microphone is closed")
+    const words = text.split(" ")
+    for (let n = 1; n <= words.length; n++) { this.talk("listening", words.slice(0, n).join(" ")); await sleep(30) }
+    this.talk("thinking")
+    const id = "voice-" + randomUUID()
+    const turn = { id, text, at: Date.now() }
+    this.said.push(turn)
+    this.asked.set(id, { text, at: turn.at })
+    this.update(id, { title: text, state: "running", started_at: turn.at })
+    this.sent.set(id, turn.at)
+    this.submit(id, { type: "request", id, text, via: "voice", final: true })
+    while (turn.answer === undefined && Date.now() - turn.at < wait) await sleep(10)
+    return turn
+  }
+
+  /** Live answers small talk itself, and the Mac keeps it (`BrainLink.keepSpoken`). */
+  chats(you, remy) { return this.talks && this.write({ type: "voice.turns", turns: [{ who: "you", text: you }, { who: "remy", text: remy }] }) }
 
   save() { writeFileSync(this.file, JSON.stringify(this.saved)) }
 
@@ -228,7 +255,7 @@ export class Mac {
   settings() {
     const name = this.account?.name ?? "Sam Rivera"
     return {
-      appOnly: true, hotkey: "", wake: { on: false }, epoch: this.epoch, account_key: this.accountKey,
+      appOnly: true, hotkey: "", ...(this.talks ? { talk: true } : {}), wake: { on: false }, epoch: this.epoch, account_key: this.accountKey,
       apps: ["Calendar", "Reminders"].map((app) => ({ app, granted: this.saved.permissions[app] === true })),
       ...(this.saved.connectEmail ? { connect_email: true } : {}),
       ...(this.notesSession ? { notes_session: this.notesSession } : {}),
@@ -266,6 +293,10 @@ export class Mac {
       this.typed.set(request, "home")
       return this.forward({ type, id, yes: message.yes, request }) || fail("Remy can't reach its home right now.")
     }
+    if (["voice.start", "voice.stop"].includes(type) && this.talks) {
+      this.talk(type === "voice.start" ? "listening" : "standby")
+      return ok()
+    }
     if (["voice.start", "wake.settings", "eyes.settings", "eyes.calibrate"].includes(type)) return fail("That setting isn't available in this version of Remy.")
     if (type === "memory.remember") {
       if (message.session !== this.notesSession || !this.features?.includes(type)) return fail("Memory is unavailable.")
@@ -293,7 +324,7 @@ export class Mac {
         this.asked.set(id, { text, at: Date.now() })
         this.update(id, { title: text, state: "running", started_at: Date.now() })
         this.sent.set(id, Date.now())
-        this.submit(id, { type: "request", id, text, via: "typed", ...(message.receipt ? { receipt: true } : {}), card: message.card ?? null })
+        this.submit(id, { type: "request", id, text, via: "typed", ...(message.receipt ? { receipt: true } : {}), ...(this.namesCard ? { card: message.card ?? null } : {}) })
         if (!message.receipt) ok()
         return
       }
@@ -421,6 +452,11 @@ export class Mac {
 
   replied(id, text, state) {
     const wasTyped = this.typed.delete(id)
+    const spoken = this.said.find((turn) => turn.id === id && turn.answer === undefined)
+    if (spoken) {
+      Object.assign(spoken, { answer: text, state, ms: Date.now() - spoken.at, aloud: this.talking === true })
+      if (this.talking) this.talk("speaking")
+    }
     const request = this.asked.get(id)
     this.asked.delete(id)
     if (this.runs.has(id)) this.update(id, { state: state === "error" ? "failed" : state === "confirm" ? "waiting" : "done", stuck: null })
@@ -483,6 +519,11 @@ export class Mac {
     if (!this.features.includes("request.receipts.v1")) return this.write(message)
     const request = randomUUID()
     this.localOf.set(request, id)
+    if (this.features.includes("request.receipts.pipeline.v1")) {
+      this.receipts.set(id, { request, frame: { ...message, id: request }, pending: false, sent: true })
+      this.write({ ...message, id: request, reserve: true })
+      return this.expect(id)
+    }
     this.receipts.set(id, { request, frame: { ...message, id: request }, pending: true })
     this.write({ type: "request.reserve", request })
     this.expect(id)
@@ -591,7 +632,7 @@ export class Mac {
     socket.on("unexpected-response", (_, reply) => { refused = reply.statusCode; socket.terminate() })
     socket.on("open", () => this.write({
       type: "hello", device: "mac", appOnly: true, runs: true, time_zone: this.timeZone, remote_requester: false, screen: false, tools: [], phone: false, tv: false, tv_paired: false, onboarded: true,
-      capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress", "reply.partial.v1", "core.v1", ...(this.runner ? ["runner.v1"] : [])],
+      capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress", "reply.partial.v1", "core.v1", ...(this.runner ? ["runner.v1"] : []), ...(this.offersTalk ? ["app-only.voice.v1", "request.receipts.pipeline.v1"] : [])],
     }))
     socket.on("message", (data) => {
       const message = JSON.parse(data)
