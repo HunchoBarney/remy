@@ -1,0 +1,147 @@
+import type { Request, Run } from "../core-contract.ts";
+import type { Core, Listener } from "../core/core.ts";
+import { isActive } from "../core/work.ts";
+import { shown } from "./numbers.ts";
+import type { Call, Line as Said } from "./store.ts";
+
+/** What the record asks of the phone line. Each may be repeated, and one for a call that has moved on changes nothing. */
+export interface RecordLine {
+  /** Undefined when it's done, otherwise why not. */
+  answer(call: string, yes: boolean, action: string): Promise<string | undefined>;
+  reply(call: string, question: string, text: string): Promise<void>;
+  stop(call: string): Promise<void>;
+  /** A call as it is now, with what was said once it's written up. */
+  look(call: string): Promise<{ call: Call; lines?: Said[] } | undefined>;
+}
+
+const THREAD = "thr_call_", APPROVAL = "call_", QUESTION = "call_q_";
+const FROM: Partial<Record<Said["who"], "me" | "agent" | "other">> = { them: "other", remy: "agent", you: "me" };
+
+/**
+ * Keeps each call Remy makes for him in the shared record: a thread with one run, his yes and what the other side asks
+ * as requests, then what was said and a result. The phone line stays in charge of the call; this follows it and passes
+ * back what he answers or stops anywhere in the app.
+ */
+export class CallRecord implements Listener {
+  constructor(private readonly core: Core, private readonly line: RecordLine, private readonly wait: (work: Promise<unknown>) => void) {
+    core.listeners.add(this);
+  }
+
+  /** The run of a call. Others in its thread are Remy going on with it afterwards. */
+  private run(thread: string): Run | undefined {
+    return thread.startsWith(THREAD) ? this.core.store.all("run", { thread }).at(-1) : undefined;
+  }
+
+  /** The call moved on. `lines` comes once it's over and written up. */
+  moved(call: Call, lines?: Said[]): void {
+    if (call.kind === "you") return;
+    const { core } = this;
+    const { store } = core;
+    const thread = THREAD + call.id;
+    const over = call.state === "cancelled" || lines !== undefined;
+    if (!store.get("thread", thread) ? call.state === "cancelled" : !this.run(thread) || !isActive(this.run(thread)!)) return;
+    core.change((work) => {
+      if (!store.get("thread", thread)) {
+        const title = `Call ${call.who}`;
+        work.createThread({ id: thread, title });
+        const { id } = work.startRun(thread, { title, text: call.purpose });
+        const run = work.moveRun(id, "running")!;
+        work.say(thread, `Call ${call.who} at ${shown(call.number)}, to ${call.purpose}.`, "agent", run);
+      }
+      const run = this.run(thread)!;
+      const step = (state: "started" | "done" | "failed") => store.append(thread, { type: "step", step: "call", title: `Calling ${call.who}`, state, tool: "phone", ...(call.seconds ? { ms: call.seconds * 1000 } : {}) }, run.id);
+      const began = store.events(thread, { limit: 200 }).events.some(({ body }) => body.type === "step" && body.step === "call");
+      const approval = `${APPROVAL}${call.id}_${call.action}`;
+      const asked = store.get("request", approval);
+      if (call.state === "asking" && !asked && !run.stopping) {
+        const agreed = call.consent === "needed";
+        work.ask({
+          id: approval, kind: "approval", title: `Call ${call.who}?`, run: run.id, yes: agreed ? "They agreed, call" : "Call", expires_at: call.at + 10 * 60_000,
+          details: [{ label: "Number", value: shown(call.number) }, { label: "Remy will say", value: `I'm calling to ${call.purpose}` }, ...(call.find_out ? [{ label: "To find out", value: call.find_out }] : []), ...(call.may_share ? [{ label: "May tell them", value: call.may_share }] : []),
+            ...(call.source_url ? [{ label: "Found at", value: call.source_url }] : []),
+            ...(call.warning ? [{ label: "Check first", value: call.warning }] : []), ...(agreed ? [{ label: "You confirm", value: `${call.who} agreed to calls from your AI assistant.` }] : [])],
+        });
+      }
+      if (asked?.state === "open" && !over && call.state !== "asking") work.answer(approval, { yes: true });
+      if (!over) for (const { id, text, answer, expires_at } of call.questions ?? []) {
+        const known = store.get("request", QUESTION + id);
+        if (!known && answer === undefined && expires_at > store.now && !run.stopping) work.ask({ id: QUESTION + id, kind: "question", title: `${call.who} has a question`, run: run.id, questions: [{ id, text, open: true }], expires_at });
+        else if (known?.state === "open" && answer !== undefined) work.answer(known.id, { answers: { [id]: [answer] } });
+      }
+      if ((call.state === "dialing" || call.state === "live") && !began) step("started");
+      if (!over) return;
+      if (call.state === "cancelled") return void work.moveRun(run.id, "stopped", { reason: call.summary ?? "Remy didn't call." });
+      for (const { who, text } of lines!) if (FROM[who]) work.say(thread, text, FROM[who]!, run, who === "them" ? call.who : undefined);
+      const failed = call.state === "failed" || call.outcome === "dropped";
+      if (began) step(failed ? "failed" : "done");
+      const result = store.add("result", { id: `res_call_${call.id}`, kind: "call", title: `Call to ${call.who}`, summary: [call.summary, ...(call.follow_ups ?? []).map((item) => `• ${item}`)].filter(Boolean).join("\n"), run: run.id, thread });
+      store.append(thread, { type: "result", result: result.id }, run.id);
+      if (call.summary) work.say(thread, result.summary!, "agent", run);
+      work.moveRun(run.id, run.stopping ? "stopped" : failed ? "failed" : "done", failed || run.stopping ? { reason: call.summary } : {});
+      // They said no, so nothing they said is kept.
+      if (call.outcome === "declined") for (const request of store.all("request", { thread })) if (request.id.startsWith(QUESTION)) {
+        store.set("request", request, { questions: request.questions!.map((question) => ({ ...question, text: "Deleted, because they didn't want this call." })), answers: undefined });
+      }
+    });
+  }
+
+  /** He deleted the call, so its thread goes. False while Remy still works in it. */
+  gone(call: string): boolean {
+    const thread = THREAD + call;
+    if (!this.core.store.get("thread", thread)) return true;
+    return this.core.change((work) => {
+      const run = this.run(thread);
+      if (run && isActive(run)) work.moveRun(run.id, "stopped");
+      if (work.activeRuns(thread).length) return false;
+      work.deleteThread(thread);
+      return true;
+    }).value;
+  }
+
+  settled(request: Request): void {
+    const { thread = "", id, state } = request;
+    if (!thread.startsWith(THREAD)) return;
+    const call = thread.slice(THREAD.length);
+    if (id.startsWith(QUESTION)) {
+      const question = id.slice(QUESTION.length), text = request.answers?.[question]?.join(", ");
+      if (state === "answered" && text) this.wait(this.line.reply(call, question, text));
+    } else if (id.startsWith(`${APPROVAL}${call}_`) && (state === "approved" || state === "declined")) {
+      this.wait(this.line.answer(call, state === "approved", id.slice(APPROVAL.length + call.length + 1)).then(async (refused) => {
+        if (refused === undefined) return;
+        await this.line.stop(call);
+        this.end(thread, "failed", refused);
+      }));
+    }
+  }
+
+  stopping(run: Run): void {
+    if (this.run(run.thread)?.id === run.id) this.wait(this.stop(run.thread));
+  }
+
+  private async stop(thread: string): Promise<void> {
+    const call = thread.slice(THREAD.length);
+    await this.line.stop(call);
+    if (!(await this.line.look(call))) this.end(thread, "stopped");
+  }
+
+  private end(thread: string, state: "failed" | "stopped", reason?: string): void {
+    const run = this.run(thread);
+    if (run && isActive(run)) this.core.change((work) => work.moveRun(run.id, state, { reason }));
+  }
+
+  /** After a restart: what changed on the line, or was answered here, while nobody was listening. */
+  async catchUp(): Promise<void> {
+    const { store } = this.core;
+    for (const run of this.core.work.activeRuns()) {
+      if (this.run(run.thread)?.id !== run.id) continue;
+      if (run.stopping) await this.stop(run.thread);
+      const now = await this.line.look(run.thread.slice(THREAD.length));
+      if (!now) {
+        this.end(run.thread, "failed", "Remy lost track of this call.");
+        continue;
+      }
+      this.moved(now.call, now.lines);
+      for (const request of store.all("request", { thread: run.thread })) if (request.state !== "open") this.settled(request);
+    }
+  }
+}
