@@ -27,14 +27,17 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
   const q = query.trim().toLowerCase()
   const has = (...text: (string | undefined)[]) => Boolean(q) && text.join(" ").toLowerCase().includes(q)
   const then = (fn: () => void) => { onOpenChange(false); fn() }
-  const asking = useRef(false)
-  /** It closes once the thread has started, so the words are still there if it didn't. */
+  const typed = useRef("")
+  typed.current = query.trim()
+  const asking = useRef(new Set<string>())
+  /** It closes once the thread has started, unless the box holds other words by then. */
   const ask = async () => {
-    if (asking.current) return
-    asking.current = true
-    const a = await run({ type: "thread.start", text: query.trim(), agent: "remy" })
-    asking.current = false
-    if (a?.id) then(() => route.go({ area: "home", page: "chat", id: a.id! }))
+    const text = typed.current
+    if (asking.current.has(text)) return
+    asking.current.add(text)
+    const a = await run({ type: "thread.start", text, agent: "remy" })
+    asking.current.delete(text)
+    if (a?.id && typed.current === text) then(() => route.go({ area: "home", page: "chat", id: a.id! }))
   }
   const { shown } = arrange(layoutChoice.read())
   return (

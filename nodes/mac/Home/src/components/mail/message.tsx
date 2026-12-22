@@ -66,14 +66,14 @@ export function Message({ thread, message, open, onToggle, mine, many }: { threa
   const name = message.from.you ? "Me" : nameOf(message.from)
   const missing = open && message.more === true
   const { connection } = useRemyState()
-  const offline = connection === "offline"
+  const offline = connection !== "online"
   useEffect(() => {
-    if (!missing || connection === "offline") return
+    if (!missing || offline) return
     let live = true
     setError(undefined)
     desk.body(thread.account, message.id).catch((reason: Error) => { if (live) setError(reason.message) })
     return () => { live = false }
-  }, [missing, tries, desk, thread.account, message.id, connection])
+  }, [missing, tries, desk, thread.account, message.id, offline])
 
   if (!open) return (
     <button type="button" aria-expanded={false} onClick={onToggle} className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/50">

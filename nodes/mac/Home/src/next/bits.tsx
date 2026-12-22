@@ -27,7 +27,11 @@ export function useLine(place = "") {
   /** By place: the field's words, then any that didn't go while he had started others. */
   const [lines, setLines] = useState<Record<string, string[]>>({})
   const line = lines[place]?.[0] ?? ""
-  const write = (text: string) => setLines((all) => ({ ...all, [place]: [text, ...(all[place]?.slice(1) ?? [])] }))
+  // Emptying the field brings up the words still waiting behind it
+  const write = (text: string) => setLines((all) => {
+    const kept = all[place]?.slice(1) ?? []
+    return { ...all, [place]: text || !kept.length ? [text, ...kept] : kept }
+  })
   const send = async (go: (line: string) => Promise<unknown>) => {
     if (!line.trim()) return
     setLines((all) => ({ ...all, [place]: all[place].slice(1) }))

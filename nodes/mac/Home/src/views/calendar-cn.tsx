@@ -124,11 +124,12 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
   const [unsaved, setUnsaved] = useState<{ id: string; home: string; event: NewEvent; error?: string }[]>([])
   const waiting = unsaved.find((u) => u.home === home)
   const drop = () => setUnsaved((list) => list.filter((u) => u !== waiting))
-  /** Puts an event from the grid in the New event dialog, for him to add; one with a title is never replaced by a blank one. */
+  /** Puts an event from the grid in the New event dialog, for him to add. */
   const keep = (e: DetailedCalendarEvent, error?: string) => {
     const calendar = e.calendarId ?? (calendars.length ? fallback : "")
     const next = { id: e.id, home, error, event: { ...draftEvent(e, fallback), calendar, title: e.title.trim() } }
-    setUnsaved((list) => next.event.title ? [...list.filter((u) => u.event.title), next] : list.length ? list : [next])
+    // The one on screen keeps what he typed into it, so another waits behind it
+    setUnsaved((list) => next.event.title || !list.length ? [...list, next] : list)
   }
   const mounted = useRef(true)
   useEffect(() => {

@@ -306,7 +306,7 @@ export class RemyClient {
   /** Which halves the open grid read has brought; `gridParts` may also hold kept ones. */
   private gridArrived = new Set<Part>()
   /** The days he has seen, kept while the app runs so they stay readable offline. */
-  private seenDays = { spans: [] as [number, number][], calendars: [] as CalendarSource[], events: [] as CalEvent[] }
+  private seenDays = { spans: [] as [from: number, to: number, read: number][], calendars: [] as CalendarSource[], events: [] as CalEvent[] }
   private todayRead?: { id: string; mac: boolean; brain: boolean; incomplete?: string[]; observed: CalEvent[] }
   private taskParts: Partial<Record<Part, { lists: TaskList[]; tasks: Task[] }>> = {}
   private unsubscribe = () => {}
@@ -1436,9 +1436,13 @@ export class RemyClient {
       const today = this.state.calendar
       const { events } = this.seenDays
       const calendars = this.seenDays.calendars.length ? this.seenDays.calendars : today?.calendars ?? []
-      const spans: [number, number][] = [...this.seenDays.spans, ...(today?.checkedAt ? [[today.from, today.to] as [number, number]] : [])]
-      const here = [...events, ...(today?.events ?? []).filter(e => !events.some(kept => kept.id === e.id && kept.calendar === e.calendar))]
-        .filter(e => e.start < to && e.end > from)
+      const spans = [...this.seenDays.spans, ...(today?.checkedAt ? [[today.from, today.to, today.checkedAt] as const] : [])]
+      // Where both read the same days, the later read says what is on them
+      const newer = (e: CalEvent) => this.seenDays.spans.some(([a, b, read]) => read >= (today?.checkedAt ?? 0) && e.start < b && e.end > a)
+      const home = (today?.events ?? []).filter(e => !newer(e))
+      const same = (a: CalEvent) => (b: CalEvent) => a.id === b.id && a.calendar === b.calendar
+      const gone = (e: CalEvent) => today?.checkedAt && !today.incomplete?.length && e.start < today.to && e.end > today.from && !newer(e) && !today.events.some(same(e))
+      const here = [...events.filter(e => !home.some(same(e)) && !gone(e)), ...home].filter(e => e.start < to && e.end > from)
       const onMac = (id: string) => id.startsWith("mac:")
       // The Mac still answers for its own calendars, which replaces its part
       this.gridParts = { mac: { calendars: calendars.filter(c => onMac(c.id)), events: here.filter(e => onMac(e.calendar)) },
@@ -1478,7 +1482,7 @@ export class RemyClient {
       // A moved event keeps its id, so its old time goes even from days not read now
       const moved = new Set(events.map(e => e.calendar + "\n" + e.id))
       this.seenDays = {
-        spans: [...this.seenDays.spans.filter(([a, b]) => a < grid.from || b > grid.to), [grid.from, grid.to]],
+        spans: [...this.seenDays.spans.filter(([a, b]) => a < grid.from || b > grid.to), [grid.from, grid.to, clock()]],
         calendars,
         events: [...this.seenDays.events.filter(e => (e.end <= grid.from || e.start >= grid.to) && !moved.has(e.calendar + "\n" + e.id)), ...events],
       }

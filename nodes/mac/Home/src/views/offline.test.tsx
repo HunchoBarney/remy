@@ -7,6 +7,8 @@ import { RemyClient } from "@/bridge/client"
 import type { CalEvent, Inbound, Outbound } from "@/bridge/types"
 import { CalendarRail } from "@/components/calendar-rail"
 import { DetailHost } from "@/components/details"
+import { EventDetailPanel } from "@/components/event-detail-panel"
+import { HomeEventDetails } from "@/components/event-detail-parts"
 import { Message } from "@/components/mail/message"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { CalendarProvider, useCalendar } from "@/components/calendar-provider"
@@ -93,18 +95,67 @@ it("keeps both lines when a second is sent before the first is refused", async (
   expect(line[0]).toBe("Second")
 })
 
+it("brings back a refused line once he empties the field over it", async () => {
+  let line!: ReturnType<typeof useLine>
+  function Probe() { line = useLine(); return null }
+  mount(<Probe />)
+  const write = (text: string) => act(() => line[1](text))
+  let answer!: (value: undefined) => void
+  let sending!: Promise<void>
+  write("First")
+  act(() => { sending = line[2](() => new Promise(done => { answer = done })) })
+  write("Second")
+  await act(async () => { answer(undefined); await sending })
+  write("")
+  expect(line[0]).toBe("First")
+  write("")
+  expect(line[0]).toBe("")
+})
+
+it.each([
+  ["a later week read drops it", "grid"],
+  ["a later read of today drops it", "home"],
+])("keeps a cancelled meeting gone offline when %s", (_, later) => {
+  vi.useFakeTimers()
+  cleanup.push(() => vi.useRealTimers())
+  vi.setSystemTime(day(15, 8))
+  const { client, sent, push, week } = home()
+  const today = (events: CalEvent[]) => {
+    act(() => client.loadCalendar(day(15), day(17), true))
+    push({ ...sent.filter(m => m.type === "calendar.get").at(-1)!, type: "calendar", calendars: [work], events, incomplete: [] } as Inbound)
+  }
+  if (later === "grid") {
+    today([review])
+    vi.advanceTimersByTime(60_000)
+    week(13, [])
+  } else {
+    week(13, [review])
+    vi.advanceTimersByTime(60_000)
+    today([])
+  }
+  act(() => client.closeCalendarGrid())
+  push({ type: "connection", state: "offline" })
+  expect(week(13).events).toEqual([])
+})
+
 it("shows what it has of an open message offline, and reads the rest once the connection is back", async () => {
   const { client, push, sent } = home()
   const message = { id: "m1", thread: "t1", at: day(15), from: { name: "Jo", email: "jo@example.com" }, to: [], cc: [], snippet: "The first lines of it", more: true, files: [], labels: [] }
   const thread = { id: "t1", account: "a1", subject: "Plans", messages: [message] }
   push({ type: "features", types: ["mail.v1"] })
   push({ type: "connection", state: "offline" })
-  const { el } = mount(<RemyProvider client={client}><Message thread={thread as never} message={message as never} open mine={[]} many={false} /></RemyProvider>)
+  const { el, unmount } = mount(<RemyProvider client={client}><Message thread={thread as never} message={message as never} open mine={[]} many={false} /></RemyProvider>)
   expect(el.textContent).toContain("The first lines of it")
   expect(el.textContent).toContain("Offline. The rest of this message needs a connection.")
   expect(sent.filter(m => m.type === "mail.body")).toHaveLength(0)
   push({ type: "connection", state: "online" })
   expect(sent.filter(m => m.type === "mail.body")).toHaveLength(1)
+  unmount()
+  push({ type: "connection", state: "offline" })
+  push({ type: "paused", paused: true })
+  expect(client.state.connection).toBe("connecting")
+  const again = mount(<RemyProvider client={client}><Message thread={thread as never} message={message as never} open mine={[]} many={false} /></RemyProvider>)
+  expect(again.el.textContent).toContain("The first lines of it")
 })
 
 it("asks for the rest of a Home email only with a connection", () => {
@@ -180,6 +231,28 @@ it("shows what the Mac saves to its own calendar offline", () => {
   expect(client.state.calendarGrid?.events).toEqual(expect.arrayContaining([review, own]))
   week(20)
   expect(week(13).events).toEqual(expect.arrayContaining([review, own]))
+})
+
+it("sends a title once when he edits it again after the connection came back", () => {
+  const change = vi.fn()
+  const event = { id: "review", title: "Review", start: new Date(day(16, 10)), end: new Date(day(16, 11)), color: "blue" as const }
+  let offline = true
+  const panel = () => (
+    <TooltipProvider><HomeEventDetails.Provider value={{ requestDelete: () => {}, offline: () => offline }}>
+      <CalendarProvider defaultEvents={[event]} createEvent={() => null}><EventDetailPanel event={event} onEventChange={change} /></CalendarProvider>
+    </HomeEventDetails.Provider></TooltipProvider>
+  )
+  const { el, render } = mount(panel())
+  offline = false
+  render(panel())
+  const title = el.querySelector("input")!
+  act(() => title.focus())
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(title, "Retro")
+    title.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  act(() => void title.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })))
+  expect(change).toHaveBeenCalledOnce()
 })
 
 it("leaves no draft behind for a drawn event the app takes over", () => {
