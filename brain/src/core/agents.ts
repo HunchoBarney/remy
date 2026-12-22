@@ -98,7 +98,7 @@ export class Agents {
         if (run.stopping) going.abort();
       } else if (this.hasWork(run)) this.go(run.id);
     }
-    if (this.going.size || changes.some((change) => change.kind === "agent")) this.plan();
+    if (this.going.size || changes.some(({ kind }) => kind === "agent" || kind === "request")) this.plan();
     for (const change of changes) if (change.kind === "request" && "object" in change && change.object.state === "approved" && change.object.id.startsWith(START)) this.begin(change.object);
   }
 
@@ -357,12 +357,13 @@ export class Agents {
       : result.ok ? `He said yes to "${request.title}" and it's done.\n${quoted(result.text)}` : `He said yes to "${request.title}", but it failed and nothing changed.\n${quoted(result.text)}`;
   }
 
-  /** The alarm: picks up runs a restart left behind, and starts what is due. */
+  /** The alarm: picks up runs a restart left behind, closes requests that expired, and starts what is due. */
   tick(): void {
     if (this.stopped) return;
     this.pump();
     const { store } = this.hub;
     const now = store.now;
+    if (this.expiries().some((at) => at <= now)) this.hub.change((work) => work.expire());
     for (const agent of store.all("agent")) {
       if (!agent.schedule || agent.paused) continue;
       const due = lastDue(agent.schedule, now);
@@ -384,10 +385,14 @@ export class Agents {
     if (Number.isFinite(at)) this.body.wake(at);
   }
 
-  /** When `tick` is needed next: for the next schedule, or to pick work up again after a restart. */
+  private expiries(): number[] {
+    return this.hub.store.all("request", { state: ["open"] }).flatMap(({ expires_at }) => expires_at ?? []);
+  }
+
+  /** When `tick` is needed next: for the next schedule, a request that expires, or to pick work up again after a restart. */
   next(): number {
     const { store } = this.hub;
-    return Math.min(this.going.size ? store.now + HEARTBEAT_MS : Infinity, ...store.all("agent").map((agent) => (agent.schedule && !agent.paused ? nextRun(agent.schedule, store.now) : Infinity)));
+    return Math.min(this.going.size ? store.now + HEARTBEAT_MS : Infinity, ...this.expiries(), ...store.all("agent").map((agent) => (agent.schedule && !agent.paused ? nextRun(agent.schedule, store.now) : Infinity)));
   }
 
   private begin(request: Request): void {
