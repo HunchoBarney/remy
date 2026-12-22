@@ -127,6 +127,7 @@ function Words({ label, value, long, disabled, onSave }: { label: string; value:
     "aria-label": long ? "Description" : "Title", autoFocus: true, value: edit.text, readOnly: saving,
     onChange: (e: { target: { value: string } }) => setEdit({ ...edit, text: e.target.value }),
     onKeyDown: (e: KeyboardEvent) => {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return
       if (e.key === "Escape") setEdit(undefined)
       else if (e.key === "Enter" && (!long || e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!changed) void save() }
     },
