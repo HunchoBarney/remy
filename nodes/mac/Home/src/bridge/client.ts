@@ -18,6 +18,8 @@ const FEED_DETAIL_PREFIX = "feed-detail-"
 const FEED_CHECK_PREFIX = "feed-check-"
 const MAIL_SEARCH_PREFIX = "mail-search-"
 const MAIL_APPS = new Set(["gmail", "outlook"])
+/** Messages that carry mail, which a mailbox that was lost can no longer show. */
+const LOST_MAIL = new Set<Inbound["type"]>(["feed", "feed.detail", "feed.found", "suggestion", "suggestions"])
 export const feedDetailTarget = (itemId: string) => FEED_DETAIL_PREFIX + itemId
 type UnavailableFeedDetail = { item: FeedItem; reason: "missing" | "outdated" | "disconnected" }
 const unavailableFeedDetailReasons = new Map<string, UnavailableFeedDetail["reason"]>([
@@ -43,6 +45,8 @@ export interface RemyState {
   feed: FeedItem[]
   /** The newest mail in every connected mailbox, all kinds, or null until the brain first sends it. */
   mail: MailRow[] | null
+  /** His inbox holds more than `mail` lists. */
+  mailMore: boolean
   /** What searching Gmail for `query` found: rows in the order to show, or null until it answers. */
   mailSearch: { query: string; rows: MailRow[] | null; failed?: true } | null
   /** Mail he opened from a search, kept so its card can fill in while the search moves on. */
@@ -126,6 +130,7 @@ const initial: RemyState = {
   deviceCode: null,
   feed: [],
   mail: null,
+  mailMore: false,
   mailSearch: null,
   foundMail: [],
   updates: [],
@@ -239,6 +244,10 @@ export class RemyClient {
   private retiredRuns = new Set<string>()
   private removals = new Map<string, Removal>()
   private removed = new Set<string>()
+  /** Mailboxes whose sign-in ended or that left the list of apps, by connection key; their mail isn't shown until they are back. */
+  private lost = new Set<string>()
+  /** The app of every mailbox any list of apps or any row has named, by connection key, so one that leaves is known to have left. */
+  private known = new Map<string, string>()
   /** Each mailbox's opaque scope by its connection key, from feed rows, so a removal receipt can retire just that mailbox. */
   private mailboxes = new Map<string, { slug: string; mailKey: string }>()
   private inventoryScope = crypto.getRandomValues(new Uint32Array(4)).join("-")
@@ -272,6 +281,7 @@ export class RemyClient {
   private search?: { id: string; query: string }
   private browsing?: string
   private scanAsk?: string
+  private rescanned?: number
   private tvAsk?: string
   private tvChange?: { id: string; value: boolean | "forget" }
   private linking?: string
@@ -327,7 +337,7 @@ export class RemyClient {
     return {
       stale,
       loaded: { ...initial.loaded, feed: Boolean(snap.feed), tasks: Boolean(snap.tasks), apps: Boolean(snap.apps) },
-      ...(snap.feed ? { feed: snap.feed.items, mail: snap.feed.mail ?? null, partial: snap.feed.partial, checks: snap.feed.checks ?? [] } : {}),
+      ...(snap.feed ? { feed: snap.feed.items, mail: snap.feed.mail ?? null, mailMore: snap.feed.more === true, partial: snap.feed.partial, checks: snap.feed.checks ?? [] } : {}),
       ...(snap.suggestions ? { suggestions: snap.suggestions.items, suggestionsUsed: snap.suggestions.used } : {}),
       ...(snap.tasks ? { tasks: merged(snap.tasks.parts, ["lists", "tasks"]) } : {}),
       ...(snap.calendar ? { calendar: { from: snap.calendar.from, to: snap.calendar.to, ...merged(snap.calendar.parts, ["calendars", "events"]), loading: false } } : {}),
@@ -345,7 +355,7 @@ export class RemyClient {
     this.saved = now
     const at = this.freshAt
     const snap: Snapshot = { v: 2, key: this.key }
-    if (at.feed) snap.feed = { at: at.feed, items: s.feed, ...(s.mail ? { mail: s.mail } : {}), partial: s.partial, checks: s.checks }
+    if (at.feed) snap.feed = { at: at.feed, items: s.feed, ...(s.mail ? { mail: s.mail } : {}), ...(s.mailMore ? { more: true as const } : {}), partial: s.partial, checks: s.checks }
     if (at.suggestions) snap.suggestions = { at: at.suggestions, items: s.suggestions, used: s.suggestionsUsed }
     if (at.tasks) snap.tasks = { at: at.tasks, parts: this.taskParts }
     if (at.calendar && s.calendar) snap.calendar = { at: at.calendar, from: s.calendar.from, to: s.calendar.to, parts: this.calParts }
@@ -414,6 +424,8 @@ export class RemyClient {
     this.contacts.clear()
     this.phone.clear()
     this.mailboxes.clear()
+    this.lost.clear()
+    this.known.clear()
     this.waitingRevision = -1
     this.cancelReads("load-feed")
     this.set({ bots: undefined, waitingOn: undefined })
@@ -458,7 +470,7 @@ export class RemyClient {
       homeGeneration: this.state.homeGeneration + 1, settings: null, sent: {}, composerDraft: "", confirms: [], runs: [],
       catchups: {}, errands: {}, travel: {}, link: null,
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
-      feed: [], mail: null, mailSearch: null, foundMail: [], updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, unavailableFeedDetails: {},
+      feed: [], mail: null, mailMore: false, mailSearch: null, foundMail: [], updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
       suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
       loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
@@ -697,6 +709,13 @@ export class RemyClient {
   private inventory({ apps }: AppList) {
     const before = this.state
     apps = retainedApps(apps, this.removed)
+    this.noteMailboxes([...before.feed, ...before.mail ?? []])
+    const accounts = apps.filter(app => MAIL_APPS.has(app.slug)).flatMap(app => app.accounts ?? [])
+    const connected = new Set(accounts.filter(account => account.status === "connected").map(account => account.key))
+    for (const { slug, accounts } of before.apps) if (MAIL_APPS.has(slug)) for (const { key } of accounts ?? []) this.known.set(key, slug)
+    for (const [key, { slug }] of this.mailboxes) this.known.set(key, slug)
+    const unlisted = [...this.known].filter(([, slug]) => apps.every(app => app.slug !== slug || app.accounts)).map(([key]) => key)
+    this.lost = new Set([...accounts.map(account => account.key), ...unlisted].filter(key => !connected.has(key)))
     this.retireMail(before.apps, apps)
     let refresh = false
     for (const app of apps) {
@@ -945,23 +964,25 @@ export class RemyClient {
     if (unlinked) this.cancelReads("load-apps")
     this.contacts.inventory(previous, next, removed)
     const visible = (id: string) => this.contacts.mailVisible(id)
+    const shown = (item: { id: string; connection_key?: string }) => visible(item.id) && !this.lost.has(item.connection_key ?? "")
     for (const [id, item] of this.feedDetailPreviews) {
-      if (visible(item.id)) continue
+      if (shown(item)) continue
       this.pending.delete(id)
       this.feedDetailPreviews.delete(id)
     }
-    const feed = s.feed.filter(item => visible(item.id))
-    const suggestions = s.suggestions.filter(item => visible(item.id))
+    const feed = s.feed.filter(shown)
+    const mail = s.mail && s.mail.filter(shown)
+    const suggestions = s.suggestions.filter(shown).map(item => cleanBrief(item, this.lost))
     this.set({
       ...(unlinked ? { apps: s.apps.filter(app => app.slug !== removed.slug) } : {}),
-      feed, mail: s.mail && s.mail.filter(item => visible(item.id)), foundMail: s.foundMail.filter(item => visible(item.id)), suggestions,
-      ...(s.mailSearch?.rows ? { mailSearch: { ...s.mailSearch, rows: s.mailSearch.rows.filter(item => visible(item.id)) } } : {}),
+      feed, mail, foundMail: s.foundMail.filter(shown), suggestions,
+      ...(s.mailSearch?.rows ? { mailSearch: { ...s.mailSearch, rows: s.mailSearch.rows.filter(shown) } } : {}),
       waitingOn: s.waitingOn?.filter(row => !row.item || visible(row.item)),
       taught: s.taught.filter(({ box }) => visible(box)),
       replyEdits: Object.fromEntries(Object.entries(s.replyEdits).filter(([id]) => visible(id))),
-      unavailableFeedDetails: Object.fromEntries(Object.entries(s.unavailableFeedDetails).filter(([id]) => visible(id))),
+      unavailableFeedDetails: Object.fromEntries(Object.entries(s.unavailableFeedDetails).filter(([id, { item }]) => visible(id) && shown(item))),
     })
-    if (removed || feed.length !== s.feed.length || suggestions.length !== s.suggestions.length) {
+    if (removed || mail?.length !== s.mail?.length || feed.length !== s.feed.length || suggestions.length !== s.suggestions.length || suggestions.some((item, n) => item !== s.suggestions[n])) {
       clearSnapshot()
       this.save()
     }
@@ -1413,6 +1434,15 @@ export class RemyClient {
     this.send({ type: "scan.status", id: this.scanAsk })
   }
 
+  /** Mail that can be read again: the scan that failed with it runs once more, without waiting for him. */
+  private scanAgain(checks: SourceCheck[] = []) {
+    const scan = this.state.scan
+    if (scan?.state !== "failed" || !scan.retry || this.rescanned === scan.connected_at) return
+    if (!checks.some(c => c.slug === scan.source && c.status === "ok" && (!scan.connection_key || c.key === scan.connection_key))) return
+    this.rescanned = scan.connected_at
+    this.once({ type: "scan.retry", scan: scan.scan }, "scan-again")
+  }
+
   /** Runs a partial or failed connection scan again. */
   retryScan() {
     const scan = this.state.scan
@@ -1460,7 +1490,9 @@ export class RemyClient {
   private receive(message: Inbound) {
     if (this.phone.receive(message)) return
     if ("id" in message && (message.id?.startsWith("devices-list-") || message.id?.startsWith("device-link-")) && !this.pending.has(message.id)) return
-    const filtered = withoutRemoved(message, this.removed, message.type === "calendar" && !this.state.apps.some(a => a.slug === "gmail" && a.status === "connected"))
+    if (message.type === "feed" && message.checks?.some(check => check.status === "ok" && this.lost.has(check.key ?? "")) && ![...this.pending.values()].includes("load-apps")) this.loadApps()
+    const gone = this.lost.size && LOST_MAIL.has(message.type) ? new Set([...this.removed, ...this.lost]) : this.removed
+    const filtered = withoutRemoved(message, gone, message.type === "calendar" && !this.state.apps.some(a => a.slug === "gmail" && a.status === "connected"))
     if (!filtered) return
     message = filtered
     if (message.type === "tv.found" || message.type === "tv.pairing") {
@@ -2002,6 +2034,8 @@ export class RemyClient {
         if (Array.isArray(message.items)) {
           this.checked("feed", message.checks, partial, reading)
           this.followFeed(reading, partial)
+          if (requested && this.state.checks.some(c => c.channel === "feed" && c.status === "unchecked" && c.last_success !== undefined)) this.loadApps()
+          this.scanAgain(message.checks)
         }
         const replyEdits = { ...s.replyEdits }
         for (const id of message.sent ?? []) {
@@ -2025,6 +2059,7 @@ export class RemyClient {
         return this.set({
           feed,
           mail,
+          mailMore: message.mail ? message.mail_more === true : s.mailMore,
           updates,
           ...this.waiting(message.waitingOn, message.botRevision),
           unavailableFeedDetails,

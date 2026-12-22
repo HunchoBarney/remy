@@ -76,12 +76,21 @@ enum CalendarTool {
         return "Move “\(title)” to \(when)?" + (guests > 0 ? " Its \(guests) guest\(guests == 1 ? "" : "s") will get an update." : "")
     }
 
-    /// Where a move puts an event that now lasts `lasting`: without an end of its own, it keeps that length.
-    static func moveTimes(_ args: [String: JSONValue], lasting: TimeInterval) -> (start: Date, end: Date)? {
+    /// Where a move puts an event that is now `from` to `to`: without an end of its own, it keeps its length, which for an
+    /// all-day event is its number of days, since a day the clocks change on is an hour shorter or longer.
+    static func moveTimes(_ args: [String: JSONValue], from: Date, to: Date, allDay: Bool, calendar: Calendar = .current) -> (start: Date, end: Date)? {
         let iso = ISO8601DateFormatter()
         guard let start = args["start"]?.string.flatMap(iso.date(from:)) else { return nil }
-        return (start, args["end"]?.string.flatMap(iso.date(from:)) ?? start.addingTimeInterval(lasting))
+        if let end = args["end"]?.string.flatMap(iso.date(from:)) { return (start, end) }
+        guard allDay else { return (start, start.addingTimeInterval(to.timeIntervalSince(from))) }
+        let last = calendar.startOfDay(for: lastDay(from, to)).addingTimeInterval(12 * 3600)
+        let more = calendar.dateComponents([.day], from: calendar.startOfDay(for: from), to: last).day ?? 0
+        guard let after = calendar.date(byAdding: .day, value: more + 1, to: calendar.startOfDay(for: start)) else { return nil }
+        return (start, calendar.startOfDay(for: after).addingTimeInterval(-1))
     }
+
+    /// A moment on an all-day event's last day: it ends as that day does, or at the midnight after.
+    private static func lastDay(_ start: Date, _ end: Date) -> Date { max(start, end.addingTimeInterval(-1)) }
 
     /// What a move asks first, naming where the event starts and ends, and the step a yes covers: those times too.
     static func moveAsk(_ title: String, _ args: [String: JSONValue], _ start: Date, _ end: Date, allDay: Bool, guests: Int,
@@ -95,7 +104,7 @@ enum CalendarTool {
                              confirm: (String) -> NodeResult?) -> NodeResult {
         let ref = args["id"]?.string ?? ""
         guard let event = occurrence(ref, in: store) else { return .failed("I can't find event \(ref); read the calendar again.") }
-        guard let (start, end) = moveTimes(args, lasting: event.endDate.timeIntervalSince(event.startDate)) else { return .failed("The new start must be ISO 8601.") }
+        guard let (start, end) = moveTimes(args, from: event.startDate, to: event.endDate, allDay: event.isAllDay) else { return .failed("The new start must be ISO 8601.") }
         guard end > start else { return .failed("The new end is before the new start.") }
         guard event.calendar.allowsContentModifications else { return .failed("“\(event.title ?? "That event")” is on a calendar Remy can't change.") }
         if let organizer = event.organizer, !organizer.isCurrentUser {
@@ -149,22 +158,30 @@ enum CalendarTool {
     }
 
     /// "Tue, Nov 25, 3:00 PM", or the day alone for an all-day event.
-    static func when(_ date: Date, allDay: Bool) -> String {
-        date.formatted(allDay ? .dateTime.weekday(.abbreviated).month(.abbreviated).day()
-                              : .dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
+    static func when(_ date: Date, allDay: Bool, calendar: Calendar = .current, zone: Bool = false) -> String {
+        clock(date, allDay ? .dateTime.weekday(.abbreviated).month(.abbreviated).day()
+                           : .dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute(), calendar, zone: zone)
+    }
+
+    /// `zone` names the time zone after the time, "1:15 AM PST".
+    private static func clock(_ date: Date, _ style: Date.FormatStyle, _ calendar: Calendar, zone: Bool) -> String {
+        var style = zone ? style.timeZone(.specificName(.short)) : style
+        style.timeZone = calendar.timeZone
+        return date.formatted(style)
     }
 
     private static func span(of event: EKEvent) -> String { span(event.startDate, event.endDate, allDay: event.isAllDay) }
 
-    /// "Tue, Nov 25, 3:00 PM to 3:30 PM", or the days of an all-day event.
-    static func span(_ start: Date, _ end: Date, allDay: Bool) -> String {
+    /// "Tue, Nov 25, 3:00 PM to 3:30 PM", or the days of an all-day event. When the clocks change in between, each time
+    /// names its zone: "1:45 AM PDT to 1:15 AM PST".
+    static func span(_ start: Date, _ end: Date, allDay: Bool, calendar: Calendar = .current) -> String {
         if allDay {
-            // An all-day event ends as its last day does, or at the midnight after.
-            let last = max(start, end.addingTimeInterval(-1))
-            let days = Calendar.current.isDate(start, inSameDayAs: last) ? when(start, allDay: true) : "\(when(start, allDay: true)) to \(when(last, allDay: true))"
-            return days + ", all day"
+            let last = lastDay(start, end), first = when(start, allDay: true, calendar: calendar)
+            return (calendar.isDate(start, inSameDayAs: last) ? first : "\(first) to \(when(last, allDay: true, calendar: calendar))") + ", all day"
         }
-        let until = Calendar.current.isDate(start, inSameDayAs: end) ? end.formatted(date: .omitted, time: .shortened) : when(end, allDay: false)
-        return "\(when(start, allDay: false)) to \(until)"
+        let zone = calendar.timeZone.secondsFromGMT(for: start) != calendar.timeZone.secondsFromGMT(for: end)
+        let until = calendar.isDate(start, inSameDayAs: end) ? clock(end, .init(date: .omitted, time: .shortened), calendar, zone: zone)
+            : when(end, allDay: false, calendar: calendar, zone: zone)
+        return "\(when(start, allDay: false, calendar: calendar, zone: zone)) to \(until)"
     }
 }
