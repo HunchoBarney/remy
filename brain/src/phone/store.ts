@@ -184,9 +184,9 @@ export class PhoneStore {
     return this.sql.exec("SELECT json FROM phone_calls WHERE state IN ('dialing', 'live')").toArray().map((row) => JSON.parse(String(row.json)) as Row);
   }
 
-  /** Calls that ended without a write-up yet, so whether they asked not to be called isn't known. */
+  /** Calls that ended without a write-up yet, so whether they asked not to be called isn't known, and deleted ones whose thread hasn't gone yet. */
   unsettled(): Row[] {
-    return this.sql.exec("SELECT json FROM phone_calls WHERE state IN ('done', 'failed')").toArray().map((row) => JSON.parse(String(row.json)) as Row).filter((row) => row.inner.told && !row.summary);
+    return this.sql.exec("SELECT json FROM phone_calls WHERE state IN ('done', 'failed')").toArray().map((row) => JSON.parse(String(row.json)) as Row).filter((row) => row.inner.told && (!row.summary || row.inner.gone));
   }
 
   /** Calls Twilio couldn't be told to end when everything else about them was wiped. */

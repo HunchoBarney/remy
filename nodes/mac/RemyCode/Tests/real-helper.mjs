@@ -20,7 +20,7 @@ git("remote", "add", "origin", join(run.root, "remote.git"));
 git("push", "-q", "origin", "main");
 writeFileSync(join(run.home, ".gitconfig"), "[user]\n\tname = Replay\n\temail = replay@example.invalid\n");
 console.log(JSON.stringify({
-  root: run.root, base: run.base, home: run.home, copies: run.roots, repo,
+  server, root: run.root, base: run.base, home: run.home, copies: run.roots, repo,
   executable: process.execPath, arguments: [adapterBundle, "--server-entry", serverEntry],
   environment: {
     PATH: `${join(server, "test/fake-codex")}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: run.home, LANG: "C.UTF-8",

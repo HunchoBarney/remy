@@ -9,7 +9,7 @@ Off for everyone. `defaults write <bundle id> code.harness -bool true` turns it 
 
 **Repeats.** Each action has one command id. If the link breaks or goes quiet before a reply, the request runs once more on the next helper with the same id. After an error, which means nothing happened, a new try gets a new id.
 
-**Restarts.** A new helper opens every saved project and lists its tasks, and that list decides what is running. If a helper dies with tasks running, up to three new ones are started; an idle exit starts none until there is a need.
+**Restarts.** A new helper opens every saved project and lists its tasks, and that list decides what is running. A list that was cut off (`more`) is followed by one for each project, and a task missing from a project's cut-off list counts as neither ended nor deleted. If a helper dies with tasks running, up to three new ones are started; an idle exit starts none until there is a need.
 
 **Projects.** A project is its repository, so branches, `gh pr create` and subfolders never make another one. `sessions.json` is only ever read: its projects move over, one per repository, and its private-copy tasks open and compare but can't be continued or forgotten.
 
@@ -17,7 +17,7 @@ Off for everyone. `defaults write <bundle id> code.harness -bool true` turns it 
 
 When GitHub never confirmed a sign-out and Remy can't check it, `github.unconfirmed` is true, and the page can offer "I removed it on GitHub" (`gitHubRemoved`). It sends back the `unconfirmedId` of the warning on screen, which goes to the Brain unchanged, so a warning that took its place meanwhile stays. Nothing else sends that.
 
-**Merging.** `merge` names the pull request (`number` and `url`), base and commit he said yes to. If any of them changed, nothing is merged and the page gets what it is now.
+**Merging.** `merge` names the pull request (`number` and `url`), base and commit he said yes to. If any of them changed, or none is shown, nothing is merged and the page gets what it is now. Comments belong to the pull request they were read for: another one clears them, and news on the same one reads them again.
 
 `GitHubRelay` is that connection over the Brain's socket. The Mac offers `github.v1` only with the harness on, and asks nothing until the Brain lists `github.app`. `BrainLink` hands it every GitHub frame before anything else, so none reaches the page.
 
@@ -25,8 +25,10 @@ When GitHub never confirmed a sign-out and Remy can't check it, `github.unconfir
 
 **Stop.** Stop on a task ends its turn and the agents that turn started (`turn.stop`), and holds what is queued behind it. An agent has no Stop or message box of its own. `stopAll`, for Stop everything and the menu bar, ends every task with its queue and children (`thread.stop`) and any test run.
 
+Each Stop is for the turn on screen when it was sent. The turn's end can come before the answer, and he can write again from then on, so the answer never touches a turn begun since or what waits behind it. Only a yes from the helper, or the helper's own end, confirms a Stop. Until then the task counts as at work in the menu bar and for Stop everything (`HarnessStop`), and after a no it shows "Stop not confirmed." unless a new turn runs.
+
 **Approvals.** A command that leaves the sandbox asks once, in the page. `HarnessSessions` has no way to open a panel of its own; the older mode still asks in one.
 
 **Size.** Six streaming tasks of 100 steps are a 586 KB snapshot. Sent whole 25 times a second that is over 14 MB; as updates it is about 27 KB (`sixStreamingTasksOfAHundredStepsSendOnlyWhatIsNew`). The eight conversations opened last stay in memory.
 
-**Tests.** `swift test` needs no helper: an in-memory one plays the contract, and one test talks to a real child process. With `nodes/mac/CodeServer` built, `REMY_REAL_HELPER="$(node Tests/real-helper.mjs)" swift test --filter RealHelper` runs the same client against the real helper and T3, with a stand-in for Codex.
+**Tests.** `swift test` needs no helper: an in-memory one plays the contract, and one test talks to a real child process. With `nodes/mac/CodeServer` built, `REMY_REAL_HELPER="$(node Tests/real-helper.mjs)" swift test --filter RealHelper` runs the same client against the real helper and T3, with a stand-in for Codex. One of them takes a pull request from commit to merge with `Tests/github-stand-in.mjs` as GitHub. CI has no built helper beside Swift, so these run by hand.

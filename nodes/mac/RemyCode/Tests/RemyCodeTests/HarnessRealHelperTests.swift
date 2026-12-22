@@ -1,17 +1,20 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Testing
 @testable import RemyCode
 
 /// The real helper, real T3 and a stand-in for Codex, as `Tests/real-helper.mjs`
 /// prepares them. Without `REMY_REAL_HELPER` there is none to run.
 private struct RealHelper: Decodable {
-    let root, base, home, copies, repo, executable: String
+    let server, root, base, home, copies, repo, executable: String
     let arguments: [String]
     let environment: [String: String]
 
     static var prepared: String? { ProcessInfo.processInfo.environment["REMY_REAL_HELPER"] }
 
-    func sessions(_ account: UUID, _ more: [String] = []) throws -> HarnessSessions {
+    func sessions(_ account: UUID, _ more: [String] = [], repo: String? = nil, github: (any GitHubTokens)? = nil) throws -> HarnessSessions {
         let place = HarnessPlace(worktrees: URL(fileURLWithPath: root + "/worktrees"), userHome: URL(fileURLWithPath: home))
         let link = HelperLink {
             CodeHelper(channel: try HelperProcess(
@@ -19,8 +22,8 @@ private struct RealHelper: Decodable {
                 arguments: arguments + CodeHelper.arguments(base: URL(fileURLWithPath: base), roots: [URL(fileURLWithPath: copies)], harness: place) + more,
                 environment: environment, directory: URL(fileURLWithPath: root)))
         }
-        return try HarnessSessions(directory: URL(fileURLWithPath: root), account: account, link: link,
-                                   pick: { URL(fileURLWithPath: repo) })
+        return try HarnessSessions(directory: URL(fileURLWithPath: root), account: account, link: link, github: github,
+                                   pick: { [repo = repo ?? self.repo] in URL(fileURLWithPath: repo) })
     }
 }
 
@@ -260,5 +263,90 @@ func hisOwnTestCommandRunsOnTheRealHelperAndEndsWithIt() async throws {
     try await sessions.until(seconds: 60) { $0.thread(id)?.tests?.why?.isEmpty == false }
     #expect(await sessions.snapshot.thread(id)?.tests?.state == .stopped)
     try await sessions.run(["type": "saveSetup", "folderId": trial.folder])
+    #expect(await sessions.close())
+}
+
+/// `Tests/github-stand-in.mjs`, while a test holds it.
+private final class GitHubStandIn {
+    struct Place: Decodable { let host, repo: String }
+    static let token = "not-a-real-token"
+    let place: Place
+    private let process = Process()
+    private let input = Pipe()
+
+    init(_ real: RealHelper) throws {
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: real.executable)
+        process.arguments = [URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("github-stand-in.mjs").path,
+                             real.server, real.root]
+        process.standardInput = input
+        process.standardOutput = output
+        try process.run()
+        var line = Data()
+        while let more = try output.fileHandleForReading.read(upToCount: 1), more != Data("\n".utf8), !more.isEmpty { line += more }
+        place = try JSONDecoder().decode(Place.self, from: line)
+    }
+
+    deinit {
+        try? input.fileHandleForWriting.close()
+        process.waitUntilExit()
+    }
+
+    @discardableResult
+    func call(_ path: String, _ body: [String: String] = [:]) async throws -> Data {
+        var request = URLRequest(url: try #require(URL(string: "http://\(place.host)/api/test/\(path)")))
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(Self.token)", forHTTPHeaderField: "authorization")
+        request.httpBody = try JSONEncoder().encode(body)
+        return try await URLSession.shared.data(for: request).0
+    }
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func aRealTasksPullRequestIsFollowedAndMergedOnlyAsHeSawIt() async throws {
+    let real = try JSONDecoder().decode(RealHelper.self, from: Data(try #require(RealHelper.prepared).utf8))
+    let hub = try GitHubStandIn(real), tokens = FakeGitHub()
+    tokens.result = .success(GitHubToken(host: hub.place.host, repository: "someone/thing", token: GitHubStandIn.token, expiresAt: nil, login: "sam"))
+    let sessions = try real.sessions(UUID(), repo: hub.place.repo, github: tokens)
+    let folder = try #require(try await sessions.run(["type": "chooseFolder"]).folders.first?.id)
+    let known = Set(await sessions.snapshot.threads.map(\.id))
+    let id = try #require(try await sessions.run(["type": "send", "folderId": folder, "text": write]).threads.first { !known.contains($0.id) }?.id)
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .waiting }
+    let task = try #require(await sessions.snapshot.thread(id))
+    try await sessions.run(["type": "answer", "threadId": id, "approvalId": try #require(task.approval?.id), "allow": true], turnId: task.turnId)
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .completed }
+
+    try await sessions.run(["type": "commit", "threadId": id, "message": "Add the probe"])
+    try await sessions.run(["type": "push", "threadId": id])
+    try await sessions.run(["type": "openPullRequest", "threadId": id, "title": "Probe", "body": "Why"])
+    let seen = try #require(await sessions.snapshot.thread(id)?.pullRequest)
+    #expect(seen.number == 1 && seen.base == "main" && seen.state == .open)
+    try await hub.call("comment", ["id": "c", "body": "Why?", "url": "https://github.test/c", "createdAt": "2026-01-01T00:01:00Z"])
+    try await sessions.run(["type": "comments", "threadId": id])
+    #expect(await sessions.snapshot.thread(id)?.comments?.map(\.body) == ["Why?"])
+
+    try await sessions.run(["type": "watch", "threadId": id, "autoFix": false])
+    try await hub.call("change", ["title": "Probe, renamed"])
+    tokens.sink.yield(.changed(repository: "someone/thing", number: 1, head: nil))
+    try await sessions.until(seconds: 20) { $0.thread(id)?.pullRequest?.title == "Probe, renamed" }
+
+    func merge() async throws {
+        try await sessions.run(["type": "merge", "threadId": id, "number": seen.number, "url": seen.url, "base": seen.base, "expectedHead": seen.headCommit])
+    }
+    for (field, value, was) in [("baseRefName", "release", seen.base), ("headRefOid", String(repeating: "1", count: 40), seen.headCommit),
+                                ("url", "https://github.test/someone/other/pull/1", seen.url)] {
+        try await hub.call("change", [field: value])
+        await #expect(throws: CodeRefusal.self) { try await merge() }
+        let now = await sessions.snapshot.thread(id)?.pullRequest
+        let shows = [now?.base, now?.headCommit, now?.url].contains(value)
+        #expect(shows, "he sees what it is now")
+        try await hub.call("change", [field: was])
+        try await sessions.run(["type": "pullRequest", "threadId": id])
+    }
+    #expect(try JSONDecoder().decode([String].self, from: await hub.call("merges")).isEmpty)
+    try await merge()
+    let after = await sessions.snapshot.thread(id)
+    #expect(after?.pullRequest?.state == .merged && after?.watching == nil)
+    #expect(try JSONDecoder().decode([String].self, from: await hub.call("merges")) == [seen.headCommit])
     #expect(await sessions.close())
 }

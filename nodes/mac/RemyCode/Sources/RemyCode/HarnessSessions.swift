@@ -560,7 +560,8 @@ public actor HarnessSessions: CodeServing {
         }
         switch event {
         case .turn(_, .thread): if snapshot.threads[i].status == .starting { running() }
-        case .turn(_, .delta(let text)): add { $0.append(.assistant, text, continuing: true) }
+        case .turn(_, .delta(let text, let item)): add { $0.say(text, item: item) }
+        case .turn(_, .correction(let item, let text)): add { $0.correct(item, text) }
         case .step(_, let item, let text): add { $0.append(step: text, item: item) }
         case .output(_, let item, let text): add { $0.append(output: text, id: item) }
         case .turn(_, .diff): refreshChanges(id)
@@ -791,7 +792,7 @@ extension HarnessEvent {
     /// Running text, which can be read back later.
     var bulk: Bool {
         switch self {
-        case .turn(_, .delta), .step, .output, .checkOutput: true
+        case .turn(_, .delta), .turn(_, .correction), .step, .output, .checkOutput: true
         default: false
         }
     }

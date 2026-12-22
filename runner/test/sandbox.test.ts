@@ -82,6 +82,24 @@ test("the sandbox does a whole job, through a cut network, a killed container an
     assert.deepEqual(await brain.command("run.stop", { runId: "stop" }), { stopped: true, unconfirmed: [] });
     assert.equal(Number(await sleeping()), 0);
   });
+
+  await t.test("a join that was cut short goes on with the same code, and forgetting leaves no secret", async () => {
+    const join = () => box.setup("node", "src/setup.ts", "join", `http://host.docker.internal:${brain.port}`, "His PC", brain.code, "cloud");
+    await box.setup("node", "src/setup.ts", "forget");
+    assert.equal(await box.setup("sh", "-c", "ls /secrets/runner /secrets/gateway"), "/secrets/gateway:\nkey\nmodel\n\n/secrets/runner:\nkey");
+    brain.broken = 4;
+    await assert.rejects(join());
+    await assert.rejects(box.setup("node", "src/setup.ts", "known"));
+    await join();
+    assert.equal(brain.joined.length, 2, "one for each time it joined, though this one took two tries");
+    await box.setup("sh", "-c", "touch /secrets/runner/joining");
+    await brain.down();
+    await box.setup("node", "src/setup.ts", "known");
+    assert.match(await box.setup("sh", "-c", "ls /secrets/runner"), /joining/, "nothing is given up while the Brain can't say");
+    await brain.listen(undefined, "0.0.0.0");
+    await box.setup("node", "src/setup.ts", "known");
+    assert.equal(await box.setup("sh", "-c", "ls /secrets/runner"), "key\nsign-in.json");
+  });
 });
 
 test("an agent can't reach what isn't its own", { skip, timeout: 240_000 }, async (t) => {

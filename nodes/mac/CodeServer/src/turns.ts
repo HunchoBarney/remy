@@ -130,7 +130,7 @@ export class Turn {
   private resolveFinished!: (outcome: TurnOutcome) => void;
   private readonly byRequest = new Map<string, Approval>();
   private readonly details = new Map<string, Details>();
-  private readonly spoken = new Map<string, number>();
+  private readonly spoken = new Map<string, { readonly id: string; readonly text: string }>();
   private readonly stepped = new Set<string>();
   private readonly outputs = new Set<string>();
   private attemptId: OrchestrationV2Run["activeAttemptId"] | undefined;
@@ -251,11 +251,20 @@ export class Turn {
   }
 
   private onMessage(message: Message) {
-    if (message.role !== "assistant") return;
-    const sent = this.spoken.get(message.id) ?? 0;
-    if (message.text.length <= sent) return;
-    this.spoken.set(message.id, message.text.length);
-    this.send("turn.delta", { text: message.text.slice(sent) });
+    if (message.role === "assistant") this.speak(message.id, undefined, message.text, !message.streaming);
+  }
+
+  /**
+   * Passes on what a message has beyond what was already passed on. A finished one can differ from
+   * what was streamed, and one that Codex wrote anew ends empty: then its whole text goes again.
+   */
+  private speak(messageId: string, itemId: string | undefined, text: string, whole: boolean) {
+    const said = this.spoken.get(messageId) ?? { id: itemId ?? messageId, text: "" };
+    if (text === said.text) return;
+    if (text.startsWith(said.text)) this.send("turn.delta", { id: said.id, text: text.slice(said.text.length) });
+    else if (whole) this.send("turn.correction", { id: said.id, text });
+    else return;
+    this.spoken.set(messageId, { id: said.id, text });
   }
 
   private stepOnce(key: string, text: string) {
@@ -267,6 +276,10 @@ export class Turn {
 
   private onTurnItem(item: OrchestrationV2TurnItem) {
     switch (item.type) {
+      case "assistant_message":
+        // While Codex still writes, only this has the text; the message comes once it is whole.
+        if (item.textOmitted !== true) this.speak(item.messageId, item.id, item.text, !item.streaming);
+        return;
       case "reasoning":
         if (item.status === "completed") this.stepOnce(item.id, item.text);
         return;

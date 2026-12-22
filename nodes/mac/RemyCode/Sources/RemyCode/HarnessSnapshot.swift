@@ -143,6 +143,31 @@ struct HarnessThread: Sendable {
             + "…" + String(decoding: text.utf8.suffix(Self.stepLimit * 3 / 4), as: UTF8.self)
     }
 
+    /// Adds to the message this text belongs to, even when something came after it.
+    mutating func say(_ text: String, item: String?) {
+        guard let item else { return append(.assistant, text, continuing: true) }
+        if let i = message(item) {
+            steps[i].text.append(text)
+            shorten(i)
+        } else {
+            append(.assistant, text)
+            steps[steps.count - 1].item = item
+        }
+    }
+
+    /// What a message says in the end. An empty one was written anew under another id.
+    mutating func correct(_ item: String, _ text: String) {
+        guard let i = message(item) else { return }
+        guard !text.isEmpty else { return _ = steps.remove(at: i) }
+        steps[i].text = text
+        shorten(i)
+    }
+
+    /// A message is known by the same id while it streams and once it was read back.
+    private func message(_ item: String) -> Int? {
+        steps.lastIndex { $0.kind == .assistant && ($0.item == item || $0.id == item) }
+    }
+
     /// The helper's items as steps, command output joined to its command as it streams live.
     static func steps(_ items: [HarnessItem]) -> [HarnessStep] {
         var thread = HarnessThread(id: "", folderId: "", title: "", status: .completed, room: .max)
