@@ -41,8 +41,8 @@ const BOUGHT = "(?:purchase|charge|payment|transaction|transfer|withdrawal)";
 const FRAUD = new RegExp(String.raw`\b(?:did you (?:just )?(?:make|authori[sz]e|attempt|try to make)|do you recogni[sz]e) (?:this|these|a|an)\b[^\n]{0,40}\b${BOUGHT}|\bwe(?:['’]ve| have)? (?:just )?(?:paused|blocked|stopped|held|declined) (?:an?|some) (?:${ODD} )?${BOUGHT}s?\b|\bwe(?:['’]ve| have)? (?:just )?(?:noticed|detected|flagged|spotted) (?:an?|some) ${ODD} ${BOUGHT}s?\b|\b(?:an?|some) (?:${ODD} )?${BOUGHT}s?\b[^\n]{0,60}\b(?:was|were|has been|have been|is) (?:just )?(?:paused|blocked|stopped|held|flagged|on hold)\b`, "i");
 const LEAKED = new RegExp(String.raw`\b${LOST}\b[^\n]{0,40}\b(?:found in|exposed|leaked|detected in|committed to|pushed to|published)\b|\b(?:found|detected|exposed|leaked)\b[^\n]{0,20}\b${LOST}\b[^\n]{0,40}\b(?:repositor|repo\b|commit|public)`, "i");
 const TRIAL_ENDS = /\byour (?:[\w'’.-]+ ){0,5}trial (?:period )?(?:ends|is ending|will end|expires|is expiring|will expire)\b/i;
-const CHARGES = /\b(?:we['’]?ll|we will|you['’]?ll be|you will be|will be|automatically) (?:automatically )?(?:charged?|billed?)\b|\bunless you cancel\b|\bcancel (?:before|by)\b/i;
-const NOT_CHARGED = /\b(?:won['’]?t|will not|haven['’]?t|have not|not) (?:be |been )?(?:charged?|billed?)\b|\b(?:start|claim|begin|try|get) (?:your |a |my )?(?:\d+[- ]day )?free trial\b|\b(?:get|enjoy|try|claim) [^\n]{0,30}\bfree\b|\bfree for \d+\b|\bonly if\b|\bif you (?:choose|decide|want|upgrade)\b|\bno (?:payment method|card)\b/i;
+const CHARGES = /\b(?:we['’]?ll|we will|you['’]?ll be|you will be|will be|automatically) (?:automatically )?(?:charged?|billed?|renew(?:ed|s)?|convert(?:ed|s)?)\b|\bunless you cancel\b|(?<!\bno need to )\bcancel (?:before|by)\b/i;
+const NOT_CHARGED = /\b(?:won['’]?t|will not|haven['’]?t|have not|not) (?:be |been )?(?:charged?|billed?)\b|\b(?:start|claim|begin|try|get) (?:your |a |my )?(?:\d+[- ]day )?free trial\b|\b(?:get|enjoy|try|claim) [^\n]{0,30}\bfree\b|\bfree for \d+\b|\bonly if\b|\b(?:if|when|once) you (?:(?:choose|decide|want) to )?(?:upgrade|subscribe|continue|keep|switch)\b|\bno (?:payment method|card)\b/i;
 /** Words before a claim that make it a condition, a denial or advice: "if you notice a suspicious charge", "no keys were found", "how to keep keys from being exposed". */
 const HEDGED = /\b(?:if|when|once|after|whenever|no|not|never|without|how|why|avoid|prevent\w*|protect\w*|keep|stop|tips?)\b/i;
 const DENIED = /\b(?:not|never|no longer)\b|n['’]t\b/i;
@@ -53,7 +53,7 @@ const HARVEST = /\b(?:confirm|enter|provide|verify|re-?enter|have ready|reply|re
 /** Whether an email says `claim` as a fact: some sentence matches it with nothing before or inside the match that takes it back. */
 const states = (sentences: string[], claim: RegExp) => sentences.some((one) => {
   const found = claim.exec(one);
-  return found !== null && !HEDGED.test(one.slice(0, found.index)) && !DENIED.test(found[0]);
+  return found !== null && !HEDGED.test(one.slice(0, found.index)) && !DENIED.test(found[0]) && !/: ?0\b/.test(one);
 });
 
 /** Notices that cost him if he misses them, though they come worded like routine ones. */

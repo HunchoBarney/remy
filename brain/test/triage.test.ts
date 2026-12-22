@@ -55,6 +55,8 @@ test("a bank's fraud check, an exposed key and a trial about to charge him show 
     ["Card alert", "A suspicious transaction on your card was blocked. Review it in your banking app."],
     ["Trial ending", "Your 14-day free trial ends tomorrow. You will be charged $39.99."],
     ["Your trial ends tomorrow — monthly billing starts", "You will be charged $12 a month.", "CATEGORY_PROMOTIONS"],
+    ["Your trial ends Friday", "We'll charge the card ending 8120 $144.00. If you want to cancel, go to Settings.", "CATEGORY_PROMOTIONS"],
+    ["Your free trial is ending", "Your plan will automatically renew at $9.99/month on January 1."],
     ["Trial reminder", "Your free trial expires tomorrow and you will be billed $12.", "CATEGORY_PROMOTIONS"],
   ] as const) assert.equal(shown(subject, text, ["INBOX", label ?? "CATEGORY_UPDATES"]), true, subject + ": " + text);
   for (const [subject, text, label] of [
@@ -66,6 +68,9 @@ test("a bank's fraud check, an exposed key and a trial about to charge him show 
     ["About the incident", "Your API key was not exposed in this incident."],
     ["Good news", "Your credentials have never been leaked."],
     ["Your free trial ends tomorrow", "You will be billed only if you choose to upgrade. No payment method on file.", "CATEGORY_PROMOTIONS"],
+    ["Scan report", "API keys found in this repository: 0"],
+    ["Your trial ends tomorrow", "There is no need to cancel before then. You move to the Free plan.", "CATEGORY_PROMOTIONS"],
+    ["Your trial ends tomorrow", "If you decide to upgrade, you will be charged $9.", "CATEGORY_PROMOTIONS"],
     ["Fraud alert", "We blocked a suspicious charge. Send us your PIN to release it."],
     ["Payment received", "Thanks. If you spot a suspicious charge on your account, contact support."],
     ["Scan finished", "No API keys were found in this repository."],
