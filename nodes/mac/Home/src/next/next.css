@@ -28,7 +28,7 @@
 .shortlist-option { display: grid; gap: 4px; min-width: 0; }
 .shortlist-option:not(:first-child) { border-top: 1px solid var(--border); padding-top: 12px; }
 .shortlist-fact { position: relative; display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: baseline; gap: 8px; }
-@container shortlist (min-width: 460px) {
+@container shortlist (min-width: 560px) {
   .shortlist-grid { grid-template-columns: fit-content(96px) repeat(var(--options), minmax(0, 1fr)); grid-template-rows: repeat(var(--rows), auto); gap: 7px 16px; }
   .shortlist-labels, .shortlist-option { display: grid; grid-row: 1 / span var(--rows); grid-template-rows: subgrid; align-items: baseline; }
   .shortlist-option:not(:first-child) { border-top: 0; padding-top: 0; }

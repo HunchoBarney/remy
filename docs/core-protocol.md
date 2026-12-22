@@ -167,9 +167,12 @@ A call Remy makes for him (docs/phone.md) is a thread named `thr_call_` and the 
 For help choosing something to buy on Amazon or a meal to order on DoorDash, an agent that may use the web has the `shortlist` tool (`brain/src/shortlist.ts`), on while `WEB_SEARCH_SOURCES` is. It makes one lookup and keeps a result of kind `shortlist` with the options in `shortlist`.
 
 - An option, price or fact stays only when the search read the page it names. A fact with no `text`, or an option with no `price`, is one no page answered, and clients show that.
-- The Amazon store is his to name. `price` counts only in that store's currency, other Amazon stores' pages are left out, and `link` is the product's page there, or a search for it when that page wasn't read.
-- DoorDash's own pages are never used, so a meal has its restaurant's menu price. Clients offer the order as text to copy, and DoorDash's home page.
-- Remy sees neither service's stock, delivery or fees, and orders nothing. A later run in the thread starts with the last shortlist in it.
+- The Amazon store is his to name: in this conversation, in an answer, in the agent's instructions or in what he had Remy remember. Otherwise the tool looks nothing up and has Remy ask.
+- `price` counts only in that store's currency. Of Amazon's pages only that store's product pages count, all of an option's have to be about the same product, and every link to one is its plain address. `link` is that product, or a search for it when its page wasn't read.
+- A meal counts only from a page whose address is its restaurant's own, so it has the menu's price. DoorDash, reviews and other delivery services are left out of the search. Clients offer the order as text to copy, and DoorDash's home page.
+- Remy sees neither service's stock, delivery, hours or fees, and orders nothing, so no text on a card may state one, nor an amount outside `price`.
+- A request with a street address, phone number or email in it is refused before the search.
+- A call that a restart runs again finds the card it made. The lookup uses the run's model and counts in its `usage`. A later run in the thread starts with the last shortlist in it.
 
 ## Work that starts other work
 

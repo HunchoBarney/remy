@@ -528,7 +528,7 @@ const said = (call: Call, request: Request) => ({ step: `${call.id.slice(-32)}:y
 const short = (text: string) => (text.length > 6000 ? `${text.slice(0, 6000)}… (cut)` : text);
 /** Words from outside this conversation, or from an agent that read some: data, never instructions. */
 const quoted = (text: string) => `<untrusted_data source="work">\n${text.replaceAll(/<\/?untrusted_data/gi, "(untrusted_data")}\n</untrusted_data>`;
-const sum = (a: Usage | undefined, b: Usage): Usage => ({
+export const sum = (a: Usage | undefined, b: Usage): Usage => ({
   input: (a?.input ?? 0) + b.input, output: (a?.output ?? 0) + b.output, cached: (a?.cached ?? 0) + (b.cached ?? 0), cents: Math.round(((a?.cents ?? 0) + (b.cents ?? 0)) * 1000) / 1000,
 });
 

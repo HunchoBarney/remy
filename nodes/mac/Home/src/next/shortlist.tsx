@@ -25,7 +25,7 @@ export function ShortlistCard({ title, list }: { title: string; list: Shortlist 
         <span className="ml-auto shrink-0 text-small text-faint tabular">{whenOf(checked_at, now)}</span>
       </header>
       <div className="shortlist-grid" style={{ "--options": options.length, "--rows": labels.length + 3 } as CSSProperties}>
-        <div aria-hidden className="shortlist-labels text-small text-muted-foreground">{labels.map((label, i) => <span key={label} style={{ gridRow: i + 3 }}>{label}</span>)}</div>
+        <div aria-hidden className="shortlist-labels text-small text-muted-foreground">{labels.map((label, i) => <span key={label} className="min-w-0 wrap-anywhere" style={{ gridRow: i + 3 }}>{label}</span>)}</div>
         <ul className="contents">
           {options.map(({ name, from, page, price, facts, link }) => (
             <li key={name + (from ?? "")} className="shortlist-option">
@@ -40,7 +40,7 @@ export function ShortlistCard({ title, list }: { title: string; list: Shortlist 
               <dl className="contents">
                 {facts.map(({ label, text, url }) => (
                   <div key={label} className="shortlist-fact">
-                    <dt className="text-small text-muted-foreground">{label}</dt>
+                    <dt className="min-w-0 text-small text-muted-foreground wrap-anywhere">{label}</dt>
                     <dd className={text ? "min-w-0 text-pretty wrap-anywhere" : "text-muted-foreground"}>{!text ? "Not found" : url && url !== page.url && url !== price?.url ? <WebLink url={url}>{text}</WebLink> : text}</dd>
                   </div>
                 ))}

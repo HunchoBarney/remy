@@ -95,7 +95,7 @@ journey("with no store named he is asked which one, and his answer decides the l
 })
 
 journey("when no page backs a find there is no card, only Remy saying so", async (me, card) => {
-  assert.match((await me.ask("Find me a unicorn-horn charger")).text, /found nothing I can stand behind/)
+  assert.match((await me.ask("Find me a unicorn-horn charger on Amazon.ca")).text, /found nothing I can stand behind/)
   assert.equal(await card("unicorn-horn charger").count(), 0)
 })
 

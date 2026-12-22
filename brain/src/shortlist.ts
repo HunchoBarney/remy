@@ -1,9 +1,10 @@
 import { tool, type Tool } from "@openai/agents";
 import type OpenAI from "openai";
 import { object } from "./agent.ts";
-import type { Shortlist, ShortlistOption } from "./core-contract.ts";
+import type { Run, Shortlist, ShortlistOption } from "./core-contract.ts";
+import type { CoreStore } from "./core/store.ts";
 import { limitReply, MAX_OUTPUT_TOKENS } from "./keys.ts";
-import { MAX_SEARCHES, page, pagesOf, SEARCH_SOURCES_INCLUDE, site } from "./sources.ts";
+import { MAX_SEARCHES, page, pagesOf, SEARCH_SOURCES_INCLUDE } from "./sources.ts";
 import { untrusted } from "./untrusted.ts";
 
 /**
@@ -11,25 +12,100 @@ import { untrusted } from "./untrusted.ts";
  * what public pages say and he finishes there himself. As with an errand (errand.ts), a fact stays only with a page the search read.
  */
 
-/** Amazon's stores, with the country and currency each one sells in. */
-const STORES: Record<string, [country: string, currency: string]> = {
-  "amazon.com": ["US", "USD"], "amazon.ca": ["CA", "CAD"], "amazon.com.mx": ["MX", "MXN"], "amazon.com.br": ["BR", "BRL"],
-  "amazon.co.uk": ["GB", "GBP"], "amazon.ie": ["IE", "EUR"], "amazon.de": ["DE", "EUR"], "amazon.fr": ["FR", "EUR"], "amazon.it": ["IT", "EUR"],
-  "amazon.es": ["ES", "EUR"], "amazon.nl": ["NL", "EUR"], "amazon.com.be": ["BE", "EUR"], "amazon.se": ["SE", "SEK"], "amazon.pl": ["PL", "PLN"],
-  "amazon.com.tr": ["TR", "TRY"], "amazon.ae": ["AE", "AED"], "amazon.sa": ["SA", "SAR"], "amazon.eg": ["EG", "EGP"], "amazon.co.za": ["ZA", "ZAR"],
-  "amazon.in": ["IN", "INR"], "amazon.co.jp": ["JP", "JPY"], "amazon.sg": ["SG", "SGD"], "amazon.com.au": ["AU", "AUD"],
+/** Amazon's stores: the country and currency each one sells in, and what people call it. */
+const STORES: Record<string, [country: string, currency: string, called: string]> = {
+  "amazon.com": ["US", "USD", "usa|u\\.s\\.(?:a\\.)?|united states|america|american"], "amazon.ca": ["CA", "CAD", "canada|canadian"],
+  "amazon.com.mx": ["MX", "MXN", "mexico|mexican"], "amazon.com.br": ["BR", "BRL", "brazil|brazilian"],
+  "amazon.co.uk": ["GB", "GBP", "uk|u\\.k\\.|united kingdom|britain|british"], "amazon.ie": ["IE", "EUR", "ireland|irish"], "amazon.de": ["DE", "EUR", "germany|german"],
+  "amazon.fr": ["FR", "EUR", "france|french"], "amazon.it": ["IT", "EUR", "italy|italian"], "amazon.es": ["ES", "EUR", "spain|spanish"],
+  "amazon.nl": ["NL", "EUR", "netherlands|dutch"], "amazon.com.be": ["BE", "EUR", "belgium|belgian"], "amazon.se": ["SE", "SEK", "sweden|swedish"],
+  "amazon.pl": ["PL", "PLN", "poland|polish"], "amazon.com.tr": ["TR", "TRY", "turkey|turkish"], "amazon.ae": ["AE", "AED", "uae|emirates"],
+  "amazon.sa": ["SA", "SAR", "saudi arabia|saudi"], "amazon.eg": ["EG", "EGP", "egypt|egyptian"], "amazon.co.za": ["ZA", "ZAR", "south africa|south african"],
+  "amazon.in": ["IN", "INR", "india|indian"], "amazon.co.jp": ["JP", "JPY", "japan|japanese"], "amazon.sg": ["SG", "SGD", "singapore"], "amazon.com.au": ["AU", "AUD", "australia|australian"],
 };
 /** Where DoorDash delivers, with the currency of its menus. */
 const COUNTRIES: Record<string, string> = { US: "USD", CA: "CAD", AU: "AUD", NZ: "NZD" };
 
 const OPTIONS = 3;
 const LABELS = 5;
-/** Remy can't see stock, delivery or fees at either service, so nothing found elsewhere may stand in for them. */
-const UNSEEN = /\b(?:in stock|out of stock|availab\w*|deliver\w*|shipping|ships|open (?:now|until|till)|opening hours|(?:service|total) fees?|order total)\b/i;
+const CODES = [...new Set([...Object.values(STORES).map(([, currency]) => currency), ...Object.values(COUNTRIES)])].join("|");
+/**
+ * What no words on a card may say. Remy can't see stock, delivery, hours or fees at either service, and an amount belongs
+ * only in `price`, where its page and currency are checked.
+ */
+const CLAIMS = [
+  /\b(?:in|out of|low|limited|left in)\s+stock\b|\bsold out\b|\b(?:un)?availab\w*|\b\d+\s+left\b|\b(?:only|just)\s+\w+\s+left\b|\bfew left\b|\bback[- ]?order\w*/i,
+  /(?<!\bpower )\bdeliver(?:y|ies|ed)\b|\bdelivers?\s+(?:to|by|in|on|within|free|today|tomorrow)\b|\bshipping\b|\bships?\b|\barrives?\b|\b(?:same|next)[- ]day\b/i,
+  /\bopen(?:s|ing)?\s+(?:now|until|till|at|from|daily|late|hours)\b|\bcloses?\s+at\b/i,
+  /\p{Sc}|\d\s*(?:dollars?|bucks|euros?|cents?|rupees?|yen|pesos?|kr|zł)(?!\p{L})|\b(?:kr|rs)\.?\s?\d/iu,
+  new RegExp(`\\b(?:${CODES})\\s?\\d|\\d\\s?(?:${CODES})\\b`),
+  /\b(?:list|sale|retail|total)\s+(?:price|cost)\b|\b(?:price|cost|msrp|rrp|total)s?\b\D{0,12}\d+[.,]\d\d\b|\b(?:price|cost|msrp|rrp)s?\b\D{0,12}\d|\bfees?\b|\bsubtotal\b|\d\s?%\s+off\b|\bdiscount\w*|\bon sale\b|\bcoupons?\b/i,
+];
+const claims = (text: string) => CLAIMS.some((claim) => claim.test(text));
+/** A row that could only hold such a claim. */
+const unfit = (label: string) => claims(label) || /\b(?:price|cost|msrp|saving|deal)s?\b|^(?:(?:order|grand)\s+)?total$|^stock\b|^hours$/i.test(label);
+/** An address, a phone number or an email: nothing a search for a product or a meal needs. */
+const PRIVATE = [
+  /\S@\S/, /(?:\d[\s().-]*){10}/, /\b[a-z]\d[a-z]\s?\d[a-z]\d\b/i, /\b[A-Z]{2}\s+\d{5}\b/,
+  /\b\d+[a-z]?\s+(?:[\w.'’-]+\s+){1,3}(?:street|st|avenue|ave|road|rd|boulevard|blvd|lane|ln|crescent|cres|highway|hwy)\b/i,
+  /\b\d+[a-z]?\s+(?:[A-Z][a-z'’]+\s+){1,3}(?:Drive|Dr|Way|Place|Pl|Court|Ct)\b/,
+];
+const isPrivate = (text: string) => PRIVATE.some((kind) => kind.test(text));
+
 const clip = (value: unknown, max: number) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-const at = (url: string, host: string) => { const { hostname } = new URL(url); return hostname === host || hostname.endsWith(`.${host}`); };
-const isAmazon = (url: string) => /(?:^|\.)amazon\.[a-z.]+$/.test(new URL(url).hostname);
+const hostOf = (url: string) => new URL(url).hostname.replace(/\.+$/, "");
+const under = (host: string, domains: string[]) => domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+const AMAZON = /(?:^|\.)(?:amazon\.[a-z.]+|amzn\.[a-z]+|a\.co)$/;
+/** The product an Amazon page is about. */
+const productOf = (url: string) => /\/(?:dp|gp\/product|gp\/aw\/d|product-reviews)\/([A-Z0-9]{10})(?=\/|$)/i.exec(new URL(url).pathname)?.[1].toUpperCase();
+
+/** Kept out of a search for meals: DoorDash itself, and sites that say what others charge. */
+const NOT_MENUS = ["doordash.com", "order.online", "trycaviar.com", "ubereats.com", "grubhub.com", "seamless.com", "postmates.com", "skipthedishes.com", "menulog.com.au", "delivereasy.co.nz",
+  "yelp.com", "yelp.ca", "tripadvisor.com", "tripadvisor.ca", "opentable.com", "opentable.ca", "zomato.com", "eater.com", "timeout.com", "theinfatuation.com", "restaurantji.com", "sirved.com",
+  "allmenus.com", "menupix.com", "menuwithprice.com", "zmenu.com", "singleplatform.com", "foursquare.com", "facebook.com", "instagram.com", "tiktok.com", "youtube.com", "reddit.com"];
+/** Where restaurants keep their own menus under their own name in the path. */
+const MENU_HOSTS = ["toasttab.com", "clover.com"];
+const COMMON = new Set("and bakery bar best bistro bowl brew burger burgers cafe chicken chinese coffee cuisine curry dine diner dining dosa eatery eats fast food foods fresh garden good green grill healthy hot house indian italian japanese kitchen korean local mexican menu menus noodle noodles online order original pasta pizza pizzeria place pub ramen restaurant restaurants salad shop square street sushi taco tacos thai vegan vegetarian vietnamese"
+  .split(" "));
+const wordsOf = (text: string): string[] => text.normalize("NFD").replace(/[\p{M}'’]/gu, "").toLowerCase().match(/[\p{L}\d]+/gu) ?? [];
+
+/** Whether the page's own address says it is `restaurant`'s, so a review of a dish never passes for its menu. */
+function isMenuOf(restaurant: string, place: string, url: string): boolean {
+  const host = hostOf(url), near = new Set(wordsOf(place));
+  if (under(host, NOT_MENUS) || /blog|review|guide|foodie|critic|magazine/.test(host)) return false;
+  const words = wordsOf(restaurant).filter((word) => word !== "the"), name = words.join("");
+  const telling = (word: string) => word.length >= 4 && !COMMON.has(word) && !near.has(word);
+  const first = words.find(telling);
+  const hosted = under(host, MENU_HOSTS);
+  const parts = hosted ? [wordsOf(new URL(url).pathname).join("")] : host.split(".").slice(0, -1).map((part) => part.replaceAll("-", ""));
+  return parts.some((part) => part === name || (telling(name) && part.includes(name)) || (first !== undefined && part.includes(first)) || (!hosted && telling(part) && name.includes(part)));
+}
+
+/** What he wrote, said or answered in this run's conversation, and in the ones it helps. Never what an agent wrote. */
+export function hisWords(store: CoreStore, run: Run): string[] {
+  const words: string[] = [];
+  for (let at: Run | undefined = run; at; at = at.parent ? store.get("run", at.parent) : undefined) {
+    for (let before: number | undefined, more = true; more;) {
+      const page = store.events(at.thread, { before, limit: 200 });
+      words.push(...page.events.flatMap(({ body }) => (body.type === "message" && body.from === "me" ? [body.text] : [])));
+      more = page.more;
+      before = page.events[0]?.seq;
+    }
+    for (const { questions, answers } of store.all("request", { thread: at.thread, state: ["answered"] })) {
+      for (const { id, text } of questions ?? []) for (const answer of answers?.[id] ?? []) words.push(/amazon/i.test(text) ? `Amazon ${answer.replace(/\bus\b/gi, "US")}` : answer);
+    }
+  }
+  return words;
+}
+
+/** Whether one of `said`, his own words, names `store`: by its address, or as "Amazon Canada". */
+export function namesStore(store: string, said: string[]): boolean {
+  const [, , called] = STORES[store];
+  const address = new RegExp(`(?<![\\w.-])(?:www\\.)?${store.replaceAll(".", "\\.")}(?![\\w-]|\\.\\w)`, "i");
+  const name = new RegExp(`\\bamazon(?:['’]s)?[\\s,:(-]+(?:(?:the|in)\\s+)?(?:${called})(?!\\w)|(?<!\\w)(?:${called})\\s+amazon\\b`, "i");
+  return said.map((text) => text.replace(/\s+dot\s+/gi, ".").replace(/\bUS\b/g, "usa")).some((text) => address.test(text) || name.test(text));
+}
 
 export interface Wanted {
   service: Shortlist["service"];
@@ -43,6 +119,8 @@ export interface Wanted {
   count: number;
 }
 
+const NO_STORE = "Which Amazon store he shops at isn't known, and it decides the price and the link. He has to name it himself, so ask him with ask_him, such as amazon.com, amazon.ca or amazon.co.uk.";
+
 /** What to look for, or what Remy has to find out first. */
 export function wanted(args: Record<string, unknown>): Wanted | { missing: string } {
   const want = clip(args.want, 160);
@@ -50,17 +128,19 @@ export function wanted(args: Record<string, unknown>): Wanted | { missing: strin
   const max = Number(args.max_price);
   const shared = {
     want, ...(max > 0 && Number.isFinite(max) ? { max } : {}), count: Math.min(OPTIONS, Math.max(1, Math.round(Number(args.options)) || OPTIONS)),
-    must: [...new Set((Array.isArray(args.must) ? args.must : []).map((one) => clip(one, 40)).filter((one) => one && !UNSEEN.test(one)))].slice(0, LABELS - 1),
+    must: [...new Set((Array.isArray(args.must) ? args.must : []).map((one) => clip(one, 40)).filter((one) => one && !unfit(one)))].slice(0, LABELS - 1),
   };
+  if ([want, ...shared.must].some(isPrivate)) return { missing: "want or must has an address, phone number or email in it. Call again without it." };
   if (args.service === "amazon") {
     const store = clip(args.store, 40).toLowerCase().replace(/^(?:https:\/\/)?(?:www\.)?/, "").replace(/\/.*$/, "");
-    if (!Object.hasOwn(STORES, store)) return { missing: "Which Amazon store he shops at isn't known, and it decides the price and the link. Ask him with ask_him, such as amazon.com, amazon.ca or amazon.co.uk." };
+    if (!Object.hasOwn(STORES, store)) return { missing: NO_STORE };
     const [country, currency] = STORES[store];
     return { ...shared, service: "amazon", store, country, currency };
   }
   if (args.service !== "doordash") return { missing: "service is amazon or doordash." };
   const place = clip(args.place, 80), country = String(args.country ?? "");
   if (!place || !Object.hasOwn(COUNTRIES, country)) return { missing: "Where he wants the meal isn't known. Ask him with ask_him for the neighbourhood or city, and its country if that isn't clear. DoorDash is in the US, Canada, Australia and New Zealand." };
+  if (/\d/.test(place) || isPrivate(place)) return { missing: "place has an address in it. Call again with only the neighbourhood or city." };
   return { ...shared, service: "doordash", place, country, currency: COUNTRIES[country] };
 }
 
@@ -81,15 +161,15 @@ function parse(reply: string): Found | undefined {
   } catch {}
 }
 
-function guide({ service, store, place, currency, max, must, count }: Wanted, today: string): string {
+function guide({ service, store, currency, max, must, count }: Wanted, today: string): string {
   const amazon = service === "amazon";
   return [
-    `Today is ${today}. Find up to ${count + 1} ${amazon ? `products he could buy on ${store}` : `meals from different restaurants in or near ${JSON.stringify(place)}, on their public menus`}, best first, that fit what he wants, given as data. Search the web first.`,
-    amazon ? `Use pages of ${store} when the search has them, and otherwise the maker's or a reviewer's page. Never use another Amazon store. name is the brand and model, enough to find exactly that one in a search. from is empty.`
-      : "Use the restaurant's own site or its public menu. Never use doordash.com. name is the dish as the menu words it, and from is the restaurant.",
+    `Today is ${today}. Find up to ${count + 1} ${amazon ? `products he could buy on ${store}` : `meals from different restaurants in or near the place he gives, on their public menus`}, best first, that fit what he wants, given as data. Search the web first.`,
+    amazon ? `Use product pages of ${store} when the search has them, and otherwise the maker's or a reviewer's page. Never use another Amazon store. name is the brand and model, enough to find exactly that one in a search. from is empty.`
+      : "Use only the restaurant's own site or its own public menu, never a review, a list or a delivery service. name is the dish as the menu words it, and from is the restaurant.",
     `price is the number the page shows for exactly that one, and price_url is that page. currency is its three-letter code, and only ${currency} counts here. price is null when no page shows it, or shows only a range or "from".`,
     max === undefined ? "" : `He wants to pay at most ${max} ${currency} for one. Leave out what costs more.`,
-    `labels are up to ${LABELS} things worth comparing, one to three words each, the same for every option${must.length ? `. These come first, word for word: ${JSON.stringify(must)}` : ""}. Choose ones where the options differ in a way that matters for this. Never price, stock, delivery, fees or opening hours.`,
+    `labels are up to ${LABELS} things worth comparing, one to three words each, the same for every option${must.length ? `. The ones in must come first, word for word` : ""}. Choose ones where the options differ in a way that matters for this. Never price, stock, delivery, fees or opening hours, and no amount of money in any text.`,
     "facts has one entry for each label a page answers: its text in at most 8 words, only from what that page says about exactly that option, and that page's url. Leave a fact out when no page says it. Never infer one: a dish is vegetarian, or free of something, only when the menu says so.",
     "Leave out an option that a page shows doesn't fit.",
     "Copy each url exactly from this search's results, an opened page or a citation, with its path and query unchanged. Never write one from memory. Without a page for an option, leave it out. No options is a good answer when the pages don't show any.",
@@ -97,40 +177,64 @@ function guide({ service, store, place, currency, max, must, count }: Wanted, to
   ].filter(Boolean).join("\n");
 }
 
-/** One model call with web search. Undefined when no page it read backs an option. Throws when the answer was cut short. */
-export async function shortlist(client: OpenAI, model: string, wanted: Wanted, now: number, timeZone: string, signal?: AbortSignal): Promise<Shortlist | undefined> {
+/**
+ * One model call with web search. Undefined when no page it read backs an option. Throws when the answer was cut short.
+ * `spent` hears of the reply first, since it cost the same whatever it found.
+ */
+export async function shortlist(client: OpenAI, model: string, wanted: Wanted, now: number, timeZone: string, signal?: AbortSignal, spent?: (reply: OpenAI.Responses.Response) => void): Promise<Shortlist | undefined> {
   const { service, store, place, country, currency, max, must, count } = wanted;
-  const reply = await client.responses.create({
+  const reply: OpenAI.Responses.Response = await client.responses.create({
     model, reasoning: { effort: "low" }, max_output_tokens: MAX_OUTPUT_TOKENS, max_tool_calls: MAX_SEARCHES, include: [SEARCH_SOURCES_INCLUDE],
-    tools: [{ type: "web_search", search_context_size: "medium", user_location: { type: "approximate", country } }],
+    tools: [{ type: "web_search", search_context_size: "medium", user_location: { type: "approximate", country },
+      filters: { blocked_domains: store ? [...Object.keys(STORES).filter((one) => one !== store), "amzn.to", "a.co"] : NOT_MENUS } }],
     instructions: guide(wanted, new Intl.DateTimeFormat("en-US", { timeZone, dateStyle: "full" }).format(now)),
     input: [{ role: "user", content: untrusted("request", JSON.stringify({ want: wanted.want, must, ...(place ? { place } : {}) })) }],
     text: { format: FORMAT },
   } as any, { signal });
+  spent?.(reply);
   const found = parse(reply.output_text);
   const output = Array.isArray(reply.output) ? reply.output : [];
   const { cited, searched } = pagesOf(output, true);
-  const read = new Set([...cited, ...searched]);
-  const seen = (url: unknown) => {
-    const address = page(url, true);
-    return address && read.has(address) && !at(address, "doordash.com") && !(isAmazon(address) && !(store && at(address, store))) ? { url: address, site: site(address) } : undefined;
+  /** Amazon's product pages by their plain address: what follows it is who sent him, not what the page is. Undefined for its other pages and stores. */
+  const plain = (url: string) => {
+    if (!AMAZON.test(hostOf(url))) return { url };
+    const product = store && under(hostOf(url), [store]) ? productOf(url) : undefined;
+    return product ? { url: `https://www.${store}/dp/${product}`, product } : undefined;
+  };
+  const read = new Set([...cited, ...searched].flatMap((url) => plain(url)?.url ?? []));
+  const seen = (url: unknown, from: string) => {
+    const address = page(url, true), known = address ? plain(address) : undefined;
+    return known && read.has(known.url) && (service === "amazon" || isMenuOf(from, place!, known.url)) ? { ...known, site: hostOf(known.url).replace(/^www\./, "") } : undefined;
   };
   const labels = [...must];
   for (const label of (found?.labels ?? []).map((one) => clip(one, 24))) {
-    if (label && !/^price\b/i.test(label) && !UNSEEN.test(label) && labels.length < LABELS && !labels.some((kept) => same(kept, label))) labels.push(label);
+    if (label && !unfit(label) && labels.length < LABELS && !labels.some((kept) => same(kept, label))) labels.push(label);
   }
   const options: ShortlistOption[] = [];
   for (const one of found?.options ?? []) {
-    const name = clip(one.name, 120), from = clip(one.from, 80), source = seen(one.url), shown = seen(one.price_url);
-    if (!name || !source || (service === "doordash" && !from) || options.some((kept) => same(kept.name, name) && same(kept.from ?? "", service === "doordash" ? from : ""))) continue;
-    const price = shown && typeof one.price === "number" && one.price > 0 && one.currency === currency ? { amount: one.price, ...shown } : undefined;
+    const name = clip(one.name, 120), from = service === "doordash" ? clip(one.from, 80) : "";
+    if (!name || claims(name) || claims(from) || (service === "doordash" && !from)) continue;
+    let product: string | undefined;
+    /** A read page about this option. On Amazon every page has to be about the same product as the first. */
+    const about = (url: unknown) => {
+      const known = seen(url, from);
+      if (!known || (product && known.product && known.product !== product)) return undefined;
+      product ??= known.product;
+      return { url: known.url, site: known.site };
+    };
+    const source = about(one.url);
+    if (!source) continue;
+    const shown = typeof one.price === "number" && one.price > 0 && one.currency === currency ? about(one.price_url) : undefined;
+    const price = shown ? { amount: one.price!, ...shown } : undefined;
     if (price && max !== undefined && price.amount > max) continue;
     const facts = labels.map((label) => {
       const fact = one.facts.find((fact) => same(clip(fact?.label, 40), label));
-      const said = clip(fact?.text, 80), page = seen(fact?.url);
-      return said && page && !UNSEEN.test(said) ? { label, text: said, url: page.url } : { label };
+      const said = clip(fact?.text, 80), page = said && !claims(said) ? about(fact?.url) : undefined;
+      return page ? { label, text: said, url: page.url } : { label };
     });
-    options.push({ name, ...(service === "doordash" ? { from } : { link: linkTo(name, store!, [...(price ? [price.url] : []), source.url]) }), page: source, ...(price ? { price } : {}), facts });
+    const link: ShortlistOption["link"] = !store ? undefined : product ? { url: `https://www.${store}/dp/${product}`, kind: "product" } : { url: `https://www.${store}/s?${new URLSearchParams({ k: name })}`, kind: "search" };
+    if (options.some((kept) => (link?.kind === "product" && kept.link?.url === link.url) || (same(kept.name, name) && same(kept.from ?? "", from)))) continue;
+    options.push({ name, ...(link ? { link } : { from }), page: source, ...(price ? { price } : {}), facts });
   }
   // With a budget, one whose price is known to fit comes before one that may not.
   if (max !== undefined) options.sort((a, b) => Number(!a.price) - Number(!b.price));
@@ -140,14 +244,17 @@ export async function shortlist(client: OpenAI, model: string, wanted: Wanted, n
   return options.length ? { service, ...(store ? { store } : {}), ...(place ? { place } : {}), currency, options: options.slice(0, count), checked_at: now } : undefined;
 }
 
-/** An ordinary Amazon address, with nothing in it but the product or what to search for. */
-function linkTo(name: string, store: string, pages: string[]): ShortlistOption["link"] {
-  const [id] = pages.flatMap((url) => (at(url, store) ? /\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?=[/?]|$)/.exec(url)?.[1] ?? [] : []));
-  return id ? { url: `https://www.${store}/dp/${id}`, kind: "product" } : { url: `https://www.${store}/s?${new URLSearchParams({ k: name })}`, kind: "search" };
+export interface ShortlistHome {
+  look(wanted: Wanted): Promise<Shortlist | undefined>;
+  /** Puts it in his conversation as a card. */
+  keep(title: string, found: Shortlist): void;
+  /** The card this same call already made, when a restart runs it again. */
+  made(): Shortlist | undefined;
+  /** What he said himself, here or before, that may name the store he uses. */
+  said(): Promise<string[]>;
 }
 
-/** `keep` puts it in his conversation as a card. */
-export function shortlistTool(look: (wanted: Wanted) => Promise<Shortlist | undefined>, keep: (title: string, found: Shortlist) => void): Tool {
+export function shortlistTool({ look, keep, made, said }: ShortlistHome): Tool {
   return tool({
     name: "shortlist",
     description: "Compare up to three things he could buy on Amazon, or meals he could order on DoorDash, from public web pages, on a card in this conversation. Use it, not web_search, when he wants help choosing one of those. "
@@ -160,7 +267,7 @@ export function shortlistTool(look: (wanted: Wanted) => Promise<Shortlist | unde
       must: { type: "array", items: { type: "string" }, maxItems: LABELS - 1, description: "What it has to be, one to three words each, such as Vegetarian or USB-C. Not the price." },
       max_price: { type: "number", description: "The most he wants to pay for one, if he said." },
       options: { type: "integer", minimum: 1, maximum: OPTIONS, description: "How many he asked for, if he said." },
-      store: { type: "string", enum: Object.keys(STORES), description: "Amazon: the store he named or is known to use. Never guess it from where he is." },
+      store: { type: "string", enum: Object.keys(STORES), description: "Amazon: the store he named himself. Never guess it, not even from where he is." },
       place: { type: "string", description: "DoorDash: the neighbourhood or city he gave, never a street address." },
       country: { type: "string", enum: Object.keys(COUNTRIES), description: "DoorDash: the country that place is in." },
     }, ["service", "want"]),
@@ -168,10 +275,12 @@ export function shortlistTool(look: (wanted: Wanted) => Promise<Shortlist | unde
     execute: async (args: any) => {
       const asked = wanted(args ?? {});
       if ("missing" in asked) return asked.missing;
-      const found = await look(asked).catch((error: unknown) => ({ failed: limitReply(error) ?? "The search didn't finish." }));
+      const before = made();
+      if (!before && asked.store && !namesStore(asked.store, await said())) return NO_STORE;
+      const found = before ?? await look(asked).catch((error: unknown) => ({ failed: limitReply(error) ?? "The search didn't finish." }));
       if (found && "failed" in found) return `Failed: ${found.failed} There is no card.`;
       if (!found) return "No page this search read backs an option, so there is no card. Tell him you found nothing you can stand behind, and name nothing from memory. Offer one way to widen it.";
-      keep(asked.want, found);
+      if (!before) keep(asked.want, found);
       return `He sees this on the card now. A fact without text is one no page said, and an option without a price has none he can count on.\n${untrusted("web", JSON.stringify(found))}${found.options.length < asked.count ? `\nOnly ${found.options.length} of ${asked.count} could be backed by a page.` : ""}`;
     },
   });

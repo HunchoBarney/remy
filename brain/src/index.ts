@@ -22,7 +22,8 @@ import { type Catchup, catchup } from "./catchup.ts";
 import { type Errand, type ErrandTask, errand, taskNote, taskRequest } from "./errand.ts";
 import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
-import { body as agentBody, type Home as AgentHome } from "./core/body.ts";
+import { sum } from "./core/agents.ts";
+import { body as agentBody, type Home as AgentHome, usageOf } from "./core/body.ts";
 import { Core, CORE, CORE_ALERTS, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
 import { drops, type Heard, said, stopsOnce, takes, type Talk, watches } from "./core/said.ts";
@@ -72,7 +73,7 @@ import { type Admit, caps, type CallRefusal, INGEST_CENTS_PER_CHAR, landed, type
 import { isPlan, LIGHT_MODEL, NOTICE_PERCENT, type Plan, SPOKEN_ALERTS_PER_DAY, TASK_STEPS } from "./plans.ts";
 import { itemText, type Memory, mentionsForgotten, saved, SECRETS, SqlMemory } from "./memory.ts";
 import { SupermemoryMemory } from "./supermemory.ts";
-import { shortlist, shortlistTool } from "./shortlist.ts";
+import { hisWords, shortlist, shortlistTool } from "./shortlist.ts";
 import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { appsTool } from "./tools/apps.ts";
 import { askHimTool } from "./tools/ask-him.ts";
@@ -4607,13 +4608,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           ...(apps ? [appsTool(apps, turn, undefined)] : []),
           ...(mail ? [mail] : []),
           ...this.agentCalls(job, turn),
-          ...(may(agent, "web") && this.env.WEB_SEARCH_SOURCES === "on" ? [shortlistTool(
-            async (wanted) => shortlist(await client(job, () => {}), this.env.MODEL, wanted, Date.now(), timeZone, turn.abort.signal),
-            (title, found) => void this.core().change((work) => {
-              const { id: run, thread } = work.going(job.run.id);
-              const result = work.store.add("result", { id: `res_${crypto.randomUUID()}`, kind: "shortlist", title, shortlist: found, run, thread });
-              work.store.append(thread, { type: "result", result: result.id }, run);
-            }))] : []),
+          ...(may(agent, "web") && this.env.WEB_SEARCH_SOURCES === "on" ? [this.shortlistFor(job, turn, home, timeZone, () => client(job, () => {}))] : []),
           ...workTools(this.core(), job, ask),
         ];
       },
@@ -4685,6 +4680,25 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     this.calendar.invalidate(app);
     await this.feedChanged(home);
     await Promise.all(this.ctx.getWebSockets().filter((ws) => this.reachable(ws)).map((ws) => this.changed(ws, home, timeZone, undefined, ["calendar"])));
+  }
+
+  private shortlistFor(job: Parameters<AgentHome["client"]>[0], turn: Turn, home: string | undefined, timeZone: string, client: () => Promise<OpenAI>): Tool {
+    const { run, agent } = job;
+    const model = job.model ?? this.env.MODEL;
+    const id = `res_${run.id}_${turn.callId}`;
+    return shortlistTool({
+      look: async (wanted) => shortlist(await client(), model, wanted, Date.now(), timeZone, turn.abort.signal, (reply) => void this.core().change(({ store }) => {
+        const now = store.get("run", run.id);
+        if (now) store.set("run", now, { usage: sum(now.usage, usageOf(model, reply)) });
+      })),
+      keep: (title, found) => void this.core().change((work) => {
+        const { thread } = work.going(run.id);
+        work.store.add("result", { id, kind: "shortlist", title, shortlist: found, run: run.id, thread });
+        work.store.append(thread, { type: "result", result: id }, run.id);
+      }),
+      made: () => this.core().store.get("result", id)?.shortlist,
+      said: async () => [agent.instructions, ...hisWords(this.core().store, run), ...(may(agent, "memory") ? (await this.memoryFor(home).recall("Amazon store", 40)).filter((fact) => !fact.fromNote).map(({ text }) => text) : [])],
+    });
   }
 
   /** Remy's phone, for work Remy itself does and he can see: not a bot's, a schedule's, a helper's or read-only work. */
