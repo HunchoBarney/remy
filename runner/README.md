@@ -70,8 +70,10 @@ What the Brain has to do, as `test/brain.ts` does in memory:
 `sandbox/` holds one image and a compose file for a cloud machine, or for a computer of his with Docker. One sandbox serves one person and runs many agents.
 
 ```sh
-docker build -t remy-runner -f sandbox/Dockerfile --build-context codex=<unpacked Codex package> .
+docker build -t remy-runner -f sandbox/Dockerfile .
 ```
+
+It downloads the Codex release Remy pins. `--build-context codex=<folder>` uses an unpacked package instead.
 
 There are two containers, and the runner's has no network except to the other:
 
@@ -93,6 +95,27 @@ On a host with its own egress control, such as Cloudflare Containers, the gatewa
 
 Measured on 4 vCPU with a stand-in model that takes 1.5 s a step, 10 steps and one test run each: ready in about 1 s, first command after about 2 s, and 16 agents at once peaked at 259 MB of memory and finished in 18.6 s, against 16.9 s for one. Real builds and tests cost far more than the agents do.
 
+## Setting up a Windows PC
+
+`pc/` is a setup he can run by himself, from a zip:
+
+```sh
+git archive --format=zip --prefix="Remy for this PC/" -o remy-pc.zip HEAD:runner src sandbox pc package.json
+```
+
+He needs Docker Desktop, a code from Remy, and his ChatGPT sign-in. "Set up this PC.cmd" then goes through six steps:
+
+1. **Docker.** Starts it if it isn't running, and says what to do if it is missing, old or set to Windows containers.
+2. **The container.** Copies the runner to `%LOCALAPPDATA%\Remy\Runner` and builds it there. It may use three quarters of Docker's memory, and all but two of its processors.
+3. **Is it safe here?** Tries what a run mustn't be able to do. On a PC that fails this, nothing is signed in.
+4. **Remy.** Asks for the code.
+5. **Codex.** Signs in with OpenAI's own device code, so the sign-in goes straight to Codex and stays in its container.
+6. **Start and check.**
+
+Run again, it repairs or updates and asks only for what is missing. "Check Remy.cmd" says what works. "Remove Remy from this PC.cmd" stops it and deletes the sign-ins, but keeps the working copies.
+
+It has run on Linux with real Docker, and on Windows with a stand-in for Docker. It hasn't run on Docker Desktop for Windows yet.
+
 ## Limits
 
 - On Linux a stop finds processes that left the run's process group. On macOS and Windows it can't, so a program that detaches itself there can outlive a stop unseen. Run it in a Linux container on those computers.
@@ -112,3 +135,5 @@ The tests use a real WebSocket, real Git repositories and real processes, with a
 With `REMY_IMAGE` set to the built image, `test/sandbox.test.ts` runs a whole job in the real sandbox, cuts its network, kills its container, stops it, and has an agent try to reach what isn't its own.
 
 `test/core.test.ts` runs the runner against the Brain's real core (`brain/src/core`) with SQLite in memory. It is skipped where that folder isn't there; `REMY_BRAIN` can name another copy of `brain/`.
+
+`test/pc.test.ts` runs the PC's setup in PowerShell with a stand-in for Docker, and with `REMY_IMAGE` set on real Docker too.

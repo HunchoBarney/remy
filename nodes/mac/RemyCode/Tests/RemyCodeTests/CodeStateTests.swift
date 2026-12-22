@@ -42,3 +42,19 @@ private func task() -> CodeThread {
     thread.ingest(.approval(.init(id: "2", command: nil, changes: "+++ ../outside", cwd: "/copy", reason: nil)))
     #expect(thread.approval?.detail.hasPrefix("Allow this patch once. It will write outside the sandbox.") == true)
 }
+
+@Test func eachMessageKeepsItsOwnWordsWhateverComesBetween() {
+    #expect(CodeHelper.event("turn.delta", .object(["id": .string("a"), "text": .string("Hi")])) == .delta("Hi", item: "a"))
+    #expect(CodeHelper.event("turn.correction", .object(["id": .string("a"), "text": .string("")])) == .correction(item: "a", text: ""))
+    var thread = task()
+    thread.ingest(.delta("The value", item: "draft"))
+    thread.ingest(.step("Checking"))
+    thread.ingest(.delta("The value is 42", item: "answer"))
+    thread.ingest(.delta(" is 4", item: "draft"))
+    #expect(thread.steps.map(\.text) == ["The value is 4", "Checking", "The value is 42"])
+    thread.ingest(.correction(item: "draft", text: "The value was 4"))
+    thread.ingest(.correction(item: "unknown", text: "lost"))
+    #expect(thread.steps.map(\.text) == ["The value was 4", "Checking", "The value is 42"])
+    thread.ingest(.correction(item: "draft", text: ""))
+    #expect(thread.steps.map(\.text) == ["Checking", "The value is 42"])
+}
