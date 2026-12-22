@@ -84,7 +84,7 @@ export type Detail = Pick<FeedItem, "thread" | "files" | "history">;
 /** A feed item as the home keeps it: with the native ids an action needs, which never go to the node. */
 export interface Kept extends FeedItem { ref?: Record<string, string>; gmailAccount?: string; gmailMulti?: true; outlookAccount?: string; outlookMulti?: true }
 
-type AppRead = Kept[] | { items: Kept[]; incomplete?: true; failed?: true; checked_at?: number; good_at?: number; recentOnly?: true; mail?: IncomingMail[]; mailSent?: Record<string, number>; mailAnswered?: Record<string, number>; scanned?: number };
+type AppRead = Kept[] | { items: Kept[]; incomplete?: true; capped?: true; failed?: true; checked_at?: number; good_at?: number; recentOnly?: true; mail?: IncomingMail[]; mailSent?: Record<string, number>; mailAnswered?: Record<string, number>; scanned?: number };
 const readItems = (read: AppRead) => Array.isArray(read) ? read : read.items;
 const wholeRead = (read: AppRead | undefined, app: string): read is AppRead => {
   const items = Array.isArray(read) ? read : read?.items;
@@ -959,6 +959,7 @@ export class Feed {
       complete: scans.length > 0 && scans.every(({ app }) => completeApps.has(app)),
       completeApps,
       incomplete: scans.some(({ app, scan }) => scan && !completeApps.has(app)),
+      capped: scans.some(({ scan }) => scan?.value.capped) && scans.every(({ scan }) => scan && (!scan.value.incomplete || scan.value.capped)),
       answered: new Set(scans.flatMap(({ scan }) => Object.keys(scan?.value.mailAnswered ?? {}))),
       read: scans.reduce((sum, { scan }) => sum + (scan?.value.scanned ?? 0), 0),
     };
@@ -981,7 +982,7 @@ export class Feed {
       const reading = scanHomeMail(account.run, now, { deadline, recentOnly, cancel: authorization?.cancel, progress: (read) => authorization?.progress?.(account.key, read) }).then(async (scan) => {
         if (authorization && (authorization.cancel.aborted || !await authorization.current() || authorization.cancel.aborted)) return true;
         if (!current(`gmail:${account.key}:`) || account.allowed?.() === false) return true;
-        const { messages, pages, requests, read, partial, ms } = scan;
+        const { messages, pages, requests, read, partial, capped, ms } = scan;
         const sent = gmailSentTimes(messages);
         const older = partial || recentOnly ? this.cachedMailScan(account.key)?.value : undefined;
         const cutoff = now - MAIL_HISTORY_DAYS * DAY;
@@ -1008,7 +1009,7 @@ export class Feed {
           }
         }
         this.keepCache("gmail", key, this.now(), { items: [], mail, scanned: read, mailSent: Object.fromEntries(sent), mailAnswered: Object.fromEntries(answered),
-          ...(partial ? { incomplete: true as const } : {}), ...(recentOnly ? { recentOnly: true as const } : {}) });
+          ...(partial ? { incomplete: true as const } : {}), ...(capped ? { capped: true as const } : {}), ...(recentOnly ? { recentOnly: true as const } : {}) });
         console.log(JSON.stringify({ event: "home_mail_scan", days: 14, pages, requests, read, candidates: mail.length, partial, ms }));
         return partial;
       }).catch((error) => {
