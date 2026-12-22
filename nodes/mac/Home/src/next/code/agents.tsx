@@ -2,7 +2,7 @@ import { Check, CircleAlert, FileDiff, MessageSquarePlus, Square } from "lucide-
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
-import { live, type Thread } from "@/work/model"
+import { live, type Spent, type Thread } from "@/work/model"
 import { useWork } from "@/work/store"
 import { agentOf, Face, Since, stateWords } from "../bits"
 import { projectChoice } from "../nav"
@@ -23,17 +23,25 @@ export function Results({ thread: t, inspect }: { thread: Thread; inspect: Inspe
   </>
 }
 
-export function Usage({ threads }: { threads: Thread[] }) {
-  const measured = threads.filter((t) => t.tokens !== undefined).length
-  const tokens = threads.reduce((n, t) => n + (t.tokens ?? 0), 0)
-  return <span className="text-small text-muted-foreground tabular" title="Input and output from the latest run shown per task">
-    {measured ? <>{threads.length > 1 ? "Latest reports" : "Latest report"} · <span>{tokens.toLocaleString()} tokens</span>{threads.length > 1 && ` · ${measured} of ${threads.length} tasks`}</> : "Tokens unavailable"}
-  </span>
+const NOTE = "Input and output tokens reported by every run so far, cached input included. A run that reported nothing isn’t in it."
+
+/** What tasks used over all their runs. `of`: a total of the tasks on screen, which says how many those are. */
+export function Usage({ threads, of, name }: { threads: Thread[]; of?: "shown"; name?: string }) {
+  const known = threads.flatMap((t) => t.spent ?? [])
+  const sum = (key: keyof Spent) => known.reduce((n, spent) => n + spent[key], 0)
+  const runs = sum("runs"), reported = sum("reported"), counting = known.length < threads.length
+  if (!runs && !counting) return null
+  const parts = counting ? ["Counting tokens"] : !reported ? ["Tokens unavailable"] : [
+    sum("tokens").toLocaleString() + " tokens",
+    ...(of ? [`${threads.length} ${threads.length === 1 ? "task" : "tasks"} shown`] : []),
+    ...(reported < runs ? [`${reported} of ${runs} runs reported`] : !of && runs > 1 ? [runs + " runs"] : []),
+  ]
+  return <span className="text-small text-muted-foreground tabular" title={NOTE}>{[...(name ? [name] : []), ...parts].join(" · ")}</span>
 }
 
 type Controls = { route: Route; inspect: Inspect; message: (thread: Thread) => void }
 
-function Node({ thread: t, group, controls }: { thread: Thread; group: boolean; controls: Controls }) {
+function Node({ thread: t, team, group, controls }: { thread: Thread; team: Thread[]; group: boolean; controls: Controls }) {
   const work = useWork()
   const stop = useStopThread()
   const [confirm, setConfirm] = useState(false)
@@ -62,6 +70,7 @@ function Node({ thread: t, group, controls }: { thread: Thread; group: boolean; 
         <Usage threads={[t]} />
         {t.runner && <span className="truncate">{t.runner}</span>}
       </div>
+      {team.length > 0 && <Usage threads={[t, ...team]} of="shown" name="With helpers" />}
       {(active || group || t.diff || t.added !== undefined || t.pull) && <div className="mt-2 -mx-1.5 flex flex-wrap items-center">
         {confirm ? <>
           <span className="ml-1.5 flex-1 text-small">Stop this task and all work it started?</span>
@@ -82,8 +91,8 @@ function Node({ thread: t, group, controls }: { thread: Thread; group: boolean; 
   )
 }
 
-export function Agents({ threads, controls, all }: { threads: Thread[]; controls: Controls; all: boolean }) {
-  const work = useWork()
+/** Who works for whom. `team`: all the work a task started, and what that started. */
+export function family(threads: Thread[]) {
   const byId = new Map(threads.map((t) => [t.id, t]))
   const parent = (t: Thread) => t.parent && !t.detached ? byId.get(t.parent) : undefined
   const below = new Map<string, Thread[]>()
@@ -94,6 +103,13 @@ export function Agents({ threads, controls, all }: { threads: Thread[]; controls
       below.get(above.id)!.push(t)
     }
   }
+  const team = (t: Thread): Thread[] => (below.get(t.id) ?? []).flatMap((child) => [child, ...team(child)])
+  return { parent, below, team }
+}
+
+export function Agents({ threads, controls, all }: { threads: Thread[]; controls: Controls; all: boolean }) {
+  const work = useWork()
+  const { parent, below, team } = family(threads)
   const active = new Set<string>()
   for (const thread of threads.filter((t) => live(t.state))) {
     let t: Thread | undefined = thread
@@ -108,7 +124,7 @@ export function Agents({ threads, controls, all }: { threads: Thread[]; controls
     const group = children.some((c) => active.has(c.id))
     return (
       <div className="agent-branch" data-group={children.length || undefined}>
-        <Node thread={t} group={group} controls={controls} />
+        <Node thread={t} team={team(t)} group={group} controls={controls} />
         {children.length > 0 && <ul className="agent-children">{children.map((child) => <li key={child.id} data-state={child.state}>{branch(child)}</li>)}</ul>}
       </div>
     )

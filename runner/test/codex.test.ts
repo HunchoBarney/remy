@@ -73,6 +73,22 @@ test("a run carries on in the same Codex conversation when the runner restarts",
   assert.equal(model.sent.slice(model.sent.lastIndexOf('{"model"')).split("more is missing").length, 2, "the issue is there once");
 });
 
+test("a run that goes on in a conversation counts from the conversation's start, and says which it is", { skip }, async (t) => {
+  const { brain, start } = await withCodex(t, { one: [{ cmd: fixIt }, "Fixed"] });
+  const first = start();
+  const used = async (runId: string) => { assert.equal((await brain.ended(runId)).state, "done"); return brain.of(runId).filter((event) => event.kind === "usage").map((event) => event.data); };
+  await brain.command("run.start", codexSpec("a", "one"));
+  const a = await used("a");
+  assert.deepEqual(a.map(({ input, output }) => [input, output]), [[10, 5], [20, 10]]);
+  await first.close();
+  start();
+  await brain.command("run.start", { ...codexSpec("b", "one"), prompt: "Look again", workspace: "a", branch: "remy/a" });
+  const b = await used("b");
+  assert.deepEqual([b.at(-1)!.input, b.at(-1)!.output], [30, 15], "the first run's tokens are in it");
+  assert.ok(a[0]!.session);
+  assert.ok([...a, ...b].every(({ session }) => session === a[0]!.session));
+});
+
 test("a model that is away is waited for, and one that refuses fails the run in its own words", { skip }, async (t) => {
   const { remote, brain, model, start } = await withCodex(t, { fix: [{ cmd: fixIt }, "Fixed"] });
   const { port } = model;
