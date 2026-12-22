@@ -143,7 +143,9 @@ public struct CodexRequest: Sendable, Equatable {
 
 public enum CodexEvent: Sendable, Equatable {
     case thread(String)
-    case delta(String)
+    case delta(String, item: String? = nil)
+    /// What a message says in the end, when it isn't what was streamed. Empty takes it away.
+    case correction(item: String, text: String)
     case step(String)
     case output(String)
     case approval(CodexApproval)

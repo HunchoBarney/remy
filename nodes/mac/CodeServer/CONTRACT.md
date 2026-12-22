@@ -49,7 +49,8 @@ This is the only interface between Swift (`nodes/mac/RemyCode`, owned by JARA-36
   - A `threadId` that T3 doesn't know replies `stale`.
 - Events for a turn. Every event carries `turnId`, and they arrive in causal order:
   - `turn.thread {threadId}`, sent once before any other event for the turn.
-  - `turn.delta {text}`: assistant text.
+  - `turn.delta {text, id}`: assistant text, passed on up to four times a second while it is written. `id` names the message it belongs to: a turn can have several, and one can go on after another has begun.
+  - `turn.correction {id, text}`: what that message says in the end, when it isn't what was passed on. It replaces the message's whole text. An empty `text` takes the message away: Codex wrote it anew under another `id`.
   - `turn.step {text}`: a short step label.
   - `turn.output {text}`: bounded command output.
   - `turn.approval {approvalId, kind, command:String?, changes:String?, cwd:String, reason:String?}`

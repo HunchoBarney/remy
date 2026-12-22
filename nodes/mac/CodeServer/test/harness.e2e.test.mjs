@@ -231,7 +231,8 @@ describe("what a repository's settings and a long conversation can do", { timeou
     await answerProbe(helper, next.turnId);
     await sleep(500);
     assert.equal(existsSync(ran), false);
-    git(path, "-c", "filter.plain.clean=cat", "status", "--porcelain");
+    // Not status, which only runs it for files written in the same second as Git's index.
+    git(join(path, "after"), "diff");
     assert.equal(existsSync(ran), true, "a plain Git runs the agent's");
   });
 
