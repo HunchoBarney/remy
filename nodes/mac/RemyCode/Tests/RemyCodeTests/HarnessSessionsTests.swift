@@ -200,6 +200,10 @@ import Testing
     try await sessions.run(["type": "openPullRequest", "threadId": task.id, "title": "Cart", "body": "Fixes it"])
     #expect(await sessions.snapshot.thread(task.id)?.pullRequest?.number == 7)
     let url = "https://github.com/acme/shop/pull/7"
+    let quiet = try await trial.start(sessions, folder, "No pull request")
+    await #expect(throws: CodeError.stale) {
+        try await sessions.run(["type": "merge", "threadId": quiet.id, "number": 7, "url": url, "base": "main", "expectedHead": "abc"])
+    }
     for (number, url, base, head) in [(7, url, "main", "old"), (7, url, "next", "abc"), (6, url, "main", "abc"), (7, "https://github.com/acme/fork/pull/7", "main", "abc")] {
         await #expect(throws: CodeError.stale) {
             try await sessions.run(["type": "merge", "threadId": task.id, "number": number, "url": url, "base": base, "expectedHead": head])
@@ -263,6 +267,60 @@ func aPullRequestThatChangedIsShownAgainInsteadOfMerged(_ code: String, _ reason
     #expect((pull["checks"] as? Fields)?["pending"] as? Int == 2 && pull["updatedAt"] as? String == "2026-12-22T01:00:00Z")
     try await sessions.run(["type": "comments", "threadId": task.id])
     #expect(trial.world.calls("pr.comments").last?["number"] as? Int == 8)
+    #expect(await sessions.close())
+}
+
+@Test func commentsBelongToThePullRequestTheyWereReadFor() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Fix the cart")
+    let helper = trial.world.helper
+    @Sendable func pull(_ number: Int, _ updated: String) -> Fields {
+        FakeHarness.pull().merging(["number": number, "url": "https://github.com/acme/shop/pull/\(number)", "updatedAt": updated]) { $1 }
+    }
+    func comment(_ body: String) -> Fields {
+        ["comments": [["id": "c1", "author": "sam", "body": body, "url": "https://github.com/x", "resolved": false, "at": "now"]]]
+    }
+    func shown() async -> [String]? { await sessions.snapshot.thread(task.id)?.comments?.map(\.body) }
+    func updated(_ number: Int, _ at: String) { helper.event("pr.updated", ["threadId": task.thread, "pullRequest": pull(number, at)]) }
+    let asked = Held()
+    asked.hold(helper, "pr.comments")
+
+    updated(7, "1")
+    try await sessions.until { $0.thread(task.id)?.pullRequest?.updatedAt == "1" }
+    #expect(asked.ids.isEmpty, "nobody opened them")
+    let opening = Task { try await sessions.run(["type": "comments", "threadId": task.id]) }
+    try await eventually { asked.ids.count == 1 }
+    // Something new while they are on their way: the first reply is old, whenever it comes.
+    updated(7, "2")
+    try await eventually { asked.ids.count == 2 }
+    helper.reply(asked.ids[1], comment("Newer"))
+    try await sessions.until { $0.thread(task.id)?.comments?.first?.body == "Newer" }
+    helper.reply(asked.ids[0], comment("Older"))
+    _ = try await opening.value
+    #expect(await shown() == ["Newer"])
+
+    updated(7, "2")
+    updated(7, "3")
+    try await eventually { asked.ids.count == 3 }
+    #expect(await shown() == ["Newer"], "they stay while newer ones are read")
+
+    // Another pull request: the ones before go at once, and a late reply doesn't bring them back.
+    updated(8, "4")
+    try await eventually { asked.ids.count == 4 }
+    #expect(await sessions.snapshot.thread(task.id)?.pullRequest?.number == 8)
+    #expect(await shown() == nil)
+    helper.reply(asked.ids[2], comment("Of the one before"))
+    helper.event("changes.updated", ["threadId": task.thread, "files": 1, "additions": 1, "deletions": 0])
+    try await sessions.until { $0.thread(task.id)?.size != nil }
+    try await sessions.run(["type": "changes", "threadId": task.id])
+    #expect(await shown() == nil)
+    helper.reply(asked.ids[3], comment("Its own"))
+    try await sessions.until { $0.thread(task.id)?.comments != nil }
+    #expect(await shown() == ["Its own"])
+    #expect(helper.calls("pr.comments").map { $0["number"] as? Int } == [7, 7, 7, 8])
     #expect(await sessions.close())
 }
 

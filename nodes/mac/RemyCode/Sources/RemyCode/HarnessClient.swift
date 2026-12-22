@@ -160,7 +160,7 @@ extension CodeHelper {
     struct Started: Decodable, Sendable { let turnId: String; let threadId: String? }
     struct Branches: Decodable, Sendable { let branches: [HarnessBranch] }
     struct Models: Decodable, Sendable { let models: [HarnessModel]; let defaultModel: String? }
-    struct Threads: Decodable, Sendable { let threads: [HarnessRecord] }
+    struct Threads: Decodable, Sendable { let threads: [HarnessRecord]; let more: Bool }
     struct Items: Decodable, Sendable { let items: [HarnessItem]; let more: Bool }
     struct Stopped: Decodable, Sendable { let stopped: Bool; let unconfirmed: [String] }
     struct Commit: Decodable, Sendable { let commit: String; let files: Int; let skippedHooks: [String] }
@@ -232,7 +232,7 @@ extension CodeHelper {
         return reply.accepted
     }
 
-    func threads() async throws -> [HarnessRecord] { (try await ask("thread.list") as Threads).threads }
+    func threads(project: String? = nil) async throws -> Threads { try await ask("thread.list", ["projectId": JSON(project)]) }
 
     func read(thread: String, before: String?, limit: Int) async throws -> Items {
         try await ask("thread.read", ["threadId": .string(thread), "before": JSON(before), "limit": .number(Double(limit))])

@@ -205,6 +205,12 @@ private final class Broken: @unchecked Sendable {
     await #expect(throws: CodeRefusal.self) { try await sessions.run(["type": "removeFolder", "folderId": folder]) }
     trial.world.helper.finish(task.thread)
     try await sessions.until { $0.thread(task.id)?.status == .completed }
+    // Its tests would go on with nothing left to show or stop them.
+    try await sessions.run(["type": "test", "threadId": task.id, "scope": "all"])
+    await #expect(throws: CodeRefusal.self) { try await sessions.run(["type": "removeFolder", "folderId": folder]) }
+    await #expect(throws: CodeError.stale) { try await sessions.run(["type": "forget", "threadId": task.id]) }
+    #expect(await sessions.snapshot.working == ["Task"] && trial.world.calls("thread.forget").isEmpty)
+    #expect(await sessions.stopAll())
     try await sessions.run(["type": "removeFolder", "folderId": folder])
     #expect(await sessions.snapshot.folders.isEmpty)
     #expect(await sessions.snapshot.threads.isEmpty)
@@ -405,6 +411,33 @@ private func git(_ directory: URL, _ arguments: [String]) throws {
     #expect(await sessions.close())
 }
 
+@Test func aConversationReadBeforeATurnEndedIsReadAgainAfterIt() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let first = try await trial.start(sessions, folder, "Fix the cart")
+    #expect(await sessions.close())
+    let again = try trial.sessions()
+    try await again.run(["type": "wake"])
+    let task = try #require(await again.snapshot.thread(first.id))
+    #expect(task.status == .running && !task.loaded)
+    // What it had said when it was asked arrives after the turn ended.
+    let helper = trial.world.helper, read = Held()
+    read.hold(helper, "thread.read")
+    let opening = Task { try await again.run(["type": "open", "threadId": first.id]) }
+    try await eventually { read.ids.count == 1 }
+    let early = trial.world.conversation(first.thread)
+    trial.world.say(first.thread, "assistant", "The cart is fixed")
+    helper.finish(first.thread)
+    try await again.until { $0.thread(first.id)?.status == .completed }
+    helper.on("thread.read", nil)
+    helper.reply(read.ids[0], ["items": early, "more": false])
+    _ = try await opening.value
+    #expect(await again.snapshot.thread(first.id)?.steps.map(\.text) == ["Fix the cart", "The cart is fixed"])
+    #expect(await again.close())
+}
+
 @Test func aLateWordFromAnEndedTurnRevivesNothingAndANewTurnTakesOver() async throws {
     let trial = try HarnessTrial()
     defer { trial.remove() }
@@ -571,6 +604,43 @@ private func git(_ directory: URL, _ arguments: [String]) throws {
     #expect(await again.snapshot.threads.map(\.id) == [kept.id])
     #expect(await again.close())
     #expect(try await trial.sessions().snapshot.threads.map(\.id) == [kept.id], "and it is not saved any more")
+}
+
+@Test func aListThatWasCutOffSaysNothingAboutWhatIsNotInIt() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let docs = try trial.folder("docs")
+    trial.world.add(project: docs.path, id: "p2")
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let other = try trial.sessions(pick: docs)
+    #expect(await sessions.close())
+    let second = try #require(try await other.run(["type": "chooseFolder"]).folders.last?.id)
+    let oldest = try await trial.start(other, folder, "Oldest"), old = try await trial.start(other, folder, "Old"), recent = try await trial.start(other, folder, "Recent")
+    let small = try await trial.start(other, second, "Small")
+    trial.world.helper.on("turn.start") { helper, id, _ in helper.reply(id, ["turnId": "never", "threadId": "gone"]) }
+    let state = try await other.run(["type": "send", "folderId": second, "text": "Never"])
+    let never = try #require(state.threads.last?.id)
+    try await eventually { trial.world.calls("turn.start").count == 5 }
+    try await other.until { $0.threads.allSatisfy { $0.id == never || $0.status == .running } }
+
+    // The first project has more than one list holds, the second hasn't.
+    trial.world.listed = 2
+    trial.world.helper.crash()
+    try await other.until { $0.thread(small.id)?.status == .interrupted && $0.thread(recent.id)?.status == .interrupted }
+    #expect(trial.world.helper.calls("thread.list").compactMap { $0["projectId"] as? String } == ["p1", "p2"])
+    #expect(await other.snapshot.thread(old.id)?.status == .interrupted, "its project was asked for its own")
+    #expect(await other.snapshot.thread(never)?.status == .interrupted, "its project told of every task it has")
+    #expect(await other.snapshot.thread(oldest.id)?.status == .running, "nobody said it stopped")
+    #expect(await other.snapshot.working == ["Oldest"])
+    try await other.run(["type": "stop", "threadId": oldest.id], turnId: await other.snapshot.thread(oldest.id)?.turnId)
+    #expect(await other.snapshot.working.isEmpty)
+    #expect(await other.close())
+
+    let again = try trial.sessions()
+    try await again.run(["type": "wake"])
+    #expect(Set(await again.snapshot.threads.map(\.id)) == [oldest.id, old.id, recent.id, small.id], "only the one that is gone for certain is forgotten")
+    #expect(await again.close())
 }
 
 @Test func whatANewHelperSaysRightAfterItsListIsNeverLost() async throws {

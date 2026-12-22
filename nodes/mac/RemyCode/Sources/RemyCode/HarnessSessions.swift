@@ -22,11 +22,15 @@ public actor HarnessSessions: CodeServing {
         var turn: String?
         /// The call that starts a turn, until it settles.
         var begin: Task<Void, Never>?
+        /// That call’s turn is known. Any other one is a turn of its own.
+        var named = false
         var messages: [Message] = []
         var requests: [(approval: CodexApproval, questions: [HarnessQuestion])] = []
         var answering = false
         /// The conversation was read while a turn ran, so it is read once more at its end.
         var mixed = false
+        /// The latest read of the pull request's comments, until it is answered.
+        var comments: UUID?
     }
 
     static let openLimit = 8
@@ -62,6 +66,8 @@ public actor HarnessSessions: CodeServing {
     /// A close couldn't confirm the helper's end: only refresh and Stop are left.
     var kept = false
     var picking = false
+    /// Numbers each Stop, so an earlier one's answer says nothing about a later one.
+    var stops = 0
     var authChanging = false
     var signingIn = false
     let signedInSink: AsyncStream<Void>.Continuation
@@ -185,6 +191,7 @@ public actor HarnessSessions: CodeServing {
     }
 
     private func attach(_ helper: CodeHelper) async {
+        endStops()
         guard await helper.harness else { return }
         let events = await helper.harnessEvents()
         Task {
@@ -200,6 +207,11 @@ public actor HarnessSessions: CodeServing {
         if current === helper { heard() }
         publish()
         await followGitHub(on: helper)
+    }
+
+    /// A helper is gone, and everything it ran with it. A new one starts only after that.
+    private func endStops() {
+        for i in snapshot.threads.indices { snapshot.threads[i].stop = nil }
     }
 
     func openProjects(on helper: CodeHelper) async {
@@ -255,9 +267,20 @@ public actor HarnessSessions: CodeServing {
     /// Brings the tasks on screen in line with the helper's. On a fresh helper
     /// nothing this Mac thought was running still counts.
     func list(on helper: CodeHelper, fresh: Bool) async {
-        guard let records = try? await helper.threads() else {
+        guard let all = try? await helper.threads() else {
             if fresh { for id in unclaimed { settle(id, .crashed) } }
             return
+        }
+        var records = all.threads
+        // One list holds only so many. Then each project is asked for its own, and one still cut off says nothing about what isn't in it.
+        var whole: Set<String> = []
+        if all.more {
+            for project in store.folders.compactMap(\.projectId) {
+                guard let own = try? await helper.threads(project: project) else { continue }
+                if !own.more { whole.insert(project) }
+                let known = Set(records.map(\.threadId))
+                records += own.threads.filter { !known.contains($0.threadId) }
+            }
         }
         let starting = lives.values.contains { $0.begin != nil && $0.thread == nil }
         // Parents first, so a child finds the folder and the task it belongs to.
@@ -273,9 +296,22 @@ public actor HarnessSessions: CodeServing {
         }
         guard fresh else { return }
         let listed = Set(records.map(\.threadId))
-        for id in unclaimed where lives[id]?.thread.map(listed.contains) != true { settle(id, .crashed) }
+        func gone(_ thread: String, in folder: String?) -> Bool {
+            guard !listed.contains(thread) else { return false }
+            guard all.more else { return true }
+            return folder.flatMap { store.folder($0)?.projectId }.map { whole.contains($0) } ?? false
+        }
+        for id in unclaimed {
+            guard let thread = lives[id]?.thread else { settle(id, .crashed); continue }
+            if gone(thread, in: position(id).map { snapshot.threads[$0].folderId }) {
+                settle(id, .crashed)
+            } else if !listed.contains(thread) {
+                // Nobody said what became of it. Its old turn means nothing to this helper, so Stop has to name the task.
+                lives[id]?.turn = nil
+            }
+        }
         // A task that ended before its agent began is gone at the helper. One made since this start keeps its words on screen.
-        for task in store.tasks where !listed.contains(task.threadId) {
+        for task in store.tasks where gone(task.threadId, in: task.folderId) {
             if let i = position(task.id), snapshot.threads[i].createdAt == nil { try? drop(task.id) }
         }
         snapshot.threads.sort { ($0.createdAt ?? "") < ($1.createdAt ?? "") }
@@ -359,6 +395,7 @@ public actor HarnessSessions: CodeServing {
             snapshot.threads[i].terminals = nil
             if snapshot.threads[i].tests?.state == .running { snapshot.threads[i].tests?.state = .stopped }
         }
+        if gone { endStops() }
         let running = unclaimed
         publish()
         guard !running.isEmpty else { return }
@@ -377,7 +414,7 @@ public actor HarnessSessions: CodeServing {
             switch event {
             case .child(let child): follow(child)
             case .size(let thread, let size): on(thread) { $0.size = size.files == 0 ? nil : size }
-            case .pullRequest(let thread, let pull): on(thread) { $0.show(pull) }
+            case .pullRequest(let thread, let pull): if let id = byThread[thread] { show(pull, on: id) }
             case .fixing(let thread, let turn, let reason): on(thread) { $0.fixing = HarnessFixing(turnId: turn, reason: reason) }
             case .checkOutput(let run, _): check(event, run: run)
             case .checkFinished(let check): self.check(event, run: check.runId)
@@ -412,7 +449,10 @@ public actor HarnessSessions: CodeServing {
     func link(turn: String, to id: String) {
         guard !ended.contains(turn) else { return }
         byTurn[turn] = id
-        if lives[id]?.turn == nil, lives[id]?.begin != nil { lives[id]?.turn = turn }
+        if lives[id]?.turn == nil, lives[id]?.begin != nil {
+            lives[id]?.turn = turn
+            lives[id]?.named = true
+        }
         for event in early.removeValue(forKey: turn) ?? [] { apply(event, turn: turn, to: id) }
     }
 
@@ -460,9 +500,10 @@ public actor HarnessSessions: CodeServing {
         guard var live = lives[id] else { return }
         live.turn = turn
         live.requests = []
-        let message = live.begin == nil ? live.messages.firstIndex { $0.turn == turn } ?? live.messages.firstIndex { $0.turn == nil } : nil
+        let beginning = live.begin != nil && !live.named
+        live.named = true
+        let message = !beginning ? live.messages.firstIndex { $0.turn == turn } ?? live.messages.firstIndex { $0.turn == nil } : nil
         let next = message.map { live.messages.remove(at: $0) }
-        let beginning = live.begin != nil
         lives[id] = live
         edit(id) {
             $0.status = .starting
@@ -583,6 +624,8 @@ public actor HarnessSessions: CodeServing {
         lives[id]?.requests = []
         let fixing = snapshot.threads[i].fixing
         snapshot.threads[i].finish(outcome)
+        // The helper said no: that this turn is over doesn't say its agents are.
+        if let stop = snapshot.threads[i].stop, stop.refused, stop.covers(snapshot.threads[i]) { snapshot.threads[i].finish(.stopUnconfirmed) }
         if let fixing, byTurn[fixing.turnId] != nil || !ended.contains(fixing.turnId) { snapshot.threads[i].fixing = fixing }
         snapshot.threads[i].updatedAt = Self.now()
         if outcome == .authenticationRequired { snapshot.codex = .signedOut }
@@ -611,7 +654,9 @@ public actor HarnessSessions: CodeServing {
         edit(id) {
             $0.parentId = parent
             $0.title = child.title
-            if !streams { $0.status = child.status.page }
+            guard !streams else { return }
+            if $0.status == .stopping { $0.error = nil }
+            $0.status = child.status.page
         }
         flushKnown()
     }
@@ -725,7 +770,9 @@ public struct CodeTerminalOutput: Encodable, Sendable, Equatable {
 }
 
 extension HarnessThread {
+    /// Comments belong to the pull request they were read for.
     mutating func show(_ pull: HarnessPullRequest?) {
+        if pull?.number != pullRequest?.number || pull?.url != pullRequest?.url { comments = nil }
         pullRequest = pull
         if pull?.state == .merged || pull?.state == .closed { watching = nil }
     }

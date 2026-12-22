@@ -13,6 +13,8 @@ final class HarnessWorld: @unchecked Sendable {
     private var items: [String: [Fields]] = [:]
     private var replies: [String: Fields] = [:]
     private var count = 0
+    /// How many tasks one list holds.
+    var listed = 1000
     private(set) var spawned: [FakeHarness] = []
 
     func sync<T>(_ body: () throws -> T) rethrows -> T { try lock.withLock(body) }
@@ -127,7 +129,9 @@ final class FakeHarness: HelperChannel, @unchecked Sendable {
             if let project = world.project(path) { reply(id, project) } else { error(id, "invalid", ["reason": "notFound", "detail": "This folder isn’t there any more."]) }
         case "models.list":
             reply(id, ["models": [["id": "gpt-5.5", "name": "GPT-5.5", "efforts": ["low", "high"], "defaultEffort": "high"]], "defaultModel": "gpt-5.5"])
-        case "thread.list": reply(id, ["threads": Array(world.list.reversed()), "more": false])
+        case "thread.list":
+            let all = world.list.reversed().filter { params["projectId"] == nil || $0["projectId"] as? String == params["projectId"] as? String }
+            reply(id, ["threads": Array(all.prefix(world.listed)), "more": all.count > world.listed])
         case "turn.start":
             let turn = world.next("turn")
             let key = thread.isEmpty ? world.next("t3") : thread
@@ -241,6 +245,14 @@ final class FakeHarness: HelperChannel, @unchecked Sendable {
 
     func exited(within limit: Duration) async -> Bool { lock.withLock { gone } }
     func terminate() async -> Bool { true }
+}
+
+/// Requests a test answers when it wants to.
+final class Held: @unchecked Sendable {
+    private let lock = NSLock()
+    private var asked: [Int] = []
+    var ids: [Int] { lock.withLock { asked } }
+    func hold(_ helper: FakeHarness, _ method: String) { helper.on(method) { [self] _, id, _ in lock.withLock { asked.append(id) } } }
 }
 
 /// GitHub as the app would reach it through the Brain.

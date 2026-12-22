@@ -54,6 +54,18 @@ struct HarnessQueued: Sendable, Equatable, Codable { let turnId, text: String }
 struct HarnessFixing: Sendable, Equatable, Encodable { let turnId, reason: String }
 struct HarnessTerminal: Sendable, Equatable, Encodable { let id: String; var running: Bool }
 
+/// A Stop the helper hasn’t said yes to. The turn it was for may be over while agents that turn started still work.
+struct HarnessStop: Sendable {
+    let number: Int
+    /// The turn it was sent for, by the page's id and by the helper's.
+    let turnId: String
+    let turn: String?
+    /// The answer was no, or never came.
+    var refused = false
+
+    func covers(_ thread: HarnessThread) -> Bool { thread.turnId == turnId || thread.turnId == turn }
+}
+
 /// One task as the page sees it.
 struct HarnessThread: Sendable {
     static let stepLimit = 32_768
@@ -89,6 +101,8 @@ struct HarnessThread: Sendable {
     var workspaceMissing: Bool?
     var kept: HarnessKept?
     var busy: String?
+    /// Counts the task as at work, whatever its turn does, until the helper confirms the Stop.
+    var stop: HarnessStop?
     /// How many steps stay in memory. Reading older ones makes room for them.
     var room = 400
 
@@ -172,8 +186,8 @@ struct HarnessThread: Sendable {
 }
 
 extension HarnessThread {
-    /// Codex or a test run is at work.
-    var working: Bool { status.active || tests?.state == .running }
+    /// Codex or a test run is at work, or may still be.
+    var working: Bool { status.active || tests?.state == .running || stop != nil }
 }
 
 public struct HarnessSnapshot: CodePayload {
