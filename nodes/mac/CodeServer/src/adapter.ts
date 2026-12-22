@@ -8,12 +8,15 @@ import {
   type OrchestrationV2RuntimeRequest,
   type RunId,
 } from "@t3tools/contracts";
+import { join } from "node:path";
 import type { Options } from "./args.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import { history } from "./harness/history.ts";
 import { page } from "./harness/conversation.ts";
+import { engineEnvironment } from "./harness/git.ts";
 import { Harness, type Plan, type ThreadStatus } from "./harness/harness.ts";
 import { CODEX, effortOf, listModels, selectModel, type ModelChoice } from "./harness/models.ts";
+import { findTools } from "./harness/tools.ts";
 import { encodeLine, probeId, type Line } from "./jsonl.ts";
 import { AllowedRoots } from "./paths.ts";
 import {
@@ -27,7 +30,7 @@ import {
   type TurnMode,
 } from "./protocol.ts";
 import { T3Client } from "./t3client.ts";
-import { authFrom, isUnknownThread, turnDiffText } from "./t3results.ts";
+import { authFrom, isUnknownThread } from "./t3results.ts";
 import { T3Server } from "./t3server.ts";
 import { WorkingThreads } from "./workingThreads.ts";
 import { Turn } from "./turns.ts";
@@ -38,7 +41,6 @@ const FORCE_STOP_CONFIRM_MS = 5_000;
 const STRAY_STOP_ROUNDS = 3;
 const STRAY_SETTLE_MS = 1_000;
 const THREAD_WATCH_RETRY_MS = 1_000;
-const CHECKPOINT_WAIT_MS = 10_000;
 const SIGN_IN_URL_WAIT_MS = 30_000;
 const SIGN_IN_HOLD_MS = 10 * 60_000;
 const SIGN_IN_IN_PROGRESS: ReadonlySet<string> = new Set(["starting", "waiting", "verifying"]);
@@ -315,7 +317,7 @@ export class Adapter {
         baseDir: this.options.baseDir,
         serverEntry: this.options.serverEntry,
         diagnostics: this.diagnostics,
-        ...(this.harness ? { environment: this.harness.environment } : {}),
+        environment: this.harness?.environment ?? this.enginePaths(),
       });
       const ticket = await server.ticket();
       this.diagnostics.redact(ticket);
@@ -336,6 +338,12 @@ export class Adapter {
       await server?.stop();
       return fail("unavailable", "The code server could not start.");
     }
+  }
+
+  /** T3 and Codex run no Git of their own: a working copy's repositories and settings are the agent's to edit. */
+  private enginePaths(): NodeJS.ProcessEnv {
+    const tools = findTools(undefined, process.env.PATH ?? "");
+    return engineEnvironment(join(this.options.baseDir, "bin"), tools.path, tools.find("git"));
   }
 
   /** Follows every thread's activity; a stream that ends early is opened again, from a fresh snapshot. */
@@ -595,7 +603,6 @@ export class Adapter {
       cwd,
       emit: this.emit,
       nextApprovalId: () => `approval-${++this.approvalCounter}`,
-      onComplete: (finished) => this.attachDiff(finished),
       readOnly: mode === "readOnly",
       decline: (requestId) => void this.declineAtIntake(turn, requestId),
     });
@@ -782,24 +789,6 @@ export class Adapter {
   private pruneTurns() {
     const finished = [...this.turns.values()].filter((turn) => !turn.running);
     for (const turn of finished.slice(0, Math.max(0, finished.length - KEPT_FINISHED_TURNS))) this.turns.delete(turn.turnId);
-  }
-
-  private async attachDiff(turn: Turn) {
-    const client = this.connection?.client;
-    // In a task's folder T3 runs no Git, so it has no changes to tell.
-    if (!client || turn.ordinal === undefined || this.harness?.task(turn.threadId)) return;
-    const range = { threadId: ThreadId.make(turn.threadId), fromTurnCount: turn.ordinal - 1, toTurnCount: turn.ordinal };
-    const read = () => client.call(client.rpc["orchestration.getTurnDiff"](range));
-    let result = await read().catch(() => undefined);
-    if (!result) {
-      await turn.checkpoint(CHECKPOINT_WAIT_MS);
-      result = await read().catch((error) => {
-        this.diagnostics.log(`turn diff unavailable: ${tagOf(error)}`);
-        return undefined;
-      });
-    }
-    if (!result) return;
-    turn.emitDiff(turnDiffText(result));
   }
 
   private turnFor(params: Record<string, unknown>) {

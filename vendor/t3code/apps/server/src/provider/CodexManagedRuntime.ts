@@ -29,6 +29,8 @@ const managedCodexLaunchArgs = (command: string, args: ReadonlyArray<string>) =>
     "features.multi_agent_v2=false",
     // Catalog models declaring multi_agent_version still get agent tools without this.
     "agents.enabled=false",
+    // Codex updates plugins with a Git it looks for outside PATH, so Remy's can't stand in for it.
+    "features.plugins=false",
   ]
     .map((value) => `-c ${JSON.stringify(value)}`)
     .join(" ");
