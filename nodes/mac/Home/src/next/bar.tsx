@@ -13,6 +13,7 @@ import { live } from "@/work/model"
 import { agentOf, Dot, Face, Since } from "./bits"
 import { RequestCard } from "./request"
 import { threadPlace, type Route } from "./route"
+import { OpenMicrophone } from "./talk"
 import { useState } from "react"
 import { ordered } from "./side"
 
@@ -75,6 +76,7 @@ function Broken() {
 export function Bar({ route, search, stop, dock, setDock }: { route: Route; search: () => void; stop: () => void; dock: boolean; setDock: (on: boolean) => void }) {
   return (
     <div className="flex items-center gap-1.5">
+      <OpenMicrophone />
       <button onClick={search} className={cn(pill, "font-normal text-muted-foreground")}><Search className="size-3.5" /> <span className="max-[860px]:hidden">Search</span> <Kbd>⌘K</Kbd></button>
       <Broken />
       <Working route={route} stop={stop} />
