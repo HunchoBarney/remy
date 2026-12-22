@@ -1,0 +1,82 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
+import { MockWork } from "@/work/mock"
+import type { Work } from "@/work/model"
+import { WorkProvider, WorkStore } from "@/work/store"
+import { Ask } from "./ask"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+let root: Root | undefined
+let source: MockWork
+beforeEach(() => { source = new MockWork("live") })
+afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; source.dispose() })
+
+async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Partial<Work> = {}) {
+  const work = { ...source.read(), ...change }
+  vi.spyOn(source, "read").mockReturnValue(work)
+  const run = vi.spyOn(source, "run").mockResolvedValue({ id: "made" })
+  const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  const el = document.body.appendChild(document.createElement("div"))
+  root = createRoot(el)
+  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}><Ask place="test" {...props} /></WorkProvider></RemyProvider></TooltipProvider>))
+  const button = (name: string) => [...document.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent!.trim()).startsWith(name))
+  const press = (name: string) => act(async () => button(name)!.click())
+  const choose = (name: string) => act(async () => [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].find((o) => o.textContent!.startsWith(name))!.click())
+  const type = (text: string) => act(async () => {
+    const area = el.querySelector("textarea")!
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text)
+    area.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const enter = () => act(async () => { el.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
+  return { el, run, button, press, choose, type, enter }
+}
+
+it("shows the computer a coding task will run on, and runs it on the one he picks", async () => {
+  const { run, button, press, choose, type } = await open({ project: "site" })
+  expect(button("Runs on")!.textContent!.trim()).toBe("MacBook Pro")
+  await press("Runs on")
+  expect([...document.querySelectorAll("[cmdk-item]")].map((o) => o.textContent)).toEqual(["STUDIO-PC", "Gaming PCOffline", "MacBook Pro"])
+  await choose("Gaming PC")
+  expect(button("Runs on")!.getAttribute("aria-label")).toBe("Runs on Gaming PC, offline")
+  await type("Fix the footer")
+  await press("Send")
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: "thread.start", project: "site", runner: "dev_pc" }))
+})
+
+it("names no computer for a message that isn't coding work", async () => {
+  const { run, button, press, type } = await open()
+  expect(button("Runs on")).toBeUndefined()
+  await type("What's on today?")
+  await press("Send")
+  expect(run.mock.lastCall![0]).toMatchObject({ type: "thread.start", runner: undefined })
+})
+
+it("says when no computer can code and offers to add one, instead of starting", async () => {
+  const add = vi.fn()
+  const { el, run, button, press, type, enter } = await open({ project: "site", onAddDevice: add }, { coders: [] })
+  expect(el.textContent).toContain("None of your computers is set up for coding yet.")
+  await type("Fix the footer")
+  expect(button("Send")!.disabled).toBe(true)
+  await enter()
+  expect(run).not.toHaveBeenCalled()
+  await press("Add a device")
+  expect(add).toHaveBeenCalled()
+})
+
+it("is a new press when he picks another computer after one that got no answer", async () => {
+  const { run, press, choose, type } = await open({ project: "site" })
+  run.mockRejectedValueOnce(new Error("No answer"))
+  await type("Fix the footer")
+  await press("Send")
+  await press("Runs on")
+  await choose("STUDIO-PC")
+  await press("Send")
+  const [first, second] = run.mock.calls.map(([command]) => command as { key: string; runner: string })
+  expect([first.runner, second.runner]).toEqual(["dev_mac", "rnr_studio"])
+  expect(second.key).not.toBe(first.key)
+})

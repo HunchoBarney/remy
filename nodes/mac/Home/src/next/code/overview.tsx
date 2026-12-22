@@ -9,7 +9,7 @@ import { Ask, taker } from "../ask"
 import { agentOf, Face, IssueGlyph, Since, Priority, useMinute } from "../bits"
 import { CheckMark, PullIcon } from "../pane"
 import { RequestCard } from "../request"
-import { threadPlace, type Route } from "../route"
+import { addDevice, threadPlace, type Route } from "../route"
 import { useProject } from "./side"
 
 export function Panel({ title, action, children, className }: { title: string; action?: ReactNode; children: ReactNode; className?: string }) {
@@ -57,7 +57,7 @@ export function CodeOverview({ route }: { route: Route }) {
   return (
     <div className="@container h-full overflow-y-auto px-6 pt-1 pb-10">
       <div className="mx-auto max-w-[1040px]">
-        <Ask key={target?.id} place={"code:" + (target?.id ?? "")} project={target?.id} autoFocus placeholder={target ? "What should change in " + target.name + "?" : "What should change?"} onStarted={(t) => route.go(threadPlace(t))} />
+        <Ask key={target?.id} place={"code:" + (target?.id ?? "")} project={target?.id} autoFocus placeholder={target ? "What should change in " + target.name + "?" : "What should change?"} onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />
         <div className="mt-6 grid gap-x-6 gap-y-7 @min-[760px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           <div className="space-y-7">
             {waiting.length > 0 && <Panel title="Needs you"><div className="space-y-2">{waiting.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div></Panel>}

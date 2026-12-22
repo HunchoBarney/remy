@@ -14,7 +14,7 @@ import { draftBot } from "./bot-draft"
 import { DidRow } from "./did"
 import { PullIcon } from "./pane"
 import { RequestCard } from "./request"
-import { issuePlace, threadPlace, useAreaPlace, type Route } from "./route"
+import { addDevice, issuePlace, threadPlace, useAreaPlace, type Route } from "./route"
 import { Side, SideItem } from "./side"
 import { useStopThread } from "./stop"
 import { UsersRound } from "lucide-react"
@@ -211,7 +211,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
             {busy && <Button size="xs" variant="ghost" onClick={() => void stop(thread.id)}><Square className="size-2.5! fill-current" /> Stop</Button>}
           </div>
         )}
-        <Ask key={agent.id} place={"bot:" + agent.id} agent={agent.id} quiet placeholder={"Ask " + agent.name} onStarted={(t) => route.go(threadPlace(t))} />
+        <Ask key={agent.id} place={"bot:" + agent.id} agent={agent.id} quiet placeholder={"Ask " + agent.name} onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />
         <div className="mt-6 grid gap-x-10 gap-y-7 @min-[720px]:grid-cols-[minmax(0,1fr)_280px]">
           <div className="space-y-7">
             {requests.length > 0 && <section aria-label="Needs you" className="space-y-2"><h3 className="text-small font-semibold">Needs you</h3>{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</section>}
