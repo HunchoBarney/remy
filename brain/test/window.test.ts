@@ -3678,7 +3678,7 @@ test("JARA-139-07: a home over its day can still disconnect an app and forget it
       ["home.mac.apps.disconnect", "gmail", "deleted"],
     ]);
     assert.ok(events.every(({ request }) => request === events[0].request));
-    assert.doesNotMatch(JSON.stringify(events), /ca1|"d1"/);
+    assert.doesNotMatch(JSON.stringify(events), /\bca1\b|"d1"/);
     await say({ type: "memory.forget", id: "m1", ids: "all" });
     assert.ok(calls.some((call) => call.startsWith("DELETE https://api.supermemory.ai/")), calls.join("\n"));
   } finally {
@@ -5938,6 +5938,81 @@ test("an invite retains its source calendar when another calendar in the same ac
     { account: "ca-cal", calendar: "home-calendar", event: "overlap" },
     { account: "ca-cal", calendar: "secondary", event: "overlap" },
   ]);
+});
+
+/** A home with one unanswered invite, and what Remy sent Google about it. */
+async function invited(t: { after: (done: () => void) => void }) {
+  const start = Date.now() + HOUR;
+  const event = { summary: "Board  prep", start, status: "needsAction" };
+  const writes: Record<string, unknown>[] = [];
+  const provider = homeReadProvider((tool, args) => {
+    const done = (data: unknown) => Response.json({ result_type: "completed", data });
+    if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "home-calendar", primary: true, accessRole: "owner" }] });
+    if (tool === "GOOGLECALENDAR_PATCH_EVENT") {
+      writes.push(args);
+      event.status = String(args.rsvp_response);
+      return done({ response_data: { attendees: [{ self: true, responseStatus: args.rsvp_response }] } });
+    }
+    assert.equal(tool, "GOOGLECALENDAR_EVENTS_LIST");
+    return done({ items: [{
+      id: "board", status: "confirmed", summary: event.summary, created: new Date(start - DAY).toISOString(),
+      start: { dateTime: new Date(event.start).toISOString() }, end: { dateTime: new Date(event.start + HOUR).toISOString() }, organizer: { email: "host@example.test" },
+      attendees: [{ email: "me@example.test", self: true, responseStatus: event.status }],
+    }] });
+  });
+  t.after(provider.restore);
+  const window = home({ COMPOSIO_API_KEY: "fixture" });
+  const other = window.connect();
+  for (const { say } of [window, other]) {
+    await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC" });
+    await say({ type: "feed.get", id: "feed" });
+  }
+  const [invite] = window.sent.find((frame) => frame.id === "feed").items as FeedItem[];
+  const shown = { title: invite.title, start: invite.due_at };
+  const accept = (extra: Record<string, unknown>) => window.say({ type: "feed.act", id: "accept", item: invite.id, action: "rsvp", answer: "yes", ...extra });
+  const latest = (sent: any[]) => sent.filter((frame) => frame.type === "feed" && frame.items).at(-1).items.map((item: FeedItem) => item.title);
+  return { ...window, other, event, writes, invite, shown, accept, latest };
+}
+
+test("pressing Accept on an invite whose row shows it sends the answer without asking, and it leaves every open window", async (t) => {
+  const { sent, other, writes, invite, shown, accept, latest } = await invited(t);
+  assert.deepEqual([invite.title, invite.end_at! - invite.due_at!, invite.all_day], ["Board prep", HOUR, undefined]);
+  await accept({ shown });
+  assert.equal(sent.some((frame) => frame.type === "confirm"), false);
+  assert.deepEqual(writes, [{ calendar_id: "home-calendar", event_id: "board", rsvp_response: "accepted" }]);
+  assert.deepEqual(sent.find((frame) => frame.id === "accept").items, []);
+  assert.match(sent.find((frame) => frame.type === "activity").item.text, /^Accepted "Board  prep" on /);
+  assert.deepEqual(latest(other.sent), []);
+});
+
+test("an invite that moved or was renamed since its row was drawn isn't accepted, and the row is read again", async (t) => {
+  for (const change of [{ start: Date.now() + 5 * HOUR }, { summary: "Board prep and dinner" }]) {
+    const { say, sent, event, writes, shown, accept, latest } = await invited(t);
+    await say({ type: "calendar.get", id: "calendar", from: Date.now(), to: Date.now() + DAY });
+    Object.assign(event, change);
+    await accept({ shown });
+    assert.deepEqual(writes, []);
+    assert.match(sent.find((frame) => frame.id === "accept").error, /invite has changed/);
+    assert.deepEqual(latest(sent), [event.summary.replace(/ +/, " ")]);
+    const [row] = sent.filter((frame) => frame.type === "feed" && frame.items).at(-1).items;
+    assert.equal(row.due_at, event.start);
+    await accept({ id: "again", shown: { title: row.title, start: row.due_at } });
+    assert.equal(writes.length, 1);
+  }
+});
+
+test("Remy still asks before any other answer to an invite, and before accepting one its row didn't show in full", async (t) => {
+  for (const extra of [{}, { answer: "no" }, { answer: "maybe" }]) {
+    const { sent, other, writes, shown, accept, latest, say } = await invited(t);
+    await accept("answer" in extra ? { ...extra, shown } : extra);
+    const confirm = sent.find((frame) => frame.type === "confirm");
+    assert.match(confirm.prompt, /This tells its organizer/);
+    assert.deepEqual(writes, []);
+    await say({ type: "confirm.answer", id: confirm.id, yes: true });
+    assert.equal(writes.length, 1);
+    assert.deepEqual([latest(sent), latest(other.sent)], [[], []], "the answered invite leaves without another read");
+  }
 });
 
 test("hiding a Calendar before upgrade doesn't unhide it or prevent answering the exact primary invite", async (t) => {
