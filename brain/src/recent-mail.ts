@@ -3,15 +3,15 @@ import { feedFailure, line, person as parsePerson, time } from "./feed.ts";
 import { connectionKey } from "./apps.ts";
 import { zonedInstant } from "./itinerary.ts";
 import { gmailAddresses, gmailHeaders, gmailLabels } from "./gmail-metadata.ts";
-import type { MailKind } from "./mail-kind.ts";
+import { type MailKind, personLike } from "./mail-kind.ts";
 import { type Judged, settle } from "./mail-judge.ts";
+import { type WholeMail, wholeWords } from "./mail-facts.ts";
 import { mailBody, type MailSource, ownMail } from "./mail-source.ts";
 import type { Sql } from "./memory.ts";
-import { type WholeMail, wholeWords } from "./whole-mail.ts";
 import { type MailAct, triage, type Triage, type TriageMail } from "./triage.ts";
 
 /** One conversation in his inbox as Home lists it: every kind of mail, whether or not it needs him. */
-export interface RecentMail extends FeedItem { mail_kind: MailKind; matters: boolean; act?: MailAct; /** What the judge says it wants from him. */ ask?: string; unread?: true; answered?: true }
+export interface RecentMail extends FeedItem { mail_kind: MailKind; matters: boolean; act?: MailAct; /** What the judge says it wants from him. */ ask?: string; unread?: true; answered?: true; /** A person wrote it, so he can answer it whatever anyone judges. */ can_reply?: true }
 /** An email the rules couldn't settle, with the words the judge needs. */
 export interface OpenMail { id: string; mail: TriageMail; /** Only its preview was read. */ cut?: true }
 
@@ -58,10 +58,11 @@ function conversations(messages: Read[], now: number): NewRow[] {
   return [...threads.values()].filter(({ last }) => !last.sent && last.from).sort((a, b) => b.last.at - a.last.at).slice(0, ROWS).map(({ last, sentAt }) => {
     const answered = sentAt >= last.at;
     const written = known.has(last.from?.id ?? "");
-    const first = triage({ from: last.from!, subject: last.subject, text: last.text, labels: last.labels, headers: last.headers, known: written, at: last.at, answered });
+    const mail = { from: last.from!, subject: last.subject, text: last.text, labels: last.labels, headers: last.headers, known: written, at: last.at, answered };
+    const first = triage(mail);
     return { id: last.id, kind: "reply", from: last.from, title: line(last.subject, 200) ?? "(no subject)", snippet: gist(last.text) || undefined, at: last.at,
       ...(last.url ? { url: last.url } : {}), first, ...(first.sure ? {} : { text: mailBody(last.text).slice(0, 1200), ...(last.cut ? { cut: true as const } : {}), ...(written ? { known: true as const } : {}), ...(last.labels ? { labels: last.labels } : {}) }),
-      ...(last.unread ? { unread: true as const } : {}), ...(answered ? { answered: true as const } : {}), ref: { message: last.id, thread: last.thread } };
+      ...(personLike(mail) ? { can_reply: true as const } : {}), ...(last.unread ? { unread: true as const } : {}), ...(answered ? { answered: true as const } : {}), ref: { message: last.id, thread: last.thread } };
   });
 }
 
@@ -132,7 +133,7 @@ export class RecentMails {
   private readonly reading = new Map<string, Promise<void>>();
   private readonly sources = new Map<string, MailSource>();
 
-  constructor(private readonly sql: Sql, private readonly defer: (work: Promise<unknown>) => void, private readonly whole: WholeMail, private readonly judged: (id: string) => Judged | undefined = () => undefined, private readonly now: () => number = Date.now) {}
+  constructor(private readonly sql: Sql, private readonly defer: (work: Promise<unknown>) => void, private readonly mail: WholeMail, private readonly judged: (id: string) => Judged | undefined = () => undefined, private readonly now: () => number = Date.now) {}
 
   running(): Promise<void>[] { return [...this.reading.values()]; }
 
@@ -165,16 +166,9 @@ export class RecentMails {
     return reading;
   }
 
-  /** An open email's words and what the rules make of them, from the whole email once it has been read. */
-  private words(row: Row): { first: Triage; text?: string } {
-    const body = row.cut && !row.first.sure ? this.whole.get(row.id) : undefined;
-    if (!body) return row;
-    const text = wholeWords(body);
-    return { first: triage({ from: row.from!, subject: row.title, text, labels: row.labels, known: row.known, at: row.at }), text: mailBody(text).slice(0, 1200) };
-  }
-
-  /** The same emails with their whole text where only a preview was read; one that can't be read keeps its preview. */
-  async readWhole(open: readonly OpenMail[]): Promise<TriageMail[]> {
+  /** The same emails with their whole text where only a preview was read, for the judge and never kept; one that can't be read keeps its preview. */
+  async whole(open: readonly OpenMail[]): Promise<TriageMail[]> {
+    const found = new Map<string, string>();
     const boxes = new Map<string, string[]>();
     for (const { id, cut } of open) {
       if (!cut) continue;
@@ -183,20 +177,27 @@ export class RecentMails {
     }
     await Promise.all([...boxes].map(([key, ids]) => {
       const source = this.sources.get(key);
-      return source && this.whole.read(source, ids, ids.length, AbortSignal.timeout(WHOLE_MS));
+      return source && this.mail.read(source, ids, (id, body) => found.set(id, wholeWords(body)), AbortSignal.timeout(WHOLE_MS));
     }));
-    return open.map(({ id, mail, cut }) => {
-      const body = cut && this.whole.get(id);
-      return body ? { ...mail, text: wholeWords(body) } : mail;
-    });
+    return open.map(({ id, mail }) => ({ ...mail, text: found.get(id) || mail.text }));
   }
 
   /** Whether a listed email deserves an answer, as Home shows it; null when it isn't listed or nobody can say yet. */
   expects(id: string): boolean | null {
     const [app, key] = id.split(":");
     const row = this.saved(app + ":" + key + VERSION)?.value.rows.find((one) => one.id === id);
-    const reply = row && settle(this.words(row).first, row.first.sure ? undefined : this.judged(id), row.at).reply;
+    const reply = row && settle(row.first, row.first.sure ? undefined : this.judged(id), row.at).reply;
     return !reply || reply === "maybe" ? null : reply === "yes";
+  }
+
+  /** Whether the last read of a mailbox failed. */
+  failed(source: MailSource): boolean { return this.saved(cacheKey(source))?.value.failed === true; }
+
+  /** Has the next read of a mailbox start over, once any read running now is done. */
+  async moved(source: MailSource): Promise<void> {
+    const key = cacheKey(source);
+    await this.reading.get(key);
+    this.sql.exec("UPDATE feed_cache SET at = at - ? WHERE key = ?", FRESH_MS, key);
   }
 
   /** What it has now, waiting up to `wait` for a read, and the apps still being read or that couldn't be. */
@@ -221,12 +222,11 @@ export class RecentMails {
       const value = this.saved(key)?.value;
       if (value?.failed) failed.add(source.app ?? "gmail");
       for (const saved of value?.rows ?? []) {
-        const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, first: _first, text: _text, cut, known, labels, ...row } = saved;
-        const { first, text } = this.words(saved);
+        const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, first, text, cut, known, labels, ...row } = saved;
         const judged = first.sure ? undefined : this.judged(row.id);
         if (!first.sure && !judged) open.push({ id: row.id, mail: { from: row.from!, subject: row.title, text: text ?? "", labels, known, at: row.at }, ...(cut ? { cut } : {}) });
         const { matters, reply, act, why, due } = settle(first, judged, row.at);
-        rows.push({ ...row, mail_kind: first.kind, matters, reply_expected: reply === "maybe" ? null : reply === "yes", act, why, ...(judged ? { ask: why } : {}), ...(due === undefined ? {} : { due_at: endOfDay(due, timeZone) }) });
+        rows.push({ ...row, matters, reply_expected: reply === "maybe" ? null : reply === "yes", act, why, ...(judged ? { ask: why } : {}), ...(due === undefined ? {} : { due_at: endOfDay(due, timeZone) }) });
       }
     }
     return { rows: rows.sort((a, b) => b.at - a.at).slice(0, SHOWN), open: open.sort((a, b) => b.mail.at - a.mail.at), reading: [...reading], failed: [...failed] };

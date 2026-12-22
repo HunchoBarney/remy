@@ -21,6 +21,7 @@ import { inboxItems } from "@/lib/inbox"
 import type { SettingsSection } from "@/views/settings"
 import { HomeDither } from "@/components/home-dither"
 import { useDither } from "@/lib/dither"
+import { useMailCheck } from "@/hooks/use-mail-check"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
@@ -311,6 +312,8 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [sidebar, palette])
+
+  useMailCheck()
 
   useEffect(() => {
     const onFocus = () => { client.checkConnections(); client.refreshFeed() }

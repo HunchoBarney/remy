@@ -13,7 +13,7 @@ import { clock } from "@/lib/clock"
 import { href } from "@/lib/calendar-adapt"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
 import { mailSourceLinks } from "@/lib/mail-sources"
-import { reviewMail } from "@/lib/inbox"
+import { answerable, reviewMail } from "@/lib/inbox"
 import { suggestionKinds } from "@/lib/suggestions"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
@@ -110,7 +110,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
   const detail = useDetail()
   const { apps, errors, features, writing, replyEdits, unavailableFeedDetails, stale } = useRemyState()
   const app = apps.find((a) => a.slug === item.app)
-  const replyable = (item.kind === "reply" && (!reviewMail(item) || replyEdits[item.id] !== undefined)) || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
+  const replyable = (item.kind === "reply" && (answerable(item) || !reviewMail(item) || replyEdits[item.id] !== undefined)) || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
   const replyExpected = item.reply_expected !== false
   const text = replyEdits[item.id] ?? (replyExpected ? item.draft : undefined) ?? ""
   const target = `feed-${item.id}`
@@ -130,7 +130,8 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
   }
   const name = app?.name ?? appName(item.app)
   const send = async () => {
-    await client.sendReplies([{ item: item.id, text: text.trim() }], target)
+    const result = await client.sendReplies([{ item: item.id, text: text.trim() }], target)
+    if (result?.sent?.includes(item.id)) closeDetail(detail)
   }
   const draft = () => client.write({ type: "feed.draft", items: [item.id], explicit: true }, draftTarget, "feed")
   const messages = item.thread ?? (item.from ? [{ from: item.from, at: item.at, text: item.snippet ?? item.title, app: item.app }] : [])

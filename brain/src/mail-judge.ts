@@ -25,7 +25,7 @@ export const JUDGE_INSTRUCTIONS = "You sort one person's email the way a careful
   + "due: the date or time they must act by, copied exactly from the email, or null.";
 
 const answer = z.object({ n: z.number().int().nonnegative(), matters: z.boolean(), reply: z.enum(["yes", "no", "maybe"]), act: z.enum(MAIL_ACTS), why: z.string(), due: z.string().nullable() });
-export type Judged = Omit<z.infer<typeof answer>, "n">;
+export type Judged = Omit<z.infer<typeof answer>, "n"> & { /** What the rules make of the whole email, when the list had only its preview. */ said?: Triage };
 
 const plain = (text: string) => text.replace(/\S+@\S+/g, "[address]").replace(/https?:\/\/\S+/g, "[link]");
 
@@ -105,8 +105,11 @@ export class MailJudge {
 }
 
 /** The rules and the judge together. What the words settle stays settled, and a sender's own "no reply needed" is never overruled. The judge picks which printed day he must act by, and can't make one up. */
-export function settle(first: Triage, judged: Judged | undefined, at: number): Triage {
-  if (first.sure || !judged) return first;
+export function settle(seen: Triage, judged: Judged | undefined, at: number): Triage {
+  if (seen.sure || !judged) return seen;
+  if (judged.said?.sure) return judged.said;
+  const { due: _due, days: read = seen.days, told = seen.told } = judged.said ?? {};
+  const first: Triage = { ...seen, ...(read ? { days: read } : {}), ...(told ? { told } : {}) };
   const reply = first.told ? "no" : judged.reply;
   const act = reply === "yes" ? "draft" : judged.act === "draft" ? "none" : judged.act;
   const { due: _, days, ...rest } = first;

@@ -1,4 +1,5 @@
 import type { ScanRead } from "./bulk.ts";
+import type { MailFacts } from "./mail-facts.ts";
 import type { MailKind } from "./mail-kind.ts";
 
 export type MailProvider = "gmail" | "outlook";
@@ -22,6 +23,8 @@ export interface IncomingMail {
   text: string;
   /** The message's own text with line breaks, longer than `text`, for local readers only; never sent to a model. */
   body?: string;
+  /** What the whole email says, when only its preview is in `text`. */
+  facts?: MailFacts;
   at: number;
   canReply: boolean;
   /** What mailKind decided it is; only mail that earns a place in Needs you becomes an IncomingMail. */
