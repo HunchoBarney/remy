@@ -83,7 +83,7 @@ test("a conversation dropped on Inbox comes out of Trash or Spam", async () => {
   const { client, of } = await open()
   await see(() => expect(named("Inbox")).toBeTruthy())
   const row = client.mail.desk!.snapshot().list.rows[0]
-  act(() => toInbox(client.mail.desk!, [{ ...row, labels: ["TRASH"] }, { ...row, id: "spam", labels: ["SPAM"] }, { ...row, id: "kept", labels: [] }]))
+  act(() => toInbox(client.mail.desk!, [{ ...row, id: "bin", labels: ["TRASH"] }, { ...row, id: "spam", labels: ["SPAM"] }, { ...row, id: "kept", labels: [] }]))
   await see(() => expect(of("mail.change").map(({ change }) => change)).toEqual(["untrash", "not_spam", "inbox"]))
 }, 20_000)
 
