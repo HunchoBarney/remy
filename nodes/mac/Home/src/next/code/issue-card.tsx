@@ -1,17 +1,21 @@
-import { useEffect, useState } from "react"
-import { ChevronRight, Folder, Play, Plus } from "lucide-react"
+import { useEffect, useState, type KeyboardEvent } from "react"
+import { ChevronRight, Folder, Play, Plus, Trash2 } from "lucide-react"
+import { toast } from "sonner"
 import { DetailCard, Group } from "@/components/detail-card"
 import { Button } from "@/components/ui/button"
 import { ago, dayLabel } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import type { IssueState } from "@/work/model"
-import { closed, live } from "@/work/model"
+import type { IssueState, Thread } from "@/work/model"
+import { cantCode, closed, live } from "@/work/model"
+import { TASK } from "@/work/from-core"
 import { useRun, useStore, useWork } from "@/work/store"
 import { taker } from "../ask"
 import { agentChoices, agentOf, Dot, Face, IssueGlyph, issueStates, nameOf, Pick, priorities, Priority, stateLabel, stateWords, useMinute } from "../bits"
 import { PullIcon } from "../pane"
 import { issuePlace, threadPlace, type Route } from "../route"
 
+/** How long a removed issue can still be taken back. */
+const UNDO_MS = 6000
 const field = "-mx-1.5 flex h-7 w-[calc(100%+12px)] items-center gap-2 rounded-md px-1.5 text-left text-body outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring/50"
 
 export function IssueCard({ id, route, container }: { id?: string; route: Route; container: HTMLElement | null }) {
@@ -26,32 +30,57 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
   const close = () => { const { id: _, ...page } = route.read(); route.go(page) }
   if (!issue) return <DetailCard open={false} onOpenChange={() => {}} container={container} layoutId="issue-none" title="" />
   const set = (patch: Parameters<typeof run>[0] extends infer C ? C extends { type: "issue.update"; patch: infer P } ? P : never : never) => void run({ type: "issue.update", issue: issue.id, patch })
-  const threads = work.threads.filter((t) => t.issue === issue.id || issue.threads.includes(t.id))
+  const worked = (t: Thread) => Number(live(t.state)) * 2 + Number(t.issue === issue.id)
+  const threads = work.threads.filter((t) => t.issue === issue.id || issue.threads.includes(t.id)).sort((a, b) => worked(b) - worked(a) || b.at - a.at)
   const children = work.issues.filter((i) => i.parent === issue.id)
   const blockers = work.issues.filter((i) => issue.blocked_by?.includes(i.id))
   const agent = agentOf(work, issue.assignee)
-  const bot = agent && agent.id !== "remy" ? agent : taker(work, issue.project)
-  const idle = !closed(issue) && !threads.some((t) => live(t.state))
   const project = work.projects.find((p) => p.id === issue.project)
+  const bot = agent && agent.id !== "remy" && !cantCode(project, agent) ? agent : taker(work, issue.project)
+  const running = threads.some((t) => live(t.state))
+  const idle = !closed(issue) && !running
+  /** A task from one of his to-do apps is changed there. */
+  const own = !issue.id.startsWith(TASK)
+  const rewrite = async (field: "title" | "body", text: string, was: string) => Boolean(await run({ type: "issue.update", issue: issue.id, patch: { [field]: text }, was: { [field]: was } }))
+  const remove = () => {
+    if (running) return void toast.error("Stop the work on this issue before removing it.")
+    const undone = new Promise<boolean>((resolve) => {
+      const notice = toast(`Removing ${issue.key || issue.title}`, { duration: Infinity, action: { label: "Undo", onClick: () => { clearTimeout(timer); resolve(true) } }, onDismiss: () => resolve(false) })
+      const timer = setTimeout(() => { resolve(false); toast.dismiss(notice) }, UNDO_MS)
+    })
+    close()
+    void run({ type: "issue.delete", issue: issue.id, undone })
+  }
+  /** Finished with no pull request to follow, so what came of it is his to look at. */
+  const ready = (t: Thread) => issue.state === "review" && t.state === "done" && t.pull?.state !== "open" && t.pull?.state !== "draft"
+  const line = (t: Thread, first: boolean) => {
+    const said = t.step ?? (t.state && stateWords[t.state])
+    if (!first) return ["Earlier", ago(t.at, now), said].filter(Boolean).join(" · ")
+    return ready(t) ? "Ready for you" + (t.step ? " · " + t.step : "") : said
+  }
   return (
-    <DetailCard open onOpenChange={(o) => !o && close()} container={container} layoutId={"issue-" + issue.id} eyebrow={<>{issue.key || "To-do"}{project && <> · {project.name}</>}</>} title={issue.title}
+    <DetailCard open onOpenChange={(o) => !o && close()} container={container} layoutId={"issue-" + issue.id} eyebrow={<>{issue.key || "To-do"}{project && <> · {project.name}</>}</>}
+      title={own ? <Words key={issue.id} label="title" value={issue.title} onSave={(text, was) => rewrite("title", text, was)} /> : issue.title}
       aside={<>
         <Group title="Status"><Pick label="Move to" value={issue.state} choices={issueStates.map((s) => ({ value: s.state, label: s.label, icon: <IssueGlyph state={s.state} /> }))} onPick={(s) => set({ state: s as IssueState })}><button className={field}><IssueGlyph state={issue.state} /> {stateLabel(issue.state)}</button></Pick></Group>
-        <Group title="With"><Pick label="Give it to" value={issue.assignee} choices={agentChoices(work, true)} onPick={(assignee) => set({ assignee, ...(assignee !== "me" && { state: "doing" as const }) })}><button className={field}>{issue.assignee === "me" ? "You" : agent ? <><Face agent={agent} size={18} /> {agent.name}</> : <span className="text-muted-foreground">Nobody</span>}</button></Pick></Group>
+        <Group title="With"><Pick label="Give it to" value={issue.assignee} choices={agentChoices(work, true, issue.project)} onPick={(assignee) => set({ assignee, ...(assignee !== "me" && { state: "doing" as const }) })}><button className={field}>{issue.assignee === "me" ? "You" : agent ? <><Face agent={agent} size={18} /> {agent.name}</> : <span className="text-muted-foreground">Nobody</span>}</button></Pick></Group>
         <Group title="Priority"><Pick label="Priority" value={String(issue.priority)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}><button className={field}><Priority level={issue.priority} /> {priorities[issue.priority]}</button></Pick></Group>
         {project && <Group title="Project"><span className="flex h-7 items-center gap-2 text-body"><Folder className="size-3.5" /> {project.name}</span></Group>}
         {issue.due && <Group title="Due"><span className="text-body">{dayLabel(issue.due, now)}</span></Group>}
         {blockers.length > 0 && <Group title="Blocked by">{blockers.map((b) => <button key={b.id} className={field} onClick={() => route.go(issuePlace(b))}><IssueGlyph state={b.state} /> <span className="truncate">{b.title}</span></button>)}</Group>}
         {issue.labels.length > 0 && <Group title="Labels"><span className="flex flex-wrap gap-1">{issue.labels.map((l) => <span key={l} className="rounded-full border px-2 text-small text-muted-foreground">{l}</span>)}</span></Group>}
+        {own && <button className={cn(field, "text-muted-foreground")} onClick={remove}><Trash2 className="size-3.5" /> Remove issue</button>}
       </>}>
-      <p className={cn("text-body leading-5 text-pretty", !issue.body && "text-muted-foreground")}>{issue.body ?? "No description"}</p>
+      {own
+        ? <Words key={issue.id} label="description" long value={issue.body ?? ""} disabled={issue.partial} onSave={(text, was) => rewrite("body", text, was)} />
+        : <p className={cn("text-body leading-5 whitespace-pre-wrap text-pretty", !issue.body && "text-muted-foreground")}>{issue.body ?? "No description"}</p>}
       {idle && bot && issue.source === undefined && <Button size="sm" className="mt-3 rounded-full px-3.5" onClick={() => set({ assignee: bot.id, state: "doing" })}><Play className="size-3! fill-current" /> Start with {bot.name}</Button>}
       {threads.length > 0 && <section aria-label="Work" className="mt-5">
         <div className="overflow-hidden rounded-card border bg-card [&>*+*]:border-t">
-          {threads.map((t) => (
+          {threads.map((t, i) => (
             <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-2.5 px-3 py-2 text-left outline-none hover:bg-muted/60 focus-visible:bg-muted">
               <Face agent={agentOf(work, t.agent)} size={22} />
-              <span className="min-w-0 flex-1"><span className="block truncate text-body font-medium">{t.title}</span><span className="flex items-center gap-1.5 text-small text-muted-foreground">{t.state && <><Dot state={t.state} /> <span className="truncate">{t.step ?? stateWords[t.state]}</span></>}</span></span>
+              <span className="min-w-0 flex-1"><span className={cn("block truncate text-body", i ? "text-muted-foreground" : "font-medium")}>{t.title}</span><span className={cn("flex items-center gap-1.5 text-small", !i && ready(t) ? "text-foreground" : "text-muted-foreground")}>{t.state && <><Dot state={t.state} /> <span className="truncate">{line(t, !i)}</span></>}</span></span>
               {t.pull && <span className="flex items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
               <ChevronRight className="size-3.5 text-faint" />
             </button>
@@ -71,5 +100,47 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
         </form>
       </section>
     </DetailCard>
+  )
+}
+
+/** Words of an issue that he presses to change. One that changed elsewhere meanwhile is shown to him before his can replace it. */
+function Words({ label, value, long, disabled, onSave }: { label: string; value: string; long?: boolean; disabled?: boolean; onSave: (text: string, was: string) => Promise<boolean> }) {
+  const [edit, setEdit] = useState<{ text: string; was: string }>()
+  const [saving, setSaving] = useState(false)
+  if (!edit) return (
+    <button type="button" aria-label={"Edit " + label} disabled={disabled} onClick={() => setEdit({ text: value, was: value })}
+      className={cn("-mx-1.5 block w-[calc(100%+12px)] rounded-md px-1.5 text-left whitespace-pre-wrap wrap-anywhere outline-none enabled:hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring/50", long && "py-0.5 text-body leading-5", long && !value && "text-muted-foreground")}>
+      {value || "Add a description"}
+    </button>
+  )
+  // While it is on its way `value` is already his, and his words stay here until they are taken.
+  const changed = !saving && value !== edit.was
+  const save = async () => {
+    if (saving) return
+    const text = edit.text.trim()
+    if (text === value || text === edit.was || (!long && !text)) return setEdit(undefined)
+    setSaving(true)
+    if (await onSave(text, changed ? value : edit.was)) setEdit(undefined)
+    setSaving(false)
+  }
+  const props = {
+    "aria-label": long ? "Description" : "Title", autoFocus: true, value: edit.text, readOnly: saving,
+    onChange: (e: { target: { value: string } }) => setEdit({ ...edit, text: e.target.value }),
+    onKeyDown: (e: KeyboardEvent) => {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return
+      if (e.key === "Escape") setEdit(undefined)
+      else if (e.key === "Enter" && (!long || e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!changed) void save() }
+    },
+    className: "w-full rounded-md border bg-card px-2 py-1 text-body font-normal tracking-normal outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+  }
+  return (
+    <form data-keeps-escape className="space-y-1.5 text-small font-normal tracking-normal" onSubmit={(e) => { e.preventDefault(); void save() }}>
+      {long ? <textarea {...props} rows={5} /> : <input {...props} />}
+      {changed && <p role="status" className="text-muted-foreground wrap-anywhere">Changed somewhere else. It now says: “{value}”</p>}
+      <span className="flex gap-1.5">
+        <Button type="submit" size="xs" disabled={saving} className="rounded-full px-3">{changed ? "Replace it" : "Save"}</Button>
+        <Button type="button" size="xs" variant="ghost" className="rounded-full px-3" onClick={() => setEdit(undefined)}>Cancel</Button>
+      </span>
+    </form>
   )
 }

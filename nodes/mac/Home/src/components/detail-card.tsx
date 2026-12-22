@@ -65,6 +65,7 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
                 forceMount
                 asChild
                 aria-describedby={undefined}
+                onEscapeKeyDown={(e) => { if ((e.target as Element | null)?.closest?.("[data-keeps-escape]")) e.preventDefault() }}
                 onOpenAutoFocus={(e) => {
                   e.preventDefault()
                   const active = document.activeElement

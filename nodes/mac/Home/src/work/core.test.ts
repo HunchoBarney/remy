@@ -12,6 +12,7 @@ vi.mock("@openai/agents", () => ({ Agent: class {}, Runner: class {}, OpenAIResp
 /** The parts of the brain's core this test drives. It is loaded by path, so Home's types never have to cover the brain's. */
 interface Work {
   createProject(draft: { name: string; repos?: { repo: string }[] }): { id: string }
+  createThread(draft: { issue: string }): { id: string }
   moveRun(run: string, state: Run["state"], more?: { reason?: string }): Run | undefined
   say(thread: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string): void
   ask(request: Partial<Request> & Pick<Request, "kind" | "title">): Request
@@ -22,6 +23,7 @@ interface Store {
   add<K extends keyof CoreObjects>(kind: K, object: object): CoreObjects[K]
   remove(kind: keyof CoreObjects, id: string): void
   append(log: string, body: object, run?: string): void
+  body(issue: string): string
 }
 interface Core {
   store: Store
@@ -766,4 +768,82 @@ it("removes a computer once the brain says so, and never calls it done when the 
   const again = h.store.run({ type: "computer.remove", computer: "rnr_1" })
   h.push({ type: "ok", id: h.mac.runners.at(-1)!.id })
   expect(await again).toEqual({})
+})
+
+it("never writes over words another device changed, and removes an issue only once he leaves it removed", async () => {
+  const h = await open()
+  await h.connect()
+  const issue = (await h.store.run({ type: "issue.create", title: "Fix reconect", patch: { body: "Seen Monday." } }))!.id!
+  h.elsewhere({ op: "issue.update", issue, set: { priority: "high" } })
+  await h.store.run({ type: "issue.update", issue, patch: { title: "Fix reconnect" }, was: { title: "Fix reconect" } })
+  expect(h.core.store.need("issue", issue)).toMatchObject({ title: "Fix reconnect", priority: "high" })
+  h.elsewhere({ op: "issue.update", issue, set: { body: "Seen Monday and today." } })
+  await h.store.run({ type: "issue.update", issue, patch: { body: "Seen last week." }, was: { body: "Seen Monday." } })
+  expect(h.core.store.body(issue)).toBe("Seen Monday and today.")
+  expect(h.error).toHaveBeenCalledWith("That was changed somewhere else, so nothing was written over.")
+  await vi.waitFor(() => expect(h.read().issues[0].body).toBe("Seen Monday and today."))
+
+  let answer!: (back: boolean) => void
+  const taken = h.store.run({ type: "issue.delete", issue, undone: new Promise<boolean>((resolve) => { answer = resolve }) })
+  expect(h.read().issues).toEqual([])
+  answer(true)
+  await taken
+  expect(h.read().issues).toHaveLength(1)
+  await h.store.run({ type: "issue.delete", issue, undone: Promise.resolve(false) })
+  expect(h.core.store.all("issue")).toEqual([])
+  expect(h.read().issues).toEqual([])
+})
+
+it("keeps an issue someone added to before the Undo ran out, and starts nothing while his edit is on its way", async () => {
+  const h = await coding()
+  const issue = (await h.store.run({ type: "issue.create", title: "Fix it", patch: { body: "Old words.", project: h.project } }))!.id!
+  let answer!: (back: boolean) => void
+  const taken = h.store.run({ type: "issue.delete", issue, undone: new Promise<boolean>((resolve) => { answer = resolve }) })
+  h.elsewhere({ op: "issue.comment", issue, text: "Wait, this one is real." })
+  await settle()
+  answer(false)
+  await taken
+  expect(h.core.store.need("issue", issue).title).toBe("Fix it")
+  expect(h.said()).toEqual(["That changed since you opened it. Check it and try again."])
+
+  h.hold()
+  const saving = h.store.run({ type: "issue.update", issue, patch: { body: "New words." }, was: { body: "Old words." } })
+  await h.store.run({ type: "issue.update", issue, patch: { assignee: "remy", state: "doing" } })
+  await h.store.run({ type: "thread.start", text: "Fix it", agent: "remy", issue })
+  const still = "Your edit to this issue is still being saved. Try again in a moment."
+  expect(h.said().slice(1)).toEqual([still, still])
+  expect(h.core.store.all("run")).toEqual([])
+  h.release()
+  await saving
+  expect(h.core.store.body(issue)).toBe("New words.")
+})
+
+it("takes no follow-up on an issue while his edit to it is on its way, not even later", async () => {
+  const h = await coding()
+  const issue = (await h.store.run({ type: "issue.create", title: "Fix it", patch: { body: "Old words.", project: h.project } }))!.id!
+  const thread = h.core.change((work) => work.createThread({ issue })).value.id
+  await vi.waitFor(() => expect(h.read().threads.map((t) => t.id)).toContain(thread))
+
+  h.hold()
+  const saving = h.store.run({ type: "issue.update", issue, patch: { body: "New words." }, was: { body: "Old words." } })
+  const followUp = h.store.run({ type: "thread.say", thread, text: "Go on." })
+  await settle()
+  expect(h.said()).toEqual(["Your edit to this issue is still being saved. Try again in a moment."])
+  h.release()
+  await Promise.all([saving, followUp])
+  await settle()
+  expect(h.core.store.all("run")).toEqual([])
+})
+
+it("says which bots can't code, and starts none of them on a project's issue", async () => {
+  const h = await coding()
+  const bot = (await h.store.run({ type: "agent.create", agent: { name: "Day planner", face: 1, kind: "plan", role: "", instructions: "Plan", connections: {} } }))!.id!
+  await vi.waitFor(() => expect(h.read().agents.find((a) => a.id === bot)).toMatchObject({ no_code: true }))
+  expect(h.read().agents.find((a) => a.id === "remy")?.no_code).toBeUndefined()
+  const issue = (await h.store.run({ type: "issue.create", title: "Fix it", patch: { project: h.project } }))!.id!
+  await h.store.run({ type: "issue.update", issue, patch: { assignee: bot, state: "doing" } })
+  expect(h.said()).toEqual([`Day planner can’t write code, so it can’t take ${issue}. Give it to Remy or a coding bot.`])
+  expect(h.core.store.all("run")).toEqual([])
+  expect(h.core.store.need("issue", issue).state).toBe("todo")
+  expect(h.core.store.need("issue", issue).assignee).toBeUndefined()
 })

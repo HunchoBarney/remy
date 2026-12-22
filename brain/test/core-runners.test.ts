@@ -94,6 +94,65 @@ test("a run goes to the Mac with everything it needs, and its log, result and pu
   assert.equal(it.mac.started[1].workspace?.id, "w1");
 });
 
+test("a Mac's summary of work on an issue is kept as one line", () => {
+  const it = online();
+  const issue = it.change({ op: "issue.create", issue: { title: "Login fails" } }).made!;
+  const { thread, run } = start(it, "Fix the login", { issue });
+  it.mac.report(run, { type: "state", state: "done", reason: `Fixed the login.\n\n- Added a test. ${"More. ".repeat(60)}` });
+  it.run();
+  const { reason } = it.runs(thread)[0];
+  assert.ok(reason!.startsWith("Fixed the login. - Added a test.") && reason!.length <= 160 && !reason!.includes("\n"), reason);
+  assert.equal(it.object("issue", issue).state, "in_review");
+});
+
+test("work on an issue that waited is checked again, and takes every comment however long the issue's history is", () => {
+  const it = online();
+  const project = it.change({ op: "project.create", project: { name: "App", repos: [{ repo: "a/b" }], folders: [{ runner: MAC, folder: "f1", name: "app" }] } }).made!;
+  const agent = it.change({ op: "agent.create", agent: { name: "Fixer", instructions: "Fix.", tools: "all" } }).made!;
+  const issue = it.change({ op: "issue.create", issue: { title: "Login fails", project } }).made!;
+  it.change({ op: "issue.comment", issue, text: "Keep the header." });
+  for (let i = 0; i < 205; i++) it.change({ op: "issue.update", issue, set: { body: `Try ${i}` } });
+  const first = start(it, "Fix it", { issue });
+  assert.match(it.mac.started[0].context!, /He commented:\nKeep the header\./);
+  it.mac.report(first.run, { type: "result", key: "changes", result: { kind: "diff", title: "3 files changed" } }, { type: "state", state: "done" });
+  it.run();
+  assert.equal(it.runs(first.thread)[0].reason, "3 files changed");
+  it.drop();
+  const { thread } = start(it, "Again", { issue, agent });
+  it.change({ op: "agent.update", agent, set: { read_only: true } });
+  it.connect();
+  it.run();
+  assert.match(it.runs(thread)[0].reason!, /Fixer can't write code/);
+  assert.equal(it.mac.started.length, 1);
+});
+
+test("a bot that can no longer code is given nothing more on a coding issue, by him or by the device", () => {
+  const it = online();
+  const project = it.change({ op: "project.create", project: { name: "App", repos: [{ repo: "a/b" }] } }).made!;
+  const agent = it.change({ op: "agent.create", agent: { name: "Fixer", instructions: "Fix.", tools: "all" } }).made!;
+  const issue = it.change({ op: "issue.create", issue: { title: "Login fails", project } }).made!;
+  const lose = () => it.change({ op: "agent.update", agent, set: { tools: ["calendar"] } });
+  const done = start(it, "Fix it", { issue, agent });
+  it.mac.report(done.run, { type: "workspace", id: "w1" }, { type: "state", state: "done" });
+  it.run();
+  const other = it.change({ op: "issue.create", issue: { title: "Logout fails", project } }).made!;
+  const going = start(it, "Fix that", { issue: other, agent });
+  it.drop();
+  it.change({ op: "thread.send", thread: going.thread, text: "And the footer" });
+  lose();
+  assert.throws(() => it.change({ op: "thread.send", thread: going.thread, text: "And the header" }), /Fixer can't write code/);
+  it.mac.report(going.run, { type: "state", state: "done" });
+  it.connect();
+  it.run();
+  assert.match(it.runs(going.thread)[0].reason!, /Fixer can't write code/, "what he added too late is checked before it starts");
+  const next = `run_${crypto.randomUUID()}`;
+  it.mac.begin(next, done.thread);
+  it.mac.report(next, { type: "state", state: "running" });
+  it.run();
+  assert.deepEqual([it.core.store.get("run", next), it.mac.runs.get(next)!.active, it.object("issue", issue).state], [undefined, false, "in_review"]);
+  assert.equal(it.mac.started.length, 2);
+});
+
 test("only what fits runs at once, one at a time in a thread, and each waiting run says why", () => {
   const it = pair(new RunnerStandIn("Studio Mac", 2));
   assert.throws(() => start(it), /gone/);

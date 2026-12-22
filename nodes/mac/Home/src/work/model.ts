@@ -26,6 +26,8 @@ export interface Agent {
   asks?: "always" | "scheduled"
   /** It may look but change nothing, whatever its accounts allow. */
   read_only?: boolean
+  /** It has no tool that changes code, or only reads. */
+  no_code?: true
   /** How much of his to-dos and events it sees, if it sees them at all. */
   sees?: "all" | "titles"
 }
@@ -99,6 +101,8 @@ export interface Issue {
   key: string
   title: string
   body?: string
+  /** `body` is only its start, until the issue is opened. */
+  partial?: true
   state: IssueState
   /** 0 none, 1 low, 2 medium, 3 high, 4 urgent. */
   priority: number
@@ -195,7 +199,10 @@ export type Command =
   | { type: "request.answer"; request: string; yes: boolean }
   | { type: "request.answer"; request: string; answers: Record<string, string[]> }
   | { type: "issue.create"; title: string; patch?: IssuePatch }
-  | { type: "issue.update"; issue: string; patch: IssuePatch }
+  /** `was` is the words he started from: a change made to them meanwhile is never written over. */
+  | { type: "issue.update"; issue: string; patch: IssuePatch; was?: Pick<IssuePatch, "title" | "body"> }
+  /** `undone` resolves true when he takes it back, and nothing is removed until it resolves. */
+  | { type: "issue.delete"; issue: string; undone?: Promise<boolean> }
   | { type: "issue.comment"; issue: string; text: string }
   | { type: "agent.create"; agent: NewAgent }
   | { type: "agent.update"; agent: string; patch: Partial<Omit<Agent, "id">> }
@@ -209,6 +216,8 @@ export interface Answer { id?: string; unconfirmed?: string[] }
 /** What stays where the work runs and is fetched only when looked at. */
 export interface Workspace { patch?: string; terminal?: string }
 
+/** Whether this project has code to change, which only an agent that can code is ever started on. */
+export const cantCode = (project?: Project, agent?: Agent) => Boolean(project?.repo || project?.folders?.length) && Boolean(agent?.no_code)
 export const live = (state?: RunState) => state === "running" || state === "queued" || state === "needs_you"
 /** Nothing left to do on it. */
 export const closed = (issue: Pick<Issue, "state">) => issue.state === "done" || issue.state === "canceled"

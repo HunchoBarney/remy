@@ -95,7 +95,7 @@ const changes = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("issue.create"), issue }),
   z.strictObject({ op: z.literal("issue.update"), issue: id, expect, set: patch(issue) }),
   z.strictObject({ op: z.literal("issue.comment"), issue: id, text: words }),
-  z.strictObject({ op: z.literal("issue.delete"), issue: id }),
+  z.strictObject({ op: z.literal("issue.delete"), issue: id, expect }),
   z.strictObject({ op: z.literal("agent.create"), agent }),
   z.strictObject({ op: z.literal("agent.update"), agent: id, expect, set: patch(agent.extend({ paused: on })) }),
   z.strictObject({ op: z.literal("agent.delete"), agent: id }),
@@ -168,11 +168,11 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
       const runs = "run" in command ? [command.run] : ("thread" in command ? work.store.all("run", { thread: command.thread }) : work.activeRuns()).map((run) => run.id);
       return { unconfirmed: work.stopRuns(runs).map((run) => run.id) };
     }
-    case "issue.create": return { made: work.createIssue(command.issue).id };
-    case "issue.update": return { made: work.updateIssue(command.issue, command.set, command.expect).id };
+    case "issue.create": return { made: work.createIssue(command.issue, undefined, from).id };
+    case "issue.update": return { made: work.updateIssue(command.issue, command.set, command.expect, from).id };
     case "issue.comment": work.comment(command.issue, command.text, from, run); return { made: command.issue };
     case "issue.import": return { imported: command.issues.map((issue) => work.importIssue(issue)) };
-    case "issue.delete": work.deleteIssue(command.issue); return {};
+    case "issue.delete": work.deleteIssue(command.issue, command.expect); return {};
     case "request.answer": return { made: work.answer(command.request, "yes" in command ? { yes: command.yes } : { answers: command.answers }).id };
     case "agent.create": return { made: work.createAgent(command.agent).id };
     case "agent.update": return { made: work.updateAgent(command.agent, command.set, command.expect).id };
