@@ -6,6 +6,7 @@ import { REMY_MAC } from "../src/agent.ts";
 import { ComposioApps } from "../src/apps.ts";
 import type { OutlookGrantRequest } from "../src/outlook-grants.ts";
 import { holdCents, keysClient, type ModelStats, replyCents } from "../src/keys.ts";
+import { ModelLine } from "../src/line.ts";
 import { type Admit, type Caps, DEFAULT_CAPS, type Service, Spend } from "../src/spend.ts";
 import { CEILING_PERCENT, LIGHT_MODEL, NOTICE_PERCENT, PLANS, SPOKEN_ALERTS_PER_DAY, TOPUP, ULTRAFAST_SHARE } from "../src/plans.ts";
 import { arrange, endOfDay, Feed, HOME_MAIL_REFRESH_MS, person, same, type FeedItem, type IncomingMail } from "../src/feed.ts";
@@ -2481,12 +2482,11 @@ test("a typed draft gets a matching acceptance only after the request passes adm
   assert.equal(calls, 1);
 });
 
-test("a burst that jarvis-keys refuses with rate_limited is answered as too many requests, not a plain failure", async () => {
+test("a request that jarvis-keys has no room for this minute waits, says so, and is answered", async () => {
   let calls = 0;
-  const KEYS = { fetch: async () => {
-    calls++;
-    return Response.json({ error: { code: "rate_limited", message: "Too many requests. Try again in a moment." } }, { status: 429, headers: { "retry-after": "45" } });
-  } };
+  const KEYS = { fetch: async () => ++calls === 1
+    ? Response.json({ error: { code: "rate_limited", message: "Too many requests. Try again in a moment." } }, { status: 429, headers: { "retry-after": "2" } })
+    : Response.json({ id: "r1", object: "response", status: "completed", output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Nothing yet.", annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1 } }) };
   const { sent, say } = home({ KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
   await say({ type: "hello", device: "mac", tools: [] });
   const failures = console.error;
@@ -2496,8 +2496,9 @@ test("a burst that jarvis-keys refuses with rate_limited is answered as too many
   } finally {
     console.error = failures;
   }
-  assert.equal(calls, 1);
-  assert.deepEqual(sent.filter((reply) => reply.type === "reply").map((reply) => [reply.text, reply.state]), [["Too many requests at once. Try again in a moment.", "error"]]);
+  assert.equal(calls, 2);
+  assert.deepEqual(sent.filter((reply) => reply.type === "reply").map((reply) => [reply.text, reply.state]), [["Nothing yet.", "done"]]);
+  assert.ok(sent.some((status) => status.type === "status" && status.step === "Waiting for its turn"));
 });
 
 for (const [code, retry, reply] of [
@@ -4421,10 +4422,42 @@ test("a model call that finds every place taken gets the next free one, however 
   setTimeout(() => stop.abort(), 600);
   await assert.rejects(waiting);
   const before = calls;
-  await assert.rejects(client({ retry: false }).responses.create(ask));
-  assert.equal(calls, before + 1, "a call that may not be repeated isn't");
   await new Promise((done) => setTimeout(done, 600));
-  assert.equal(calls, before + 1, "nothing asks again after a stop");
+  assert.equal(calls, before, "nothing asks again after a stop");
+  taken = 1;
+  assert.equal((await client({ retry: false }).responses.create(ask)).id, "r1", "a refused call never ran, so sending it again isn't repeating it");
+});
+
+test("a wait for a place outlasts any limit on the call itself, holds none of his budget, and is told once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-21T10:00:00Z") });
+  const held: number[] = [], told: boolean[] = [];
+  let sent = 0, dispatched = 0;
+  const answers: (() => void)[] = [];
+  const KEYS = { fetch: (request: Request) => new Promise<Response>((resolve, reject) => {
+    sent++;
+    request.signal.addEventListener("abort", () => reject(request.signal.reason));
+    answers.push(() => resolve(Response.json({ id: `r${sent}`, object: "response", status: "completed", output: [], usage: { input_tokens: 1, output_tokens: 1 } })));
+  }) };
+  const line = new ModelLine();
+  line.learn(new Headers({ "x-remy-places": "1", "x-remy-per-minute": "20" }));
+  const budget = { check: async (hold: number) => { held.push(hold); return { held: hold }; }, charge: () => {} };
+  const client = (ms: number) => keysClient({ KEYS: KEYS as any, KEYS_URL: "https://keys", KEYS_TOKEN: "t" }, "t", undefined, undefined, budget, undefined,
+    { line, ms, retry: false, waiting: (on: boolean) => { told.push(on); }, dispatch: () => { dispatched++; } });
+  const settle = async () => { for (let i = 0; i < 50; i++) await new Promise((done) => setImmediate(done)); };
+  const ask = { model: "gpt-6.2-sol", input: "hi" };
+  const first = client(3_600_000).responses.create(ask);
+  await settle();
+  const second = client(20_000).responses.create(ask);
+  await settle();
+  for (let minute = 0; minute < 15; minute++) { t.mock.timers.tick(60_000); await settle(); }
+  assert.deepEqual([sent, held.length, told], [1, 1, [true]]);
+  answers[0]();
+  await first;
+  await settle();
+  assert.deepEqual([sent, held.length, told, dispatched], [2, 2, [true, false], 2]);
+  const late = assert.rejects(second, /timed out/i);
+  t.mock.timers.tick(20_000);
+  await late;
 });
 
 test("JARA-139-07: calls that find a home's allowance empty at once share one take from the Directory", async () => {

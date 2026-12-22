@@ -34,6 +34,8 @@ const commands = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("resolve"), thread: z.string().min(1).max(512) }),
 ]);
 
+/** What a run's model call tells its bot. `waiting` hears when it has to wait for a place, and when it gets one. */
+export interface BotUsage { dispatch(): void; settled(): void; waiting(on: boolean): void }
 interface State extends BotSnapshot { visits: Record<string, string>; waitingNodes: Record<string, string>; waitingConnections: Record<string, string> }
 interface Context {
   node: string;
@@ -41,11 +43,13 @@ interface Context {
   zone: string;
   taken: number[];
   limit: number;
-  answer: (bot: Bot, request: string, signal: AbortSignal, usage: { dispatch(): void; settled(): void }) => Promise<string>;
+  answer: (bot: Bot, request: string, signal: AbortSignal, usage: BotUsage) => Promise<string>;
   wait: (work: Promise<void>) => void;
   resolve: (thread: string) => void;
   track: (item: string) => void;
 }
+/** How long a run may take, not counting its wait for a place. */
+const RUN_MS = 90_000;
 const active = (r: BotRun) => r.state === "running" || r.state === "waiting";
 const wallClock = (at: number, zone: string) => {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
@@ -283,11 +287,13 @@ export class Bots {
     this.save();
     ctx.wait((async () => {
       let timer: ReturnType<typeof setTimeout>;
+      let late: () => void;
       const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
+        late = () => {
           abort.abort();
           reject(new Error("Bot timed out"));
-        }, 90_000);
+        };
+        timer = setTimeout(late, RUN_MS);
       });
       const live = () => !this.wiped && !abort.signal.aborted && run.state === "running";
       try {
@@ -296,6 +302,10 @@ export class Bots {
             if (!live() || run.usage) throw changed();
             run.usage = "pending";
             this.save();
+          },
+          waiting: (on) => {
+            clearTimeout(timer);
+            if (!on && live()) timer = setTimeout(late, RUN_MS);
           },
           settled: () => {
             if (!run.usage || this.wiped || !this.state.history.includes(run)) return;

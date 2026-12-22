@@ -13,7 +13,8 @@ import type { Sql } from "./memory.ts";
 const READ_MS = 20_000;
 const RETRY_MS = 600;
 /** How long Remy gets to write or read one for him, and how long what it learned of his style is used. */
-const HELP_MS = 45_000;
+/** How long he waits for the mail help reads, and for each answer of its model. */
+export const HELP_MS = 45_000;
 const STYLE_MS = 30 * 24 * 60 * 60_000;
 /** One record of every mailbox's style, so disconnecting Gmail deletes them all without knowing which there were. */
 const STYLES = "mailStyles";
@@ -279,7 +280,7 @@ export class MailDesk {
     const style = kind === "reply" ? await this.style(route, run, mind, samples.length < 2, signal).catch((error) => { void this.failed("mail.style", error); return undefined; }) : undefined;
     const help = await mailHelp(mind.client, mind.model, {
       kind, subject, messages, now: Date.now(), timeZone: await this.host.timeZone?.() ?? "America/Los_Angeles", samples, ...(style ? { style } : {}), ...(typeof message.note === "string" ? { note: message.note } : {}),
-    }, signal).catch((error) => {
+    }).catch((error) => {
       if (error instanceof Refusal || limitReply(error)) throw error;
       void this.failed("mail.help", error);
       throw new Refusal("Remy couldn't finish that");
@@ -297,7 +298,7 @@ export class MailDesk {
     const kept = (await this.styles())[route.key];
     if ((kept && Date.now() - kept.at < STYLE_MS) || !learn) return kept;
     const revision = this.revision;
-    const style = await mailStyle(mind.client, mind.model, await sentWords(run, 12, undefined, signal), Date.now(), signal);
+    const style = await mailStyle(mind.client, mind.model, await sentWords(run, 12, undefined, signal), Date.now());
     if (style && revision === this.revision) await this.host.storage.put(STYLES, { ...await this.styles(), [route.key]: style });
     return style;
   }
