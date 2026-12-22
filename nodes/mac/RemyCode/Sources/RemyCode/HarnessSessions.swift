@@ -15,6 +15,8 @@ public actor HarnessSessions: CodeServing {
         let work: Int
         var turn: String?
         let at: String
+        /// From before Remy closed, and sent again: the helper may show it already.
+        var again = false
     }
 
     /// A test run, its number, and the latest Stop of it.
@@ -428,7 +430,7 @@ public actor HarnessSessions: CodeServing {
             ended.removeAll(where: known.contains)
             thread.approval = nil
             thread.questions = nil
-            thread.queue = Self.waiting(live.messages)
+            thread.queue = Self.waiting(live.messages, behind: thread.steps)
             thread.status = record.status.page
             thread.restored = false
             thread.error = nil
@@ -603,12 +605,17 @@ public actor HarnessSessions: CodeServing {
     }
 
     func showQueue(_ id: String) {
-        let waiting = Self.waiting(lives[id]?.messages ?? [])
-        edit(id) { $0.queue = waiting }
+        let messages = lives[id]?.messages ?? []
+        edit(id) { $0.queue = Self.waiting(messages, behind: $0.steps) }
     }
 
-    private static func waiting(_ messages: [Message]) -> [HarnessQueued]? {
-        let waiting = messages.filter { !$0.steer }.map { HarnessQueued(turnId: $0.id, text: $0.text) }
+    private static func waiting(_ messages: [Message], behind steps: [HarnessStep]) -> [HarnessQueued]? {
+        let now = steps.last { $0.kind == .user }?.text
+        let waiting = messages.filter { message in
+            if message.steer { return false }
+            // Until its answer says which one it is, the same words in the helper's queue or in its turn are taken for it.
+            return !message.again || message.turn != nil || (now != message.text && !messages.contains { $0.turn != nil && $0.text == message.text })
+        }.map { HarnessQueued(turnId: $0.id, text: $0.text) }
         return waiting.isEmpty ? nil : waiting
     }
 

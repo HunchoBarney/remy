@@ -320,6 +320,38 @@ func aStartHeStoppedIsNotSentAgain(_ command: String, _ before: Bool) async thro
 
 // MARK: his own words
 
+/// The helper has the message and lists it, or runs it already, before it answers for it again.
+@Test(arguments: [false, true])
+func aMessageSentAgainShowsOnceWhileItsAnswerIsOnTheWay(_ begun: Bool) async throws {
+    let life = try Life(), world = life.world, held = Held()
+    defer { life.trial.remove() }
+    let first = try life.trial.sessions()
+    let folder = try await life.trial.ready(first), task = try await life.trial.start(first, folder, "Fix the cart")
+    life.silence(world.helper, "turn.message")
+    let sending = Task { try await first.run(["type": "message", "threadId": task.id, "text": "Then docs", "delivery": "queue"]) }
+    try await eventually { world.calls("turn.message").count == 1 }
+
+    let second = try life.next()
+    world.record(task.thread, begun ? ["status": "running", "turnId": "docs", "queue": [["turnId": "last", "text": "Then tests"]]]
+        : ["status": "running", "queue": [["turnId": "docs", "text": "Then docs"], ["turnId": "last", "text": "Then tests"]]])
+    if begun { world.say(task.thread, "user", "Then docs") }
+    world.prepare = { held.hold($0, "turn.message") }
+    try await second.run(["type": "wake"])
+    try await eventually { held.ids.count == 1 }
+    try await second.run(["type": "open", "threadId": task.id])
+    func shown() async -> [String] {
+        let thread = await second.snapshot.thread(task.id)
+        return (thread?.steps.map(\.text) ?? []) + (thread?.queue?.map(\.text) ?? [])
+    }
+    #expect(await shown() == ["Fix the cart", "Then docs", "Then tests"])
+    world.helper.reply(held.ids[0], ["turnId": "docs", "threadId": task.thread])
+    try await eventually { !life.saved.contains("docs") }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await shown().sorted() == ["Fix the cart", "Then docs", "Then tests"])
+    #expect(await second.close())
+    sending.cancel()
+}
+
 @Test func hisWordsShowOnceWhenATaskGoesOnByItself() async throws {
     // When he opens it: while it waits, once its turn began, or when the engine has his words.
     enum Opens: CaseIterable { case waiting, begun, there }

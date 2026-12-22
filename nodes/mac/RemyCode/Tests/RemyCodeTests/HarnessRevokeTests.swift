@@ -374,6 +374,7 @@ func aStartIsNotSentToAnotherProjectInTheSameFolder(_ restarted: Bool) async thr
             try await later.until { $0.thread(id)?.status == .failed }
             #expect(await later.snapshot.thread(id)?.error == reason)
             #expect(await life.words(later, id) == ["Fix the cart"])
+            #expect(life.revoked.isEmpty && world.calls("turn.revoke").count == 1, "the helper was told, before he is asked to start it again")
             #expect(await later.close())
         }
         #expect(world.calls("turn.start").count == 1)

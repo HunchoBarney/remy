@@ -539,7 +539,7 @@ extension HarnessSessions {
             return begin(start, again: again)
         }
         guard try task(id).status != .stopping else { throw CodeError.stale }
-        let message = Message(id: start.commandId, text: text, steer: steer, work: count(), at: start.at)
+        let message = Message(id: start.commandId, text: text, steer: steer, work: count(), at: start.at, again: again)
         lives[id]?.messages.append(message)
         showQueue(id)
         publish()
@@ -564,7 +564,8 @@ extension HarnessSessions {
             if reply.turnId == lives[id]?.turn {
                 lives[id]?.messages.remove(at: i)
                 lives[id]?.said.append(HarnessStep(kind: .user, text: text, at: start.at))
-                edit(id) { if $0.loaded { $0.append(.user, text, at: start.at) } }
+                // Read back meanwhile, the conversation has it already.
+                edit(id) { if $0.loaded, !again || $0.steps.last(where: { $0.kind == .user })?.text != text { $0.append(.user, text, at: start.at) } }
             } else {
                 lives[id]?.messages[i].turn = reply.turnId
                 link(turn: reply.turnId, to: id)
@@ -739,6 +740,7 @@ extension HarnessSessions {
         snapshot.threads[i].more = page.more
         snapshot.threads[i].room = max(400, steps.count + 200)
         snapshot.threads[i].loaded = true
+        showQueue(id)
         publish()
     }
 
