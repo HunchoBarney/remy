@@ -340,6 +340,29 @@ func aStartWhoseAnswerIsLostWhileItIsStoppedIsNotSentToTheNextHelper(_ command: 
     #expect(await sessions.close())
 }
 
+@Test func aStopOfWhatDoesNotShowAsATaskYetNeedsTheFileToo() async throws {
+    let life = try Life(), world = life.world, hello = Held()
+    defer { life.trial.remove() }
+    let sessions = try life.trial.sessions()
+    let folder = try await life.trial.ready(sessions)
+    world.helper.exitIdle()
+    while await sessions.current != nil { try await Task.sleep(for: .milliseconds(5)) }
+    world.prepare = { hello.hold($0, "hello") }
+    let sending = Task { try await sessions.run(["type": "send", "folderId": folder, "text": "Fix the pear"]) }
+    try await eventually { hello.ids.count == 1 && life.saved.contains("pear") }
+    try life.breakDisk()
+    #expect(await sessions.snapshot.threads.isEmpty)
+    #expect(await sessions.stopAll() == false)
+    try life.mendDisk()
+    #expect(await sessions.stopAll())
+    #expect(life.revoked.count == 1)
+    world.helper.on("hello", nil)
+    world.helper.answer(hello.ids[0], "hello", [:])
+    await #expect(throws: (any Error).self) { try await sending.value }
+    #expect(world.calls("turn.start").isEmpty)
+    #expect(await sessions.close())
+}
+
 @Test func aStopThatCanNotBeSavedIsNotConfirmedWithoutAHelper() async throws {
     let life = try Life(), world = life.world
     defer { life.trial.remove() }
