@@ -280,6 +280,13 @@ export class Agents {
       for (const order of orders) {
         store.accepted(BRAIN_RUNNER, order.command);
         if (order.op !== "message") continue;
+        if (order.instruction) {
+          work.told(run, order.instruction);
+          // It wasn't written to this run alone, so it is no answer to what the run asked since.
+          if (this.calls(run.id).some((call) => call.state === "asked")) items.push(developer("He sent the next message to several agents at once. It answers nothing you asked him, so go on waiting for that."));
+          items.push({ role: "user", content: order.text });
+          continue;
+        }
         for (const call of this.calls(run.id)) if (call.state === "asked") {
           work.withdraw(call.request!);
           this.dropCall(run.id, call.id);
@@ -305,9 +312,10 @@ export class Agents {
   private opening({ run, text }: Job): unknown[] {
     const { store } = this.hub;
     const said = store.events(run.thread, { limit: 200 }).events.flatMap(({ body, run: from }) => (body.type === "message" && from !== run.id ? [body] : []));
-    const own = said.map((body) => body.text === text).lastIndexOf(true);
+    const own = said.map((body) => body.text === text && !body.instruction).lastIndexOf(true);
     if (own >= 0) said.splice(own, 1);
-    const before = said.slice(-HISTORY).map(({ from, name, text }) => from === "agent" ? { role: "assistant", content: short(text) }
+    const before = said.slice(-HISTORY).map(({ from, name, text, instruction }) => from === "agent" ? { role: "assistant", content: short(text) }
+      : instruction ? developer(`He told this to several agents at once, for the work each had then. Don't act on it now:\n${quoted(short(text))}`)
       : from === "me" ? { role: "user", content: short(text) } : developer(`Someone else said:\n${quoted(`${name ? `${name}: ` : ""}${short(text)}`)}`));
     const issue = run.issue ? store.get("issue", run.issue) : undefined;
     const project = issue?.project ?? store.need("thread", run.thread).project;

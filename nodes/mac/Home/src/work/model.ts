@@ -55,6 +55,8 @@ export interface Thread {
   /** What it is doing this second, in a few words. */
   step?: string
   started_at?: number
+  /** The work a message to it reaches now. Left out while nothing has started. */
+  run?: string
   /** Left out until every one of its runs is here. */
   spent?: Spent
   detached?: boolean
@@ -177,6 +179,11 @@ export interface Connection {
 /** One thing an agent did, in one plain line. */
 export interface Did { id: string; at: number; agent: string; text: string; app?: string; about?: string; why?: string; undo?: boolean; undone?: boolean; thread?: string; state?: "done" | "failed" | "unconfirmed"; /** What it was about, to open it. */ item?: { kind: string; id?: string; url?: string } }
 
+/** One message he sent to several tasks at once, and whether each has it. */
+export interface Told { id: string; at: number; /** The start of it. */ text: string; targets: { run: string; thread?: string; title: string; state: "waiting" | "taken" | "missed" | "unconfirmed"; reason?: string }[] }
+/** The most tasks one message goes to, as in the brain. */
+export const MAX_TOLD = 24
+
 export interface Work {
   agents: Agent[]
   /** Deleted bots, who are in no list or picker. */
@@ -201,6 +208,10 @@ export interface Work {
   invite?: Invite
   /** The computer that used the last code. */
   joined?: string
+  /** He can send one message to several tasks. Left out where the brain doesn't offer it. */
+  tells?: boolean
+  /** The last of those, newest first. */
+  told?: Told[]
   offline?: boolean
   /** Nothing has arrived yet, so empty lists say nothing. */
   loading?: boolean
@@ -228,6 +239,8 @@ export type Command =
   /** The same `key` again is the same press, so trying again never does it twice. */
   | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; /** The computer to code on. */ runner?: string; /** The repository he was shown, so it never starts in another. */ repo?: string; about?: About; key?: string }
   | { type: "thread.say"; thread: string; text: string; key?: string }
+  /** The same words to each of these runs of one project, and to nothing that starts after them. */
+  | { type: "tell"; project: string; runs: string[]; text: string; key: string }
   | { type: "stop"; thread?: string }
   /** `text`, only with a yes: the words to send instead of the ones he was asked about. */
   | { type: "request.answer"; request: string; yes: boolean; text?: string }

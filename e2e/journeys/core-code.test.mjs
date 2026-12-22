@@ -148,3 +148,49 @@ test("Create makes a project, messages one helper and stops the group without st
   await until("the group didn't stop together", async () => await stopping(lead.run) && await stopping(child.run))
   assert.ok(!await stopping(runner.started.find((one) => one.text === "Add a test for empty notes").run))
 })
+
+test("one message goes to the tasks he picks in Create, once each, and he sees which got it", async () => {
+  await codes()
+  await me.reopen()
+  await me.go("Create")
+  const main = me.page.getByRole("main")
+  const button = (name) => main.getByRole("button", { name, exact: true })
+  const first = (await get({ op: "list", kind: "project" })).changes.map(({ object }) => object)
+  const project = first.find(({ name }) => name === "Northstar").id
+  await main.getByRole("navigation", { name: "Projects" }).getByText("Northstar").click()
+  const titles = ["Write the guide", "Check the links", "Draw the map", "Leave this one alone"]
+  const work = titles.map((title) => ({ title, run: "run_" + randomUUID(), thread: "thr_" + randomUUID() }))
+  const lead = (await get({ op: "list", kind: "thread", project })).changes.find(({ object }) => object.title === "Check the launch plan").object.id
+  const { made } = await change({ op: "thread.send", thread: lead, text: "Run the launch", queue: true })
+  assert.equal(made, lead)
+  runner.started.length = 0
+  // What the last journey stopped still takes up the Mac.
+  for (const [id, { active }] of runner.runs) if (active && (await get({ op: "read", kind: "run", id })).changes.find(({ object }) => object.id === id).object.stopping) runner.report(id, { type: "state", state: "stopped" })
+  const parent = await until("the launch never started", () => runner.started.find((one) => one.text === "Run the launch"))
+  for (const { title, run, thread } of work) {
+    const begun = { type: "runner.begin", run, thread, parent: parent.run, title }
+    runner.runs.set(run, { active: true, begun, next: 1, reports: [] })
+    runner.write(begun)
+  }
+  const [guide, links, map, alone] = work
+  const heard = (text) => runner.told.filter((one) => one.text.endsWith(text)).map((one) => one.run)
+
+  await button("Message several").click()
+  for (const { title } of [guide, links, map]) await main.getByRole("checkbox", { name: "Send to " + title }).click()
+  const box = main.getByRole("textbox", { name: "Message to the picked tasks" })
+  await box.fill("Call it Northstar everywhere")
+  runner.report(map.run, { type: "message", text: "Drawn." }, { type: "state", state: "done" })
+  await main.getByRole("list", { name: "Goes to" }).getByText("Done · won’t get it").waitFor()
+  runner.over.add(links.run)
+  await button("Send to 2 tasks").click()
+  const got = main.getByRole("list", { name: "Who got it" })
+  await got.getByText("Got it", { exact: true }).waitFor()
+  await got.getByText("Didn’t get it. That work already ended.").waitFor()
+  await main.getByText("1 of 2 got it").waitFor()
+
+  await codes()
+  assert.deepEqual(heard("Call it Northstar everywhere"), [guide.run])
+  assert.ok((await thread(guide.thread)).said.includes("me: Call it Northstar everywhere"))
+  for (const { thread: id } of [links, map, alone, { thread: lead }]) assert.ok(!(await thread(id)).said.some((line) => line.includes("Call it Northstar everywhere")))
+  assert.equal((await get({ op: "read", kind: "thread", id: links.thread })).changes.filter(({ kind }) => kind === "run").length, 1, "nothing started for the one that missed it")
+})

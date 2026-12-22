@@ -12,6 +12,8 @@ export const CORE_ALERTS = "core.alerts.v1";
 /** Changes that come faster than this travel together, so many runs at once cost one frame per window, not one per step. */
 export const FLUSH_MS = 50;
 const OPEN_THREADS = 60;
+/** The last things he told several at once, so a window that opens again still shows who got them. */
+const RECENT_TOLD = 10;
 
 /** One client that negotiated `core.v1`: the logs it shows, and a way to reach it. */
 export interface Window { logs: readonly string[]; send(message: CoreOutbound): void }
@@ -162,6 +164,7 @@ export class Core {
           changes: [
             ...as("agent", store.all("agent")), ...as("project", store.all("project")), ...as("runner", store.all("runner")),
             ...as("request", store.all("request", { state: ["open"] })), ...as("run", runs), ...as("thread", [...threads.objects, ...working]), ...as("issue", issues.objects),
+            ...as("instruction", store.list("instruction", { limit: RECENT_TOLD }).objects),
           ],
           more: Boolean(threads.cursor || issues.cursor),
         };

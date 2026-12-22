@@ -14,6 +14,8 @@ interface Work {
   createProject(draft: { name: string; repos?: { repo: string }[] }): { id: string }
   createThread(draft: { issue: string }): { id: string }
   createAgent(draft: { name: string; instructions: string }, old?: string): { id: string }
+  dispatch(run: Run): void
+  told(run: Run, instruction: string): void
   moveRun(run: string, state: Run["state"], more?: { reason?: string }): Run | undefined
   say(thread: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string): void
   ask(request: Partial<Request> & Pick<Request, "kind" | "title">): Request
@@ -597,6 +599,52 @@ it("sends a press again as the same press", async () => {
   expect((await press())?.id).toBe(h.core.store.all("thread")[0].id)
   expect(h.core.store.all("run")).toHaveLength(1)
   vi.useRealTimers()
+})
+
+it("tells several tasks one thing as one press, and shows what became of it at each", async () => {
+  const h = await open()
+  await h.connect([CORE])
+  expect(h.read().tells).toBe(false)
+  await h.connect([CORE, "run.tell"])
+  expect(h.read().tells).toBe(true)
+  const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id
+  const ids = [await h.start("Write the plan", { project }), await h.start("Check the plan", { project }), await h.start("Something else", { project })]
+  h.core.change((work) => ids.forEach((id) => work.dispatch(h.runOf(id))))
+  await vi.waitFor(() => expect(h.read().threads.filter((t) => t.run)).toHaveLength(3))
+  const runs = ids.slice(0, 2).map((id) => h.read().threads.find((t) => t.id === id)!.run!)
+  expect(runs).toEqual(ids.slice(0, 2).map((id) => h.runOf(id).id))
+  h.core.change((work) => { work.moveRun(runs[1], "running"); work.moveRun(runs[1], "done") })
+  const tell = () => h.store.run({ type: "tell", project, runs, text: "Use the new names", key: "one-press" })
+  const { id } = (await tell())!
+  expect((await tell())!.id).toBe(id)
+  await vi.waitFor(() => expect(h.read().told?.[0].targets[0].state).toBe("waiting"))
+  h.core.change((work) => work.told(h.runOf(ids[0]), id!))
+  await vi.waitFor(() => expect(h.read().told).toMatchObject([{ id, text: "Use the new names", targets: [{ run: runs[0], thread: ids[0], title: "Write the plan", state: "taken" }, { run: runs[1], state: "missed", reason: "It had already finished." }] }]))
+  expect(h.core.store.all("run")).toHaveLength(3)
+})
+
+it("keeps a message to several tasks as the same press while an older brain that can't do it is there", async () => {
+  const h = await open()
+  await h.connect([CORE, "run.tell"])
+  const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id
+  const id = await h.start("Write the plan", { project })
+  h.core.change((work) => work.dispatch(h.runOf(id)))
+  const command = { type: "tell" as const, project, runs: [h.runOf(id).id], text: "Use the new names", key: "one-press" }
+  h.mac.deaf = true
+  const first = h.store.run(command)
+  await settle()
+  h.drop()
+  h.mac.sent.length = 0
+  await h.connect([CORE])
+  expect(await first).toBeUndefined()
+  expect(h.store.failure(command)).toBeUndefined()
+  expect(await h.store.run(command)).toBeUndefined()
+  expect(h.store.failure(command)).toBe("unsent")
+  expect(h.mac.sent.filter((message) => message.type === "core.change")).toEqual([])
+  h.drop()
+  await h.connect([CORE, "run.tell"])
+  expect((await h.store.run(command))!.id).toBe(h.core.store.all("instruction")[0].id)
+  expect(h.core.store.all("instruction")).toHaveLength(1)
 })
 
 it("asks a new connection for nothing until that connection says it has the core", async () => {
