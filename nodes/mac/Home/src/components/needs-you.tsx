@@ -1,4 +1,4 @@
-import { lazy, type MouseEvent, type ReactNode, Suspense, useEffect, useState } from "react"
+import { type MouseEvent, type ReactNode, useEffect, useState } from "react"
 import { tinykeys } from "tinykeys"
 import { AnimatePresence, motion } from "motion/react"
 import { ChevronRight, CloudOff, Mail, Paperclip } from "lucide-react"
@@ -20,6 +20,7 @@ import { spring, useClient, useRemyState } from "@/state"
 import { AppLogo } from "./app-logo"
 import { ConfirmCard, Empty, Section, ShowMore } from "./cards"
 import { InlineError } from "./inline-error"
+import { later } from "./later"
 import { emptyReason } from "./connection-notice"
 import { accountRows, issues } from "@/bridge/connections"
 import { PressRow, RowActions } from "./press-row"
@@ -251,7 +252,7 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   )
 }
 
-const Drafts = lazy(() => import("./drafts"))
+const Drafts = later(() => import("./drafts").then((m) => m.Drafts))
 
 /** J and K move, R replies, E marks done, H snoozes until tomorrow. Typing, dialogs and menus keep their keys. */
 function useTriageKeys(on: boolean) {
@@ -465,7 +466,7 @@ function ActionQueue({ title = "Needs you", limit = 5, onMore, onSeeAll, onConne
         {connection !== "offline" && <InlineError message={errors["load-apps"]} onRetry={() => client.loadApps()} />}
       </div>
       <InlineError message={errors.drafts} onDismiss={() => client.clearError("drafts")} />
-      {review && <Suspense><Drafts items={review.flatMap((id) => feed.filter((row) => row.id === id && draftable(row)))} onClose={() => setReview(null)} /></Suspense>}
+      {review && <Drafts items={review.flatMap((id) => feed.filter((row) => row.id === id && draftable(row)))} onClose={() => setReview(null)} />}
     </Section>
   )
 }

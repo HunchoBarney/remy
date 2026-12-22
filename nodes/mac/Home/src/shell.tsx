@@ -15,6 +15,7 @@ import { later, loadAfterHome } from "@/components/later"
 import { CloseMicrophone, StatusLine, StatusMark, useTalking } from "@/components/status-line"
 import { BrokenApps, OfflineNotice } from "@/components/connection-notice"
 import { ConnectionProgress } from "@/components/connection-progress"
+import { LiveCalls } from "@/components/live-calls"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Home } from "@/views/home"
 import { inboxItems } from "@/lib/inbox"
@@ -381,6 +382,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
         </motion.div>
         <OfflineNotice />
         <ConnectionProgress />
+        {view !== "chat" && <LiveCalls view={view} />}
         {(view === "home" || view === "inbox") && <BrokenApps />}
         <div className="relative min-h-0 flex-1">
             <div
