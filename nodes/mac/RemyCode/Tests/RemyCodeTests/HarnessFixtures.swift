@@ -13,6 +13,10 @@ final class HarnessWorld: @unchecked Sendable {
     private var items: [String: [Fields]] = [:]
     private var replies: [String: Fields] = [:]
     private var count = 0
+    /// How many tasks one list holds.
+    var listed = 1000
+    /// Runs on each new helper before it is used.
+    var prepare: ((FakeHarness) -> Void)?
     private(set) var spawned: [FakeHarness] = []
 
     func sync<T>(_ body: () throws -> T) rethrows -> T { try lock.withLock(body) }
@@ -67,6 +71,7 @@ final class HarnessWorld: @unchecked Sendable {
         sync {
             let helper = FakeHarness(self)
             prepare(helper)
+            self.prepare?(helper)
             spawned.append(helper)
             return helper
         }
@@ -127,7 +132,9 @@ final class FakeHarness: HelperChannel, @unchecked Sendable {
             if let project = world.project(path) { reply(id, project) } else { error(id, "invalid", ["reason": "notFound", "detail": "This folder isn’t there any more."]) }
         case "models.list":
             reply(id, ["models": [["id": "gpt-5.5", "name": "GPT-5.5", "efforts": ["low", "high"], "defaultEffort": "high"]], "defaultModel": "gpt-5.5"])
-        case "thread.list": reply(id, ["threads": Array(world.list.reversed()), "more": false])
+        case "thread.list":
+            let all = world.list.reversed().filter { params["projectId"] == nil || $0["projectId"] as? String == params["projectId"] as? String }
+            reply(id, ["threads": Array(all.prefix(world.listed)), "more": all.count > world.listed])
         case "turn.start":
             let turn = world.next("turn")
             let key = thread.isEmpty ? world.next("t3") : thread
@@ -145,6 +152,11 @@ final class FakeHarness: HelperChannel, @unchecked Sendable {
             done(["turnId": world.next("turn"), "threadId": thread])
         case "turn.unqueue": reply(id, ["removed": true])
         case "turn.answer": reply(id, ["accepted": true])
+        case "turn.stop":
+            guard let record = world.list.first(where: { $0["turnId"] as? String == params["turnId"] as? String }) else { return reply(id, ["stopped": false]) }
+            world.record(record["threadId"] as! String, ["status": "stopped"])
+            event("turn.finished", ["turnId": params["turnId"]!, "outcome": "stopped"])
+            reply(id, ["stopped": true])
         case "thread.stop":
             for record in world.list where record["threadId"] as? String == thread || record["parentThreadId"] as? String == thread {
                 let key = record["threadId"] as! String
@@ -238,22 +250,39 @@ final class FakeHarness: HelperChannel, @unchecked Sendable {
     func terminate() async -> Bool { true }
 }
 
+/// Requests a test answers when it wants to.
+final class Held: @unchecked Sendable {
+    private let lock = NSLock()
+    private var asked: [Int] = []
+    var ids: [Int] { lock.withLock { asked } }
+    func hold(_ helper: FakeHarness, _ method: String) { helper.on(method) { [self] _, id, _ in lock.withLock { asked.append(id) } } }
+}
+
 /// GitHub as the app would reach it through the Brain.
 final class FakeGitHub: GitHubTokens, @unchecked Sendable {
     static let secret = "ghs_not-a-real-token"
-    let updates: AsyncStream<GitHubUpdate>
-    let sink: AsyncStream<GitHubUpdate>.Continuation
+    let sink = GitHubNews()
     private let lock = NSLock()
     private var asked: [GitHubTokenRequest] = []
     var delay: Duration = .milliseconds(30)
     var result: Result<GitHubToken, GitHubTokenRefusal> =
         .success(GitHubToken(host: "github.com", repository: "acme/shop", token: FakeGitHub.secret, expiresAt: "2026-12-21T11:00:00Z", login: "sam"))
 
-    init() { (updates, sink) = AsyncStream.makeStream() }
-
+    func updates() -> AsyncStream<GitHubUpdate> { sink.listen() }
     var requests: [GitHubTokenRequest] { lock.withLock { asked } }
     func status() async -> GitHubAccount { GitHubAccount(state: .connected, login: "sam") }
     func connect() async throws -> URL { URL(string: "https://github.com/login")! }
+    private var removed: [String] = []
+    var removals: [String] { lock.withLock { removed } }
+    /// The warning the Brain has now.
+    var owed: String?
+    func removed(_ unconfirmedId: String) async throws -> GitHubAccount {
+        lock.withLock {
+            removed.append(unconfirmedId)
+            if unconfirmedId == owed { owed = nil }
+            return GitHubAccount(state: .signedOut, unconfirmedId: owed)
+        }
+    }
     func token(for request: GitHubTokenRequest) async throws -> GitHubToken {
         lock.withLock { asked.append(request) }
         try await Task.sleep(for: delay)
@@ -288,11 +317,11 @@ struct HarnessTrial {
         return url
     }
 
-    func sessions(pick: URL? = nil, allow: Bool = true, callLimit: Duration = .seconds(60),
+    func sessions(pick: URL? = nil, callLimit: Duration = .seconds(60),
                   prepare: @escaping @Sendable (FakeHarness) -> Void = { _ in }) throws -> HarnessSessions {
         let link = HelperLink { [world] in CodeHelper(channel: world.spawn(prepare), callLimit: callLimit) }
         return try HarnessSessions(directory: directory, account: account, link: link, github: github,
-                                   pick: { pick ?? project }, confirm: { _ in allow })
+                                   pick: { pick ?? project })
     }
 
     /// Sessions with the project added.

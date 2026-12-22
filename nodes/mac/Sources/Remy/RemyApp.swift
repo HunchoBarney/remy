@@ -85,9 +85,16 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var home: HomeLink = {
         let home = HomeLink(brain: brain)
         home.window.codeHost.terminal = ClaudeTerminalPane()
+        if home.window.codeHost.harness() {
+            home.window.codeHost.github = brain.offerGitHub()
+            codingTasks.open = { [weak window = home.window] in window?.show() }
+            codingTasks.stop = { [weak window = home.window] in Task { await window?.stopCode() } }
+            home.window.codeHost.tasksChanged = { [codingTasks] in codingTasks.show($0) }
+        }
         return home
     }()
     private lazy var nextEvent = NextEventItem()
+    private let codingTasks = CodingTasksItem()
     private lazy var offerAlerts = OfferAlerts()
     private lazy var needsAlerts = NeedsAlerts()
     private lazy var localSpeech = LocalSpeech()

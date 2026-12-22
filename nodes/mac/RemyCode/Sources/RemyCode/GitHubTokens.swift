@@ -5,11 +5,17 @@ public struct GitHubAccount: Codable, Sendable, Equatable {
     public let state: State
     public let login: String?
     public let detail: String?
+    /// GitHub may still count Remy as signed in, and only he can check it there.
+    public let unconfirmed: Bool?
+    /// Which warning that is. A later one, for another app, has its own.
+    public let unconfirmedId: String?
 
-    public init(state: State, login: String? = nil, detail: String? = nil) {
+    public init(state: State, login: String? = nil, detail: String? = nil, unconfirmedId: String? = nil) {
         self.state = state
         self.login = login
         self.detail = detail
+        self.unconfirmed = unconfirmedId == nil ? nil : true
+        self.unconfirmedId = unconfirmedId
     }
 }
 
@@ -65,12 +71,38 @@ public enum GitHubUpdate: Sendable, Equatable {
     case reconnected
 }
 
+/// Sends each piece of news to everyone who listens.
+final class GitHubNews: @unchecked Sendable {
+    private let lock = NSLock()
+    private var listeners: [UUID: AsyncStream<GitHubUpdate>.Continuation] = [:]
+
+    func listen() -> AsyncStream<GitHubUpdate> {
+        let (stream, sink) = AsyncStream<GitHubUpdate>.makeStream()
+        let id = UUID()
+        lock.withLock { listeners[id] = sink }
+        sink.onTermination = { [weak self] _ in
+            guard let self else { return }
+            _ = lock.withLock { listeners.removeValue(forKey: id) }
+        }
+        return stream
+    }
+
+    func yield(_ update: GitHubUpdate) {
+        for sink in lock.withLock({ Array(listeners.values) }) { sink.yield(update) }
+    }
+
+    var count: Int { lock.withLock { listeners.count } }
+}
+
 /// The person's one GitHub connection. The app implements it with the Brain.
 public protocol GitHubTokens: Sendable {
-    var updates: AsyncStream<GitHubUpdate> { get }
+    /// News from now on, for this listener alone: the sessions of the account before may still be listening.
+    func updates() -> AsyncStream<GitHubUpdate>
     func status() async -> GitHubAccount
     /// The page to open in the person's browser.
     func connect() async throws -> URL
+    /// He says he removed Remy in GitHub's settings, as the warning with this id asked. Any other id changes nothing.
+    func removed(_ unconfirmedId: String) async throws -> GitHubAccount
     /// Throws `GitHubTokenRefusal` when there is none to give.
     func token(for request: GitHubTokenRequest) async throws -> GitHubToken
 }
