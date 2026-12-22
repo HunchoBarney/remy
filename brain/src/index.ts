@@ -384,7 +384,8 @@ interface Attachment { appTools?: string[] }
 interface ReceiptWork { abort: AbortController; conn?: string; node?: string; close?: () => void }
 /** Who the shared core works for while no window is open. */
 interface Seat { home: string; install?: string; timeZone: string }
-interface RunBudget { handoff: boolean; steps: number }
+/** `work` names the request for jarvis-keys. A yes that goes on with a request keeps its name. */
+interface RunBudget { handoff: boolean; steps: number; work?: string }
 const SEND_HINTS = ["message", "send"];
 const sendWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || remoteSendEffect(tool);
 interface MacProposal { identity: StopAction; resolved?: Promise<StopAction | undefined>; retired?: boolean; busy?: "press" | "send" }
@@ -2526,7 +2527,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const key = install ?? this.env.KEYS_TOKEN;
     const line = this.lines.get(key) ?? new ModelLine();
     this.lines.set(key, line);
-    return { line, rank };
+    return { line, rank, month: (percent: number, limit: number) => this.spendingSeen(percent, limit) };
+  }
+
+  /** From NOTICE_PERCENT of the owner's monthly cap on, his windows hear it with each call. Home shows it until he has seen it. */
+  private spendingSeen(percent: number, limit: number, now = new Date()): void {
+    if (percent < NOTICE_PERCENT || this.wiped) return;
+    const event = JSON.stringify({ type: "usage.notice", spending: { percent, limit }, resets_at: Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) });
+    for (const ws of this.ctx.getWebSockets()) if (this.reachable(ws)) this.pushToSocket(ws, event);
   }
 
   /**
@@ -4203,7 +4211,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const { home, install } = await this.coreSeat();
         const watched = () => [...this.coreWindows()].some(({ logs }) => logs.includes(run.thread));
         return keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: watched, progress: { handoff: false, steps: 0 } }), undefined,
-          { ...this.inLine(install, () => (watched() ? RANK.first : scheduled ? RANK.later : RANK.asked)), ms: AGENT_CALL_MS, waiting, family: "core" });
+          { ...this.inLine(install, () => (watched() ? RANK.first : scheduled ? RANK.later : RANK.asked)), ms: AGENT_CALL_MS, waiting, family: "core", work: run.root });
       },
       memory: async ({ text }) => {
         const facts = await this.memoryFor((await this.coreSeat()).home).context(text);
@@ -8261,7 +8269,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     turn.forgetByCard = tapOnly || typedCard;
     turn.openApps = apps;
     turn.resumable = task === undefined;
-    const progress: RunBudget = { handoff: isHandoff(text), steps: 0, ...approvedBudget };
+    const progress: RunBudget = { handoff: isHandoff(text), steps: 0, work: crypto.randomUUID(), ...approvedBudget };
     const background = BACKGROUND_TIER.test(text);
     turn.agent = background || others.length > 0;
     for (const other of others) other.turn.agent = true;
@@ -8486,7 +8494,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     };
     const tellWaiting = (on: boolean) => { if (!turn.abort.signal.aborted) link.status(on ? { state: "acting", device: "cloud", step: "Waiting for its turn" } : { state: "thinking" }); };
     const clientFor = (family: CacheFamily) => keysClient(this.env, attachment.install, model, undefined, callBudget,
-      this.promptCache.for(attachment.install ? attachment.node : undefined, family), { ...this.inLine(attachment.install, background ? RANK.asked : RANK.first), waiting: tellWaiting, family, ...(family === "agent" ? { words } : {}) });
+      this.promptCache.for(attachment.install ? attachment.node : undefined, family), { ...this.inLine(attachment.install, background ? RANK.asked : RANK.first), waiting: tellWaiting, family, work: progress.work, ...(family === "agent" ? { words } : {}) });
     const weatherPlace = turn.location && "lat" in turn.location ? turn.location : undefined;
     const weatherZone = weatherPlace?.tz ?? timeZone;
     const forecast = weatherPlace && WEATHER.test(text) ? this.weather.get(weatherPlace, weatherZone).then(({ forecast }) => forecast) : undefined;
