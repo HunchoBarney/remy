@@ -113,16 +113,19 @@ const SLACK_MS = 2 * 60_000;
  * The one of `copies`, his mail in Sent with the same words, that proves an email handed to Gmail at `since` went: no older than that
  * or than the email it answers (`after`), and to nobody else as far as Gmail shows. Throws when a copy may be it and nothing proves that.
  */
-export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to" | "cc" | "bcc">, since: number, after = 0): Raw | undefined {
-  const near = copies.filter((raw) => messageAt(raw) >= since - SLACK_MS);
+export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to" | "cc" | "bcc">, since: number, after = 0, stamp = messageAt): Raw | undefined {
+  const near = copies.filter((raw) => stamp(raw) >= since - SLACK_MS);
   const lower = (all: string[] = []) => all.map((email) => email.toLowerCase());
   const meant = lower([...mail.to, ...mail.cc ?? [], ...mail.bcc ?? []]);
+  /** Every address in every place Gmail names one, however it's written. */
+  const shown = (raw: Raw, name: string) => lower([raw[name], ...[...list(raw.payload?.headers), ...list(raw.headers)].filter((one) => text(one.name).toLowerCase() === name).map(({ value }) => value)]
+    .flatMap((value) => String(value ?? "").match(/[^\s<>(),;:"]+@[^\s<>(),;:"]+/g) ?? []).map((email) => email.replace(/^'|'$/g, "")));
   const proof = near.find((raw) => {
-    const at = messageAt(raw);
-    const [to, cc, bcc] = (["to", "cc", "bcc"] as const).map((name) => lower(recipients(raw, name).map(({ email }) => email)));
+    const at = stamp(raw);
+    const to = shown(raw, "to");
     // Gmail stamps some mail to the second.
     return at >= (at % 1000 ? since : Math.floor(since / 1000) * 1000) && at >= after
-      && [...to, ...cc, ...bcc].every((email) => meant.includes(email)) && (!to.length || lower(mail.to).every((email) => to.includes(email)));
+      && [...to, ...shown(raw, "cc"), ...shown(raw, "bcc")].every((email) => meant.includes(email)) && (!to.length || lower(mail.to).every((email) => to.includes(email)));
   });
   if (!proof && near.length) throw new Error("Nothing says which email that is");
   return proof;
