@@ -42,11 +42,13 @@ final class NeedsAlerts {
             Task { @MainActor in added() }
         }
     }
-    /// Removes the notifications whose requests are all settled.
-    var clear: @MainActor (_ open: Set<String>) -> Void = { open in
+    /// Removes the notifications whose requests are all settled, by what is open once macOS has said which ones it shows.
+    var clear: @MainActor (_ open: @escaping @MainActor () -> Set<String>) -> Void = { open in
         Task {
             let center = UNUserNotificationCenter.current()
-            let settled = await center.deliveredNotifications().map(\.request).filter { NeedsAlerts.settled($0.content, open: open) }.map(\.identifier)
+            let shown = await center.deliveredNotifications().map(\.request)
+            let now = open()
+            let settled = shown.filter { NeedsAlerts.settled($0.content, open: now) }.map(\.identifier)
             if !settled.isEmpty { center.removeDeliveredNotifications(withIdentifiers: settled) }
         }
     }
@@ -74,7 +76,7 @@ final class NeedsAlerts {
         guard !held(), let list = frame["open"] as? [[String: Any]] else { return true }
         let alerts = list.compactMap(NeedsAlert.init)
         open = Set(alerts.map(\.id))
-        clear(open)
+        clear { [weak self] in self?.open ?? [] }
         let seen = Set(defaults.stringArray(forKey: Self.seenKey) ?? [])
         // The list is always whole and an id is never reused, so only the open ones are worth remembering.
         defaults.set(alerts.map(\.id), forKey: Self.seenKey)
@@ -101,7 +103,7 @@ final class NeedsAlerts {
     /// One answered while macOS was still adding its notification is cleared once that is done.
     private func add(_ id: String, _ text: String, needs: [String], thread: String?) {
         post(Self.prefix + id, Self.content(text, needs: needs, thread: thread, quiet: quiet())) { [weak self] in
-            if let self, self.open.isDisjoint(with: needs) { self.clear(self.open) }
+            if let self, self.open.isDisjoint(with: needs) { self.clear { self.open } }
         }
     }
 

@@ -16,7 +16,7 @@ struct NeedsAlertsTests {
         alerts.defaults = defaults
         alerts.allowed = { $0() }
         alerts.post = { id, content, added in harness.posted.append((id, content)); added() }
-        alerts.clear = { harness.cleared.append($0) }
+        alerts.clear = { harness.cleared.append($0()) }
         return (alerts, harness)
     }
 
@@ -80,6 +80,16 @@ struct NeedsAlertsTests {
         alerts.fromBrain(frame("a"))
         await settle()
         #expect(harness.cleared == [["a"], [], []])
+    }
+
+    @Test func aSlowClearLeavesWhatCameSinceAlone() async {
+        let (alerts, _) = make()
+        var pending: [@MainActor () -> Set<String>] = []
+        alerts.clear = { pending.append($0) }
+        alerts.fromBrain(frame("a"))
+        alerts.fromBrain(frame("a", "b"))
+        await settle()
+        #expect(pending.map { $0() } == [["a", "b"], ["a", "b"]])
     }
 
     @Test func manyAtOnceAreOneNotification() async {

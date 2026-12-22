@@ -121,3 +121,16 @@ it("opens the conversation a notification is about, also while the shared record
   expect(last()).toEqual({ type: "view.rendered", view: "", revision: 9 })
   expect(el.querySelector("h1")!.textContent).toBe("Needs you")
 })
+
+it("goes where the Mac asked while the new app was still being chosen or loaded, once", async () => {
+  const { el, online } = await open()
+  await act(async () => { window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "home", needs: true, revision: 4 } })) })
+  expect(el.querySelector("header")).toBeNull()
+  await online(["core.v1"])
+  await vi.waitFor(() => expect(el.querySelector("h1")?.textContent).toBe("Needs you"), 5000)
+  act(() => root!.unmount())
+  const again = await open()
+  await again.online(["core.v1"])
+  await vi.waitFor(() => expect(again.el.querySelector("header")).toBeTruthy(), 5000)
+  expect(again.el.querySelector("h1")!.textContent).not.toBe("Needs you")
+})

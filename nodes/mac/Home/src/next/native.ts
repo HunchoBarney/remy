@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useState } from "react"
-import { acknowledgeNativeView } from "@/bridge/native"
+import { acknowledgeNativeView, takeNavigation } from "@/bridge/native"
 import { openDetail } from "@/lib/detail"
 import type { View } from "@/shell"
 import { useWork } from "@/work/store"
@@ -27,9 +27,10 @@ export function useNativeViews(native: boolean, route: Route, place: Place) {
     open(wanted)
     setWanted(undefined)
   }, [wanted, loading])
-  const go = useEffectEvent((event: Event) => {
-    const detail = (event as CustomEvent<{ type: string; view: View; offer?: string; needs?: boolean; thread?: string; revision?: number }>).detail
-    const to: Place | undefined = detail?.type !== "navigate" ? undefined : detail.needs ? { area: "home", page: "needs" } : placeFor(detail.view)
+  const go = useEffectEvent(() => {
+    const detail = takeNavigation() as { type: string; view: View; offer?: string; needs?: boolean; thread?: string; revision?: number } | undefined
+    if (detail?.type !== "navigate") return
+    const to: Place | undefined = detail.needs ? { area: "home", page: "needs" } : placeFor(detail.view)
     if (!to) return
     route.go(to)
     if (detail.view === "home" && typeof detail.offer === "string") openDetail({ kind: "suggestion", id: detail.offer })
@@ -38,6 +39,7 @@ export function useNativeViews(native: boolean, route: Route, place: Place) {
   })
   useLayoutEffect(() => {
     if (!native) return
+    go()
     window.addEventListener("remy:navigate", go)
     return () => window.removeEventListener("remy:navigate", go)
   }, [native])
