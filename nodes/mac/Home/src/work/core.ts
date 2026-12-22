@@ -79,8 +79,8 @@ export class CoreSource implements WorkSource {
   private timers = new Map<"live" | "retry", ReturnType<typeof setTimeout>>()
   private seen: Seen
   private to?: string | About | null
-  /** Threads that began on another device: the brain sends a new thread's events only to the window he spoke or wrote in. */
-  private elsewhere = new Set<string>()
+  /** What the brain last took of `to`. It keeps that through a drop. */
+  private told?: string
 
   constructor(private bridge: Bridge, private client: Pick<RemyClient, "state" | "subscribe" | "undo" | "completeTask">) {
     this.home = client.state.homeGeneration
@@ -341,7 +341,7 @@ export class CoreSource implements WorkSource {
       this.lives.clear()
       this.bodies.clear()
       this.shown.clear()
-      this.elsewhere.clear()
+      this.told = undefined
       this.code = this.joined = undefined
       this.unused = false
       this.revision = this.past = undefined
@@ -367,6 +367,7 @@ export class CoreSource implements WorkSource {
   private async begin() {
     const turn = ++this.starting
     this.early = []
+    if (this.to !== undefined && this.told !== JSON.stringify(this.to)) void this.watch()
     const had = new Set(this.copy.all("runner").map(({ id }) => id))
     try {
       let reply = this.revision === undefined ? undefined : await this.get({ op: "sync", revision: this.revision })
@@ -387,7 +388,6 @@ export class CoreSource implements WorkSource {
       this.seen.begin(this.copy.all("thread").map((t) => t.last_at))
       this.changed()
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
-      if (this.to !== undefined && !this.shown.size) void this.watch()
       for (const log of this.shown.keys()) void this.load(log)
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 })])
     } catch {
@@ -403,15 +403,15 @@ export class CoreSource implements WorkSource {
   }
 
   private async watch() {
-    await this.ask({ type: "core.watch", logs: [...this.shown.keys()].slice(-MAX_LOGS), talk: this.to }).catch(() => undefined)
+    const talk = this.to
+    await this.ask({ type: "core.watch", logs: [...this.shown.keys()].slice(-MAX_LOGS), talk }).then(() => { this.told = JSON.stringify(talk) }, () => undefined)
   }
 
   talk = (to: string | Open | null) => {
     const next = to && typeof to === "object" && to.kind === "area" ? null : to as string | About | null
     this.to = next
-    if (this.loaded) void this.watch()
+    if (this.ready) void this.watch()
   }
-  spoke = (thread: string) => !this.elsewhere.has(thread)
 
   /** Shows one log: watched first, so nothing falls between the read and the next event. */
   private async load(log: string) {
@@ -451,7 +451,6 @@ export class CoreSource implements WorkSource {
 
   private take({ changes = [], events = [] }: Pick<Reply, "changes" | "events">) {
     this.spend(changes, (id) => this.copy.has("runner", id))
-    for (const change of changes) if (change.kind === "thread" && "object" in change && !this.copy.has("thread", change.object.id) && !events.some(({ log }) => log === change.object.id)) this.elsewhere.add(change.object.id)
     this.copy.apply(changes)
     for (const change of changes) if (change.kind === "run" && ("gone" in change || !from.active(change.object as Run))) this.lives.delete("gone" in change ? change.gone : change.object.id)
     for (const change of changes) if (change.kind === "issue" && "object" in change) {

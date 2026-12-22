@@ -183,6 +183,31 @@ final class AppBridgeTests: XCTestCase {
         }
         XCTAssertEqual(relayed.map { $0["type"] as? String }, ["core.watch", "core.watch"])
         XCTAssertTrue(relayed.allSatisfy { $0["talk"] is NSNull && ($0["logs"] as? [String]) == [] })
+        relayed = []
+        home.window.onMessage?(["type": "core.watch", "id": "1", "logs": [String](), "talk": "thr_1"])
+        home.show(AppVoice.Shown(phase: .listening))
+        home.show(AppVoice.Shown())
+        XCTAssertEqual(relayed.compactMap { $0["id"] as? String }, ["1"], "a page that said where his words go says it again itself")
+        home.window.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        home.show(AppVoice.Shown(phase: .listening))
+        XCTAssertTrue(relayed.last?["talk"] is NSNull)
+    }
+
+    func testAPageHearsWhatHeAskedForInThisTalkOnly() {
+        let home = HomeLink(brain: BrainLink())
+        home.requested(id: "typed", text: "Before")
+        home.show(AppVoice.Shown(phase: .listening))
+        home.requested(id: "a", text: "What's on tomorrow?")
+        home.spoke(id: "a", as: "r1")
+        home.spoke(id: "typed", as: "r0")
+        XCTAssertEqual(home.said, ["r1"])
+        home.show(AppVoice.Shown(phase: .thinking))
+        home.show(AppVoice.Shown())
+        XCTAssertEqual(home.said, ["r1"])
+        home.show(AppVoice.Shown(phase: .listening))
+        XCTAssertEqual(home.said, [])
+        home.spoke(id: "a", as: "r1")
+        XCTAssertEqual(home.said, [], "words held back until the next talk aren't part of it")
     }
 
     func testUnacknowledgedReconnectCanCheckReceiptsButCannotReplayThem() throws {

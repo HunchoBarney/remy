@@ -83,6 +83,11 @@ final class HomeLink {
     private var confirmations: [String: [String: Any]] = [:]
     private var retiredConfirmations: [String: Int] = [:]
     private var voiceState = "standby"
+    /// This talk's requests, by this Mac's ids and by the brain's.
+    private var askedInTalk: Set<String> = []
+    private(set) var said: [String] = []
+    /// The page that last said where his words go.
+    private var aimed: Int?
     private(set) var features: [String]?
     /// The brain sends its place once, as it connects; Home may open later.
     private var place: [String: Any]?
@@ -280,20 +285,29 @@ final class HomeLink {
     func show(_ talk: AppVoice.Shown) {
         let opens = talking.phase == .standby && talk.phase != .standby
         talking = talk
+        if opens { (askedInTalk, said) = ([], []) }
         sendTalk()
-        // With no page to say where his words go, the brain would still use the last one's conversation.
-        guard opens, window.webView == nil, features?.contains(BrainLink.coreCapability) == true else { return }
+        // Until a page has said where his words go, the brain would still use the last one's conversation.
+        guard opens, aimed != window.page, features?.contains(BrainLink.coreCapability) == true else { return }
         forward(["type": "core.watch", "id": "core-talk-" + UUID().uuidString, "logs": [String](), "talk": NSNull()]) {}
     }
 
+    /// The name the brain knows a spoken request by, which also names the conversation it starts.
+    func spoke(id: String, as request: String) {
+        guard askedInTalk.contains(id) else { return }
+        said.append(request)
+        sendTalk()
+    }
+
     private func sendTalk() {
-        var message: [String: Any] = ["type": "voice", "state": talking.phase.rawValue, "partial": talking.partial]
+        var message: [String: Any] = ["type": "voice", "state": talking.phase.rawValue, "partial": talking.partial, "said": said]
         if let error = talking.error { message["error"] = error }
         window.send(message)
     }
 
     /// A request on its way to the brain or the Mac's own lane, spoken or typed.
     func requested(id: String, text: String) {
+        if talking.phase != .standby { askedInTalk.insert(id) }
         let at = asked[id]?.at ?? now
         asked[id] = (text, at, false)
         update(run: id, ["title": text, "state": "running", "started_at": at])
@@ -433,6 +447,7 @@ final class HomeLink {
     private func receive(_ message: [String: Any]) {
         guard let type = message["type"] as? String else { return }
         let id = message["id"] as? String ?? ""
+        if type == "core.watch", message["talk"] != nil { aimed = window.page }
         /// The run a card's yes continues when the brain keeps the same one (docs/node-protocol.md, request receipts).
         var answering: String?
         if brain.appOnly {

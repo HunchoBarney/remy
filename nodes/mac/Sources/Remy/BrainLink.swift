@@ -57,6 +57,8 @@ final class BrainLink {
     /// `brain`: the reply's per-call timing, token counts and reported service tier.
     var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int, _ quiet: Bool, _ brain: [BrainCallTiming]) -> Void)?
     var onReplyWithoutHistory: ((String) -> Void)?
+    /// A spoken request is leaving, and what the brain will know it by.
+    var onSpoken: ((_ id: String, _ request: String) -> Void)?
     /// Voice timing (KAR-506), times only: a request's frame left for the brain; one of its tool calls ran here,
     /// on `ProcessInfo.systemUptime`; and the brain's own marks, which arrive just before its reply.
     var onRequestSent: ((_ id: String) -> Void)?
@@ -517,6 +519,7 @@ final class BrainLink {
         let startedAt = sentAt[id], drops = drops
         guard receipts else {
             if requiresReceipts { return settle(id, Self.unconfirmedMessage) }
+            if message["via"] as? String == "voice" { onSpoken?(id, id.lowercased()) }
             return send(message, failed: { [weak self] in
                 guard let self, sentAt[id] == startedAt, self.drops == drops else { return }
                 settle(id, "Remy can’t connect right now. Try again.")
@@ -525,6 +528,7 @@ final class BrainLink {
         let request = UUID().uuidString.lowercased()
         let frame = message.merging(["id": request]) { $1 }
         localOf[request] = id
+        if message["via"] as? String == "voice" { onSpoken?(id, request) }
         if pipelined, message["via"] as? String == "voice", message["clarification"] == nil {
             let reserving = frame.merging(["reserve": true]) { $1 }
             receiptOf[id] = Receipt(request: request, frame: reserving, sent: true, pipelined: true)

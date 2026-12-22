@@ -59,7 +59,12 @@ test("with the Dock open his words go there and he stays where he is, and closin
   assert.equal(rig.mac.talking, false)
 })
 
-test("closing the microphone before the page hears of a new conversation doesn't send his next words there", async () => {
+/** Where the page last said his words go. */
+const aim = () => rig.mac.pageFrames.findLast(({ to, message }) => to === "mac" && message.type === "core.watch" && message.talk !== undefined)?.message.talk
+const since = async (before) => (await threads()).filter(({ id }) => !before.includes(id))
+const his = async (id) => (await said(id)).filter(([from]) => from === "me").map(([, text]) => text)
+
+test("a conversation from an earlier talk that arrives late doesn't take what he says in the next one", async () => {
   await me.page.getByTitle("Remy (⌘J)").click()
   await me.page.getByRole("complementary", { name: "Remy" }).waitFor({ state: "detached" })
   const before = (await threads()).map(({ id }) => id)
@@ -70,34 +75,70 @@ test("closing the microphone before the page hears of a new conversation doesn't
   await rig.mac.speak("What's on my calendar tomorrow?")
   await me.page.getByRole("button", { name: "Close microphone" }).click()
   await pill().waitFor({ state: "detached" })
-  rig.mac.send = send
-  late.forEach(send)
   rig.mac.talk("listening")
   await pill().waitFor()
+  rig.mac.send = send
+  late.forEach(send)
+  await new Promise((done) => setTimeout(done, 300))
   await rig.mac.speak("Find the parking permit email")
-  assert.equal((await threads()).filter(({ id }) => !before.includes(id)).length, 2)
+  assert.equal((await since(before)).length, 2)
+  rig.mac.talk("standby")
 })
 
-test("with the window closed, each talk is a new conversation, and what he says in it stays there", async () => {
-  await me.page.getByRole("button", { name: "Close microphone" }).click()
+test("with the window closed, each talk is a new conversation, which opens with the window and goes on there", async () => {
   await pill().waitFor({ state: "detached" })
-  const errors = me.errors
+  const errors = [...me.errors]
   await me.close()
   await until("the page never closed", () => !rig.mac.pages.size)
   const before = (await threads()).map(({ id }) => id)
-  const fresh = async () => (await threads()).filter(({ id }) => !before.includes(id))
   rig.mac.talk("listening")
   await rig.mac.speak("What's on my calendar tomorrow?")
   rig.mac.talk("standby")
-  assert.equal((await fresh()).length, 1)
+  assert.equal((await since(before)).length, 1)
   rig.mac.talk("listening")
   await rig.mac.speak("Find the parking permit email")
-  assert.equal((await fresh()).length, 2)
+  const now = (await since(before)).find(({ title }) => /parking permit/.test(title))
   me = await person(rig)
-  await me.sees(/parking permit/i)
+  await pill().waitFor()
+  await until("the conversation he is in never opened", () => aim() === now.id)
   await rig.mac.speak("What's on my calendar tomorrow?")
-  assert.equal((await fresh()).length, 2)
+  assert.equal((await since(before)).length, 2)
+  assert.deepEqual(await his(now.id), ["Find the parking permit email", "What's on my calendar tomorrow?"])
+  rig.mac.talk("standby")
   assert.deepEqual(errors, [])
+})
+
+test("a talk that starts as the window opens doesn't go on in the last one", async () => {
+  for (const first of ["the talk", "the page"]) {
+    const errors = [...me.errors]
+    await me.close()
+    await until("the page never closed", () => !rig.mac.pages.size)
+    const before = (await threads()).map(({ id }) => id)
+    if (first === "the talk") {
+      rig.mac.talk("listening")
+      me = await person(rig)
+      await pill().waitFor()
+      await new Promise((done) => setTimeout(done, 300))
+      await rig.mac.speak("Find the parking permit email")
+    } else {
+      const hello = rig.mac.hello.bind(rig.mac)
+      let held
+      rig.mac.hello = () => { held = true }
+      const opening = person(rig)
+      await until("the page never started", () => held)
+      rig.mac.talk("listening")
+      await rig.mac.speak("Find the parking permit email")
+      rig.mac.hello = hello
+      hello()
+      me = await opening
+      await pill().waitFor()
+    }
+    const [now, ...more] = await since(before)
+    assert.equal(more.length, 0, first)
+    await until("the conversation he is in never opened", () => aim() === now.id)
+    rig.mac.talk("standby")
+    assert.deepEqual(errors, [])
+  }
 })
 
 test("nothing in the page broke", () => assert.deepEqual(me.errors, []))

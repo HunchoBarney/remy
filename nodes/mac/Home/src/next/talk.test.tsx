@@ -31,21 +31,19 @@ class Heard extends MockWork {
   private made?: { from: Work; work: Work }
   private told = new Set<() => void>()
   talk = (to: string | About | null) => { this.to.push(to) }
-  private elsewhere = new Set<string>()
-  spoke = (thread: string) => !this.elsewhere.has(thread)
-  constructor() {
+  constructor(private late = false) {
     super("live")
     const { read, subscribe } = this
     this.read = () => {
       const from = read()
-      if (this.made?.from !== from) this.made = { from, work: { ...from, threads: [...this.said, ...from.threads] } }
+      if (this.made?.from !== from) this.made = { from, work: this.late ? { ...from, threads: [], loading: true } : { ...from, threads: [...this.said, ...from.threads] } }
       return this.made!.work
     }
     this.subscribe = (listener) => { const off = subscribe(listener); this.told.add(listener); return () => { off(); this.told.delete(listener) } }
   }
-  start(id: string, at = Date.now(), here = true) {
-    if (!here) this.elsewhere.add(id)
-    this.said = [{ ...this.read().threads.find((t) => t.agent === "remy")!, id, title: "Said", agent: "remy", at, project: undefined, about: undefined }, ...this.said]
+  loads() { this.late = false }
+  start(id: string) {
+    this.said = [{ id, title: "Said", agent: "remy", at: Date.now(), project: undefined, about: undefined }, ...this.said]
     this.made = undefined
     this.told.forEach((l) => l())
   }
@@ -127,27 +125,30 @@ it("sends what he says to the conversation in front of him: the page's, the Dock
   expect(work.to.at(-1)).toBeNull()
 }, 30_000)
 
+const talks = (...said: string[]): Inbound => ({ type: "voice", state: "listening", partial: "", said })
+const ends: Inbound = { type: "voice", state: "standby" }
+const dock = (el: HTMLElement) => act(async () => { [...el.querySelectorAll("button")].find((b) => b.title === "Remy (⌘J)")!.click() })
+
 it("opens the conversation he starts by voice: on its page, or in the Dock while that is open", async () => {
   const work = new Heard()
   const { route, push, el } = await open(work)
   await push({ type: "settings", settings })
+  await push(talks("one"))
   await act(async () => work.start("thr_said_elsewhere"))
-  expect(route.read()).toEqual({ area: "home" })
-  await push({ type: "voice", state: "listening", partial: "" })
-  expect(route.read()).toEqual({ area: "home" })
-  await act(async () => work.start("thr_said_old", Date.now() - 86_400_000))
   expect(route.read()).toEqual({ area: "home" })
   await act(async () => { work.start("thr_said_one"); await vi.dynamicImportSettled() })
   expect(route.read()).toEqual({ area: "home", page: "chat", id: "thr_said_one" })
   expect(work.to.at(-1)).toBe("thr_said_one")
   await act(async () => { route.go({ area: "calendar" }); await vi.dynamicImportSettled() })
-  await act(async () => { [...el.querySelectorAll("button")].find((b) => b.title === "Remy (⌘J)")!.click() })
+  expect(work.to.at(-1), "it opens once, and then he goes where he likes").toBeNull()
+  await dock(el)
+  await push(talks("one", "two"))
   await act(async () => work.start("thr_said_two"))
   expect(route.read()).toEqual({ area: "calendar" })
   expect(work.to.at(-1)).toBe("thr_said_two")
 }, 30_000)
 
-it("starts a new conversation when he talks to it with the window closed, and goes on in that one", async () => {
+it("starts a new conversation when he talks to it with the window hidden, and goes on in that one", async () => {
   const work = new Heard()
   const { route, push } = await open(work)
   await push({ type: "settings", settings })
@@ -155,66 +156,58 @@ it("starts a new conversation when he talks to it with the window closed, and go
   await act(async () => { route.go({ area: "home", page: "chat", id: thread.id }); await vi.dynamicImportSettled() })
   await act(async () => look(true))
   expect(work.to.at(-1)).toBeNull()
-  await push({ type: "voice", state: "listening", partial: "" })
+  await push(talks())
   expect(work.to.at(-1)).toBeNull()
+  await push(talks("away"))
   await act(async () => { work.start("thr_said_away"); await vi.dynamicImportSettled() })
   expect(work.to.at(-1)).toBe("thr_said_away")
-  await push({ type: "voice", state: "standby" })
+  await push(ends)
   expect(work.to.at(-1)).toBeNull()
   await act(async () => look(false))
   expect(work.to.at(-1)).toBe("thr_said_away")
 }, 30_000)
 
-it("says again where his words go as the microphone opens and closes, since a conversation he started may not have arrived", async () => {
+it("says again where his words go as the microphone opens and closes, and leaves what an earlier talk began alone", async () => {
   const work = new Heard()
   const { route, push } = await open(work)
   await push({ type: "settings", settings })
   work.to = []
-  await push({ type: "voice", state: "listening", partial: "" })
+  await push(talks())
   expect(work.to).toEqual([null])
-  await push({ type: "voice", state: "thinking", partial: "" })
+  await push(talks("late"))
   expect(work.to).toEqual([null])
-  await push({ type: "voice", state: "standby" })
+  await push(ends)
   expect(work.to).toEqual([null, null])
+  await push(talks())
   await act(async () => work.start("thr_said_late"))
   expect(route.read()).toEqual({ area: "home" })
-  await push({ type: "voice", state: "listening", partial: "" })
   expect(work.to).toEqual([null, null, null])
 })
-
-it("leaves a conversation he started on another Mac alone", async () => {
-  const work = new Heard()
-  const { route, push } = await open(work)
-  await push({ type: "settings", settings })
-  await push({ type: "voice", state: "listening", partial: "" })
-  await act(async () => work.start("thr_said_there", Date.now(), false))
-  expect(route.read()).toEqual({ area: "home" })
-  expect(work.to.at(-1)).toBeNull()
-  await act(async () => { work.start("thr_said_here"); await vi.dynamicImportSettled() })
-  expect(work.to.at(-1)).toBe("thr_said_here")
-}, 30_000)
 
 it("keeps one talk in one conversation with the window hidden and the Dock open", async () => {
   const work = new Heard()
   const { route, push, el } = await open(work)
   await push({ type: "settings", settings })
   await act(async () => { route.go({ area: "calendar" }); await vi.dynamicImportSettled() })
-  await act(async () => { [...el.querySelectorAll("button")].find((b) => b.title === "Remy (⌘J)")!.click() })
-  await push({ type: "voice", state: "listening", partial: "" })
+  await dock(el)
+  await push(talks("dock"))
   await act(async () => work.start("thr_said_dock"))
-  await push({ type: "voice", state: "standby" })
+  await push(ends)
   await act(async () => look(true))
   expect(work.to.at(-1)).toBeNull()
-  await push({ type: "voice", state: "listening", partial: "" })
+  await push(talks("hidden"))
   await act(async () => { work.start("thr_said_hidden"); await vi.dynamicImportSettled() })
   expect(work.to.at(-1)).toBe("thr_said_hidden")
   expect(route.read()).toEqual({ area: "calendar" })
 }, 30_000)
 
-it("opens the conversation he is in when the window opens while he talks", async () => {
-  const work = new Heard()
-  work.start("thr_said_begun")
-  const { route } = await open(work, [{ type: "settings", settings }, { type: "voice", state: "listening", partial: "" }])
+it("opens the conversation he is in when the window opens while he talks, and only that", async () => {
+  const work = new Heard(true)
+  work.start("thr_said_earlier")
+  const { route } = await open(work, [{ type: "settings", settings }, talks("begun")])
+  expect(work.to, "the brain knows where he is talking until the page has loaded").toEqual([])
+  expect(route.read()).toEqual({ area: "home" })
+  await act(async () => { work.loads(); work.start("thr_said_begun"); await vi.dynamicImportSettled() })
   expect(route.read()).toEqual({ area: "home", page: "chat", id: "thr_said_begun" })
-  expect(work.to.at(-1)).toBe("thr_said_begun")
+  expect(new Set(work.to)).toEqual(new Set(["thr_said_begun"]))
 }, 30_000)

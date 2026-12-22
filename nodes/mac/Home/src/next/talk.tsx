@@ -44,8 +44,6 @@ export function useBeside(thread: string | undefined, about: About | undefined, 
 }
 
 const SAID = "thr_said_"
-/** Older than this, a conversation that only just loaded isn't the one he is starting. */
-const JUST_NOW = 2 * 60_000
 
 /**
  * What he says goes to the conversation in front of him: the Dock's while it is open, else the page's, else a new one,
@@ -54,7 +52,7 @@ const JUST_NOW = 2 * 60_000
 function useSpeech(route: Route) {
   const { source } = useStore()
   const { threads, loading } = useWork()
-  const { appOnly, settings } = useRemyState()
+  const { appOnly, settings, voice } = useRemyState()
   const talking = useTalking()
   const place = usePlace(route)
   const dock = useSyncExternalStore(listen, () => beside, () => beside)
@@ -66,23 +64,26 @@ function useSpeech(route: Route) {
     return () => document.removeEventListener("visibilitychange", look)
   }, [talking])
 
-  const speaks = Boolean(appOnly && settings?.talk)
-  const to = JSON.stringify(away ? null : dock ? dock.thread ?? dock.about ?? null : place.page === "chat" && place.id ? place.id : null)
-  // Said again as the microphone opens and closes: the brain sends his next words to a conversation he started by voice, which may not have reached this page.
-  useEffect(() => { if (speaks) source.talk?.(JSON.parse(to)) }, [source, speaks, to, talking])
+  // The conversation this talk began last, until it has opened here.
+  const said = talking ? voice.said ?? [] : []
+  const [opened, setOpened] = useState<string>()
+  const begun = said.flatMap((request) => threads.find((thread) => thread.id === SAID + request) ?? []).at(-1)
+  const next = begun?.id === opened ? undefined : begun
 
-  const known = useRef<Set<string>>(undefined)
+  const speaks = Boolean(appOnly && settings?.talk)
+  // While the page loads in the middle of a talk, the brain knows better than the page where he is talking.
+  const knows = !(loading && said.length)
+  const to = JSON.stringify(next ? next.id : away ? null : dock ? dock.thread ?? dock.about ?? null : place.page === "chat" && place.id ? place.id : null)
+  // Said again as the microphone opens and closes: the brain sends his next words to a conversation he started by voice, which may not have reached this page.
+  useEffect(() => { if (speaks && knows) source.talk?.(JSON.parse(to)) }, [source, speaks, knows, to, talking])
+
   useEffect(() => {
-    if (loading) return
-    const said = threads.filter((thread) => thread.id.startsWith(SAID))
-    // On a page that opens while he talks nothing is known yet, so the conversation he began with the window closed opens too.
-    const started = talking ? said.find((thread) => !known.current?.has(thread.id) && thread.at > Date.now() - JUST_NOW && source.spoke?.(thread.id) !== false) : undefined
-    known.current = new Set([...(known.current ?? []), ...said.map((thread) => thread.id)])
-    if (!started) return
+    if (!next) return
+    setOpened(next.id)
     setAway(false)
-    if (dock) dock.take(started.id)
-    else route.go(threadPlace(started))
-  }, [source, threads, loading, talking, dock, route])
+    if (dock) dock.take(next.id)
+    else route.go(threadPlace(next))
+  }, [next, dock, route])
 }
 
 /** The open microphone, first in the bar on every area: what it is doing, his words as he says them, and the way to close it. */

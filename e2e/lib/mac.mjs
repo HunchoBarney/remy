@@ -64,9 +64,10 @@ export class Mac {
   talk(state, partial = "") {
     const opens = !this.talking && state !== "standby"
     this.talking = state !== "standby"
-    this.voice = { type: "voice", state, partial }
+    if (opens) this.spoken = []
+    this.voice = { type: "voice", state, partial, said: this.spoken }
     this.send(this.voice)
-    if (opens && !this.pages.size && this.features?.includes("core.v1")) this.write({ type: "core.watch", id: "core-talk-" + randomUUID(), logs: [], talk: null })
+    if (opens && !this.aimed && this.features?.includes("core.v1")) this.write({ type: "core.watch", id: "core-talk-" + randomUUID(), logs: [], talk: null })
   }
 
   /** He says `text` to an open microphone, and Live hands it over as a request (`AppVoice.wired`). Returns what is read out. */
@@ -214,7 +215,8 @@ export class Mac {
       response.write(":\n\n")
       const id = url.searchParams.get("page")
       this.pages.set(id, response)
-      request.on("close", () => this.pages.delete(id))
+      this.aimed = false
+      request.on("close", () => { this.pages.delete(id); if (!this.pages.size) this.aimed = false })
       if (this.code) response.write("event: code-ready\ndata: {}\n\n")
       return
     }
@@ -274,9 +276,9 @@ export class Mac {
   hello() {
     this.send(this.connection())
     if (this.features) this.send({ type: "features", types: this.features })
-    this.send(this.voice ?? { type: "voice", state: "standby" })
     this.send({ type: "paused", paused: this.saved.paused === true })
     this.send({ type: "settings", settings: this.settings() })
+    this.send(this.voice ?? { type: "voice", state: "standby" })
     this.send({ type: "activity", items: this.activity })
     if (this.place) this.send(this.place)
     for (const card of this.confirms.values()) if (card.expires_at > Date.now()) this.send(card)
@@ -292,6 +294,7 @@ export class Mac {
     const { type, id = "" } = message
     const fail = (error) => this.send({ type: "error", id, error })
     const ok = (extra = {}) => this.send({ type: "ok", id, ...extra })
+    if (type === "core.watch" && message.talk !== undefined) this.aimed = true
     if (type === "confirm.answer") {
       const card = this.confirms.get(id)
       if (!this.saved.paused) this.confirms.delete(id)
@@ -524,9 +527,11 @@ export class Mac {
       setTimeout(() => this.held.has(id) && this.settle(id, "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."), 20_000).unref()
       return
     }
-    if (!this.features.includes("request.receipts.v1")) return this.write(message)
+    const spoke = (request) => { if (message.via === "voice" && this.voice) { this.spoken.push(request); this.send(this.voice) } }
+    if (!this.features.includes("request.receipts.v1")) { spoke(id.toLowerCase()); return this.write(message) }
     const request = randomUUID()
     this.localOf.set(request, id)
+    spoke(request)
     if (this.features.includes("request.receipts.pipeline.v1")) {
       this.receipts.set(id, { request, frame: { ...message, id: request }, pending: false, sent: true })
       this.write({ ...message, id: request, reserve: true })
