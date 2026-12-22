@@ -22,7 +22,9 @@ export function inboxItems(state: RemyState) {
       for (const source of s.card?.sources ?? []) covered.add(source)
     }
   }
-  const feed = state.feed.filter((item) => !answering(item, state) && (!reviewMail(item) || state.replyEdits[item.id] !== undefined || !covered.has(item.id)))
+  /** What he said needs him stays, even beside a card about the same email. */
+  const said = new Set(state.mail?.filter((row) => row.needed === "said").map(({ id }) => id))
+  const feed = state.feed.filter((item) => !answering(item, state) && (!reviewMail(item) || said.has(item.id) || state.replyEdits[item.id] !== undefined || !covered.has(item.id)))
   const count = feed.length + state.confirms.length + suggestions.filter((s) => s.kind !== "brief").length
   return { feed, suggestions, count }
 }
