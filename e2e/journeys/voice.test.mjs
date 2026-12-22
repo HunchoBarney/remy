@@ -43,7 +43,11 @@ test("a typed yes begun for one card doesn't send the one that took its place; b
   assert.match((await me.ask("yes")).text, /needs a tap/)
   await new Promise((done) => setTimeout(done, 1000))
   assert.equal(rig.services.outbox.length, before)
-  await me.ask("yes")
+  const again = await me.ask("yes")
+  if (receipts) {
+    assert.match(again.text, /confirmation card/, "with receipts on, every yes is a tap")
+    await me.page.getByRole("button", { name: /^(Send|Yes|Send it|Reply)$/ }).first().click()
+  }
   assert.ok(await until(() => rig.services.outbox.length > before))
   assert.deepEqual(rig.services.outbox.slice(before).map(({ body }) => /Dinner works/.test(body)), [true])
 })
