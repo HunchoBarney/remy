@@ -111,6 +111,17 @@ What the brain does:
 - `context` on a `start` is the issue the work is for, with its description. Give it to the engine ahead of `text`, in the first run of a conversation and whenever it changed. What came from another app is marked as data in it.
 - After a run ends, `result`, `workspace` and `usage` reports still count, so a pull request's checks stay current. Anything else is ignored.
 
+### Adding a computer that only runs work
+
+A PC or a cloud machine that isn't one of his signed-in devices gets a sign-in of its own (`brain/src/runner-gate.ts`). It opens `/v1/runner` and nothing else. Only `runner.*` messages pass, in both directions, so it can't read his chat, mail or any other part of his home. Off until `RUNNERS` is `on` as well as `CORE`.
+
+1. **Code.** A device that proved its key, and was told `runners` in `features`, sends `runners.invite {id}` and gets `{type: "runners.invite", id, code, expires}`. The code is `XXXX-XXXX-XXXX`, works once and lasts ten minutes, and a new one replaces it. He may make ten an hour. Errors: `rate_limited`, `too_many` (20 computers).
+2. **Join.** The computer makes a secret of 32 random bytes and sends `POST /v1/runner/join {code, name, kind: "pc" | "cloud", key}`, where `key` is the SHA-256 of the secret in base64url, as lowercase hex. It gets `201 {runner}`. Asking again with the same code and key gets the same answer. Errors: `404 unknown_code`, `410 used_up`, `429 rate_limited`, `400 invalid`.
+3. **Connect.** A WebSocket to `/v1/runner` with `Authorization: Bearer <runner>.<secret>`, then `runner.hello`. The text `ping` is answered `pong`. It closes with 4000 when a newer connection took its place, 4001 when he removed the computer, and 1013 when a message wasn't taken: connect again and send what wasn't acknowledged. A sign-in that was removed gets 401. The same request without a WebSocket gets 426 while the sign-in is good, so a computer can tell the two apart.
+4. **Remove.** `runners.remove {id, runner}` gets `{type: "ok", id}`. It cuts the computer off at once and fails its runs.
+
+All his devices see a notice in Activity when a computer is added. It is in the core's `runner` objects from then on, offline until it connects.
+
 ## Agents on the Brain
 
 Runs with `runner: "brain"` are Remy and the bots (`brain/src/core/agents.ts`). They use Chat's model client, memory, connected apps, calendar and tasks (`brain/src/core/body.ts`).

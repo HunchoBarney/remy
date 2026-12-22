@@ -65,9 +65,9 @@ function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
   const planned = morning < now ? now - morning : HOUR
   const work: Work = {
     projects: [
-      { id: "remy", name: "remy", key: "REM", repo: "HunchoBarney/remy", path: "~/Code/Remy", branch: "main" },
-      { id: "site", name: "remy-site", key: "SITE", repo: "HunchoBarney/remy-site", path: "~/Code/remy-site", branch: "main" },
-      { id: "gaze", name: "gaze-voice", key: "GAZE", repo: "HunchoBarney/gaze-voice", path: "~/Code/gaze-voice", branch: "main" },
+      { id: "remy", name: "remy", key: "REM", repo: "HunchoBarney/remy", path: "~/Code/Remy", folders: [{ runner: "dev_mac", name: "~/Code/Remy" }, { runner: "dev_pc", name: "C:\\Code\\remy" }], branch: "main" },
+      { id: "site", name: "remy-site", key: "SITE", repo: "HunchoBarney/remy-site", path: "~/Code/remy-site", folders: [{ runner: "dev_mac", name: "~/Code/remy-site" }], branch: "main" },
+      { id: "gaze", name: "gaze-voice", key: "GAZE", repo: "HunchoBarney/gaze-voice", path: "~/Code/gaze-voice", folders: [{ runner: "dev_mac", name: "~/Code/gaze-voice" }], branch: "main" },
     ],
     agents: [
       { id: "remy", name: "Remy", face: -1, kind: "lead", role: "Runs everything with you", instructions: "" },
@@ -79,9 +79,9 @@ function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
     ],
     threads: [
       { id: "ship", title: "Get reconnecting solid before Friday", agent: "remy", at: at(2 * MIN), state: "running", step: "Waiting on Patch and two others", started_at: at(26 * MIN), project: "remy", issue: "i214" },
-      { id: "reconnect", title: "Reconnect at once when the network returns", agent: "patch", at: at(MIN), state: "running", step: "Running 19 link tests", started_at: at(18 * MIN), parent: "ship", project: "remy", branch: "rem-214/reconnect", issue: "i214", added: 17, removed: 2, runner: "MacBook Pro",
+      { id: "reconnect", title: "Reconnect at once when the network returns", agent: "patch", at: at(MIN), state: "running", step: "Running 19 link tests", started_at: at(18 * MIN), parent: "ship", project: "remy", branch: "rem-214/reconnect", issue: "i214", added: 17, removed: 2, runner: "MacBook Pro", runner_id: "dev_mac",
         pull: { number: 512, title: "Reconnect at once when the network returns", state: "open", url: "https://github.com/HunchoBarney/remy/pull/512", body: "The link waited a fixed 5 seconds after every drop. It now backs off from half a second, and tries straight away when the Mac says the network is back.", checks: [{ name: "brain", state: "pass", detail: "3m 12s" }, { name: "home", state: "pass", detail: "2m 41s" }, { name: "swift", state: "running", detail: "11m so far" }], comments: [{ by: "Capy review", file: "brain/src/link.ts:47", text: "Clear the timer in close() too, or a closed link can reopen itself." }] } },
-      { id: "reconnect-ui", title: "Say Connecting, not Offline, while it retries", agent: "patch", at: at(4 * MIN), state: "needs_you", step: "Asks which wording to use", started_at: at(17 * MIN), parent: "ship", project: "remy", branch: "rem-215/connecting-copy", issue: "i215", added: 12, removed: 9, runner: "MacBook Pro" },
+      { id: "reconnect-ui", title: "Say Connecting, not Offline, while it retries", agent: "patch", at: at(4 * MIN), state: "needs_you", step: "Asks which wording to use", started_at: at(17 * MIN), parent: "ship", project: "remy", branch: "rem-215/connecting-copy", issue: "i215", added: 12, removed: 9, runner: "MacBook Pro", runner_id: "dev_mac" },
       { id: "reconnect-logs", title: "Find why 3 sockets dropped yesterday", agent: "scout", at: at(9 * MIN), state: "done", step: "Laptop slept; not our bug", started_at: at(17 * MIN), parent: "ship", project: "remy" },
       { id: "kitchen", title: "Kitchen quote from Mike", agent: "juno", at: at(12 * MIN), state: "needs_you", step: "Draft ready to send" },
       { id: "store", title: "Does Best Buy have the 27-inch LG?", agent: "scout", at: at(34 * MIN), state: "running", step: "Checking the Emeryville store", started_at: at(3 * MIN) },
@@ -276,7 +276,7 @@ export class MockWork implements WorkSource {
         const title = line.charAt(0).toUpperCase() + line.slice(1)
         this.log.set(id, [{ id: this.id("e"), at: now, kind: "you", text: command.text }])
         this.set({
-          threads: [{ id, title: issue?.title ?? title, agent: agent.id, at: now, state: "running", step: code ? "Making a branch" : "Thinking", started_at: now, ...(!command.about && { project }), about: command.about, issue: issue?.id, ...(code && { branch: (issue?.key.toLowerCase() ?? "task") + "/" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24), runner: "MacBook Pro" }) }, ...this.work.threads],
+          threads: [{ id, title: issue?.title ?? title, agent: agent.id, at: now, state: "running", step: code ? "Making a branch" : "Thinking", started_at: now, ...(!command.about && { project }), about: command.about, issue: issue?.id, ...(code && { branch: (issue?.key.toLowerCase() ?? "task") + "/" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24), runner: "MacBook Pro", runner_id: "dev_mac" }) }, ...this.work.threads],
           issues: issue ? this.work.issues.map((i) => (i.id === issue.id ? { ...i, state: "doing", assignee: agent.id, threads: [id, ...i.threads] } : i)) : this.work.issues,
         })
         if (command.about) this.help(id, command.about, command.text)
