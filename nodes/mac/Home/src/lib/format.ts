@@ -16,6 +16,11 @@ export function dayLabel(ms: number, now = currentTime()) {
   return short.format(ms)
 }
 
+export const isoDay = (day: Date) => [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((n) => String(n).padStart(2, "0")).join("-")
+/** A to-do's due from the date and time fields. With no time it is the last second of its day, as the brain keeps a Linear due day. */
+export const dueAt = (date: string, time: string) => new Date(`${date}T${time || "23:59:59"}`).getTime()
+export const hasTime = (due: number) => !new Date(due).toTimeString().startsWith("23:59:59")
+
 export function taskDeadline(ms: number | undefined, allDay: boolean | undefined, now: number) {
   if (ms === undefined) return undefined
   const day = dayLabel(ms, now)

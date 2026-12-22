@@ -42,10 +42,13 @@ export function useUndo() {
   }
 }
 
-function TaskRow({ t, source, onToggle }: { t: Task; source: string; onToggle: () => void }) {
+/** A to-do of his own that the shell lists among other apps' tasks, with what pressing and ticking it do. */
+export type OwnToDo = Pick<Task, "id" | "title" | "due" | "due_all_day" | "done"> & { onPress: () => void; onToggle: () => void }
+
+function TaskRow({ t, source, onToggle, onPress }: { t: Omit<OwnToDo, "onPress" | "onToggle">; source: string; onToggle: () => void; onPress?: () => void }) {
   const due = dueText(t, currentTime())
   return (
-    <PressRow label={`${t.title}, ${due.overdue ? "overdue" : `due ${due.text}`}`} detail={{ kind: "task", id: t.id }} className="items-center py-1.5">
+    <PressRow label={`${t.title}, ${due.overdue ? "overdue" : `due ${due.text}`}`} {...(onPress ? { onPress } : { detail: { kind: "task" as const, id: t.id } })} className="items-center py-1.5">
       <RowActions>
         <button aria-label={`Complete ${t.title}`} aria-pressed={t.done} onClick={onToggle} className={cn("grid size-[18px] shrink-0 place-items-center rounded-full border-[1.5px] transition-[background-color,border-color,transform] duration-150 active:scale-90 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none", t.done ? "border-lime-600 bg-lime-600" : "border-faint hover:border-lime-600")}>
           <Check className={cn("size-2.5 text-white transition-opacity duration-150", t.done ? "opacity-100" : "opacity-0")} strokeWidth={3} />
@@ -58,17 +61,22 @@ function TaskRow({ t, source, onToggle }: { t: Task; source: string; onToggle: (
   )
 }
 
-/** The next three to-dos with a due date, overdue first, whether or not any is due today. One checked off here stays, struck through, so it can be unchecked. */
-function ToDo({ go }: { go: (view: View) => void }) {
+/** The next three to-dos with a due date, overdue first, whether or not any is due today, and all of `own`. One checked off here stays, struck through, so it can be unchecked. */
+function ToDo({ go, own = [] }: { go: (view: View) => void; own?: OwnToDo[] }) {
   const client = useClient()
   const { tasks, connection, macFresh, errors } = useRemyState()
   const [checked, setChecked] = useState<string[]>([])
   const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
-  const { rows, shown, open } = nextToDos(tasks?.tasks ?? [], checked)
+  const { rows: theirs, shown, open } = nextToDos(tasks?.tasks ?? [], checked)
   const toggle = (t: Task) => {
     if (!t.done) setChecked((c) => [...c, t.id])
     client.completeTask(t.id, !t.done)
   }
+  const rows = [
+    ...theirs.map((t) => ({ t, source: lists.get(t.list)?.source ?? "remy", live: macFresh.tasks && lists.get(t.list)?.source === "mac", onToggle: () => toggle(t), onPress: undefined })),
+    ...own.map((t) => ({ t, source: "remy", live: true, onToggle: t.onToggle, onPress: t.onPress })),
+  ].sort((a, b) => a.t.due! - b.t.due!)
+  const ownOpen = own.filter((t) => !t.done).length
   const undated = undatedCount(tasks?.tasks ?? [])
   const more = (
     <div data-live className="flex items-center text-muted-foreground">
@@ -77,17 +85,17 @@ function ToDo({ go }: { go: (view: View) => void }) {
     </div>
   )
   const wrap = "day-todos -mx-3 mt-2 max-h-[38%] min-h-0 overflow-y-auto border-t pt-2"
-  if (!tasks) return connection === "offline" || errors["load-tasks"] ? null : <div className={wrap}><Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
+  if (!tasks && !own.length) return connection === "offline" || errors["load-tasks"] ? null : <div className={wrap}><Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
   if (!rows.length && !undated) return null
   return (
     <div className={wrap}>
       <Section title="To do" action={more}>
         {rows.length > 0 && (
-          <ul aria-label={`Next ${shown} of ${open} to-dos with a due date`}>
+          <ul aria-label={`Next ${shown + ownOpen} of ${open + ownOpen} to-dos with a due date`}>
             <AnimatePresence initial={false}>
-              {rows.map((t) => (
-                <motion.li key={t.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden" data-live={(macFresh.tasks && lists.get(t.list)?.source === "mac") || undefined}>
-                  <TaskRow t={t} source={lists.get(t.list)?.source ?? "remy"} onToggle={() => toggle(t)} />
+              {rows.map(({ t, live, ...row }) => (
+                <motion.li key={t.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden" data-live={live || undefined}>
+                  <TaskRow t={t} {...row} />
                 </motion.li>
               ))}
             </AnimatePresence>
@@ -255,7 +263,7 @@ export function DayTimeline() {
   )
 }
 
-export function Home({ go, preview, ask, decisions, decided, working, coming, done }: { go: (view: View) => void; preview?: ReactNode; ask?: ReactNode; decisions?: ReactNode; decided?: number; working?: ReactNode; coming?: ReactNode; done?: ReactNode }) {
+export function Home({ go, preview, ask, decisions, decided, working, coming, done, todos }: { go: (view: View) => void; todos?: OwnToDo[]; preview?: ReactNode; ask?: ReactNode; decisions?: ReactNode; decided?: number; working?: ReactNode; coming?: ReactNode; done?: ReactNode }) {
   const { needsConnect, needsEmail, agenda, next, minutes, departure, until } = useDay()
   const compact = useMediaQuery("(max-height: 600px)")
   const reduce = useReducedMotionConfig()
@@ -295,7 +303,7 @@ export function Home({ go, preview, ask, decisions, decided, working, coming, do
           <DayTimeline />
         </Fresh>
         <StaleLine parts={["tasks"]} />
-        <Fresh parts={["tasks"]}><ToDo go={go} /></Fresh>
+        <Fresh parts={["tasks"]}><ToDo go={go} own={todos} /></Fresh>
       </aside>
       <div className="day-work @container/home">
         <div className="day-ask">

@@ -183,3 +183,66 @@ it("keeps the card he opened and what he unticked when Coming up moves to the ot
   width.mockRestore()
   vi.unstubAllGlobals()
 })
+
+it("lists in Today his to-dos due today or overdue, to tick off and take back", async () => {
+  const work = new MockWork("empty"), now = new Date()
+  work.delay = 0
+  const due = (days: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, 23, 59, 59).getTime()
+  for (const [title, days] of [["Water the plants", 0], ["Return the drill", -2], ["Order filters", 1]] as const) await work.run({ type: "issue.create", title, patch: { due: due(days) } })
+  await work.run({ type: "issue.create", title: "Someday" })
+  const el = await open(undefined, work)
+  const list = () => el.querySelector('[aria-label$="to-dos with a due date"]')!
+  const rows = () => [...list().querySelectorAll("li")].map((li) => li.querySelector('[aria-label*=", "]')!.getAttribute("aria-label"))
+  expect(rows()).toEqual(["Return the drill, overdue", "Water the plants, due Today"])
+  const tick = () => act(async () => { list().querySelector<HTMLButtonElement>('[aria-label="Complete Water the plants"]')!.click(); await new Promise((r) => setTimeout(r, 10)) })
+  const state = () => work.read().issues.find((i) => i.title === "Water the plants")!.state
+  await tick()
+  expect(state()).toBe("done")
+  expect(list().querySelector('[aria-label="Complete Water the plants"]')!.getAttribute("aria-pressed")).toBe("true")
+  await tick()
+  expect(state()).toBe("todo")
+  await act(async () => { await work.run({ type: "issue.update", issue: work.read().issues.find((i) => i.title === "Water the plants")!.id, patch: { state: "canceled" } }); await new Promise((r) => setTimeout(r, 600)) })
+  expect(rows()).toEqual(["Return the drill, overdue"])
+})
+
+it("lets him give a to-do a day and a time, and take them off again", async () => {
+  const work = new MockWork("empty")
+  work.delay = 0
+  const { id } = await work.run({ type: "issue.create", title: "Water the plants" }) as { id: string }
+  const el = await open("todos", work)
+  const due = () => work.read().issues.find((i) => i.id === id)!.due
+  const press = (label: string) => act(async () => { [...document.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent)!.startsWith(label))!.click(); await new Promise((r) => setTimeout(r, 10)) })
+  const type = (label: string, value: string) => act(async () => {
+    const input = document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value)
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  await act(async () => { [...el.querySelectorAll<HTMLElement>("main *")].find((n) => !n.children.length && n.textContent === "Water the plants")!.click() })
+  await press("Add a date")
+  await type("Due date", "2027-03-09")
+  await press("Save")
+  expect(due()).toBe(new Date(2027, 2, 9, 23, 59, 59).getTime())
+  await press("Change due date")
+  await type("Due time, optional", "16:30")
+  await press("Save")
+  expect(due()).toBe(new Date(2027, 2, 9, 16, 30).getTime())
+  // Left as he found it, Save writes nothing over a day that was changed somewhere else meanwhile.
+  await press("Change due date")
+  const moved = new Date(2027, 2, 11, 9, 0).getTime()
+  await act(async () => { await work.run({ type: "issue.update", issue: id, patch: { due: moved } }) })
+  await press("Save")
+  expect(due()).toBe(moved)
+  // A save that doesn't go through leaves what he typed, to try again.
+  await press("Change due date")
+  await type("Due date", "2027-03-20")
+  const refused = vi.spyOn(work, "run").mockRejectedValueOnce(new Error("Remy is offline."))
+  await press("Save")
+  expect(due()).toBe(moved)
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Due date"]')!.value).toBe("2027-03-20")
+  await press("Save")
+  expect(due()).toBe(new Date(2027, 2, 20, 9, 0).getTime())
+  refused.mockRestore()
+  await press("Change due date")
+  await press("Remove date")
+  expect(due()).toBeUndefined()
+})
