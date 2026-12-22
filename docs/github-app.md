@@ -83,8 +83,8 @@ again, the feed reads reviews again, and access is checked with GitHub again.
 
 **When GitHub doesn't confirm.** A revocation is finished when GitHub answers 204, or when the token no longer works there.
 GitHub also refuses with 422 when it's asked too often and with 401 when the app's secret was changed, so after any other
-answer the brain asks `GET /user` with the token: only a 401 there means it's gone. Until then the home keeps trying, at
-least every 6 hours, and `detail` says GitHub hasn't confirmed it. He can end it himself in GitHub's settings under
+answer the brain asks `GET /user` with the token: only a 401 there, before the token was due to expire, means it's gone.
+Until then the home keeps trying, at least every 6 hours, and `detail` says GitHub hasn't confirmed it. He can end it himself in GitHub's settings under
 Applications, Authorized GitHub Apps. If the app's secret was changed, the brain stops 8 hours after the access expired,
 when nothing made from that sign-in can still work.
 

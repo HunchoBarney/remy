@@ -326,6 +326,29 @@ test("a revocation GitHub refuses isn't a sign-out: it stays owed, he's told, an
   }
 });
 
+test("a sign-in whose access runs out while GitHub refuses to end it is still owed", async () => {
+  const f = setup();
+  await f.connect();
+  f.hub.now += 8 * HOUR - MINUTE / 2;
+  f.hub.fault = (_method, path) => { if (!path.endsWith("/grant")) return undefined; f.hub.now += MINUTE; return { status: 403 }; };
+  assert.match((await f.github.disconnect()).detail!, /hasn't confirmed/);
+  f.hub.fault = () => undefined;
+  f.hub.now = f.github.nextSweep()!;
+  await f.make().sweep();
+  assert.equal(f.hub.refreshes.size, 0);
+  assert.equal(f.github.nextSweep(), undefined);
+});
+
+test("a home that already kept tokens gets the column for ones whose Mac left", async () => {
+  const sql = memorySql() as Sql;
+  sql.exec("CREATE TABLE github_tokens (id TEXT PRIMARY KEY, node TEXT NOT NULL, ask TEXT NOT NULL, sealed TEXT NOT NULL, expires INTEGER NOT NULL, stale INTEGER NOT NULL DEFAULT 0)");
+  const f = setup({ sql });
+  await f.connect();
+  const { token } = await f.make().answer({ type: "github.token", id: "1", repository: "octo-owner/first" } as never, { node: "a".repeat(64), live: () => true }) as any;
+  await f.github.macGone("a".repeat(64));
+  assert.equal(f.hub.tokens.has(token), false);
+});
+
 test("a Mac's token GitHub refuses to revoke is tried again", async () => {
   for (const status of [401, 422]) {
     const f = setup();

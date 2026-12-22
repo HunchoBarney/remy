@@ -130,7 +130,12 @@ export class GitHubApp {
     this.vault = new Vault(deps.key);
     this.sql.exec("CREATE TABLE IF NOT EXISTS github_state (name TEXT PRIMARY KEY, sealed TEXT NOT NULL, open TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS github_flows (id TEXT PRIMARY KEY, step TEXT NOT NULL, browser TEXT, verifier TEXT, expires INTEGER NOT NULL)");
-    this.sql.exec("CREATE TABLE IF NOT EXISTS github_tokens (id TEXT PRIMARY KEY, node TEXT NOT NULL, ask TEXT NOT NULL, sealed TEXT NOT NULL, expires INTEGER NOT NULL, stale INTEGER NOT NULL DEFAULT 0, gone INTEGER NOT NULL DEFAULT 0)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS github_tokens (id TEXT PRIMARY KEY, node TEXT NOT NULL, ask TEXT NOT NULL, sealed TEXT NOT NULL, expires INTEGER NOT NULL, stale INTEGER NOT NULL DEFAULT 0)");
+    try {
+      this.sql.exec("ALTER TABLE github_tokens ADD COLUMN gone INTEGER NOT NULL DEFAULT 0");
+    } catch (error) {
+      if (!/duplicate column/i.test(String(error))) throw error;
+    }
     this.sql.exec("CREATE TABLE IF NOT EXISTS github_revoke (id TEXT PRIMARY KEY, kind TEXT NOT NULL, app TEXT NOT NULL, sealed TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS github_audit (n INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, who TEXT NOT NULL, what TEXT NOT NULL, repository TEXT, outcome TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS github_deliveries (id TEXT PRIMARY KEY, signature TEXT UNIQUE NOT NULL, at INTEGER NOT NULL)");
@@ -610,7 +615,7 @@ export class GitHubApp {
     }
   }
 
-  /** True once GitHub confirms it, or the token no longer works there. A refusal alone (401 for the app's secret, 422 for too many asks) says neither. */
+  /** True once GitHub confirms it, or the token no longer works there. A refusal alone (401 for the app's secret, 422 for too many asks) says neither, nor does a token that ran out meanwhile: its refresh token may still work. */
   private async revoke(id: string, kind: "grant" | "token", sealed: string): Promise<boolean> {
     let held = await this.vault.open<RevokeSealed>("revoke", sealed);
     const app = { id: held.clientId, secret: held.clientSecret };
@@ -625,7 +630,9 @@ export class GitHubApp {
       this.sql.exec("UPDATE github_revoke SET sealed = ? WHERE id = ?", await this.vault.seal("revoke", held), id);
     }
     const { status } = await this.call("DELETE", `${GITHUB_API}/applications/${encodeURIComponent(app.id)}/${kind}`, { basic: app, body: { access_token: held.access } });
-    return status === 204 || (await this.call("GET", `${GITHUB_API}/user`, { token: held.access })).status === 401;
+    if (status === 204) return true;
+    const dead = (await this.call("GET", `${GITHUB_API}/user`, { token: held.access })).status === 401;
+    return dead && held.accessExpires - this.now() > MINUTE;
   }
 
   // Tokens for his Mac
