@@ -463,7 +463,7 @@ extension HarnessSessions {
             }
             do {
                 var started = try await once(try await call(start), commandId: start.commandId, while: wanted)
-                if again || current !== helper, start.begins, let thread = started.threadId, await lacks(thread, in: start.folderId) {
+                if again || current !== helper, start.begins, let thread = started.threadId, await lacks(thread) {
                     // Only the answer is left of it.
                     answered(start)
                     start.commandId = UUID().uuidString
@@ -564,10 +564,21 @@ extension HarnessSessions {
     private func unqueue(_ id: String, _ turn: String) async throws {
         _ = try task(id)
         guard let message = lives[id]?.messages.first(where: { $0.id == turn }), let turn = message.turn else { throw CodeError.stale }
-        guard try await act({ try await $0.unqueue(turn: turn) }) else { throw CodeError.stale }
-        lives[id]?.messages.removeAll { $0.id == message.id }
+        var sent = 0
+        let removed = try await act({ try await $0.unqueue(turn: turn) }, while: { sent += 1; return true })
+        // Asked again, a no may only mean that the first one took it back.
+        if !removed { guard sent > 1, await tookBack(turn, from: id) else { throw CodeError.stale } }
+        lives[id]?.messages.removeAll { $0.turn == turn }
         showQueue(id)
         publish()
+    }
+
+    /// Whether a message neither waits any more nor ever began.
+    private func tookBack(_ turn: String, from id: String) async -> Bool {
+        guard let thread = lives[id]?.thread, let all = try? await current?.threads() else { return false }
+        let record = all.threads.first { $0.threadId == thread }
+        guard record != nil || !all.more else { return false }
+        return record?.turnId != turn && record?.queue?.contains { $0.turnId == turn } != true && !ended.contains(turn)
     }
 
     private func answer(_ id: String, turnId: String?, approval: String, allow: Bool) async throws {

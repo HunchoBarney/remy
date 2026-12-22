@@ -67,7 +67,7 @@ public actor HarnessSessions: CodeServing {
     var byThread: [String: String] = [:]
     var byTurn: [String: String] = [:]
     /// Turns that ended lately: a late event never revives one.
-    private var ended: [String] = []
+    var ended: [String] = []
     /// Events that arrived before the reply that says whose they are.
     private var early: [String: [HarnessEvent]] = [:]
     /// A new helper's tasks are still being read: news of a turn waits until its task is known.
@@ -407,7 +407,9 @@ public actor HarnessSessions: CodeServing {
         func since(_ turn: String) -> String { had.messages.first { $0.turn == turn }?.at ?? attached ?? Self.now() }
         if fresh, live.begin == nil {
             let queue = (record.queue ?? []).map { Message(id: $0.turnId, text: $0.text, steer: false, work: work($0.turnId), turn: $0.turnId, at: since($0.turnId)) }
-            if record.status.page.active { thread.work = queue.first { $0.turn == record.turnId }?.work ?? work(record.turnId) }
+            // Right after a restart a waiting task may come without its turn, which is the first in its queue.
+            let turn = record.turnId ?? (record.status == .queued ? queue.first?.turn : nil)
+            if record.status.page.active { thread.work = queue.first { $0.turn == turn }?.work ?? work(turn) }
             live.turn = nil
             live.unnamed = false
             live.requests = []
@@ -415,7 +417,7 @@ public actor HarnessSessions: CodeServing {
             live.messages = queue + live.messages.filter { $0.turn == nil }
             for message in live.messages { if let turn = message.turn { byTurn[turn] = id } }
             // A turn that had no place yet when the helper ended was called stopped, and begins again under the same id.
-            let known = Set(live.messages.compactMap(\.turn) + [record.turnId].compactMap(\.self))
+            let known = Set(live.messages.compactMap(\.turn) + [turn].compactMap(\.self))
             ended.removeAll(where: known.contains)
             thread.approval = nil
             thread.questions = nil
@@ -425,14 +427,15 @@ public actor HarnessSessions: CodeServing {
             thread.error = nil
             if record.status.page.active {
                 // A turn without its place yet shows as waiting, and begins like any other queued one.
-                if let first = record.queue?.first, first.turnId == record.turnId {
+                if let first = record.queue?.first, first.turnId == turn {
                     if let last = thread.steps.last, last.kind == .user, first.text.hasPrefix(last.text) { thread.steps.removeLast() }
+                    live.said.removeAll { first.text.hasPrefix($0.text) }
                 } else {
-                    live.turn = record.turnId
+                    live.turn = turn
                 }
                 live.mixed = thread.loaded
-                thread.turnId = record.turnId ?? ""
-                if let turn = record.turnId { byTurn[turn] = id }
+                thread.turnId = turn ?? ""
+                if let turn { byTurn[turn] = id }
             } else if wasActive, record.status == .stopped {
                 thread.finish(.crashed)
             }

@@ -206,6 +206,8 @@ func oneMoreRealTaskWaitsItsTurnAndGoesOnAfterRemyQuits() async throws {
     let trial = try await RealTrial(["--max-running", "1"]), sessions = trial.sessions
     let one = try await trial.start(runsOn)
     try await sessions.until(seconds: 60) { $0.thread(one)?.status == .running }
+    // One that Codex never got would run after all.
+    try await trial.reached("Run sleep 30")
     // Two sent at the same moment may wait in either order.
     let two = try await trial.start("Second.")
     try await sessions.until(seconds: 60) { $0.thread(two)?.waitingFor?.position == 1 }
@@ -599,4 +601,41 @@ func aDeleteTheRealHelperDidIsDoneAndOneItRefusedNeverTakesWhatCameAfter() async
         if id == ids.last { try await sessions.run(["type": "saveSetup", "folderId": trial.folder]) }
         #expect(await sessions.close(), comment)
     }
+}
+
+@Test(.enabled(if: RealHelper.prepared != nil))
+func aNewTaskAndTheMessageBehindItShowOnceEachWhenRemyIsKilled() async throws {
+    let trial = try await RealTrial(), helpers = Closings()
+    #expect(await trial.sessions.close())
+    var sessions = try trial.real.sessions(trial.account, through: helpers.add)
+    try await sessions.run(["type": "wake"])
+    for (i, after) in [nil, .zero, .milliseconds(10), .milliseconds(40)].enumerated() as EnumeratedSequence<[Duration?]> {
+        let comment: Comment = "\(after.map { "\($0) after" } ?? "before") the message was sent"
+        let task = "Lime number \(i) please.", behind = "Mint number \(i) please.", known = Set(await sessions.snapshot.threads.map(\.id))
+        helpers.last.close(at: "turn.message", after: after)
+        let id = try #require(try await sessions.run(["type": "send", "folderId": trial.folder, "text": task]).threads.first { !known.contains($0.id) }?.id)
+        let sending = Task { [sessions] in try await sessions.run(["type": "message", "threadId": id, "text": behind, "delivery": "queue"]) }
+        #expect(await helpers.last.closed())
+        sessions = try trial.real.sessions(trial.account, through: helpers.add)
+        try await sessions.run(["type": "wake"])
+        func shown() async -> [String] {
+            let thread = await sessions.snapshot.thread(id)
+            return (thread?.steps.filter { $0.kind == .user }.map(\.text) ?? []) + (thread?.queue?.map(\.text) ?? [])
+        }
+        let end = ContinuousClock.now + .seconds(60)
+        while ContinuousClock.now < end {
+            let now = await shown()
+            #expect(now.count == Set(now).count, comment)
+            let active = await sessions.snapshot.thread(id)?.status.active == true
+            // A task that was cut off holds what waits behind it.
+            if !active, now == [task, behind] { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await sessions.until(seconds: 60) { $0.thread(id).map { $0.status == .interrupted || ($0.status == .completed && $0.queue == nil) } == true }
+        try await sessions.run(["type": "open", "threadId": id])
+        #expect(await shown() == [task, behind], comment)
+        #expect(trial.times(task) <= 1 && trial.times(behind) <= 1, comment)
+        sending.cancel()
+    }
+    #expect(await sessions.close())
 }

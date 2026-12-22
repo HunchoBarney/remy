@@ -548,3 +548,180 @@ func aTaskThatWaitsIsNotShownAsStoppedBeforeTheListIsIn(_ command: String?) asyn
     #expect(await sessions.snapshot.thread(task.id)?.branch == "remy/pear")
     #expect(await sessions.close())
 }
+
+@Test(arguments: [false, true])
+func aTaskMadeForTheProjectBeforeIsNotStartedTwice(_ moved: Bool) async throws {
+    let life = try Life(), world = life.world
+    defer { life.trial.remove() }
+    let first = try life.trial.sessions()
+    let folder = try await life.trial.ready(first)
+    life.silence(world.helper, "turn.start") { _ in
+        world.record("made", ["status": "queued", "turnId": "t-1", "queue": [["turnId": "t-1", "text": "Fix the cart"]]])
+        return ["turnId": "t-1", "threadId": "made"]
+    }
+    try await first.run(["type": "send", "folderId": folder, "text": "Fix the cart"])
+    try await eventually { world.calls("turn.start").count == 1 }
+
+    let second = try life.next()
+    world.record("made", ["status": "queued"])
+    if moved { world.add(project: life.trial.project.path, id: "p2") }
+    try await second.run(["type": "wake"])
+    try await eventually { world.calls("turn.start").count >= 2 }
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(Set(life.sent("turn.start")).count == 1 && world.calls("turn.start").count == 2)
+    #expect(await second.close())
+}
+
+@Test func aMessageTakenBackByARequestWhoseAnswerWasLostIsGone() async throws {
+    // What the helper has of it by the time it is asked again.
+    enum Has: CaseIterable { case nothing, waits, runs, ran, unknown }
+    for dies in [false, true] {
+        for has in Has.allCases {
+            let comment: Comment = "\(has), the helper \(dies ? "dies" : "is slow")"
+            let life = try Life(), world = life.world, held = Held()
+            defer { life.trial.remove() }
+            let sessions = try life.trial.sessions()
+            let folder = try await life.trial.ready(sessions), task = try await life.trial.start(sessions, folder, "First")
+            try await sessions.run(["type": "message", "threadId": task.id, "text": "Then docs", "delivery": "queue"])
+            let message = try #require(await sessions.lives[task.id]?.messages.first), turn = try #require(message.turn)
+            let waiting: Fields = ["queue": [["turnId": turn, "text": "Then docs"]]]
+            world.record(task.thread, waiting)
+            held.hold(world.helper, "turn.unqueue")
+            let pressed = Task { try await sessions.run(["type": "unqueue", "threadId": task.id, "turnId": message.id]) }
+            try await eventually { held.ids.count == 1 }
+            func refuse(_ helper: FakeHarness) { helper.on("turn.unqueue") { helper, id, _ in helper.reply(id, ["removed": false]) } }
+            if has != .waits { world.record(task.thread, ["queue": [Any]()]) }
+            world.prepare = { [task] helper in
+                refuse(helper)
+                if has == .runs { world.record(task.thread, ["status": "running", "turnId": turn]) }
+            }
+            if has == .runs || has == .ran {
+                world.helper.finish(task.thread)
+                try await sessions.until { $0.thread(task.id)?.status == .completed }
+                world.record(task.thread, ["status": "running", "turnId": turn])
+                world.helper.event("turn.thread", ["turnId": turn, "threadId": task.thread])
+                try await sessions.until { $0.thread(task.id)?.status == .running }
+            }
+            if has == .ran {
+                world.helper.finish(task.thread)
+                try await sessions.until { $0.thread(task.id)?.status == .completed }
+                // The list names a turn only while it runs or waits.
+                world.record(task.thread, ["turnId": NSNull()])
+            }
+            if has == .unknown {
+                world.record("other", ["status": "completed"])
+                world.listed = 0
+            }
+            refuse(world.helper)
+            if dies { world.helper.crash() } else { await sessions.current?.expire(held.ids[0]) }
+            let result = await pressed.result
+            if has == .nothing { _ = try result.get() } else { #expect(throws: CodeError.stale, comment) { try result.get() } }
+            #expect(world.calls("turn.unqueue").count == 2, comment)
+            if has == .nothing { #expect(await sessions.snapshot.thread(task.id)?.queue == nil, comment) }
+            if has == .waits { #expect(await sessions.snapshot.thread(task.id)?.queue?.map(\.text) == ["Then docs"], comment) }
+            #expect(await sessions.close(), comment)
+        }
+    }
+}
+
+/// Killed while the agent hadn't read his message and another waited behind it: the next helper runs the first as a turn
+/// of its own, and then the other.
+@Test func aMessageTheAgentHadNotReadShowsOnceWithTheOneBehindIt() async throws {
+    enum Opens: CaseIterable { case waiting, begun, second, over }
+    for opens in Opens.allCases {
+        for named in [true, false] {
+            let comment: Comment = "\(opens), the list \(named ? "names" : "doesn't name") the turn"
+            let life = try Life(), world = life.world
+            defer { life.trial.remove() }
+            let first = try life.trial.sessions()
+            let folder = try await life.trial.ready(first), task = try await life.trial.start(first, folder, "Explain")
+            world.say(task.thread, "assistant", "It is")
+
+            let second = try life.next()
+            world.record(task.thread, ["status": "queued", "turnId": named ? "sage" : NSNull(),
+                                       "queue": [["turnId": "sage", "text": "Sage"], ["turnId": "mint", "text": "Mint"]]])
+            try await second.run(["type": "wake"])
+            func open(_ now: Opens) async throws { if opens == now { try await second.run(["type": "open", "threadId": task.id]) } }
+            func shown(_ expected: [String], _ queue: [String]?) async {
+                guard await second.snapshot.thread(task.id)?.loaded == true else { return }
+                #expect(await life.words(second, task.id) == expected, comment)
+                #expect(await second.snapshot.thread(task.id)?.queue?.map(\.text) == queue, comment)
+            }
+            func begin(_ turn: String, _ queue: [Fields]) async throws {
+                world.record(task.thread, ["status": "running", "turnId": turn, "queue": queue])
+                world.helper.event("turn.thread", ["turnId": turn, "threadId": task.thread])
+                try await second.until { $0.thread(task.id)?.status == .running }
+            }
+            func end(_ turn: String, _ words: String, _ answer: String) async throws {
+                world.say(task.thread, "user", words)
+                world.say(task.thread, "assistant", answer)
+                world.helper.event("turn.delta", ["turnId": turn, "text": answer])
+                try await Task.sleep(for: .milliseconds(10))
+                world.helper.finish(task.thread)
+                try await second.until { $0.thread(task.id)?.status == .completed }
+            }
+            try await open(.waiting)
+            await shown(["Explain", "It is"], ["Sage", "Mint"])
+            try await begin("sage", [["turnId": "mint", "text": "Mint"]])
+            try await open(.begun)
+            await shown(["Explain", "It is", "Sage"], ["Mint"])
+            try await end("sage", "Sage", "Done one")
+            try await begin("mint", [])
+            try await open(.second)
+            await shown(["Explain", "It is", "Sage", "Done one", "Mint"], nil)
+            try await end("mint", "Mint", "Done two")
+            try await open(.over)
+            for _ in 0..<2 {
+                await shown(["Explain", "It is", "Sage", "Done one", "Mint", "Done two"], nil)
+                try await second.run(["type": "open", "threadId": task.id])
+            }
+            #expect(await second.close())
+        }
+    }
+}
+
+@Test func aWaitingTaskListedWithoutItsTurnIsShownOnceAndStoppedByIt() async throws {
+    for stops in [false, true] {
+        let life = try Life(), world = life.world
+        defer { life.trial.remove() }
+        let first = try life.trial.sessions()
+        let folder = try await life.trial.ready(first), task = try await life.trial.start(first, folder, "Fix the cart")
+        let turn = try #require(world.list.first?["turnId"] as? String)
+        // Only the helper dies, so the conversation is still on screen.
+        world.prepare = { [task] in
+            world.record(task.thread, ["status": "queued", "turnId": NSNull(), "queue": [["turnId": turn, "text": "Fix the cart"], ["turnId": "docs", "text": "Then docs"]]])
+            $0.on("turn.stop") { helper, id, params in helper.reply(id, ["stopped": params["turnId"] as? String == turn]) }
+            $0.on("thread.read") { helper, id, _ in helper.reply(id, ["items": [Any](), "more": false]) }
+        }
+        world.helper.crash()
+        try await first.until { $0.thread(task.id)?.queue?.count == 2 }
+        #expect(await first.snapshot.thread(task.id)?.status == .starting)
+        if stops {
+            try await first.run(["type": "stop", "threadId": task.id], turnId: await first.snapshot.thread(task.id)?.turnId)
+            #expect(world.calls("turn.stop").map { $0["turnId"] as? String } == [turn] && world.calls("thread.stop").isEmpty)
+            #expect(await first.snapshot.thread(task.id)?.queue?.map(\.text) == ["Then docs"], "what waits behind it is held")
+        } else {
+            // Read while it still waits, the conversation doesn't have it either.
+            try await first.run(["type": "open", "threadId": task.id])
+            #expect(await life.words(first, task.id) == [])
+            world.helper.event("turn.thread", ["turnId": turn, "threadId": task.thread])
+            try await first.until { $0.thread(task.id)?.status == .running }
+            #expect(await life.words(first, task.id) == ["Fix the cart"])
+        }
+        #expect(await first.close())
+    }
+}
+
+@Test func aMessageTheHelperRefusesToTakeBackAtOnceIsNotCalledGone() async throws {
+    let life = try Life(), world = life.world
+    defer { life.trial.remove() }
+    let sessions = try life.trial.sessions()
+    let folder = try await life.trial.ready(sessions), task = try await life.trial.start(sessions, folder, "First")
+    try await sessions.run(["type": "message", "threadId": task.id, "text": "Then docs", "delivery": "queue"])
+    let message = try #require(await sessions.lives[task.id]?.messages.first)
+    // It may have begun, with the news still on its way.
+    world.helper.on("turn.unqueue") { helper, id, _ in helper.reply(id, ["removed": false]) }
+    await #expect(throws: CodeError.stale) { try await sessions.run(["type": "unqueue", "threadId": task.id, "turnId": message.id]) }
+    #expect(world.calls("turn.unqueue").count == 1)
+    #expect(await sessions.close())
+}

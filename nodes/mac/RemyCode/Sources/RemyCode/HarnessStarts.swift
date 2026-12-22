@@ -45,8 +45,8 @@ extension HarnessSessions {
     }
 
     /// Whether the helper surely has no such task: what was still being made when it ended is undone.
-    func lacks(_ thread: String, in folder: String) async -> Bool {
-        guard let all = try? await current?.threads(project: store.folder(folder)?.projectId) else { return false }
+    func lacks(_ thread: String) async -> Bool {
+        guard let all = try? await current?.threads() else { return false }
         return !all.more && !all.threads.contains { $0.threadId == thread }
     }
 
