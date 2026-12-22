@@ -15,7 +15,7 @@ export interface OpenChat {
   card?: string;
 }
 
-/** The Chat requests without an answer yet. The runs and cards themselves are only in memory, so whatever is still here when a home starts was cut off: by a restart, or, for a card, also by the home going to sleep while it waited. */
+/** The Chat requests without an answer yet. The runs and cards themselves are only in memory, so whatever is still here when a home starts was cut off. */
 export class OpenChats {
   private gone = false;
 

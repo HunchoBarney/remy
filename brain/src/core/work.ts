@@ -21,6 +21,11 @@ const NEXT: Record<RunState, readonly RunState[]> = {
 };
 const STATE_NAMES: Record<IssueState, string> = { backlog: "Backlog", todo: "To do", in_progress: "In progress", in_review: "In review", done: "Done", canceled: "Canceled" };
 
+/** What decides what an agent does and sees. */
+const REACH = ["ask_always", "instructions", "tools", "connections", "read_only", "glance"] as const;
+/** The first request for his yes before `run` starts. When the work changes, the next one gets a number. */
+export const startOf = (run: Run) => `${run.id}:start`;
+
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
 const firstLine = (text: string, length: number) => {
   const line = text.replace(/\s+/g, " ").trim();
@@ -103,9 +108,9 @@ export class Work {
     const { active, workspace } = store.need("thread", name);
     if (active) throw new CoreError("refused", "Stop its work before deleting this thread.");
     const last = workspace && store.all("run", { thread: name }).find((run) => run.sent && run.runner === workspace.runner);
-    if (last) this.order(last, { op: "close", thread: name, workspace });
+    if (last && store.get("runner", last.runner!)) this.order(last, { op: "close", thread: name, workspace });
     for (const kind of ["run", "request", "result"] as const) for (const { id } of store.all(kind, { thread: name })) {
-      if (kind === "run") store.setBody(id, "");
+      if (kind !== "result") store.setBody(id, "");
       store.remove(kind, id);
     }
     store.dropLog(name);
@@ -125,10 +130,12 @@ export class Work {
     const who = store.need("agent", agent ?? thread.agent);
     if (who.paused && !owed) throw new CoreError("refused", `${who.name} is paused. Resume it first.`);
     const above = parent ? store.need("run", parent) : undefined;
+    if (begun && who.ask_always && above?.agent !== who.id) throw new CoreError("refused", `${who.name} asks before each run. Start it in Remy.`);
+    if (access === "write" && who.read_only) throw new CoreError("refused", `${who.name} may not change anything.`);
     const where = runner ?? thread.runner ?? thread.workspace?.runner ?? who.runner ?? BRAIN_RUNNER;
     store.need("runner", where);
     const run = begun ?? id("run");
-    const may = access ?? (thread.read_only || above?.access === "read" || (who.tools !== "all" && !who.tools.includes("code")) ? "read" : "write");
+    const may = access ?? (thread.read_only || who.read_only || above?.access === "read" || (who.tools !== "all" && !who.tools.includes("code")) ? "read" : "write");
     const started = store.add("run", {
       id: run, thread: name, agent: who.id, title: firstLine(title ?? text, 80) || thread.title, state: "queued", runner: where, access: may, sent: begun ? true : undefined,
       parent, root: above?.root ?? run, depth: above ? above.depth + 1 : 0, issue: issue ?? thread.issue,
@@ -270,6 +277,51 @@ export class Work {
     return asked;
   }
 
+  /** The last request for his yes before `run` starts. */
+  startRequest(run: Run): Request | undefined {
+    return this.store.all("request", { thread: run.thread }).filter((request) => request.id.startsWith(startOf(run))).sort((a, b) => a.id.length - b.id.length || (a.id < b.id ? -1 : 1)).at(-1);
+  }
+
+  /** Whether `run` may start, still waits for the yes its agent needs before each run, or has to ask for it. A yes counts for exactly what he was shown. What an agent hands to itself is part of the run he said yes to. */
+  start(run: Run): "yes" | "waits" | "ask" {
+    const agent = this.store.need("agent", run.agent);
+    if (!agent.ask_always || (run.parent && this.store.get("run", run.parent)?.agent === agent.id)) return "yes";
+    const asked = this.startRequest(run);
+    if (!asked || this.store.body(asked.id) !== this.asksFor(run, agent)) return "ask";
+    return asked.state === "approved" ? "yes" : "waits";
+  }
+
+  askToStart(run: Run): void {
+    const agent = this.store.need("agent", run.agent);
+    const before = this.startRequest(run);
+    this.dropStart(run);
+    const { id } = this.ask({ id: before ? `${startOf(run)}:${Number(before.id.slice(startOf(run).length + 1) || 1) + 1}` : startOf(run), kind: "approval", title: `Run ${agent.name} now?`, yes: "Run", run: run.id, details: this.startDetails(run, agent) });
+    this.store.setBody(id, this.asksFor(run, agent));
+  }
+
+  /** Takes back the question whether `run` may start, but not the run. */
+  dropStart(run: Run): void {
+    const asked = this.startRequest(run);
+    if (asked) this.store.setBody(asked.id, "");
+    if (asked?.state !== "open") return;
+    this.store.set("request", asked, { state: "canceled", answered_at: this.store.now });
+    this.store.append(run.thread, { type: "request", request: asked.id, state: "canceled" }, run.id);
+  }
+
+  /** Everything his yes before `run` is for, kept with the request. */
+  private asksFor(run: Run, agent: Agent): string {
+    return JSON.stringify([this.store.body(run.id) || run.title, ...REACH.map((key) => agent[key] ?? null)]);
+  }
+
+  private startDetails(run: Run, { instructions, tools, connections, read_only, glance }: Agent): Request["details"] {
+    const apps = connections === "all" ? ["all his apps"] : connections.map(({ app, key, access }) => `${app} (${key ? "one account" : "every account"}${access === "write" ? ", can change things" : ", only reads"})`);
+    return [
+      { label: "What it does", value: instructions }, { label: "What it was asked", value: this.store.body(run.id) || run.title },
+      { label: "What it may use", value: [...(tools === "all" ? ["everything"] : tools), ...apps].join(", ") || "Nothing" },
+      { label: "Limits", value: [...(read_only ? ["It can't change anything."] : []), ...(glance ? ["Of to-dos and events it sees only titles and times."] : [])].join(" ") || "None" },
+    ];
+  }
+
   /** His one answer. A second one, or one after it expired, is refused with what already happened. */
   answer(name: string, answer: { yes: boolean } | { answers: Record<string, string[]> }): Request {
     const request = this.store.need("request", name);
@@ -304,6 +356,7 @@ export class Work {
     const settled = store.set("request", request, { state, answers, answered_at: store.now });
     if (request.thread) store.append(request.thread, { type: "request", request: request.id, state }, request.run);
     const run = request.run ? store.get("run", request.run) : undefined;
+    if (run?.state === "queued" && request.id.startsWith(startOf(run)) && state !== "approved") this.moveRun(run.id, "stopped", { reason: state === "declined" ? "You said no, so it didn't start." : "It didn't start." });
     if (run?.state === "needs_you" && !run.stopping && !store.all("request", { state: ["open"], thread: run.thread }).some((other) => other.run === run.id)) {
       this.moveRun(run.id, "running");
     }
@@ -473,9 +526,9 @@ export class Work {
     }
   }
 
-  createAgent(draft: AgentDraft): Agent {
+  createAgent(draft: AgentDraft, old_bot?: string): Agent {
     this.checkAgent(draft);
-    return this.store.add("agent", { avatar: 0, tools: [], connections: [], ...draft, id: id("agt"), kind: "bot" });
+    return this.store.add("agent", { avatar: 0, tools: [], connections: [], ...draft, id: id("agt"), kind: "bot", old_bot });
   }
 
   updateAgent(name: string, set: Cleared<AgentDraft & { paused: true }>, expect?: number): Agent {
@@ -488,7 +541,10 @@ export class Work {
     if ("instructions" in changed) changed.instructions ??= "";
     this.checkAgent(changed, name);
     if (changed.schedule) this.store.setFired(name, this.store.now);
-    return this.store.set("agent", agent, changed);
+    const now = this.store.set("agent", agent, changed);
+    // What is going had his yes for the agent as it was.
+    if (now.ask_always && REACH.some((key) => JSON.stringify(now[key]) !== JSON.stringify(agent[key]))) this.stopRuns(this.activeRuns().flatMap((run) => (run.agent === name && run.sent ? [run.id] : [])));
+    return now;
   }
 
   private checkAgent({ name, project, runner }: Partial<Agent>, self?: string): void {

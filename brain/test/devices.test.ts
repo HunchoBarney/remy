@@ -109,6 +109,8 @@ test("a hello without a device is today's Mac; {kind, name} is that device; an u
   assert.deepEqual(deviceOf("mac"), { kind: "mac", name: "Mac" });
   assert.deepEqual(deviceOf({ kind: "windows", name: "  Karanvir's\u202e PC\n" }), { kind: "windows", name: "Karanvir's PC" });
   assert.deepEqual(deviceOf({ kind: "windows" }), { kind: "windows", name: "PC" });
+  assert.deepEqual(deviceOf({ kind: "windows", computer: " KARANVIR-PC\n" }), { kind: "windows", name: "PC", computer: "KARANVIR-PC" });
+  for (const computer of [7, " ", null]) assert.ok(!("computer" in deviceOf({ kind: "windows", computer })!));
   assert.equal(deviceOf({ kind: "toaster", name: "x" }), undefined);
   const devices = prefixed([{ conn: "a", kind: "mac", name: "Mac" }, { conn: "b", kind: "windows", name: "Desk PC" }, { conn: "c", kind: "windows", name: "Gaming rig" }]);
   assert.deepEqual(devices.map((device) => device.prefix), ["mac", "pc", "pc2"]);
