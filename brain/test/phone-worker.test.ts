@@ -13,7 +13,7 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true } : next(specifier, context),
 });
 const { default: worker, Home, PhoneLine } = await import("../src/index.ts");
-const { asksForCall, asksToBeCalled, callTools } = await import("../src/tools/calls.ts");
+const { asksForCall, asksToBeCalled, callTools, leadsToCall } = await import("../src/tools/calls.ts");
 
 const ENV = { PHONE: "on", TWILIO_ACCOUNT_SID: "AC" + "1".repeat(32), TWILIO_AUTH_TOKEN: "2".repeat(32), TWILIO_NUMBER: "+14155550100", PHONE_SECRET: "s".repeat(40), BRAIN_URL: "https://brain.test" };
 
@@ -183,6 +183,14 @@ test("words about calls in Chat never stop other work, nor the answer whose call
   await answered("Hang up");
   assert.equal(going, 0);
   for (const run of ["bikes", "call"]) await it.home.webSocketMessage(ws, JSON.stringify({ type: "stop", run }));
+});
+
+test("which unplaced call a stop reaches", () => {
+  for (const [request, stop, covers] of [
+    ["Call Dana about lunch", { who: "Dana" }, true], ["Can you call the hardware store and ask for a charger", { who: "the hardware store" }, true], ["Call the store", {}, true], ["Call me at five", { mine: true, later: true }, true],
+    ["Call Main Street Hardware and see if they have a charger for Dana", { who: "Dana" }, false], ["Call this project Dana and write a short brief", { who: "Dana" }, false], ["Call this project Dana and write a short brief", {}, false], ["Call the store", { who: "Dana" }, false],
+    ["Research bikes", {}, false], ["Write about conference calls", {}, false], ["Call Dana", { mine: true, later: true }, false], ["Call me at five", {}, false],
+  ] as const) assert.equal(leadsToCall(request, stop), covers, `${request} ${JSON.stringify(stop)}`);
 });
 
 test("only a device that may approve things, and only finished words, can have Remy place a call", async (t) => {

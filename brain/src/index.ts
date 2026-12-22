@@ -25,7 +25,7 @@ import { Accounts } from "./accounts.ts";
 import { body as agentBody, type Home as AgentHome } from "./core/body.ts";
 import { Core, CORE, CORE_ALERTS, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
-import { saidAloud, drops, type Heard, said, stopsOnce, takes, type Talk, watches } from "./core/said.ts";
+import { drops, type Heard, said, stopsOnce, takes, type Talk, watches } from "./core/said.ts";
 import { RUNNER } from "./core/runners.ts";
 import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, Runner as CoreRunner, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
 import { GATED, type RunnerGate, type RunnerHome } from "./runner-gate.ts";
@@ -2535,6 +2535,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return lines && phoneSetup(this.env) ? lines.get(lines.idFromName(OWNER)) : undefined;
   }
 
+  private hasPhone(ws: WebSocket): boolean {
+    return attached(ws).home === OWNER && this.phoneLine() !== undefined;
+  }
+
   /** Stops the calls Remy is making for him and says so; "" when there were none. */
   private async hangUp(ws: WebSocket, which: CallStop): Promise<string> {
     const { home, timeZone } = attached(ws);
@@ -4435,7 +4439,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     };
     const more = wrote(), added = more.length;
     // Neither is what he asked before he added something, nor what he said out loud: the microphone may have heard someone else.
-    turn.tapOnly = added > 0 || !his || saidAloud(store, run.id);
+    turn.tapOnly = added > 0 || !his || (asked.body.type === "message" && asked.body.aloud === true);
     turn.canDispatch = () => !turn.abort.signal.aborted;
     const request = `${run.id}:${added}`;
     const stop = callStop(more.at(-1) ?? (his ? text : ""));
@@ -4463,7 +4467,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const known = this.hearing.get(key);
     if (known) return Object.assign(known, { conn });
     const to = (talk ?? this.ctx.storage.kv.get<{ to?: Talk }>(`talk:${node}`))?.to;
-    const taken = takes(this.core(), node, said, text, to, (thread) => [...this.hearing.values()].some((other) => other.waits && other.thread === thread));
+    const taken = takes(this.core(), node, said, text, to, (thread) => [...this.hearing.values()].some((other) => other.waits && other.thread === thread), this.hasPhone(ws));
     if (!taken) return undefined;
     // What he says next goes there too, until the window says otherwise.
     if (taken.first && taken.thread !== to) this.talksTo(ws, { to: taken.thread });
@@ -8456,7 +8460,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       if (said) return void await this.say(ws, id, text, via, said);
     }
     // Words about calls stop only calls, never other work, and a question or a change of mind stops nothing.
-    const ofCalls = !stopsEverything(text) && attached(ws).home === OWNER && this.phoneLine() !== undefined && speaksOfCalls(text);
+    const ofCalls = !stopsEverything(text) && this.hasPhone(ws) && speaksOfCalls(text);
     if (!clarification && fresh === undefined && ofCalls && calls) {
       const runs = steerable().filter((run) => leadsToCall(run.request, calls)).map((run) => run.id);
       if (runs.length) return void await this.steer(ws, id, text, via, { kind: "stop", runs });

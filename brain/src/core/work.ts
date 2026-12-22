@@ -123,9 +123,9 @@ export class Work {
     store.remove("thread", name);
   }
 
-  say(name: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string): void {
+  say(name: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string, aloud?: true): void {
     const { store } = this;
-    store.append(name, { type: "message", from, ...(from === "agent" && run ? { agent: run.agent } : {}), ...(who ? { name: who } : {}), text }, run?.id);
+    store.append(name, { type: "message", from, ...(from === "agent" && run ? { agent: run.agent } : {}), ...(who ? { name: who } : {}), ...(aloud ? { aloud } : {}), text }, run?.id);
     store.set("thread", store.need("thread", name), { preview: firstLine(text, 160), last_at: store.now });
   }
 

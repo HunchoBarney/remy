@@ -34,19 +34,26 @@ const PLAIN = new Set("this that these those the them him her it a an any my our
 /** What he wrote himself, without links and quotes. */
 const own = (request: string) => request.replace(/https?:\/\/\S+/g, " ").replace(/"[^"]*"|“[^”]*”/g, " ");
 
+const names = (value: string) => wordsOf(value).filter((word) => !PLAIN.has(word));
+/** Who his own words ask Remy to call now, and the words that say which; undefined when they don't. */
+function callee(request: string): { target: string; named: string[] } | undefined {
+  const said = own(request);
+  const found = REFUSED.test(said) ? null : COMMAND.exec(said);
+  if (!found || NOTED.test(said.slice(0, found.index)) || LATER.test((found[1] ?? found[2]).trim())) return;
+  const target = (found[1] ?? found[2]).trim();
+  return { target, named: names(target.split(TARGET_END)[0]) };
+}
+
 /**
  * Whether his own words ask for this one call now, so it can go ahead once he has seen it. Anything else, such as a
  * mention, a "don't", a plan for later, words from a link or a quote, or another name than `who`, waits for his tap.
  */
 export function asksForCall(request: string, who: string): boolean {
-  const said = own(request);
-  const found = REFUSED.test(said) ? null : COMMAND.exec(said);
-  if (!found || NOTED.test(said.slice(0, found.index)) || LATER.test((found[1] ?? found[2]).trim())) return false;
-  const target = (found[1] ?? found[2]).trim();
-  const names = (value: string) => wordsOf(value).filter((word) => !PLAIN.has(word));
-  const named = names(target.split(TARGET_END)[0]);
+  const whom = callee(request);
+  if (!whom) return false;
+  const { named } = whom;
   // Both ways, so half a name doesn't fit another place. What follows a comma in `who` is only the branch.
-  return !named.length || (named.every((word) => wordsOf(who).includes(word)) && names(who.split(",")[0]).every((word) => wordsOf(said).includes(word)));
+  return !named.length || (named.every((word) => wordsOf(who).includes(word)) && names(who.split(",")[0]).every((word) => wordsOf(own(request)).includes(word)));
 }
 
 /** Whether everything Remy may tell them is in what he said. */
@@ -66,14 +73,15 @@ export function asksToBeCalled(request: string): boolean {
   return !NOT_ME.test(said) && said.split(/[.!?;,]|\b(?:and|then)\b/i).some((part) => ASKED.test(part));
 }
 
-const ASKS_CALL = /^(?:(?:ok(?:ay)?|hey|remy|please|now|then|(?:can|could|will|would)\s+you)[\s,]+)*(?:call|phone|ring|dial)\s+(.+)/i;
+/** "Call this project Dana" names something. */
+const NAMING = /^(?:it|(?:this|that|these|those|the|my|our|a)\s+(?:project|file|folder|document|doc|note|task|event|bot|thread|chat|list|branch|function))\b/i;
 /** Whether `request`, still being worked on, asks for a call that `stop` covers. */
-export const leadsToCall = (request: string, { who, mine, later }: CallStop) => {
-  const whom = ASKS_CALL.exec(request)?.[1];
-  if (!whom) return false;
-  if (/^me\b/i.test(whom)) return mine === true || later === true;
-  return !mine && (who === undefined || namesCall(whom, who));
-};
+export function leadsToCall(request: string, { who, mine, later }: CallStop): boolean {
+  if ((mine || later) && asksToBeCalled(request)) return true;
+  const whom = mine ? undefined : callee(request);
+  if (!whom || NAMING.test(whom.target)) return false;
+  return who === undefined || (whom.named.length > 0 && namesCall(who, whom.named.join(" ")) && namesCall(whom.named.join(" "), names(who).join(" ")));
+}
 
 const field = (description: string) => ({ type: "string" as const, description });
 

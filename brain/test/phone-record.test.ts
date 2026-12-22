@@ -290,6 +290,7 @@ test("a store call he asks for out loud in a thread waits for his tap, and the s
   await it.until(() => line.store.waiting().length === 1, "the call");
   const [heard] = line.store.waiting();
   assert.deepEqual([heard.state, it.object("run", heard.run!).thread], ["asking", "thr_said_mac-said-1"]);
+  assert.deepEqual(it.log("thr_said_mac-said-1").flatMap((body) => body.type === "message" && body.from === "me" ? [body.aloud] : []), [true], "kept with his words, for as long as they are");
   await line.stopCalls();
   await it.change({ op: "thread.create", text: WORDS });
   await it.until(() => line.store.waiting().length === 1, "the typed one");

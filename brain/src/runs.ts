@@ -212,6 +212,11 @@ const CALLS = /\b(?:hang\s+up|(?:phone\s+)?calls?|calling|phone|phoning|ring|rin
 const NOT_CALLING = /\b(?:stop|quit|cancel|end|kill|abort|halt|drop|not|no\s+need|never\s?mind)\b|n['’]?t\b/i;
 /** Whether a message is about stopping calls or asks about stopping, whatever it means. */
 export const speaksOfCalls = (text: string) => (CALLS.test(text) && (NOT_CALLING.test(text) || /\bhang\s+up\b/i.test(text))) || (text.includes("?") && STOP.test(text.trim()));
+/** Just "stop" or "never mind", with nothing it names. */
+export const stopsThis = (text: string) => {
+  const stop = text.includes("?") ? null : STOP.exec(text.trim().replace(/[.!]+$/, ""));
+  return stop !== null && THIS.test((stop[1] ?? stop[2] ?? "").replace(/^[\s,]+/, ""));
+};
 /**
  * Which calls a message tells Remy to stop, when that is all it says: "hang up", "stop the call to the store", "stop
  * everything" or, with nothing else going, `alone`, just "stop". A question, a quote, a condition or a change of mind
@@ -221,8 +226,7 @@ export function callStop(text: string, alone = false): CallStop | undefined {
   const said = text.trim().replace(/[.!]+$/, "");
   if (said.length > 200 || said.includes("?")) return;
   if (stopsEverything(said)) return {};
-  const stop = STOP.exec(said);
-  if (alone && stop && THIS.test((stop[1] ?? stop[2] ?? "").replace(/^[\s,]+/, ""))) return {};
+  if (alone && stopsThis(said)) return {};
   let found: CallStop | undefined;
   for (const part of said.split(/[.!,\n]+/).map((one) => one.trim()).filter(Boolean)) {
     const command = bare(found ? part : bare(part, BEFORE), AFTER);
@@ -231,6 +235,8 @@ export function callStop(text: string, alone = false): CallStop | undefined {
     const match = HANG_UP.exec(command) ?? NO_CALL.exec(command) ?? ended;
     if (!match || found?.who) return;
     const name = ended ? ended[2] : match[1];
+    // He hangs up on himself by hanging up.
+    if (/^me$/i.test(name ?? "") && /^hang/i.test(command)) return;
     if (name && !ANYONE.test(name) && !/^me$/i.test(name)) {
       if (found || /^(?:me|them|him|her|it)\s/i.test(name)) return;
       found = { who: name };

@@ -1,7 +1,7 @@
 import { affirmative } from "../agent.ts";
 import { TAP_TO_APPROVE } from "../app-voice.ts";
 import type { About, Request, Run } from "../core-contract.ts";
-import { callStop, declines } from "../runs.ts";
+import { callStop, declines, stopsEverything, stopsThis } from "../runs.ts";
 import { spoken } from "../tools/web-search.ts";
 import { scheduleThread } from "./agents.ts";
 import { inbound } from "./commands.ts";
@@ -61,16 +61,12 @@ const going = (work: Work, thread: string) => {
 const waiting = ({ store }: Work, thread: string) =>
   store.all("request", { state: ["open"] }).filter((request) => (request.thread ? request.thread === thread : request.agent !== undefined && scheduleThread(store, request.agent) === thread));
 
-const aloudKey = (run: string) => `aloud:${run}`;
-/** Whether he asked for `run` out loud. Kept with the run, so a restart doesn't forget it. */
-export const saidAloud = (store: Core["store"], run: string) => store.answered(aloudKey(run)) !== undefined;
-
 /**
  * Decides, as his words arrive, which thread they go to; undefined for Chat. `coming`: words he said
- * earlier are still on their way there. Hanging up, stopping everything, and a stop with nothing to stop here are Chat's to answer. The same
+ * earlier are still on their way there. With a `phone`, stopping calls, and always stopping everything and a stop with nothing to stop here are Chat's to answer. The same
  * request sent again keeps its first answer.
  */
-export function takes({ store, work }: Core, node: string, id: string, text: string, talk: Talk | undefined, coming: (thread: string) => boolean): { thread: string; first: boolean } | undefined {
+export function takes({ store, work }: Core, node: string, id: string, text: string, talk: Talk | undefined, coming: (thread: string) => boolean, phone = false): { thread: string; first: boolean } | undefined {
   const key = `${keyOf(node, id)}:at`;
   const before = store.answered(key)?.answer as Partial<Spoke> | undefined;
   if (before) return before.thread === undefined ? undefined : { thread: before.thread, first: false };
@@ -79,7 +75,7 @@ export function takes({ store, work }: Core, node: string, id: string, text: str
   const next = here !== undefined && coming(here);
   const open = there ? waiting(work, here) : [], runs = there ? going(work, here).map((run) => run.id) : [];
   const cards = open.filter(({ kind }) => kind === "approval").length;
-  const chat = talk === undefined || callStop(text) !== undefined || (callStop(text, true) !== undefined && !next && !runs.length && !cards);
+  const chat = talk === undefined || stopsEverything(text) || (phone && callStop(text) !== undefined) || (stopsThis(text) && !next && !runs.length && !cards);
   // Another install may have used the same id.
   const fresh = `thr_said_${id}`, made = store.get("thread", fresh) || coming(fresh) ? `thr_said_${crypto.randomUUID()}` : fresh;
   const spoke: Partial<Spoke> = chat ? {} : { thread: there || next ? here : made, ...(talk && typeof talk === "object" ? { about: talk } : {}), there, open: open.map((request) => request.id), cards, ...(next ? {} : { runs }) };
@@ -189,7 +185,7 @@ function act(work: Work, { text, shows }: Asked, { thread, about, there, open: s
   work.expire();
   const here = store.get("thread", thread);
   if (there && !here) return { reply: GONE };
-  if (callStop(text, true) && (!runs || runs.length)) {
+  if (stopsThis(text) && (!runs || runs.length)) {
     if (!here) return { reply: STOPPED };
     const now = going(work, thread);
     const mine = runs ? now.filter((run) => runs.includes(run.id)) : now;
@@ -219,11 +215,9 @@ function act(work: Work, { text, shows }: Asked, { thread, about, there, open: s
   const old = open.map((request) => request.id);
   if (!here) work.createThread({ id: thread, text, ...(about ? { about } : {}) });
   const taker = work.taker(thread);
-  work.say(thread, text, "me", taker);
+  work.say(thread, text, "me", taker, undefined, true);
   const command = taker && work.steer(taker, taker.runner === BRAIN_RUNNER ? text : ALOUD + text);
-  const { id: run } = taker ?? work.startRun(thread, { text });
-  if (!taker) store.keep(aloudKey(run), "said", true);
-  return { thread, run, ...(command ? { command } : {}), from, old };
+  return { thread, run: (taker ?? work.startRun(thread, { text })).id, ...(command ? { command } : {}), from, old };
 }
 
 /** What came of it, once there is something to tell him: a new request, an end, or an agent that said something and now waits for its helpers. */
