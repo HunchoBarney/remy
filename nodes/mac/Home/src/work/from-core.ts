@@ -29,7 +29,7 @@ export const NO_CODER = "None of your computers is set up for coding yet."
 /** Whether this computer has something to work on in this project: a repository it can copy, or the project's own folder. */
 export const takes = (coder: Coder, project?: Project) => Boolean(project?.repo || project?.folders?.some((f) => f.runner === coder.id))
 /** Said when the project is only a folder on another computer. */
-export const NO_REPO = "That computer needs a repository for this project. Add one in Code."
+export const NO_REPO = "That computer needs a repository for this project. Add one in Create."
 /** Why coding work can't start on this computer, if it can't. */
 export const refusal = (coder?: Coder, project?: Project) => (!coder ? NO_CODER : takes(coder, project) ? undefined : NO_REPO)
 /** Where coding work goes until he picks: the bot's own computer, else one that has the project, else one that's online. After the bot's own, this is the order of `device()` in the brain, so Chat picks the same one. */
@@ -55,15 +55,19 @@ function pull(result: Result): Pull {
 const newest = <T extends { updated_at: number }>(rows: T[]) => rows.reduce<T | undefined>((best, row) => (best && best.updated_at >= row.updated_at ? best : row), undefined)
 
 export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<string, Live>, from: Lookup, unread: boolean): Thread {
-  const run = newest(runs.filter(active)) ?? newest(runs)
+  const run = newest(runs.filter(active)) ?? runs.reduce<Run | undefined>((best, row) => best && best.created_at >= row.created_at ? best : row, undefined)
   const going = run && active(run)
   const runner = from.get("runner", run?.runner ?? t.runner ?? t.workspace?.runner)
   const made = newest(results.filter((r) => r.kind === "pull_request"))
-  const diff = newest(results.filter((r) => r.kind === "diff" && r.stats))?.stats
+  const diff = newest(results.filter((r) => r.kind === "diff"))
   const step = !run ? undefined : run.stopping ? "Stopping" : run.lost ? (runner?.name ?? "Its computer") + " is offline" : run.state === "running" ? live.get(run.id)?.step : run.reason
   return {
     id: t.id, title: t.title, agent: t.agent, at: t.last_at, state: t.state === "idle" ? undefined : t.state, step: step && stepTitle(step, "started"), started_at: going ? run.started_at ?? run.created_at : undefined,
-    parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made), added: diff?.added, removed: diff?.removed,
+    parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made), added: diff?.stats?.added, removed: diff?.stats?.removed,
+    diff: diff && { revision: diff.revision, full: !!diff.full, files: diff.stats?.files },
+    detached: !!t.parent && !!run && (!run.parent || (from.get("run", run.parent)?.thread ?? t.parent) !== t.parent),
+    stopping: run?.stopping, tokens: run?.usage && (run.usage.input + run.usage.output || undefined),
+    result: newest(results.filter((r) => r.kind !== "diff"))?.title,
     ...(runner && runner.kind !== "brain" && { runner: runner.name, runner_id: runner.id }), ...(unread && { unread }),
   }
 }

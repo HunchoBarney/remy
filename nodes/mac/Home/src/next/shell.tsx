@@ -24,7 +24,6 @@ import { useRun, useStore, useWork } from "@/work/store"
 import { useAlerts } from "./alerts"
 import { Bots, BotsSide } from "./bots"
 import { Bar } from "./bar"
-import { CodeOverview, Pulls } from "./code/overview"
 import { Issues } from "./code/issues"
 import { CodeSide, useProject } from "./code/side"
 import { Dock, onScreen } from "./dock"
@@ -40,6 +39,8 @@ import { ThreadView } from "./thread"
 import "./next.css"
 
 const TodayCode = retryableLazy<object>(() => import("@/views/code").then((m) => ({ default: m.CodeView })))
+const Overview = retryableLazy<{ route: Route; native: boolean }>(() => import("./code/overview").then((m) => ({ default: m.CodeOverview })))
+const Pulls = retryableLazy<{ route: Route }>(() => import("./code/overview").then((m) => ({ default: m.Pulls })))
 const CalendarView = retryableLazy<object>(() => import("@/views/calendar").then((m) => ({ default: m.CalendarView })))
 const People = retryableLazy<{ route: Route }>(() => import("./person").then((m) => ({ default: m.People })))
 const NotesView = retryableLazy<{ openCode?: () => void; target?: { tab?: "notes"; id: string; query?: string } }>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
@@ -55,24 +56,19 @@ const showsCalls = ({ area, page }: Place) => page === "chat" || (area === "home
 const SIDE = 236
 const sideChoice = keptChoice<boolean>("remy.side", true, (v): v is boolean => typeof v === "boolean")
 
-function CodeArea({ route, container }: { route: Route; container: HTMLElement | null }) {
+function Code({ route, container, native }: { route: Route; container: HTMLElement | null; native: boolean }) {
   const place = useAreaPlace(route, "code")
+  if (native && place.page === "local") return <TodayCode />
   if (place.page === "chat" && place.id) return <ThreadView key={place.id} id={place.id} route={route} />
   if (place.page === "issues") return <Issues route={route} container={container} />
   if (place.page === "pulls") return <Pulls route={route} />
-  return <CodeOverview route={route} />
-}
-/** Until this home has a project in the shared core, coding still happens in today's screen. */
-function Code({ route, container, native }: { route: Route; container: HTMLElement | null; native: boolean }) {
-  const { projects, threads, loading } = useWork()
-  if (native && loading) return null
-  return native && !projects.length && !threads.some((t) => t.project) ? <TodayCode /> : <CodeArea route={route} container={container} />
+  return <Overview route={route} native={native} />
 }
 
 function NotesArea({ route }: { route: Route }) {
   const { page, id } = useAreaPlace(route, "notes")
   const target = useMemo(() => (page === "find" ? { id: "", query: id, tab: "notes" as const } : id ? { id, ...(page === "note" && { tab: "notes" as const }) } : undefined), [page, id])
-  return <NotesView target={target} openCode={() => route.go({ area: "code" })} />
+  return <NotesView target={target} openCode={() => route.go({ area: "code", page: "local" })} />
 }
 
 /** The name of what is open, for the bar. Conversations carry their own title. */

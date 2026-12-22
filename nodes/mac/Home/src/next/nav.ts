@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react"
-import { BookUser, Bot, CalendarDays, CodeXml, House, Mail, MonitorSmartphone, NotebookText, Settings2, type LucideIcon } from "lucide-react"
+import { BookUser, Bot, CalendarDays, Shapes, House, Mail, MonitorSmartphone, NotebookText, Settings2, type LucideIcon } from "lucide-react"
 import type { Area } from "./route"
 
 export interface AreaInfo { area: Area; label: string; icon: LucideIcon; keep?: true; /** Its colours in the dither: one petal of the mark each, all four on Home. */ palette?: string[] }
@@ -7,7 +7,7 @@ export interface AreaInfo { area: Area; label: string; icon: LucideIcon; keep?: 
 export const areas: AreaInfo[] = [
   { area: "home", label: "Home", icon: House, keep: true },
   { area: "mail", label: "Mail", icon: Mail, palette: ["#A9C1FF", "#507EEC", "#D3E0FF", "#F784AA"] },
-  { area: "code", label: "Code", icon: CodeXml, palette: ["#D9EC95", "#B8DC36", "#8FD3A8", "#507EEC"] },
+  { area: "code", label: "Create", icon: Shapes, palette: ["#D9EC95", "#B8DC36", "#8FD3A8", "#507EEC"] },
   { area: "bots", label: "Bots", icon: Bot, palette: ["#FBC3D5", "#F784AA", "#F4B242", "#E85262"] },
   { area: "calendar", label: "Calendar", icon: CalendarDays, palette: ["#F9BFC5", "#E85262", "#F4B242", "#F784AA"] },
   { area: "contacts", label: "People", icon: BookUser, palette: ["#DCCBFF", "#B284FF", "#A9C1FF", "#F784AA"] },

@@ -24,7 +24,7 @@ const online = async () => { rig.mac.setOnline(true); await page.getByText("Can'
 const addEvent = () => page.getByRole("dialog", { name: "New event" }).getByRole("button", { name: "Add event" })
 const sent = (words) => rig.mac.pageFrames.some((frame) => JSON.stringify(frame).includes(words))
 const openIssue = async () => {
-  await area("Code")
+  await area("Create")
   await page.getByRole("button", { name: /^Issues/ }).filter({ visible: true }).first().click()
   await page.getByText("Fix the leaky tap").filter({ visible: true }).first().click()
 }

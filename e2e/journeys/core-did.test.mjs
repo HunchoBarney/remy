@@ -42,7 +42,7 @@ after(async () => { await me?.close(); await rig?.stop() })
 
 test("an issue he hands over in Code comes back to Home ready for him, and opens from there", async () => {
   const page = me.page, card = page.getByRole("dialog"), title = "Empty titles break the export"
-  await me.go("Code")
+  await me.go("Create")
   await page.getByRole("button", { name: "Issues" }).first().click()
   await page.getByRole("button", { name: "New issue" }).click()
   await page.getByRole("textbox", { name: "New issue" }).fill(title)

@@ -112,14 +112,14 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const { source } = useStore()
   const thread = work.threads.find((t) => t.id === id)
   const { on, phone } = usePhone()
-  const [pane, setPane] = useState<Pane | undefined>(() => (thread?.added && !matchMedia("(max-width: 1100px)").matches ? "changes" : undefined))
+  const [pane, setPane] = useState<Pane>()
   const here = useHere(thread)
   const opener = useRef<HTMLElement>(undefined)
   const log = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   const [below, setBelow] = useState(false)
   const latest = () => { const el = log.current; if (el) el.scrollTop = el.scrollHeight; following.current = true; setBelow(false) }
-  useLayoutEffect(() => { if (following.current) latest(); else setBelow(true) }, [entries, thread?.state, thread?.step])
+  useLayoutEffect(() => { if (following.current) latest(); else setBelow(true) }, [entries, thread?.state, thread?.step, pane])
   if (!thread) return <div className="grid h-full place-items-center text-body text-muted-foreground"><span>This chat is gone. <Button size="sm" variant="ghost" onClick={() => route.go({ area: "home", page: "new" })}>New chat</Button></span></div>
 
   const agent = agentOf(work, thread.agent)
@@ -128,7 +128,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const parent = work.threads.find((t) => t.id === thread.parent)
   const busy = thread.state === "running" || thread.state === "queued"
   const children = childrenOf(work, id).filter((c) => live(c.state))
-  const toggle = (next: Pane, from?: HTMLElement) => { opener.current = from; setPane(pane === next ? undefined : next) }
+  const toggle = (next: Pane, from?: HTMLElement) => { opener.current = from ?? document.activeElement as HTMLElement; setPane(pane === next ? undefined : next) }
   const chip = "flex h-6 min-w-0 items-center gap-1 rounded-full px-2 text-small text-muted-foreground"
   const last = entries?.at(-1)
   const earlier = source.earlier?.(id)
@@ -159,7 +159,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
               {project && !here && <span className="ml-auto flex items-center gap-0.5">
                 <Button size="xs" variant="ghost" aria-pressed={pane === "changes"} aria-label="Changes" title="Changes" className="aria-pressed:bg-muted" onClick={() => toggle("changes")}><FileDiff />{thread.added !== undefined && <span className="tabular"><span className="text-event-green">+{thread.added}</span> <span className="text-event-red">−{thread.removed}</span></span>}</Button>
                 <Button size="icon-xs" variant="ghost" aria-pressed={pane === "terminal"} aria-label="Terminal" title="Terminal" className="aria-pressed:bg-muted" onClick={() => toggle("terminal")}><SquareTerminal /></Button>
-                {thread.pull && <Button size="xs" variant="ghost" aria-pressed={pane === "pull"} aria-label="Pull request" title="Pull request" className="aria-pressed:bg-muted" onClick={() => toggle("pull")}><PullIcon pull={thread.pull} /><span className="tabular">#{thread.pull.number}</span>{thread.pull.state === "open" && <CheckMark state={checksState(thread.pull)} />}</Button>}
+                {thread.pull && <Button size="xs" variant="ghost" aria-pressed={pane === "pull"} aria-label="Pull request" title="Pull request" className="aria-pressed:bg-muted" onClick={() => toggle("pull")}><PullIcon pull={thread.pull} /><span className="tabular">#{thread.pull.number}</span>{thread.pull.state === "open" && thread.pull.checks.length > 0 && <CheckMark state={checksState(thread.pull)} />}</Button>}
               </span>}
             </div>
           </header>
@@ -183,7 +183,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
             <Ask key={id} place={"thread:" + id} thread={id} running={busy} onStop={() => void stop(id)} placeholder={busy ? "Add something while " + (agent?.name ?? "it") + " works" : last?.kind === "request" ? "Or say it in your own words" : "Reply to " + (agent?.name ?? "Remy")} />
           </div>
         </section>
-        {pane && project && <WorkPane thread={thread} here={here} pane={pane} show={setPane} close={() => { setPane(undefined); requestAnimationFrame(() => opener.current?.focus()) }} />}
+        {pane && <WorkPane thread={thread} here={here} pane={pane} show={setPane} close={() => { setPane(undefined); requestAnimationFrame(() => opener.current?.focus()) }} />}
       </div>
     </div>
   )
