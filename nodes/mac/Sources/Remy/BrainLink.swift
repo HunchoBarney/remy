@@ -25,6 +25,7 @@ final class BrainLink {
     static let typingVerifyCapability = "typing.verify.v1"
     /// This Mac shows the connection scan's progress, so the brain scans right after Gmail or Calendar connects (KAR-432).
     static let scanProgressCapability = "scan.progress"
+    static let partialReplyCapability = "reply.partial.v1"
     /// It can say things on this Mac without Live (LocalSpeech), including an offer's items, and turns an important
     /// offer into a notification (OfferAlerts). See docs/node-protocol.md.
     static let localSpeechCapabilities = ["speech.local", "speech.items.v1"]
@@ -298,10 +299,11 @@ final class BrainLink {
     /// `lookingAt`: where he was looking as he spoke (Eyes), only on voice requests with eye tracking on.
     /// Every request is what he said or typed on this Mac, so a clear yes in one approves the question waiting for it.
     /// `aside`: what was said in the room just before, not to Remy: background for this request only, never acted on or remembered.
-    func request(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil, receipt: Bool = false) {
+    func request(id: String, text: String, lookingAt: Any? = nil, aside: String = "", speech: SpeechTrust? = nil, receipt: Bool = false, card: String? = nil) {
         if appOnly {
             var frame: [String: Any] = ["type": "request", "id": id, "text": text, "via": "typed"]
             if receipt { frame["receipt"] = true }
+            if speech == nil { frame["card"] = card ?? NSNull() }
             recordRequest(id)
             if speech != nil {
                 guard appVoice else { return settle(id, "Talking to Remy isn't available yet.") }
@@ -696,7 +698,7 @@ final class BrainLink {
                 + (offerClarification ? [ClarificationPrompt.capability] : [])
                 + ["bots.v1", Self.coreCapability, Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])
         } else {
-            frame["capabilities"] = ["bots.v1", Self.coreCapability, Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability]
+            frame["capabilities"] = ["bots.v1", Self.coreCapability, Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability, Self.partialReplyCapability]
                 + (requiresReceipts ? [Self.requiredReceiptsCapability] : [])
                 + (offerVoice ? [AppVoice.capability, Self.pipelineCapability] : [])
                 + (chatTools == nil ? [] : [ChatTools.capability])

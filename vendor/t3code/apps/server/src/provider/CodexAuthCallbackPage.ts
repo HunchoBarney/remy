@@ -20,8 +20,8 @@ export function codexAuthCallbackPage(
   const description = success
     ? destination
       ? `Returning to ${REMY_PRODUCT_NAME}. You're ready to continue.`
-      : `Return to ${REMY_PRODUCT_NAME} to continue. You can close this tab.`
-    : `Return to ${REMY_PRODUCT_NAME} and try signing in again.`;
+      : `Go back to ${REMY_PRODUCT_NAME}. You can close this tab.`
+    : `Go back to ${REMY_PRODUCT_NAME} and try signing in again.`;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>${escapeHtml(title)} · ${REMY_PRODUCT_NAME}</title>

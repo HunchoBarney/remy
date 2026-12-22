@@ -13,7 +13,8 @@ import { type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof
 import { Quick } from "./quick.ts";
 import { judgeMail, MailJudge } from "./mail-judge.ts";
 import { type OpenMail, type RecentMail, RecentMails } from "./recent-mail.ts";
-import { ACCOUNT, type InstallAdmin, OWNER, route, sha256 } from "./homes.ts";
+import { MailNews } from "./mail-news.ts";
+import { ACCOUNT, type InstallAdmin, OWNER, route, sha256, SIGN_IN_TIMEOUT } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { type Catchup, catchup } from "./catchup.ts";
 import { type Errand, type ErrandTask, errand, taskNote, taskRequest } from "./errand.ts";
@@ -23,7 +24,7 @@ import { body as agentBody, type Home as AgentHome } from "./core/body.ts";
 import { Core, CORE, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
 import { RUNNER } from "./core/runners.ts";
-import type { CoreCommand, CoreInbound, CoreOutbound, RunnerInbound } from "./core-contract.ts";
+import type { CoreCommand, CoreInbound, CoreOutbound, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
 import { cloudLabel, pays, remoteConfirm, remoteSendEffect, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
 import { ApprovalKeys, fingerprint, jcs } from "./approval-keys.ts";
@@ -45,12 +46,12 @@ import { homeBriefing, homeBriefingRequest, LOCAL_ITEM_SPEECH_CAPABILITY, LOCAL_
 import { alertKind, OFFER_ALERTS_CAPABILITY } from "./offer-alerts.ts";
 import { MAIL_CAPABILITY, type MailRequest } from "./mail-contract.ts";
 import { MailDesk, mailLooks } from "./mail-desk.ts";
-import { MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
+import { MAIL_RETRY_MS, MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
 import { outlookActionSource } from "./outlook-mail.ts";
 import { outlookGrant, type OutlookGrantRequest, OutlookLinks, outlookMailConfig, type OutlookMailBroker, OUTLOOK_MAIL_USER_PREFIX } from "./outlook-grants.ts";
 import { composeMailFacts, passportConsent, passportFromFact, passportInput, passportNote, passportNumberInput, researchMail, type TravelProfile } from "./mail-research.ts";
 import { type Budget, failedReply, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats, transient } from "./keys.ts";
-import { actionFailed, windowFailure } from "./failure.ts";
+import { actionFailed, failureCode, REMY_FAULT, windowFailure } from "./failure.ts";
 import { type CacheFamily, PromptCache, type PromptCacheEnv } from "./prompt-cache.ts";
 import { type Admit, caps, type CallRefusal, INGEST_CENTS_PER_CHAR, landed, type PlanUsage, type Service, Spend } from "./spend.ts";
 import { isPlan, LIGHT_MODEL, NOTICE_PERCENT, type Plan, SPOKEN_ALERTS_PER_DAY, TASK_STEPS } from "./plans.ts";
@@ -59,14 +60,15 @@ import { SupermemoryMemory } from "./supermemory.ts";
 import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { appsTool } from "./tools/apps.ts";
 import { askHimTool } from "./tools/ask-him.ts";
-import { forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.ts";
+import { gmailTool, MAIL_SEND, type MailGiven, sendApproved } from "./tools/gmail.ts";
+import { forgetIn, forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.ts";
 import { actOnCore, type Asker, REMY_CORE, workTools } from "./tools/work.ts";
 import { REMY_AGENT } from "./core/work.ts";
 import { messagingNote } from "./tools/messages.ts";
 import { type Plans, planTools } from "./tools/plans.ts";
 import { masked } from "./tools/phone.ts";
 import { tvAllowed } from "./tools/tv.ts";
-import { markdown, spoken, written } from "./tools/web-search.ts";
+import { markdown, spoken, unfinished, written } from "./tools/web-search.ts";
 import { Transcript } from "./transcript.ts";
 import { homePlace, type Place, Weather, WEATHER, weatherNote } from "./weather.ts";
 import { forecastSource, sourcesOf } from "./sources.ts";
@@ -75,14 +77,17 @@ import { simpleAnswer, simpleLane } from "./simple.ts";
 import { appOf, errorClass, isRequestId, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
 import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome } from "./request-receipts.ts";
 import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequest, remyViewTitle } from "./remy-views.ts";
+import { GitHubApp, type GitHubMessage, type GitHubStatus, type GitHubStep } from "./github.ts";
+import { type GitHubEnv, gitHubRoute, gitHubStep } from "./github-pages.ts";
+import { type GitHubGuard, withGitHub } from "./github-tools.ts";
 import { type BrainTiming, brainTiming, timingLine } from "./turn-timing.ts";
-import { checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
+import { CONTESTED_YES, checkedRun, goal, MAC_UNCONFIRMED, macWriteReply, screenWrite, windowCheck } from "./done.ts";
 import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenRequest } from "./open-item.ts";
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
 import { type Addressable, changedMailHold, composingRoles, type Control, control, declines, draftAddressees, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, sendBody, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopsEverything, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
-import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
+import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, retrying, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
 import { APP_TOOLS_CAPABILITY, appTools } from "./app-tools.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
@@ -93,7 +98,7 @@ import { adjustsScreen, ASK_MS, asksScreen, cleanSignal, credentialSeconds, DAIL
 
 setTracingDisabled(true);
 
-interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv {
+interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv, GitHubEnv {
   HOME: DurableObjectNamespace<Home>;
   DIRECTORY: DurableObjectNamespace<Directory>;
   MODEL: string;
@@ -214,6 +219,8 @@ type RequestContext = {
   botLive?: () => boolean;
   clarificationScope: ClarificationScope | null; prompt?: ClarificationPrompt; confirmation?: string;
   voiceConfirmation?: string | null;
+  /** The card he was looking at as he typed, by id (`request.card`); null when there wasn't exactly one. */
+  card?: string | null;
   withdrawal?: {
     send?: SendApproval; remotes?: RemoteHold[]; jobs: Run[]; targets: SendApproval[];
     recipients?: Map<StopAction, Set<number>>; wholeSend?: boolean; unresolvedChat?: boolean; unresolvedContinuation?: boolean; clarifyExclusion?: string; clarifyRecipient?: boolean; proposals?: ProposalCheck[];
@@ -235,10 +242,11 @@ const RECEIPT_FRAMES = new Set<string>(["request.reserve", "request.status", "re
 
 type Inbound =
   | ReceiptMessage
+  | GitHubMessage
   | { type: "hello"; capabilities?: unknown; device?: unknown; remote_requester?: unknown; pc_join_issuer?: unknown; tools: NodeTool[]; time_zone?: string; appOnly?: boolean; screen?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tv_paired?: boolean; onboarded?: boolean; screens?: unknown }
   | { type: "resume.run"; id: string; offer: string; source?: unknown }
   | { type: "clarification.retire"; clarification: unknown }
-  | { type: "request"; id: string; text: string; clarification?: unknown; voice_confirmation?: unknown; apps?: string[]; via?: "voice" | "typed"; receipt?: true; reserve?: unknown; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
+  | { type: "request"; id: string; text: string; card?: unknown; clarification?: unknown; voice_confirmation?: unknown; apps?: string[]; via?: "voice" | "typed"; receipt?: true; reserve?: unknown; quiet?: boolean; final?: boolean; looking_at?: unknown; aside?: unknown; place?: unknown; time_zone?: unknown }
   | { type: "voice.turns"; turns: unknown }
   | { type: "weather.get"; id: string }
   | { type: "result"; id: string } & NodeResult
@@ -255,7 +263,7 @@ type Inbound =
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "scan.status"; id: string }
   | { type: "scan.retry"; id: string; scan: string }
-  | { type: "feed.get"; id: string; kinds?: string[]; retry?: true; contacts?: boolean; mail?: boolean }
+  | { type: "feed.get"; id: string; kinds?: string[]; retry?: true; contacts?: boolean; mail?: boolean; check?: true }
   | CoreInbound
   | RunnerInbound
   | { type: "bots.get"; id: string }
@@ -332,7 +340,7 @@ const TYPING_READBACK: Record<string, string> = {
 };
 const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READBACK)]);
 /** `core`: it negotiated `core.v1`; `coreLogs`: the thread and issue logs its window shows; `runner`: its id as a runner, once it negotiated `runner.v1`. */
-interface Attachment { device: string; bots?: boolean; /** Its Home lists recent mail, so every whole feed it gets carries it. */ digest?: boolean; core?: boolean; coreLogs?: string[]; runner?: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; bots?: boolean; github?: boolean; partials?: boolean; /** Its Home lists recent mail, so every whole feed it gets carries it. */ digest?: boolean; core?: boolean; coreLogs?: string[]; runner?: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; fed?: { at: number; contacts: boolean; mail: boolean }; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 const APP_ONLY = {
   appOnly: true, screen: false, share: undefined, remote: false, remoteRequester: false, phone: false, tv: false, tvPaired: undefined,
@@ -528,7 +536,11 @@ function retireBusyProposal(job?: Run) {
 }
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
-interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; canDispatch?: () => boolean; approval?: SendApproval; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void }
+interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; canDispatch?: () => boolean; approval?: SendApproval; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void; /** Where he said yes. */ window?: WebSocket }
+
+/** What a yes to forgetting covers. */
+const forgetTarget = ({ arguments: { all, ids, about } }: AppAction): ForgetTarget | "all" => all === true ? "all"
+  : { ids: (ids ?? []) as number[], ...(typeof about === "string" ? { about } : {}) };
 
 const HISTORY_ITEMS = 30;
 /** The conversation is dropped an hour after the last request. */
@@ -596,7 +608,7 @@ const OPEN_WINDOW = new Set<string>([
   "task.errand", "task.help",
 ]);
 /** Window messages that add or take away a home's devices: only a socket that proved its device key, whatever DEVICE_KEYS says (L-1). */
-const KEYED_ALWAYS = new Set<string>(["devices.link", "devices.join.answer", "device.remove", "billing.open"]);
+const KEYED_ALWAYS = new Set<string>(["devices.link", "devices.join.answer", "device.remove", "billing.open", "github.status", "github.connect", "github.disconnect", "github.token"]);
 const attached = (ws: WebSocket) => (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
 const BACKGROUND_TIER = /\bagents?\b|\bin the background\b/i;
 const HANDOFF = /\bagents?\b|\bin the background\b/i;
@@ -658,6 +670,8 @@ const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; 
   return { id, key: id + "\n" + title, title, ...(typeof task?.notes === "string" && task.notes.trim() ? { notes: task.notes } : {}),
     ...(due !== undefined ? { due, ...(task?.due_all_day === true ? { due_all_day: true } : {}) } : {}) };
 };
+/** How far back a second Send on an email he already answered looks for the same words before sending them again. */
+const REPLY_AGAIN_MS = 60 * 60 * 1000;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
 const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
@@ -693,10 +707,11 @@ const CALLS_REFUSED = {
   home: "You've reached today's limit for your connected apps and memory. It resets at midnight UTC.",
   service: "Remy's daily limit for the beta has been reached. It resets at midnight UTC.",
 };
+/** A client that lists this in `hello` gets `reply.partial` frames: the answer to a request so far, replaced by its turn. */
+const PARTIALS = "reply.partial.v1";
+const PARTIAL_MS = 100;
 /** How fast a node may send Home-window messages and requests: a burst, refilled at a steady rate. */
 const RATES = { window: { burst: 60, perMinute: 60 }, core: { burst: 240, perMinute: 600 }, runner: { burst: 2000, perMinute: 6000 }, request: { burst: 10, perMinute: 12 }, mail: { burst: 120, perMinute: 240 } };
-/** What a bare yes hears when two questions were waiting on it, so Remy won't guess which one it approves. */
-export const CONTESTED_YES = "Two questions were waiting, so I didn't guess which one that yes was for. Tell me again what you'd like me to do.";
 /** What a node hears when it sends faster than RATES. */
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
 const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/sign-out$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
@@ -726,11 +741,20 @@ const deviceId = (node: string) => node.slice(0, 16);
 /** How long a usage read waits for jarvis-keys' Live minutes before going on without them. */
 const LIVE_MS = 2000;
 
-/** jarvis-keys' answer for an install token: 200, or the status it refused it with. */
+/** How long a sign-in check waits for jarvis-keys. Without a limit, a hung one left a device connecting for as long as it would wait. */
+const INSTALL_CHECK_MS = 10_000;
+
+/** jarvis-keys' answer for an install token: 200, the status it refused it with, 504 when it didn't answer in time, or 503 when it couldn't be reached. */
 const installStatus = (env: Env) => async (token: string): Promise<number> => {
-  const reply = await keysFetch(env)(new Request(`${env.KEYS_URL}/v1/usage`, { headers: { authorization: `Bearer ${token}` } }));
-  await reply.body?.cancel();
-  return reply.status;
+  try {
+    const reply = await keysFetch(env)(new Request(`${env.KEYS_URL}/v1/usage`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(INSTALL_CHECK_MS) }));
+    await reply.body?.cancel();
+    return reply.status;
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "error";
+    console.error(JSON.stringify({ event: "install_check_failed", error: name }));
+    return name === "TimeoutError" ? SIGN_IN_TIMEOUT : 503;
+  }
 };
 
 function localMacReceiptHome(env: Env, install: string): string | undefined {
@@ -744,6 +768,7 @@ export default {
     const url = new URL(request.url);
     const { pathname } = url;
     if (pathname === "/") return new Response("Remy brain\n");
+    if (env.GITHUB_APP === "on" && pathname.startsWith("/v1/github/")) return gitHubRoute(request, () => env.HOME.get(env.HOME.idFromName(OWNER)));
     if (pathname === "/v1/apps/connected") {
       const name = url.searchParams.get("home") ?? "";
       let result: ConnectResult;
@@ -780,7 +805,9 @@ export default {
     if (pathname !== "/v1/node") return new Response("Not found\n", { status: 404 });
     const home = (name: string) => env.HOME.get(env.HOME.idFromName(name));
     const found = await route(request, { checkInstall: installStatus(env), directory: { home: (install) => directory.home(install), proof: (install, sent) => directory.deviceProof(install, "node", sent) } });
-    if ("refused" in found) return new Response(`${found.reason}\n`, { status: found.refused });
+    if ("refused" in found) {
+      return new Response(`${found.reason}\n`, { status: found.refused, headers: found.code ? { "x-remy-refused": found.code } : {} });
+    }
     const headers = new Headers(request.headers);
     headers.set(BILLING, found.install);
     headers.set(HOME, found.home);
@@ -1302,6 +1329,7 @@ export class Home extends DurableObject<Env> {
   private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
   private readonly mailJudge = new MailJudge(this.ctx.storage.sql);
   private readonly recentMail = new RecentMails(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work), (id) => this.env.MAIL_JUDGE === "on" ? this.mailJudge.get(id) : undefined);
+  private readonly mailNews = new MailNews(this.ctx.storage.sql);
   private readonly mail = new MailActions(this.ctx.storage.sql);
   private mailDesk?: { home: string; desk: MailDesk };
   private updateGeneration = 0;
@@ -1317,6 +1345,7 @@ export class Home extends DurableObject<Env> {
   private readonly removals = new ConnectionRemovals(this.ctx.storage.sql);
   private removingConnection?: string;
   private connectionRevision = 0;
+  private gitHubApp?: GitHubApp;
   private readonly mailConnectScan = new MailConnectScan(this.ctx.storage);
   private passportAsked?: { node?: string; at: number };
   private readonly calendar = new Calendar(this.ctx.storage.sql);
@@ -1410,7 +1439,7 @@ export class Home extends DurableObject<Env> {
     let key = await this.ctx.storage.get<string>("appsKey");
     if (!key) await this.ctx.storage.put("appsKey", (key = crypto.randomUUID()));
     const callback = this.env.BRAIN_URL ? `${this.env.BRAIN_URL}/v1/apps/connected?home=${encodeURIComponent(home)}&key=${key}` : undefined;
-    return new ComposioApps(this.env.COMPOSIO_API_KEY, home, {
+    const apps = new ComposioApps(this.env.COMPOSIO_API_KEY, home, {
       get: () => this.ctx.storage.get<string>("composioSessionAll"),
       put: (id) => (id ? this.ctx.storage.put("composioSessionAll", id) : this.ctx.storage.delete("composioSessionAll").then(() => {})),
       worked: { get: () => this.ctx.storage.get<string[]>("composioWorkedAccounts"), put: (ids) => this.ctx.storage.put("composioWorkedAccounts", ids) },
@@ -1420,6 +1449,83 @@ export class Home extends DurableObject<Env> {
       },
       suspended: () => this.removals.unresolved(home),
     }, metered ? this.metered("composio", home, canDispatch, false, undefined, send) : undefined, callback);
+    const github = this.gitHub(home);
+    return github ? withGitHub(apps, github, this.gitHubGuard(canDispatch, send)) : apps;
+  }
+
+  /** What metered() checks before Composio runs an action, for one GitHub runs itself: a stopped, withdrawn or spent approval sends nothing. */
+  private gitHubGuard(canDispatch?: () => boolean, approval?: SendApproval): GitHubGuard {
+    return (tool, args) => {
+      let sent = false;
+      return () => {
+        if (approval?.checks.size) return Promise.all(approval.checks);
+        if (approval?.withdrawn) throw new Refusal("That approval is no longer available.");
+        if (canDispatch?.() === false) throw new Refusal("Stopped before the step was sent.");
+        if (!approval || sent || tool !== connectorTool(approval.action)) return undefined;
+        if (approval.batches && approval.batch?.args !== JSON.stringify(args)) throw new Refusal("That batch is no longer approved.");
+        if (approval.batches ? approval.batch?.used : approval.dispatched) throw new Refusal("That approval is no longer available.");
+        checkRecipients(approval);
+        if (approval.batch) approval.batch.used = true;
+        approval.dispatched = sent = true;
+        return undefined;
+      };
+    };
+  }
+
+  /** The owner's GitHub App (src/github.ts), or undefined while its switch is off, so GitHub stays with Composio. */
+  private gitHub(home: string | undefined): GitHubApp | undefined {
+    if (this.env.GITHUB_APP !== "on" || home !== OWNER || !this.env.BRAIN_URL) return undefined;
+    return this.gitHubApp ??= new GitHubApp({
+      sql: this.ctx.storage.sql, base: this.env.BRAIN_URL, key: this.env.GITHUB_APP_KEY,
+      changed: (status) => this.ctx.waitUntil(this.gitHubChanged(home, status).catch((error) => console.error(JSON.stringify({ event: "github_push_failed", error: error instanceof Error ? error.name : "error" })))),
+      hint: (changes, reviews) => {
+        if (reviews) this.feed.invalidate("github");
+        for (const change of changes) this.pushGitHub({ type: "github.changed", ...change });
+      },
+      defer: (work) => this.ctx.waitUntil(work),
+      schedule: () => this.ctx.waitUntil(this.schedule()),
+    });
+  }
+
+  /** Whether `ws` is the owner's Mac, on a proven device key and still signed in here. */
+  private gitHubMac(ws: WebSocket): boolean {
+    const { home, kind, keyed, node, appOnly } = attached(ws);
+    return this.gitHub(home) !== undefined && kind === "mac" && keyed === true && !!node && !appOnly && !this.wiped && !(ws.readyState >= 2)
+      && !this.revokedScanSockets.has(ws) && !this.prunedPushSockets.has(ws) && this.ctx.getWebSockets().includes(ws);
+  }
+
+  private pushGitHub(frame: Record<string, unknown>): void {
+    for (const ws of this.ctx.getWebSockets()) if (attached(ws).github && this.gitHubMac(ws)) this.pushToSocket(ws, JSON.stringify(frame));
+  }
+
+  /** The GitHub connection changed: his Macs hear it, its cached reads go, and open windows get the fresh app list. */
+  private async gitHubChanged(home: string, status: GitHubStatus): Promise<void> {
+    this.pushGitHub({ type: "github", ...status });
+    this.feed.invalidate("github");
+    const revision = ++this.connectionRevision;
+    const [listed, outlook] = await Promise.all([this.apps(home).then((apps) => apps?.list("accounts")), this.outlookAccounts(home)]);
+    if (!listed || this.wiped || revision !== this.connectionRevision) return;
+    for (const ws of this.ctx.getWebSockets()) {
+      if (attached(ws).home === home) this.pushToSocket(ws, JSON.stringify({ type: "apps", apps: this.withOutlookMailStatus(ws, listed, outlook) }));
+    }
+    this.offerResumes(listed);
+  }
+
+  /** A page of the GitHub sign-in, from the Worker. */
+  async githubPage(name: string, query: Record<string, string>, cookie?: string): Promise<GitHubStep> {
+    const github = this.wiped ? undefined : this.gitHub(OWNER);
+    return github ? gitHubStep(github, name, query, cookie) : { say: "GitHub isn't ready yet." };
+  }
+
+  /** A webhook from GitHub, from the Worker; its answer is the HTTP status. */
+  async githubEvent(headers: { event: string | null; delivery: string | null; signature: string | null }, body: string): Promise<number> {
+    return this.wiped ? 404 : await this.gitHub(OWNER)?.event(headers, body) ?? 404;
+  }
+
+  /** `node` left this home, so the GitHub tokens it was given stop working. */
+  private gitHubMacGone(node: string | undefined, home: string | undefined): void {
+    const gone = node && this.gitHub(home)?.macGone(node);
+    if (gone) this.ctx.waitUntil(gone.catch((error) => console.error(JSON.stringify({ event: "github_mac_gone_failed", error: error instanceof Error ? error.name : "error" }))));
   }
 
   /** A sign-in finished in the browser: push the fresh app list to the Home window. */
@@ -1510,9 +1616,14 @@ export class Home extends DurableObject<Env> {
     }
   }
 
-  /** The Mail view's half of the brain, while MAIL_VIEW is on; one per home, so its Composio sessions are reused. */
+  /** The Mail view's half of the brain, while MAIL_VIEW is on. */
   private mailDeskFor(home: string | undefined): MailDesk | undefined {
-    if (this.env.MAIL_VIEW !== "on" || !this.env.COMPOSIO_API_KEY || !home) return undefined;
+    return this.env.MAIL_VIEW === "on" ? this.deskOf(home) : undefined;
+  }
+
+  /** One per home, so its Composio sessions are reused. */
+  private deskOf(home: string | undefined): MailDesk | undefined {
+    if (!this.env.COMPOSIO_API_KEY || !home) return undefined;
     if (this.mailDesk?.home !== home) {
       let apps: Promise<ComposioApps | undefined> | undefined;
       this.mailDesk = { home, desk: new MailDesk({
@@ -1528,9 +1639,13 @@ export class Home extends DurableObject<Env> {
     return this.mailDesk.desk;
   }
 
-  /** The Mail view's desk when no socket names the home: an alarm, a sign-in's callback, a removal. */
+  /**
+   * The Mail view's desk when no socket names the home: an alarm, a sign-in's callback, a removal. A home that has used
+   * Mail keeps it with MAIL_VIEW off, so what he already sent goes out and a removed mailbox's words are deleted.
+   */
   private async homeMailDesk(): Promise<MailDesk | undefined> {
-    return this.env.MAIL_VIEW === "on" && !this.wiped ? this.mailDeskFor(await this.ctx.storage.get<string>("homeName")) : undefined;
+    if (this.wiped || (this.env.MAIL_VIEW !== "on" && !this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'mail_outbox'").toArray().length)) return undefined;
+    return this.deskOf(await this.ctx.storage.get<string>("homeName"));
   }
 
   private async mailRequest(ws: WebSocket, message: MailRequest): Promise<void> {
@@ -1673,7 +1788,7 @@ export class Home extends DurableObject<Env> {
         this.pushToSocket(ws, JSON.stringify({ type: "suggestions", suggestions: this.openSuggestions(ws) }));
       }
       const shown = this.openSuggestions().filter(({ id }) => foundIds.has(id));
-      return { read: source === "gmail" ? mail.read : calendar?.read ?? 0, found: shown.length, foundBy: countByType(shown.map(({ rule }) => rule.id)), incomplete };
+      return { read: source === "gmail" ? mail.read : calendar?.read ?? 0, found: shown.length, foundBy: countByType(shown.map(({ rule }) => rule.id)), incomplete, capped: !calendar?.incomplete && !reads.calendarUnavailable && mailboxes.length === reads.gmail.length && mail.capped };
     }, (frame) => {
       const origin = this.connectSocket(home, owner);
       if (!origin) return;
@@ -2327,6 +2442,7 @@ export class Home extends DurableObject<Env> {
     this.bots.stopNode(node);
     for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === node) this.revokedScanSockets.add(ws);
     await this.ctx.storage.put(`retiredNode:${node}`, true);
+    this.gitHubMacGone(node, await this.ctx.storage.get<string>("homeName"));
     await this.invalidateGoogleScans(node);
     for (const ws of this.ctx.getWebSockets()) {
       if (attached(ws).node !== node) continue;
@@ -2345,6 +2461,7 @@ export class Home extends DurableObject<Env> {
   private async signedOut(ws: WebSocket): Promise<void> {
     const { conn, node, receiptGeneration } = attached(ws);
     if (node) this.bots.stopNode(node, conn);
+    this.gitHubMacGone(node, attached(ws).home);
     this.revokedScanSockets.add(ws);
     if (node) await this.invalidateGoogleScans(node, conn);
     for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
@@ -2366,6 +2483,7 @@ export class Home extends DurableObject<Env> {
     this.bots.stopNode(node);
     for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === node) this.revokedScanSockets.add(ws);
     if (retired) await this.ctx.storage.put(`retiredNode:${node}`, true);
+    this.gitHubMacGone(node, await this.ctx.storage.get<string>("homeName"));
     await this.invalidateGoogleScans(node);
     if (node === this.pendingNode && (isCleanup(this.pendingAction) || (this.pendingRun && isReceiptRun(this.pendingRun.id)))) this.clearConfirm();
     for (const [run, work] of this.receiptWork) if (work.node === node) this.cancelReceipt(run);
@@ -2394,6 +2512,9 @@ export class Home extends DurableObject<Env> {
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
     for (const run of this.runs.values()) run.turn.abort.abort();
     await (await this.apps(home, false))?.disconnectAll(audit);
+    const github = this.gitHub(home);
+    await github?.disconnect();
+    if (github?.nextSweep() !== undefined) throw new Error("GitHub sign-in not revoked yet");
     if (this.outlookRevocation || this.outlookLinkRequests.size || this.outlookLinks.list().length
         || await this.ctx.storage.get<string>(OUTLOOK_ENROLLED)) await this.disconnectOutlookMail(home, audit);
     this.memory = undefined;
@@ -2475,6 +2596,7 @@ export class Home extends DurableObject<Env> {
       await this.coreSeat().catch(() => undefined);
       this.core().agents!.tick();
     }
+    await this.gitHub(await this.ctx.storage.get<string>("homeName"))?.sweep();
     await this.schedule();
   }
 
@@ -2493,10 +2615,10 @@ export class Home extends DurableObject<Env> {
   }
 
   /** One bot run's model call: its granted reads, then one tool-free answer billed to the Mac's install and the home's allowance. */
-  private botAnswerer(home: string, install: string | undefined, timeZone: string, live: () => boolean) {
+  private botAnswerer(home: string, install: string | undefined, timeZone: string) {
     return async (bot: Bot, request: string, signal: AbortSignal, usage: { dispatch(): void; settled(): void }) => {
-      const input = await botInput(bot, request, this.tasks, this.calendar, timeZone, Date.now(), () => !signal.aborted && live());
-      if (!live()) throw new Refusal("Reconnect this Mac to use bots.");
+      const input = await botInput(bot, request, this.tasks, this.calendar, timeZone, Date.now(), () => !signal.aborted);
+      signal.throwIfAborted();
       const budget = this.budget(home, { waited: () => false, progress: { handoff: true, steps: 0 } });
       return botAnswer(keysClient(this.env, install, undefined, undefined, budget, undefined, { retry: false, ...usage }), this.env.MODEL, input, signal);
     };
@@ -2530,8 +2652,8 @@ export class Home extends DurableObject<Env> {
       const before = this.bots.snapshot().revision;
       try {
         this.bots.scheduled({
-          node, conn, live, limit, zone, taken: [...this.runs.values()].map((r) => r.slot),
-          wait: (work) => this.ctx.waitUntil(work), answer: this.botAnswerer(home, install, zone, live), resolve: refuse, track: refuse,
+          node, conn, limit, zone, taken: [...this.runs.values()].map((r) => r.slot),
+          wait: (work) => this.ctx.waitUntil(work), answer: this.botAnswerer(home, install, zone), resolve: refuse, track: refuse,
         });
       } finally {
         const { revision } = this.bots.snapshot();
@@ -2542,10 +2664,16 @@ export class Home extends DurableObject<Env> {
     }
   }
 
-  /** An open Home on any of the home's Macs loads its bots again: the schedule started or queued one while nobody asked. */
-  private botsChanged(home: string, revision: number) {
+  /** Bots held by a connection that is gone, even one whose close the Brain never saw, belong to their Mac's next one. */
+  private releaseBots() {
+    const open = new Set(this.ctx.getWebSockets().map((socket) => attached(socket).conn));
+    this.bots.release((conn) => !open.has(conn));
+  }
+
+  /** An open Home on any of the home's Macs loads its bots again: the schedule started or queued one while nobody asked, Stop everything ended some, or another Mac (`asked`, which has its own reply) changed them. */
+  private botsChanged(home: string, revision: number, asked?: WebSocket) {
     const frame = JSON.stringify({ type: "bots.changed", revision });
-    for (const socket of this.ctx.getWebSockets()) if (attached(socket).home === home && attached(socket).bots) this.pushToSocket(socket, frame);
+    for (const socket of this.ctx.getWebSockets()) if (socket !== asked && attached(socket).home === home && attached(socket).bots) this.pushToSocket(socket, frame);
   }
 
   /** One alarm serves the chat's expiry, the next proactive check and the request log's 30 days, whichever comes first. */
@@ -2572,7 +2700,8 @@ export class Home extends DurableObject<Env> {
     const botDue = botMac ? this.bots.nextDue(now, timeZoneOf(attached(botMac).timeZone) ?? "America/Los_Angeles") : undefined;
     const bots = botDue === undefined ? Infinity : Math.max(botDue, now + (botDue > now ? 0 : BOT_RETRY_MS));
     const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, mailAt ?? Infinity,
-      expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots, (await this.homeMailDesk())?.outbox.next() ?? Infinity, this.hasCore() ? this.core().agents!.next() : Infinity);
+      expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots, (await this.homeMailDesk())?.outbox.next() ?? Infinity, this.hasCore() ? this.core().agents!.next() : Infinity,
+      this.gitHub(await this.ctx.storage.get<string>("homeName"))?.nextSweep() ?? Infinity);
     if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
   }
 
@@ -2750,7 +2879,7 @@ export class Home extends DurableObject<Env> {
     if (!this.mailEnabled()) return [];
     const link = this.ctx.getWebSockets().filter((ws) => !this.prunedPushSockets.has(ws) && !(ws.readyState >= 2))
       .map(attached).find((node) => node.mailActions && node.install && node.home === home);
-    const expandedPartial = link?.install && !options.alreadyScanned ? await this.feed.scanMail(sources) : false;
+    if (link?.install && !options.alreadyScanned) await this.feed.scanMail(sources);
     const items = this.feed.newMail(sources);
     this.followups.observe({ enabled: this.bots.snapshot().tracking, sources, mail: items });
     const local = this.mail.candidates(items, now, {}, { timeZone, localOnly: true });
@@ -2763,7 +2892,8 @@ export class Home extends DurableObject<Env> {
     const fromCity = place?.city;
     const profile: TravelProfile = { ...(passport ? { passport } : {}), ...(fromCity ? { fromCity } : {}) };
     const ranked = (existing: Candidate[]) => [...new Map([...local, ...existing].map((candidate) => [candidate.suggestion.id, candidate])).values()];
-    if (link?.install && !options.legacyPartial && !expandedPartial) {
+    const sortable = options.alreadyScanned ? legacy : this.feed.repliesKnown(sources, legacy);
+    if (link?.install && !options.legacyPartial && sortable.length) {
       try {
         const client = keysClient(this.env, link.install, undefined, undefined, this.budget(home), undefined, { retry: false });
         const classifyBy = AbortSignal.timeout(20_000);
@@ -2774,7 +2904,7 @@ export class Home extends DurableObject<Env> {
               console.warn(JSON.stringify({ event: "mail_sources_failed", error: error instanceof Error ? error.name : "error" }));
               return targets.map((target) => composeMailFacts(target, consentedProfile));
             }),
-        }));
+        }, sortable));
       } catch (error) {
         console.warn(JSON.stringify({ event: "mail_intents_failed", error: error instanceof Error ? error.name : "error" }));
       }
@@ -3080,8 +3210,10 @@ export class Home extends DurableObject<Env> {
           windowLayout: device.kind === "mac" && capabilities.includes(WINDOW_LAYOUT_CAPABILITY),
           remyViews: device.kind === "mac" && capabilities.includes(REMY_VIEWS_CAPABILITY),
           bots: device.kind === "mac" && capabilities.includes("bots.v1"),
+          partials: capabilities.includes(PARTIALS),
           core: this.env.CORE === "on" && Boolean(before.home && before.node) && capabilities.includes(CORE),
           runner: this.env.CORE === "on" && before.home && before.node && (device.kind === "mac" || device.kind === "windows") && capabilities.includes(RUNNER) ? `dev_${before.node.slice(0, 16)}` : undefined,
+          github: device.kind === "mac" && capabilities.includes("github.v1"),
           mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
           scanProgress: device.kind === "mac" && capabilities.includes(SCAN_PROGRESS_CAPABILITY),
           localSpeech: device.kind === "mac" && capabilities.includes(LOCAL_SPEECH_CAPABILITY),
@@ -3124,6 +3256,7 @@ export class Home extends DurableObject<Env> {
         const appOnly = attached(ws).appOnly;
         const controls = appOnly ? ["app-only.v1", ...(attached(ws).appVoice ? [APP_VOICE_CAPABILITY] : []), ...(this.appTools(attached(ws)).length ? [APP_TOOLS_CAPABILITY] : [])] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
+        if (attached(ws).github && this.gitHubMac(ws)) controls.push("github.app");
         ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(attached(ws).core ? [CORE] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
@@ -3191,7 +3324,15 @@ export class Home extends DurableObject<Env> {
         if (current) {
           if (message.run === undefined) {
             this.botSessions.delete(ws);
+            const { revision } = this.bots.snapshot();
+            this.releaseBots();
             this.bots.stopNode(node, conn);
+            const stopped = this.bots.snapshot().revision;
+            const { home } = attached(ws);
+            if (home && stopped !== revision) {
+              this.botsChanged(home, stopped);
+              this.ctx.waitUntil(this.schedule());
+            }
           }
           const stops = (owner: string | undefined, run?: string) => node === owner && (message.run === undefined || message.run === run);
           for (const work of this.localWork) if (stops(work.node, work.run)) this.localWork.delete(work);
@@ -3375,7 +3516,9 @@ export class Home extends DurableObject<Env> {
           ? this.admitOpen(attachment.node, id, message.text, apps) : undefined;
         const start = pipelined && attachment.conn ? this.receiptsHandled(attachment.conn) : Promise.resolve();
         ingress.started = true;
-        this.ctx.waitUntil(start.then(() => this.answer(ws, id, message.text, apps, message.via, message.looking_at, aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true, undefined, undefined, undefined, desktopOpen, ingress, chosenPrompt)).then((outcome) => {
+        if (message.card !== undefined) ingress.card = typeof message.card === "string" ? message.card : null;
+        const unnamed = attachment.appOnly === true && message.via === "typed" && message.card === undefined;
+        this.ctx.waitUntil((unnamed ? start.then(() => { ingress.card = this.loneQuestion(attachment.node); }) : start).then(() => this.answer(ws, id, message.text, apps, message.via, message.looking_at, aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true, undefined, undefined, undefined, desktopOpen, ingress, chosenPrompt)).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
           const before = JSON.stringify(this.quick.items());
           this.quick.record(message.text, outcome.state === "confirm");
@@ -3456,6 +3599,10 @@ export class Home extends DurableObject<Env> {
       case "scan.retry":
       case "bots.get":
       case "bots.change":
+      case "github.status":
+      case "github.connect":
+      case "github.disconnect":
+      case "github.token":
       case "feed.get":
       case "feed.act":
       case "feed.draft":
@@ -3497,6 +3644,7 @@ export class Home extends DurableObject<Env> {
       case "devices.list":
       case "device.remove":
       case "devices.join.answer":
+        if (message.type.startsWith("github.") && !this.gitHub(attached(ws).home)) break;
         if (!(await this.allow("window"))) {
           ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
           break;
@@ -3508,7 +3656,7 @@ export class Home extends DurableObject<Env> {
           const detail = error instanceof ComposioError ? (message.type === "apps.disconnect" || message.type === "apps.remove" ? error.summary : error.logged)
             : error instanceof Error ? error.name : "error";
           console.error(JSON.stringify({ event: "window_failed", type: message.type, error: detail, ...(typeof status === "number" ? { status } : {}) }));
-          ws.send(JSON.stringify({ type: "error", id: message.id, error: windowFailure(message.type, error), ...(checks?.length ? { checks } : {}) }));
+          ws.send(JSON.stringify({ type: "error", id: message.id, error: windowFailure(message.type, error), code: failureCode(error), ...(checks?.length ? { checks } : {}) }));
         });
         if (ingress.withdrawal) return handled;
         ingress.started = true;
@@ -3585,12 +3733,15 @@ export class Home extends DurableObject<Env> {
             for (const ws of this.ctx.getWebSockets()) if (this.reachable(ws)) this.ctx.waitUntil(this.changed(ws, home, timeZone, item, [what]));
           },
         };
+        const desk = may(agent, "mail") ? this.mailDeskFor(home) : undefined;
+        const mail = desk && gmailTool(desk, agent.connections, { given: this.handedMail(job.run), readOnly, ask, signal: turn.abort.signal, drafts: turn.drafts });
         return [
           askHimTool(ask),
           ...(may(agent, "memory") ? memoryTools(this.memoryFor(home), turn).filter(({ name }) => name === "recall" || (name === "remember" && !readOnly)) : []),
           ...(may(agent, "memory") && !readOnly ? [forgetTool(this.memoryFor(home), ask)] : []),
           ...(readOnly ? [] : planTools(plans, turn).filter(({ name }) => may(agent, name === "add_event" ? "calendar" : "tasks"))),
           ...(apps ? [appsTool(apps, turn, undefined)] : []),
+          ...(mail ? [mail] : []),
           ...workTools(this.core(), job, ask),
         ];
       },
@@ -3601,6 +3752,17 @@ export class Home extends DurableObject<Env> {
           return { ok: true, text: `Forgot ${gone.length}.` };
         }
         if (action.tool === REMY_CORE) return actOnCore(this.core(), job, action.arguments as unknown as CoreCommand);
+        if (action.tool === MAIL_SEND) {
+          const { home } = await this.coreSeat();
+          const desk = await this.homeMailDesk();
+          if (!desk) return { ok: false, text: "Failed: Mail is off." };
+          const result = await sendApproved(desk, may(job.agent, "mail") && !job.readOnly ? job.agent.connections : [], action.arguments, signal);
+          const { to, subject } = action.arguments as { to?: string[]; subject?: string };
+          this.agentActivity({ id: crypto.randomUUID(), at: Date.now(), app: "gmail", undoable: false, afterYes: true,
+            text: `${result.ok ? "Sent" : result.unsure ? "Not confirmed" : "Not sent"}: email to ${to?.join(", ")}${subject ? `, "${subject}"` : ""}` }, { agent: job.agent.id, thread: job.run.thread });
+          if (result.ok) this.ctx.waitUntil(this.lookForMail(home, true).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
+          return result;
+        }
         const apps = await appsFor(job);
         if (!apps) return { ok: false, text: `${job.agent.name} can't use his apps any more.` };
         const { home } = await this.coreSeat();
@@ -3620,6 +3782,16 @@ export class Home extends DurableObject<Env> {
         })());
       },
     };
+  }
+
+  /** The email conversations he handed to whoever does this run: the one its thread is about, then those linked to its issue. */
+  private handedMail(run: CoreRun): MailGiven[] {
+    const { store } = this.core();
+    const about = store.get("thread", run.thread)?.about;
+    const links = (run.issue ? store.get("issue", run.issue)?.links : undefined) ?? [];
+    const given = [...(about?.kind === "mail" && about.account ? [{ account: about.account, thread: about.id }] : []),
+      ...links.flatMap((link) => link.kind === "mail" ? [{ account: link.account, thread: link.thread }] : [])];
+    return given.filter((one, at) => given.findIndex((other) => other.account === one.account && other.thread === one.thread) === at);
   }
 
   /** An agent's change in one of his apps, done or not, for What Remy did. */
@@ -3711,6 +3883,7 @@ export class Home extends DurableObject<Env> {
       case "bots.get":
       case "bots.change": {
         if (!home || !node || !botLive?.()) throw new Refusal("Reconnect this Mac to use bots.");
+        this.releaseBots();
         let waitingOn: Followup[] | undefined;
         if (message.type === "bots.change") {
           const op = (message.command as { op?: unknown } | null)?.op;
@@ -3722,10 +3895,11 @@ export class Home extends DurableObject<Env> {
             sources.push(...gmail, ...outlook);
           }
           if (!botLive()) throw new Refusal("Reconnect this Mac to use bots.");
+          const { revision } = this.bots.snapshot();
           this.bots.change(message.command, {
-            node, conn: attached(ws).conn, live: botLive, limit, zone: timeZone, taken: [...this.runs.values()].map((r) => r.slot),
+            node, conn: attached(ws).conn, limit, zone: timeZone, taken: [...this.runs.values()].map((r) => r.slot),
             wait: (work) => this.ctx.waitUntil(work),
-            answer: this.botAnswerer(home, install, timeZone, botLive),
+            answer: this.botAnswerer(home, install, timeZone),
             resolve: (id) => {
               if (!this.followups.resolve(id, sources)) throw new Refusal("That thread changed. Refresh and check it again.");
               waitingOn = this.followups.list(sources);
@@ -3736,10 +3910,25 @@ export class Home extends DurableObject<Env> {
               waitingOn = this.followups.list(sources);
             },
           });
+          const changed = this.bots.snapshot().revision;
+          if (changed !== revision) this.botsChanged(home, changed, ws);
           if (op === "save" || op === "pause" || op === "approve" || op === "stop") await this.schedule();
         }
-        const snapshot = this.bots.snapshot();
+        const snapshot = this.bots.snapshot(node);
         return send({ type: "bots", id: message.id, ...snapshot, waitingOn: snapshot.tracking ? waitingOn : [] });
+      }
+      case "github.status":
+      case "github.connect":
+      case "github.disconnect":
+      case "github.token": {
+        const github = this.gitHub(home);
+        const live = () => attached(ws).node === node && attached(ws).home === home && this.gitHubMac(ws);
+        if (!github || !node || !live() || (message.type !== "github.status" && !(await this.admitted(ws, true))) || !live()) throw new Refusal("Reconnect this Mac to use GitHub.");
+        if (message.type === "github.disconnect") {
+          await this.apps(home, false).then((apps) => apps?.disconnect("github", connectorRemoval("home.mac.github.disconnect")))
+            .catch((error) => console.error(JSON.stringify({ event: "github_old_connection_kept", error: error instanceof ComposioError ? error.summary : "error" })));
+        }
+        return send(await github.answer(message, { node, live }));
       }
       case "history.get":
         return send({ type: "history", id: message.id, ...this.transcript.page(message) });
@@ -3781,6 +3970,7 @@ export class Home extends DurableObject<Env> {
       case "apps.connect": {
         const apps = await this.apps(home);
         if (!apps) return send({ type: "apps.connect", id: message.id, error: "unavailable" });
+        if (message.slug === "github" && this.gitHubMac(ws)) return send({ type: "apps.connect", id: message.id, url: await this.gitHub(home)!.connect() });
         if (message.slug === "outlook" && attached(ws).scanProgress && !this.outlookMailEnabled()) {
           return send({ type: "apps.connect", id: message.id, error: "unavailable" });
         }
@@ -3965,7 +4155,15 @@ export class Home extends DurableObject<Env> {
         const contacts = attached(ws).kind === "mac" && message.contacts === true;
         const digest = attached(ws).kind === "mac" && message.mail === true && !message.kinds?.length;
         if (digest && !attached(ws).digest) ws.serializeAttachment({ ...attached(ws), digest });
+        const whole = !message.kinds?.length;
+        const fed = (at: number) => whole && ws.serializeAttachment({ ...attached(ws), fed: { at, contacts, mail: digest } });
+        if (message.check === true) {
+          fed(attached(ws).fed?.at ?? 0);
+          await this.lookForMail(home);
+          return send({ type: "ok", id: message.id });
+        }
         const push = async () => {
+          fed(Date.now());
           const feed = await feedForWindow(message.kinds, false, false, contacts, digest);
           this.pushToSocket(ws, JSON.stringify({ type: "feed", ...feed, updates_for: attached(ws).updateInventory }));
           return feed;
@@ -3977,20 +4175,14 @@ export class Home extends DurableObject<Env> {
           this.ctx.waitUntil(this.draftFeed(ws, waiting).then(async (drafted) => { if (drafted) await push(); })
             .catch((error) => console.error(JSON.stringify({ event: "feed_drafts_failed", error: error instanceof Error ? error.name : "error" }))));
         };
-        const judgeOpen = () => {
-          const { install, home } = attached(ws);
-          if (this.env.MAIL_JUDGE !== "on" || !install || !openMail.length) return;
-          const client = keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { retry: false });
-          const today = localDay(Date.now(), timeZone);
-          this.ctx.waitUntil(this.mailJudge.check(openMail, (mails) => judgeMail(client, mails, today, AbortSignal.timeout(20_000)))
-            .then(async (judged) => { if (judged && !this.wiped && ws.readyState < 2) await push(); })
-            .catch((error) => console.warn(JSON.stringify({ event: "mail_judge_failed", error: error instanceof Error ? error.name : "error" }))));
-        };
+        const judgeOpen = () => this.judgeOpen(ws, openMail, push);
+        fed(Date.now());
         const feed = await feedForWindow(message.kinds, true, message.retry === true, contacts, digest);
         send({ type: "feed", id: message.id, ...feed });
         draftWaiting(feed);
         judgeOpen();
-        if (feed.reading && !message.kinds?.length) this.ctx.waitUntil(this.lateFeed(ws, push).then((late) => { if (late) { draftWaiting(late); judgeOpen(); } }));
+        if (feed.reading && whole) this.ctx.waitUntil(this.lateFeed(ws, push).then((late) => { if (late) { draftWaiting(late); judgeOpen(); } }));
+        if (digest) this.ctx.waitUntil(this.lookForMail(home).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
         return;
       }
       case "feed.act": {
@@ -4041,7 +4233,7 @@ export class Home extends DurableObject<Env> {
       case "feed.draft": {
         const ids = Array.isArray(message.items) ? message.items : [];
         if (ids.length > DRAFTS_AT_ONCE) throw new Refusal(`Draft up to ${DRAFTS_AT_ONCE} replies at a time.`);
-        const items = ids.map((id) => this.feed.item(String(id), true))
+        const items = ids.map((id) => this.answerable(String(id)))
           .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply && (item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised")));
         await this.draftFeed(ws, items, message.explicit === true);
         return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
@@ -4101,7 +4293,7 @@ export class Home extends DurableObject<Env> {
         const failed: { item: string; error: string; maybe_sent?: true }[] = [];
         const sent: string[] = [];
         for (const reply of replies) {
-          const item = this.feed.item(reply.item, true);
+          const item = this.answerable(reply.item);
           const source = item ? SOURCES[item.app] : undefined;
           if (!item || !source?.reply || !reply.text || this.sending.has(item.id)) {
             failed.push({ item: reply.item, error: !reply.text ? "The reply is empty." : item && this.sending.has(item.id) ? "That reply is already being sent." : "That item can't be answered here." });
@@ -4126,7 +4318,7 @@ export class Home extends DurableObject<Env> {
           let work: Promise<Proof> | undefined;
           this.sending.add(item.id);
           try {
-            const earlier = this.feed.unsent(item.id);
+            const earlier = this.feed.unsent(item.id) ?? (this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
             if (earlier) {
               const found = await within(source.sent!(run, item, earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
               if (!found) {
@@ -4157,7 +4349,7 @@ export class Home extends DurableObject<Env> {
             answered(proof, reply.text);
           } catch (error) {
             console.error(JSON.stringify({ event: "feed_send_failed", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
-            failed.push({ item: item.id, error: `That didn't send: ${error instanceof Error && !(error instanceof ComposioError) ? error.message : "the app refused it."}` });
+            failed.push({ item: item.id, error: `That didn't send: ${error instanceof ComposioError ? error.refusedRemy ? REMY_FAULT : "the app refused it." : error instanceof Error ? error.message : "the app refused it."}` });
           } finally {
             const release = () => this.sending.delete(item.id);
             if (work) work.then(release, release);
@@ -4343,7 +4535,7 @@ export class Home extends DurableObject<Env> {
           const expired = !remoteAllowed();
           const stopped = stop?.signal.aborted || localWrite?.live() === false || approval?.withdrawn;
           const ran = expired || stopped ? undefined
-            : this.local(action, { home, apps: canDispatch ? apps : undefined, signal: stop?.signal, canDispatch, approval, receipt: (item) => this.activity(ws, item), updated: (item) => this.activity(ws, item) }) ?? apps?.run(action, stop?.signal);
+            : this.local(action, { home, apps: canDispatch ? apps : undefined, signal: stop?.signal, canDispatch, approval, receipt: (item) => this.activity(ws, item), updated: (item) => this.activity(ws, item), window: ws }) ?? apps?.run(action, stop?.signal);
           const result: { ok: boolean; text: string; data?: unknown; unsure?: boolean } = isCleanup(action) && ran ? await archiveResult(ran) : ran ? await settle(ran)
             : { ok: false, text: expired ? "Remote approval expired before the step was sent." : stopped ? "Stopped before the step was sent." : "Cloud apps aren't available." };
           if (receiptRun && !result.unsure) this.receiptDone(receiptRun, result.ok ? "done" : "error");
@@ -4404,12 +4596,7 @@ export class Home extends DurableObject<Env> {
       case "memory.forget": {
         const memory = this.memoryFor(home);
         if (message.ids === "all") {
-          const gone = await memory.forget("all");
-          for (const run of this.runs.values()) run.turn.forgotAll = true;
-          this.deletions++;
-          await this.ctx.storage.delete(["history", "historyAt"]);
-          await this.forgetTurns(this.transcript.clear(), home, ws);
-          return send({ type: "memory", id: message.id, forgotten: gone.length, ...(memory === this.facts ? {} : { pending: true }), ...(await this.memoryNow(home)) });
+          return send({ type: "memory", id: message.id, forgotten: await this.forgetAll(memory, home, ws), ...(memory === this.facts ? {} : { pending: true }), ...(await this.memoryNow(home)) });
         }
         const ids = Array.isArray(message.ids) ? message.ids.map(String).slice(0, 500) : [];
         const about = typeof message.about === "string" ? message.about.trim() : "";
@@ -4750,6 +4937,7 @@ export class Home extends DurableObject<Env> {
         const removed = await this.directory().deviceRemove(home, message.device).catch(() => "unavailable" as const);
         if (removed !== "removed") return send({ type: "error", id: message.id, error: removed });
         this.bots.stopNode(message.device);
+        this.gitHubMacGone(message.device, home);
         for (const other of this.ctx.getWebSockets()) {
           if (attached(other).node !== message.device) continue;
           this.revokedScanSockets.add(other);
@@ -5132,6 +5320,7 @@ export class Home extends DurableObject<Env> {
   private restoreCleanup(): boolean {
     const sql = this.ctx.storage.sql;
     sql.exec("CREATE TABLE IF NOT EXISTS cleanup_confirm (slot INTEGER PRIMARY KEY, expires INTEGER NOT NULL, plan TEXT NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS questions (node TEXT PRIMARY KEY, id TEXT NOT NULL, at INTEGER NOT NULL, previous INTEGER)");
     const row = sql.exec("SELECT expires, plan FROM cleanup_confirm WHERE slot = 1").toArray()[0];
     if (!row) return false;
     if (Number(row.expires) <= Date.now()) {
@@ -5219,7 +5408,22 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Asks the person before a delete, with the same confirm a run that stops for consent sends. */
+  /** Remembers when this question goes up and when the one before it did, before he sees it, for a Mac whose typed yes names no card. */
+  private noteQuestion(node: string | undefined, { id, at }: { id: string; at: number }): void {
+    this.ctx.storage.sql.exec("INSERT INTO questions (node, id, at) VALUES (?, ?, ?) ON CONFLICT (node) DO UPDATE SET previous = questions.at, id = excluded.id, at = excluded.at", node ?? "", id, at);
+  }
+
+  /** The waiting card, when no other was up in the last few minutes: his yes could mean that one. Null otherwise. */
+  private loneQuestion(node: string | undefined): string | null {
+    const card = this.pendingConfirm;
+    const last = this.ctx.storage.sql.exec("SELECT id, at, previous FROM questions WHERE node = ?", node ?? "").toArray()[0];
+    if (!card || this.pendingContested || last?.id !== card.id) return null;
+    return last.previous !== null && Number(last.at) - Number(last.previous) <= 2 * CONFIRM_TTL_MS ? null : card.id;
+  }
+
   private ask(ws: WebSocket, ask: Ask): void {
+    const confirm: NonNullable<typeof this.pendingConfirm> = { id: crypto.randomUUID(), at: Date.now() };
+    this.noteQuestion(attached(ws).node, confirm);
     const contested = this.waiting(ws);
     this.clearConfirm();
     this.pendingContested = contested;
@@ -5228,7 +5432,7 @@ export class Home extends DurableObject<Env> {
     this.pendingToken = undefined;
     this.pendingAction = ask.action;
     this.receipts.set(ask.action, ask.receipt);
-    this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
+    this.pendingConfirm = confirm;
     this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, app: ask.app, kind: ask.kind ?? "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS };
     ws.send(JSON.stringify(this.pendingConfirm.sent));
   }
@@ -5240,14 +5444,40 @@ export class Home extends DurableObject<Env> {
     if (action.tool === REMY_BULK_UNDO) return this.unbulk(action, context);
     if (action.tool === REMY_UNDO) return this.undoReceipt(String(action.arguments.receipt ?? ""), context);
     if (action.tool === REMY_UNSUBSCRIBE) return this.unsubscribe(action, context);
+    if (action.tool === REMY_FORGET) return this.forgetApproved(action, context);
     if (action.tool !== REMY_DELETE_EVENT) return undefined;
     if (context.canDispatch?.() === false) return Promise.resolve({ ok: false, text: "Stopped before deleting." });
     return Promise.resolve(this.calendar.deleteOwn(String(action.arguments.id)) ? { ok: true, text: "Deleted." } : { ok: false, text: "That event had already gone." });
   }
 
+  /** Forgets what his tap on a card said yes to, from the chat too. */
+  private async forgetApproved(action: AppAction, { home, canDispatch, window }: Local): Promise<{ ok: boolean; text: string }> {
+    if (canDispatch?.() === false) return { ok: false, text: "Stopped before forgetting that." };
+    const target = forgetTarget(action);
+    const memory = this.memoryFor(home);
+    if (target === "all") {
+      await this.forgetAll(memory, home, window);
+    } else {
+      const gone = await memory.forget(target.ids);
+      const about = target.about ? [target.about, ...await memory.forgetAbout(target.about)] : [];
+      await this.forgetInChat([...gone.map((fact) => fact.text), ...about], home, window);
+    }
+    window?.send(JSON.stringify({ type: "memory", ...(await this.memoryNow(home)) }));
+    return { ok: true, text: "Forgotten." };
+  }
+
+  private async forgetAll(memory: Memory, home: string | undefined, ws?: WebSocket): Promise<number> {
+    const gone = await memory.forget("all");
+    for (const run of this.runs.values()) run.turn.forgotAll = true;
+    this.deletions++;
+    await this.ctx.storage.delete(["history", "historyAt"]);
+    await this.forgetTurns(this.transcript.clear(), home, ws);
+    return gone.length;
+  }
+
   /** Whether an approved action's receipt comes from the home rather than from the app's answer. */
   private receipted(action: AppAction): boolean {
-    return this.receipts.has(action) || isBulk(action) || action.tool === REMY_CORE || action.tool === REMY_UNDO || action.tool === REMY_UNSUBSCRIBE;
+    return this.receipts.has(action) || isBulk(action) || action.tool === REMY_CORE || action.tool === REMY_FORGET || action.tool === REMY_UNDO || action.tool === REMY_UNSUBSCRIBE;
   }
 
   /** Gmail inbox metadata, reusing a recent read of the same scope and account when available. */
@@ -5432,10 +5662,12 @@ export class Home extends DurableObject<Env> {
   /** After actions ran: the receipt for the delete the window asked about, and a fresh calendar or task list for each app a write touched. */
   private async approved(ws: WebSocket, home: string | undefined, timeZone: string, actions: string[], asked?: AppAction): Promise<void> {
     const what = new Set<"calendar" | "tasks">();
+    let mailed = false;
     for (const line of actions) {
       const tool = /\b([A-Z][A-Z0-9]*_[A-Z0-9_]+): done\b/.exec(line)?.[1];
       if (!tool || appRead(tool, asked?.tool === tool ? asked.arguments : undefined)) continue;
       const app = tool === REMY_BULK && asked?.tool === REMY_BULK ? String(asked.arguments.app ?? "") : tool.split("_")[0].toLowerCase();
+      if (app === "gmail") mailed = true;
       if (CALENDAR_APPS[app] || tool === REMY_DELETE_EVENT) what.add("calendar");
       if (CALENDAR_APPS[app]) this.calendar.invalidate(app);
       if (TASK_APPS[app]) {
@@ -5449,6 +5681,12 @@ export class Home extends DurableObject<Env> {
       this.feed.hide(googleEventId(`googlecalendar:${await sha256(approved.account.id)}:`, String(approved.arguments.event_id)));
     }
     if (what.size || receipt) await this.changed(ws, home, timeZone, receipt && activity(receipt), [...what]);
+    if (mailed) this.mailChanged(home);
+  }
+
+  /** Remy changed his Gmail: every open window gets its list again. */
+  private mailChanged(home: string | undefined): void {
+    this.ctx.waitUntil(this.lookForMail(home, true).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
   }
 
   private activity(ws: WebSocket, item: ActivityItem): void {
@@ -5462,7 +5700,7 @@ export class Home extends DurableObject<Env> {
   }
 
   /** What the person forgot from the Memory page leaves the chat too: the turns that mention it and the model's chat about it. */
-  private async forgetInChat(texts: string[], home: string | undefined, ws: WebSocket): Promise<void> {
+  private async forgetInChat(texts: string[], home: string | undefined, ws?: WebSocket): Promise<void> {
     if (!texts.length) return;
     this.deletions++;
     for (const run of this.runs.values()) run.turn.forgotten.push(...texts);
@@ -5501,7 +5739,14 @@ export class Home extends DurableObject<Env> {
     }), ...rows.filter((row) => row.reply_expected && row.matters && !row.answered && !have.has(row.id) && row.at > Date.now() - 14 * 86_400_000).map(asks)];
   }
 
+  /** The item behind an id he answers from: a card, or any email in his list that a person wrote. */
+  private answerable(id: string): Kept | undefined {
+    const listed = this.feed.item(id, true) ?? this.feed.listed(id);
+    return listed && "mail_kind" in listed && !(listed as { can_reply?: true }).can_reply ? undefined : listed;
+  }
+
   private readonly lateFeeds = new WeakSet<WebSocket>();
+  private readonly mailWaits = MAIL_RETRY_MS;
 
   /** Sends the window its feed again as each slow app's read lands, so a read longer than FEED_WAIT_MS still reaches Home. */
   private async lateFeed<T extends { reading?: string[] }>(ws: WebSocket, push: () => Promise<T>): Promise<T | undefined> {
@@ -5520,6 +5765,49 @@ export class Home extends DurableObject<Env> {
     } finally {
       this.lateFeeds.delete(ws);
     }
+  }
+
+  /**
+   * Looks for mail that came in, went out or left the inbox, and gives every window that has a list the new one.
+   * `sent`: Remy just changed Gmail itself, so there is nothing to look for.
+   */
+  private async lookForMail(home: string | undefined, sent = false): Promise<void> {
+    const { gmail, outlook = [] } = await this.cloudReads(home, false);
+    const moved = async (source: MailSource) => {
+      await Promise.all([this.recentMail.moved(source), source.app === "gmail" ? this.feed.mailMoved("gmail", source.key) : undefined]);
+    };
+    if (sent) await Promise.all(gmail.map(moved));
+    const at = sent ? Date.now() : await this.mailNews.look([...gmail, ...outlook], moved);
+    await Promise.all(this.ctx.getWebSockets().map(async (ws) => {
+      const { home: theirs, fed } = attached(ws);
+      if (theirs !== home || !fed || fed.at > at) return;
+      const feed = await this.pushFeed(ws, at);
+      if (feed?.reading) await this.lateFeed(ws, async () => await this.pushFeed(ws, at) ?? {});
+    }));
+  }
+
+  /** Has the judge read the emails the rules couldn't settle, and sends the window its feed again once it has. */
+  private judgeOpen(ws: WebSocket, open: OpenMail[], push: () => Promise<unknown>): void {
+    const { install, home, timeZone = "America/Los_Angeles" } = attached(ws);
+    if (this.env.MAIL_JUDGE !== "on" || !install || !open.length) return;
+    const client = keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { retry: false });
+    const today = localDay(Date.now(), timeZone);
+    this.ctx.waitUntil(this.mailJudge.check(open, (mails) => judgeMail(client, mails, today, AbortSignal.timeout(20_000)))
+      .then(async (judged) => { if (judged && !this.wiped && ws.readyState < 2) await push(); })
+      .catch((error) => console.warn(JSON.stringify({ event: "mail_judge_failed", error: error instanceof Error ? error.name : "error" }))));
+  }
+
+  /** Sends a window its whole feed again, with what it asked for last time. */
+  private async pushFeed(ws: WebSocket, since: number) {
+    const { home, timeZone = "America/Los_Angeles", mailActions, bots, fed, updateInventory } = attached(ws);
+    if (!fed) return;
+    ws.serializeAttachment({ ...attached(ws), fed: { ...fed, at: Math.max(Date.now(), since + 1) } });
+    const generation = this.updateGeneration;
+    const { gmailCurrent, open = [], ...feed } = await this.feedNow(home, timeZone, undefined, false, mailActions === true, false, bots, fed.contacts, fed.mail);
+    if (this.gmailUnlinks || gmailCurrent?.() === false || generation !== this.updateGeneration || updateInventory !== attached(ws).updateInventory) return;
+    this.pushToSocket(ws, JSON.stringify({ type: "feed", ...feed, updates_for: updateInventory }));
+    if (!feed.reading) this.judgeOpen(ws, open, () => this.pushFeed(ws, Date.now()));
+    return feed;
   }
 
   /** Drafts a reply or a nudge for each item that has none, in one model call, and keeps them; how many it drafted. */
@@ -5549,17 +5837,21 @@ export class Home extends DurableObject<Env> {
   private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false, retry = false, bots = false, includeContacts = false, digest = false): Promise<{ items: unknown[]; mail?: RecentMail[]; open?: OpenMail[]; at: number; partial?: string[]; reading?: string[]; checks?: ReadCheck[]; updates?: string[]; updates_discarded?: true; gmailCurrent?: () => boolean; contacts?: ContactWork[]; waitingOn?: Followup[]; botRevision?: number }> {
     const { feedApps, run, gmail, gmailCurrent, outlook = [], google, calendarUnavailable } = await this.cloudReads(home, !kinds?.length || kinds.includes("invite")).catch((error) => {
       console.error(JSON.stringify({ event: "feed_inventory_failed", ...feedFailure(error) }));
-      if (error instanceof Refusal) throw error;
+      if (error instanceof Refusal || (error instanceof ComposioError && error.refusedRemy)) throw error;
       throw new Refusal("Couldn't check connected apps. Try again.");
     });
     if (!run) return { items: [], ...(digest ? { mail: [] } : {}), at: Date.now(), gmailCurrent, ...(bots ? { waitingOn: [], botRevision: this.bots.snapshot().revision } : {}), ...(includeContacts ? { contacts: [] } : {}) };
-    const recents = digest ? this.recentMail.get([...gmail, ...outlook], this.feed.wait, retry, timeZone) : undefined;
-    const { items, partial, failed, checks, contacts } = await this.feed.get(feedApps, run, kinds, timeZone, false, this.promiseReader(home), [...gmail, ...outlook], google?.writable ? google : undefined, retry, includeContacts).catch((error) => {
+    const mailboxes = [...gmail, ...outlook].map((source) => ({ ...source, run: retrying(source.run, this.mailWaits) }));
+    const recents = digest ? this.recentMail.get(mailboxes, this.feed.wait, retry, timeZone) : undefined;
+    const { items, partial, failed, checks, contacts } = await this.feed.get(feedApps, run, kinds, timeZone, false, this.promiseReader(home), mailboxes, google?.writable ? google : undefined, retry, includeContacts).catch((error) => {
       console.error(JSON.stringify({ event: "feed_assembly_failed", ...feedFailure(error) }));
       throw new Refusal("Couldn't load the feed. Try again.");
     });
     const mail = await recents;
     const reading = partial.filter((app) => !failed.includes(app) || this.feed.isReading(app));
+    for (const source of [...gmail, ...outlook]) {
+      if (this.recentMail.failed(source) || (source.app === "gmail" && this.feed.mailFailed("gmail", source.key))) this.mailNews.forget(source);
+    }
     if (mail) {
       for (const { key } of gmail) {
         const newest = mail.rows.find((row) => row.unread && row.matters && row.id.startsWith(`gmail:${key}:`));
@@ -5571,6 +5863,10 @@ export class Home extends DurableObject<Env> {
       const muted = new Set(this.feed.mutes().map(({ app, id }) => `${app}:${id}`));
       for (const row of mail.rows) if (this.feed.hidden(row.id) || muted.has(`${row.app}:${row.from?.id}`)) row.matters = false;
         else if (shown.has(row.id) && !row.answered && row.reply_expected !== false) row.matters = true;
+      for (const row of mail.rows) {
+        const draft = row.can_reply && !row.answered ? this.feed.draft(row) : undefined;
+        if (draft) row.draft = draft;
+      }
     }
     if (calendarUnavailable) {
       partial.push("googlecalendar");
@@ -6056,12 +6352,12 @@ export class Home extends DurableObject<Env> {
     for (const session of [...this.screenSessions.values()]) if (conn && (session.source.conn === conn || session.viewer.conn === conn)) this.screenEnd(session, "disconnected");
   }
 
-  /** A node left, or a new connection of its install replaced it: its calls fail, and the runs it asked for stop, except an iPhone's, whose answer is pushed. Runs it only acted for go on. */
+  /** A node left, or a new connection of its install replaced it: its calls fail, and the runs it asked for stop, except an iPhone's, whose answer is pushed, and its bots, which finish or keep waiting for approval. Runs it only acted for go on. */
   private dropped(ws: WebSocket): void {
     this.botSessions.delete(ws);
     this.clarifications.delete(ws);
     const { conn, registered, node, receiptGeneration, runner } = attached(ws);
-    if (node && conn) this.bots.stopNode(node, conn);
+    if (conn && !this.wiped) this.bots.release((gone) => gone === conn);
     for (const [key, resume] of this.resumes) if (resume.conn === conn) this.resumes.delete(key);
     if (node && receiptGeneration !== undefined && !this.wiped) this.requestReceipts.close(node, receiptGeneration);
     if (conn && registered !== "ios") {
@@ -6938,6 +7234,9 @@ export class Home extends DurableObject<Env> {
     const requester = ws;
     /** Spoken in the app window: nothing he says approves a card, and what he says next leaves a waiting card where it is. */
     const tapOnly = via === "voice" && origin.appOnly === true && !confirmId;
+    /** Typed in the app window: a yes there names the card he was looking at, and approves that one or none. */
+    const typedCard = via === "typed" && origin.appOnly === true && !confirmId && ingress?.card !== undefined;
+    const otherCard = () => typedCard && ingress?.card !== this.pendingConfirm?.id;
     if (attached(ws).registered === "ios") ws = this.outliving(ws);
     const concurrent = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).runs === true;
     const from = attached(ws).conn;
@@ -7022,6 +7321,10 @@ export class Home extends DurableObject<Env> {
       && admittedTier === admittedCard.mac?.tier;
     const archiveGone = () => this.say(ws, id, text, via, "That Gmail cleanup plan is no longer waiting for approval.");
     const cardOnly = () => {
+      if (typedCard && (affirmative(text) || archiveAnswer === "yes") && waiting()) {
+        if (otherCard()) return true;
+        this.pendingContested = false;
+      }
       if (!(affirmative(text) || (archiveAnswer === "yes" && !confirmId)) || !waiting() || (this.pendingContested && !tapOnly)) return false;
       if (tapOnly || (!confirmId && offered !== undefined && offered === this.pendingConfirm) || this.pendingConfirm?.cloud) return true;
       const action = this.pendingAction;
@@ -7068,7 +7371,7 @@ export class Home extends DurableObject<Env> {
     const waitingOnMac = macReply();
     if (waitingOnMac) return void await this.say(ws, id, text, via, waitingOnMac);
     if (cardOnly()) {
-      return void await this.say(ws, id, text, via, tapOnly ? TAP_TO_APPROVE : "Use the confirmation card to approve that action.");
+      return void await this.say(ws, id, text, via, tapOnly || otherCard() ? TAP_TO_APPROVE : "Use the confirmation card to approve that action.");
     }
     if (confirmId && !resuming && !tappedMac && (!approveArchive || archive.id !== confirmId)) return void await archiveGone();
     if (!archive && archiveAnswer === "yes") return void await this.say(ws, id, text, via, "I'm already running that Gmail cleanup.");
@@ -7149,7 +7452,7 @@ export class Home extends DurableObject<Env> {
     }
     if (cardOnly()) {
       link.close();
-      return void await this.say(ws, id, text, via, tapOnly ? TAP_TO_APPROVE : "Use the confirmation card to approve that action.");
+      return void await this.say(ws, id, text, via, tapOnly || otherCard() ? TAP_TO_APPROVE : "Use the confirmation card to approve that action.");
     }
     if (fresh && (!this.transcript.get(fresh.turn) || Date.now() > fresh.until || this.socketOf(from) !== ws || ws.readyState !== WebSocket.OPEN)) {
       link.close();
@@ -7231,7 +7534,6 @@ export class Home extends DurableObject<Env> {
     const turn = new Turn(link, text, work?.abort, mailScope);
     const own = this.usesCore(ws) ? workTools(this.core(), this.remy(),
       ({ title, details, action }) => turn.ask(`${title}${details.length ? ` (${details.map(({ label, value }) => `${label}: ${value}`).join("; ")})` : ""}. Should I go ahead?`, action!, "Remy")) : [];
-    if (own.length) await this.takeSeat(ws);
     const spent = mailScope?.offer;
     if (spent) turn.onMailWrite = () => this.mail.wrote(spent, mailScope!.kind);
     const canDispatch = () => !turn.abort.signal.aborted && !turn.uncertain && !run.checks?.size && !run.approval?.withdrawn && !run.approval?.checks.size
@@ -7240,6 +7542,7 @@ export class Home extends DurableObject<Env> {
     if (work) work.close = link.close;
     turn.passportPrivate = passportPrivate;
     turn.tapOnly = tapOnly;
+    turn.forgetByCard = tapOnly || typedCard;
     turn.openApps = apps;
     turn.resumable = task === undefined;
     const progress: RunBudget = { handoff: isHandoff(text), steps: 0, ...approvedBudget };
@@ -7256,6 +7559,7 @@ export class Home extends DurableObject<Env> {
       this.pendingAction = undefined;
       this.pendingRun = undefined;
     }
+    if (own.length) await this.takeSeat(ws);
     const messaging = link.appOnly ? "" : messagingNote(text);
     const run: Run = { id, request: text, ...tag, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, on: new Set(), approvalFor, approval, sendHints: carried?.sendHints, editOf: carried?.editOf, ...(approvedCleanup ? { archive: true } : {}) };
     if (asked && !approval && !this.messageSend(asked)) run.nonSendApproval = true;
@@ -7409,7 +7713,8 @@ export class Home extends DurableObject<Env> {
       home: attachment.home, apps: cloud, signal: turn.abort.signal, canDispatch, approval, receipt: (item) => link.activity?.(item), updated: (item) => this.activity(ws, item),
       status: (step) => link.status({ state: "acting", device: "cloud", step }),
     };
-    turn.local = (action) => this.local(action, here);
+    turn.local = (action) => action.tool === REMY_FORGET
+      ? forgetIn(turn, memory, forgetTarget(action)).then(() => ({ ok: true, text: "Forgotten." })) : this.local(action, here);
     turn.receipted = (action) => this.receipted(action);
     const cleanup: Cleanup | undefined = cloud
       ? { scan: (progress, signal, scope, old) => this.readInbox(attachment.home, progress, signal, scope, cloud, old),
@@ -7438,8 +7743,19 @@ export class Home extends DurableObject<Env> {
         budget.charge(spent, hold, checkedAt, premium);
       },
     };
+    /** Sends the answer as it is written, at most ten times a second, while nothing could still change or hide what it says. */
+    const partial = { text: "", at: 0, timer: undefined as ReturnType<typeof setTimeout> | undefined };
+    const shown = () => !turn.abort.signal.aborted && !turn.private && !turn.location && !turn.unverified && !turn.macProof.write && !turn.uncertain && !turn.openItem && turn.finalText === undefined && ws.readyState < 2;
+    const words = via !== "typed" || !attached(ws).partials || mailScope || passportPrivate ? undefined : (text: string) => {
+      partial.text = unfinished(text);
+      partial.timer ??= setTimeout(() => {
+        partial.timer = undefined;
+        partial.at = Date.now();
+        if (partial.text && shown()) ws.send(JSON.stringify({ type: "reply.partial", id, text: partial.text }));
+      }, Math.max(0, partial.at + PARTIAL_MS - Date.now()));
+    };
     const clientFor = (family: CacheFamily) => keysClient(this.env, attachment.install, model, undefined, callBudget,
-      this.promptCache.for(attachment.install ? attachment.node : undefined, family), { family });
+      this.promptCache.for(attachment.install ? attachment.node : undefined, family), { family, ...(family === "agent" ? { words } : {}) });
     const weatherPlace = turn.location && "lat" in turn.location ? turn.location : undefined;
     const weatherZone = weatherPlace?.tz ?? timeZone;
     const forecast = weatherPlace && WEATHER.test(text) ? this.weather.get(weatherPlace, weatherZone).then(({ forecast }) => forecast) : undefined;
@@ -7461,9 +7777,11 @@ export class Home extends DurableObject<Env> {
     const weather = simple ? undefined : await forecast;
     let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
     turn.learning = learning;
-    turn.forgetAllAsked = Date.now() - ((await this.ctx.storage.get<number>("forgetAllAskedAt")) ?? 0) <= CONFIRM_TTL_MS;
-    const forgetAsked = await this.ctx.storage.get<ForgetTarget & { at: number }>("forgetAsked");
-    if (forgetAsked && Date.now() - forgetAsked.at <= CONFIRM_TTL_MS) turn.forgetAsked = forgetAsked;
+    if (!turn.forgetByCard) {
+      turn.forgetAllAsked = Date.now() - ((await this.ctx.storage.get<number>("forgetAllAskedAt")) ?? 0) <= CONFIRM_TTL_MS;
+      const forgetAsked = await this.ctx.storage.get<ForgetTarget & { at: number }>("forgetAsked");
+      if (forgetAsked && Date.now() - forgetAsked.at <= CONFIRM_TTL_MS) turn.forgetAsked = forgetAsked;
+    }
     const runner = new Runner({
       tracingDisabled: true,
       callModelInputFilter: steering(() => link.stuck?.()),
@@ -7669,6 +7987,7 @@ export class Home extends DurableObject<Env> {
         state = "error";
       }
     } finally {
+      clearTimeout(partial.timer);
       link.close();
       for (const other of away) other.close();
       if (!run.replaced) for (const other of this.ctx.getWebSockets()) if (run.on.has(attached(other).conn ?? "")) other.send(JSON.stringify({ type: "ended", id }));
@@ -7880,6 +8199,7 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "history.deleted", turns: forgotten.turns.map((gone) => gone.id) }));
     }
     if (state === "confirm" && !keepConfirm) {
+      this.noteQuestion(attached(ws).node, confirm);
       const contested = this.waiting(ws);
       if (contested && tapOnly) ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm!.id, outcome: "expired" }));
       this.clearConfirm();
@@ -7896,7 +8216,7 @@ export class Home extends DurableObject<Env> {
       this.pendingConfirm.sent = {
         type: "confirm", id: this.pendingConfirm.id, prompt: confirm.mac ? turn.consent : reply, ...(isReceiptRun(id) ? { run: id } : {}), ...(this.pendingAction ? { app: turn.consentApp ?? reply.split(":")[0] } : {}),
         kind: /_(SEND|REPLY|POST|FORWARD|INVITE|SHARE)(_|$)/.test(nodeTool) ? "send"
-          : /(^|_)(DELETE|TRASH|REMOVE|CANCEL)(_|$)/.test(nodeTool) ? "delete" : /(^|_)PAY(_|$)/.test(nodeTool) ? "pay" : "other",
+          : /(^|_)(DELETE|TRASH|REMOVE|CANCEL|FORGET)(_|$)/.test(nodeTool) ? "delete" : /(^|_)PAY(_|$)/.test(nodeTool) ? "pay" : "other",
         expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS,
         ...(isCleanup(this.pendingAction) && this.pendingAction.arguments.gmailCleanup.breakdown ? { breakdown: this.pendingAction.arguments.gmailCleanup.breakdown } : {}),
         ...(confirm.cloud ? { kind: "other", remote: true, device: "cloud", target: CLOUD_TARGET,

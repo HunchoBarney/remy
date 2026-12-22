@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import { memorySql } from "./sqlite.ts";
-import { MAC_UNCONFIRMED, screenWrite } from "../src/done.ts";
+import { CONTESTED_YES, MAC_UNCONFIRMED, screenWrite } from "../src/done.ts";
+import { TAP_TO_APPROVE } from "../src/app-voice.ts";
 import { runLabel } from "../src/runs.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -11,7 +12,8 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true }
     : next(specifier, context),
 });
-const { CONTESTED_YES, Home } = await import("../src/index.ts");
+const worker = await import("../src/index.ts");
+const { Home } = worker;
 
 /** A home whose model calls hang until their run is stopped, so runs stay going; `sent` is everything the node got. */
 function setup(attachment: Record<string, unknown>, env: Record<string, unknown> = {}) {
@@ -104,6 +106,10 @@ for (const [account, TV, appOnly, expected] of [
     } finally { await done(); }
   });
 }
+
+test("the Worker exports only what the runtime can start: classes, functions and its handler", () => {
+  for (const [name, value] of Object.entries(worker)) assert.ok(typeof value === "function" || (name === "default" && typeof (value as { fetch?: unknown }).fetch === "function"), `${name} stops the Worker from starting`);
+});
 
 test("KAR-556: typed Chat offers Worker tools only, even after hibernation and another socket writing the install's tools", async () => {
   const prompts: any[] = [];
@@ -482,12 +488,179 @@ test("app voice: when a spoken request replaces a card, a typed yes approves nei
     await speak("first");
     await frame({ type: "request", id: "yes", via: "typed", text: "yes" });
     await settle(() => replies(sent).some((item) => item.id === "yes"));
-    assert.equal(replies(sent).find((item) => item.id === "yes").text, CONTESTED_YES);
+    assert.equal(replies(sent).find((item) => item.id === "yes").text, TAP_TO_APPROVE);
     assert.deepEqual(writes, []);
     const card = await speak("second");
     await frame({ type: "confirm.answer", id: card, yes: true, final: true, source: "tap" });
     await settle(() => writes.length > 0);
     assert.deepEqual(writes.map((call) => call.arguments.recipient_email), ["bea@example.test"]);
+  } finally { await done(); }
+});
+
+for (const [first, turns] of [
+  ["a typed request", [["typed", "Email Bea about dinner"]]],
+  ["a spoken request", [["voice", "Email Bea about dinner"]]],
+  ["a spoken no and a spoken request", [["voice", "No, don't send it"], ["voice", "Email Bea about dinner"]]],
+  ["time and a spoken request", [["expire", ""], ["voice", "Email Bea about dinner"]]],
+] as const) {
+  test(`a typed yes approves only the card he was looking at: ${first} came between`, async () => {
+    const dinner = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "bea@example.test", subject: "Dinner", body: "7pm" } };
+    const { ctx, home, ws, sent, settle, done } = scriptedMac((body, n) => /Email Bea/.test(JSON.stringify(body.input.at(-1)))
+      ? toolCall(n, "apps", { action: "run", ...dinner }) : toolCall(n, "confirm_pending", {}));
+    ctx.getWebSockets = () => [ws];
+    Object.assign(ws, { readyState: 1 });
+    const writes: any[] = [];
+    let asked = 0;
+    const ask = async (via: string, text: string, fields: object = {}) => {
+      const id = `ask-${++asked}`;
+      await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id, via, final: true, text, ...fields }));
+      await settle(() => replies(sent).some((item) => item.id === id));
+      return replies(sent).find((item) => item.id === id).text;
+    };
+    try {
+      Object.assign(home, { pendingNode: "n1", pending: "Send lunch?", pendingAction: lunch,
+        pendingConfirm: { id: "lunch", at: Date.now(), sent: { type: "confirm", id: "lunch" } },
+        apps: async () => ({ appOf: async () => ({ name: "Gmail", slug: "gmail" }), activeAccounts: async () => [],
+          run: async (call: unknown) => { writes.push(call); return { ok: true, text: "Sent." }; } }) });
+      await home.webSocketMessage(ws as never, JSON.stringify(talkHello));
+      for (const [via, text] of turns) {
+        if (via === "expire") (home as any).pendingConfirm.at = 0;
+        else await ask(via, text, { card: via === "typed" ? "lunch" : undefined });
+      }
+      const card = (home as any).pendingConfirm.id;
+      assert.notEqual(card, "lunch");
+      assert.match(await ask("typed", "Yes", { card: "lunch" }), /needs a tap/);
+      assert.match(await ask("typed", "Yes", { card: null }), /needs a tap/);
+      assert.deepEqual(writes, []);
+      assert.equal((home as any).pendingConfirm.id, card);
+      await ask("typed", "Yes", { card });
+      assert.deepEqual(writes.map((call) => call.arguments.recipient_email), ["bea@example.test"]);
+    } finally { await done(); }
+  });
+}
+
+for (const [first, between] of [["was replaced", "replaced"], ["expired", "expired"], ["was sent", "yes"], ["was long ago", "old"], ["never was", undefined]] as const) {
+  const sends = between === "old" || !between;
+  test(`0.2.0, which names no card: a typed yes ${sends ? "sends" : "sends nothing, and asks for a tap,"} when an earlier question ${first}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 22) });
+    const to = (name: string) => ({ tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: `${name}@example.test`, subject: "Hi", body: "Hi" } });
+    const { ctx, home, ws, sent, settle, done } = scriptedMac((body, n) => {
+      const last = JSON.stringify(body.input.at(-1));
+      return /Email ada/.test(last) ? toolCall(n, "apps", { action: "run", ...to("ada") })
+        : /Email bea/.test(last) ? toolCall(n, "apps", { action: "run", ...to("bea") }) : /"yes"/.test(last) ? toolCall(n, "confirm_pending", {}) : modelSays("Done.");
+    });
+    ctx.getWebSockets = () => [ws];
+    Object.assign(ws, { readyState: 1 });
+    const writes: string[] = [];
+    let asked = 0;
+    const ask = async (text: string) => {
+      const id = `ask-${++asked}`;
+      await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id, via: "typed", receipt: true, text }));
+      await settle(() => replies(sent).some((item) => item.id === id));
+      return replies(sent).find((item) => item.id === id).text;
+    };
+    try {
+      Object.assign(home, { apps: async () => ({ appOf: async () => ({ name: "Gmail", slug: "gmail" }), activeAccounts: async () => [],
+        run: async (call: any) => { writes.push(call.arguments.recipient_email); return { ok: true, text: "Sent." }; } }) });
+      await home.webSocketMessage(ws as never, JSON.stringify(appHello));
+      if (between) await ask("Email ada");
+      if (between === "yes") await ask("yes");
+      if (between === "expired") t.mock.timers.tick(5.5 * 60_000);
+      if (between === "old") t.mock.timers.tick(11 * 60_000);
+      writes.length = 0;
+      await ask("Email bea");
+      const said = await ask("yes");
+      if (sends) return assert.deepEqual(writes, ["bea@example.test"]);
+      assert.equal(said, TAP_TO_APPROVE);
+      assert.deepEqual(writes, []);
+      await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: (home as any).pendingConfirm.id, yes: true, source: "tap" }));
+      await settle(() => writes.length > 0);
+      assert.deepEqual(writes, ["bea@example.test"]);
+    } finally { await done(); }
+  });
+}
+
+test("a yes on its way for one card never approves the card that takes its place", async () => {
+  const { ctx, home, ws, sent, settle, done } = scriptedMac((_body, n) => n === 1 ? toolCall(n, "confirm_pending", {}) : modelSays("Done."), {}, { CORE: "on" });
+  ctx.getWebSockets = () => [ws];
+  Object.assign(ws, { readyState: 1 });
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  Object.assign(ctx.storage, { transactionSync: (run: () => unknown) => run() });
+  const writes: any[] = [];
+  const seat = Promise.withResolvers<void>();
+  let waiting = false;
+  try {
+    Object.assign(home, { pendingNode: "n1", pending: "Send lunch?", pendingAction: lunch,
+      pendingConfirm: { id: "lunch", at: Date.now(), sent: { type: "confirm", id: "lunch" } },
+      apps: async () => ({ appOf: async () => ({ name: "Gmail", slug: "gmail" }), activeAccounts: async () => [],
+        run: async (call: unknown) => { writes.push(call); return { ok: true, text: "Sent." }; } }) });
+    await frame({ ...appHello, capabilities: ["core.v1"] });
+    (home as any).takeSeat = async () => { waiting = true; await seat.promise; };
+    await frame({ type: "request", id: "yes", via: "typed", text: "Yes", card: "lunch" });
+    await settle(() => waiting);
+    assert.ok(waiting);
+    const other = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "bea@example.test" } };
+    Object.assign(home, { pendingNode: "n1", pending: "Send dinner?", pendingAction: other,
+      pendingConfirm: { id: "dinner", at: Date.now(), sent: { type: "confirm", id: "dinner" } } });
+    seat.resolve();
+    await settle(() => replies(sent).length > 0);
+    assert.deepEqual(writes, [lunch]);
+    assert.equal((home as any).pendingAction, other);
+    assert.equal((home as any).pendingConfirm.id, "dinner");
+  } finally { seat.resolve(); await done(); }
+});
+
+test("forgetting waits on a card, so a yes forgets only what he was looking at, and only where he was asked", async () => {
+  let args: object = {};
+  const { ctx, home, ws, sent, settle, done } = scriptedMac((body, n) => /"Yes"/.test(JSON.stringify(body.input.at(-1))) ? toolCall(n, "confirm_pending", {})
+    : /forget/i.test(JSON.stringify(body.input.at(-1))) ? toolCall(n, "forget", { ...args, final: true }) : modelSays("Okay."));
+  ctx.getWebSockets = () => [ws];
+  Object.assign(ws, { readyState: 1 });
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  let asked = 0;
+  const ask = async (via: string, text: string, fields: object = {}) => {
+    const id = `ask-${++asked}`;
+    await frame({ type: "request", id, via, final: true, text, ...fields });
+    await settle(() => replies(sent).some((item) => item.id === id));
+    return replies(sent).find((item) => item.id === id).text;
+  };
+  const card = () => (home as any).pendingConfirm?.id;
+  try {
+    await frame(talkHello);
+    const memory = (home as any).memoryFor("owner");
+    const color = await memory.remember("His favorite color is green.", "preference");
+    const flower = await memory.remember("His favorite flower is a tulip.", "preference");
+    const kept = async () => (await memory.recall("", 10)).map((fact: any) => fact.id).sort();
+    const both = await kept();
+    args = { ids: [color.id] };
+    assert.match(await ask("voice", "Forget my favorite color"), /green/);
+    const first = card();
+    assert.match(await ask("voice", "Yes, forget it"), /green/, "asks again rather than forgetting");
+    args = { ids: [flower.id] };
+    await ask("typed", "Forget my favorite flower", { card: null });
+    assert.match(await ask("typed", "Yes", { card: first }), /needs a tap/);
+    assert.match(await ask("voice", "Yes"), /needs a tap/);
+    await frame({ type: "confirm.answer", id: first, yes: true, source: "tap" });
+    assert.deepEqual(await kept(), both);
+    assert.equal(sent.findLast((item) => item.type === "confirm").kind, "delete");
+    await ask("typed", "Yes", { card: card() });
+    assert.deepEqual(await kept(), [color.id]);
+    args = { all: true };
+    await ask("voice", "Forget everything");
+    ws.serializeAttachment({ ...ws.deserializeAttachment(), node: "n2" });
+    await ask("typed", "Yes, forget everything", { card: null });
+    assert.deepEqual(await kept(), [color.id], "asked on another device");
+    ws.serializeAttachment({ ...ws.deserializeAttachment(), node: "n1" });
+    await (home as any).ctx.storage.put("forgetAsked", { ids: [color.id], at: Date.now() });
+    args = { ids: [color.id] };
+    for (const [via, fields] of [["voice", {}], ["typed", { card: null }], ["typed", {}]] as const) await ask(via, "Yes, forget it", fields);
+    assert.deepEqual(await kept(), [color.id], "a hands-free Mac was asked, not this one");
+    args = { all: true };
+    await ask("voice", "Forget everything");
+    await frame({ type: "confirm.answer", id: card(), yes: true, source: "tap" });
+    await settle();
+    assert.deepEqual(await kept(), []);
+    assert.ok(sent.some((item) => item.type === "history.deleted"));
   } finally { await done(); }
 });
 
@@ -520,21 +693,6 @@ test("app voice can turn a card down", async () => {
     await settle(() => replies(sent).length > 0);
     assert.equal(sent.find((item) => item.type === "confirm.cleared")?.outcome, "no");
     assert.equal((home as any).pendingConfirm, undefined);
-  } finally { await done(); }
-});
-
-test("app voice never forgets from a spoken yes", async () => {
-  const { home, ws, sent, settle, done } = scriptedMac((_body, n) => toolCall(n, "forget", { all: true, final: true }));
-  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
-  try {
-    await frame(talkHello);
-    for (const [id, text] of [["ask", "Forget everything"], ["yes", "Yes, forget everything"]]) {
-      await frame({ type: "request", id, via: "voice", final: true, text });
-      await settle(() => replies(sent).some((item) => item.id === id));
-    }
-    assert.match(replies(sent).find((item) => item.id === "ask").text, /In Chat, type "yes, forget everything"/);
-    assert.match(replies(sent).find((item) => item.id === "yes").text, /won't forget anything from a spoken yes/);
-    assert.ok(!sent.some((item) => item.type === "history.deleted"));
   } finally { await done(); }
 });
 
@@ -4286,4 +4444,126 @@ test("app voice with Chat's own Mac tools: a spoken request that replaces a Mac 
     await fixture.settle(() => calls(fixture.sent).some(({ args }) => args.approval));
     assert.deepEqual(calls(fixture.sent).filter(({ args }) => args.approval).map(({ args }) => args.approval), ["token-2"]);
   } finally { await fixture.done(); }
+});
+
+for (const [name, tool, args, call] of [
+  ["Mail", "mail", { action: "send", draft_id: 7 }, "mail_send"],
+  ["Calendar", "calendar", { action: "delete", id: "e1" }, "delete_event"],
+  ["Messages", "messages", { action: "read", chat: "Sam" }, "messages_read"],
+] as const) {
+  test(`app voice with Chat's own Mac tools: a ${name} card waits through a spoken yes and a typed yes for another card, and a tap runs its step once`, async () => {
+    const fixture = scriptedMac((_, n) => n === 1 ? toolCall(n, tool, args) : modelSays("Okay."));
+    answerCalls(fixture, ({ args }) => args.approval === "token-1" ? { ok: true, text: "Done." }
+      : { ok: false, consent: "Go ahead?", consent_token: "token-1", consent_tier: "tap" });
+    const frame = (message: object) => fixture.home.webSocketMessage(fixture.ws as never, JSON.stringify(message));
+    const ask = async (id: string, fields: object) => {
+      await frame({ type: "request", id, ...fields });
+      await fixture.settle(() => replies(fixture.sent).some((reply) => reply.id === id));
+      return replies(fixture.sent).find((reply) => reply.id === id);
+    };
+    try {
+      await frame({ ...toolsHello, capabilities: [...toolsHello.capabilities, "app-only.voice.v1"] });
+      assert.equal((await ask("ask", { via: "typed", card: null, text: "Do that for Sam" })).state, "confirm");
+      const card = fixture.sent.find((message) => message.type === "confirm");
+      for (const [id, fields] of [
+        ["spoken", { via: "voice", final: true, text: "Yes" }],
+        ["another", { via: "typed", card: "lunch", text: "Yes" }],
+        ["none", { via: "typed", card: null, text: "Yes" }],
+        ["own", { via: "typed", card: card.id, text: "Yes" }],
+      ] as const) await ask(id, fields);
+      assert.deepEqual(calls(fixture.sent).map(({ tool, args }) => [tool, args.approval]), [[call, undefined]], "only the first ask reached the Mac");
+      assert.equal((fixture.home as any).pendingConfirm.id, card.id);
+      assert.deepEqual(fixture.sent.filter((message) => message.type === "confirm.cleared"), []);
+      for (const request of ["home-tap", "home-again"]) await frame({ type: "confirm.answer", id: card.id, yes: true, request });
+      await fixture.settle(() => replies(fixture.sent).some((reply) => reply.id === "home-tap"));
+      await fixture.settle();
+      assert.deepEqual(calls(fixture.sent).slice(1).map(({ tool, args }) => [tool, args.approval]), [[call, "token-1"]], "one tap, one step");
+    } finally { await fixture.done(); }
+  });
+}
+
+const streamed = (events: [type: string, rest: object, wait?: number][]) => new Response(new ReadableStream({
+  async start(out) {
+    for (const [type, rest, wait] of events) {
+      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+      out.enqueue(new TextEncoder().encode(`event: ${type}\ndata: ${JSON.stringify({ type, ...rest })}\n\n`));
+    }
+    out.close();
+  },
+}), { headers: { "content-type": "text/event-stream" } });
+const whole = (n: number, output: object) => ({ id: `response-${n}`, object: "response", status: "completed", output: [output], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } });
+const delta = (text: string) => ["response.output_text.delta", { delta: text }] as [string, object];
+const typing = { ...appHello, capabilities: ["reply.partial.v1"] };
+const partials = (sent: any[]) => sent.filter((message) => message.type === "reply.partial");
+
+test("a typed answer's words go to the window that asked as they are written, around tool use, and its turn replaces them", async () => {
+  const bodies: any[] = [];
+  const { home, ws, ctx, sent, say, settle, done } = setup({ node: "n1", cancels: true, kind: "mac" }, { KEYS: { fetch: async (request: Request) => {
+    const body: any = await request.json();
+    bodies.push(body);
+    const n = bodies.length;
+    const answer = "**Two** things:\n\n- Lunch ([site](https://example.com))\n- Call";
+    if (!body.stream) return Response.json(whole(n, modelSays(answer)));
+    if (n === 1) return streamed([["response.output_item.added", { item: { type: "message" } }], delta("Let me look."),
+      ["response.completed", { response: whole(n, toolCall(n, "recall", { query: "tomorrow" })) }, 150]]);
+    return streamed([["response.output_item.added", { item: { type: "message" } }], delta("**Two** things:\n\n- Lunch ([si"),
+      [...delta("te](https://example.com))\n- Ca"), 150], [...delta("ll"), 150], ["response.completed", { response: whole(n, modelSays(answer)) }, 150]]);
+  } } });
+  const others: any[] = [];
+  const other = { ...ws, send: (message: string) => { others.push(JSON.parse(message)); } };
+  try {
+    ctx.getWebSockets = () => [ws, other];
+    Object.assign(ws, { readyState: 1 });
+    await home.webSocketMessage(ws as never, JSON.stringify(typing));
+    await say("asked", "What matters tomorrow?", "typed");
+    await settle(() => replies(sent).length > 0);
+    assert.deepEqual(partials(sent).map(({ id, text }) => [id, text]), [
+      ["asked", "Let me look."], ["asked", "**Two** things:\n\n- Lunch"], ["asked", "**Two** things:\n\n- Lunch\n- Ca"], ["asked", "**Two** things:\n\n- Lunch\n- Call"],
+    ]);
+    const turn = sent.findIndex((message) => message.turn?.who === "remy");
+    assert.equal(sent[turn].turn.markdown, "**Two** things:\n\n- Lunch\n- Call");
+    assert.ok(sent.findLastIndex((message) => message.type === "reply.partial") < turn);
+    assert.deepEqual(partials(others), []);
+
+    await home.webSocketMessage(ws as never, JSON.stringify(appHello));
+    const before = partials(sent).length;
+    await say("older", "What matters tomorrow?", "typed");
+    await settle(() => replies(sent).length > 1);
+    assert.deepEqual([bodies.at(-1).stream, partials(sent).length, replies(sent).length], [undefined, before, 2], "a window that never asked for them");
+  } finally { await done(); }
+});
+
+test("Stop ends the words at once, a cut-off answer is never passed off as whole, and a jarvis-keys that can't stream still answers", async () => {
+  let reply: (body: any) => Response = () => streamed([delta("One"), [...delta(" two"), 250], [...delta(" three"), 250], ["response.completed", { response: whole(1, modelSays("One two three")) }]]);
+  const bodies: any[] = [];
+  const { home, ws, sent, say, settle, done } = setup({ node: "n1", cancels: true, kind: "mac" }, { KEYS: { fetch: async (request: Request) => {
+    const body: any = await request.json();
+    bodies.push(body);
+    return reply(body);
+  } } });
+  try {
+    Object.assign(ws, { readyState: 1 });
+    await home.webSocketMessage(ws as never, JSON.stringify(typing));
+    await say("stopped", "Count to three", "typed");
+    await settle(() => partials(sent).length > 0);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "stop", run: "stopped" }));
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.deepEqual(partials(sent).map(({ text }) => text), ["One"]);
+    assert.match(replies(sent)[0].text, /stopped/);
+
+    reply = () => streamed([delta("Half an ans")]);
+    await say("cut", "Tell me more", "typed");
+    await settle(() => replies(sent).length > 1);
+    assert.equal(replies(sent)[1].state, "error");
+    assert.doesNotMatch(replies(sent)[1].text, /Half/);
+
+    bodies.length = 0;
+    reply = (body) => body.stream ? Response.json({ error: { code: "field_not_allowed" } }, { status: 400 }) : Response.json(whole(3, modelSays("Hello.")));
+    await say("old-keys", "Say hello", "typed");
+    await settle(() => replies(sent).length > 2);
+    await say("again", "Say hello again", "typed");
+    await settle(() => replies(sent).length > 3);
+    assert.deepEqual(replies(sent).slice(2).map(({ text }) => text), ["Hello.", "Hello."]);
+    assert.deepEqual(bodies.map(({ stream }) => stream), [true, undefined, undefined]);
+  } finally { await done(); }
 });

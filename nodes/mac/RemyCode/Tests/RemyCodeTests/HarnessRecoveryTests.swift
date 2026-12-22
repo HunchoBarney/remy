@@ -1,0 +1,454 @@
+import Foundation
+import Testing
+@testable import RemyCode
+
+@Test func everythingComesBackAfterAnAppRestart() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let first = try trial.sessions()
+    let folder = try await trial.ready(first)
+    let done = try await trial.start(first, folder, "Fix the synthetic cart")
+    trial.world.say(done.thread, "assistant", "Fixed it")
+    trial.world.helper.finish(done.thread)
+    try await first.until { $0.thread(done.id)?.status == .completed }
+    let cut = try await trial.start(first, folder, "Synthetic refactor")
+    trial.world.interruptAll()
+    #expect(await first.close())
+
+    let saved = try String(contentsOf: trial.directory.appending(path: trial.account.uuidString).appending(path: "harness.json"), encoding: .utf8)
+    #expect(!saved.lowercased().contains("synthetic"), "titles and prompts stay with the helper")
+    let again = try trial.sessions()
+    let before = await again.snapshot
+    #expect(before.folders.map(\.id) == [folder] && Set(before.threads.map(\.id)) == [done.id, cut.id])
+    #expect(before.threads.allSatisfy { !$0.status.active }, "nothing is claimed to run before the helper says so")
+    try await again.run(["type": "wake"])
+    let state = await again.snapshot
+    #expect(state.codex == .ready && state.codexAccount == "Plus" && state.models?.first?.id == "gpt-5.5" && state.github.login == "sam")
+    #expect(state.threads.map(\.id) == [done.id, cut.id], "the same tasks under the same ids, once each")
+    #expect(state.threads.map(\.title) == ["Fix the synthetic cart", "Synthetic refactor"])
+    #expect(state.threads.map(\.status) == [.completed, .interrupted])
+    try await again.run(["type": "open", "threadId": done.id])
+    #expect(await again.snapshot.thread(done.id)?.steps.map(\.text) == ["Fix the synthetic cart", "Fixed it"])
+    try await again.run(["type": "send", "folderId": folder, "threadId": done.id, "text": "And docs"])
+    try await again.until { $0.thread(done.id)?.status == .running }
+    let resumed = try #require(trial.world.calls("turn.start").last)
+    #expect(resumed["threadId"] as? String == done.thread && resumed["workspace"] == nil)
+    #expect(await again.close())
+}
+
+@Test func aHelperThatDiesMidTaskComesBackWithoutLosingOrDoublingATask() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let cut = try await trial.start(sessions, folder, "Fix the cart")
+    let kept = try await trial.start(sessions, folder, "Add a test")
+    trial.world.say(cut.thread, "assistant", "Halfway")
+    trial.world.helper.crash()
+    // T3 picked one of them up again on its own.
+    trial.world.record(kept.thread, ["status": "running", "turnId": "resumed"])
+    try await sessions.until { $0.thread(cut.id)?.status == .interrupted && $0.thread(kept.id)?.turnId == "resumed" }
+    #expect(await sessions.snapshot.threads.map(\.id) == [cut.id, kept.id])
+    #expect(await sessions.snapshot.thread(cut.id)?.error?.contains("Send a message to continue") == true)
+    try await sessions.until { $0.thread(cut.id)?.steps.last?.text == "Halfway" }
+    trial.world.helper.event("turn.delta", ["turnId": "resumed", "text": "Going on"])
+    try await sessions.until { $0.thread(kept.id)?.steps.last?.text == "Going on" }
+    #expect(trial.world.spawned.count == 2 && trial.world.calls("turn.start").count == 2, "no task was started again")
+    #expect(await sessions.close())
+}
+
+@Test(arguments: [true, false])
+func aStartWhoseReplyWasLostIsRepeatedOnceUnderTheSameCommand(happened: Bool) async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    trial.world.helper.on("turn.start") { [world = trial.world] helper, _, params in
+        if happened {
+            let reply: Fields = ["turnId": "turn-x", "threadId": "t3-x"]
+            world.record("t3-x", ["status": "running", "turnId": "turn-x", "title": "Fix the cart"])
+            world.remember(params["commandId"] as! String, reply)
+        }
+        helper.crash()
+    }
+    let id = try #require(try await sessions.run(["type": "send", "folderId": folder, "text": "Fix the cart"]).threads.first?.id)
+    try await eventually { trial.world.calls("turn.start").count == 2 }
+    let commands = trial.world.calls("turn.start").compactMap { $0["commandId"] as? String }
+    #expect(commands[0] == commands[1])
+    try await sessions.until { $0.threads.count == 1 && $0.threads[0].id == id && $0.threads[0].status != .starting }
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(await sessions.snapshot.threads.map(\.id) == [id], "one task, under the id the page already has")
+    #expect(await sessions.lives[id]?.thread != nil)
+    #expect(await sessions.close())
+}
+
+@Test func aStartThatNeverAnswersEndsUnconfirmedAndLeavesOthersAlone() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions(callLimit: .milliseconds(200))
+    let folder = try await trial.ready(sessions)
+    let other = try await trial.start(sessions, folder, "Add a test")
+    trial.world.helper.on("turn.start") { _, _, _ in }
+    let id = try #require(try await sessions.run(["type": "send", "folderId": folder, "text": "Silent"]).threads.last?.id)
+    try await sessions.until { $0.thread(id)?.status == .failed }
+    #expect(await sessions.snapshot.thread(id)?.error == CodeError.unconfirmed.localizedDescription)
+    #expect(await sessions.snapshot.thread(other.id)?.status == .running)
+    #expect(await sessions.close())
+}
+
+@Test func anIdleExitKeepsEverythingAndTheNextNeedStartsAHelper() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Fix the cart")
+    trial.world.helper.finish(task.thread)
+    try await sessions.until { $0.thread(task.id)?.status == .completed }
+    trial.world.helper.exitIdle()
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(trial.world.spawned.count == 1, "nothing restarts an idle helper by itself")
+    #expect(await sessions.snapshot.thread(task.id)?.status == .completed)
+    try await sessions.run(["type": "changes", "threadId": task.id])
+    #expect(trial.world.spawned.count == 2)
+    #expect(trial.world.calls("project.open").count == 2, "each new helper is told the saved projects")
+    #expect(await sessions.close())
+}
+
+@Test func aHelperThatKeepsDyingStopsBeingRestarted() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let broken = Broken()
+    let sessions = try trial.sessions { helper in
+        if broken.on { helper.on("thread.list") { helper, _, _ in helper.crash() } }
+    }
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Fix the cart")
+    broken.on = true
+    trial.world.helper.crash()
+    try await sessions.until { $0.thread(task.id)?.status == .interrupted }
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(trial.world.spawned.count <= 4)
+    #expect(await sessions.snapshot.threads.map(\.id) == [task.id])
+    #expect(await sessions.close())
+}
+
+private final class Broken: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var on: Bool {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
+@Test func aHelperWithoutTheHarnessSaysSo() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions { $0.features = [] }
+    await #expect(throws: CodeRefusal.self) { try await trial.ready(sessions) }
+    #expect(trial.world.calls("project.open").isEmpty)
+    #expect(await sessions.close())
+}
+
+// MARK: projects
+
+@Test func aProjectIsItsRepositoryWhateverBranchOrFolderItWasChosenBy() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let inside = try trial.folder("shop/src")
+    trial.world.add(project: inside.path, id: "p1", root: trial.project.path)
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    trial.world.add(project: trial.project.path, id: "p1", branch: "feature")
+    try await sessions.run(["type": "wake"])
+    #expect(await sessions.snapshot.folders.map(\.branch) == ["feature"])
+    #expect(try await trial.ready(sessions) == folder)
+    #expect(await sessions.snapshot.folders.count == 1)
+    #expect(await sessions.close())
+    let other = try trial.sessions(pick: inside)
+    #expect(try await other.run(["type": "chooseFolder"]).folders.map(\.id) == [folder], "a folder inside it is the same project")
+    trial.world.add(project: trial.project.path, id: "p1", branch: nil)
+    try await other.run(["type": "wake"])
+    #expect(await other.snapshot.folders.first?.branch == "abcdef01", "a detached checkout still opens")
+    #expect(await other.close())
+}
+
+@Test func aFolderThatCannotOpenStaysWithItsReasonAndOffersWhatItHolds() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let holder = try trial.folder("code")
+    trial.world.refuse(holder.path, ["reason": "notRepository", "detail": "This folder isn’t a Git project.", "repositories": [trial.project.path]])
+    let sessions = try trial.sessions(pick: holder)
+    let refused = try #require(try await sessions.run(["type": "chooseFolder"]).folders.first)
+    #expect(refused.problem == .init(reason: "notRepository", detail: "This folder isn’t a Git project.", repositories: [trial.project.path]))
+    await #expect(throws: CodeRefusal("This folder isn’t a Git project.")) { try await sessions.run(["type": "send", "folderId": refused.id, "text": "x"]) }
+    await #expect(throws: CodeError.stale) { try await sessions.run(["type": "openRepository", "folderId": refused.id, "path": "/etc"]) }
+    #expect(trial.world.calls("project.open").allSatisfy { $0["path"] as? String == holder.path }, "a path the helper didn't name is never opened")
+    try await sessions.run(["type": "openRepository", "folderId": refused.id, "path": trial.project.path])
+    #expect(await sessions.snapshot.folders.map(\.name) == ["shop"])
+    #expect(await sessions.close())
+}
+
+@Test func setupCommandsBranchesAndTakingAProjectOffTheListAndBack() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    #expect(await sessions.snapshot.folders.first?.setup?.suggestedTest == "npm test")
+    try await sessions.run(["type": "saveSetup", "folderId": folder, "install": "npm ci", "test": "npm test"])
+    try await sessions.run(["type": "saveSetup", "folderId": folder, "install": "npm ci"])
+    let sent = trial.world.calls("project.setup.set")
+    #expect(sent[1]["install"] as? String == "npm ci" && sent[1]["test"] is NSNull, "a command taken out of the form is cleared, so it can't run again")
+    try await sessions.run(["type": "branches", "folderId": folder])
+    #expect(await sessions.snapshot.folders.first?.branches?.map(\.name) == ["main"])
+    let task = try await trial.start(sessions, folder, "Task")
+    await #expect(throws: CodeRefusal.self) { try await sessions.run(["type": "removeFolder", "folderId": folder]) }
+    trial.world.helper.finish(task.thread)
+    try await sessions.until { $0.thread(task.id)?.status == .completed }
+    try await sessions.run(["type": "removeFolder", "folderId": folder])
+    #expect(await sessions.snapshot.folders.isEmpty)
+    #expect(await sessions.snapshot.threads.isEmpty)
+    #expect(try await trial.ready(sessions) == folder)
+    #expect(await sessions.snapshot.threads.map(\.id) == [task.id])
+    #expect(await sessions.close())
+}
+
+private func git(_ directory: URL, _ arguments: [String]) throws {
+    let git = Process()
+    git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+    git.environment = ["HOME": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
+    git.arguments = ["-C", directory.path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"] + arguments
+    git.standardOutput = FileHandle.nullDevice
+    git.standardError = FileHandle.nullDevice
+    try git.run()
+    git.waitUntilExit()
+    try #require(git.terminationStatus == 0)
+}
+
+@Test func oldProjectsAndPrivateCopiesMoveOverReadOnlyAndUntouched() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    try git(trial.project, ["init", "--template=", "-b", "main"])
+    try git(trial.project, ["commit", "--allow-empty", "-m", "Baseline"])
+    var old = try SessionStore(directory: trial.directory, account: trial.account)
+    let main = try ProjectFolder.pick(trial.project)
+    let copy = try Workspace.create(for: main, in: old.copies)
+    try old.add(main)
+    let folder = try #require(old.folders.first?.id)
+    try old.save(.init(id: "old-task", folderId: folder, workspace: copy, providerId: "old-thread", status: .completed, turnId: "t"))
+    try git(trial.project, ["checkout", "-b", "feature"])
+    // Before, the same project on another branch was saved a second time.
+    try old.add(try ProjectFolder.pick(trial.project))
+    #expect(old.folders.count == 2)
+    try git(trial.project, ["checkout", "main"])
+    let index = old.copies.deletingLastPathComponent().appending(path: "sessions.json")
+    let untouched = try Data(contentsOf: index)
+    try Data("change\n".utf8).write(to: copy.root.appending(path: "cart.txt"))
+    trial.world.say("old-thread", "user", "Old question")
+
+    let sessions = try trial.sessions()
+    #expect(await sessions.snapshot.folders.map(\.id) == [folder], "one repository, one project")
+    try await sessions.run(["type": "wake"])
+    let task = try #require(await sessions.snapshot.thread("old-task"))
+    #expect(task.folderId == folder && task.readOnly == true)
+    try await sessions.run(["type": "open", "threadId": "old-task"])
+    #expect(await sessions.snapshot.thread("old-task")?.steps.map(\.text) == ["Old question"])
+    try await sessions.run(["type": "review", "threadId": "old-task"])
+    #expect(await sessions.snapshot.thread("old-task")?.diff?.contains("+change") == true)
+    for command: Fields in [["type": "send", "folderId": folder, "threadId": "old-task", "text": "More"], ["type": "forget", "threadId": "old-task"],
+                            ["type": "message", "threadId": "old-task", "text": "More", "delivery": "queue"], ["type": "removeWorkspace", "threadId": "old-task", "discard": true]] {
+        let refused = try request(command, revision: 0, turnId: "t")
+        await #expect(throws: CodeRefusal.self) { try await sessions.perform(refused) }
+    }
+    #expect(try Data(contentsOf: index) == untouched)
+    #expect(FileManager.default.fileExists(atPath: copy.root.path))
+    #expect(await sessions.close())
+}
+
+// MARK: GitHub
+
+@Test func theGitHubTokenOnlyPassesThrough() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Task")
+    for _ in 0..<5 { trial.world.helper.event("github.needed", ["host": "github.com", "repository": "acme/shop", "reason": "expiring", "needs": ["workflows"]]) }
+    try await eventually { !trial.world.calls("github.token").isEmpty }
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(trial.github.requests.count == 1 && trial.github.requests[0].needs == [.workflows], "askers meanwhile share one fetch")
+    #expect(trial.world.calls("github.token").first?["token"] as? String == FakeGitHub.secret)
+    let shown = String(decoding: try await sessions.snapshot.payload(since: nil), as: UTF8.self)
+    let token = try trial.github.result.get()
+    #expect(!shown.contains(FakeGitHub.secret) && !"\(token) \(String(reflecting: token))".contains(FakeGitHub.secret))
+    var dumped = ""
+    dump(token, to: &dumped)
+    #expect(!dumped.contains(FakeGitHub.secret))
+    let files = FileManager.default.enumerator(at: trial.directory, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
+    #expect(files.contains { $0.lastPathComponent == "harness.json" })
+    for file in files { #expect((try? String(contentsOf: file, encoding: .utf8))?.contains(FakeGitHub.secret) != true) }
+
+    trial.github.sink.yield(.changed(repository: "acme/shop", number: 7, head: "abc"))
+    try await eventually { trial.world.calls("github.changed").last?["number"] as? Int == 7 }
+    trial.github.sink.yield(.reconnected)
+    try await eventually { trial.world.calls("github.changed").count == 3 }
+    #expect(trial.world.calls("github.changed").last?["number"] == nil)
+    trial.github.sink.yield(.account(GitHubAccount(state: .signedOut)))
+    try await eventually { trial.world.calls("github.token").last?["token"] is NSNull }
+    #expect(await sessions.snapshot.github.state == .signedOut)
+    #expect(await sessions.snapshot.thread(task.id)?.status == .running)
+    #expect(await sessions.close())
+}
+
+@Test func aTokenForAnotherPlaceOrNoneIsRefusedInPlainWords() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Task")
+    trial.world.helper.event("github.needed", ["host": "github.example", "repository": "acme/shop", "reason": "missing"])
+    try await eventually { trial.world.calls("github.token").count == 1 }
+    #expect(trial.world.calls("github.token")[0]["token"] is NSNull, "a token for github.com never goes to another host")
+    trial.github.result = .failure(GitHubTokenRefusal(error: "notInstalled", detail: "Remy can’t reach acme/shop on GitHub yet."))
+    await #expect(throws: CodeRefusal("Remy can’t reach acme/shop on GitHub yet.")) { try await sessions.run(["type": "push", "threadId": task.id]) }
+    #expect(trial.world.calls("github.token").last?["error"] as? String == "notInstalled")
+    #expect(await sessions.snapshot.thread(task.id)?.busy == nil)
+    #expect(await sessions.close())
+}
+
+@Test func aTokenAskedForBeforeSigningOutNeverStaysAfterIt() async throws {
+    for late in [false, true] {
+        let trial = try HarnessTrial()
+        defer { trial.remove() }
+        let sessions = try trial.sessions()
+        _ = try await trial.ready(sessions)
+        let helper = trial.world.helper
+        trial.github.delay = .milliseconds(late ? 0 : 200)
+        // Signed out while the Brain is asked, or while the helper is taking the token.
+        if late {
+            helper.on("github.token") { helper, id, params in
+                helper.answer(id, "github.token", params, after: params["token"] is String ? 0.2 : 0)
+            }
+        }
+        helper.event("github.needed", ["host": "github.com", "repository": "acme/shop", "reason": "missing"])
+        try await eventually { late ? helper.calls("github.token").count == 1 : trial.github.requests.count == 1 }
+        trial.github.sink.yield(.account(GitHubAccount(state: .signedOut)))
+        try await eventually { helper.calls("github.token").last?["token"] is NSNull }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(helper.calls("github.token").last?["token"] is NSNull, "the helper's last word on it is that there is none")
+        if !late { #expect(helper.calls("github.token").allSatisfy { $0["token"] is NSNull }, "it never even sees the token") }
+        #expect(await sessions.close())
+    }
+}
+
+@Test func noMessageStartsATurnWhileChatGPTIsBeingDisconnected() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Task")
+    trial.world.helper.finish(task.thread)
+    try await sessions.until { $0.thread(task.id)?.status == .completed }
+    trial.world.helper.on("auth.disconnect") { _, _, _ in }
+    let leaving = Task { _ = try? await sessions.run(["type": "disconnect"]) }
+    try await eventually { trial.world.calls("auth.disconnect").count == 1 }
+    await #expect(throws: CodeRefusal.self) { try await sessions.run(["type": "message", "threadId": task.id, "text": "More", "delivery": "queue"]) }
+    #expect(trial.world.calls("turn.message").isEmpty)
+    #expect(await sessions.close())
+    leaving.cancel()
+}
+
+@Test func olderMessagesLandInTheirOwnTaskWhenAnotherGoesAwayMeanwhile() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let gone = try await trial.start(sessions, folder, "Going away")
+    trial.world.helper.finish(gone.thread)
+    let task = try await trial.start(sessions, folder, "Long one")
+    for n in 0..<150 { trial.world.say(task.thread, "step", "line \(n)") }
+    trial.world.helper.finish(task.thread)
+    try await sessions.until { $0.threads.allSatisfy { $0.status == .completed } }
+    trial.world.helper.on("thread.read") { helper, id, params in helper.answer(id, "thread.read", params, after: 0.1) }
+    let reading = Task { try await sessions.run(["type": "older", "threadId": task.id]) }
+    try await eventually { trial.world.calls("thread.read").count == 1 }
+    try await sessions.run(["type": "forget", "threadId": gone.id])
+    let state = try await reading.value
+    #expect(state.threads.map(\.id) == [task.id])
+    #expect(state.thread(task.id)?.steps.first?.text == "Long one" && state.thread(task.id)?.steps.last?.text == "line 149")
+    #expect(await sessions.close())
+}
+
+// MARK: turns that overlap
+
+@Test func openingARunningTaskKeepsItsPastAndWhatIsStreaming() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "First")
+    trial.world.say(task.thread, "assistant", "First done")
+    trial.world.helper.finish(task.thread)
+    try await sessions.until { $0.thread(task.id)?.status == .completed }
+    trial.world.helper.exitIdle()
+    let again = try trial.sessions()
+    try await again.run(["type": "wake"])
+    try await again.run(["type": "open", "threadId": task.id])
+    let turn = await again.snapshot.thread(task.id)?.turnId
+    try await again.run(["type": "send", "folderId": folder, "threadId": task.id, "text": "Second"], turnId: turn)
+    try await again.until { $0.thread(task.id)?.status == .running }
+    trial.world.helper.event("turn.delta", ["turnId": trial.world.list[0]["turnId"]!, "text": "Second is going"])
+    try await again.until { $0.thread(task.id)?.steps.last?.text == "Second is going" }
+    try await again.run(["type": "open", "threadId": task.id])
+    #expect(await again.snapshot.thread(task.id)?.steps.map(\.text) == ["First", "First done", "Second", "Second is going"])
+    #expect(await again.close())
+    #expect(await sessions.close())
+}
+
+@Test func aLateWordFromAnEndedTurnRevivesNothingAndANewTurnTakesOver() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Task")
+    let helper = trial.world.helper
+    let first = try #require(trial.world.list[0]["turnId"] as? String)
+    helper.finish(task.thread)
+    helper.event("turn.thread", ["turnId": first, "threadId": task.thread])
+    helper.event("turn.delta", ["turnId": first, "text": "late"])
+    helper.event("changes.updated", ["threadId": task.thread, "files": 1, "additions": 1, "deletions": 0])
+    try await sessions.until { $0.thread(task.id)?.size != nil }
+    #expect(await sessions.snapshot.thread(task.id)?.status == .completed)
+    #expect(await sessions.snapshot.thread(task.id)?.steps.map(\.text) == ["Task"])
+    // The end of a turn went missing: the next one's work says it is over.
+    for turn in ["a", "b"] {
+        helper.event("turn.thread", ["turnId": turn, "threadId": task.thread])
+        helper.event("turn.step", ["turnId": turn, "text": "Work \(turn)"])
+    }
+    try await sessions.until { $0.thread(task.id)?.steps.last?.text == "Work b" }
+    helper.event("turn.finished", ["turnId": "b", "outcome": "completed"])
+    try await sessions.until { $0.thread(task.id)?.status == .completed }
+    #expect(await sessions.close())
+}
+
+@Test func aHelperThatDiesEachTimeATaskResumesIsNotStartedForever() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let broken = Broken()
+    let sessions = try trial.sessions { helper in
+        guard broken.on else { return }
+        helper.on("thread.list") { [world = trial.world] helper, id, params in
+            for record in world.list { world.record(record["threadId"] as! String, ["status": "running"]) }
+            helper.answer(id, "thread.list", params)
+        }
+        helper.on("github.changed") { helper, _, _ in helper.crash() }
+    }
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Task")
+    broken.on = true
+    trial.world.helper.crash()
+    try await sessions.until { $0.thread(task.id)?.status == .interrupted }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(trial.world.spawned.count == 4, "three tries after the first helper, then it waits for the person")
+    #expect(await sessions.close())
+}

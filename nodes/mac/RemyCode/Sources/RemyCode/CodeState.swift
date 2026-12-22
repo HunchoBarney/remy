@@ -32,7 +32,7 @@ public struct CodeThread: Encodable, Sendable {
     public enum Status: String, Codable, Sendable {
         case starting, running, waiting, stopping, interrupted, completed, failed
 
-        var active: Bool {
+        public var active: Bool {
             switch self {
             case .starting, .running, .waiting, .stopping: true
             default: false

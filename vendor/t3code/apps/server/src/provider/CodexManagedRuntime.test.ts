@@ -252,6 +252,23 @@ it.live.each([
           assert.strictEqual(ambient.CODEX_HOME, "/user/.codex");
         }).pipe(Effect.scoped);
         assert.strictEqual(leases, 0);
+        // The browser ends on a page of its own, with no link to a web app Remy does not serve.
+        yield* runtime.auth.controller.start("owner", Effect.void, "chatgpt");
+        const waiting = yield* runtime.auth.controller.subscribe("owner").pipe(
+          Stream.filter((state) => state.authorizationUrl !== null),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+        const authorize = new URL(waiting.authorizationUrl!).searchParams;
+        const callback = new URL(authorize.get("redirect_uri")!);
+        callback.searchParams.set("state", authorize.get("state")!);
+        callback.searchParams.set("error", "access_denied");
+        const page = yield* Effect.promise(() =>
+          fetch(callback).then((response) => response.text()),
+        );
+        assert.include(page, "Go back to Remy and try signing in again.");
+        assert.notInclude(page, "href=");
+        assert.notInclude(page, "http-equiv");
         yield* runtime.auth.controller.logout(Effect.void);
         assert.equal(
           yield* fs.readFileString(path.join(sharedHome, "auth.json")),

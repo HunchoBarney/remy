@@ -74,14 +74,17 @@ export interface Directory {
 }
 
 export interface Routing {
-  /** jarvis-keys' answer for this install token: 200, or the status it refused it with. */
+  /** jarvis-keys' answer for this install token: 200, the status it refused it with, or SIGN_IN_TIMEOUT. */
   checkInstall(token: string): Promise<number>;
   directory: Directory;
 }
 
-/** The home and the install token to bill, or the refusal. */
+/** What `checkInstall` answers when jarvis-keys took too long. */
+export const SIGN_IN_TIMEOUT = 504;
+
+/** The home and the install token to bill, or the refusal; `code` goes to the device's own log, in x-remy-refused. */
 /** `keyed`: the connection proved the install's registered device key. `proven`: it proved a key the install hasn't registered. */
-export type Route = { home: string; install: string; keyed?: true; registeredKey?: string; proven?: string } | { refused: number; reason: string };
+export type Route = { home: string; install: string; keyed?: true; registeredKey?: string; proven?: string } | { refused: number; reason: string; code?: string };
 
 export async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -95,6 +98,7 @@ export async function route(request: Request, routing: Routing): Promise<Route> 
   if (!INSTALL_TOKEN.test(token)) return { refused: 401, reason: "Unknown node" };
   const status = await routing.checkInstall(token);
   if (status === 401 || status === 403) return { refused: status, reason: "Unknown install" };
+  if (status === SIGN_IN_TIMEOUT) return { refused: 503, reason: "Remy's sign-in service didn't answer in time. Try again in a moment.", code: "sign_in_timeout" };
   if (status !== 200) return { refused: 503, reason: "Remy's service is unavailable" };
   const install = await sha256(token);
   const bound = await routing.directory.home(install);

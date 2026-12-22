@@ -8,9 +8,6 @@ export const APP_VOICE_CAPABILITY = "app-only.voice.v1";
 /** Said instead of approving, when he says yes to a card. The card stays. */
 export const TAP_TO_APPROVE = "That one needs a tap. Approve it on the card in Remy.";
 
-/** Said instead of forgetting: a forget has no card, so its yes is typed. */
-export const typeToForget = (all: boolean) => `I won't forget anything from a spoken yes. Type “yes, forget ${all ? "everything" : "it"}” in Chat to go ahead.`;
-
 export const VOICE_NOTE = "He said this out loud and your reply is read to him, so answer in one to three short spoken sentences, the answer first. "
   + "No lists, markdown, links or ids. If there's more, say the part that matters and offer the rest. "
   + "Words can be misheard: if a name, number or time looks wrong for what he means, check it before changing anything. "

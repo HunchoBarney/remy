@@ -36,8 +36,6 @@ final class Voice {
     private static let listenFor: TimeInterval = 25
     /// This long after the person last spoke to Remy, the session closes.
     private static let standbyFor: TimeInterval = 20
-    /// The talk button's microphone waits this long for an answer; a later one lands in the chat.
-    private static let answerFor: TimeInterval = 60
     /// Said to someone else in the room: Live closes at once.
     private static let dismissals = ["not talking to you", "wasn't talking to you", "talking to someone else"]
     /// How long a request's transcript may trail its delegation.
@@ -131,6 +129,7 @@ final class Voice {
     /// When the person last spoke to Remy (a wake or a request) or Remy last
     /// spoke. Speech that gets no answer doesn't count: that's the room.
     private var lastActivity = ProcessInfo.processInfo.systemUptime { didSet { ambient = false } }
+    private var talkQuiet = TalkQuiet(since: ProcessInfo.processInfo.systemUptime)
     /// Live has heard speech since `lastActivity` that wasn't for Remy.
     private var ambient = false
     private var wokeAt: TimeInterval?
@@ -380,6 +379,11 @@ final class Voice {
     /// Live to say. A quiet answer (a scroll that worked) is context only.
     /// `brain`: the brain's model calls for it, kept in the turn's row.
     func reply(to id: String, text: String, quiet: Bool = false, brain: [BrainCallTiming] = []) {
+        if !quiet { talkQuiet.answered(at: ProcessInfo.processInfo.systemUptime) }
+        append(to: id, text: text, quiet: quiet, brain: brain)
+    }
+
+    private func append(to id: String, text: String, quiet: Bool = false, brain: [BrainCallTiming] = []) {
         record(turns.replied(id, brain: brain, at: ProcessInfo.processInfo.systemUptime, quiet: quiet))
         let delegated = working.remove(id) != nil
         lastActivity = ProcessInfo.processInfo.systemUptime
@@ -545,6 +549,7 @@ final class Voice {
         speech = []
         resetRequests()
         lastActivity = ProcessInfo.processInfo.systemUptime
+        talkQuiet = TalkQuiet(since: lastActivity)
         onState?(.listening)
         if hearsOnMac, runOnMac != nil, session == nil || !starting { return hearOnMac(since: moment) }
         openLive()
@@ -747,7 +752,7 @@ final class Voice {
                     return
                 }
             }
-            if !wakes { lastActivity = now }
+            talkQuiet.said(delta.text, at: now)
             onHeard?(delta, taken)
             onState?(.listening)
         case .outputTranscript(let delta):
@@ -756,6 +761,7 @@ final class Voice {
             spoke.append(delta.endMs)
             speech.append(delta.startMs..<max(delta.endMs, delta.startMs + 1))
             lastActivity = now
+            talkQuiet.said(delta.text, at: now)
             said(at: now)
             if let wokeAt {
                 Self.log.notice("live_first_word after=\(self.since(wokeAt), privacy: .public)s")
@@ -822,7 +828,7 @@ final class Voice {
             let quiet = captureStart.map { RoomAudio.shared.wasQuiet(since: $0) } == true && !Self.overlaps(request.heard, speech)
             working.insert(request.id)
             guard !text.isEmpty else {
-                reply(to: request.id, text: "I didn't catch that. Say it again?")
+                append(to: request.id, text: "I didn't catch that. Say it again?")
                 return
             }
             turns.continued()
@@ -855,8 +861,7 @@ final class Voice {
     /// for Remy in the meantime (a TV, people talking): then it closes now.
     private func closeIfIdle() {
         if !wakes {
-            guard let session, onMac == nil, !awaitingConfirm,
-                  Self.quietTooLong(ProcessInfo.processInfo.systemUptime - lastActivity, waiting: !working.isEmpty || requests.waiting) else { return }
+            guard armed, talkQuiet.over(at: ProcessInfo.processInfo.systemUptime, waiting: !working.isEmpty || requests.waiting) else { return }
             Self.log.notice("live_idle_close")
             return ended(closing: session)
         }
@@ -881,9 +886,6 @@ final class Voice {
             }
         }
     }
-
-    /// Whether the talk button's microphone closes: nobody has spoken for `quiet`, `waiting` for an answer or not.
-    static func quietTooLong(_ quiet: TimeInterval, waiting: Bool) -> Bool { quiet > (waiting ? answerFor : standbyFor) }
 
     /// `working`: a request this conversation sent is still with the brain, which has its own connection,
     /// so its answer still arrives and the voice dropping is no reason to show an error or ask again. The talk button's

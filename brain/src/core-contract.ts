@@ -238,6 +238,20 @@ export type CoreQuery =
 export type AgentDraft = Pick<Agent, "name" | "instructions"> & Partial<Pick<Agent, "avatar" | "tools" | "connections" | "model" | "effort" | "project" | "runner" | "schedule" | "ask_first">>;
 export type ProjectDraft = Pick<Project, "name"> & Partial<Pick<Project, "prefix" | "repos" | "folders">>;
 export type IssueDraft = Pick<Issue, "title"> & { body?: string } & Partial<Pick<Issue, "state" | "priority" | "labels" | "assignee" | "project" | "parent" | "blocked_by" | "links" | "due">>;
+/**
+ * An issue as another app has it. `parent` and `blocked_by` are that app's ids of issues already here or earlier in the
+ * same import. `key` keeps its name, such as REMY-12, unless another issue has it.
+ */
+export type ImportedIssue = Omit<IssueDraft, "parent" | "blocked_by"> & {
+  source: { app: string; id: string; url?: string };
+  key?: string;
+  parent?: string;
+  blocked_by?: string[];
+  created_at?: number;
+  updated_at?: number;
+  closed_at?: number;
+  comments?: { from: "me" | "agent" | "other"; name?: string; text: string; at: number }[];
+};
 /** A field set to null is cleared and one left out is kept. `expect` is the revision he saw: a newer one refuses the change. */
 type Patch<T> = { [K in keyof T]?: T[K] | null };
 
@@ -254,6 +268,8 @@ export type CoreCommand =
   | { op: "issue.create"; issue: IssueDraft }
   | { op: "issue.update"; issue: string; expect?: number; set: Patch<IssueDraft> }
   | { op: "issue.comment"; issue: string; text: string }
+  /** All or none. One that is already here from the same `source` is left as it is, so an import can always be sent again. */
+  | { op: "issue.import"; issues: ImportedIssue[] }
   | { op: "issue.delete"; issue: string }
   | { op: "request.answer"; request: string; yes: boolean }
   | { op: "request.answer"; request: string; answers: Record<string, string[]> }
@@ -280,6 +296,8 @@ export type CoreOutbound =
   | { type: "core"; id: string; revision: number; changes?: CoreChange[]; events?: CoreEvent[]; reset?: true; cursor?: string; more?: boolean;
       /** What a change made or touched: its object's id. */
       made?: string;
+      /** Each imported issue in the order sent: its key here, and whether this import made it. */
+      imported?: { issue: string; new: boolean }[];
       body?: string;
       text?: string;
       next?: number;
@@ -316,6 +334,8 @@ export type RunnerCommand = { command: string; run: string } & (
       /** Copy his uncommitted changes into a new workspace. The runner refuses when `base` isn't what he has checked out. */
       include_uncommitted?: true;
       issue?: string; parent?: string;
+      /** The issue in full, for the engine to read before `text`. He never wrote it as part of his message, so don't show it as his words. */
+      context?: string;
     }
   | { op: "message"; text: string }
   | { op: "answer"; request: string; yes: boolean }
