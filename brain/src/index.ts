@@ -653,8 +653,9 @@ const ALONE_MS = 10 * 60 * 1000;
 const UNHEARD_REPLIES = 50;
 /** How many pushes one install may get: a minute's bucket and an hour's, each refilling at its own rate. */
 const PUSH_RATES = { minute: { burst: 10, ms: 60_000 }, hour: { burst: 60, ms: 60 * 60_000 } };
-/** How long one calendar search reads for, so what it found answers within the time Home waits (ANSWER_MS). */
+/** How long one calendar search reads for, then checks again which accounts are still connected. Together they end within the time Home waits (ANSWER_MS). */
 const CALENDAR_SEARCH_MS = 10_000;
+const CALENDAR_CHECK_MS = 3_000;
 /** A confirm push's text for a run that read his iPhone, whose prompt can hold codes and messages the lock screen would show. */
 const PRIVATE_CONFIRM = "A step needs your yes. Open Remy to see it.";
 /**
@@ -738,7 +739,7 @@ const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; 
 /** How far back a second Send on an email he already answered looks for the same words before sending them again. */
 const REPLY_AGAIN_MS = 60 * 60 * 1000;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-const FEATURES = ["feed.detail", "feed.find", "calendar.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember"];
+const FEATURES = ["feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How soon the alarm looks again at a daily bot whose time has passed but that couldn't start: a full slot, or already working. */
@@ -1606,6 +1607,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private readonly scopedPlans = new Map<string, { calendar: Calendar; tasks: Tasks }>();
   private readonly bots = new Bots(this.ctx.storage.sql, () => this.hasCore() && copied(this.core().store.sql));
   private readonly botSessions = new WeakMap<WebSocket, object>();
+  /** The calendar search each window is waiting for: a newer one stops it. */
+  private readonly eventSearches = new WeakMap<WebSocket, AbortController>();
   private shared?: Core;
   private readonly hearing = new Map<string, Hearing>();
   /** Once everything he has said so far has reached its thread. */
@@ -3842,7 +3845,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const controls = appOnly ? ["app-only.v1", ...(attached(ws).appVoice ? [APP_VOICE_CAPABILITY] : []), ...(this.appTools(attached(ws)).length ? [APP_TOOLS_CAPABILITY] : [])] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
         if (attached(ws).github && this.gitHubMac(ws)) controls.push("github.app");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE] : []), ...(attached(ws).coreAlerts ? [CORE_ALERTS] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE, "calendar.find"] : []), ...(attached(ws).coreAlerts ? [CORE_ALERTS] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         this.tellWaiting(ws);
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
@@ -5599,9 +5602,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         return send({ type: "calendar", id: message.id, from, to, ...calendar });
       }
       case "calendar.find": {
+        if (!this.coreOn || !attached(ws).core) throw new Refusal("Calendar search isn't on.");
+        this.eventSearches.get(ws)?.abort();
+        const search = new AbortController();
+        this.eventSearches.set(ws, search);
         const query = String(message.query ?? "").trim().slice(0, 200);
-        const found = query ? await this.findEvents(home, query, timeZone) : { events: [], failed: false };
-        return send({ type: "calendar.found", id: message.id, events: found.events, ...(found.failed ? { failed: true } : {}) });
+        const found = query ? await this.findEvents(home, query, timeZone, search.signal) : { events: [], failed: false };
+        return send({ type: "calendar.found", id: message.id, ...found, failed: found.failed || undefined });
       }
       case "calendar.create":
       case "calendar.update": {
@@ -6087,21 +6094,23 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** Searches every connected Google Calendar account, the selected one first, and drops what an account that left meanwhile returned. */
-  private async findEvents(home: string | undefined, query: string, timeZone: string) {
+  private async findEvents(home: string | undefined, query: string, timeZone: string, superseded: AbortSignal) {
     const client = await this.apps(home);
     if (!client) return { events: [], failed: false };
-    const connected = async () => (await client.activeAccounts()).filter(({ app }) => app === "googlecalendar");
-    const accounts = await connected();
-    if (!accounts.length) return { events: [], failed: false };
-    const deadline = AbortSignal.timeout(CALENDAR_SEARCH_MS);
+    const connected = async (signal: AbortSignal) => (await client.activeAccounts(signal)).filter(({ app }) => app === "googlecalendar");
+    const deadline = AbortSignal.any([superseded, AbortSignal.timeout(CALENDAR_SEARCH_MS)]);
+    const accounts = await connected(deadline);
+    if (!accounts.length) return { events: [], accounts: [], failed: false };
     const selected = await client.connectedAccount("googlecalendar", deadline).catch(() => undefined);
     const routes = await Promise.all(accounts.sort((a, b) => Number(b.id === selected) - Number(a.id === selected)).map(async (account): Promise<GoogleCalendarRoute> => ({
       account, key: await sha256(account.id), writable: account.id === selected,
       run: (tool, args) => client.execute(tool, args, deadline, account),
     })));
     const found = await this.calendar.find(routes, query, timeZone);
-    const still = new Set(await Promise.all((await connected()).map(({ id }) => connectionKey("googlecalendar", id))));
-    return { ...found, events: found.events.filter((event) => still.has(event.connection_key)) };
+    const left = await connected(AbortSignal.any([superseded, AbortSignal.timeout(CALENDAR_CHECK_MS)]));
+    const searched = left.filter(({ id }) => accounts.some((account) => account.id === id));
+    const still = new Set(await Promise.all(searched.map(({ id }) => connectionKey("googlecalendar", id))));
+    return { ...found, accounts: [...still], events: found.events.filter((event) => still.has(event.connection_key)) };
   }
 
   /** The brain's half of the calendar, for the range the window last asked for. */
