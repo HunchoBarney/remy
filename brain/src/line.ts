@@ -8,6 +8,8 @@ const NEXT_STEP_MS = 30_000;
 const HIS_SHARE = 1 / 4;
 const SHARE_ENDS_MS = 45_000;
 const MINUTE_MS = 60_000;
+/** The limits of a jarvis-keys that doesn't say what they are: the defaults in its src/config.ts. */
+const USUAL = { places: 4, perMinute: 20 };
 
 /** One call's place in the line. It keeps it when jarvis-keys turns it away. */
 export interface Turn { rank: Rank; at: number }
@@ -51,10 +53,11 @@ export class ModelLine {
     });
   }
 
-  /** What an answer from jarvis-keys says its limits are; an older one says nothing. */
-  learn(headers: Headers): void {
-    this.places = Number(headers.get("x-remy-places")) || this.places;
-    this.perMinute = Number(headers.get("x-remy-per-minute")) || this.perMinute;
+  /** What an answer from jarvis-keys says its limits are. An older one doesn't say, so its first refusal stands for its usual ones. */
+  learn(headers: Headers, refused = false): void {
+    const told = (name: string, now: number, usual: number) => Number(headers.get(name)) || (refused ? Math.min(now, usual) : now);
+    this.places = told("x-remy-places", this.places, USUAL.places);
+    this.perMinute = told("x-remy-per-minute", this.perMinute, USUAL.perMinute);
     this.serve();
   }
 

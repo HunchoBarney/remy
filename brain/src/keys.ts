@@ -335,18 +335,21 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
     let premium = 0;
     let outstanding = false;
     let dispatched = false;
+    const call = new AbortController();
+    const stop = () => call.abort(init!.signal!.reason);
+    init?.signal?.addEventListener("abort", stop, { once: true });
     let late: ReturnType<typeof setTimeout> | undefined;
     try {
       for (let attempt = 0; ;) {
+        init?.signal?.throwIfAborted();
         clearTimeout(late);
-        const limit = new AbortController();
-        late = setTimeout(() => limit.abort(new DOMException("The model call timed out.", "TimeoutError")), options?.ms ?? CALL_MS);
-        const request = new Request(input as RequestInfo, { ...init, body, signal: init?.signal ? AbortSignal.any([init.signal, limit.signal]) : limit.signal });
+        late = setTimeout(() => call.abort(new DOMException("The model call timed out.", "TimeoutError")), options?.ms ?? CALL_MS);
+        const request = new Request(input as RequestInfo, { ...init, body, signal: call.signal });
         if (!dispatched) options?.dispatch?.();
         dispatched = true;
         outstanding = !!options?.dispatch;
         let reply = await send(request);
-        line.learn(reply.headers);
+        if (reply.ok) line.learn(reply.headers);
         if (parsed?.stream && reply.status === 400) {
           const refused = await reply.clone().json().catch(() => null) as { error?: { code?: string } } | null;
           if (refused?.error?.code === "field_not_allowed") {
@@ -379,6 +382,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
           outstanding = false;
           clearTimeout(late);
           await reply.body?.cancel();
+          line.learn(reply.headers, true);
           leave(FULL[refused](wait));
           leave = await enter();
           continue;
@@ -426,6 +430,7 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
       }
     } finally {
       clearTimeout(late);
+      init?.signal?.removeEventListener("abort", stop);
       leave();
       if (!outstanding) {
         const charged = budget?.charge(cost, hold, heldAt, premium);

@@ -80,6 +80,26 @@ test("a call that is refused keeps its place in line, and nothing is sent until 
   assert.deepEqual(calls, ["task 2", "task 1 again", "task 3"]);
 });
 
+test("a jarvis-keys that doesn't say its limits is held to the usual ones from its first refusal", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: MINUTE });
+  const it = new ModelLine();
+  let sent = 0;
+  const first = await Promise.all(many(6, "task ").map(() => it.enter(it.turn(RANK.asked))));
+  it.learn(new Headers());
+  void it.enter(it.turn(RANK.asked)).then(() => sent++);
+  await Promise.resolve();
+  assert.equal(sent, 1, "nothing is held back before that");
+  it.learn(new Headers(), true);
+  first[0](400);
+  void it.enter(it.turn(RANK.asked)).then(() => sent++);
+  t.mock.timers.tick(400);
+  await Promise.resolve();
+  assert.equal(sent, 1);
+  for (const leave of first.slice(1, 4)) leave();
+  await Promise.resolve();
+  assert.equal(sent, 2);
+});
+
 test("a call that is stopped leaves the line, and the rest go on", async (t) => {
   const { ask, calls, end, settle } = line(t, { places: 1 });
   const stop = new AbortController();
