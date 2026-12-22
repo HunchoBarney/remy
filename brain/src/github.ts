@@ -135,8 +135,8 @@ export class GitHubApp {
   /** Changes when he disconnects or a sign-in is being revoked, so one still on its way in is dropped. */
   private cancelled = 0;
   private sweeping?: Promise<void>;
-  /** The status last pushed. */
-  private told?: string;
+  /** Every status a Mac may still be showing: the one last pushed, and what's been given in a reply since. */
+  private told = new Set<string>();
   private readonly minting = new Map<string, Promise<Record<string, unknown>>>();
 
   constructor(private readonly deps: GitHubDeps) {
@@ -155,7 +155,7 @@ export class GitHubApp {
         if (!/duplicate column/i.test(String(error))) throw error;
       }
     }
-    this.sql.exec("UPDATE github_revoke SET ends = ? WHERE ends = 0", this.now() + REFRESH_MS);
+    this.sql.exec("UPDATE github_revoke SET ends = ? + CASE kind WHEN 'token' THEN ? ELSE ? END WHERE ends = 0", this.now(), TOKEN_MS, REFRESH_MS);
     this.sql.exec("CREATE TABLE IF NOT EXISTS github_audit (n INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, who TEXT NOT NULL, what TEXT NOT NULL, repository TEXT, outcome TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS github_deliveries (id TEXT PRIMARY KEY, signature TEXT UNIQUE NOT NULL, at INTEGER NOT NULL)");
   }
@@ -193,15 +193,22 @@ export class GitHubApp {
   }
 
   private changed(status = this.status()): void {
-    this.told = JSON.stringify(status);
+    this.told = new Set([JSON.stringify(status)]);
     this.deps.changed(status);
   }
 
-  /** Pushes the status unless it's the one pushed last, or a new sign-in is still being looked at, which pushes its own. */
+  /** The status, for a reply. */
+  private given(): GitHubStatus {
+    const status = this.status();
+    this.told.add(JSON.stringify(status));
+    return status;
+  }
+
+  /** Pushes the status unless it's the only one a Mac may be showing, or a new sign-in is still being looked at, which pushes its own. */
   private tell(): void {
     const grant = this.grant();
     if (grant && !grant.ended && !grant.checked) return;
-    if (JSON.stringify(this.status()) !== this.told) this.changed();
+    if (this.told.size !== 1 || !this.told.has(JSON.stringify(this.status()))) this.changed();
   }
 
   private stateOf(grant: GrantOpen): GitHubState {
@@ -603,13 +610,12 @@ export class GitHubApp {
   }
 
   /** He says he did what a warning asked. That covers the one it was about, while it's still the one shown. */
-  private removed(id: unknown): GitHubStatus {
+  private removed(id: unknown): void {
     const shown = this.status().unconfirmed_id;
     if (shown !== undefined && id === shown) {
       this.note("remy", "revoke_grant", undefined, "removed_by_him");
       this.settle([shown]);
     }
-    return this.status();
   }
 
   /** Puts the sign-in with what's owed at GitHub and does `after` in the same step. */
@@ -699,7 +705,7 @@ export class GitHubApp {
       if (!row) return;
       const id = String(row.id);
       const tries = Number(row.tries) + 1;
-      this.sql.exec("UPDATE github_revoke SET tries = ?, next = ? WHERE id = ?", tries, this.now() + Math.min(6 * HOUR, MINUTE * 2 ** Math.min(tries, 10)), id);
+      this.sql.exec("UPDATE github_revoke SET tries = ?, next = MIN(?, ends) WHERE id = ?", tries, this.now() + Math.min(6 * HOUR, MINUTE * 2 ** Math.min(tries, 10)), id);
       const over = Number(row.ends) <= this.now();
       if (row.lost && !over) {
         this.sql.exec("UPDATE github_revoke SET lost = ?, next = ends WHERE id = ?", LOST_TO_US, id);
@@ -708,7 +714,7 @@ export class GitHubApp {
       }
       // Ending a sign-in ends everything its account had from the app by then.
       const same = row.kind === "grant" && row.user !== UNPROVEN ? this.sql.exec("SELECT id FROM github_revoke WHERE app = ? AND user = ?", String(row.app), Number(row.user)).toArray().map((one) => String(one.id)) : [id];
-      const outcome = over ? "expired" : await this.revoke(id, row.kind === "grant" ? "grant" : "token", String(row.sealed), Number(row.sent)).catch(() => "unconfirmed" as const);
+      const outcome = over ? "expired" : await this.revoke(id, row.kind === "grant" ? "grant" : "token", String(row.sealed), Number(row.sent), Number(row.ends)).catch(() => "unconfirmed" as const);
       this.note("remy", `revoke_${row.kind}`, undefined, outcome);
       if (outcome === "unknown") this.sql.exec("UPDATE github_revoke SET lost = ?, sealed = '', next = ends WHERE id = ?", LOST_TO_US, id);
       if (outcome === "unknown" || outcome === "unconfirmed") this.tell();
@@ -721,7 +727,7 @@ export class GitHubApp {
    * be tried again; a refusal (401 for the app's secret, 422 for too many asks) or no answer proves nothing. "unknown":
    * its tokens are spent, but a renewal whose answer was lost, or the app's secret changing, may have left it signed in.
    */
-  private async revoke(id: string, kind: "grant" | "token", sealed: string, sent: number): Promise<"ok" | "dead" | "unconfirmed" | "unknown"> {
+  private async revoke(id: string, kind: "grant" | "token", sealed: string, sent: number, ends: number): Promise<"ok" | "dead" | "unconfirmed" | "unknown"> {
     const held = await this.vault.open<RevokeSealed>("revoke", sealed);
     const app = { id: held.clientId, secret: held.clientSecret };
     const end = async (access: string) => (await this.call("DELETE", `${GITHUB_API}/applications/${encodeURIComponent(app.id)}/${kind}`, { basic: app, body: { access_token: access } })).status === 204;
@@ -730,19 +736,19 @@ export class GitHubApp {
       if ((await this.call("GET", `${GITHUB_API}/user`, { token: held.access })).status !== 401) return "unconfirmed";
     }
     if (!held.refresh) return "dead";
-    const renewing = (at: number) => this.sql.exec("UPDATE github_revoke SET sent = ?, ends = ? WHERE id = ?", at, this.now() + REFRESH_MS, id);
-    renewing(this.now());
+    const renewing = (at: number, until: number) => this.sql.exec("UPDATE github_revoke SET sent = ?, ends = ? WHERE id = ?", at, until, id);
+    renewing(this.now(), this.now() + REFRESH_MS);
     const reply = await this.renew(app, held.refresh).catch((error) => {
-      if (error instanceof GitHubError && !error.lost) renewing(sent);
+      if (error instanceof GitHubError && !error.lost) renewing(sent, ends);
       throw error;
     });
     const refused = reply.data?.error;
+    if (refused) renewing(sent, ends);
     if (refused === "bad_refresh_token") return sent ? "unknown" : "dead";
     if (refused === "incorrect_client_credentials") {
       if (this.app()?.clientId === app.id) this.appGone();
       return "unknown";
     }
-    if (refused) renewing(sent);
     const next = this.tokens(reply);
     if (!next) return "unconfirmed";
     const kept = await this.vault.seal("revoke", { ...held, ...next.sealed, accessExpires: next.accessExpires } satisfies RevokeSealed);
@@ -758,12 +764,14 @@ export class GitHubApp {
     switch (type) {
       case "github.status":
         await this.check().catch(() => {});
-        return { type: "github", id, ...this.status() };
+        return { type: "github", id, ...this.given() };
       case "github.connect":
         if (!this.vault.ready) return { type, id, error: "unavailable", detail: NO_KEY };
         return { type, id, url: await this.connect() };
       case "github.disconnect":
-        return { type: "github", id, ...(message.removed === true ? this.removed(message.unconfirmed_id) : await this.disconnect()) };
+        if (message.removed === true) this.removed(message.unconfirmed_id);
+        else await this.disconnect();
+        return { type: "github", id, ...this.given() };
       case "github.token": {
         const repository = typeof message.repository === "string" ? message.repository.slice(0, 200) : "";
         const reply = await this.token(message, repository, asker);

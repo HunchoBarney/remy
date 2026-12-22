@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { unknownOutcome } from "../src/apps.ts";
 import { DETAILS, GitHubApp, type GitHubChange, type GitHubStatus, TOKEN_LIMITS } from "../src/github.ts";
-import { APP_EVENTS, APP_PERMISSIONS, CODING_PERMISSIONS, GitHubError } from "../src/github-api.ts";
+import { APP_EVENTS, APP_PERMISSIONS, CODING_PERMISSIONS, GitHubError, Vault } from "../src/github-api.ts";
 import { GitHubTools } from "../src/github-tools.ts";
 import type { Sql } from "../src/memory.ts";
 import { type Fault, OWNER_ID, StandInGitHub } from "./github-server.ts";
@@ -528,6 +528,96 @@ test("a home that already kept tokens gets the column for ones whose Mac left", 
   const { token } = await f.make().answer({ type: "github.token", id: "1", repository: "octo-owner/first" } as never, { node: "a".repeat(64), live: () => true }) as any;
   await f.github.macGone("a".repeat(64));
   assert.equal(f.hub.tokens.has(token), false);
+});
+
+test("what an older home still owes is kept, for an account nobody proved, and ends when its kind does", async () => {
+  const older = async () => {
+    const sql = memorySql() as Sql;
+    sql.exec("CREATE TABLE github_revoke (id TEXT PRIMARY KEY, kind TEXT NOT NULL, app TEXT NOT NULL, sealed TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next INTEGER NOT NULL)");
+    const f = setup({ sql });
+    await f.connect();
+    const { client_id: clientId, client_secret: clientSecret } = f.hub.app!;
+    const add = async (id: string, access: string, refresh?: string) => sql.exec("INSERT INTO github_revoke (id, kind, app, sealed, next) VALUES (?, ?, ?, ?, ?)", id, refresh ? "grant" : "token", clientId,
+      await new Vault(KEY).seal("revoke", { access, ...(refresh ? { refresh } : {}), accessExpires: f.hub.now + 8 * HOUR, clientId, clientSecret }), f.hub.now);
+    f.hub.tokens.set("ghu_other", { user: 202, expires: f.hub.now + 8 * HOUR }).set("ghu_mac", { user: 202, expires: f.hub.now + 8 * HOUR });
+    f.hub.refreshes.set("ghr_other", { access: "ghu_other", user: 202, expires: f.hub.now + 184 * 24 * HOUR });
+    await add("older", "ghu_other", "ghr_other");
+    await add("mac", "ghu_mac");
+    return f;
+  };
+  const f = await older();
+  const github = f.make();
+  let nth = 0;
+  f.hub.fault = (method, path) => method === "DELETE" && path.endsWith("/grant") && ++nth === 1 ? { status: 503 } : undefined;
+  await github.sweep();
+  assert.match((await github.disconnect()).detail!, /hasn't confirmed/, "the owner's sign-out says nothing about it");
+  assert.ok(f.hub.refreshes.has("ghr_other"));
+  f.hub.now = github.nextSweep()!;
+  await github.sweep();
+  assert.equal(f.hub.refreshes.size, 0);
+  assert.equal(github.nextSweep(), undefined);
+
+  const g = await older();
+  const locked = setup({ key: "", sql: g.sql, hub: g.hub }).github;
+  const owed = () => g.sql.exec("SELECT id FROM github_revoke ORDER BY id").toArray().map(({ id }) => id);
+  const start = g.hub.now;
+  for (const [after, left] of [[7 * HOUR, ["mac", "older"]], [8 * HOUR, ["older"]], [184 * 24 * HOUR, ["older"]], [185 * 24 * HOUR, []]] as const) {
+    g.hub.now = start + after;
+    await locked.sweep();
+    assert.deepEqual(owed(), left);
+    assert.ok(!left.length || locked.nextSweep()! <= start + (left.length === 2 ? 8 : 185 * 24) * HOUR, "looked at again by the time it ends");
+  }
+});
+
+test("GitHub saying no to a renewal doesn't make what's owed last longer", async () => {
+  for (const fault of [{ status: 429, headers: { "retry-after": "60" } }, { status: 200, body: { error: "slow_down" } }] as Fault[]) {
+    const f = setup();
+    await f.connect();
+    f.hub.now += 9 * HOUR;
+    f.hub.fault = failing(RENEW, fault);
+    const start = f.hub.now;
+    assert.match((await f.github.disconnect()).detail!, /hasn't confirmed/);
+    for (let day = 1; day <= 185; day++) {
+      assert.notEqual(f.make().nextSweep(), undefined);
+      f.hub.now = start + day * 24 * HOUR;
+      await f.make().sweep();
+    }
+    assert.equal(f.make().nextSweep(), undefined);
+  }
+});
+
+test("a Mac that asked in the middle of a sign-in or a sign-out hears how it ended", async () => {
+  const f = setup();
+  const ask = () => f.github.answer({ type: "github.status", id: "1" }, { node: "n", live: () => true });
+  const during = async (path: string, work: () => Promise<unknown>) => {
+    let release!: () => void, reached!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; }), waiting = new Promise<void>((resolve) => { reached = resolve; });
+    f.hub.hold = (at) => { if (!at.endsWith(path)) return undefined; reached(); return held; };
+    const working = work();
+    await waiting;
+    const told = await ask();
+    release();
+    await working;
+    f.hub.hold = () => undefined;
+    return told;
+  };
+  await f.connect();
+  await f.github.disconnect();
+  const wrong = f.hub.allow(await f.authorize(), 202);
+  const before = f.statuses.length;
+  assert.match(String((await during("/user", () => f.github.callback(wrong, f.browser))).detail), /hasn't confirmed a sign-in/);
+  assert.deepEqual(f.statuses.slice(before).map(({ detail }) => detail), [DETAILS.signed_out]);
+  const heard = f.statuses.length;
+  await ask();
+  await f.github.sweep();
+  assert.equal(f.statuses.length, heard, "nothing changed, so nothing is sent");
+  await f.signIn();
+  assert.match(String((await during("/grant", () => f.github.disconnect())).detail), /hasn't confirmed/);
+  assert.equal(f.statuses.at(-1)!.detail, DETAILS.signed_out);
+  await f.signIn();
+  f.hub.fault = failing(/\/grant$/, "lost");
+  const told = await during("/grant", () => f.github.disconnect());
+  assert.equal(f.statuses.at(-1)!.detail, told.detail, "his other Macs still showed him signed in");
 });
 
 test("a Mac's token GitHub refuses to revoke is tried again", async () => {
