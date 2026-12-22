@@ -10,6 +10,8 @@ import "./harness.css"
 export const testWords: Record<CodeTests["state"], string> = {
   running: "Testing", passed: "Tests passed", failed: "Tests failed", stopped: "Tests stopped", noCommand: "No test command",
 }
+/** A pass of only what changed isn't a pass of everything. */
+export const partlyPassed = (tests?: CodeTests) => tests?.state === "passed" && tests.scopeUsed === "affected"
 const took = (ms: number) => ms < 60_000 ? `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s` : `${Math.floor(ms / 60_000)} min ${Math.round(ms % 60_000 / 1000)} s`
 
 export function Tests({ client, threadId }: { client: CodeClient; threadId: string }) {
@@ -44,8 +46,9 @@ export function Tests({ client, threadId }: { client: CodeClient; threadId: stri
           {running ? <TextShimmer as="span">{testWords.running}</TextShimmer> : testWords[tests.state]}
           {tests.ms != null && !running && <span className="text-muted-foreground"> · {took(tests.ms)}</span>}
           {tests.scopeUsed && <span className="text-muted-foreground"> · {tests.scopeUsed === "all" ? "Everything" : "What changed"}</span>}
+          {partlyPassed(tests) && tests.why && <span className="text-muted-foreground"> · {tests.why}</span>}
         </p>
-        {tests.why && <p className="mt-1 text-small text-muted-foreground">{tests.why}</p>}
+        {tests.why && !partlyPassed(tests) && <p className="mt-1 text-small text-muted-foreground">{tests.why}</p>}
         {tests.command && <p className="mt-2 font-mono text-small wrap-anywhere text-muted-foreground">{tests.command}</p>}
         {tests.output && <pre ref={output} tabIndex={0} aria-label="Test output" className="code-output">{tests.output}</pre>}
       </> : !missing && <p className="text-muted-foreground">{isActive(thread) ? "Tests can run when this finishes" : "Not tested yet"}</p>}
