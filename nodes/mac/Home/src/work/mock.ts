@@ -1,6 +1,6 @@
 import { clock } from "@/lib/clock"
 import { every, weekdays } from "@/lib/schedule"
-import { live, type About, type Answer, type Command, type Entry, type Issue, type NewAgent, type Request, type Thread, type Work, type Workspace } from "./model"
+import { live, type About, type Answer, type Command, type Computer, type Entry, type Issue, type NewAgent, type Request, type Thread, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR
@@ -64,6 +64,8 @@ function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
   /** This morning's plan, or an hour ago when it is still earlier than that. */
   const planned = morning < now ? now - morning : HOUR
   const work: Work = {
+    adds: "now",
+    computers: [{ id: "rnr_studio", name: "STUDIO-PC", kind: "pc", online: true, engines: ["codex"], parallel: 4, seen_at: now, added_at: at(3 * DAY) }],
     projects: [
       { id: "remy", name: "remy", key: "REM", repo: "HunchoBarney/remy", path: "~/Code/Remy", folders: [{ runner: "dev_mac", name: "~/Code/Remy" }, { runner: "dev_pc", name: "C:\\Code\\remy" }], branch: "main" },
       { id: "site", name: "remy-site", key: "SITE", repo: "HunchoBarney/remy-site", path: "~/Code/remy-site", folders: [{ runner: "dev_mac", name: "~/Code/remy-site" }], branch: "main" },
@@ -205,7 +207,7 @@ export class MockWork implements WorkSource {
   constructor(mode: "live" | "empty" | "offline" = "live", private act?: (about: About, text: string) => { say: string; did?: { text: string; app: string }; todo?: string } | undefined) {
     const { work, entries } = seed(clock())
     this.log = entries
-    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [] } : { ...work, offline: mode === "offline" }
+    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], adds: "now" } : { ...work, offline: mode === "offline" }
     if (mode === "live") this.drift()
   }
 
@@ -222,6 +224,22 @@ export class MockWork implements WorkSource {
     const t = this.work.threads.find((x) => x.id === thread)
     return t?.added ? { patch, terminal } : {}
   }
+  /** The preview's PC runs the setup a few seconds after the code shows, and connects a little later. */
+  private inviting?: Promise<void>
+  invite = (another = false): Promise<void> => this.inviting ??= this.newCode(another).finally(() => { this.inviting = undefined })
+  private async newCode(another: boolean) {
+    if (!another && this.work.invite && this.work.invite.until > Date.now()) return
+    await this.wait()
+    if (this.work.offline) throw new Error("Remy is offline. Nothing was sent.")
+    if (this.joins) this.later(this.joins, () => {
+      const pc: Computer = { id: this.id("rnr"), name: "KARANVIR-PC", kind: "pc", online: false, engines: [], parallel: 1, added_at: clock() }
+      this.set({ computers: [...this.work.computers, pc], invite: undefined, joined: pc.id })
+      this.later(this.joins!, () => this.set({ computers: this.work.computers.map((c) => (c.id === pc.id ? { ...c, online: true, engines: ["codex"], parallel: 4 } : c)) }))
+    })
+    this.set({ invite: { code: "K7Q2-XPM4-9TRD", command: "irm https://brain.remy.example/pc | iex", until: Date.now() + 10 * MIN } })
+  }
+  /** How long the preview's PC takes to join; it never does without this. */
+  joins?: number
   dispose() { this.timers.forEach(clearTimeout) }
   setOffline(offline: boolean) { this.set({ offline }) }
 
@@ -364,6 +382,7 @@ export class MockWork implements WorkSource {
           return { ...c, allowed: command.access ? { ...rest, [command.agent]: command.access } : rest }
         }) })
         return {}
+      case "computer.remove": this.set({ computers: this.work.computers.filter((c) => c.id !== command.computer) }); return {}
       case "did.undo":
         this.set({ did: this.work.did.map((d) => (d.id === command.did ? { ...d, undone: true } : d)) })
         return {}

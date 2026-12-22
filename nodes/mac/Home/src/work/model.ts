@@ -115,6 +115,22 @@ export interface Issue {
   comments?: { id: string; by?: string; name?: string; at: number; text: string }[]
 }
 export interface Project { id: string; name: string; key: string; repo?: string; path?: string; branch: string; /** Where it is on each computer that has it. */ folders?: { runner: string; name: string }[] }
+/** A computer that only does coding work. His own devices aren't among these. */
+export interface Computer {
+  id: string
+  name: string
+  /** A rented machine is `cloud`. */
+  kind: "pc" | "cloud"
+  online: boolean
+  /** Coding engines it can start. Empty until it has connected once. */
+  engines: string[]
+  /** How many tasks it does at once. */
+  parallel: number
+  seen_at?: number
+  added_at: number
+}
+/** What he types on a computer to add it, until `until`. */
+export interface Invite { code: string; command: string; until: number }
 export interface Connection {
   id: string
   slug: string
@@ -137,11 +153,18 @@ export interface Work {
   projects: Project[]
   connections: Connection[]
   did: Did[]
+  computers: Computer[]
+  /** Whether he can add and remove computers here: `soon` until the list is current. Left out where the brain doesn't offer it. */
+  adds?: "soon" | "now"
+  /** The last code, until a computer used it. */
+  invite?: Invite
+  /** The computer that used the last code. */
+  joined?: string
   offline?: boolean
   /** Nothing has arrived yet, so empty lists say nothing. */
   loading?: boolean
 }
-export const emptyWork: Work = { agents: [], threads: [], requests: [], issues: [], projects: [], connections: [], did: [] }
+export const emptyWork: Work = { agents: [], threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [] }
 
 export type IssuePatch = Partial<Pick<Issue, "title" | "body" | "state" | "priority" | "labels" | "assignee" | "project" | "due" | "parent">>
 export type NewAgent = Omit<Agent, "id"> & { connections: Record<string, Access> }
@@ -161,6 +184,7 @@ export type Command =
   | { type: "agent.update"; agent: string; patch: Partial<Omit<Agent, "id">> }
   | { type: "connection.allow"; connection: string; agent: string; access?: Access }
   | { type: "did.undo"; did: string }
+  | { type: "computer.remove"; computer: string }
 /** What a command came back with. `unconfirmed` names anything Stop couldn't confirm. */
 export interface Answer { id?: string; unconfirmed?: string[] }
 /** What stays where the work runs and is fetched only when looked at. */

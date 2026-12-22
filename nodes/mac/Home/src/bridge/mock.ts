@@ -453,7 +453,7 @@ function homeDevices(): Device[] {
   const now = clock()
   return [
     { id: "mac", kind: "mac", name: "Karanvir's MacBook Pro", online: true, this: true, linked_at: now - 41 * 86_400_000 },
-    { id: "pc", kind: "windows", name: "Karanvir's PC", online: true, linked_at: now - 2 * 86_400_000 },
+    { id: "pc", kind: "windows", name: "Karanvir's PC", computer: "KARANVIR-PC", online: true, linked_at: now - 2 * 86_400_000 },
     { id: "phone", kind: "ios", name: "Karanvir's iPhone", online: false, seen_at: now - 4 * MIN_, linked_at: now - 9 * 86_400_000 },
   ]
 }

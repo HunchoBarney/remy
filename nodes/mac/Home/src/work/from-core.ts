@@ -1,8 +1,8 @@
 import type { ActivityItem, ConnectedApp, Task, TaskList } from "@/bridge/types"
-import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Project as CoreProject, Request as CoreRequest, Result, Run, Thread as CoreThread } from "../../../../../brain/src/core-contract"
+import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
 import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
-import type { Agent, Connection, Did, Entry, Issue, IssueState, Project, Pull, Request, RequestKind, Thread } from "./model"
+import type { Agent, Computer, Connection, Did, Entry, Issue, IssueState, Project, Pull, Request, RequestKind, Thread } from "./model"
 
 export interface Lookup { get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined }
 /** What a run is doing this moment, which the brain sends and never stores. */
@@ -14,6 +14,12 @@ export const corePriority: IssuePriority[] = ["none", "low", "medium", "high", "
 export const active = (run: Run) => run.state === "queued" || run.state === "running" || run.state === "needs_you"
 
 export const project = (p: CoreProject): Project => ({ id: p.id, name: p.name, key: p.prefix, repo: p.repos[0]?.repo, path: p.folders[0]?.name, folders: p.folders, branch: p.repos[0]?.default_branch ?? "main" })
+
+/** The start of the id of a computer that signed in for work alone. Every other one is a device of his, or the brain. */
+const ADDED = "rnr_"
+export const isAdded = (id: string) => id.startsWith(ADDED)
+export const computers = (runners: Runner[]): Computer[] => runners.filter((r) => isAdded(r.id)).sort((a, b) => a.created_at - b.created_at)
+  .map((r) => ({ id: r.id, name: r.name, kind: r.kind === "cloud" ? "cloud" : "pc", online: r.online, engines: r.engines, parallel: r.parallel, seen_at: r.seen_at, added_at: r.created_at }))
 
 export function agent(a: CoreAgent, from: Lookup): Agent {
   const kind = kindOf(a)
