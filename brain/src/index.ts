@@ -755,7 +755,7 @@ const PARTIAL_MS = 100;
 const RATES = { window: { burst: 60, perMinute: 60 }, core: { burst: 240, perMinute: 600 }, runner: { burst: 2000, perMinute: 6000 }, request: { burst: 10, perMinute: 12 }, mail: { burst: 120, perMinute: 240 } };
 /** Every home's runners share this one (src/runner-gate.ts). */
 const everyRunner = (env: Env) => env.RUNNER_GATE?.get(env.RUNNER_GATE.idFromName("runners"));
-const runnerGate = (env: Env) => (env.RUNNERS === "on" && env.CORE === "on" ? everyRunner(env) : undefined);
+const runnerGate = (env: Env) => (env.RUNNERS === "on" && (env.CORE === "on" || env.CORE === "owner") ? everyRunner(env) : undefined);
 /** What a node hears when it sends faster than RATES. */
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
 const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/sign-out$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
@@ -3661,7 +3661,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const controls = appOnly ? ["app-only.v1", ...(attached(ws).appVoice ? [APP_VOICE_CAPABILITY] : []), ...(this.appTools(attached(ws)).length ? [APP_TOOLS_CAPABILITY] : [])] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
         if (attached(ws).github && this.gitHubMac(ws)) controls.push("github.app");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(runnerGate(this.env) ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -4106,7 +4106,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       send: (runner, message) => {
         const connection = this.gated()[runner];
         if (connection) {
-          const gate = runnerGate(this.env);
+          const gate = this.runnerGate;
           if (!gate) return false;
           this.ctx.waitUntil(gate.send(runner, message).catch(() => false).then((sent) => { if (!sent && this.gated()[runner] === connection) this.runnerLeft(runner); }));
           return true;
@@ -4156,6 +4156,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const { CORE: on, HOME } = this.env;
     return on === "on" || (on === "owner" && this.ctx.id.equals(HOME.idFromName(OWNER)));
   }
+
+  /** Where computers that only run work for this home get in, if it has the core. */
+  private get runnerGate() { return this.coreOn ? runnerGate(this.env) : undefined; }
 
   /** Whether this home has ever used the core. Asking must not make its tables. */
   private hasCore(): boolean {
@@ -4296,21 +4299,21 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** The runners connected through the gate, each with its last hello, kept so a restart still knows them. */
-  private gated(): Record<string, string> { return (runnerGate(this.env) && this.ctx.storage.kv.get<Record<string, string>>(RUNNERS_CONNECTED)) ?? {}; }
+  private gated(): Record<string, string> { return (this.runnerGate && this.ctx.storage.kv.get<Record<string, string>>(RUNNERS_CONNECTED)) ?? {}; }
 
   private runnerLeft(runner: string): void {
     const { [runner]: known, ...rest } = this.gated();
     if (known) this.ctx.storage.kv.put(RUNNERS_CONNECTED, rest);
-    if (!this.wiped && this.env.CORE === "on") this.core().runners.gone(runner);
+    if (!this.wiped && this.coreOn) this.core().runners.gone(runner);
   }
 
   async runnerAdded(runner: string, name: string, kind: CoreRunner["kind"]): Promise<void> {
-    if (this.wiped || !runnerGate(this.env)) throw new Error("runners are off");
+    if (this.wiped || !this.runnerGate) throw new Error("runners are off");
     if (this.core().runners.added(runner, name, kind)) await this.announce(`${name} was added to your home. It can now do coding work for you.`);
   }
 
   async runnerSays(runner: string, kind: CoreRunner["kind"], message: RunnerInbound): Promise<boolean> {
-    if (this.wiped || !runnerGate(this.env) || !(await this.allow("runner"))) return false;
+    if (this.wiped || !this.runnerGate || !(await this.allow("runner"))) return false;
     if (message.type === "runner.hello") this.ctx.storage.kv.put(RUNNERS_CONNECTED, { ...this.gated(), [runner]: crypto.randomUUID() });
     else if (!this.gated()[runner]) return false;
     this.core().runners.handle(runner, kind, message);
@@ -5468,12 +5471,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         return this.pushDevices();
       }
       case "runners.invite": {
-        const gate = runnerGate(this.env);
+        const gate = this.runnerGate;
         if (!gate || !home || !(await this.admitted(ws, true))) return send({ type: "error", id: message.id, error: "unavailable" });
         return send({ type: "runners.invite", id: message.id, ...(await gate.invite(home)) });
       }
       case "runners.remove": {
-        const gate = runnerGate(this.env);
+        const gate = this.runnerGate;
         if (!gate || !home || typeof message.runner !== "string" || !message.runner.startsWith(GATED)) return send({ type: "error", id: message.id, error: "unavailable" });
         // Each step can be done again, for a removal that was cut off between them.
         await gate.remove(home, message.runner);
