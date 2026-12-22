@@ -701,8 +701,12 @@ export const CONTESTED_YES = "Two questions were waiting, so I didn't guess whic
 /** What a node hears when it sends faster than RATES. */
 /** Every home's runners share this one (src/runner-gate.ts). */
 const everyRunner = (env: Env) => env.RUNNER_GATE?.get(env.RUNNER_GATE.idFromName("runners"));
-/** What `irm <Brain>/pc | iex` runs on a PC: it fetches the runner's folder and starts its setup. */
-const PC_SETUP = "https://raw.githubusercontent.com/HunchoBarney/remy/main/runner/pc/get.ps1";
+/** What he types in PowerShell on a PC, and the script it gets: the runner's setup from GitHub, told which Brain his code is for. */
+function pcSetup(env: Env): { command: string; script: string } | undefined {
+  if (!env.BRAIN_URL || !URL.canParse(env.BRAIN_URL)) return undefined;
+  const { origin } = new URL(env.BRAIN_URL);
+  return { command: `irm ${origin}/pc | iex`, script: `$env:REMY_BRAIN = '${origin}'\nirm https://raw.githubusercontent.com/HunchoBarney/remy/main/runner/pc/get.ps1 | iex\n` };
+}
 const runnerGate = (env: Env) => (env.RUNNERS === "on" && env.CORE === "on" ? everyRunner(env) : undefined);
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
 const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/sign-out$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
@@ -752,7 +756,11 @@ export default {
     const url = new URL(request.url);
     const { pathname } = url;
     if (pathname === "/") return new Response("Remy brain\n");
-    if (pathname === "/pc" && runnerGate(env)) return Response.redirect(PC_SETUP, 302);
+    if (pathname === "/pc" && runnerGate(env)) {
+      if (request.method !== "GET" && request.method !== "HEAD") return new Response("GET only\n", { status: 405, headers: { allow: "GET, HEAD" } });
+      const setup = pcSetup(env);
+      if (setup) return new Response(setup.script, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    }
     if (env.GITHUB_APP === "on" && pathname.startsWith("/v1/github/")) return gitHubRoute(request, () => env.HOME.get(env.HOME.idFromName(OWNER)));
     if (pathname === "/v1/apps/connected") {
       const name = url.searchParams.get("home") ?? "";
@@ -4896,9 +4904,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         return this.pushDevices();
       }
       case "runners.invite": {
-        const gate = runnerGate(this.env);
-        if (!gate || !home || !(await this.admitted(ws, true))) return send({ type: "error", id: message.id, error: "unavailable" });
-        return send({ type: "runners.invite", id: message.id, ...(await gate.invite(home)), command: `irm ${this.env.BRAIN_URL}/pc | iex` });
+        const gate = runnerGate(this.env), setup = pcSetup(this.env);
+        if (!gate || !setup || !home || !(await this.admitted(ws, true))) return send({ type: "error", id: message.id, error: "unavailable" });
+        const invited = await gate.invite(home);
+        return send({ type: "runners.invite", id: message.id, ...invited, ...("code" in invited && { command: setup.command }) });
       }
       case "runners.remove": {
         const gate = runnerGate(this.env);

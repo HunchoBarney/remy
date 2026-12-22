@@ -206,13 +206,14 @@ test("a home that failed once is asked anew, and a sign-in can be tried without 
 });
 
 test("codes and removals need a device that proved its key, and all of it needs the switch", async () => {
-  const it = home({ BRAIN_URL: "https://brain" });
+  const it = home({ BRAIN_URL: "https://brain/" });
   const { command, ...invited } = await it.say({ type: "runners.invite", id: "1" });
   assert.deepEqual(invited, { type: "runners.invite", id: "1", code: "AAAA-BBBB-CCCC", expires: 1 });
   const on = { RUNNERS: "on", CORE: "on", RUNNER_GATE: { idFromName: String, get: () => ({}) }, DIRECTORY: { idFromName: String, get: () => ({}) } };
-  const setup = await worker.fetch(new Request(/^irm (\S+) \| iex$/.exec(command)![1]!), on as never);
-  const file = /^https:\/\/raw\.githubusercontent\.com\/HunchoBarney\/remy\/main\/(runner\/pc\/.+)$/.exec(setup.headers.get("location")!);
-  assert.deepEqual([setup.status, file?.[1]], [302, "runner/pc/get.ps1"]);
+  const typed = (method: string, url = "https://brain/") => worker.fetch(new Request(/^irm (\S+) \| iex$/.exec(command)![1]!, { method }), { ...on, BRAIN_URL: url } as never);
+  assert.equal(await (await typed("GET")).text(), "$env:REMY_BRAIN = 'https://brain'\nirm https://raw.githubusercontent.com/HunchoBarney/remy/main/runner/pc/get.ps1 | iex\n");
+  assert.deepEqual([(await typed("POST")).status, (await typed("GET", "")).status], [405, 404]);
+  for (const url of [undefined, "", "brain"]) assert.equal((await home({ BRAIN_URL: url }).say({ type: "runners.invite", id: "1" })).error, "unavailable", "no code without a command that works");
   it.keyed = false;
   for (const type of ["runners.invite", "runners.remove"]) assert.equal((await it.say({ type, id: type, runner: RUNNER })).error, "device_key_required");
   for (const env of [{ RUNNERS: undefined }, { CORE: undefined }, { RUNNER_GATE: undefined }]) {
