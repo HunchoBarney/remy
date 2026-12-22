@@ -91,6 +91,7 @@ import { forecastSource, sourcesOf } from "./sources.ts";
 import { asksLocal, checkedPlace, edgePlace, locationNote, requestLocation, timeZoneOf } from "./location.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
 import { appOf, errorClass, isRequestId, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
+import { cutOffReply, type OpenChat, OpenChats } from "./open-chat.ts";
 import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome, type ReceiptView } from "./request-receipts.ts";
 import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequest, remyViewTitle } from "./remy-views.ts";
 import { GitHubApp, type GitHubMessage, type GitHubStatus, type GitHubStep } from "./github.ts";
@@ -423,6 +424,12 @@ function checkRecipients(send: SendApproval) {
   }
 }
 
+/** Whether a call to Composio only reads: anything but running a tool that isn't a read. */
+function readsOnly(input: RequestInfo | URL, body: unknown): boolean {
+  if (!String(input).endsWith("/execute")) return true;
+  const { tool_slug, arguments: args } = typeof body === "string" ? JSON.parse(body) as { tool_slug?: unknown; arguments?: Record<string, unknown> } : {};
+  return typeof tool_slug === "string" && appRead(tool_slug, args);
+}
 const connectorTool = (action: AppAction) => action.tool === REMY_BULK ? String(action.arguments.tool) : action.tool;
 const unsubscribeMail = (action?: AppAction): Unsubscribe[] => action?.tool === REMY_UNSUBSCRIBE && Array.isArray(action.arguments.targets)
   ? action.arguments.targets.filter((target) => target.mailto) : [];
@@ -685,7 +692,7 @@ type SavedCleanup = {
   node: string;
   prompt: string;
   action: AppAction;
-  run: { id: string; label: string; slot: number; budget?: RunBudget };
+  run: { id: string; label: string; slot: number; budget?: RunBudget; /** What he asked, for a restart that loses the card. */ asked?: Pick<OpenChat, "turn" | "repeats" | "changed"> };
   confirm: { id: string; at: number; sent: Record<string, unknown> };
   contested: boolean;
 };
@@ -1543,6 +1550,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope; outlookSource?: string } };
   /** Runs for as long as a card waits. Cloudflare drops an idle home from memory, and the card with it, unless a timer is pending. */
   private cardAwake?: ReturnType<typeof setTimeout>;
+  /** Cards he has been told were lost, so pressing one doesn't say it again. */
+  private readonly lostCards = new Set<string>();
   /** Cards he said yes to: a second press on one did nothing, but what he approved went ahead, so it isn't told as gone. */
   private readonly approvedCards = new Set<string>();
   private pendingRecipient?: RecipientQuestion;
@@ -1559,6 +1568,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private savedCleanup = this.restoreCleanup();
   private readonly facts = new SqlMemory(this.ctx.storage.sql);
   private readonly transcript = new Transcript(this.ctx.storage.sql);
+  private readonly openChats = new OpenChats(this.ctx.storage.sql);
   private readonly feed = new Feed(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work));
   private readonly mailJudge = new MailJudge(this.ctx.storage.sql);
   private readonly recentMail = new RecentMails(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work), this.feed.whole, (id) => this.env.MAIL_JUDGE === "on" ? this.mailJudge.get(id) : undefined);
@@ -1685,7 +1695,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
    * The home's Composio apps, or undefined without a key. A sign-in lands on /v1/apps/connected, which tells the Home window.
    * Its calls are metered unless `metered` is false, which only a disconnect uses, so a capped home can still revoke an app.
    */
-  private async apps(home: string | undefined, metered = true, canDispatch?: () => boolean, send?: SendApproval): Promise<ComposioApps | undefined> {
+  private async apps(home: string | undefined, metered = true, canDispatch?: (read?: boolean) => boolean, send?: SendApproval): Promise<ComposioApps | undefined> {
     if (!this.env.COMPOSIO_API_KEY || !home) return undefined;
     let key = await this.ctx.storage.get<string>("appsKey");
     if (!key) await this.ctx.storage.put("appsKey", (key = crypto.randomUUID()));
@@ -1705,13 +1715,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** What metered() checks before Composio runs an action, for one GitHub runs itself: a stopped, withdrawn or spent approval sends nothing. */
-  private gitHubGuard(canDispatch?: () => boolean, approval?: SendApproval): GitHubGuard {
+  private gitHubGuard(canDispatch?: (read?: boolean) => boolean, approval?: SendApproval): GitHubGuard {
     return (tool, args) => {
       let sent = false;
       return () => {
         if (approval?.checks.size) return Promise.all(approval.checks);
         if (approval?.withdrawn) throw new Refusal("That approval is no longer available.");
-        if (canDispatch?.() === false) throw new Refusal("Stopped before the step was sent.");
+        if (canDispatch?.(appRead(tool, args)) === false) throw new Refusal("Stopped before the step was sent.");
         if (!approval || sent || tool !== connectorTool(approval.action)) return undefined;
         if (approval.batches && approval.batch?.args !== JSON.stringify(args)) throw new Refusal("That batch is no longer approved.");
         if (approval.batches ? approval.batch?.used : approval.dispatched) throw new Refusal("That approval is no longer available.");
@@ -2114,12 +2124,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (await apps.activeOutlookGrant(request.account, request.config, signal)) return proof;
   }
 
-  private async outlookReader(home: string, id: string, signal?: AbortSignal, canDispatch?: () => boolean) {
+  private async outlookReader(home: string, id: string, signal?: AbortSignal, canDispatch?: (read?: boolean) => boolean) {
     const link = this.outlookLinks.get(id);
     if (!link || !this.outlookMailEnabled() || link.user !== OUTLOOK_MAIL_USER_PREFIX + await sha256(home)) return;
     const keys = await this.outlookProjectKeys();
     if (!keys || keys.fingerprints.genericFingerprint !== link.keys.genericFingerprint || keys.fingerprints.mailFingerprint !== link.keys.mailFingerprint) return;
-    const allowed = () => this.outlookMailEnabled() && !this.wiped && !signal?.aborted && canDispatch?.() !== false
+    const allowed = () => this.outlookMailEnabled() && !this.wiped && !signal?.aborted && canDispatch?.(true) !== false
       && keys.generic === this.env.COMPOSIO_API_KEY && keys.mail === this.env.OUTLOOK_MAIL_COMPOSIO_API_KEY
       && link.config === this.env.OUTLOOK_MAIL_AUTH_CONFIG_ID && Boolean(this.outlookLinks.get(id));
     const verifyDispatch = async (apps: ComposioApps, abort?: AbortSignal) => {
@@ -2446,6 +2456,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     await this.answer(ws, id, resume.request, [], "typed", undefined, "", false, undefined, undefined, undefined, false, undefined, { turn: resume.turn, until: resume.at + RESUME_MS });
   }
 
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.tellCutOff();
+  }
+
   /** Only the Worker reaches a home, after it has checked the connection. */
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("WebSocket only\n", { status: 426 });
@@ -2737,7 +2752,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
    * the rest take CALL_BLOCK at a time from the Directory.
    * A DELETE only removes the home's own data, so it is never refused: a capped home can still forget.
    */
-  private metered(service: Service, home: string, canDispatch?: () => boolean, all = false, verifyDispatch?: (signal?: AbortSignal) => Promise<boolean>, approval?: SendApproval): typeof fetch {
+  private metered(service: Service, home: string, canDispatch?: (read?: boolean) => boolean, all = false, verifyDispatch?: (signal?: AbortSignal) => Promise<boolean>, approval?: SendApproval): typeof fetch {
     const block = billingAccounts(this.env).includes(home) ? 1 : CALL_BLOCK;
     return async (input, init) => {
       if (init?.method === "DELETE") return fetch(input, init);
@@ -2762,12 +2777,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const day = new Date().toISOString().slice(0, 10);
         const held = this.allowances.get(service);
         if (held?.day === day && held.left > 0) {
-          if (canDispatch && (all || init?.method === "POST" && /\/(execute|auth_configs|link)$/.test(String(input))) && !canDispatch()) {
+          if (canDispatch && (all || init?.method === "POST" && /\/(execute|auth_configs|link)$/.test(String(input))) && !canDispatch(readsOnly(input, init?.body))) {
             throw new Error("The request was stopped or its approval expired before dispatch.");
           }
           held.left--;
           if (verifyDispatch && init?.method === "POST" && String(input).endsWith("/execute")
-            && (!(await verifyDispatch(init.signal ?? undefined)) || canDispatch?.() === false || init.signal?.aborted)) {
+            && (!(await verifyDispatch(init.signal ?? undefined)) || canDispatch?.(readsOnly(input, init.body)) === false || init.signal?.aborted)) {
             throw new Refusal("That Outlook connection has changed. Reconnect Outlook and try again.");
           }
           const body = init?.body;
@@ -2958,6 +2973,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     this.errandsLooking.clear();
     while (this.memoryWrites.size) await Promise.allSettled([...this.memoryWrites]);
     if (this.env.SUPERMEMORY_API_KEY) await new SupermemoryMemory(this.facts, this.env.SUPERMEMORY_API_KEY, home, (work) => this.deferMemory(work)).erase();
+    this.openChats.close();
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     console.log(JSON.stringify({ event: "home_wiped" }));
@@ -5311,7 +5327,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const expired = () => {
           if (this.waiting(ws) && this.pendingConfirm?.id !== message.id) return send({ type: "error", id: message.id, error: "confirmation_changed" });
           const elsewhere = this.pendingConfirm?.id === message.id && this.cleanupLive();
-          if (message.yes === true && !this.wiped && CARD_ID.test(message.id) && !elsewhere && !this.approvedCards.has(message.id)) send({ type: "turn", turn: this.transcript.add({ who: "remy", text: CARD_GONE }) });
+          if (message.yes === true && !this.wiped && CARD_ID.test(message.id) && !elsewhere && !this.approvedCards.has(message.id) && !this.lostCards.has(message.id)) send({ type: "turn", turn: this.transcript.add({ who: "remy", text: CARD_GONE }) });
           send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
         };
         if (decline) {
@@ -5422,8 +5438,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const approval = this.pendingSend(ws);
         if (this.outlives(ws)) ws = this.outliving(ws);
         if (approval) this.tappedSends.add(approval);
+        const approved = this.pendingRun;
         this.approvedCards.add(message.id);
         this.clearConfirm(true);
+        if (approved?.asked && node) this.openChats.put({ run: approved.id, node, ...approved.asked, changed: true, state: "working", at: Date.now(), card: message.id });
         const remoteAllowed = () => !cloud || remoteYesHome(this.env.REMOTE_YES_HOMES, cloud.step.home);
         const canDispatch = cloud || receiptRun
           ? () => !stop?.signal.aborted && remoteAllowed() && (!receiptRun || this.receiptDispatch(receiptRun)) : localWrite?.live;
@@ -5456,6 +5474,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const actions = [`${action.tool}: ${detail ?? (unsure ? "unconfirmed" : result.ok ? "done" : "failed")}`];
         const confirmed = approval?.withdrawn && !unsure ? approval.confirmed : undefined;
         const turn = this.transcript.add({ who: "remy", text: detail ?? confirmed ?? (isCleanup(action) ? result.text : unsure ? `${name} didn't say whether it went through. Check ${name} before trying again.` : result.ok ? "Done." : actionFailed(app?.name, result.text)), actions });
+        if (approved) this.openChats.end(approved.id);
         const history = await this.history();
         const recorded = detail ? untrusted(name, actions[0]) : `${action.tool}: ${unsure ? "unconfirmed: it may have gone through, so don't run it again until the person has checked" : result.ok ? "done" : `failed (${untrusted(app?.name ?? "app", result.text.slice(0, 160))})`}`;
         history.push(system(`The person approved this in the Home window. ${recorded}`), assistant(turn.text));
@@ -6283,6 +6302,30 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return true;
   }
 
+  /** Says which requests were cut off, in the chat and to the install that asked: one still connected sees it now, and one that comes back finds it when it asks what became of them. */
+  private tellCutOff(): void {
+    const now = Date.now();
+    for (const { run, node, turn, repeats, changed, state, at, card } of this.openChats.take(this.savedCleanup ? this.pendingRun?.id : undefined)) {
+      const asked = this.transcript.get(turn);
+      if (!asked || (state === "card" && now - at > CONFIRM_TTL_MS)) continue;
+      const text = cutOffReply(asked.text, { state, changed });
+      const answer = this.transcript.add({ who: "remy", text, ...(repeats && !changed ? { again: asked.id } : {}) });
+      if (!changed) this.receiptDone(run, "error");
+      const frames = [{ type: "turn", turn: answer }, { type: "reply", id: run, text, state: "error", ms: 0, actions: [] }].map((frame) => JSON.stringify(frame));
+      const kept: { node: string; conn?: string; at: number; turns: string[]; asks: boolean; frames: string[] } = { node, at: now, turns: [asked.id, answer.id], asks: false, frames };
+      this.unheard.set(`${node}:${run}`, kept);
+      if (card) this.lostCards.add(card);
+      for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === node && !(ws.readyState >= 2)) {
+        if (card) ws.send(JSON.stringify({ type: "confirm.cleared", id: card, outcome: "expired" }));
+        ws.send(frames[0]);
+        // A card's question already had its reply; anything else still shows as being worked on.
+        if (card) continue;
+        ws.send(frames[1]);
+        if (!isReceiptRun(run)) kept.conn = attached(ws).conn;
+      }
+    }
+  }
+
   private cleanupLive(): boolean {
     return this.pendingConfirm !== undefined && Date.now() < this.pendingConfirm.at + CONFIRM_TTL_MS;
   }
@@ -6296,6 +6339,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (!continueReceipt && !this.wiped && this.pendingRun && isReceiptRun(this.pendingRun.id)) this.requestReceipts.stop(this.pendingRun.id);
     if (!continueReceipt && this.pendingRun) this.toldRun.delete(this.pendingRun.id);
     this.forgetCleanup();
+    if (this.pendingRun) this.openChats.endCard(this.pendingRun.id);
     this.pending = this.pendingToken = this.pendingAction = this.pendingRun = this.pendingConfirm = undefined;
     this.pendingContested = false;
     this.stayAwake();
@@ -7682,6 +7726,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       if (!read && going?.turn.uncertain) return resolve({ ok: false, unsure: true, error: going.turn.unconfirmed && TYPING_COPIES.has(going.turn.unconfirmed)
         ? `${going.turn.unconfirmed} Don't run any more changes.`
         : "A previous change's outcome is unknown. Don't run any more changes; tell the person to check before trying again." });
+      const unchanged = read ? undefined : this.openChats.changing(id);
       const verifiesTyping = attachment.typingVerify === true && tool === "type_focused";
       const unanswered = (error: string, code?: string): NodeResult => {
         if (read) return { ok: false, error };
@@ -7805,6 +7850,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             return settle(unanswered(`${tool} didn't confirm its outcome`, result.result_code));
           }
           const { unsure: _ignored, ...answered } = result;
+          if (result.consent) unchanged?.();
           settle(answered);
         },
         asking: (message) => {
@@ -8574,6 +8620,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }
     const limit = concurrent ? runLimit(await this.tier(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home), this.env.RUN_LIMITS) : 1;
     carried ??= admittedCard ? this.pendingRun : undefined;
+    const approvedFor = admittedCard ? this.pendingRun?.asked : undefined;
     const tag = { label: carried?.label ?? runLabel(withoutDevice(text) || text, apps), slot: 0 };
     const link = await this.link(ws, id, started, concurrent ? tag : undefined);
     if (ingress?.admission?.live() === false) {
@@ -8683,11 +8730,22 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       else if (cleanupPending) this.clearConfirm(resuming);
       else if (outcome === "expired" || this.pendingConfirm.cloud) this.pending = this.pendingToken = this.pendingAction = undefined;
       this.pendingConfirm = undefined;
+      if (this.pendingRun) this.openChats.endCard(this.pendingRun.id);
       this.stayAwake();
       ws.send(JSON.stringify({ type: "confirm.cleared", id: answered, outcome }));
     }
     const deletions = this.deletions;
     const said = this.transcript.add({ who: "you", via, text: mailScope?.label ?? text });
+    /** The question a restart would cut off: for a yes, the one its card came from. */
+    const question = approvedFor ?? { turn: said.id, repeats: !settles && !mailScope && !fresh && !aside && !gazeNote(text, lookingAt) && !desktopOpen?.item && task === undefined, changed: false };
+    /** The card goes on as this run, so the one row left is this run's until it ends or the card stays up. */
+    if (replay && this.pendingRun) this.openChats.end(this.pendingRun.id);
+    if (install) this.openChats.put({ run: id, node: install, ...question, state: "working", at: Date.now() });
+    const cardWaits = (changed: boolean) => {
+      if (!install || !this.pendingRun || !this.pendingConfirm) return;
+      this.pendingRun.asked = { ...question, changed };
+      this.openChats.put({ run: this.pendingRun.id, node: install, ...this.pendingRun.asked, state: "card", at: this.pendingConfirm.at, card: this.pendingConfirm.id });
+    };
     ws.send(JSON.stringify({ type: "turn", turn: said }));
     const changes: { app: string; text: string; activity: string }[] = [];
     const noted = (item: ActivityItem) => {
@@ -8701,11 +8759,16 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     };
     const turn = new Turn(link, text, work?.abort, mailScope);
     const own = this.usesCore(ws) ? workTools(this.core(), this.remy(),
-      ({ title, details, action }) => turn.ask(`${title}${details.length ? ` (${details.map(({ label, value }) => `${label}: ${value}`).join("; ")})` : ""}. Should I go ahead?`, action!, "Remy")) : [];
+      ({ title, details, action }) => turn.ask(`${title}${details.length ? ` (${details.map(({ label, value }) => `${label}: ${value}`).join("; ")})` : ""}. Should I go ahead?`, action!, "Remy"), () => this.openChats.changing(id)) : [];
     const spent = mailScope?.offer;
     if (spent) turn.onMailWrite = () => this.mail.wrote(spent, mailScope!.kind);
-    const canDispatch = () => !turn.abort.signal.aborted && !turn.uncertain && !run.checks?.size && !run.approval?.withdrawn && !run.approval?.checks.size
-      && (!clarification || sameClarificationScope(clarification.scope, this.clarificationScope(requester))) && this.receiptDispatch(id);
+    const canDispatch = (read = false) => {
+      const may = !turn.abort.signal.aborted && !turn.uncertain && !run.checks?.size && !run.approval?.withdrawn && !run.approval?.checks.size
+        && (!clarification || sameClarificationScope(clarification.scope, this.clarificationScope(requester))) && this.receiptDispatch(id);
+      if (may && !read) this.openChats.changing(id);
+      return may;
+    };
+    turn.abort.signal.addEventListener("abort", () => { if (!turn.consent && !this.openChats.changed(id)) this.openChats.end(id); }, { once: true });
     turn.canDispatch = canDispatch;
     if (work) work.close = link.close;
     turn.passportPrivate = passportPrivate;
@@ -9259,7 +9322,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (state === "confirm") while (run.checks?.size || run.approval?.checks.size) await Promise.all([...(run.checks ?? []), ...(run.approval?.checks ?? [])]);
     clearTimeout(run.alone);
     if (run.replaced) {
-      if (replay && this.pendingConfirm === replay) replay.busy = false;
+      const changed = this.openChats.changed(id);
+      this.openChats.end(id);
+      if (replay && this.pendingConfirm === replay) {
+        replay.busy = false;
+        cardWaits(changed);
+      }
       this.recordTurn(attachment.home, turnRow(id, started, turn.steps, "stopped", "replaced", cents));
       return;
     }
@@ -9370,6 +9438,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const isolatedOpen = turn.openItem && (turn.openItem.app || !turn.openItem.verified);
     items.push(assistant(told));
     const deleted = this.deletions !== deletions;
+    const changed = this.openChats.changed(id);
+    this.openChats.end(id);
     let sentTurn: { id: string } | undefined;
     if (this.transcript.get(said.id)) {
       const answered = this.transcript.add(turn.location
@@ -9390,6 +9460,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       if (forgotten.exchanges.length) memory.unlearn(forgotten.exchanges);
       ws.send(JSON.stringify({ type: "history.deleted", turns: forgotten.turns.map((gone) => gone.id) }));
     }
+    if (keepConfirm && this.pendingConfirm === keepConfirm) cardWaits(changed);
     if (state === "confirm" && !keepConfirm) {
       this.noteQuestion(attached(ws).node, confirm);
       const contested = this.waiting(ws);
@@ -9402,6 +9473,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       this.pendingAction = turn.consentAction;
       const runTag = this.pendingRun = { ...tag, id, budget: progress };
       this.pendingConfirm = confirm;
+      cardWaits(changed);
       this.stayAwake();
       const tool = this.pendingAction?.tool ?? "";
       const nodeTool = tool === REMY_MAC ? String(this.pendingAction?.arguments.tool ?? "").toUpperCase() : tool;
