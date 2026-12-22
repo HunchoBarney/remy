@@ -42,9 +42,11 @@ export const appsOf = (offered: readonly string[]): string[] =>
 /** What typed Chat is told about them. Only a request that has them carries this, so every other prompt stays as it was. */
 export function appToolsGuide(offered: readonly string[]): string {
   const apps = appsOf(offered);
+  const planned = [offered.includes("calendar_events") && "Calendar", offered.includes("reminders") && "Reminders"].filter(Boolean);
   return [
     `This Mac's own apps: you can use ${apps.join(", ")} on this Mac through their tools, and nothing else on it.`,
     "When a connected account fits the request, use its tool. Use the Mac's app when the person names it, or when no connected account fits. Answer an email where you found it.",
+    planned.length ? `agenda and to_dos don't show what is only in this Mac's ${planned.join(" and ")}. When the person asks what's on or what's due, look in both.` : "",
     "Sending an email and moving or deleting an event each stop on a card in this window, which the person taps. Call the tool when they ask for the step, without asking them first. A typed yes doesn't approve it.",
     apps.includes("Messages") ? "Messages is for reading only: you can't send a text yet. Say so plainly and offer the words for them to send." : "",
     "If a tool says Remy isn't allowed to use an app, tell the person exactly which setting it names. If it says the app took too long or it isn't sure what happened, say that and don't repeat the step.",

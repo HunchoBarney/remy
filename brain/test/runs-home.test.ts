@@ -126,7 +126,7 @@ test("KAR-556: typed Chat offers Worker tools only, even after hibernation and a
     await settle(() => replies(sent).length > 0);
     assert.equal(replies(sent)[0].text, "Here's the plan.");
     assert.deepEqual(prompts[0].tools.map((tool: any) => tool.name ?? tool.type).sort(),
-      ["add_event", "add_task", "confirm_pending", "forget", "recall", "remember", "web_search"]);
+      ["add_event", "add_task", "agenda", "confirm_pending", "forget", "recall", "remember", "to_dos", "web_search"]);
     assert.doesNotMatch(JSON.stringify(prompts[0].input), /hands-free|SecretApp|OverheardWords|get_window_state/);
     assert.ok(!sent.some((frame) => frame.type === "call"));
   } finally { await fixture.done(); }
@@ -252,11 +252,12 @@ test("app-only.tools.v1: typed Chat gets only the allowed tools this Mac listed,
     await fixture.say("ask", "What's on my calendar?", "typed");
     await fixture.settle(() => replies(fixture.sent).length > 0);
     assert.equal(replies(fixture.sent)[0].text, "Dentist at 3.");
-    assert.deepEqual(toolNames(bodies[0]), ["add_event", "add_task", "calendar", "confirm_pending", "forget", "mail", "messages", "recall", "remember", "reminders", "web_search"]);
+    assert.deepEqual(toolNames(bodies[0]), ["add_event", "add_task", "agenda", "calendar", "confirm_pending", "forget", "mail", "messages", "recall", "remember", "reminders", "to_dos", "web_search"]);
     const actions = Object.fromEntries(bodies[0].tools.filter((tool: any) => tool.parameters?.properties?.action).map((tool: any) => [tool.name, tool.parameters.properties.action.enum]));
     assert.deepEqual(actions, { calendar: ["events", "add", "move", "delete"], reminders: ["list", "add", "complete"],
-      mail: ["inbox", "search", "read", "draft", "reply", "send"], messages: ["read"] });
+      mail: ["inbox", "search", "read", "draft", "reply", "send"], messages: ["read"], to_dos: ["list", "done", "reopen", "change"], agenda: ["list", "change", "delete"] });
     assert.match(prompt(bodies[0]), /you can use Calendar, Reminders, Mail, Messages on this Mac/);
+    assert.match(prompt(bodies[0]), /agenda and to_dos don't show what is only in this Mac's Calendar and Reminders/);
     assert.doesNotMatch(prompt(bodies[0]), /cannot see or control devices|set_timer/);
     assert.deepEqual(calls(fixture.sent).map((call) => [call.tool, call.run]), [["calendar_events", "ask"]]);
     const output = JSON.stringify(bodies[1].input.findLast((item: any) => item.type === "function_call_output"));
@@ -384,6 +385,43 @@ for (const [how, tool, args, unsure] of [
   });
 }
 
+for (const [name, tools, open] of [
+  ["runs the next step there", APP_TOOLS, true],
+  ["runs nothing when that one didn't offer the tool", [], true],
+  ["runs nothing, and says so, while the Mac is away", APP_TOOLS, false],
+] as const) {
+  test(`app-only.tools.v1: a request that outlives its connection, on the Mac's next one, ${name}`, async () => {
+    const outputs: string[] = [], backSent: any[] = [];
+    const state = { home: "owner", device: "mac", kind: "mac", node: "n1", conn: "c2", appOnly: true, appTools: [...tools], cancels: true, runs: true, timeZone: "UTC", screen: false };
+    const back = { readyState: 1, serializeAttachment: () => {}, deserializeAttachment: () => structuredClone(state), send: (raw: string) => {
+      const message = JSON.parse(raw);
+      backSent.push(message);
+      if (message.type === "call") queueMicrotask(() => void fixture.home.webSocketMessage(back as never, JSON.stringify({ type: "result", id: message.id, ok: true, text: "Added Milk." })));
+    } };
+    const fixture = scriptedMac((body, n) => {
+      if (n === 1) return toolCall(n, "calendar", { action: "events" });
+      if (n > 2) {
+        outputs.push(JSON.stringify(body.input.findLast((item: any) => item.type === "function_call_output")));
+        return modelSays("Okay.");
+      }
+      Object.assign(fixture.ws, { readyState: 3 });
+      fixture.ctx.getWebSockets = () => open ? [back] : [];
+      (fixture.home as any).dropped(fixture.ws);
+      return toolCall(n, "reminders", { action: "add", title: "Milk" });
+    }, { conn: "c1" });
+    fixture.ctx.getWebSockets = () => [fixture.ws];
+    answerCalls(fixture, () => ({ ok: true, text: "Nothing" }));
+    try {
+      await fixture.home.webSocketMessage(fixture.ws as never, JSON.stringify(toolsHello));
+      await fixture.say("ask", "If I'm free, remind me to buy milk", "typed");
+      await fixture.settle(() => outputs.length > 0 && !fixture.runs().has("ask"));
+      assert.deepEqual(calls(fixture.sent).map(({ tool }) => tool), ["calendar_events"]);
+      assert.deepEqual(calls(backSent).map(({ tool, run }) => [tool, run]), open && tools.length ? [["add_reminder", "ask"]] : []);
+      assert.match(outputs[0], open && tools.length ? /Added Milk/ : /isn't connected to Remy right now, so that wasn't done/);
+    } finally { await fixture.done(); }
+  });
+}
+
 test("app-only.tools.v1: with two Macs connected, only the Mac he typed on runs the tool or answers for it", async () => {
   const fixture = scriptedMac((_, n) => n === 1 ? toolCall(n, "calendar", { action: "events" }) : modelSays("Nothing today."), { conn: "c1" });
   const otherSent: any[] = [];
@@ -425,7 +463,7 @@ for (const [name, hello, env, on] of [
       assert.equal(replies(sent)[0].state, on ? "done" : "error");
       if (!on) return assert.equal(prompts.length, 0);
       assert.deepEqual(prompts[0].tools.map((tool: any) => tool.name ?? tool.type).sort(),
-        ["add_event", "add_task", "confirm_pending", "forget", "recall", "remember", "web_search"]);
+        ["add_event", "add_task", "agenda", "confirm_pending", "forget", "recall", "remember", "to_dos", "web_search"]);
       assert.match(JSON.stringify(prompts[0].input), /said this out loud/);
       assert.doesNotMatch(JSON.stringify(prompts[0].input), /SecretApp|OverheardWords/);
       assert.deepEqual(sent.filter((item) => item.type === "turn").map(({ turn }) => [turn.who, turn.via]), [["you", "voice"], ["remy", undefined]]);
@@ -661,6 +699,30 @@ test("forgetting waits on a card, so a yes forgets only what he was looking at, 
     await settle();
     assert.deepEqual(await kept(), []);
     assert.ok(sent.some((item) => item.type === "history.deleted"));
+  } finally { await done(); }
+});
+
+test("a card raised by a request that waited its turn takes the old card off the screen", async () => {
+  const dinner = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "bea@example.test", subject: "Dinner", body: "7pm" } };
+  const { ctx, home, ws, sent, settle, done } = scriptedMac((_body, n) => toolCall(n, "apps", { action: "run", ...dinner }));
+  ctx.getWebSockets = () => [ws];
+  Object.assign(ws, { readyState: 1 });
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  try {
+    Object.assign(home, { pendingNode: "n1", pending: "Send lunch?", pendingAction: lunch,
+      pendingConfirm: { id: "lunch", at: Date.now(), sent: { type: "confirm", id: "lunch" } },
+      apps: async () => ({ appOf: async () => ({ name: "Gmail", slug: "gmail" }), activeAccounts: async () => [], run: async () => ({ ok: true, text: "Sent." }) }) });
+    await frame(appHello);
+    const slots = Array.from({ length: 20 }, (_, slot) => slot);
+    Object.defineProperty((home as any).bots, "slots", { configurable: true, get: () => slots });
+    await frame({ type: "request", id: "bea", via: "typed", text: "Email Bea about dinner", card: "lunch" });
+    await settle();
+    assert.equal((home as any).pendingConfirm.id, "lunch");
+    slots.length = 0;
+    for (const run of (home as any).runs.values()) run.wake?.();
+    await settle(() => replies(sent).length > 0);
+    assert.notEqual((home as any).pendingConfirm.id, "lunch");
+    assert.ok(sent.some((item) => item.type === "confirm.cleared" && item.id === "lunch"));
   } finally { await done(); }
 });
 
