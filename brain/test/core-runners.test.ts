@@ -462,6 +462,8 @@ test("a folder is known by its id, not its name, and work starts in one the Mac 
   hello({ folder: "s2", name: "site", repo: "me/site" });
   assert.equal(project("s1")!.id, project("s2")!.id);
   assert.equal(start(project("s2")!.id), "s2");
+  hello({ folder: "x".repeat(500), name: "y".repeat(500) });
+  it.change({ op: "project.update", project: taken, set: { folders: project("x".repeat(500))!.folders } });
   hello(...Array.from({ length: 60 }, (_, n) => ({ folder: `m${n}`, name: "many", repo: "me/many" })));
   const many = project("m0")!;
   assert.equal(many.folders.length, 50);
