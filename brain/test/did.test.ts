@@ -777,6 +777,22 @@ test("with the core on, a pull request shows when it's opened, and how its run e
   assert.doesNotMatch(JSON.stringify(row), /ZEBRA/);
 });
 
+test("with the core on, work on a computer without a project is coding work, a second pull request has its own row, and only a plain GitHub link is kept", () => {
+  const { rows, tick, core, start, end, said } = shared();
+  core.change((work) => { work.store.add("runner", { id: "mac", kind: "mac", name: "Mac", engines: [], parallel: 1, online: true }); });
+  end(start({ runner: "mac" }), "stopped");
+  const run = start({ runner: "mac" });
+  const add = (key: string, url: string) => core.change((work) => { work.store.add("result", { id: `${run.id}:${key}`, kind: "pull_request", title: "Export", url, run: run.id, thread: run.thread }); });
+  tick(1);
+  add("one", "https://github.com/o/r/pull/3?body=ZEBRA");
+  tick(1);
+  add("two", "https://github.com/o/r/pull/4");
+  end(run, "failed");
+  assert.deepEqual(said(), ["Didn't finish what you asked", "Opened a pull request", "Stopped work"]);
+  assert.deepEqual(rows().flatMap(({ item }) => (item ? [item] : [])).map(({ url }) => url).sort(), ["https://github.com/o/r/pull/4", undefined]);
+  assert.doesNotMatch(JSON.stringify(rows()), /ZEBRA/);
+});
+
 test("with the core on, an issue ready for him says so", () => {
   const { rows, core, start, end } = shared();
   const issue = core.change((work) => work.createIssue({ title: "Login loop" })).value.id;

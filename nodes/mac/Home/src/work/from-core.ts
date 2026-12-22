@@ -96,7 +96,7 @@ export const task = (t: Task, lists: TaskList[]): Issue => ({
   id: TASK + t.id, key: "", title: t.title, body: t.notes, state: t.done ? "done" : "todo", priority: { high: 3, medium: 2, low: 1 }[t.priority as "high"] ?? 0,
   labels: [], assignee: "me", threads: [], due: t.due, at: t.due ?? 0, source: lists.find((l) => l.id === t.list)?.source ?? "remy",
 })
-export const did = (a: ActivityItem): Did => ({ id: a.id, at: a.at, agent: "remy", app: a.app, text: a.text, undo: a.undoable, undone: a.undone })
+export const did = (a: ActivityItem): Did => ({ id: a.id, at: a.at, agent: "remy", app: a.app, text: a.text, state: a.verified === false ? "unconfirmed" : undefined, undo: a.undoable, undone: a.undone })
 /** A row of the brain's record. A bot copied from today's app keeps its face on what it did before. */
 export function record(row: Recorded, agents: Pick<CoreAgent, "id" | "old_bot">[]): Did {
   const now = (id: string) => agents.find((a) => a.old_bot === id)?.id ?? id

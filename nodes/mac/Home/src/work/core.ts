@@ -126,7 +126,7 @@ export class CoreSource implements WorkSource {
         ...(state.tasks?.tasks.map((t) => from.task(t, state.tasks!.lists)) ?? []),
       ],
       connections: from.connections(state.apps, agents),
-      did: doneRows(state.did, state.activity, state.features).map((row) => ("did" in row ? from.record(row.did, agents) : from.did(row.item))),
+      did: doneRows(state.did, state.activity, state.features, false).map((row) => ("did" in row ? from.record(row.did, agents) : from.did(row.item))),
       moreDid: state.did?.more,
       didError: state.errors["earlier-did"] ?? state.errors["load-did"],
       computers: from.computers(copy.all("runner")),
@@ -138,7 +138,7 @@ export class CoreSource implements WorkSource {
     }
   }
 
-  olderDid = () => this.client.loadDid(Boolean(this.client.state.did))
+  olderDid = () => this.client.loadDid(Boolean(this.client.state.did) && !this.client.state.errors["load-did"])
 
   private adds() { return this.client.state.features.includes(RUNNERS) ? this.loaded ? "now" as const : "soon" as const : undefined }
 

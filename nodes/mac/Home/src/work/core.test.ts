@@ -155,6 +155,26 @@ it("shows the brain's record of what was done, adding only the receipts it never
   expect(h.error).not.toHaveBeenCalled()
 })
 
+it("shows no receipt that can hold his words, even without a record, and no unchecked add as done", async () => {
+  const h = await open()
+  await h.connect([CORE])
+  h.push({ type: "activity", item: { id: "turn-1", at: 2000, app: "gmail", text: "Replied to Sam: \"ZEBRA\"", undoable: false } })
+  h.push({ type: "activity", item: { id: "mac-1", at: 1000, app: "Calendar", text: "Added an event", undoable: false, verified: false } })
+  await vi.waitFor(() => expect(h.read().did.map((d) => [d.id, d.state])).toEqual([["mac-1", "unconfirmed"]]))
+})
+
+it("reads the newest page again when that is what failed", async () => {
+  const h = await open()
+  await h.connect([CORE, "did.get"])
+  h.push({ type: "did", id: h.mac.record[0].id, items: [{ id: "a", at: 2000, agent: "remy", text: "Row a", state: "done" }], more: true })
+  h.client.loadDid()
+  h.push({ type: "error", id: h.mac.record.at(-1)!.id!, error: "Couldn't read that." })
+  await vi.waitFor(() => expect(h.read().didError).toBeTruthy())
+  h.source.olderDid()
+  expect(h.mac.record).toHaveLength(3)
+  expect(h.mac.record.at(-1)).not.toHaveProperty("before")
+})
+
 it("never shows someone else's words as his or Remy's", async () => {
   const h = await open()
   await h.connect()

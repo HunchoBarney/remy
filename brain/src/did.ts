@@ -5,7 +5,7 @@ import type { Bot, BotRun } from "./bot-contract.ts";
 import { fmt } from "./bulk.ts";
 import type { Agent, Run } from "./core-contract.ts";
 import type { Changed, CoreStore } from "./core/store.ts";
-import { isActive } from "./core/work.ts";
+import { BRAIN_RUNNER, isActive } from "./core/work.ts";
 import { CALENDAR_APPS } from "./calendar.ts";
 import type { MailScanFrame } from "./mail-connect-scan.ts";
 import type { MailOut } from "./mail-contract.ts";
@@ -343,11 +343,11 @@ const coreWhy = (run: Run, store: Pick<CoreStore, "get">): string => {
 /** Whose work a change by an agent on the shared core was, and where. */
 export const coreBy = (agent: Agent, run: Run, store: Pick<CoreStore, "get">) => ({ agent: agent.id, name: agent.id === "remy" ? undefined : agent.name, thread: run.thread, why: coreWhy(run, store) });
 
-/** A run of a bot, or of Remy on a project or an issue, once it is over. Remy answering in Chat isn't one, and a call has its own row. Stopped counts only for work on a project or an issue that had begun. */
+/** A run of a bot, or of Remy on a project or an issue, once it is over. Remy answering in Chat isn't one, and a call has its own row. Stopped counts only for work on a project, an issue or a computer that had begun. */
 function ran(run: Run, store: Pick<CoreStore, "get" | "all">): Entry[] {
   if ((run.state !== "done" && run.state !== "failed" && run.state !== "stopped") || isCallThread(run.thread)) return [];
   const { name, words, project } = subject(run, store);
-  const coding = Boolean(run.issue || store.get("thread", run.thread)?.project);
+  const coding = Boolean(run.issue || store.get("thread", run.thread)?.project || (run.runner && run.runner !== BRAIN_RUNNER));
   const stopped = run.state === "stopped";
   if (stopped ? !coding || !run.started_at : run.agent === "remy" && !run.parent && !coding) return [];
   const what = words ? `“${words}”` : name ? "its run" : "what you asked";
@@ -355,10 +355,10 @@ function ran(run: Run, store: Pick<CoreStore, "get" | "all">): Entry[] {
   const where = words ? ` on “${words}”` : project ? ` in ${project}` : "";
   const line = stopped ? (name ? `${name}'s work${where} was stopped` : `Stopped work${where}`)
     : run.state === "done" ? `${name ? `${name} finished` : "Finished"} ${what}${ready ? ", ready for you" : ""}` : `${name ? `${name} didn't` : "Didn't"} finish ${what}`;
-  const pull = store.all("result", { thread: run.thread }).find((result) => result.run === run.id && result.kind === "pull_request");
+  const pull = firstPull(run, store);
   return [{
     id: `core:${run.id}`, at: run.ended_at, from: null, agent: run.agent, name, state: run.state === "failed" ? "failed" : "done", thread: run.thread, about: stopped ? undefined : plain(pull?.title) ?? run.issue,
-    item: pull ? { kind: "pull_request", title: stopped ? undefined : plain(pull.title), url: pull.url } : run.issue ? { kind: "issue", id: run.issue } : name && !stopped ? { kind: "agent", id: run.agent, title: name } : undefined,
+    item: pull ? { kind: "pull_request", title: stopped ? undefined : plain(pull.title), url: linkIn("github", pull.url) } : run.issue ? { kind: "issue", id: run.issue } : name && !stopped ? { kind: "agent", id: run.agent, title: name } : undefined,
     text: line,
     why: run.state === "failed" ? "Something went wrong while it was working." : coreWhy(run, store),
   }];
@@ -374,12 +374,15 @@ function subject(run: Run, store: Pick<CoreStore, "get">) {
   };
 }
 
-/** A pull request a run opened while it goes on. Its title and text are the run's own words, so neither is kept. */
-function opened(run: Run, url: string | undefined, store: Pick<CoreStore, "get">): Entry[] {
+/** The pull request a run's own row names: the first it opened. Each further one has a row of its own. */
+const firstPull = (run: Run, store: Pick<CoreStore, "all">) => store.all("result", { thread: run.thread }).filter((result) => result.run === run.id && result.kind === "pull_request").at(-1);
+
+/** A pull request a run opened, in the run's row unless `key` gives it another. Its title and text are the run's own words, so neither is kept. */
+function opened(run: Run, url: string | undefined, store: Pick<CoreStore, "get">, key = run.id): Entry[] {
   if (isCallThread(run.thread)) return [];
   const { name, words, project } = subject(run, store);
   return [{
-    id: `core:${run.id}`, from: null, agent: run.agent, name, state: "done", open: true, thread: run.thread, item: { kind: "pull_request", url },
+    id: `core:${key}`, from: null, agent: run.agent, name, state: "done", open: true, thread: run.thread, item: { kind: "pull_request", url: linkIn("github", url) },
     text: `${name ? `${name} opened` : "Opened"} a pull request${words ? ` for “${words}”` : project ? ` in ${project}` : ""}`, why: coreWhy(run, store),
   }];
 }
@@ -400,9 +403,11 @@ export function coreChanged({ changes }: Changed, store: Pick<CoreStore, "get" |
     if ("gone" in change) return [];
     if (change.kind === "run") return change.object.updated_at === change.object.ended_at ? ran(change.object, store) : [];
     if (change.kind === "result") {
-      const { kind, run: id, url, created_at, updated_at } = change.object;
-      const run = id && kind === "pull_request" && created_at === updated_at ? store.get("run", id) : undefined;
-      return !run ? [] : isActive(run) ? opened(run, url, store) : ran(run, store);
+      const { id, kind, run: by, url, created_at, updated_at } = change.object;
+      const run = by && kind === "pull_request" && created_at === updated_at ? store.get("run", by) : undefined;
+      if (!run) return [];
+      if (firstPull(run, store)?.id !== id) return opened(run, url, store, id);
+      return isActive(run) ? opened(run, url, store) : ran(run, store);
     }
     return [];
   });
