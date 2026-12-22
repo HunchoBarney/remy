@@ -48,6 +48,7 @@ export default function NextPreview() {
     startMail(state === "empty")
     const work = new MockWork(state === "empty" ? "empty" : state === "offline" ? "offline" : "live", (about, text) => about.kind === "mail" ? actOnMail(about.id, text) : undefined)
     if (params.has("joins")) work.joins = Number(params.get("joins"))
+    if (params.get("coders") === "none") for (const { id } of work.read().coders) void work.run({ type: "computer.remove", computer: id })
     // One draft, wherever he sends it from.
     work.answered = (request) => { if (request.kind === "send" && mailOf("kitchen")?.draft) reply("kitchen", request.detail ?? "") }
     onSent((id) => { if (id === "kitchen" && work.read().requests.some((r) => r.id === "r-mike")) void work.run({ type: "request.answer", request: "r-mike", yes: true }) })
