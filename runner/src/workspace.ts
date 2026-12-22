@@ -135,13 +135,26 @@ export class Workspaces {
       || (await this.inside(spec, ["rev-parse", "HEAD"], signal)).out.trim() !== delivered;
   }
 
+  /** Remembers the files as this run left them, for its diff once a later run works here. */
+  async keep(spec: RunSpec): Promise<void> {
+    const signal = AbortSignal.timeout(60_000);
+    const tree = commit((await this.inside(spec, ["write-tree"], signal, await this.staged(spec, signal))).out);
+    await this.inside(spec, ["update-ref", left(spec), tree], signal);
+  }
+
   /** The start of the diff, up to `limit` characters. */
   async diff(spec: RunSpec, from: string, limit: number, signal: AbortSignal): Promise<string> {
-    // Includes work not committed yet, and files git doesn't know, without touching the agent's own index.
-    const index = { env: { GIT_INDEX_FILE: join(this.tree(spec), ".git", "remy-index") } };
+    const kept = await this.inside(spec, ["rev-parse", "--verify", "--quiet", left(spec)], signal, {}, true);
+    const [to, how] = kept.code === 0 ? [[commit(kept.out)], {}] : [["--cached"], await this.staged(spec, signal)];
+    return (await this.inside(spec, ["diff", "--no-ext-diff", "--no-textconv", from, ...to], signal, { ...how, first: limit })).out;
+  }
+
+  /** Work not committed yet and files git doesn't know, staged without touching the agent's own index. */
+  private async staged(spec: RunSpec, signal: AbortSignal): Promise<{ env: Record<string, string> }> {
+    const index = { env: { GIT_INDEX_FILE: join(this.tree(spec), ".git", `remy-index-${spec.runId}`) } };
     await this.inside(spec, ["read-tree", "HEAD"], signal, index);
     await this.inside(spec, ["add", "--all"], signal, index);
-    return (await this.inside(spec, ["diff", "--cached", "--no-ext-diff", "--no-textconv", from], signal, { ...index, first: limit })).out;
+    return index;
   }
 
   remove(spec: RunSpec): void {
@@ -150,7 +163,8 @@ export class Workspaces {
     this.saveNumbers();
   }
 
-  private name(spec: RunSpec): string { return spec.runId; }
+  /** Runs in one workspace share its clone, its home and its user. */
+  private name(spec: RunSpec): string { return spec.workspace ?? spec.runId; }
 
   private repoName(spec: RunSpec): string { return createHash("sha256").update(spec.repo.toLowerCase()).digest("hex").slice(0, 24); }
   private repo(spec: RunSpec): string { return join(this.options.root, "repos", `${this.repoName(spec)}.git`); }
@@ -240,6 +254,8 @@ async function git(args: string[], options: RunOptions, mayFail = false): Promis
   if (ran.code !== 0 && !mayFail) throw new Error(`git ${args[0]}: ${ran.err.trim().slice(-500) || `exit ${ran.code}`}`);
   return ran;
 }
+
+const left = (spec: RunSpec) => `refs/remy/left/${spec.runId}`;
 
 /** A clone's own answer, which the run could have tampered with. */
 function commit(out: string): string {

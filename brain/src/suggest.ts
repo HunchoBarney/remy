@@ -395,20 +395,21 @@ export class Suggestions {
     this.sql.exec("UPDATE suggestions SET state = 'gone' WHERE rule = ? AND state IN ('open', 'snoozed')", CALENDAR_CONNECT_RULE.id);
   }
 
-  removeConnection(app: string, hash: string, key: string): void {
-    const calendar = app === "googlecalendar" ? calendarConnectScope(hash) : app;
+  /** Forgets what came from one account, or from every account of an app. */
+  removeConnection(app: string, hash?: string, key?: string): void {
+    const calendar = app === "googlecalendar" && hash ? calendarConnectScope(hash) : app;
     for (const row of this.sql.exec("SELECT id, app, item, rule, value FROM suggestions WHERE app IN (?, ?) OR rule = ?", app, calendar, BRIEF).toArray()) {
       const suggestion = JSON.parse(String(row.value)) as Suggestion;
       if (row.rule === BRIEF) {
-        const items = suggestion.items?.filter((item) => item.connection_key ? item.connection_key !== key : item.app !== app && item.app !== calendar)
+        const items = suggestion.items?.filter((item) => key && item.connection_key ? item.connection_key !== key : item.app !== app && item.app !== calendar)
           .map((item) => item.due_at && (app === "googlecalendar" || app === "outlook")
             ? { ...item, why: item.why?.split(", when you also have ")[0] } : item);
         this.sql.exec("UPDATE suggestions SET value = ? WHERE id = ?", JSON.stringify({ ...suggestion, items }), String(row.id));
         continue;
       }
-      if (suggestion.connection_key) {
+      if (key && suggestion.connection_key) {
         if (suggestion.connection_key !== key) continue;
-      } else {
+      } else if (hash) {
         const scoped = /^(gmail|outlook|googlecalendar):([a-f0-9]{64}):/.exec(String(row.item));
         if (scoped && scoped[2] !== hash && (suggestion.source?.length ?? 0) <= 1) continue;
       }

@@ -133,10 +133,11 @@ export class Codex implements Engine {
     const request = (method: string, params: Json) => Promise.race([server.request(method, params), stopped]);
     try {
       run.signal.throwIfAborted();
-      await request("environment/add", { environmentId: run.spec.runId, execServerUrl: commands.url, authBearerToken: commands.token });
-      const common = { cwd: run.cwd, config: noTools((await request("config/read", { cwd: run.cwd })).config), ...(this.options.model && { model: this.options.model }) };
+      await request("environment/add", { environmentId: place(run.spec), execServerUrl: commands.url, authBearerToken: commands.token });
+      const model = run.spec.model ?? this.options.model;
+      const common = { cwd: run.cwd, config: noTools((await request("config/read", { cwd: run.cwd })).config), ...(model && { model }), ...(run.spec.instructions && { developerInstructions: run.spec.instructions }) };
       const thread = run.session === undefined
-        ? await request("thread/start", { ...common, environments: [{ environmentId: run.spec.runId, cwd: run.cwd }] })
+        ? await request("thread/start", { ...common, environments: [{ environmentId: place(run.spec), cwd: run.cwd }] })
         : await request("thread/resume", { ...common, threadId: run.session, excludeTurns: true });
       threadId = thread.thread.id as string;
       run.saveSession(threadId);
@@ -159,8 +160,9 @@ export class Codex implements Engine {
   /** Turns until the work is done: another when the model was out of reach for longer than Codex waits, or for a message that came too late for the last. */
   private async converse(server: AppServer, threadId: string, run: EngineRun): Promise<string> {
     const talk: Talk = { reached: Date.now(), waiting: false, saying: [], unsaid: [], shown: 0 };
-    let text = run.session === undefined ? run.spec.prompt
-      : `The computer running this task restarted. Your files are as you left them. Check what is done, then finish the task:\n\n${run.spec.prompt}`;
+    const asked = [run.spec.prompt, ...run.said].join("\n\n");
+    let text = !run.again ? asked
+      : `The computer running this task restarted. Your files are as you left them. Check what is done, then finish the task:\n\n${asked}`;
     for (let wait = 1_000; ;) {
       let summary: string | undefined;
       try {
@@ -225,8 +227,8 @@ export class Codex implements Engine {
     const say = (text: string) => [{ type: "text", text }];
     try {
       const starting = server.request("turn/start", {
-        threadId, environments: [{ environmentId: spec.runId, cwd: run.cwd }],
-        input: say(text),
+        threadId, environments: [{ environmentId: place(spec), cwd: run.cwd }],
+        input: say(text), ...(spec.effort && { effort: spec.effort }),
         approvalPolicy: "never",
         // The container around the runner is the boundary.
         sandboxPolicy: spec.access === "read" ? { type: "readOnly", networkAccess: false } : { type: "externalSandbox", networkAccess: "enabled" },
@@ -323,6 +325,9 @@ function outOfReach(info: unknown): boolean {
 function noTools(config: Json): Json {
   return { mcp_servers: Object.fromEntries(Object.keys(config.mcp_servers ?? {}).map((name) => [name, { enabled: false }])) };
 }
+
+/** Codex remembers a conversation's place by this name and waits for one that is gone, so a later run brings the same one back. */
+function place(spec: EngineRun["spec"]): string { return spec.workspace ?? spec.runId; }
 
 function usage(total: Json): Json {
   return { input: total.inputTokens, cached: total.cachedInputTokens, output: total.outputTokens };

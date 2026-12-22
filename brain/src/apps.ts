@@ -145,9 +145,13 @@ export interface ActivityItem {
 /** Where an app's answer links to the thing it made or changed. */
 const LINKS = ["htmlLink", "permalink", "webViewLink", "web_url", "html_url", "url"];
 
+/** An id an app gave something, such as "thread_id", which says nothing to him. A label's id is its name, such as "INBOX". */
+const GIVEN_ID = /(^|_)(?<!label_)ids?$/i;
+
 /** The receipt for an approved cloud action: what was done, and proof when the app's answer carries it. */
 export function receipt(action: AppAction, app: App, result: { ok: boolean; data?: unknown; unsure?: boolean }): Omit<ActivityItem, "id" | "at"> {
-  const what = question(action, app).replace(/\. Should I go ahead\?$/, "");
+  const told = Object.fromEntries(Object.entries(action.arguments).filter(([key]) => !GIVEN_ID.test(snake(key))));
+  const what = question({ ...action, arguments: told }, app).replace(/\. Should I go ahead\?$/, "");
   const base = { app: app.slug, text: `${result.ok ? "Done" : result.unsure ? "Not confirmed" : "Failed"}: ${what}`, undoable: false, afterYes: true };
   if (!result.ok) return base;
   const data = (result.data ?? {}) as Record<string, any>;
