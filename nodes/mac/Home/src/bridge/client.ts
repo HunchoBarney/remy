@@ -1116,6 +1116,7 @@ export class RemyClient {
 
   private fail(target: string, error: string) {
     const s = this.state
+    if (target === "mail-search") return this.set({ mailSearch: s.mailSearch && { query: s.mailSearch.query, rows: [], failed: true } })
     if (target === "load-history") this.historyUpdates = undefined
     if (target === "tv") this.clearTvRequest()
     if (target === "load-feed") this.followFeed([], ["feed"])
@@ -1958,10 +1959,7 @@ export class RemyClient {
         }
         if (message.id?.startsWith(FEED_CHECK_PREFIX)) return
         if (message.id?.startsWith(FEED_DETAIL_PREFIX) && !this.pending.has(message.id)) return
-        if (message.id?.startsWith(MAIL_SEARCH_PREFIX)) {
-          if (!this.pending.delete(message.id) || !s.mailSearch) return
-          return this.set({ mailSearch: { query: s.mailSearch.query, rows: [], failed: true } })
-        }
+        if (message.id?.startsWith(MAIL_SEARCH_PREFIX) && !this.pending.has(message.id)) return
         if (message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return
         const target = this.pending.get(message.id) ?? "global"

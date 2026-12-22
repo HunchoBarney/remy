@@ -28,7 +28,7 @@ const FOUND_MS = 24 * 60 * 60_000;
 const FIND_MS = 10_000;
 const cacheKey = (source: MailSource) => (source.app ?? "gmail") + ":" + source.key + VERSION;
 
-type Row = RecentMail & Pick<Kept, "ref" | "gmailAccount" | "gmailMulti" | "outlookAccount" | "outlookMulti"> & { first: Triage; text?: string; known?: true; labels?: string[] };
+type Row = RecentMail & Pick<Kept, "ref" | "gmailAccount" | "gmailMulti" | "outlookAccount" | "outlookMulti"> & { first: Triage; text?: string; known?: true; labels?: string[]; /** When a search last found it. */ found?: number };
 interface Saved { rows: Row[]; good_at?: number; failed?: true }
 type NewRow = Omit<Row, "app" | "mail_kind" | "matters">;
 
@@ -89,8 +89,9 @@ const sender = (value: unknown): FeedItem["from"] => {
 async function gmailPage(source: MailSource, query: string, max_results = ROWS, deadline?: AbortSignal): Promise<Read[]> {
   const data = await source.run("GMAIL_FETCH_EMAILS", { query, max_results, include_payload: false, verbose: false }, deadline) as Record<string, any> | null;
   if (!Array.isArray(data?.messages) && data?.resultSizeEstimate !== 0) throw new Error("Gmail didn't return an inbox list.");
-  return ((data?.messages ?? []) as unknown[]).filter((one): one is Record<string, any> => !!one && typeof one === "object" && ID.test(String((one as any).messageId ?? "")) && ID.test(String((one as any).threadId ?? ""))).map((message) => {
+  return ((data?.messages ?? []) as unknown[]).filter((one): one is Record<string, any> => !!one && typeof one === "object" && ID.test(String((one as any).messageId ?? "")) && ID.test(String((one as any).threadId ?? ""))).flatMap((message) => {
     const labels = gmailLabels(message);
+    if (labels.has("DRAFT")) return [];
     const from = sender(message.sender);
     return { id: String(message.messageId), thread: String(message.threadId), from, to: gmailAddresses([message.to].flat().join(" ")), subject: String(message.subject ?? ""),
       text: String(message.messageText || message.preview?.body || ""), at: time(message.messageTimestamp, 0), sent: labels.has("SENT") && !labels.has("INBOX"), unread: labels.has("UNREAD"),
@@ -136,13 +137,13 @@ async function mailRows(source: MailSource, rows: NewRow[]): Promise<Row[]> {
     ...(source.multi ? { url: undefined } : {}) }));
 }
 
-/** The kept row behind an id, listed or searched for, with what opening it needs. */
-export function recentItem(sql: Sql, id: string): Kept | undefined {
+/** The kept row behind an id, listed or found by a search in the last day, with what opening it needs. */
+export function recentItem(sql: Sql, id: string, now = Date.now()): Kept | undefined {
   const [app, key] = id.split(":");
   const found = [VERSION, FOUND].flatMap((kept) => sql.exec("SELECT value FROM feed_cache WHERE key = ?", app + ":" + key + kept).toArray())
-    .map((row) => (JSON.parse(String(row.value)) as Saved).rows.find((one) => one.id === id)).find(Boolean);
+    .map((row) => (JSON.parse(String(row.value)) as Saved).rows.find((one) => one.id === id && (one.found === undefined || now - one.found < FOUND_MS))).find(Boolean);
   if (!found) return;
-  const { first: _first, text: _text, known: _known, labels: _labels, ...kept } = found;
+  const { first: _first, text: _text, known: _known, labels: _labels, found: _found, ...kept } = found;
   return kept;
 }
 
@@ -170,12 +171,22 @@ export class RecentMails {
     }).then((value) => {
       if (this.reading.get(key) !== reading || source.allowed?.() === false) return;
       this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), JSON.stringify(value));
-      this.sql.exec("DELETE FROM feed_cache WHERE key = ? AND at < ?", app + ":" + source.key + FOUND, this.now() - FOUND_MS);
+      this.keepFound(app + ":" + source.key + FOUND, []);
     }).catch((error) => console.warn(JSON.stringify({ event: "recent_mail_failed", app, stage: "save", ...feedFailure(error) })))
       .finally(() => { if (this.reading.get(key) === reading) this.reading.delete(key); });
     this.reading.set(key, reading);
     this.defer(reading);
     return reading;
+  }
+
+  /** Adds what a search found to what earlier ones did, and drops each a day after a search last found it. */
+  private keepFound(key: string, rows: Row[]): void {
+    const now = this.now();
+    const ids = new Set(rows.map(({ id }) => id));
+    const earlier = this.saved(key)?.value.rows ?? [];
+    const kept = [...rows.map(({ text: _text, ...row }): Row => ({ ...row, found: now })), ...earlier.filter(({ id, found = 0 }) => !ids.has(id) && now - found < FOUND_MS)].slice(0, FOUND_KEPT);
+    if (!kept.length) this.sql.exec("DELETE FROM feed_cache WHERE key = ?", key);
+    else if (rows.length || kept.length < earlier.length) this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, now, JSON.stringify({ rows: kept }));
   }
 
   /** Searches every Gmail mailbox at once for his words, as Gmail's own search box would; what it finds opens like any listed email for a day. */
@@ -185,11 +196,7 @@ export class RecentMails {
       try {
         const rows = await mailRows(source, conversations(await gmailPage(source, query, FIND_ROWS, AbortSignal.timeout(FIND_MS)), this.now(), true));
         if (source.allowed?.() === false) return [];
-        const key = "gmail:" + source.key + FOUND;
-        const kept = this.saved(key);
-        const ids = new Set(rows.map(({ id }) => id));
-        const earlier = kept && this.now() - kept.at < FOUND_MS ? kept.value.rows.filter(({ id }) => !ids.has(id)) : [];
-        this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), JSON.stringify({ rows: [...rows.map(({ text: _text, ...row }) => row), ...earlier].slice(0, FOUND_KEPT) }));
+        this.keepFound("gmail:" + source.key + FOUND, rows);
         return rows;
       } catch (error) {
         failed = true;

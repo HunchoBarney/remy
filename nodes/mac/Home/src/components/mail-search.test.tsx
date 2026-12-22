@@ -58,6 +58,12 @@ it("shows mail Home has at once, then what Gmail finds, once each", () => {
   expect(options()).toEqual(["Seattle offsite", "Your trip to Seattle"])
 })
 
+it("finds words anywhere in a conversation Home has already opened", () => {
+  const { type, options } = mount([row("a", "Lunch", { thread: [{ from: { name: "Dana Wu" }, at: 1, text: "Meet at the Seattle office", app: "gmail" }] })], ["feed.detail"])
+  type("seattle")
+  expect(options()).toEqual(["Lunch"])
+})
+
 it("a late answer to an earlier search never shows under a newer one", () => {
   const { type, finds, options, push } = mount([])
   type("seattle")
@@ -89,6 +95,10 @@ it("says when Gmail couldn't be searched, and asks nothing of a brain that can't
   const { type, finds, options, push } = mount([])
   type("seattle")
   push({ type: "error", id: finds()[0].id!, error: "Try again." })
+  expect(options()).toEqual(["Couldn’t search Gmail"])
+  type("portland")
+  expect(options()).toEqual(["Searching Gmail…"])
+  act(() => vi.advanceTimersByTime(20_000))
   expect(options()).toEqual(["Couldn’t search Gmail"])
   clean()
   const old = mount([], ["feed.detail"])

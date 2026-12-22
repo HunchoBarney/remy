@@ -29,7 +29,7 @@ export function MailSearch({ query, run }: { query: string; run: (open: () => vo
   const words = q.toLowerCase().split(/\s+/)
   const has = (...text: (string | undefined)[]) => words.every((word) => text.some((part) => part?.toLowerCase().includes(word)))
   const listed = stale.feed !== undefined ? [] : [...mail ?? [], ...feed.filter((item) => item.kind === "reply" && (item.app === "gmail" || item.app === "outlook")) as MailRow[]]
-    .filter((row) => has(row.title, row.from?.name, row.from?.handle, row.snippet))
+    .filter((row) => has(row.title, row.from?.name, row.from?.handle, row.snippet, ...(row.thread ?? []).map((message) => message.text)))
   const found = mailSearch?.query === q ? mailSearch.rows ?? [] : []
   const rows = [...listed, ...found].filter((row, i, all) => all.findIndex(({ id }) => id === row.id) === i)
   const searching = searchable && (mailSearch?.query !== q || !mailSearch.rows)

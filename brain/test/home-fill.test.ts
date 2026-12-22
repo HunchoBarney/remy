@@ -481,6 +481,28 @@ test("searching finds mail of any age in every Gmail, and what it finds opens an
   assert.equal(inside.feed.item(id), undefined);
 });
 
+test("a search leaves out drafts, and what it found stays openable for a day after a search last found it", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [
+    mail("old", "Lena <lena@studio.test>", "Seattle office", "Can you come?", 100 * DAY, []),
+    mail("other", "Omar <omar@studio.test>", "Portland trip", "Join us?", 100 * DAY, []),
+    { ...mail("draft", "me@example.test", "Seattle flights", "Which day?", HOUR, ["DRAFT"]), to: "lena@studio.test" }] }];
+  const { say, settle, sent, inside } = await digest(t, accounts);
+  const find = async (query: string) => { await say({ type: "feed.find", id: query, query }); await settle(); return sent.findLast((frame) => frame.type === "feed.found").items; };
+  const [office, ...rest] = await find("seattle");
+  assert.deepEqual([office.title, rest.length], ["Seattle office", 0]);
+  const [trip] = await find("portland");
+  t.mock.timers.tick(13 * HOUR);
+  await find("portland");
+  t.mock.timers.tick(12 * HOUR);
+  assert.equal(inside.feed.item(office.id), undefined);
+  assert.equal(inside.feed.item(trip.id).title, "Portland trip");
+  await say({ type: "feed.get", id: "again", mail: true });
+  await settle();
+  const kept = [...inside.ctx.storage.sql.exec("SELECT value FROM feed_cache WHERE key LIKE ?", "%:found:v1").toArray()].map(({ value }: any) => JSON.parse(value).rows.map((row: any) => row.title));
+  assert.deepEqual(kept, [["Portland trip"]]);
+});
+
 test("a mailbox that can't be searched says so, and the others still answer", async (t) => {
   const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }, { app: "gmail", id: "ca_work", mail: [ask()] }];
   const { say, settle, sent } = await digest(t, accounts);
