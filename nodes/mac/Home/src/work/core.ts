@@ -10,6 +10,7 @@ import type { WorkSource } from "./store"
 
 export const CORE = "core.v1"
 const RUNNERS = "runners"
+const TELL = "run.tell"
 type Reply = Extract<CoreOutbound, { type: "core" }>
 type Failure = Extract<CoreOutbound, { type: "error" }>
 /** Adding and removing computers is asked beside the core, on the same connection (docs/core-protocol.md). */
@@ -138,6 +139,8 @@ export class CoreSource implements WorkSource {
       adds: this.adds(),
       invite: this.code,
       joined: this.joined,
+      tells: state.features.includes(TELL),
+      told: copy.all("instruction").sort((a, b) => b.created_at - a.created_at).map(from.told),
       offline: state.connection !== "online",
     }
   }
@@ -248,6 +251,11 @@ export class CoreSource implements WorkSource {
       case "thread.say":
         this.saved(undefined, copy.get("thread", command.thread)?.issue)
         await this.change({ op: "thread.send", thread: command.thread, text: command.text }, command.key); return {}
+      case "tell": {
+        for (const run of command.runs) this.saved(undefined, copy.get("run", run)?.issue)
+        const { made } = await this.change({ op: "run.tell", project: command.project, runs: command.runs, text: command.text }, command.key)
+        return { id: made }
+      }
       case "stop": {
         const { unconfirmed = [] } = await this.change(command.thread ? { op: "run.stop", thread: command.thread } : { op: "run.stop", all: true })
         const left = await this.stopped(unconfirmed)

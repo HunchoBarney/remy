@@ -1,5 +1,5 @@
 import type {
-  Agent, AgentDraft, Assignee, CoreObjects, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
+  Agent, AgentDraft, Assignee, CoreObjects, Instruction, InstructionTarget, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
 import { CoreError, MAX_PAGE, type CoreStore } from "./store.ts";
 import { untrusted } from "../untrusted.ts";
@@ -21,6 +21,8 @@ const NEXT: Record<RunState, readonly RunState[]> = {
   needs_you: ["running", "done", "failed", "stopped"],
   done: [], failed: [], stopped: [],
 };
+/** Why a run that ended didn't get what he told it. */
+const ENDED: Partial<Record<RunState, string>> = { done: "It had already finished.", failed: "It had already failed.", stopped: "It was stopped." };
 const STATE_NAMES: Record<IssueState, string> = { backlog: "Backlog", todo: "To do", in_progress: "In progress", in_review: "In review", done: "Done", canceled: "Canceled" };
 
 /** What decides what an agent does and sees. */
@@ -41,6 +43,10 @@ export const asksToRun = (store: CoreStore, agent: string) => store.all("request
 export const MAX_FOLDERS = 50;
 /** The longest message, and what a longer one from another app is split into: whole characters, two units each at most. */
 export const MAX_WORDS = 32_000;
+/** Put before what he tells several runs at once, for a device: it may ask for his yes before it reads this. The Brain's own runs know. */
+const TO_SEVERAL = "[He sent this to several agents at once. It isn't a yes to anything that waits for his approval.]\n";
+/** The most runs he tells one thing at once. */
+export const MAX_TOLD = 24;
 const LONG_WORDS = /[^]{1,16000}/gu;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
@@ -168,6 +174,11 @@ export class Work {
     for (const kind of ["run", "request", "result"] as const) for (const { id } of store.all(kind, { thread: name })) {
       if (kind !== "result") store.setBody(id, "");
       store.remove(kind, id);
+    }
+    for (const told of store.all("instruction")) if (told.targets.some(({ thread }) => thread === name)) {
+      const targets = told.targets.filter(({ thread }) => thread !== name);
+      if (targets.some(({ thread }) => thread)) store.set("instruction", told, { targets });
+      else this.dropInstruction(told.id);
     }
     store.dropLog(name);
     store.remove("thread", name);
@@ -329,7 +340,8 @@ export class Work {
 
   /** Stops a run whose start wasn't answered. Once its device says it has stopped, the same work is queued as a new run, so whether it may start is decided anew. If it did all of it before that, that's it. */
   again(run: Run): void {
-    const added = this.store.ordersFor(run.id).flatMap((command) => (command.op === "message" ? [command] : []));
+    const added = this.store.ordersFor(run.id).flatMap((command) => (command.op === "message" && !command.instruction ? [command] : []));
+    this.untold(run.id, "It had to start over.");
     this.stopRuns([run.id]);
     this.store.setBody(nextOf(run.id), JSON.stringify([this.store.body(run.id), added.map(({ command, text }) => [command, text])]));
   }
@@ -352,7 +364,7 @@ export class Work {
   }
 
   /** What he adds to a run that is going, and the command that takes it there. One nothing has started takes it with the rest of its text. */
-  steer(run: Run, text: string): string | undefined {
+  steer(run: Run, text: string, instruction?: string): string | undefined {
     if (run.issue) this.expectCoder(run.issue, run.agent);
     if (run.state === "queued" && !run.sent) this.add(run, text);
     // A phone call takes no messages, so Remy goes on with it when the call ends.
@@ -360,7 +372,62 @@ export class Work {
       const command = crypto.randomUUID();
       this.store.order(run.runner, { command, run: run.id, op: "message", text });
       return command;
-    } else return this.order(run, { op: "message", text });
+    } else return this.order(run, { op: "message", ...(instruction ? { text: run.runner === BRAIN_RUNNER ? text : TO_SEVERAL + text, instruction } : { text }) });
+  }
+
+  /** Tells each of these runs of `project` the same thing. One that can't take it now misses it, whatever goes on in its thread later. */
+  tell(project: string, runs: readonly string[], text: string): Instruction {
+    const { store } = this;
+    store.need("project", project);
+    const name = id("ins");
+    const targets = [...new Set(runs)].map((run): InstructionTarget => {
+      const now = store.get("run", run);
+      if (!now) return { run, title: "", state: "missed", reason: "That task is gone." };
+      const { title } = store.need("thread", now.thread);
+      const reason = this.untellable(now, project);
+      if (reason) return { run, thread: now.thread, title, state: "missed", reason };
+      this.steer(now, text, name);
+      if (now.sent) return { run, thread: now.thread, title, state: "waiting" };
+      this.say(now.thread, text, "me", now, undefined, true);
+      return { run, thread: now.thread, title, state: "taken" };
+    });
+    store.setBody(name, text);
+    return store.add("instruction", { id: name, title: firstLine(text, 160), project, targets });
+  }
+
+  /** Why `run` can't take what he tells several at once. An open question is his to answer first, and by itself. */
+  private untellable(run: Run, project: string): string | undefined {
+    if (this.store.need("thread", run.thread).project !== project) return "It isn't in this project.";
+    if (!isActive(run)) return ENDED[run.state];
+    if (run.stopping) return "It's being stopped.";
+    if (run.state === "needs_you" || this.store.all("request", { state: ["open"], thread: run.thread }).some((request) => request.run === run.id)) return "It's waiting for your answer.";
+    if (!run.sent && run.state !== "queued") return "It's on a phone call.";
+    return run.issue && this.noCoder(run.issue, run.agent);
+  }
+
+  /** `run` has what he told several at once, so it is in its thread from here on. */
+  told(run: Run, instruction: string): void {
+    this.say(run.thread, this.store.body(instruction), "me", run, undefined, true);
+    this.mark(run.id, instruction, { state: "taken" });
+  }
+
+  /** `run` won't get what is still on its way there from something he told several at once. */
+  untold(run: string, reason: string): void {
+    for (const command of this.store.ordersFor(run)) if (command.op === "message" && command.instruction) this.missed(run, command.instruction, reason);
+  }
+
+  missed(run: string, instruction: string, reason: string): void {
+    this.mark(run, instruction, { state: "missed", reason });
+  }
+
+  private dropInstruction(name: string): void {
+    this.store.setBody(name, "");
+    this.store.remove("instruction", name);
+  }
+
+  private mark(run: string, instruction: string, how: Pick<InstructionTarget, "state" | "reason">): void {
+    const told = this.store.get("instruction", instruction);
+    if (told) this.store.set("instruction", told, { targets: told.targets.map((target) => (target.run === run ? { ...target, ...how } : target)) });
   }
 
   /** Says no to something a device asked that he was never shown. */
@@ -394,7 +461,8 @@ export class Work {
       this.closeRequests(name);
       store.setBody(yesTo(name), "");
       store.setBody(nextOf(name), "");
-      const late = store.ordersFor(name).flatMap((command) => (command.op === "message" ? [command] : []));
+      this.untold(name, ENDED[state]!);
+      const late = store.ordersFor(name).flatMap((command) => (command.op === "message" && !command.instruction ? [command] : []));
       store.dropOrders(name);
       if (next) this.queueAgain(run, next, yes);
       else if (late.length && state !== "stopped") this.startRun(run.thread, { agent: run.agent, text: late.map(({ text }) => text).join("\n\n"), runner: run.runner, owed: late.map(({ command }) => command) });
@@ -422,6 +490,7 @@ export class Work {
       if (run.state === "queued" && !run.sent) this.moveRun(name, "stopped", { reason: "Stopped before it started." });
       else if (isActive(run)) {
         this.closeRequests(name);
+        this.untold(name, ENDED.stopped!);
         this.store.dropOrders(name);
         this.order(run, { op: "stop" });
         waiting.push(run.stopping ? run : this.store.set("run", run, { stopping: true }));
@@ -865,6 +934,7 @@ export class Work {
     if ((["thread", "issue", "agent"] as const).some((kind) => store.list(kind, { project: name, limit: 1 }).objects.length)) {
       throw new CoreError("refused", "This project still has work in it. Archive it instead.");
     }
+    for (const told of store.all("instruction", { project: name })) this.dropInstruction(told.id);
     store.remove("project", name);
   }
 

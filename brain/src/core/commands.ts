@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { CoreCommand, CoreInbound, CoreKind, CoreQuery, Run } from "../core-contract.ts";
 import { runNow } from "./agents.ts";
 import { CoreError } from "./store.ts";
-import { MAX_FOLDERS, MAX_WORDS, type Work } from "./work.ts";
+import { MAX_FOLDERS, MAX_TOLD, MAX_WORDS, type Work } from "./work.ts";
 
 /** A request's or result's id is its run's and the runner's key for it. */
 const id = z.string().min(1).max(120);
@@ -112,6 +112,7 @@ const command = z.union([
   changes,
   z.strictObject({ op: z.literal("issue.import"), issues: z.array(imported).min(1).max(100) }),
   z.strictObject({ op: z.literal("thread.import"), threads: z.array(importedThread).min(1).max(100).refine((threads) => threads.reduce((sum, { messages }) => sum + messages.length, 0) <= 1000) }),
+  z.strictObject({ op: z.literal("run.tell"), project: id, runs: z.array(id).min(1).max(MAX_TOLD), text: words }),
   z.strictObject({ op: z.literal("run.stop"), run: id }),
   z.strictObject({ op: z.literal("run.stop"), thread: id }),
   z.strictObject({ op: z.literal("run.stop"), all: on }),
@@ -120,7 +121,7 @@ const command = z.union([
 ]);
 
 const count = z.number().int().nonnegative();
-const kind = z.enum(["project", "agent", "thread", "run", "issue", "request", "result", "runner"]) satisfies z.ZodType<CoreKind>;
+const kind = z.enum(["project", "agent", "thread", "run", "issue", "request", "result", "runner", "instruction"]) satisfies z.ZodType<CoreKind>;
 const query = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("open") }),
   z.strictObject({ op: z.literal("sync"), revision: count }),
@@ -165,6 +166,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
       return { made: command.thread };
     }
     case "thread.import": return { imported_threads: command.threads.map((thread) => work.importThread(thread)) };
+    case "run.tell": return { made: work.tell(command.project, command.runs, command.text).id };
     case "run.stop": {
       /** A thread's finished runs count too: what they started may still be going. */
       const runs = "run" in command ? [command.run] : ("thread" in command ? work.store.all("run", { thread: command.thread }) : work.activeRuns()).map((run) => run.id);

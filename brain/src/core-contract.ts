@@ -231,8 +231,21 @@ export interface Runner extends Row {
 
 export interface RunnerFolder { folder: string; name: string; repo?: string; branch?: string }
 
+/**
+ * What he told several tasks of one project at once, and what became of it at each. It goes to exactly the runs he picked:
+ * never to a later run in the same thread, and it starts nothing.
+ */
+export interface Instruction extends Row {
+  /** The start of what he wrote. */
+  title: string;
+  project: string;
+  targets: InstructionTarget[];
+}
+/** `waiting`: on its way to whoever runs it. `taken`: the run has it. `missed`: it didn't get it and won't, for `reason`. `thread` is left out when it was gone already. */
+export interface InstructionTarget { run: string; thread?: string; title: string; state: "waiting" | "taken" | "missed"; reason?: string }
+
 export interface CoreObjects {
-  project: Project; agent: Agent; thread: Thread; run: Run; issue: Issue; request: Request; result: Result; runner: Runner;
+  project: Project; agent: Agent; thread: Thread; run: Run; issue: Issue; request: Request; result: Result; runner: Runner; instruction: Instruction;
 }
 export type CoreKind = keyof CoreObjects;
 
@@ -305,6 +318,8 @@ export type CoreCommand =
   | { op: "thread.send"; thread: string; text: string; queue?: true }
   /** All or none, and starts nothing. One already here from the same `source` gets the messages it doesn't have, unless it went on here since. */
   | { op: "thread.import"; threads: ImportedThread[] }
+  /** Says one thing to each of these runs of `project`, 24 at most. Each one that has ended, is stopping, waits for his answer or is elsewhere misses it, and the rest get it. `made` is the `instruction`. */
+  | { op: "run.tell"; project: string; runs: string[]; text: string }
   | { op: "run.stop"; run: string }
   | { op: "run.stop"; thread: string }
   | { op: "run.stop"; all: true }
@@ -396,7 +411,8 @@ export type RunnerCommand = { command: string; run: string } & (
       /** The issue in full, for the engine to read before `text`. He never wrote it as part of his message, so don't show it as his words. */
       context?: string;
     }
-  | { op: "message"; text: string }
+  /** `instruction`: he told several runs at once, so when this one can't take it nothing else does. */
+  | { op: "message"; text: string; instruction?: string }
   | { op: "answer"; request: string; yes: boolean }
   | { op: "answer"; request: string; answers: Record<string, string[]> }
   /** Also for a run it never heard of: it answers with a `stopped` report and refuses that run from then on. */

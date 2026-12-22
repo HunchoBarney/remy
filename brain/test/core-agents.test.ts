@@ -112,6 +112,34 @@ test("no means no, and writing instead of answering drops the question", async (
   assert.equal(it.object("thread", thread).state, "done");
 });
 
+test("what he tells several agents at once reaches a bot's next step, and neither answers nor drops what it asked since", async (t) => {
+  let ask!: () => void;
+  const told = new Promise<void>((resolve) => { ask = resolve; });
+  const it = lab(t, async ({ all }) => {
+    if (/it's done/.test(all)) return say("Sent.");
+    if (all.includes("He has been asked")) return say("Waiting.");
+    await told;
+    return use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com", body: "Hi" } });
+  });
+  await it.open();
+  const project = (await it.change({ op: "project.create", project: { name: "Trip" } })).made;
+  const thread = (await it.change({ op: "thread.create", project, text: "Write to Priya" })).made;
+  await it.until(() => it.asks.length === 1);
+  const [run] = it.list("run", { thread });
+  const tell = async (text: string) => it.object("instruction", (await it.change({ op: "run.tell", project, runs: [run.id], text })).made);
+  const { id } = await tell("Yes, go ahead");
+  ask();
+  const [request] = await it.asked();
+  await it.until(() => it.object("instruction", id).targets[0].state === "taken" && it.said(thread).length > 0);
+  assert.deepEqual([it.object("request", request.id).state, it.ran], ["open", []]);
+  assert.match(it.asks.at(-1)!.all, /It answers nothing you asked him[\s\S]*Yes, go ahead/);
+  assert.deepEqual((await tell("Do it")).targets.map(({ state, reason }: any) => [state, reason]), [["missed", "It's waiting for your answer."]]);
+  await it.change({ op: "request.answer", request: request.id, yes: true });
+  await it.ended(thread);
+  assert.equal(it.ran.length, 1);
+  assert.deepEqual(it.log(thread).filter((body) => body.type === "message" && body.from === "me").map((body) => body.text), ["Write to Priya", "Yes, go ahead"]);
+});
+
 test("a yes the Brain was cut off in the middle of is never sent again, and the bot is told it may have gone through", async (t) => {
   const it = lab(t, (ask) => /it may have gone through/.test(ask.all) ? say("Check your sent mail.") : ask.all.includes("He has been asked") ? say("Waiting.") : use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "a@b.c" } }));
   it.onApp((_, signal) => new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason))));

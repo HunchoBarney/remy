@@ -1,8 +1,8 @@
 import type { ActivityItem, ConnectedApp, Did as Recorded, Task, TaskList } from "@/bridge/types"
-import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
+import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Instruction, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
 import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
-import type { Agent, Coder, Computer, Connection, Did, Entry, Issue, IssueState, Project, Pull, Request, RequestKind, Thread } from "./model"
+import type { Agent, Coder, Computer, Connection, Did, Entry, Issue, IssueState, Project, Pull, Request, RequestKind, Thread, Told } from "./model"
 
 export interface Lookup { get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined }
 /** What a run is doing this moment, which the brain sends and never stores. */
@@ -57,6 +57,7 @@ const newest = <T extends { updated_at: number }>(rows: T[]) => rows.reduce<T | 
 export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<string, Live>, from: Lookup, unread: boolean): Thread {
   const run = newest(runs.filter(active)) ?? runs.reduce<Run | undefined>((best, row) => best && best.created_at >= row.created_at ? best : row, undefined)
   const going = run && active(run)
+  const takes = runs.filter((r) => active(r) && !r.stopping).sort((a, b) => Number(!!b.sent) - Number(!!a.sent) || a.created_at - b.created_at)[0]
   const runner = from.get("runner", run?.runner ?? t.runner ?? t.workspace?.runner)
   const made = newest(results.filter((r) => r.kind === "pull_request"))
   const diff = newest(results.filter((r) => r.kind === "diff"))
@@ -66,11 +67,13 @@ export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<
     parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made), added: diff?.stats?.added, removed: diff?.stats?.removed,
     diff: diff && { revision: diff.revision, full: !!diff.full, files: diff.stats?.files },
     detached: !!t.parent && !!run && (!run.parent || (from.get("run", run.parent)?.thread ?? t.parent) !== t.parent),
-    stopping: run?.stopping, tokens: run?.usage && (run.usage.input + run.usage.output || undefined),
+    ...(takes && { run: takes.id }), stopping: run?.stopping, tokens: run?.usage && (run.usage.input + run.usage.output || undefined),
     result: newest(results.filter((r) => r.kind !== "diff"))?.title,
     ...(runner && runner.kind !== "brain" && { runner: runner.name, runner_id: runner.id }), ...(unread && { unread }),
   }
 }
+
+export const told = (i: Instruction): Told => ({ id: i.id, at: i.created_at, text: i.title, targets: i.targets })
 
 const kinds: Partial<Record<string, RequestKind>> = { send: "send", merge: "merge", delete: "delete", remove: "delete", buy: "spend", pay: "spend", call: "call", run: "command" }
 const ends: Record<Exclude<CoreRequest["state"], "open">, string> = { approved: "Approved without your changes", declined: "You said no", answered: "Already answered", expired: "No answer in time", canceled: "No longer needed" }

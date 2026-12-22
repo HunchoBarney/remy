@@ -1,4 +1,4 @@
-import { ArrowRight, Folder, FolderPlus, Layers, Plus, X } from "lucide-react"
+import { ArrowRight, Folder, FolderPlus, Layers, MessagesSquare, Plus, X } from "lucide-react"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { ago } from "@/lib/format"
@@ -15,6 +15,7 @@ import { Repositories } from "./repos"
 import { useMessageTarget, useProject } from "./side"
 import { Agents, Results, Usage, type Inspect } from "./agents"
 import { useHere } from "./here"
+import { canTellSeveral, TellSeveral, ToldSeveral, useSeveral } from "./several"
 
 export function Panel({ title, action, children, className }: { title: string; action?: ReactNode; children: ReactNode; className?: string }) {
   return (
@@ -119,6 +120,8 @@ export function CodeOverview({ route, native }: { route: Route; native: boolean 
   const target = project ?? work.projects[0]
   const waiting = work.requests.filter((r) => threads.some((t) => t.id === r.thread))
   const recipient = useMessageTarget(place)
+  const several = useSeveral(project?.id ?? "")
+  const told = work.told?.find((t) => t.id === several.told)
   const looking = place.page === "changes" || place.page === "pull" ? work.threads.find((t) => t.id === place.id) : undefined
   const here = useHere(looking)
   const inspect: Inspect = (t, page) => { setPane(undefined); route.go({ area: "code", page, id: t.id }) }
@@ -151,11 +154,13 @@ export function CodeOverview({ route, native }: { route: Route; native: boolean 
           <div ref={start} className="min-w-0 space-y-5 scroll-mt-16">
             <Panel title={active ? "Agents" : "New task"} action={threads.length > 0 && <div className="flex flex-wrap items-center gap-2">
               {waiting.length > 0 && <Button size="xs" variant="pill" className="@min-[916px]:hidden" onClick={() => decisions.current?.scrollIntoView({ block: "start" })}>{waiting.length} to answer</Button>}
+              {!several.on && canTellSeveral(work, threads) && <Button size="xs" variant="pill" onClick={() => { several.start(); route.go({ area: "code" }) }}><MessagesSquare />Message several</Button>}
               <Usage threads={threads} />
             </div>}>
-              {active && <Agents threads={threads} all={!project && work.projects.length > 1} controls={{ inspect, route, message: (t) => route.go({ area: "code", page: "message", id: t.id }) }} />}
+              {active && <Agents threads={threads} all={!project && work.projects.length > 1} controls={{ inspect, route, message: (t) => route.go({ area: "code", page: "message", id: t.id }), picking: several.on ? several : undefined }} />}
+              {told && <div className="mt-3"><ToldSeveral told={told} route={route} close={several.close} /></div>}
               <div className={active ? "mt-3" : "agent-map rounded-[22px] border px-5 py-8"}>
-                {!active && !recipient && <div className="mb-7 flex flex-wrap items-center justify-center gap-5">
+                {!active && !recipient && !several.on && <div className="mb-7 flex flex-wrap items-center justify-center gap-5">
                   {work.agents.filter((a) => a.id === "remy" || a.project === target?.id).map((a) => (
                     <button key={a.id} onClick={() => route.go({ area: "bots", id: a.id })} className="flex max-w-40 flex-col items-center gap-2 rounded-lg text-body font-semibold outline-none transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring">
                       <Face agent={a} size={46} /><span className="max-w-full truncate">{a.name}</span>
@@ -165,7 +170,7 @@ export function CodeOverview({ route, native }: { route: Route; native: boolean 
                     <span className="grid size-[46px] place-items-center rounded-full border border-dashed border-current/40 bg-card"><Plus className="size-5" /></span>New bot
                   </button>
                 </div>}
-                {recipient ? <>
+                {several.on ? <TellSeveral several={several} /> : recipient ? <>
                   <div className="mb-1 flex items-center gap-2 px-2 text-small font-medium"><Face agent={agentOf(work, recipient.agent)} /><span className="truncate">{agentOf(work, recipient.agent)?.name} · {recipient.title}</span><Button variant="ghost" className="ml-auto" size="icon-xs" aria-label="New task" onClick={() => route.go({ area: "code" })}><X /></Button></div>
                   <Ask key={recipient.id} place={"thread:" + recipient.id} thread={recipient.id} autoFocus placeholder={(live(recipient.state) ? "Message " : "Continue with ") + agentOf(work, recipient.agent)?.name} />
                 </> : target && <Ask key={target.id} place={"code:" + target.id} project={target.id} autoFocus={!active} placeholder="What should we work on?" onStarted={started} onAddDevice={() => route.go(addDevice)} />}
