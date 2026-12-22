@@ -354,15 +354,20 @@ export function notWritten(message: Write, unsure: boolean): Entry | undefined {
   const scope = String((typeof what === "string" ? what : field(what, "calendar") ?? field(what, "list") ?? field(what, "id")) ?? "");
   const noun = op === "rsvp" ? "your answer to an invite" : area === "tasks" ? "a to-do" : "an event";
   const state = unsure ? "unconfirmed" : "failed";
-  return { id: `write:${message.id}`, app: scope.split(":")[0] || undefined, account: accountIn(scope), state, key: writeKey(message),
+  return { id: `write:${message.id}`, app: /^(?:remy$|[a-z_-]+:)/.exec(scope)?.[0].replace(":", ""), account: accountIn(scope), state, key: writeKey(message),
     text: told(`${verb} ${title ? `“${title}”` : noun}`, state), bare: told(`${verb} ${noun}`, state), item: { kind: area === "tasks" ? "task" : "event", title }, why: "You did this in Remy." };
 }
 
 type Plan = "calendar" | "tasks";
-const adding = (what: Plan, id: string, title: unknown): Write => ({ type: `${what}.create`, id, [what === "tasks" ? "task" : "event"]: { title } });
-/** What Remy or an agent added to his calendar or to-dos; one that was already there added nothing. */
-export const planned = (what: Plan, item: ActivityItem, own?: AppAction): Entry | undefined => item.existing ? undefined : written(adding(what, item.id, /"([^"]*)"/.exec(item.text)?.[1]), item, own);
-export const notPlanned = (what: Plan, title: unknown, unsure: boolean): Entry | undefined => notWritten(adding(what, crypto.randomUUID(), title), unsure);
+type Change = "create" | "update" | "complete" | "reopen" | "delete";
+const planWrite = (what: Plan, id: string, { title, id: own }: { title?: unknown; id?: unknown }, change: Change): Write =>
+  ({ type: `${what}.${change === "reopen" ? "complete" : change}`, id, [what === "tasks" ? "task" : "event"]: { title, id: own }, ...(change === "reopen" ? { done: false } : {}) });
+const CHANGES: Record<string, Change> = { Added: "create", "Checked off": "complete", Reopened: "reopen", Deleted: "delete" };
+/** What Remy or an agent changed in his calendar or to-dos; one that was already there added nothing. */
+export const planned = (what: Plan, item: ActivityItem, own?: AppAction): Entry | undefined => item.existing ? undefined
+  : written(planWrite(what, item.id, { title: /"([^"]*)"/.exec(item.text)?.[1] }, CHANGES[HEAD.exec(item.text)?.[1] ?? ""] ?? "update"), item, own);
+export const notPlanned = (what: Plan, thing: { title?: unknown; id?: unknown }, unsure: boolean, change: Change = "create"): Entry | undefined =>
+  notWritten(planWrite(what, crypto.randomUUID(), thing, change), unsure);
 
 export class DidLog {
   constructor(private readonly sql: Sql, private readonly options: {

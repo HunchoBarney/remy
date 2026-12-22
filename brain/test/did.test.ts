@@ -3,8 +3,11 @@ import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
+import { ComposioError } from "../src/apps.ts";
+import { activity, Refusal } from "../src/calendar.ts";
 import { Core } from "../src/core/core.ts";
-import { acted, botRan, connected, coreEnded, type Did, DID_DAYS, DID_ROWS, DidLog, drafted, mailed, onDevice, plain, ranFor, removed, replied, told } from "../src/did.ts";
+import { acted, botRan, connected, coreEnded, type Did, DID_DAYS, DID_ROWS, DidLog, drafted, mailed, notPlanned, onDevice, plain, planned, ranFor, removed, replied, told } from "../src/did.ts";
+import { planReads } from "../src/tools/plans.ts";
 import { fakeComposio, type FakeAccount } from "./fake-composio.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -253,6 +256,26 @@ test("an account that comes, goes and comes back has a row for each", () => {
   hear(removed("gmail"));
   hear(connected("gmail", "k", "h"));
   assert.deepEqual(rows().map(({ text, about }) => [text, about]), [["Connected Gmail", undefined], ["Removed Gmail", undefined], ["Connected Gmail", "me@example.test"]]);
+});
+
+test("ticking off or changing a to-do is a row by how it ended, and one that then works replaces the try that didn't", async () => {
+  const { record, rows } = log();
+  let fail: Error | undefined;
+  const written = (text: string) => async () => { if (fail) throw fail; return activity({ app: "todoist", text, undoable: false }); };
+  const task = { id: `todoist:${hash("box")}:t1`, list: "todoist:l", title: "Buy stamps", notes: "private words" };
+  const [toDos] = planReads({
+    calendar: {}, tasks: { get: async () => ({ lists: [], tasks: [task] }), complete: written('Checked off "Buy stamps"'), update: written('Updated "Buy stamps"') }, timeZone: "UTC",
+    cloud: async () => ({ apps: [] }), changed: (item: any, what: any) => record.record(planned(what, item)!), failed: (...failure: Parameters<typeof notPlanned>) => record.record(notPlanned(...failure)!),
+  } as never, { abort: new AbortController(), actions: [] } as never) as any[];
+  const use = async (action: string) => { await toDos.invoke(undefined, JSON.stringify({ action, id: task.id })); return rows().map((row) => [row.text, row.state, row.app]); };
+  fail = new Refusal("That task isn't in that list.");
+  assert.deepEqual(await use("done"), []);
+  fail = new ComposioError(400, "/tools/execute", "private words");
+  assert.deepEqual(await use("done"), [["Couldn't check off “Buy stamps”", "failed", "todoist"]]);
+  assert.deepEqual(await use("change"), [["Couldn't update “Buy stamps”", "failed", "todoist"], ["Couldn't check off “Buy stamps”", "failed", "todoist"]]);
+  fail = undefined;
+  assert.deepEqual(await use("done"), [["Checked off “Buy stamps”", "done", "todoist"], ["Couldn't update “Buy stamps”", "failed", "todoist"]]);
+  assert.doesNotMatch(JSON.stringify(rows()), /private/);
 });
 
 test("no line carries a message, a code or an amount", () => {

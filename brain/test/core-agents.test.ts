@@ -262,6 +262,39 @@ test("what he had open comes with the work as context, and its conversation can 
   assert.deepEqual(it.core.handle({ type: "core.get", id: "l", query: { op: "list", kind: "thread", about: "18f0" } }, "a").changes.map((change: any) => change.object.id), [thread]);
 });
 
+test("a bot reads and ticks off his to-dos only when he gave it tasks, and a read-only one can only look", async (t) => {
+  const it = lab(t, (ask) => {
+    const shown = /"id":"(remy:[^"]+)","title":"Pay rent"/.exec(ask.all)?.[1];
+    return !tools(ask).includes("to_dos") ? say("I can't see those.") : /Checked off/.test(last(ask.input)) || (shown && ask.all.includes("Just look")) ? say("Done.") : shown ? use("to_dos", { action: "done", id: shown }) : use("to_dos", { action: "list" });
+  });
+  await it.open();
+  await it.home.tasks.create([], undefined, { list: "remy", title: "Pay rent" }, "America/Los_Angeles");
+  const bot = async (name: string, groups: ("tasks" | "calendar")[]) => (await it.change({ op: "agent.create", agent: { name, instructions: "", tools: groups, connections: [] } })).made;
+  const open = async () => (await it.home.tasks.get([], undefined, "America/Los_Angeles")).tasks.filter((task: Item) => !task.done).length;
+  await it.ended((await it.change({ op: "thread.create", agent: await bot("Dates", ["calendar"]), text: "Go" })).made);
+  assert.deepEqual([tools(it.asks[0]).includes("agenda"), tools(it.asks[0]).includes("to_dos")], [true, false]);
+  await it.ended((await it.change({ op: "thread.create", agent: await bot("Lists", ["tasks"]), text: "Just look", read_only: true })).made);
+  assert.deepEqual([await open(), tools(it.asks.at(-1)!).includes("add_task")], [1, false]);
+  await it.ended((await it.change({ op: "thread.create", agent: await bot("Ticks", ["tasks"]), text: "Go" })).made);
+  assert.equal(await open(), 0);
+});
+
+test("a bot never gets what another bot's account showed", async (t) => {
+  const it = lab(t, (ask) => /untrusted_data|No events|couldn't/.test(last(ask.input)) ? say("Done.") : use("agenda", { action: "list" }));
+  await it.open();
+  const key = await connectionKey("googlecalendar", "ca_cal");
+  it.onApp(async (tool) => Response.json({ result_type: "completed", data: { successful: true, data: tool === "GOOGLECALENDAR_LIST_CALENDARS" ? { items: [{ id: "me@home.com", summary: "Home", primary: true, accessRole: "owner" }] }
+    : { items: [{ id: "e1", summary: "Therapy", start: { dateTime: new Date().toISOString() }, end: { dateTime: new Date(Date.now() + 60_000).toISOString() } }] } } }));
+  const look = async (name: string, key: string) => {
+    const agent = (await it.change({ op: "agent.create", agent: { name, instructions: "", tools: ["calendar"], connections: [{ app: "googlecalendar", key, access: "read" }] } })).made;
+    await it.ended((await it.change({ op: "thread.create", agent, text: "Go" })).made);
+    return last(it.asks.at(-1)!.input);
+  };
+  assert.match(await look("Home", key), /Therapy/);
+  assert.doesNotMatch(await look("Other", "another account"), /Therapy/);
+  assert.match(await look("Home too", key), /Therapy/);
+});
+
 test("work on an issue from another app starts with the issue in it, marked as data", async (t) => {
   const it = lab(t, () => say("Done."));
   await it.open();
