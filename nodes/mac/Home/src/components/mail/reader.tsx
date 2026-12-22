@@ -138,7 +138,7 @@ function Going({ out }: { out: MailOut }) {
 
 const shownAtFirst = (messages: MailMessage[]) => new Set(messages.filter((message, i) => i === messages.length - 1 || message.labels.includes("UNREAD")).map((message) => message.id))
 
-function Conversation({ thread, row, ...handOff }: { thread: MailThread; row?: MailRow } & MailHandOff) {
+function Conversation({ thread, row, drafting, ...handOff }: { thread: MailThread; row?: MailRow; drafting?: true } & MailHandOff) {
   const desk = useDesk()
   const accounts = useMail((state) => state.accounts) ?? []
   const composer = useMail((_, desk) => desk.replyIn(thread))
@@ -163,11 +163,11 @@ function Conversation({ thread, row, ...handOff }: { thread: MailThread; row?: M
   }
   const resumed = useRef(false)
   useEffect(() => {
-    if (resumed.current || composer || !drafts.length || (messages.length && !inDrafts)) return
+    if (resumed.current || composer || !drafts.length || (messages.length && !inDrafts && !drafting)) return
     resumed.current = true
     void resume(drafts.at(-1)!)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [composer, drafts.length, inDrafts])
+  }, [composer, drafts.length, inDrafts, drafting])
 
   const flip = (id: string) => setOpen((now) => { const next = new Set(now); next.has(id) ? next.delete(id) : next.add(id); return next })
   const closed = messages.filter((message) => !open.has(message.id))
@@ -268,7 +268,7 @@ export default function Reader({ narrow, onLabel, ...handOff }: { narrow: boolea
       <div ref={scroller} data-mail-reader tabIndex={-1} onScroll={(e) => { if (thread) desk.scroll.set(spot, e.currentTarget.scrollTop) }} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 outline-none">
         {thread ? (
           <>
-            <Conversation key={key} thread={thread} row={row} {...handOff} />
+            <Conversation key={key} thread={thread} row={row} drafting={place.draft} {...handOff} />
             {held.error && <div className="mx-auto max-w-[760px] px-3"><InlineError message={held.error} onRetry={() => void desk.thread(place.account, place.id, true)} /></div>}
           </>
         ) : held.error ? (

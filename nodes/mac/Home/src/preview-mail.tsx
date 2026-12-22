@@ -10,7 +10,7 @@ import { useDither } from "@/lib/dither"
 import { useClientFor } from "@/lib/use-client-for"
 import { Shell } from "@/shell"
 import { RemyProvider } from "@/state"
-import { MailSide, MailView } from "@/views/mail"
+import { MailPage } from "@/views/mail"
 
 const mock = new MockBrain()
 
@@ -40,8 +40,7 @@ export default function MailPreview() {
               </select>
             </header>
             <div className="flex min-h-0 flex-1">
-              <div className="w-[232px] shrink-0"><MailSide /></div>
-              <main className="min-w-0 flex-1"><MailView /></main>
+              <main className="min-w-0 flex-1"><MailPage /></main>
             </div>
           </div>
         </div>

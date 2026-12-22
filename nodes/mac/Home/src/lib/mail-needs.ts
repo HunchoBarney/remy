@@ -13,12 +13,12 @@ export const important = (row: MailRow) => row.sort?.matters === true && !quiet(
 /** Somebody's mail he hasn't answered. Until Remy has read it, that's any person's; after, only what wants an answer. */
 export const unanswered = (row: MailRow) => row.sort?.reply === "yes" ? !quiet(row) : row.sort?.reply === undefined && important(row)
 
-/** Something with a day on it that's close: a bill or renewal within two weeks, a plan within one. */
+/** Something with a day on it that's close: a bill or renewal within three weeks, a plan within one. */
 export function coming(row: MailRow, now: number) {
   const { due, kind } = row.sort ?? {}
   if (due === undefined || kind === "delivery" || !important(row)) return false
   const today = new Date(now).setHours(0, 0, 0, 0)
-  return due >= today && due < today + (PLANS.has(kind!) ? 7 : 14) * DAY
+  return due >= today && due < today + (PLANS.has(kind!) ? 7 : 21) * DAY
 }
 
 /** What's waiting on him: what's due in the next days, then who he hasn't answered this week, newest first, then what's due later. */

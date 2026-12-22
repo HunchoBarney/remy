@@ -12,7 +12,7 @@ type Said = MailAnswer | MailFileIn
 type Asking = MailRequest | Exclude<MailFileOut, { type: "mail.attach.stop" }>
 type Answer<T extends Said["type"]> = Extract<Said, { type: T }>
 type Ask = Asking extends infer R ? (R extends { id: string } ? Omit<R, "id"> : never) : never
-type Place = { account: string; id: string }
+type Place = { account: string; id: string; /** Opened for the draft in it. */ draft?: true }
 
 /** offline and timeout: nobody answered. answer: Gmail or Remy said no. gone: he signed out or removed the mailbox, so nothing shows. */
 export class MailError extends Error {
@@ -878,8 +878,8 @@ export class MailDesk {
   // Where he is
 
   /** Opens a conversation, from a list or from anywhere that knows its mailbox and id. */
-  go(place?: Place) {
-    this.set({ open: place && { account: place.account, id: place.id }, ...(place && { cursor: mailKey(place) }) })
+  go(place?: Place, draft?: true) {
+    this.set({ open: place && { account: place.account, id: place.id, ...(draft && { draft }) }, ...(place && { cursor: mailKey(place) }) })
     if (place) void this.thread(place.account, place.id)
   }
 

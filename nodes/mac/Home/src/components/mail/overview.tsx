@@ -63,10 +63,10 @@ export function Overview() {
   const offers = mail.offers.filter(here).map((offer) => ({ offer, row: conversationOf(desk, offer) })).filter(({ row }) => !row || !shown.has(mailKey(row)))
   const words = inShort(needs, now)
 
-  const conversation = (row: MailRow) => {
+  const conversation = (row: MailRow, draft?: true) => {
     const { text, face } = who(row)
     const mark = evidence(row, now)
-    return <Line key={mailKey(row)} name={face.name || face.email} title={row.subject || "(No subject)"} text={said(text, row.snippet)} side={mark && mark.waits === undefined ? mark.text : when(row.at, now)} warm={mark?.soon} onOpen={() => desk.go(row)} onPoint={() => desk.prefetch(row)} />
+    return <Line key={mailKey(row)} name={face.name || face.email} title={row.subject || "(No subject)"} text={said(text, row.snippet)} side={mark && mark.waits === undefined ? mark.text : when(row.at, now)} warm={mark?.soon} onOpen={() => desk.go(row, draft)} onPoint={() => desk.prefetch(row)} />
   }
   const unsent = (out: MailOut) => <Line key={out.key} name={out.to[0] ?? ""} title={out.subject || "(No subject)"} text={said("To " + out.to.join(", "), out.error)} side="Not sent" warm onOpen={() => { void desk.reopen(out.key) }} />
 
@@ -76,8 +76,8 @@ export function Overview() {
     <div className="mx-auto w-full max-w-[620px] space-y-5 px-3 pt-1 pb-8">
       {words && <p className="px-3 text-[17px] leading-[24px] font-medium text-pretty">{words}</p>}
       {mail.confirms.length > 0 && <div className="space-y-2 px-3">{mail.confirms.map((confirm) => <ConfirmCard key={confirm.id} confirm={confirm} />)}</div>}
-      <Part title="Needs you" limit={SHOWN + stuck.length}>{[...stuck.map(unsent), ...needs.all.map(conversation)]}</Part>
-      <Part title="Drafts" limit={FEW} onAll={drafts.more ? () => desk.open({ label: "DRAFT" }, mailbox) : undefined}>{drafts.rows.map(conversation)}</Part>
+      <Part title="Needs you" limit={SHOWN + stuck.length}>{[...stuck.map(unsent), ...needs.all.map((row) => conversation(row))]}</Part>
+      <Part title="Drafts" limit={FEW} onAll={drafts.more ? () => desk.open({ label: "DRAFT" }, mailbox) : undefined}>{drafts.rows.map((row) => conversation(row, true))}</Part>
       <Part title="From Remy" limit={FEW}>{offers.map(({ offer, row }) => {
         const from = offer.source?.find((one) => !one.from.you)?.from.name
         return <Line key={offer.id} name={from ?? "Remy"} title={offer.title} text={said(from, offer.detail)} detail={{ kind: "suggestion", id: offer.id }} onOpen={row && (() => desk.go(row))} />
