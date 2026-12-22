@@ -14,6 +14,7 @@ import { href } from "@/lib/calendar-adapt"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
 import { mailSourceLinks } from "@/lib/mail-sources"
 import { answerable, reviewMail } from "@/lib/inbox"
+import { acceptInvite, inviteWhen } from "@/lib/invite"
 import { suggestionKinds } from "@/lib/suggestions"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
@@ -125,7 +126,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
   useEffect(() => {
     if (open && canLoadDetail && !unavailable) client.loadFeedDetail(item.id)
   }, [client, open, canLoadDetail, unavailable, item.id])
-  const act = async (action: "done" | "snooze" | "mute" | "rsvp", extra: { until?: number; answer?: "yes" | "no" | "maybe" } = {}) => {
+  const act = async (action: "done" | "snooze" | "mute", extra: { until?: number } = {}) => {
     const result = await client.write({ type: "feed.act", item: item.id, action, ...extra }, target, "feed")
     if (result) closeDetail(detail)
     return result
@@ -144,7 +145,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
       onOpenChange={onOpenChange}
       container={container}
       layoutId={morphId({ kind: "feed", id: item.id })}
-      eyebrow={<><AppLogo src={app?.logo ?? logoOf(item.app)} name={name} className="size-4" /><span className="truncate">{name}{item.from?.handle ? ` · ${item.from.handle}` : ""}</span>{item.due_at && <><span className="text-faint">·</span><span className="shrink-0 text-coral tabular">due {dayLabel(item.due_at, clock())}</span></>}</>}
+      eyebrow={<><AppLogo src={app?.logo ?? logoOf(item.app)} name={name} className="size-4" /><span className="truncate">{name}{item.from?.handle ? ` · ${item.from.handle}` : ""}</span>{item.due_at && <><span className="text-faint">·</span><span className="shrink-0 text-coral tabular">{item.kind === "invite" ? inviteWhen(item) : `due ${dayLabel(item.due_at, clock())}`}</span></>}</>}
       title={item.title}
       info={item.why}
       footer={stale.feed !== undefined ? <StaleLine parts={["feed"]} /> : !unavailable && (
@@ -157,7 +158,7 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
           ) : replyable ? (
             <Button size="sm" className="rounded-full px-3.5" disabled={!text.trim() || drafting || sending} onClick={send}>{sending ? "Sending…" : "Send"}</Button>
           ) : item.kind === "invite" ? (
-            <Button size="sm" className="rounded-full px-3.5" onClick={() => act("rsvp", { answer: "yes" })}>Accept</Button>
+            <Button size="sm" className="rounded-full px-3.5" disabled={sending} onClick={async () => { if (await acceptInvite(client, item)) closeDetail(detail) }}>{sending ? "Accepting…" : "Accept"}</Button>
           ) : null}
           {!item.maybe_sent && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
           <More>
