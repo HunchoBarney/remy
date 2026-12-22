@@ -1,8 +1,8 @@
 # Remy runner
 
-A runner is where a run executes. This one takes runs from the Brain, does each in its own Git worktree and process group, and reports them. It is a prototype: nothing in Remy starts it, connects to it or ships it.
+A runner is where a run executes. This one takes runs from the Brain, does each in its own Git clone and process group, and reports them. It is a prototype: nothing in Remy starts it or ships it yet.
 
-It has no runtime dependencies and needs Node 24. It doesn't know what a coding agent is: an `Engine` (`src/engine.ts`) edits files in a folder, and the runner does the rest.
+It has no runtime dependencies and needs Node 24. An `Engine` (`src/engine.ts`) edits files in a folder, and the runner does the rest.
 
 ## How it fits the shared shape
 
@@ -13,37 +13,85 @@ It has no runtime dependencies and needs Node 24. It doesn't know what a coding 
 | Request | A `request` event, answered once with `run.answer` |
 | Result | `commit`, `push` and `check` events. Diffs and output stay on the runner until `run.read` |
 
-The names follow `brain/src/core-contract.ts` (remy#491). A home can store these events as its own:
+### Speaking to the Brain's core
 
-| Runner event | Core event |
+With `RunnerOptions.core` set, the runner speaks `runner.v1`, the protocol in docs/core-protocol.md. `src/core-wire.ts` translates, and nothing else changes. Each event becomes one report with the same number.
+
+| Runner event | Report |
 | --- | --- |
-| `state {state, reason?}` | `run` |
-| `text {text}` | `message` from the agent |
-| `step {title, …}`, `check {name, ok, ms}` | `step` |
-| `request`, `answered` | `request`, kept as a Request |
-| `commit {files, added, removed}`, `push` | `result` with `stats`, and the thread's `workspace.branch` |
-| `usage {input, cached, output}` | the Run's `usage` |
+| `state queued` | `workspace`, with the task branch the runner chose |
+| other `state` | `state`. A question is what makes a run wait for him, so `needs_you` adds nothing |
+| `text` | `message` |
+| `step`, `check`, `push` | `step` |
+| `request`, `answered` | `request`, `request.closed` |
+| `commit` | the result `changes`, with `stats`, whose diff the Brain reads with `runner.fetch` |
+| `usage` | `usage` |
+
+A project's `setup` and `checks` come with each run. When he deletes a thread, `close` clears its clone, unless something in it was never pushed.
+
+A run with a `workspace` goes on in that clone, as that user, and that Codex conversation, including edits nobody committed.
+
+### The runner's own messages
 
 The protocol is `src/protocol.ts`. The runner opens one WebSocket to the Brain, so a computer at home needs no open port.
 
 1. The runner sends `hello` with what it is and every run it holds.
-2. The Brain answers `welcome` with the last event it has stored for each run. The runner sends only what is missing, then new events as they happen.
+2. The Brain answers `welcome` with the last event it has stored for each run. The runner first answers the commands that came with it, then sends only what is missing, then new events as they happen.
 3. The Brain sends commands. Each has a `key`, and a repeat of the same key gets the first answer and does nothing twice. The Brain repeats a command after every `welcome` until it has its reply.
 
 What the Brain has to do, as `test/brain.ts` does in memory:
 
 - Store an event only when its `seq` is one more than the last, ignore one it has, and answer `seen`.
-- Treat a run missing from `hello` as lost, and say so.
+- Treat a run as `lost` while its runner is away, and as failed if the runner returns without it.
 - Send `run.close` once a run's events are stored and its work is pushed. Until then the runner keeps everything.
 - Answer the text `ping` with `pong`. A Durable Object can do that without waking.
 
 ## What happens to a run
 
-- **Workspace.** One bare copy of each repository, and one worktree and branch for each run. Runs at the same time share the copy.
+- **Workspace.** One bare copy of each repository, and a clone and branch for each run, which borrows the copy's objects instead of downloading them again.
 - **Finish.** The checks run at the same time. The work is committed and pushed to the task branch, never forced and never to the base branch. Failing checks fail the run, but the branch is still pushed.
 - **Lost connection.** The run carries on. Its events are on disk before they are sent.
-- **Runner killed.** On its next start it ends what the old process left behind, then carries on in the same worktree with the engine's saved session. After three attempts the run fails and says why.
+- **Runner killed.** On its next start it ends what the old process left behind, then carries on in the same clone with the engine's saved session and what he added meanwhile. If the engine was done, only what is left of the checks and the push happens. After three attempts the run fails and says why.
 - **Stop.** Stops the run and its children on this runner. `stopped` is true only when their processes are gone.
+
+## Codex
+
+`src/codex.ts` runs OpenAI's Codex as OpenAI publishes it. It is only for a runner in a container of its own: nothing else limits what a run can reach.
+
+- **One Codex, many runs.** A single `codex app-server` holds the sign-in and every conversation. OpenAI asks that one sign-in isn't shared by jobs running at once, so there is never a second process using it.
+- **Commands run elsewhere.** Each run has its own `codex-exec-server`, in the run's process group and as another user. Ending it ends what the agent started, and a command can't read the sign-in.
+- **Nothing from the repository runs beside the sign-in.** Hooks, plugins, tool servers and Codex's own agents are off.
+- **An unreachable model is waited for.** Codex keeps trying, and the runner starts it again if it gives up, for an hour. The run says once that it is waiting.
+
+`codex-exec-server` and `environment/add` are marked experimental in Codex 0.166.0, the release Remy pins.
+
+## Sandbox
+
+`sandbox/` holds one image and a compose file for a cloud machine, or for a computer of his with Docker. One sandbox serves one person and runs many agents.
+
+```sh
+docker build -t remy-runner -f sandbox/Dockerfile --build-context codex=<unpacked Codex package> .
+```
+
+There are two containers, and the runner's has no network except to the other:
+
+| | Runner (`src/main.ts`) | Gateway (`src/gateway.ts`) |
+| --- | --- | --- |
+| Holds | The work, the Codex sign-in, a sign-in for the Brain | A sign-in of its own, good only for asking about Git |
+| Users | root starts work and ends it; Codex, Git's network commands and every run have one each | its own, with no capabilities |
+| Reaches | The gateway | The hosts on its list, never a private address |
+
+- **Runs are kept apart.** Each has its own user, home and temporary folder, so it can't read another's files, see its environment or end its processes. A repository's bare copy is readable only by the runs on that repository, and none of them can change it.
+- **Git.** Only the runner can use the gateway's Git, with a key no run can read. A run's remote is `http://gateway:8080/git/<run>/<owner>/<repo>.git`. The gateway asks the Brain what that run may do (`POST /v1/runner/git`) and adds a token that ends soon. A push asks again and may only touch the run's own branch, so a run the Brain ended can't write. The sandbox never holds a Git credential.
+- **Model.** With an API account the gateway adds the key. A ChatGPT sign-in is Codex's own and lives in the sandbox, readable by Codex and root only.
+- **Joining.** `src/setup.ts` trades a code from Remy for the two sign-ins, in a third container that no run ever sees. They are in Docker volumes, because a folder shared from Windows is open to every user in a container.
+- **Checking.** `src/check.ts` tries, as a run would, to reach what a run mustn't. It runs before anything is signed in, and again with the rest at the end: the network, Remy and Codex.
+
+Runs in one sandbox still share its network address, its list of processes and its memory. One can connect to a port another opens, and see the command lines of its processes but not their environment.
+
+On a host with its own egress control, such as Cloudflare Containers, the gateway's work moves into the Worker.
+
+Measured on 4 vCPU with a stand-in model that takes 1.5 s a step, 10 steps and one test run each: ready in about 1 s, first command after about 2 s, and 16 agents at once peaked at 259 MB of memory and finished in 18.6 s, against 16.9 s for one. Real builds and tests cost far more than the agents do.
 
 ## Limits
 
@@ -59,4 +107,8 @@ npm run typecheck
 npm test
 ```
 
-The tests use a real WebSocket, real Git repositories and real processes, with a stand-in Brain (`test/brain.ts`) and a scripted engine in place of a model (`test/scripted.ts`).
+The tests use a real WebSocket, real Git repositories and real processes, with a stand-in Brain (`test/brain.ts`) and a scripted engine in place of a model (`test/scripted.ts`). With `CODEX_DIR` set to an unpacked Codex package they also run the real Codex against a stand-in for OpenAI's API (`test/model.ts`), with no account.
+
+With `REMY_IMAGE` set to the built image, `test/sandbox.test.ts` runs a whole job in the real sandbox, cuts its network, kills its container, stops it, and has an agent try to reach what isn't its own.
+
+`test/core.test.ts` runs the runner against the Brain's real core (`brain/src/core`) with SQLite in memory. It is skipped where that folder isn't there; `REMY_BRAIN` can name another copy of `brain/`.

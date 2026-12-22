@@ -1,19 +1,25 @@
 name: runner
 
+# Pull requests test on Linux and Windows only: GitHub has few Macs to give, and the first runner is a Windows PC. Main
+# runs the Mac too. If a change is about macOS itself, run this workflow by hand on its branch, which includes the Mac.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     paths:
       - 'runner/**'
       - '.github/workflows/runner.yml'
+      - 'nodes/mac/scripts/build-code-server.sh'
   push:
     branches: [main]
     paths:
       - 'runner/**'
       - '.github/workflows/runner.yml'
+  workflow_dispatch:
 
 concurrency:
-  group: runner-${{ github.ref }}
-  cancel-in-progress: true
+  group: runner-${{ github.event.pull_request.number || github.ref }}
+  # As in code-server.yml: a newer push, or closing the pull request, stops the run before it. A run on main finishes.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -21,11 +27,11 @@ permissions:
 jobs:
   test:
     name: runner (${{ matrix.os }})
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || (github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository)
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-26]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04", "windows-2025"]' || '["ubuntu-24.04", "windows-2025", "macos-26"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     defaults:
@@ -42,4 +48,29 @@ jobs:
           package-manager-cache: false
       - run: npm ci --cache "$RUNNER_TEMP/npm-cache"
       - run: npm run typecheck
+      - name: Fetch the Codex release Remy pins (nodes/mac/scripts/build-code-server.sh)
+        if: runner.os != 'Windows'
+        run: |
+          case "$RUNNER_OS" in
+            Linux) target=x86_64-unknown-linux-musl; sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 ;;
+            macOS) target=aarch64-apple-darwin ;;
+          esac
+          version=$(sed -n 's/^CODEX_VERSION=//p' ../nodes/mac/scripts/build-code-server.sh)
+          sha=$(sed -n "s/.*codex_target=$target codex_sha=\([0-9a-f]*\).*/\1/p" ../nodes/mac/scripts/build-code-server.sh)
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/codex.tar.gz" "https://github.com/openai/codex/releases/download/rust-v$version/codex-package-$target.tar.gz"
+          echo "$sha  $RUNNER_TEMP/codex.tar.gz" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/codex"
+          tar -xzf "$RUNNER_TEMP/codex.tar.gz" -C "$RUNNER_TEMP/codex"
+          echo "CODEX_DIR=$RUNNER_TEMP/codex" >> "$GITHUB_ENV"
+      - name: The Brain's packages, for its real core (test/core.test.ts)
+        working-directory: brain
+        run: |
+          printf 'COREPACK_HOME=%s/corepack\nnpm_config_store_dir=%s/pnpm-store\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          export COREPACK_HOME="$RUNNER_TEMP/corepack" npm_config_store_dir="$RUNNER_TEMP/pnpm-store"
+          corepack pnpm install --frozen-lockfile
       - run: npm test
+      - name: The sandbox image, with the real Codex inside and stand-ins outside
+        if: runner.os == 'Linux'
+        run: |
+          docker build -q -t remy-runner -f sandbox/Dockerfile --build-context codex="$CODEX_DIR" .
+          REMY_IMAGE=remy-runner node --test test/sandbox.test.ts

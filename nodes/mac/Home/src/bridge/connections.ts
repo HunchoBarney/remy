@@ -1,7 +1,7 @@
 import type { RemyState } from "./client"
 import type { CalEvent, ConnectedApp, FeedItem, Inbound, SourceCheck, Suggestion } from "./types"
 
-export type Attempt = { phase: "opening" | "browser" | "unverified" | "reading"; key?: string; name?: string; startedEmpty?: boolean; id: string }
+export type Attempt = { phase: "opening" | "browser" | "unverified" | "reading"; key?: string; name?: string; startedEmpty?: boolean; id: string; /** When Connect was pressed, in ms. */ at?: number }
 export type Check = Omit<SourceCheck, "status"> & { channel: "calendar" | "feed"; status: SourceCheck["status"] | "unchecked" }
 export type Removal = { slug: string; key: string }
 
@@ -57,7 +57,7 @@ export function accountRows(state: RemyState) {
     const matching = state.checks.filter(c => c.slug === app.slug && (!c.key || c.key === account.key))
     const issue = matching.find(c => c.status !== "ok")
     const channel = app.slug === "googlecalendar" ? "calendar" : "feed"
-    const check = issue ?? matching.find(c => c.channel === channel && c.key === account.key)
+    const check = issue ?? matching.find(c => c.channel === channel && (c.key === account.key || (!c.key && active(app).length === 1)))
     const stale = state.stale.apps !== undefined || state.stale[channel] !== undefined || state.connection !== "online" || state.paused
     const failed = state.errors["load-apps"] || state.errors[`load-${channel}`] || (feedSources.has(app.slug) && state.errors["load-feed"])
     const healthy = account.status === "connected" && !("removal" in account && account.removal) && !stale && !failed && !state.connectingApps[app.slug] && check?.status === "ok"

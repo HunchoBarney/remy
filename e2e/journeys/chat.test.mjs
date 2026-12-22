@@ -41,7 +41,19 @@ test("while Remy works, the conversation shows it and offers Stop", async () => 
   } finally { rig.model.thinks = 900 }
 })
 
-test("Wi-Fi dropping for two seconds doesn't lose the answer", { todo: "The Brain stops a Mac's request as soon as its connection closes" }, async () => {
+test("the words of an answer reach the page as they are written, then its turn replaces them", async () => {
+  const from = rig.mac.pageFrames.length
+  const { turn } = await me.ask("Plan tomorrow")
+  const frames = rig.mac.pageFrames.slice(from).filter(({ to }) => to === "page").map(({ message }) => message)
+  const asked = rig.mac.pageFrames.slice(from).find(({ to, message }) => to === "mac" && message.type === "request").message.id
+  const words = frames.filter(({ type }) => type === "reply.partial")
+  assert.ok(words.length > 2, words.length + " partial frames")
+  assert.deepEqual([...new Set(words.map(({ id }) => id))], [asked])
+  for (const { text } of words) assert.ok((turn.markdown ?? turn.text).startsWith(text), text)
+  assert.ok(frames.findLastIndex(({ type }) => type === "reply.partial") < frames.findIndex((one) => one.turn?.id === turn.id))
+})
+
+test("Wi-Fi dropping for two seconds doesn't lose the answer", async () => {
   rig.model.thinks = 4_000
   try {
     const answer = me.ask("Plan tomorrow", { wait: 60_000 })
@@ -53,14 +65,86 @@ test("Wi-Fi dropping for two seconds doesn't lose the answer", { todo: "The Brai
   } finally { rig.model.thinks = 900; await settle(6_000) }
 })
 
+for (const [when, off] of [["while Wi-Fi was off", 4_000], ["after Wi-Fi came back", 500]]) {
+  test("an answer finished " + when + " is in Chat, and nobody is said to have stopped it", async () => {
+    const said = "Board call at four, " + when + "."
+    const question = "When is the board call, " + when + "?"
+    rig.model.override = () => said
+    rig.model.thinks = 2_500
+    try {
+      const asked = me.ask(question, { wait: 60_000 })
+      await settle(1_000)
+      rig.mac.setOnline(false)
+      await settle(off)
+      rig.mac.setOnline(true)
+      assert.equal((await asked).text, said)
+      await me.sees(said, 15_000)
+      assert.equal((await conversation()).split(said).length, 2, "the answer is there once")
+      assert.equal((await conversation()).split(question).length, 2, "the question is there once")
+      assert.doesNotMatch(await conversation(), /I stopped|lost its connection/)
+    } finally { rig.model.override = undefined; rig.model.thinks = 900 }
+  })
+}
+
+test("asking six things at once gets six answers, the last ones after waiting their turn", async () => {
+  const from = rig.mac.frames.length
+  const box = me.page.getByRole("textbox", { name: "Ask Remy" }).or(me.page.getByPlaceholder("Ask Remy")).first()
+  let working = 0, most = 0
+  const until = async (look) => { for (let tries = 0; tries < 100 && !await look(); tries++) await settle(10) }
+  const { respond } = rig.model
+  /** Chat's own calls, streamed or not: the check of an answer asks for JSON. */
+  const asks = (body) => JSON.stringify(body.input).includes("Research topic number") && body.text?.format?.type !== "json_schema"
+  rig.model.respond = async (body) => {
+    if (!asks(body)) return respond(body)
+    most = Math.max(most, ++working)
+    try { return await respond(body) } finally { working-- }
+  }
+  rig.model.thinks = 3_000
+  rig.model.override = (body) => asks(body) ? "Answered" : undefined
+  try {
+    for (let n = 1; n <= 6; n++) { await box.fill("Research topic number " + n); await me.page.keyboard.press("Enter"); await until(async () => !await box.inputValue()) }
+    const heard = (type) => rig.mac.frames.slice(from).filter(({ to, message }) => to === "mac" && message.type === type).map(({ message }) => message)
+    for (let tries = 0; heard("reply").length < 6 && tries < 200; tries++) await settle(100)
+    assert.deepEqual(heard("reply").map(({ text }) => text), Array(6).fill("Answered"))
+    assert.equal(new Set(heard("status").filter(({ state }) => state === "queued").map(({ id }) => id)).size, 2)
+    assert.ok(most <= 4, most + " at once")
+  } finally { Object.assign(rig.model, { respond, thinks: 900, override: undefined }) }
+})
+
 test("nothing in the page broke", () => assert.deepEqual(me.errors, []))
 
-test("a question about an app that isn't connected offers to connect it", { todo: "Chat can only say to go to Settings" }, async () => {
+test("a question about an app that isn't connected offers to connect it, then goes on by itself", async () => {
   await me.close()
   await rig.stop()
   rig = await startRig({ connected: ["gmail"] })
   me = await person(rig)
   await me.go("Chat")
   assert.match((await me.ask("What's on my calendar tomorrow?")).text, /isn't connected/)
-  await me.page.getByRole("main").getByRole("button", { name: /Connect/ }).first().waitFor({ timeout: 4_000 })
+  await me.page.getByRole("main").getByRole("button", { name: "Connect Google Calendar" }).click({ timeout: 4_000 })
+  for (let tries = 0; !rig.opened.length && tries < 100; tries++) await settle(50)
+  await me.signInPage()
+  await me.sees("I connected Google Calendar. Go on with what I asked: “What's on my calendar tomorrow?”", 20_000)
+  await me.sees(/Lunch with Jordan/, 20_000)
+})
+
+test("with receipts on, a dropped connection costs neither the answer nor a second question", async () => {
+  await me.close()
+  await rig.stop()
+  rig = await startRig({ connected: ["gmail", "googlecalendar"], brainVars: { REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" } })
+  me = await person(rig)
+  await me.go("Chat")
+  assert.ok(rig.mac.features.includes("request.receipts.v1"))
+  rig.model.override = () => "Board call at four."
+  rig.model.thinks = 1_500
+  const answer = me.ask("When is the board call?", { wait: 60_000 })
+  await settle(700)
+  rig.mac.setOnline(false)
+  await settle(4_000)
+  rig.mac.setOnline(true)
+  assert.equal((await answer).text, "Board call at four.")
+  await me.sees("Board call at four.")
+  const said = await conversation()
+  assert.equal(said.split("When is the board call?").length, 2, "the question is there once")
+  assert.equal(said.split("Board call at four.").length, 2, "the answer is there once")
+  assert.doesNotMatch(said, /I stopped|lost its connection/)
 })

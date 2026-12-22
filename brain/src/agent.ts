@@ -6,6 +6,7 @@ import { type ActivityItem, type App, type AppAction, type Apps, receipt, settle
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
 import { safeSchema, stripReserved, untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
 import { jcs } from "./approval-keys.ts";
+import { TAP_TO_APPROVE } from "./app-voice.ts";
 import type { Memory } from "./memory.ts";
 import type { MailScope } from "./mail-actions.ts";
 import { confirmedPlayback, findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
@@ -18,7 +19,7 @@ import { messagesTool } from "./tools/messages.ts";
 import { remindersTool } from "./tools/reminders.ts";
 import { shortcutTool } from "./tools/shortcuts.ts";
 import { APPS_GUIDE, appsTool } from "./tools/apps.ts";
-import { type Plans, planTools } from "./tools/plans.ts";
+import { type Plans, planReads, planTools } from "./tools/plans.ts";
 import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
@@ -61,9 +62,10 @@ export interface NodeTool {
 
 export type Status =
   | { state: "thinking" }
+  | { state: "queued"; step: string }
   | { state: "acting"; device: string; app?: string; step: string };
 
-/** A status as it goes to the node: which request it belongs to, when that began, why it looks stuck, and, on a node running several at once, the run's label and cursor colour slot. */
+/** A status as it goes to the node: which request it belongs to, when that began, why it looks stuck, and, on a node running several at once, the run's label and, once it has started, its cursor colour slot. */
 export type RunStatus = Status & { id: string; started_at: number; device_id?: string; label?: string; slot?: number; stuck?: string };
 
 /** The brain's side of one connected device. */
@@ -180,6 +182,8 @@ export class Turn {
   /** The person asked to forget everything, so the conversation history goes too. */
   forgotAll = false;
   uncertain = false;
+  /** How many drafts this work has left in his Gmail. */
+  drafts = { count: 0 };
   /** Lists the apps tool read in full, for a bulk change to name by number; `before` is how many numbers were used up earlier. */
   scans: { before: number; found: { tool: string; app: App; items: unknown[]; idField: string }[] } = { before: 0, found: [] };
   unconfirmed?: string;
@@ -193,6 +197,10 @@ export class Turn {
   outlookSource?: { content: { subject: string; from?: string; text: string }; fingerprint: string; stillLinked: () => boolean };
   /** Remy asked the person, in the last few minutes, to confirm forgetting everything. */
   forgetAllAsked = false;
+  /** Spoken in the app window (src/app-voice.ts): it can start work, never approve it. */
+  tapOnly = false;
+  /** The app window he asked in shows a card for each question, so forgetting waits on one (src/tools/memory.ts). */
+  forgetByCard = false;
   /** This turn asked the person to confirm forgetting everything. */
   asksForgetAll = false;
   /** What Remy asked the person, in the last few minutes, to confirm forgetting. */
@@ -604,7 +612,7 @@ export const DATA_GUIDE = `Working with his data, in any app:
 - Replies: "reply to <someone>" answers their latest message to him, in the channel it came in. Find it first (his email and his texts); an email gets an email reply in its thread (GMAIL_REPLY_TO_THREAD, or the mail tool's reply), a text gets a text, and his one yes sends it. An email already in the conversation means an email reply. Only "text" or "message" someone means Messages.
 - Use exact names or the one the conversation identifies; ask if neither decides it. Convert app times to his time zone before matching or speaking them.`;
 
-/** WEB_SEARCH_SOURCES "on" asks hosted search for its page list; it stays unset in production until jarvis-keys allows it (remy#262). */
+/** WEB_SEARCH_SOURCES "on" asks hosted search for its page list; it is on in wrangler.toml. */
 export type BrainEnv = SpotifyEnv & { RESPONSES_MAX_TOOLS?: string; WEB_SEARCH_SOURCES?: string };
 
 const DEFAULT_RESPONSES_MAX_TOOLS = 32;
@@ -815,6 +823,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
       description: "The person just said yes to the consequential step you asked about. Call this, then do that step.",
       parameters: object({}), strict: false,
       execute: async () => {
+        if (turn.tapOnly) return `Nothing is approved by voice. Say: ${TAP_TO_APPROVE}`;
         if (!turn.pending) return answered ? `That yes already ran; don't run it again. ${answered}` : "Nothing is waiting for approval.";
         const action = turn.pendingAction;
         turn.pendingAction = undefined;
@@ -888,7 +897,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     ...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")),
     webSearch(timeZone, turn.location), ...memoryTools(memory, turn),
     ...(mac ? [shortcutTool(direct), calendarTool(direct, turn), remindersTool(direct, turn)] : []),
-    ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []),
+    ...(plans ? [...planTools(plans, turn, mac ? direct : undefined), ...(mac ? [] : planReads(plans, turn))] : []),
     ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []),
     ...(apps ? [appsTool(apps, turn, appOnly ? undefined : direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []),
     ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...work,
@@ -928,7 +937,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     instructions: mail
       ? `You are Remy. ${mailRead} Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. His press of the action's button is his yes for that one change: make it with the tool and don't ask him again. Be brief.\n\n` + UNTRUSTED_GUIDE
       : appOnly ? [
-        "You are Remy in typed Chat. Use only the available tools. You cannot see or control devices or open apps or links. For an unconnected account, direct the person to Settings. For public facts use web_search, name the source and keep private details out of searches.",
+        "You are Remy in the app's Chat. Use only the available tools. You cannot see or control devices or open apps or links. For an unconnected account, direct the person to Settings. For public facts use web_search, name the source and keep private details out of searches.",
         "Read before changing anything. Resolve ambiguous recipients and targets with the person first. Only make changes they explicitly requested. Use confirm_pending for a clear yes to a pending action. Never bypass approval, retry an uncertain change or report an unverified result as done. Never handle passwords, sign in or out, change account or privacy settings, or answer permission prompts.",
         UNTRUSTED_GUIDE, MEMORY_GUIDE, cleanup ? INBOX_GUIDE : "", work.length ? CHAT_WORK_GUIDE : "",
       ].filter(Boolean).join("\n\n")
