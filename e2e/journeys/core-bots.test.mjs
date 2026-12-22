@@ -43,7 +43,7 @@ test("from a bot's page he asks it, runs it, gives it a time, renames it and del
 
   await main.getByRole("textbox", { name: "Ask " + name }).fill("What is on today?")
   await page.keyboard.press("Enter")
-  await main.getByRole("log", { name: "Conversation" }).getByText("What is on today?").waitFor()
+  await main.getByRole("log", { name: "Conversation" }).getByText("What is on today?", { exact: true }).waitFor()
   await inBots()
   await back.click()
   await main.getByRole("button", { name: /What is on today\?/ }).waitFor()
@@ -64,7 +64,7 @@ test("from a bot's page he asks it, runs it, gives it a time, renames it and del
   await main.getByRole("button", { name: "Edit name" }).click()
   await main.getByRole("textbox", { name: "Name" }).fill("Dayplan")
   await page.keyboard.press("Enter")
-  await main.getByRole("heading", { name: "Dayplan" }).waitFor()
+  await main.getByRole("button", { name: "Edit name" }).filter({ hasText: "Dayplan" }).waitFor()
 
   await main.getByRole("button", { name: "Delete bot" }).click()
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click()
