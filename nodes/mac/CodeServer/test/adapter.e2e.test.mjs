@@ -514,7 +514,8 @@ describe("Git in a working copy", { timeout: 240_000 }, () => {
     assert.equal(run.ran(), false);
     assertEngineGit(run, join(run.base, "bin"));
     assert.deepEqual(helper.events("turn.diff"), []);
-    git(join(run.workspace, "again"), "status", "--porcelain");
+    // Not status, which only runs it for files written in the same second as Git's index.
+    git(join(run.workspace, "again"), "diff");
     assert.equal(run.ran(), true, "a plain Git runs it");
   });
 
