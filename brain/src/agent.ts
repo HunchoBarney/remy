@@ -19,7 +19,7 @@ import { messagesTool } from "./tools/messages.ts";
 import { remindersTool } from "./tools/reminders.ts";
 import { shortcutTool } from "./tools/shortcuts.ts";
 import { APPS_GUIDE, appsTool } from "./tools/apps.ts";
-import { type Plans, planTools } from "./tools/plans.ts";
+import { type Plans, planReads, planTools } from "./tools/plans.ts";
 import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
@@ -62,9 +62,10 @@ export interface NodeTool {
 
 export type Status =
   | { state: "thinking" }
+  | { state: "queued"; step: string }
   | { state: "acting"; device: string; app?: string; step: string };
 
-/** A status as it goes to the node: which request it belongs to, when that began, why it looks stuck, and, on a node running several at once, the run's label and cursor colour slot. */
+/** A status as it goes to the node: which request it belongs to, when that began, why it looks stuck, and, on a node running several at once, the run's label and, once it has started, its cursor colour slot. */
 export type RunStatus = Status & { id: string; started_at: number; device_id?: string; label?: string; slot?: number; stuck?: string };
 
 /** The brain's side of one connected device. */
@@ -611,7 +612,7 @@ export const DATA_GUIDE = `Working with his data, in any app:
 - Replies: "reply to <someone>" answers their latest message to him, in the channel it came in. Find it first (his email and his texts); an email gets an email reply in its thread (GMAIL_REPLY_TO_THREAD, or the mail tool's reply), a text gets a text, and his one yes sends it. An email already in the conversation means an email reply. Only "text" or "message" someone means Messages.
 - Use exact names or the one the conversation identifies; ask if neither decides it. Convert app times to his time zone before matching or speaking them.`;
 
-/** WEB_SEARCH_SOURCES "on" asks hosted search for its page list; it stays unset in production until jarvis-keys allows it (remy#262). */
+/** WEB_SEARCH_SOURCES "on" asks hosted search for its page list; it is on in wrangler.toml. */
 export type BrainEnv = SpotifyEnv & { RESPONSES_MAX_TOOLS?: string; WEB_SEARCH_SOURCES?: string };
 
 const DEFAULT_RESPONSES_MAX_TOOLS = 32;
@@ -896,7 +897,7 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     ...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")),
     webSearch(timeZone, turn.location), ...memoryTools(memory, turn),
     ...(mac ? [shortcutTool(direct), calendarTool(direct, turn), remindersTool(direct, turn)] : []),
-    ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []),
+    ...(plans ? [...planTools(plans, turn, mac ? direct : undefined), ...(mac ? [] : planReads(plans, turn))] : []),
     ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []),
     ...(apps ? [appsTool(apps, turn, appOnly ? undefined : direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []),
     ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...work,

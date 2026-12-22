@@ -67,6 +67,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var feedback = FeedbackWindow()
     private var started = false
     private lazy var brain = BrainLink(tools: appOnly ? nil : tools)
+    private lazy var connectionWatch = ConnectionWatch { [weak self] in self?.brain.reconnect($0) }
     private lazy var voice = Voice(broker: HostedLiveSessions(baseURL: Services.keys, installToken: { try await Services.installToken() }))
     /// The window's talk button, nil while it's switched off (`AppVoice.key`).
     private lazy var talk: AppVoice? = AppVoice.offered() ? AppVoice(brain: brain, engine: { [unowned self] in self.voice }) : nil
@@ -562,6 +563,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if brain.frames != nil { return }
         #endif
         brain.start()
+        connectionWatch.start()
         if appOnly { talk?.listen() } else { startVoice() }
     }
 

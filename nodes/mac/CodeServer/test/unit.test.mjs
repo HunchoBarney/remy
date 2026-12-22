@@ -110,6 +110,8 @@ test("the pinned Codex staged beside the shipped helper goes first on T3's PATH,
     symlinkSync("../Resources/CodeServer/remy-code-server", join(root, "MacOS", "remy-code-server"));
     assert.equal(bundledCodex(join(root, "MacOS", "remy-code-server")), undefined, "no codex binary yet");
     writeFileSync(join(server, "codex", "bin", "codex"), "");
+    assert.equal(bundledCodex(join(root, "MacOS", "remy-code-server")), undefined, "T3 would pass over one it can't run, for another on PATH");
+    chmodSync(join(server, "codex", "bin", "codex"), 0o755);
     const bin = bundledCodex(join(root, "MacOS", "remy-code-server"));
     assert.equal(bin, join(realpathSync(server), "codex", "bin"));
     assert.equal(t3Environment({ PATH: "/usr/bin:/bin" }, bin).PATH, `${bin}:/usr/bin:/bin`);

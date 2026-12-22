@@ -224,7 +224,9 @@ final class AppVoice {
         engine.onState = { [weak self] state in
             guard let self, let engine = self.engine else { return }
             switch state {
-            case .error(let message): ended(message)
+            case .error(let message):
+                ended(message)
+                if !engine.armed { listen() }
             case .idle, .done:
                 ended()
                 if !engine.armed { listen() }
@@ -304,17 +306,32 @@ struct TalkQuiet {
     static let nobodySpeaks: TimeInterval = 20
     /// An answer is on its way; a later one lands in the chat.
     static let answerComes: TimeInterval = 60
+    /// Speech after "Hey Remy" may be a TV that set it off: without a request or a word from Remy, it holds the microphone only this long.
+    static let maybeNotHim: TimeInterval = 60
     private var since: TimeInterval
+    private var withRemy: TimeInterval
 
-    init(since: TimeInterval) { self.since = since }
-
-    mutating func said(_ words: String, at now: TimeInterval) {
-        if words.contains(where: { $0.isLetter || $0.isNumber }) { since = now }
+    init(since: TimeInterval) {
+        self.since = since
+        withRemy = since
     }
 
-    mutating func answered(at now: TimeInterval) { since = now }
+    mutating func said(_ words: String, at now: TimeInterval, toRemy: Bool = true) {
+        guard words.contains(where: { $0.isLetter || $0.isNumber }) else { return }
+        since = now
+        if toRemy { withRemy = now }
+    }
 
-    func over(at now: TimeInterval, waiting: Bool) -> Bool { now - since > (waiting ? Self.answerComes : Self.nobodySpeaks) }
+    mutating func asked(at now: TimeInterval) {
+        since = now
+        withRemy = now
+    }
+
+    mutating func answered(at now: TimeInterval) { asked(at: now) }
+
+    func over(at now: TimeInterval, waiting: Bool) -> Bool {
+        now - since > (waiting ? Self.answerComes : Self.nobodySpeaks) || now - withRemy > Self.maybeNotHim
+    }
 }
 
 /// What he and Live say to each other with no request, so the chat holds it too. Words a request took, and Live reading

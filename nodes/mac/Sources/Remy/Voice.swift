@@ -764,7 +764,7 @@ final class Voice {
                     return
                 }
             }
-            if !wakes || pressed { talkQuiet.said(delta.text, at: now) }
+            talkQuiet.said(delta.text, at: now, toRemy: !wakes || pressed)
             onHeard?(delta, taken)
             onState?(.listening)
         case .outputTranscript(let delta):
@@ -784,6 +784,7 @@ final class Voice {
             let mine = heard.filter { Addressed.belongs($0, to: delegation.offsetMs) }
             if requests.absorb(delegation.id, offsetMs: delegation.offsetMs, fragments: mine, liveSpoke: spoke) {
                 lastActivity = now
+                talkQuiet.asked(at: now)
                 heard.removeAll { Addressed.belongs($0, to: delegation.offsetMs) }
                 spoke.removeAll { $0 <= delegation.offsetMs }
                 Self.log.notice("live_delegation_continued")
@@ -797,6 +798,7 @@ final class Voice {
             guard requests.append(VoiceRequest(id: delegation.id, offsetMs: delegation.offsetMs, fragments: mine,
                                                spokenThrough: spoke, readyAt: readyAt)) else { return }
             lastActivity = now
+            talkQuiet.asked(at: now)
             let start = Addressed.request(mine, offsetMs: delegation.offsetMs, liveSpoke: spoke).startMs
             LocalConsent.shared.speechBegan(run: delegation.id, openAtStart: start.flatMap { openWhenHeard[$0] } ?? [])
             openAtDelegation[delegation.id] = LocalConsent.shared.openTokens

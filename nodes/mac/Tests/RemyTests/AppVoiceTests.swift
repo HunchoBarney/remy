@@ -258,6 +258,17 @@ final class AppVoiceTests: XCTestCase {
         XCTAssertFalse(rig.engine.armed)
     }
 
+    func testHeyRemyComesBackAfterATalkThatFailed() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.start()
+        _ = await rig.talk.setWake(true)
+        rig.engine.disarm()
+        rig.engine.onState?(.error("The microphone stopped."))
+        XCTAssertTrue(rig.engine.armed && rig.engine.wakes)
+        XCTAssertEqual(rig.talk.shown, AppVoice.Shown(error: "The microphone stopped."), "and what went wrong stays on screen")
+    }
+
     func testTurningHeyRemyOnMidTalkTakesOverWhenTheTalkEnds() async {
         let rig = Rig()
         rig.connect()
@@ -302,6 +313,28 @@ final class AppVoiceTests: XCTestCase {
         rig.engine.onSpoke?(delta("On it.", 1000, 1010))
         rig.talk.stop()
         XCTAssertFalse(rig.sent.frames.contains { $0["type"] as? String == "voice.turns" })
+    }
+
+    func testASpokenRequestWhoseAnswerWasLostSaysSoInTheChatOnceTheTalkIsOver() async {
+        let rig = Rig()
+        rig.connect()
+        let home = HomeLink(brain: rig.brain), talk = rig.talk
+        rig.talk.onRequested = { home.requested(id: $0, text: $1) }
+        rig.brain.onReplyWithoutHistory = { home.replyWithoutHistory(id: $0) }
+        rig.brain.onReply = { id, text, state, _, quiet, brain in
+            talk.replied(id, text: text, state: state, quiet: quiet, brain: brain)
+            home.replied(id: id, text: text, state: state)
+        }
+        _ = await rig.talk.start()
+        rig.engine.onRequest?("d1", "Research desks", "", clear)
+        rig.brain.disconnect(message: "gone", closeSocket: false, reconnecting: true)
+        rig.talk.stop()
+        rig.connect()
+        let turns = home.sessionChat.flatMap(\.turns)
+        XCTAssertEqual(turns.compactMap { $0["who"] as? String }, ["you", "remy"])
+        XCTAssertEqual(turns.first?["text"] as? String, "Research desks")
+        XCTAssertEqual((turns.last?["text"] as? String)?.hasPrefix("Remy lost its connection"), true)
+        XCTAssertTrue(rig.engine.said.isEmpty)
     }
 
     func testACrashedPageClosesTheMicrophone() {
@@ -410,5 +443,17 @@ final class AppVoiceTests: XCTestCase {
         quiet.answered(at: 138)
         XCTAssertFalse(quiet.over(at: 150, waiting: false))
         XCTAssertTrue(quiet.over(at: 159, waiting: false))
+    }
+
+    func testATVThatSetOffHeyRemyCannotHoldTheMicrophoneOpen() {
+        var quiet = TalkQuiet(since: 100)
+        for now in stride(from: 105.0, through: 155, by: 5) { quiet.said("and now the weather", at: now, toRemy: false) }
+        XCTAssertFalse(quiet.over(at: 159, waiting: false), "a long request isn't cut off")
+        quiet.said("back to the studio", at: 160, toRemy: false)
+        XCTAssertTrue(quiet.over(at: 161, waiting: false))
+        quiet.asked(at: 160)
+        XCTAssertFalse(quiet.over(at: 179, waiting: false))
+        XCTAssertFalse(quiet.over(at: 219, waiting: true))
+        XCTAssertTrue(quiet.over(at: 221, waiting: true))
     }
 }
