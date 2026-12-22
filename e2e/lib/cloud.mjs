@@ -26,6 +26,8 @@ export function install() {
 }
 
 const wrangler = () => realpathSync(join(repo, "brain/node_modules/wrangler"))
+/** Loads what wrangler itself runs on: workerd's Miniflare and its WebSocket library. */
+export const wranglerRequire = () => createRequire(join(wrangler(), "package.json"))
 
 const varsOf = (text) => {
   const section = text.split(/^\[vars\]\s*$/m)[1]?.split(/^\[/m)[0] ?? ""
@@ -33,7 +35,6 @@ const varsOf = (text) => {
 }
 
 const bundle = async (name, exportsFrom) => {
-  const { readFileSync } = await import("node:fs")
   const root = join(from[name], name)
   const out = join(cache, name)
   mkdirSync(out, { recursive: true })
@@ -43,12 +44,12 @@ const bundle = async (name, exportsFrom) => {
   return { script: join(out, "dist/entry.js"), vars: varsOf(readFileSync(join(root, "wrangler.toml"), "utf8")) }
 }
 
-export async function startCloud({ dir, outbound, port = 0, log = () => {}, brainVars = {}, keysVars = {} }) {
+export async function startCloud({ dir, outbound, port = 0, log = () => {}, brainVars = {}, keysVars = {}, phone = false }) {
   const [brain, keys] = await Promise.all([
-    bundle("brain", (root) => `export { default, BrainAdmin, BillingSite, Directory, Home } from ${JSON.stringify(join(root, "src/index.ts"))};\n`),
+    bundle("brain", (root) => `export { default, BrainAdmin, BillingSite, Directory, Home${phone ? ", PhoneLine" : ""} } from ${JSON.stringify(join(root, "src/index.ts"))};\n`),
     bundle("jarvis-keys", (root) => `export * from ${JSON.stringify(join(root, "src/worker.ts"))};\nexport { default } from ${JSON.stringify(join(root, "src/worker.ts"))};\n`),
   ])
-  const require = createRequire(join(wrangler(), "package.json"))
+  const require = wranglerRequire()
   const { Miniflare, Response, Log, LogLevel, convertV4MiniflareOptions } = require("miniflare")
   const worker = { modules: true, compatibilityDate: "2026-11-01", compatibilityFlags: ["nodejs_compat"], outboundService: async (request) => outbound(request, Response) }
   const options = {
@@ -60,14 +61,14 @@ export async function startCloud({ dir, outbound, port = 0, log = () => {}, brai
       {
         ...worker, name: "brain", scriptPath: brain.script, modulesRoot: join(cache, "brain/dist"),
         bindings: { ...brain.vars, COMPOSIO_API_KEY: "rig-composio", KEYS_TOKEN: "jv1_" + "r".repeat(43), CLI_TOKEN: "rig-cli", ADMIN_OWNER_GRANT: "on", ...(process.env.REMY_RIG_LIVE ? { WEB_SEARCH_SOURCES: "on" } : { ACCOUNT_SIGN_OUT: "on" }), ...brainVars },
-        durableObjects: { HOME: { className: "Home", useSQLite: true }, DIRECTORY: { className: "Directory", useSQLite: true } },
+        durableObjects: { HOME: { className: "Home", useSQLite: true }, DIRECTORY: { className: "Directory", useSQLite: true }, ...(phone ? { PHONE_LINE: { className: "PhoneLine", useSQLite: true } } : {}) },
         serviceBindings: { KEYS: "keys", KEYS_ADMIN: { name: "keys", entrypoint: "InstallAdmin" } },
         ratelimits: { ADMIN_RATE: { namespace_id: "1", simple: { limit: 1000, period: 60 } } },
       },
       {
         ...worker, name: "keys", scriptPath: keys.script, modulesRoot: join(cache, "jarvis-keys/dist"),
         bindings: { ...keys.vars, OPENAI_API_KEY: "sk-rig", TYPESAFE_API_KEY: "ts-rig", ADMIN_TOKEN: "rig-admin", GLOBAL_DAILY_CENTS: "1000000", MEMBER_DAILY_CENTS: "100000", MEMBER_MONTHLY_CENTS: "1000000", ...keysVars },
-        durableObjects: { LEDGER: { className: "LedgerObject", useSQLite: true }, LIVE_METER: { className: "LiveMeter", useSQLite: true } },
+        durableObjects: { LEDGER: { className: "LedgerObject", useSQLite: true }, LIVE_METER: { className: "LiveMeter", useSQLite: true }, ...(phone ? { PHONE_CALLS: { className: "PhoneLive", useSQLite: true } } : {}) },
         ratelimits: { IP_LIMITER: { namespace_id: "2", simple: { limit: 100000, period: 60 } } },
         r2Buckets: ["CRASH_REPORTS"],
       },
@@ -79,7 +80,20 @@ export async function startCloud({ dir, outbound, port = 0, log = () => {}, brai
     ],
   }
   const mf = new Miniflare(convertV4MiniflareOptions(options))
-  const url = await mf.ready
+  let url = await mf.ready
+  if (phone) {
+    // The Brain's own install, for work no device asked for: registered and put on a tier as the owner does by hand.
+    const file = join(dir, "brain-token")
+    if (!existsSync(file)) {
+      const keysWorker = await mf.getWorker("keys")
+      const made = await (await keysWorker.fetch("http://rig/v1/installs", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).json()
+      await keysWorker.fetch(`http://rig/admin/installs/${made.installID}/tier`, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer rig-admin" }, body: JSON.stringify({ tier: "developer" }) })
+      writeFileSync(file, made.token)
+    }
+    options.workers[0].bindings.KEYS_TOKEN = readFileSync(file, "utf8")
+    await mf.setOptions(convertV4MiniflareOptions(options))
+    url = await mf.ready
+  }
   const [keysWorker, adminWorker] = await Promise.all([mf.getWorker("keys"), mf.getWorker("admin")])
   const via = (target) => async (path, { method = "GET", headers = {}, body } = {}) => {
     const reply = await target.fetch(`http://rig${path}`, { method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
