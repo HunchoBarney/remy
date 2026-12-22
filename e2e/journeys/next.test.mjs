@@ -126,6 +126,42 @@ test("in the new app he answers an email in the Mail area, finds an old one with
   } finally { await me.close() }
 })
 
+test("⌘K finds an event by its place, long past or months off, opens Calendar on its day, and says when it can't look", async () => {
+  const event = (summary, days) => {
+    const start = new Date(Date.now() + days * 86_400_000).setHours(12, 0, 0, 0)
+    rig.services.world.events.push({ id: "evfar" + rig.services.world.events.length, summary, start, end: start + 3_600_000, tz: rig.mac.timeZone, location: "450 Sutter St", attendees: [], organizerSelf: true, organizer: "karan@example.com", status: "confirmed" })
+    return new Date(start).toLocaleDateString("en-US", { timeZone: rig.mac.timeZone, month: "short", day: "numeric" })
+  }
+  const past = event("Dentist cleaning", -200)
+  event("Dentist follow-up", 120)
+  const me = await person(rig)
+  try {
+    await me.sees("Design review", 20_000)
+    const search = async (words) => {
+      await me.page.getByRole("button", { name: /^Search/ }).first().click()
+      await me.page.getByPlaceholder("Search or ask Remy").fill(words)
+    }
+    await search("sutter")
+    const rows = me.page.getByRole("dialog").getByRole("option", { name: /Dentist/ })
+    await rows.nth(1).waitFor()
+    const [first, second] = await rows.allInnerTexts()
+    assert.match(first, /Dentist follow-up/)
+    assert.ok(second.includes("Dentist cleaning") && second.includes(past), second)
+    await rows.nth(1).click()
+    await me.page.getByRole("dialog").getByText("450 Sutter St").waitFor()
+    assert.equal(await me.page.locator("[data-shell=next]").getAttribute("data-area"), "calendar")
+    await me.page.keyboard.press("Escape")
+    await me.page.getByRole("region", { name: "Calendar grid" }).getByText("Dentist cleaning").first().waitFor()
+    const fixed = rig.fault("GOOGLECALENDAR_EVENTS_LIST", { status: 503 })
+    try {
+      await search("plumber")
+      await me.page.getByRole("dialog").getByText("Couldn’t search Calendar").waitFor()
+    } finally { fixed() }
+    assert.deepEqual(rig.services.calls.filter(({ tool }) => /^GOOGLECALENDAR_(?!.*(LIST|FIND|GET))/.test(tool)).map(({ tool }) => tool), [])
+    assert.deepEqual(me.errors, [])
+  } finally { await me.close() }
+})
+
 test("someone who wrote to him has a page in Contacts with their mail, and Email there writes to them in Mail", async () => {
   const today = await startRig({ connected: ["gmail", "googlecalendar"], next: true, brainVars: { CORE: "off" } })
   let me
