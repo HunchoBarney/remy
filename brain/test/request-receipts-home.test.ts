@@ -10828,3 +10828,33 @@ for (const [body, reminder] of [["I got an email from Ada", "get milk"], ["Hi", 
     });
   }
 }
+
+test("pressing yes on a card that is gone says so in the chat, and Not now stays quiet", async (t) => {
+  for (const yes of [true, false]) {
+    const { ws, frame, ask, restart, drain, sent, access } = await mailFixture(t);
+    const card = await ask();
+    restart();
+    await frame(ws, "confirm.answer", { id: card, source: "tap", yes });
+    await drain();
+    assert.equal(ws.last("confirm.cleared")!.outcome, "expired");
+    const gone = "That card had already gone when you pressed it, so this press did nothing. If you still want it, ask me again.";
+    assert.equal(ws.last("turn")!.turn.text === gone, yes);
+    assert.equal(access().transcript.page({ limit: 20 }).turns.some((turn: any) => turn.text === gone), yes);
+    assert.deepEqual(sent, []);
+  }
+});
+
+test("a timer keeps the home awake until its card is answered or runs out", async (t) => {
+  for (const how of ["approved", "declined", "typed over"]) await t.test(how, async (t) => {
+    const { ws, frame, ask, say, drain, access } = await mailFixture(t);
+    assert.equal(access().cardAwake, undefined);
+    const card = await ask();
+    const awake = access().cardAwake;
+    assert.ok(awake._idleTimeout > 299_000 && awake._idleTimeout <= 300_000, `${awake._idleTimeout} ms`);
+    if (how === "typed over") await say("next", "What's new?");
+    else await frame(ws, "confirm.answer", { id: card, source: "tap", yes: how === "approved" });
+    await drain();
+    assert.equal(access().cardAwake, undefined);
+    assert.equal(awake._destroyed, true);
+  });
+});
