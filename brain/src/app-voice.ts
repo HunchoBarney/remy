@@ -1,6 +1,6 @@
 /**
  * Voice in the app window without Mac control (docs/node-protocol.md, "Talking in the app"). An app-only Mac offers the
- * capability, and only then may its requests be spoken. A spoken request gets what typed Chat gets and no device tools,
+ * capability, and only then may its requests be spoken. A spoken request gets what typed Chat gets and no more,
  * and it can never approve anything: a yes to a card is a tap.
  */
 export const APP_VOICE_CAPABILITY = "app-only.voice.v1";

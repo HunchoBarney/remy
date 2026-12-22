@@ -178,9 +178,9 @@ enum Automation {
 
     static let systemEvents = "com.apple.systemevents"
 
-    /// Never prompts unless asked to. macOS answers only while System Events runs.
-    nonisolated static func status(ask: Bool = false) -> Status {
-        let target = NSAppleEventDescriptor(bundleIdentifier: systemEvents)
+    /// Never prompts unless asked to. macOS answers only while that app runs.
+    nonisolated static func status(of app: String = systemEvents, ask: Bool = false) -> Status {
+        let target = NSAppleEventDescriptor(bundleIdentifier: app)
         guard let desc = target.aeDesc else { return .unknown }
         switch Int(AEDeterminePermissionToAutomateTarget(desc, typeWildCard, typeWildCard, ask)) {
         case Int(noErr): return .granted
