@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { Git, GitError, claimWorktree, copyIndex, isLinked, real, zeroSplit } from "./git.ts";
+import { Git, GitError, claimOf, claimWorktree, copyIndex, isLinked, real, zeroSplit } from "./git.ts";
 import { currentBranch, refuse, type Ignores } from "./projects.ts";
 
 const MAX_UNCOMMITTED_BYTES = 500 * 1024 * 1024;
@@ -163,24 +163,27 @@ const fill = async (git: Git, input: { path: string; commonDir: string; lfs: boo
 };
 
 /**
- * Makes the repository forget a worktree whose folder is gone. Never all such worktrees at once:
- * the folder of another may only be on a disk that isn't connected.
+ * Makes the repository forget a task's worktree whose folder is gone. False when Git still has one on
+ * record there: the person's own at the same path, whose disk may only be away, or one he locked.
  */
-const forgetWorktree = (commonDir: string, path: string) => {
+const forgetWorktree = ({ commonDir, path, threadId }: { commonDir: string; path: string; threadId: string }): boolean => {
   const entries = join(commonDir, "worktrees");
+  let free = true;
   for (const name of existsSync(entries) ? readdirSync(entries) : []) {
-    const gitdir = join(entries, name, "gitdir");
-    if (!existsSync(gitdir) || real(resolve(entries, name, readFileSync(gitdir, "utf8").trimEnd())) !== join(path, ".git")) continue;
+    const entry = join(entries, name);
+    if (!existsSync(join(entry, "gitdir")) || real(resolve(entry, readFileSync(join(entry, "gitdir"), "utf8").trimEnd())) !== join(path, ".git")) continue;
     // Git's own command would delete whatever is at the path by then.
-    if (!existsSync(path)) rmSync(join(entries, name), { recursive: true, force: true });
+    if (claimOf(entry) === threadId && !existsSync(join(entry, "locked")) && !existsSync(path)) rmSync(entry, { recursive: true, force: true });
+    else free = false;
   }
+  return free;
 };
 
 /** Removes a task's folder, and its branch when every commit on it is also somewhere else. The caller has looked for changes: Git's own look would go inside submodules. */
-export const removeWorktree = async (git: Git, task: Place & { root: string; commonDir: string }, unmerged: number): Promise<boolean> => {
+export const removeWorktree = async (git: Git, task: Place & { threadId: string; root: string; commonDir: string }, unmerged: number): Promise<boolean> => {
   const shared = ["--git-dir", task.commonDir];
   if (existsSync(task.path)) await git.run(task.commonDir, [...shared, "worktree", "remove", "--force", "--", task.path], { timeoutMs: 600_000 });
-  else forgetWorktree(task.commonDir, task.path);
+  else forgetWorktree(task);
   if (unmerged > 0) return false;
   return (await git.run(task.commonDir, [...shared, "branch", "--quiet", "-D", "--", task.branch], { allow: [1] })).exitCode === 0;
 };
@@ -188,7 +191,7 @@ export const removeWorktree = async (git: Git, task: Place & { root: string; com
 /** Puts back a task's folder from its branch, or from the commit the branch was on. */
 export const restoreWorktree = async (git: Git, task: Place & { threadId: string; root: string; commonDir: string; lfs: boolean }, tip: string): Promise<string | undefined> => {
   const shared = ["--git-dir", task.commonDir];
-  forgetWorktree(task.commonDir, task.path);
+  if (!forgetWorktree(task)) return refuse("folderInTheWay", "Git has another worktree on record where this task's folder was. Remove or unlock that one first.");
   if (!(await git.ask(task.commonDir, [...shared, "rev-parse", "--verify", "--quiet", `refs/heads/${task.branch}`]))) {
     if (!(await git.ask(task.commonDir, [...shared, "rev-parse", "--verify", "--quiet", `${tip}^{commit}`]))) {
       return refuse("branchGone", "This task's branch was deleted and its last commit is gone too.");
@@ -251,7 +254,7 @@ const untouched = async (git: Git, input: Place & { commonDir: string; commit: s
 };
 
 /** Undoes a worktree nothing ever ran in. False when its folder holds anything of someone else's, and then it stays. */
-export const undoWorktree = async (git: Git, input: Place & { commonDir: string; commit: string; copied?: string }): Promise<boolean> => {
+export const undoWorktree = async (git: Git, input: Place & { threadId: string; commonDir: string; commit: string; copied?: string }): Promise<boolean> => {
   try {
     if (!(await untouched(git, input))) return false;
   } catch (error) {
@@ -263,7 +266,7 @@ export const undoWorktree = async (git: Git, input: Place & { commonDir: string;
     await git.run(input.commonDir, [...shared, "worktree", "remove", "--force", "--force", "--", input.path], { timeoutMs: 300_000 });
   } else {
     if (existsSync(input.path)) rmdirSync(input.path);
-    forgetWorktree(input.commonDir, input.path);
+    forgetWorktree(input);
   }
   await git.run(input.commonDir, [...shared, "update-ref", "-d", `refs/heads/${input.branch}`, input.commit], { allow: [1, 128] });
   return true;

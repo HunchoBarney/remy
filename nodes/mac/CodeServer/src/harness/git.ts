@@ -243,6 +243,15 @@ const entryOf = ({ path, commonDir }: { path: string; commonDir: string }): stri
 
 export const isLinked = (place: { path: string; commonDir: string }): boolean => entryOf(place) !== undefined;
 
+/** The task a worktree was made for, from Git's notes about it. */
+export const claimOf = (entry: string): string | undefined => {
+  try {
+    return readFileSync(join(entry, CLAIM), "utf8");
+  } catch {
+    return undefined;
+  }
+};
+
 /** Says in Git's own notes about a new worktree which task it was made for. They go with it when it is moved or removed. */
 export const claimWorktree = (task: { path: string; commonDir: string; threadId: string }) => {
   const entry = entryOf(task);
@@ -256,11 +265,7 @@ export const claimWorktree = (task: { path: string; commonDir: string; threadId:
  */
 export const isWorktree = (task: { path: string; commonDir: string; threadId: string }): boolean => {
   const entry = entryOf(task);
-  try {
-    return entry !== undefined && readFileSync(join(entry, CLAIM), "utf8") === task.threadId;
-  } catch {
-    return false;
-  }
+  return entry !== undefined && claimOf(entry) === task.threadId;
 };
 
 export const absolute = (from: string, path: string): string => (isAbsolute(path) ? path : resolve(from, path));
