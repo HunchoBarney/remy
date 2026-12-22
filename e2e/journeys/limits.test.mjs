@@ -19,11 +19,16 @@ after(async () => { await me?.close(); await rig?.stop() })
 test(`${TASKS} tasks and a question in Chat, on the limits jarvis-keys sets: Chat goes first, waiting tasks say so, and nothing fails`, { timeout: 300_000 }, async () => {
   const { respond } = rig.model
   const asked = []
-  let running = 0, most = 0
+  // How many tasks began while the question waited: from asking it, or from its last call, to its next one.
+  let running = 0, most = 0, began = 0
+  const passed = []
   rig.model.respond = async (body) => {
-    asked.push(JSON.stringify(body.input))
+    const input = JSON.stringify(body.input), task = input.includes("Job number")
+    asked.push(input)
     most = Math.max(most, ++running)
-    try { return await respond(body) } finally { running-- }
+    if (task) began++
+    else passed.push(began)
+    try { return await respond(body) } finally { running--; if (!task) began = 0 }
   }
   rig.model.thinks = 2_000
   rig.model.override = (body) => JSON.stringify(body.input).includes("Job number") ? "Finished" : undefined
@@ -36,8 +41,10 @@ test(`${TASKS} tasks and a question in Chat, on the limits jarvis-keys sets: Cha
     return made
   }))
   await wait(1_000)
+  began = 0
+  passed.length = 0
   const answer = await me.ask("Plan tomorrow", { wait: 60_000 })
-  const before = asked.length
+  const ahead = [...passed]
   let runs
   do {
     await wait(500)
@@ -45,11 +52,11 @@ test(`${TASKS} tasks and a question in Chat, on the limits jarvis-keys sets: Cha
     runs = changes.map(({ object }) => object).filter(({ thread }) => made.includes(thread))
   } while (runs.some(({ state }) => !["done", "failed", "stopped"].includes(state)) && Date.now() - started < 240_000)
   const waited = new Set(rig.mac.frames.filter(({ message }) => message.type === "core.live" && message.step === "Waiting for its turn").map(({ message }) => message.log))
-  console.log(JSON.stringify({ chat: [answer.ms, answer.text.slice(0, 80)], tasks_ms: Date.now() - started, calls: asked.length, calls_before_answer: before, most, waited: waited.size, states: runs.map(({ state, reason }) => reason ?? state) }))
+  console.log(JSON.stringify({ chat: [answer.ms, answer.text.slice(0, 80)], tasks_ms: Date.now() - started, calls: asked.length, tasks_ahead_of_each_call: ahead, most, waited: waited.size, states: runs.map(({ state, reason }) => reason ?? state) }))
   assert.equal(runs.length, TASKS)
   assert.deepEqual(runs.filter(({ state }) => state !== "done").map(({ reason }) => reason), [])
   assert.doesNotMatch(answer.text, /error on my side|too many requests/i)
-  assert.ok(before < TASKS, "the question was answered after the tasks")
+  assert.ok(ahead.length && ahead.every((tasks) => tasks < TASKS / 2), `the question waited behind ${ahead} tasks`)
   assert.ok(most <= 4, `${most} calls at once`)
   assert.ok(waited.size >= TASKS / 2, `only ${waited.size} tasks said they were waiting`)
 })
