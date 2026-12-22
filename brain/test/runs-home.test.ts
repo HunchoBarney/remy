@@ -3532,9 +3532,11 @@ test("requests past the tier's limit wait their turn and start in the order he a
   }
 });
 
-test("a request that waited leaves the question on screen alone when it starts, and its place doesn't block the answer", async () => {
-  const { say, settle, sent, runs, models, done, home, ws } = setup({ runs: true, home: "acct_x", node: "n1" }, { RUN_LIMITS: '{"standard":1}' });
+test("a request that waited leaves the question on screen alone when it starts, and its place doesn't block an answer", async () => {
+  const { ctx, say, settle, sent, runs, models, done, home, ws } = setup({ runs: true, home: "acct_x", node: "n1" }, { RUN_LIMITS: '{"standard":1}' });
+  const slots = () => Object.fromEntries([...runs().values()].map((run) => [run.id, run.slot]));
   const state = () => home as unknown as { pendingConfirm?: { id: string }; pendingRecipient?: object };
+  ctx.getWebSockets = () => [ws];
   try {
     await say("r1", "look for a standing desk on Amazon");
     await settle(() => models.length === 1);
@@ -3549,11 +3551,13 @@ test("a request that waited leaves the question on screen alone when it starts, 
     assert.equal(state().pendingConfirm?.id, card);
     assert.equal(state().pendingRecipient, which, "he can still say which Alex");
     assert.equal(sent.some(({ type }) => type === "confirm.cleared"), false);
-    await say("no", "no", "typed");
-    await settle(() => sent.some(({ type }) => type === "confirm.cleared"));
-    assert.deepEqual(sent.filter(({ type }) => type === "confirm.cleared").map(({ id, outcome }) => [id, outcome]), [[card, "no"]]);
-    assert.deepEqual(replies(sent).map(({ id }) => id), ["r1"], "he isn't told that every place is taken");
-    assert.deepEqual([state().pendingConfirm, runs().has("r2")], [undefined, true]);
+    await say("which", "Alex Kim", "typed");
+    const asked = () => sent.find(({ type }) => type === "call");
+    await settle(asked);
+    assert.deepEqual([asked().tool, asked().args.chat], ["messages_send", "Alex Kim"]);
+    assert.deepEqual([replies(sent).map(({ id }) => id), Object.keys(slots())], [["r1"], ["r2", "which"]], "he isn't told that every place is taken");
+    assert.equal(state().pendingConfirm, undefined);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: asked().id, ok: false, error: "Messages is closed" }));
   } finally {
     await done();
   }
