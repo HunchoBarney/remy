@@ -92,6 +92,7 @@ test("an approval asks the person twice, runs the command and shows a real diff"
   assert.equal(await page.send({ type: "answer", threadId: id, approvalId: approval.id, allow: true }), undefined);
   await page.finished();
   assert.equal(asked.at(-1), approval.detail);
+  assert.equal(await page.send({ type: "review", threadId: id }), undefined);
   assert.match(page.state.threads[0].diff, /\+\+\+ b\/approved-at\.txt/);
   assert.match(page.state.threads[0].diff, /\+\/\/ Add a note to src\/router\.ts/);
 });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { Harness } from "../src/harness/harness.ts";
 import { parseRemote } from "../src/harness/projects.ts";
@@ -488,6 +488,25 @@ for (const [name, change] of Object.entries({
     assert.equal(makeHarness(root).task(threadId).left.length, 1);
   });
 }
+
+test("a folder a helper died in before it noted whose it is goes, unless he put something there", async () => {
+  for (const [change, gone] of [[() => {}, true], [(path) => write(path, { "theirs.txt": "kept\n" }), false], [(path) => void git(path, "read-tree", "HEAD"), false], [(path) => (git(path, "config", "extensions.worktreeConfig", "true"), git(path, "config", "--worktree", "user.name", "his")), false],
+    [(path) => void git(path, "update-ref", "refs/worktree/saved", git(path, "commit-tree", "-m", "his", "HEAD^{tree}")), false], [(path) => (git(path, "update-ref", "HEAD", git(path, "commit-tree", "-p", "HEAD", "-m", "his", "HEAD^{tree}")), git(path, "update-ref", "HEAD", "HEAD^")), false], [(path) => void git(path, "worktree", "lock", path), false]]) {
+    const root = scratch();
+    const folder = plainRepo(root);
+    const first = makeHarness(root);
+    const { projectId } = await first.handle("project.open", { path: folder });
+    const plan = await first.plan({ projectId }, "Go", undefined);
+    first.begin(plan, { threadId: "early", turnId: "t", prompt: "Go", commandId: undefined, mode: "readOnly", model: "m", effort: undefined });
+    mkdirSync(dirname(plan.path), { recursive: true });
+    git(folder, "worktree", "add", "-q", "--no-checkout", "-b", plan.branch, plan.path);
+    change(plan.path);
+    const second = makeHarness(root);
+    await second.threads({}, () => undefined);
+    assert.deepEqual([existsSync(plan.path), git(folder, "for-each-ref", `refs/heads/${plan.branch}`) === ""], [!gone, gone]);
+    assert.notEqual(second.task("early").path, plan.path);
+  }
+});
 
 test("a folder Git was still writing in is undone by a later helper once Git is done", async () => {
   const root = scratch();

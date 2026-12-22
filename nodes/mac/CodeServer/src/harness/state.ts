@@ -46,6 +46,22 @@ export interface Task {
   readonly watching?: { readonly autoFix: boolean; readonly pullRequest?: Seen };
   /** Messages the engine doesn't have yet, in order. One a turn has begun with is `turnId`'s, and first. */
   readonly queue?: readonly Queued[];
+  /** Messages given to the engine, until the turn they are for has ended. One its agent never got still has to run. */
+  readonly sent?: readonly Sent[];
+  /** What T3 called messages that Codex never took and that were given to it again under another name. */
+  readonly replaced?: readonly string[];
+}
+
+export interface Sent {
+  /** What T3 calls it. */
+  readonly messageId: string;
+  readonly turnId: string;
+  readonly text: string;
+  readonly commandId?: string;
+  /** The turns it had before, any of which he may have been told of. */
+  readonly from?: readonly string[];
+  /** He stopped it, so it never runs. */
+  readonly over?: true;
 }
 
 export type Left = Pick<Task, "path" | "branch" | "baseCommit" | "copied">;
@@ -53,6 +69,10 @@ export type Left = Pick<Task, "path" | "branch" | "baseCommit" | "copied">;
 export interface Queued {
   readonly turnId: string;
   readonly text: string;
+  /** What T3 already calls it, when it was first meant for an earlier turn. */
+  readonly messageId?: string;
+  /** The turns it had before, any of which he may have been told of. */
+  readonly from?: readonly string[];
 }
 
 /** An agent that a task's agent started. */
@@ -89,6 +109,8 @@ interface Saved {
 }
 
 const KEPT_COMMANDS = 1_000;
+/** However many there are, a repeat within this time is still known. */
+const KEPT_COMMANDS_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** What the harness must remember across a restart, in one small file replaced whole each time. */
 export class State {
@@ -139,8 +161,13 @@ export class State {
     return this.saved.tasks[threadId];
   }
 
-  saveTask(task: Task) {
+  /**
+   * With `said`, also the answers to the person's messages, in the same write: neither is ever there without the other.
+   * The first answer to a message stays.
+   */
+  saveTask(task: Task, ...said: ReadonlyArray<{ readonly commandId: string | undefined; readonly turnId: string }>) {
     this.saved.tasks[task.threadId] = task;
+    for (const { commandId, turnId } of said) if (commandId !== undefined && this.command(commandId) === undefined) this.remember(commandId, { turnId, threadId: task.threadId });
     this.write();
   }
 
@@ -186,13 +213,18 @@ export class State {
   }
 
   saveCommand(commandId: string, result: Record<string, unknown>) {
+    this.remember(commandId, result);
+    this.write();
+  }
+
+  private remember(commandId: string, result: Record<string, unknown>) {
     const { commands } = this.saved;
     commands[commandId] = { at: Date.now(), result };
     const ids = Object.keys(commands);
     if (ids.length > KEPT_COMMANDS) {
       ids.sort((a, b) => commands[a]!.at - commands[b]!.at);
-      for (const id of ids.slice(0, ids.length - KEPT_COMMANDS)) delete commands[id];
+      const old = Date.now() - KEPT_COMMANDS_MS;
+      for (const id of ids.slice(0, ids.length - KEPT_COMMANDS)) if (commands[id]!.at < old) delete commands[id];
     }
-    this.write();
   }
 }
