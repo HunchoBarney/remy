@@ -135,6 +135,7 @@ export function body(home: Home): Body {
     repeatable({ name, args }: ToolCall) {
       if (REPEATABLE.has(name)) return true;
       const { action, tool, arguments: given } = parsed(args);
+      if (name === "gmail") return action === "search" || action === "read";
       return name === "apps" && (["find", "scan", "connected"].includes(action) || (action === "run" && appRead(String(tool), given ?? {})));
     },
 
@@ -146,6 +147,7 @@ export function body(home: Home): Body {
         if (given.action === "scan") return `Read all of ${appName(String(given.tool ?? "an app"))}: ${words(String(given.tool ?? "").split("_").slice(1).join("_"))}`;
         return given.tool ? actionTitle({ tool: String(given.tool), arguments: {} }) : "Used an app";
       }
+      if (name === "gmail") return { search: given.query ? `Searched Gmail: ${String(given.query).slice(0, 120)}` : "Read the inbox", read: "Read an email", draft: "Saved a draft in Gmail", send: "Asked to send an email" }[String(given.action)] ?? "Used Gmail";
       if (name === "start_work") { const work = [given.work ?? []].flat(); return `Started ${work.length === 1 ? "a helper" : `${work.length} helpers`}: ${work.map((part: any) => part?.title).join(", ")}`; }
       if (name === "tell_work") return "Wrote to a helper";
       if (name === "stop_work") return "Stopped a helper";

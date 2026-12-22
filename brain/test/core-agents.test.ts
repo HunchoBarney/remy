@@ -329,3 +329,50 @@ test("a home that had the core before the Brain ran agents gets places for them"
   await it.ended((await it.change({ op: "thread.create", text: "Hello" })).made);
   assert.equal(it.object("runner", "brain").parallel, 16);
 });
+
+test("with the Mail view on, he hands a bot one email and it answers after his yes, once, from that mailbox only", async (t) => {
+  const work = await connectionKey("gmail", "ca_work");
+  const mail = { messages: [{ messageId: "18a", threadId: "18t", sender: "Priya <priya@acme.example>", subject: "Friday?", labelIds: ["INBOX"], messageText: "Does Friday work?", messageTimestamp: "2026-12-20T10:00:00Z" }] };
+  const it = lab(t, (ask) => /He said yes/.test(ask.all) ? say("Sent.") : ask.all.includes("He has been asked") ? say("Waiting for your yes.")
+    : ask.all.includes("Does Friday work?") ? use("gmail", { action: "send", id: "given:1", body: "Friday works." }) : [use("gmail", { action: "read", id: "given:1" }), use("gmail", { action: "read", id: "2:18t" })], { MAIL_VIEW: "on" });
+  const reply = (data: unknown) => Promise.resolve(Response.json({ result_type: "completed", data: { data, successful: true } }));
+  it.onApp((tool) => reply(tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? mail : tool === "GMAIL_GET_PROFILE" ? { emailAddress: "me@work.com" } : tool === "GMAIL_REPLY_TO_THREAD" ? { id: "18b", threadId: "18t" } : {}));
+  await it.open();
+  const agent = (await it.change({ op: "agent.create", agent: { name: "Replies", instructions: "", tools: ["mail"], connections: [{ app: "gmail", key: work, access: "write" }] } })).made;
+  const thread = (await it.change({ op: "thread.create", agent, text: "Answer this", about: { kind: "mail", id: "18t", label: "Friday?", account: work } })).made;
+  const [request] = await it.asked();
+  assert.deepEqual(request.details.map(({ value }) => value), ["me@work.com", "priya@acme.example", "Friday?", "Friday works."]);
+  assert.equal(request.yes, "Send");
+  assert.equal(it.ran.some(({ tool }) => /SEND_EMAIL|REPLY/.test(tool)), false);
+  it.close();
+  it.restart();
+  await it.open();
+  await it.change({ op: "request.answer", request: request.id, yes: true });
+  await it.ended(thread);
+  assert.deepEqual(it.ran.filter(({ tool }) => /SEND_EMAIL|REPLY/.test(tool)).map(({ tool, args, account }) => [tool, args.message_body, account]), [["GMAIL_REPLY_TO_THREAD", "Friday works.", "ca_work"]]);
+  assert.ok(it.ran.every(({ account }) => account !== "ca_home"));
+  assert.equal(it.said(thread).at(-1), "Sent.");
+});
+
+test("an email linked to the issue is his to read too, once each, and a bot that may not use mail gets none of it", async (t) => {
+  const work = await connectionKey("gmail", "ca_work");
+  const asked: string[] = [];
+  const it = lab(t, (ask) => {
+    asked.push(String(ask.tools.find(({ name }) => name === "gmail")?.description));
+    return ask.all.includes("Does Friday work?") || !ask.tools.some(({ name }) => name === "gmail") ? say("Done.") : use("gmail", { action: "read", id: "given:1" });
+  }, { MAIL_VIEW: "on" });
+  it.onApp((tool) => Promise.resolve(Response.json({ result_type: "completed", data: { data: tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"
+    ? { messages: [{ messageId: "18a", threadId: "18t", sender: "Priya <priya@acme.example>", subject: "Friday?", labelIds: ["INBOX"], messageText: "Does Friday work?", messageTimestamp: "2026-12-20T10:00:00Z" }] } : {}, successful: true } })));
+  await it.open();
+  const link = { kind: "mail" as const, account: work, thread: "18t", title: "Friday?" };
+  const issue = (await it.change({ op: "issue.create", issue: { title: "Answer Priya", links: [link] } })).made;
+  const reader = (await it.change({ op: "agent.create", agent: { name: "Reader", instructions: "", tools: ["mail"], connections: [] } })).made;
+  const about = { kind: "mail" as const, id: "18t", label: "Friday?", account: work };
+  await it.ended((await it.change({ op: "thread.create", agent: reader, issue, about, text: "Read this" })).made);
+  assert.match(asked[0], /^Email he handed you\. Nothing else in his mail can be read\..*He handed you given:1\.$/);
+  assert.deepEqual(it.ran.map(({ tool, account }) => [tool, account]), [["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "ca_work"]]);
+  asked.length = 0;
+  const other = (await it.change({ op: "agent.create", agent: { name: "Tasks", instructions: "", tools: ["tasks"], connections: [] } })).made;
+  await it.ended((await it.change({ op: "thread.create", agent: other, about, text: "Read this" })).made);
+  assert.deepEqual(asked, ["undefined"]);
+});
