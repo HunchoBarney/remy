@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Ask, type Item, lab, say, tools, use } from "./agent-lab.ts";
+import { RunnerStandIn } from "./runner-standin.ts";
 
 const bot = { avatar: 3, instructions: "Say what is due.", trigger: "manual", tasks: "off", calendar: "off" };
 /** Where the lab's Mac is, and this minute there, counted from midnight. */
@@ -229,4 +230,76 @@ test("where he changed the same thing in both, the new app's change stays", asyn
   await load();
   const { name, avatar, instructions, schedule } = agent("My bills");
   assert.deepEqual([name, avatar, instructions, schedule?.minute], ["My bills", 5, "Mine.", 700]);
+});
+
+test("his yes counts for exactly the work he was shown", async (t) => {
+  const { it, old, load, agent } = home(t);
+  old.save({ ...bot, name: "Bills", confirmRun: true });
+  await load();
+  const { id } = agent("Bills");
+  const { made } = await it.change({ op: "thread.create", agent: id, text: "Say hello" });
+  const [first] = await it.asked();
+  assert.deepEqual(first.details.map(({ value }) => value), ["Say what is due.", "Say hello", "Nothing"]);
+  await it.change({ op: "agent.update", agent: id, set: { tools: ["tasks"] } });
+  await it.change({ op: "thread.send", thread: made, text: "And my to-dos" });
+  const open = await it.asked();
+  assert.equal(open.length, 1);
+  assert.deepEqual(open[0].details.map(({ value }) => value), ["Say what is due.", "Say hello\n\nAnd my to-dos", "tasks"]);
+  assert.notEqual(open[0].id, first.id);
+  assert.deepEqual([it.object("request", first.id).state, it.asks.length], ["canceled", 0]);
+  await it.change({ op: "request.answer", request: open[0].id, yes: true });
+  await it.ended(made);
+  assert.equal(it.asks.length, 1);
+});
+
+test("a run that was going when he made the bot ask first doesn't go on without his yes", async (t) => {
+  const { it, old, load, core, agent } = home(t, (ask) => ask.input.some(({ output }) => output) ? say("Which day?") : use("ask_him", { questions: [{ text: "Which day?" }] }));
+  old.save({ ...bot, name: "Bills" });
+  await load();
+  const { made } = await it.change({ op: "thread.create", agent: agent("Bills").id, text: "Look" });
+  await it.asked();
+  core(false);
+  old.save({ ...bot, name: "Bills", tasks: "ask" }, true);
+  core(true);
+  await load();
+  await it.ended(made);
+  assert.deepEqual([it.object("thread", made).state, it.list("request", { state: ["open"] }), agent("Bills").tools], ["stopped", [], ["tasks"]]);
+});
+
+test("a device can't start a bot that asks before each run, or let one that may only look change things", async (t) => {
+  const { it, old, load, agent } = home(t);
+  old.save({ ...bot, name: "Asks", confirmRun: true });
+  old.save({ ...bot, name: "Looks" });
+  await load();
+  const mac = new RunnerStandIn();
+  const runner = await it.mac(mac);
+  for (const name of ["Asks", "Looks"]) {
+    const { made } = await it.change({ op: "thread.create", agent: agent(name).id, runner, title: name });
+    const run = `run_${crypto.randomUUID()}`;
+    mac.begin(run, made, { by: "me", text: "Go on", folder: "f1", access: "write" });
+    await it.until(() => mac.told.some((command) => command.op === "stop" && command.run === run), "a stop");
+    assert.deepEqual(it.list("run", { thread: made }), []);
+  }
+});
+
+test("a run around midnight belongs to the day it was due", async (t) => {
+  clock(t, "2026-12-21T12:00");
+  const { it, old, load, core, agent } = home(t);
+  old.save({ ...bot, name: "Late", trigger: "daily", time: 1430 });
+  await load();
+  const { id } = agent("Late");
+  core(false);
+  at(t, "2026-12-21T23:51");
+  old.change({ op: "visit" });
+  at(t, "2026-12-22T00:01");
+  core(true);
+  await it.home.alarm();
+  await wait();
+  assert.deepEqual(it.list("run", { agent: id }), [], "today's app already did it");
+  at(t, "2026-12-23T00:01");
+  await it.home.alarm();
+  await it.until(() => it.list("run", { agent: id })[0]?.state === "done");
+  core(false);
+  at(t, "2026-12-23T23:51");
+  assert.deepEqual(old.due(), ["Late"], "the core did the day before's");
 });

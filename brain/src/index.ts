@@ -4224,7 +4224,7 @@ export class Home extends DurableObject<Env> {
           if (set === null || set > at) await this.ctx.storage.setAlarm(at);
         })());
       },
-      due: ({ old_bot, schedule }) => { if (old_bot && schedule) ranHere(this.ctx.storage.sql, old_bot, this.bots.ran(old_bot, schedule.time_zone)); },
+      due: ({ old_bot, schedule }, at) => { if (old_bot && schedule) ranHere(this.ctx.storage.sql, old_bot, this.bots.ran(old_bot, localDay(at, schedule.time_zone))); },
     };
   }
 
