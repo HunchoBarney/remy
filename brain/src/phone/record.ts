@@ -1,6 +1,6 @@
 import type { Request, Run } from "../core-contract.ts";
 import type { Core, Listener } from "../core/core.ts";
-import { isActive } from "../core/work.ts";
+import { BRAIN_RUNNER, isActive, REMY_AGENT } from "../core/work.ts";
 import { shown } from "./numbers.ts";
 import type { Call, Line as Said } from "./store.ts";
 
@@ -10,17 +10,26 @@ export interface RecordLine {
   answer(call: string, yes: boolean, action: string): Promise<string | undefined>;
   reply(call: string, question: string, text: string): Promise<void>;
   stop(call: string): Promise<void>;
+  /** Stops every call `run` asked for, those to him included, and keeps it from making more. */
+  stopRun(run: string): Promise<void>;
+  /** Has a call that hasn't dialed wait for his tap. `by`: the call, or the run that asked for it. */
+  hold(by: string): Promise<void>;
+  /** The calls that aren't over. */
+  open(): Promise<Call[]>;
   /** A call as it is now, with what was said once it's written up. */
   look(call: string): Promise<{ call: Call; lines?: Said[] } | undefined>;
 }
 
 const THREAD = "thr_call_", APPROVAL = "call_", QUESTION = "call_q_";
+/** What the other side of a call asks is for him alone: they may still say no, and then nothing they said is kept. */
+export const isCallQuestion = (request: string) => request.startsWith(QUESTION);
 const FROM: Partial<Record<Said["who"], "me" | "agent" | "other">> = { them: "other", remy: "agent", you: "me" };
 
 /**
  * Keeps each call Remy makes for him in the shared record: a thread with one run, his yes and what the other side asks
- * as requests, then what was said and a result. The phone line stays in charge of the call; this follows it and passes
- * back what he answers or stops anywhere in the app.
+ * as requests, then what was said and a result. The run that asked for the call waits for it as for a helper, so the
+ * result reaches his thread. The phone line stays in charge of the call; this follows it and passes back what he answers
+ * or stops anywhere in the app.
  */
 export class CallRecord implements Listener {
   constructor(private readonly core: Core, private readonly line: RecordLine, private readonly wait: (work: Promise<unknown>) => void) {
@@ -43,8 +52,10 @@ export class CallRecord implements Listener {
     core.change((work) => {
       if (!store.get("thread", thread)) {
         const title = `Call ${call.who}`;
-        work.createThread({ id: thread, title });
-        const { id } = work.startRun(thread, { title, text: call.purpose });
+        const asking = call.run ? store.get("run", call.run) : undefined;
+        const above = asking && isActive(asking) && !asking.stopping ? asking : undefined;
+        work.createThread({ id: thread, title, parent: above?.thread });
+        const { id } = work.startRun(thread, { title, text: call.purpose, parent: above?.id });
         const run = work.moveRun(id, "running")!;
         work.say(thread, `Call ${call.who} at ${shown(call.number)}, to ${call.purpose}.`, "agent", run);
       }
@@ -62,7 +73,7 @@ export class CallRecord implements Listener {
             ...(call.warning ? [{ label: "Check first", value: call.warning }] : []), ...(agreed ? [{ label: "You confirm", value: `${call.who} agreed to calls from your AI assistant.` }] : [])],
         });
       }
-      if (asked?.state === "open" && !over && call.state !== "asking") work.answer(approval, { yes: true });
+      if (asked?.state === "open" && (call.state === "dialing" || call.state === "live")) work.answer(approval, { yes: true });
       if (!over) for (const { id, text, answer, expires_at } of call.questions ?? []) {
         const known = store.get("request", QUESTION + id);
         if (!known && answer === undefined && expires_at > store.now && !run.stopping) work.ask({ id: QUESTION + id, kind: "question", title: `${call.who} has a question`, run: run.id, questions: [{ id, text, open: true }], expires_at });
@@ -77,12 +88,19 @@ export class CallRecord implements Listener {
       const result = store.add("result", { id: `res_call_${call.id}`, kind: "call", title: `Call to ${call.who}`, summary: [call.summary, ...(call.follow_ups ?? []).map((item) => `• ${item}`)].filter(Boolean).join("\n"), run: run.id, thread });
       store.append(thread, { type: "result", result: result.id }, run.id);
       if (call.summary) work.say(thread, result.summary!, "agent", run);
-      work.moveRun(run.id, run.stopping ? "stopped" : failed ? "failed" : "done", failed || run.stopping ? { reason: call.summary } : {});
+      // The run that asked reads the reason as Remy's own words, so nothing from the call may be in it.
+      const reason = run.stopping ? "Stopped during the call." : call.state === "failed" ? "The call didn't go through." : failed ? "The call was cut off." : undefined;
+      work.moveRun(run.id, run.stopping ? "stopped" : failed ? "failed" : "done", { reason });
       // They said no, so nothing they said is kept.
-      if (call.outcome === "declined") for (const request of store.all("request", { thread })) if (request.id.startsWith(QUESTION)) {
+      if (call.outcome === "declined") for (const request of store.all("request", { thread })) if (isCallQuestion(request.id)) {
         store.set("request", request, { questions: request.questions!.map((question) => ({ ...question, text: "Deleted, because they didn't want this call." })), answers: undefined });
       }
     });
+  }
+
+  /** The line made this call for a run here. Its thread is made now, so Stop and the result reach it even if the line's own word never comes. */
+  made(call: Call): void {
+    if (!this.core.store.get("thread", THREAD + call.id)) this.moved(call);
   }
 
   /** He deleted the call, so its thread goes. False while Remy still works in it. */
@@ -102,7 +120,7 @@ export class CallRecord implements Listener {
     const { thread = "", id, state } = request;
     if (!thread.startsWith(THREAD)) return;
     const call = thread.slice(THREAD.length);
-    if (id.startsWith(QUESTION)) {
+    if (isCallQuestion(id)) {
       const question = id.slice(QUESTION.length), text = request.answers?.[question]?.join(", ");
       if (state === "answered" && text) this.wait(this.line.reply(call, question, text));
     } else if (id.startsWith(`${APPROVAL}${call}_`) && (state === "approved" || state === "declined")) {
@@ -116,6 +134,13 @@ export class CallRecord implements Listener {
 
   stopping(run: Run): void {
     if (this.run(run.thread)?.id === run.id) this.wait(this.stop(run.thread));
+    else if (run.agent === REMY_AGENT && run.runner === BRAIN_RUNNER) this.wait(this.line.stopRun(run.id));
+  }
+
+  /** What he writes while a call waits to dial may be "wait", so it waits for his tap. */
+  added(run: Run): void {
+    const call = this.run(run.thread)?.id === run.id ? run.thread.slice(THREAD.length) : undefined;
+    if (call ?? run.agent === REMY_AGENT) this.wait(this.line.hold(call ?? run.id));
   }
 
   private async stop(thread: string): Promise<void> {
@@ -132,8 +157,16 @@ export class CallRecord implements Listener {
   /** After a restart: what changed on the line, or was answered here, while nobody was listening. */
   async catchUp(): Promise<void> {
     const { store } = this.core;
-    for (const run of this.core.work.activeRuns()) {
-      if (this.run(run.thread)?.id !== run.id) continue;
+    const runs = this.core.work.activeRuns();
+    for (const run of runs) if (run.stopping && this.run(run.thread)?.id !== run.id) this.stopping(run);
+    for (const call of await this.line.open()) {
+      this.made(call);
+      const wrote = (run?: Run) => run && store.events(run.thread, { run: run.id, limit: 200 }).events.some(({ at, body }) => at >= call.at && body.type === "message" && body.from === "me");
+      if (call.state === "starting" && (wrote(call.run ? store.get("run", call.run) : undefined) || wrote(this.run(THREAD + call.id)))) await this.line.hold(call.id);
+    }
+    for (const run of runs) {
+      const still = store.get("run", run.id);
+      if (!still || !isActive(still) || this.run(run.thread)?.id !== run.id) continue;
       if (run.stopping) await this.stop(run.thread);
       const now = await this.line.look(run.thread.slice(THREAD.length));
       if (!now) {

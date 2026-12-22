@@ -196,9 +196,8 @@ test("when the voice can't start he's told in words, and the call ends", async (
 })
 
 const typed = (text) => rig.mac.receive({ type: "request", id: "typed-" + Math.random(), text })
-const isOpen = () => { const hour = Number(new Date().toLocaleString("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", hourCycle: "h23" })); return hour >= 9 && hour < 20 }
 
-test("he asks for a store to be called: he sees it first, it says what it is, works the menu, and reports back", { skip: !isOpen() && "Remy only calls stores from 9 to 8 in San Francisco" }, async () => {
+test("he asks for a store to be called: he sees it first, it says what it is, works the menu, and reports back", async () => {
   storeModel(rig, [
     { after: /tools press 2/, tool: "press_keys", args: { digits: "2" } },
     { after: /seventy nine dollars/, tool: "finish", args: { outcome: "answered", summary: "They have three DeWalt 20V chargers at $79 and will hold one until 6 PM under Sam.", follow_ups: ["Pick it up before 6 PM"] } },
@@ -225,7 +224,7 @@ test("he asks for a store to be called: he sees it first, it says what it is, wo
   assert.equal(newest(shown.id).outcome, "answered")
 })
 
-test("asked for on a phone call, a store is called only after Remy has said who it calls and why", { skip: !isOpen() && "Remy only calls stores from 9 to 8 in San Francisco" }, async () => {
+test("asked for on a phone call, a store is called only after Remy has said who it calls and why", async () => {
   storeModel(rig, [{ after: /seventy nine dollars/, tool: "finish", args: { outcome: "answered", summary: "They have three at $79.", follow_ups: [] } }], { who: "Mission Tools", number: "(415) 736-2151" })
   const placed = twilio.placed.length
   const { call: his, voice } = await talking()
@@ -239,7 +238,7 @@ test("asked for on a phone call, a store is called only after Remy has said who 
   assert.equal(his.ended, undefined)
 })
 
-test("someone who says no is let go, nothing they said is kept, and Remy won't call them again", { skip: !isOpen() && "Remy only calls stores from 9 to 8 in San Francisco" }, async () => {
+test("someone who says no is let go, nothing they said is kept, and Remy won't call them again", async () => {
   storeModel(rig, [{ after: /take us off your list/, tool: "finish", args: { outcome: "declined", summary: "", follow_ups: [] } }])
   const since = rig.mac.frames.length
   const starting = live.next(30_000)
@@ -258,7 +257,7 @@ test("someone who says no is let go, nothing they said is kept, and Remy won't c
   assert.equal(twilio.placed.length, placed)
 })
 
-test("a call no window shows waits for his tap, and Stop in Chat drops it", { skip: !isOpen() && "Remy only calls stores from 9 to 8 in San Francisco" }, async () => {
+test("a call no window shows waits for his tap, and Stop in Chat drops it", async () => {
   storeModel(rig, [], { who: "Mission Tools", number: "(415) 736-2151" })
   const since = rig.mac.frames.length
   typed("Call Mission Tools, the one near Cole Hardware, and see if they have a DeWalt 20V charger")

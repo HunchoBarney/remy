@@ -4,6 +4,7 @@ import { toast } from "sonner"
 import { MockBrain } from "@/bridge/mock"
 import { withBotFixtures } from "@/bridge/mock-bots"
 import { withContactFixtures } from "@/bridge/mock-contacts"
+import { withPhoneFixtures } from "@/bridge/mock-phone"
 import { type DeskScene, deskScenes, withMailDesk } from "@/bridge/mock-mail-desk"
 import { RemyClient } from "@/bridge/client"
 import type { Bridge } from "@/bridge/types"
@@ -68,7 +69,7 @@ export default function NextPreview() {
     const mock = new MockBrain()
     mock.setMode(state === "empty" ? "empty" : state === "offline" ? "offline" : "live")
     const bridge = withoutWork(withBotFixtures(withContactFixtures(mock, state === "empty" ? "empty" : "default"), state === "empty"))
-    return new RemyClient(desk ? withMailDesk(bridge, desk) : bridge)
+    return new RemyClient(withPhoneFixtures(desk ? withMailDesk(bridge, desk) : bridge, params.get("phone") ?? ""))
   }, [])
   const [code] = useState(() => (import.meta.env.DEV && codeHere(params.get("code") ?? "")) || codeClient)
   return (

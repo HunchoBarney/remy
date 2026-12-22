@@ -168,7 +168,9 @@ export function CallActions({ call, now }: { call: PhoneCall; now: number }) {
   const consent = waiting && call.consent === "needed"
   const visible = useShown()
   const unseen = visible && ready && !paused && call.state === "starting" && !call.starts_at
-  useEffect(() => { if (unseen) void line.shown(call.id) }, [unseen, line, call.id])
+  const buttons = useRef<HTMLDivElement>(null)
+  // Something else on the page may hide the card, and then he hasn't seen it.
+  useEffect(() => { if (unseen && buttons.current?.checkVisibility?.() !== false) void line.shown(call.id) }, [unseen, line, call.id])
   const answer = (yes: boolean) => {
     setPressed(yes ? "yes" : "no")
     void line.answer(call, yes, consent && ticked === shown)
@@ -189,7 +191,7 @@ export function CallActions({ call, now }: { call: PhoneCall; now: number }) {
           <span className="min-w-0 wrap-anywhere"><bdi>{call.who}</bdi> said yes to a call from my AI assistant</span>
         </label>
       )}
-      <div className="mt-2.5 flex flex-wrap gap-2">
+      <div ref={buttons} className="mt-2.5 flex flex-wrap gap-2">
         {waiting ? (
           <>
             <Button key={`yes-${shown}`} size="sm" className={pill} disabled={!ready || paused || working || (consent && ticked !== shown)} onClick={() => answer(true)}>{working && pressed === "yes" ? "Calling…" : call.state === "starting" ? "Call now" : "Call"}</Button>
@@ -278,8 +280,8 @@ export function PhoneCards() {
   )
 }
 
-/** Chat's calls, above the composer: any not over yet, and the result of one that ended while he watched. */
-export function ChatCalls() {
+/** The calls in a conversation: any not over yet, and in Chat the result of one that ended while he watched. In a thread Remy says it. */
+export function ChatCalls({ results = true }: { results?: boolean }) {
   const { phone, dismissed } = usePhone()
   const now = useSecond(Boolean(phone?.calls.some((c) => c.state === "starting" || c.state === "live")))
   const watched = useRef(new Set<string>())
@@ -287,7 +289,7 @@ export function ChatCalls() {
   for (const c of calls) if (!over(c)) watched.current.add(c.id)
   return (
     <AnimatePresence initial={false} mode="popLayout">
-      {calls.filter((c) => watched.current.has(c.id)).map((c) => <motion.div key={c.id} className="pb-2" {...enter}><CallCard call={c} now={now} /></motion.div>)}
+      {calls.filter((c) => watched.current.has(c.id) && (results || !over(c))).map((c) => <motion.div key={c.id} className="pb-2" {...enter}><CallCard call={c} now={now} /></motion.div>)}
     </AnimatePresence>
   )
 }
