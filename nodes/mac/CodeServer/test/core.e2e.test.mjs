@@ -1,6 +1,7 @@
 // The Brain's real core gives the built helper its runs, through a stand-in for Swift that only passes frames on.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -71,19 +72,19 @@ const link = (helper, url, folders) => {
   return swift;
 };
 
-/** A Mac with one open project, on the Brain's list. */
-const setUp = async ({ env = {} } = {}) => {
+/** A Mac with one open project, on the Brain's list. A `local` one has no GitHub repository. */
+const setUp = async ({ env = {}, local = false } = {}) => {
   const run = makeScratch();
   const core = await coreBrain(brainCore);
   run.worktrees = join(run.root, "worktrees");
   run.repo = plainRepo(run.root, "app");
-  git(run.repo, "remote", "add", "origin", "https://github.com/owner/app.git");
+  if (!local) git(run.repo, "remote", "add", "origin", "https://github.com/owner/app.git");
   const mac = { ...run, core };
   mac.start = async (more = {}) => {
     const helper = startHelper(run, { env: { FAKE_CODEX_SCENARIOS: SCENARIOS, ...env, ...more }, args: ["--worktrees", run.worktrees, "--user-home", run.home] });
     await helper.ok("hello", { protocol: 1 }, 60_000);
     const { projectId } = await helper.ok("project.open", { path: run.repo });
-    mac.folder = projectId;
+    mac.opened = projectId;
     mac.helper = helper;
     mac.swift = link(helper, core.url, [projectId]);
     return helper;
@@ -100,7 +101,9 @@ const setUp = async ({ env = {} } = {}) => {
   });
   await mac.start();
   await core.online();
-  mac.project = core.change({ op: "project.create", project: { name: "App", repos: [{ repo: "owner/app" }], folders: [{ runner: "dev_test", folder: mac.folder, name: "app" }] } }).made;
+  /** What the Brain knows of his folders. */
+  mac.listed = () => core.get("runner", "dev_test").folders;
+  mac.project = core.change({ op: "project.create", project: { name: "App", repos: local ? [] : [{ repo: "owner/app" }], folders: [{ runner: "dev_test", folder: mac.listed()[0].folder, name: "app" }] } }).made;
   mac.thread = (text, more = {}) => core.change({ op: "thread.create", project: mac.project, runner: "dev_test", title: "Fix the sum", text, ...more }).made;
   mac.send = (thread, text) => core.change({ op: "thread.send", thread, text });
   mac.first = (thread) => core.runs(thread)[0].id;
@@ -136,6 +139,28 @@ const later = async (what, find) => {
     if (found) return found;
   }
   throw new Error(`timed out waiting for ${what}`);
+};
+/** Two repositories without a GitHub remote and with a first commit in common, so only where they are tells them apart. */
+const twin = (mac) => {
+  const other = join(mac.root, "other");
+  git(mac.root, "clone", "-q", mac.repo, other);
+  git(other, "remote", "remove", "origin");
+  return other;
+};
+/** Runs `then` once, right before the helper's first Git command that has `when` in it. */
+const beforeGit = (mac, when, then) => {
+  const done = join(mac.root, "git-caught");
+  const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  const script = `#!/bin/sh\ncase " $* " in *"${when}"*) if mkdir '${done}' 2>/dev/null; then ${then}; cd "$PWD"; fi;; esac\nexec ${real} "$@"\n`;
+  writeFileSync(join(mac.home, ".local", "bin", "git"), script, { mode: 0o755 });
+  return () => existsSync(done);
+};
+const swap = (mac, other) => `mv '${mac.repo}' '${mac.repo}-moved'; mv '${other}' '${mac.repo}'`;
+/** Nothing of the Brain's work is in the repository that is in the folder now, and Codex got none. */
+const untouched = (mac) => {
+  assert.equal(git(mac.repo, "branch", "--list", "remy/*").trim(), "");
+  assert.equal(git(mac.repo, "worktree", "list").split("\n").length, 1);
+  assert.equal(mac.given().length, 0);
 };
 const steady = async (read, ms = 1_500) => {
   const before = JSON.stringify(read());
@@ -441,6 +466,91 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     assert.deepEqual(mac.trees(), []);
     assert.equal(git(mac.repo, "branch", "--list", "remy/*").trim(), "");
     assert.equal(mac.given().length, 0);
+  });
+
+  test("a project without a GitHub repository gets its work, and another repository put in its place gets none of it", async () => {
+    const mac = await setUp({ local: true });
+    const { core } = mac;
+    const thread = mac.thread(SIMPLE);
+    const { state, reason } = await core.ended(mac.first(thread));
+    assert.deepEqual({ state, reason }, { state: "done", reason: undefined });
+    const before = mac.listed();
+
+    const other = plainRepo(mac.root, "other");
+    git(other, "commit", "-q", "--allow-empty", "-m", "another project");
+    renameSync(mac.repo, `${mac.repo}-moved`);
+    renameSync(other, mac.repo);
+    const next = await core.ended(mac.first(mac.thread(SIMPLE)));
+    assert.equal(next.state, "failed");
+    assert.match(next.reason, /app is another project now/);
+    mac.send(thread, SIMPLE);
+    assert.equal((await core.ended(core.runs(thread)[1].id)).state, "failed");
+
+    // The Brain hears of the folder again, and now it is a project of its own.
+    await mac.helper.ok("project.open", { path: mac.repo });
+    await mac.helper.ok("runner.connect", { name: "Studio Mac", folders: [mac.opened] });
+    await core.wait("the other project", () => mac.listed()[0].folder !== before[0].folder);
+    const late = await core.ended(mac.first(mac.thread(SIMPLE)));
+    assert.equal(late.state, "failed");
+    assert.match(late.reason, /isn't in Remy on this computer any more/);
+    assert.equal(git(mac.repo, "branch", "--list", "remy/*").trim(), "");
+    assert.equal(mac.given().length, 1);
+
+    // Work for that one does begin there.
+    const own = core.all("project").find(({ folders }) => folders.some(({ folder }) => folder === mac.listed()[0].folder));
+    assert.notEqual(own.id, mac.project);
+    const theirs = mac.thread(SIMPLE, { project: own.id });
+    assert.equal((await core.ended(mac.first(theirs))).state, "done");
+    assert.notEqual(git(mac.repo, "branch", "--list", "remy/*").trim(), "");
+  });
+
+  test("a GitHub repository that he cloned again at the same place goes on getting its work", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const [{ folder }] = mac.listed();
+    const projects = core.all("project").length;
+    rmSync(mac.repo, { recursive: true });
+    plainRepo(mac.root, "app");
+    git(mac.repo, "remote", "add", "origin", "https://github.com/owner/app.git");
+    assert.equal((await core.ended(mac.first(mac.thread(SIMPLE)))).state, "done");
+    await mac.helper.ok("runner.connect", { name: "Studio Mac", folders: [mac.opened] });
+    await core.wait("the new clone", () => mac.listed()[0].folder !== folder);
+    assert.equal((await core.ended(mac.first(mac.thread(SIMPLE)))).state, "done");
+    assert.equal(core.all("project").length, projects);
+  });
+
+  test("a repository that is replaced while work begins there gets none of it", async () => {
+    for (const [when, why] of [[" rev-parse HEAD ", /moved or replaced/], [" worktree add ", /moved or replaced/], [" reset --quiet --hard ", /couldn't make a folder/]]) {
+      const mac = await setUp({ local: true });
+      const other = twin(mac);
+      const caught = beforeGit(mac, when, swap(mac, other));
+      const { state, reason } = await mac.core.ended(mac.first(mac.thread(SIMPLE)));
+      assert.ok(caught(), when);
+      assert.equal(state, "failed", when);
+      assert.match(reason, why, when);
+      untouched(mac);
+    }
+  });
+
+  test("a repository that was replaced while the helper was gone gets none of what waited", async () => {
+    // Before the work has a task, and before its task has a folder.
+    for (const [when, why] of [[" --is-bare-repository ", /another project now/], [" worktree add ", /moved or replaced/]]) {
+      const mac = await setUp({ local: true });
+      const { core } = mac;
+      const other = twin(mac);
+      const caught = beforeGit(mac, when, `kill -9 $PPID; ${swap(mac, other)}; exit 1`);
+      const thread = mac.thread(SIMPLE);
+      await mac.helper.exited;
+      assert.ok(caught(), when);
+      assert.ok(core.runs(thread)[0].sent, when);
+      mac.swift.close();
+      await core.wait("the swap", () => !existsSync(other));
+      await mac.start();
+      const { state, reason } = await core.ended(mac.first(thread));
+      assert.equal(state, "failed", when);
+      assert.match(reason, why, when);
+      untouched(mac);
+    }
   });
 
   test("a yes says where a command runs, and what can't be shown whole gets a no", async () => {

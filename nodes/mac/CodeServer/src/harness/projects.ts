@@ -50,6 +50,12 @@ export const refuse = (reason: string, detail: string, extra: Record<string, unk
 /** One id per repository, whichever of its worktrees was chosen: its shared Git folder. */
 export const projectIdOf = (commonDir: string) => `repo-${createHash("sha256").update(commonDir).digest("hex").slice(0, 32)}`;
 
+/** Tells a repository from another one that is put at the same path: Git's own folder for it, as the disk knows it. Undefined when it is gone. */
+export const repositoryAt = (commonDir: string): string | undefined => {
+  const stats = statSync(commonDir, { bigint: true, throwIfNoEntry: false });
+  return stats && createHash("sha256").update(`${stats.ino}:${stats.birthtimeNs}`).digest("hex").slice(0, 16);
+};
+
 export const HOOKS = ["pre-commit", "prepare-commit-msg", "commit-msg", "post-checkout", "post-commit", "pre-push"];
 
 const LOOPBACK = /^(?:127\.0\.0\.1|localhost)(?::\d+)?$/;

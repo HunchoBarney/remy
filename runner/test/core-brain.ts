@@ -81,6 +81,7 @@ export async function coreBrain(from = core) {
       await listen(port);
     },
     get: (kind: string, id: string): Json => it.store.need(kind, id),
+    all: (kind: string): Json[] => it.store.all(kind),
     runs: (thread: string): Json[] => it.store.all("run", { thread }).reverse(),
     results: (thread: string): Json[] => it.store.all("result", { thread }),
     requests: (): Json[] => it.store.all("request", { state: ["open"] }),

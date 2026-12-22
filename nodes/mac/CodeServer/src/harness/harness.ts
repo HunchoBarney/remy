@@ -5,7 +5,7 @@ import type { Folder } from "../../../../../runner/src/protocol.ts";
 import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
 import { Git, GitError, engineEnvironment, inside, isWorktree, real } from "./git.ts";
 import { Programs } from "./programs.ts";
-import { currentBranch, inspect, locate, pushRemote, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
+import { currentBranch, inspect, locate, pushRemote, refuse, repositoryAt, type Ignores, type ProjectInfo } from "./projects.ts";
 import { fetchBranch, push } from "./push.ts";
 import { planTests } from "./affected.ts";
 import { Checks } from "./checks.ts";
@@ -22,6 +22,8 @@ export interface Plan {
   readonly projectId: string;
   readonly root: string;
   readonly commonDir: string;
+  /** The only repository its worktree may be made in. */
+  readonly repository?: string;
   readonly path: string;
   readonly branch: string;
   readonly base: string;
@@ -575,12 +577,18 @@ export class Harness {
     return shown;
   }
 
-  /** Open projects as the Brain may name them, each looked at now: another repository can be in its folder since. */
-  async offered(projectIds: readonly unknown[]): Promise<Folder[]> {
+  /**
+   * Open projects as the Brain may name them, each looked at now: another repository can be in its folder since. To the
+   * Brain that one is another folder, so work for the one before never reaches it.
+   */
+  async offered(projectIds: readonly unknown[]): Promise<Array<{ readonly projectId: string; readonly repository: string; readonly folder: Folder }>> {
     const looked = await Promise.all(
       projectIds.map(async (projectId) => {
         try {
-          return (await this.open({ path: this.project(projectId).root })) as unknown as Omit<ProjectInfo, "commonDir">;
+          const { root, commonDir } = this.project(projectId);
+          // Before the look, so that one put there during it isn't taken for the one that was seen.
+          const repository = repositoryAt(commonDir) ?? refuse("notFound", "That folder isn't there any more.");
+          return { ...((await this.open({ path: root })) as unknown as Omit<ProjectInfo, "commonDir">), repository };
         } catch (error) {
           this.log(`folder: ${error instanceof Error ? error.message : "error"}`);
           return undefined;
@@ -589,8 +597,8 @@ export class Harness {
     );
     return looked.flatMap((project, at) => {
       if (project?.projectId !== projectIds[at]) return [];
-      const { projectId, name, remote, branch } = project!;
-      return [{ folder: projectId, name, ...(remote?.host === "github.com" ? { repo: `${remote.owner}/${remote.name}` } : {}), ...(branch === undefined ? {} : { branch }) }];
+      const { projectId, repository, name, remote, branch } = project!;
+      return [{ projectId, repository, folder: { folder: `${projectId}.${repository}`, name, ...(remote?.host === "github.com" ? { repo: `${remote.owner}/${remote.name}` } : {}), ...(branch === undefined ? {} : { branch }) } }];
     });
   }
 
@@ -641,6 +649,7 @@ export class Harness {
       projectId: project.projectId,
       root: project.root,
       commonDir: project.commonDir,
+      ...(typeof wanted.repository === "string" ? { repository: wanted.repository } : {}),
       base,
       baseCommit: commit,
       title,
@@ -662,6 +671,7 @@ export class Harness {
       projectId: plan.projectId,
       root: plan.root,
       commonDir: plan.commonDir,
+      ...(plan.repository === undefined ? {} : { repository: plan.repository }),
       path: plan.path,
       branch: plan.branch,
       base: plan.base,
@@ -690,6 +700,7 @@ export class Harness {
     const { projectId, root, commonDir, path, branch, base, baseCommit, title, fetch } = task;
     return {
       ...{ projectId, root, commonDir, path, branch, base, baseCommit, title, lfs: task.lfs === true, includeUncommitted: task.includeUncommitted === true, again: true },
+      ...(task.repository === undefined ? {} : { repository: task.repository }),
       ...(fetch === undefined ? {} : { fetch }),
       ...(task.copied === undefined ? {} : { copied: task.copied }),
     };
@@ -697,12 +708,17 @@ export class Harness {
 
   /** A plan made earlier, for the project it was made for: his folder may hold another one by now. */
   async stillThere(plan: Plan): Promise<Plan> {
+    this.checkRepository(plan);
     const now = await locate(this.git, plan.root).catch(() => undefined);
     if (now?.commonDir === plan.commonDir) return plan;
     if (plan.includeUncommitted || !existsSync(plan.commonDir)) {
       return refuse("notFound", "The project folder of this task was moved or replaced. Put it back, or start a new task.");
     }
     return { ...plan, root: plan.commonDir };
+  }
+
+  private checkRepository({ commonDir, repository }: Plan) {
+    if (repository !== undefined && repositoryAt(commonDir) !== repository) refuse("notFound", "The project folder of this work was moved or replaced, so it didn't start.");
   }
 
   /** The newest commit of the branch a task starts from. Undefined when the remote can't be asked. */
@@ -725,6 +741,7 @@ export class Harness {
     let at: "worktree" | "uncommitted" = "worktree";
     try {
       stage("worktree", "running");
+      this.checkRepository(plan);
       const copy = (tree: string | undefined) => {
         const task = this.state.tasks.find(({ path }) => path === plan.path);
         if (!task) return tree;
@@ -742,6 +759,7 @@ export class Harness {
       const task = this.state.tasks.find(({ path }) => path === plan.path) ?? fail("stale", "This task is gone.");
       if (commit !== task.baseCommit) this.state.saveTask({ ...task, baseCommit: commit });
       const incomplete = await createWorktree(this.git, { ...plan, threadId: task.threadId, commit, signal });
+      this.checkRepository(plan);
       const stale = plan.fetch !== undefined && fresh === undefined ? "The remote couldn't be reached, so this started from the last copy fetched from it." : undefined;
       const notes = [stale, incomplete].filter((note) => note !== undefined).join(" ");
       stage("worktree", "done", notes || undefined);
@@ -749,6 +767,7 @@ export class Harness {
       at = "uncommitted";
       stage("uncommitted", "running");
       const tree = await snapshot;
+      this.checkRepository(plan);
       if (tree === undefined) {
         stage("uncommitted", "skipped", "There was nothing uncommitted.");
         return commit;

@@ -111,7 +111,7 @@ A run is on disk in `<base-dir>/harness/runs/<run>/` before the Brain hears that
 - Stop in Code (`turn.stop`, `thread.stop`, `turn.revoke`) ends the whole run, and the Brain hears `stopped`. `thread.stop` also ends his own turn when a run waits for it. A Stop of a run that has begun ends the tests in its task.
 - He is asked with the whole command, and its folder when that isn't the task's. A request that can't be shown whole, such as an app's form with values filled in, gets a no.
 - `thread.list` doesn't start what waits in a run's task. The run does.
-- Work that names another repository than its project's folder now has is refused, and so is work for a folder that is another project by now.
+- Work that names another repository than its project's folder now has is refused, and so is work for a folder that holds another project by now, with or without a GitHub repository. The Brain's id for a folder is the project's id and, after a dot, one for the repository itself (the inode and creation time of its Git folder), so another repository at the same path is another folder to it, also after a restart. The helper compares that before a run's task begins, before and after its worktree is made, and when a later helper makes it. The same GitHub repository cloned again goes on as the same project.
 - The helper stays while a run works or a report waits for the Brain, once `runner.connect` was called.
 - Not yet: live text, work begun on this Mac, commits and diffs as results, agents a run starts, the thread's own setup and checks. The Brain gets an error for a command the helper doesn't know.
 

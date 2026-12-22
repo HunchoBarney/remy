@@ -366,7 +366,7 @@ export class Adapter {
     if (!Array.isArray(params.folders)) return fail("invalid", "folders must be a list of open projects.");
     const link = ++this.links;
     const folders = await harness.offered(params.folders);
-    return { result: { folders: folders.map(({ folder }) => folder) }, after: () => void (link === this.links && this.core?.connect(name, folders)) };
+    return { result: { folders: folders.map(({ projectId }) => projectId) }, after: () => void (link === this.links && this.core?.connect(name, folders.map(({ folder }) => folder))) };
   }
 
   private hostFor(harness: Harness): Host {
@@ -389,10 +389,13 @@ export class Adapter {
       },
       had: (commandId) => harness.had(commandId),
       begin: async ({ text, ...message }, { folder, title, repo, base, includeUncommitted }, listed) => {
-        const [now] = await harness.offered([folder]);
-        if (!now) return fail("stale", "That folder isn't in Remy on this computer any more.");
+        const [found] = await harness.offered([folder?.split(".")[0]]);
+        if (!found) return fail("stale", "That folder isn't in Remy on this computer any more.");
+        const { projectId, repository, folder: now } = found;
         if (repo !== undefined && (now.repo ?? listed) !== undefined && now.repo?.toLowerCase() !== repo.toLowerCase()) fail("stale", `This work is for ${repo}, but ${now.name} is ${now.repo ?? "another project"} now.`);
-        return begun(await this.taskStart(harness, { ...message, prompt: text, title, workspace: { projectId: folder, base, includeUncommitted } }));
+        // The same GitHub repository, cloned again, is the same project.
+        if (now.folder !== folder && (repo === undefined || now.repo?.toLowerCase() !== repo.toLowerCase())) fail("stale", `${now.name} is another project now, so this didn't start.`);
+        return begun(await this.taskStart(harness, { ...message, prompt: text, title, workspace: { projectId, repository, base, includeUncommitted } }));
       },
       next: async (threadId, { commandId, text, ...asked }) => {
         await harness.recover();
