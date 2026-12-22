@@ -88,7 +88,7 @@ function setup(t: { after(done: () => void): void }, options: Partial<LineDeps> 
     home: {
       context: async () => ({ talk: [{ who: "you", text: "Remind me about the lease" }], timeZone: "America/Los_Angeles" }),
       show: async (shown) => { frames.push(...shown); for (const { type, call } of shown as any[]) if (state.window && type === "phone.call" && call.state === "starting" && !call.starts_at) queueMicrotask(() => void line.message({ type: "phone.call.shown", id: "w", call: call.id })); }, call: async (call, lines) => { records.push({ call, lines }); },
-      consent: async () => state.consent, away: async () => state.away,
+      consent: async () => state.consent, away: async () => state.away, gone: async () => true,
     },
     next: async (_row, lines) => { state.asked.push(lines); return state.steps.shift() ?? { do: "wait" }; },
     report: async () => ({ summary: "You asked about the lease.", follow_ups: ["Reply to Dana"] }),
