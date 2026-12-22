@@ -7,21 +7,25 @@ import { cache, repo } from "./cloud.mjs"
 export const ME = { name: "Sam Rivera", email: "sam@riverastudio.dev" }
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
+/** The day that many days from now, as an email writes it. */
+const ahead = (days, format) => new Date(Date.now() + days * DAY).toLocaleDateString("en-US", { month: "long", day: "numeric", ...format })
+const YEAR = { year: "numeric" }
+const FULL = { weekday: "long", year: "numeric" }
 
 const MAIL = [
   [0.6, "Priya Shah", "priya.shah@acme.co", "Re: Q4 deck", "Hi Sam,\n\nThe deck reads well. Two things before it goes to the board: slide 7 still says 18% growth and finance now has 16.4%, and the hiring slide needs the two open roles.\n\nCan you send me the corrected version by 4pm tomorrow? I present at 9 the morning after.\n\nPriya", "IMPORTANT"],
   [2.1, "Jordan Lee", "jordan.lee@gmail.com", "Dinner Saturday?", "Hey! Lena and I are booking Nopa for Saturday at 7. Are you two in? They need a number by tonight."],
   [3.4, "Dana Wu", "dana@acme.co", "Contract redlines, need your OK", "Sam, legal came back with two changes to section 4 (payment within 45 days instead of 30, and a 60 day exit). I think both are fine. If you agree, reply yes and I'll send it for signature today.\n\nDana", "IMPORTANT"],
   [5.2, "Greg Hollis", "greg.h@outlook.com", "Water shutoff Wednesday 9 to 12", "Hi all, the plumber is replacing the main valve on Wednesday. No water from 9am to noon. Please run what you need before then. Greg"],
-  [7.5, "Alaska Airlines", "no-reply@alaskaair.com", "Your trip to Seattle: confirmation HKQWTR", "Confirmation code HKQWTR\n\nAS 1121 San Francisco (SFO) to Seattle (SEA)\nSunday, January 10, 2027, departs 8:15 AM, arrives 10:24 AM\nSeat 14C\n\nAS 1140 Seattle (SEA) to San Francisco (SFO)\nTuesday, January 12, 2027, departs 6:40 PM, arrives 8:52 PM\n\nTotal charged: $318.40", "CATEGORY_UPDATES"],
+  [7.5, "Alaska Airlines", "no-reply@alaskaair.com", "Your trip to Seattle: confirmation HKQWTR", `Confirmation code HKQWTR\n\nAS 1121 San Francisco (SFO) to Seattle (SEA)\n${ahead(20, FULL)}, departs 8:15 AM, arrives 10:24 AM\nSeat 14C\n\nAS 1140 Seattle (SEA) to San Francisco (SFO)\n${ahead(22, FULL)}, departs 6:40 PM, arrives 8:52 PM\n\nTotal charged: $318.40`, "CATEGORY_UPDATES"],
   [9, "Mom", "linda.rivera@icloud.com", "Christmas Eve", "Are you still coming for Christmas Eve? Dad wants to know if you're bringing the pie. Call me when you can. Love you", "CATEGORY_PERSONAL"],
   [20, "Marcus Bell", "marcus@northwindlabs.io", "Intro call this week?", "Hi Sam, thanks for getting back to me. I'm free Tuesday 2 to 4pm or Wednesday before 11am Pacific. Does either work for a 30 minute call? Happy to send an invite.\n\nMarcus Bell\nNorthwind Labs"],
-  [22, "PG&E", "no-reply@pge.com", "Your bill is ready: $142.18 due January 4", "Your December statement is ready.\nAmount due: $142.18\nDue date: January 4, 2027\nAutopay is off for this account.", "CATEGORY_UPDATES"],
+  [22, "PG&E", "no-reply@pge.com", `Your bill is ready: $142.18 due ${ahead(14)}`, `Your statement is ready.\nAmount due: $142.18\nDue date: ${ahead(14, YEAR)}\nAutopay is off for this account.`, "CATEGORY_UPDATES"],
   [27, "Theo Park", "theo@acme.co", "Retry logic keeps firing twice", "Sam, the webhook retry in billing-service fires twice when Stripe is slow. Repro: run the slow-webhook test, look at the second attempt. I think retryDelay is reset inside the loop. Could you take a look before the release on Wednesday?", "IMPORTANT"],
   [30, "Lena Ortiz", "lena.ortiz@gmail.com", "Photos from Tahoe", "Finally uploaded them! The one of you falling off the sled is my favourite."],
-  [46, "City of San Francisco", "noreply@sfgov.org", "Residential parking permit expires January 15", "Your permit S-20418 expires on January 15, 2027. Renew online to avoid a citation. You need proof of address and your plate number.", "CATEGORY_UPDATES"],
+  [46, "City of San Francisco", "noreply@sfgov.org", `Residential parking permit expires ${ahead(25)}`, `Your permit S-20418 expires on ${ahead(25, YEAR)}. Renew online to avoid a citation. You need proof of address and your plate number.`, "CATEGORY_UPDATES"],
   [51, "Marcus Bell", "marcus@northwindlabs.io", "Northwind and Acme", "Hi Sam, we met at the infrastructure meetup. We're building something that would fit well next to billing-service. Open to a short call?", "READ"],
-  [70, "Dr. Amari's office", "frontdesk@amaridental.com", "Appointment confirmed: December 29, 8:30 AM", "Your cleaning with Dr. Amari is confirmed for Tuesday, December 29 at 8:30 AM. 2100 Webster St, Suite 310. Please arrive 10 minutes early.", "CATEGORY_UPDATES"],
+  [70, "Dr. Amari's office", "frontdesk@amaridental.com", `Appointment confirmed: ${ahead(8)}, 8:30 AM`, `Your cleaning with Dr. Amari is confirmed for ${ahead(8, { weekday: "long" })} at 8:30 AM. 2100 Webster St, Suite 310. Please arrive 10 minutes early.`, "CATEGORY_UPDATES"],
   [1900, "Lena Ortiz", "lena.ortiz@gmail.com", "Cabin keys", "The keys for the Truckee cabin are in the lockbox by the side door. The code is on the fridge magnet. Can you bring firewood?"],
 ]
 
