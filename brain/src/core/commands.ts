@@ -87,7 +87,7 @@ const patch = <T extends z.ZodRawShape>(shape: z.ZodObject<T>) =>
   z.strictObject(Object.fromEntries(Object.entries(shape.shape).map(([key, field]) => [key, (field as z.ZodType).nullable().optional()])));
 
 const changes = z.discriminatedUnion("op", [
-  z.strictObject({ op: z.literal("thread.create"), title: line(200).optional(), about: about.optional(), agent: id.optional(), project: id.optional(), issue: id.optional(), runner: id.optional(), text: words.optional(),
+  z.strictObject({ op: z.literal("thread.create"), title: line(200).optional(), about: about.optional(), agent: id.optional(), project: id.optional(), issue: id.optional(), runner: id.optional(), repo: line(140).optional(), text: words.optional(),
     base: line(200).optional(), include_uncommitted: on.optional(), read_only: on.optional(), model: line(80).optional(), effort: effort.optional() }),
   z.strictObject({ op: z.literal("thread.update"), thread: id, expect, set: patch(thread) }),
   z.strictObject({ op: z.literal("thread.delete"), thread: id }),
@@ -145,6 +145,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "thread.create": {
       const busy = command.issue && command.text !== undefined ? work.worker(command.issue) : undefined;
       if (busy) throw new CoreError("conflict", `Someone is already working on ${command.issue}.`, { kind: "thread", object: work.store.need("thread", busy.thread) });
+      if (command.repo) work.expectRepo(command.repo, command.project ?? (command.issue && work.store.need("issue", command.issue).project));
       const { id: made, title } = work.createThread(command);
       if (command.text !== undefined) {
         work.say(made, command.text, "me", undefined, undefined, from === "me");

@@ -104,6 +104,8 @@ export interface Run extends Row {
   state: RunState;
   /** Where it executes; a queued run with none waits for one. */
   runner?: string;
+  /** The repository it was started for, so a change to the project's list while it waits can't send it to another. */
+  repo?: string;
   /** The run that started it, the top of that tree, and how deep it is (0 for one a person started). */
   parent?: string;
   root: string;
@@ -278,8 +280,8 @@ export interface ImportedThread {
 type Patch<T> = { [K in keyof T]?: T[K] | null };
 
 export type CoreCommand =
-  /** With `text`, its first message, which starts a run. */
-  | { op: "thread.create"; title?: string; about?: About; agent?: string; project?: string; issue?: string; runner?: string; text?: string; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
+  /** With `text`, its first message, which starts a run. Refused when `repo` is given and isn't the first of its project's, so work can't start in one he wasn't shown. */
+  | { op: "thread.create"; title?: string; about?: About; agent?: string; project?: string; issue?: string; runner?: string; repo?: string; text?: string; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
   | { op: "thread.update"; thread: string; expect?: number; set: Patch<{ title: string; agent: string; project: string; issue: string; runner: string; base: string; read_only: true; model: string; effort: Effort; pinned: true; archived: true }> }
   | { op: "thread.delete"; thread: string }
   /** Goes to the run in progress when there is one, and starts a run otherwise. With `queue` it always starts one, after what is going. */

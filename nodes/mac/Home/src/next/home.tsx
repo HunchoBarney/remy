@@ -19,7 +19,7 @@ import { agentOf, Dot, Face, Since } from "./bits"
 import { useNeeds } from "./calls"
 import { DidRow, DidView } from "./did"
 import { RequestCard } from "./request"
-import { threadPlace, useAreaPlace, type Place, type Route } from "./route"
+import { addDevice, threadPlace, useAreaPlace, type Place, type Route } from "./route"
 import { Older, Side, SideGroup, SideItem, ThreadTree } from "./side"
 import { ThreadView } from "./thread"
 
@@ -67,7 +67,7 @@ function NewChat({ route }: { route: Route }) {
     <div className="flex h-full flex-col items-center overflow-y-auto px-6 pt-[13vh] pb-8">
       <div className="w-full max-w-[640px]">
         <h2 className="mb-4 text-center text-display font-semibold">What needs doing?</h2>
-        <Ask place="new" autoFocus onStarted={(t) => route.go(threadPlace(t))} />
+        <Ask place="new" autoFocus onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />
         {active.length > 0 && <section aria-label="Working now" className="mt-8">
           <h3 className="mb-1 px-2.5 text-small font-semibold">Working now</h3>
           {active.map((t) => <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex h-9 w-full items-center gap-2.5 rounded-row px-2.5 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={agentOf(work, t.agent)} size={20} /><span className="min-w-0 shrink truncate font-medium">{t.title}</span><span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{t.step}</span><Dot state={t.state!} /></button>)}
@@ -114,7 +114,7 @@ export function HomeArea({ route, preview, inbox, container }: { route: Route; p
   const running = work.threads.filter((t) => t.state === "running")
   return (
     <div className="home-wide"><div>
-      <div className="@container/view min-w-0"><Home preview={preview} go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} />}
+      <div className="@container/view min-w-0"><Home preview={preview} go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
         decided={requests.length + waiting}
         decisions={requests.length ? <div className="space-y-2 pb-1">{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
         working={running.length ? running.map((t) => (

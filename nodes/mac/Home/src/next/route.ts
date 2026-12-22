@@ -37,6 +37,7 @@ export class Route {
     this.listeners.forEach((l) => l())
   }
 }
+export const addDevice: Place = { area: "devices", page: "add" }
 export const usePlace = (route: Route) => useSyncExternalStore(route.subscribe, route.read, route.read)
 /** An area's own place, whether or not it is the one on screen, so a hidden area never re-renders to another's page. */
 export const useAreaPlace = (route: Route, area: Area) => {

@@ -4,7 +4,7 @@ import type { About, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Issue, R
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
 import * as from from "./from-core"
-import { emptyWork, type About as Open, type Answer, type Command, type Entry, type Invite, type IssuePatch, type Work, type Workspace } from "./model"
+import { emptyWork, withRepo, type About as Open, type Answer, type Command, type Entry, type Invite, type IssuePatch, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 export const CORE = "core.v1"
@@ -19,8 +19,9 @@ type Sent<M = Asked> = M extends Asked ? Omit<M, "id"> : never
 type Answered<S> = S extends { type: "runners.invite" } ? Invited : Reply
 interface Waiting { message: Asked; done: (reply: never) => void; fail: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
 
+/** `code` is why the brain turned it down, or "unsent" when it was held back here and the brain never heard of it. */
 export class Refused extends Error {
-  constructor(message: string, readonly code?: Failure["code"]) { super(message) }
+  constructor(message: string, readonly code?: Failure["code"] | "unsent") { super(message) }
 }
 const OFFLINE = "Remy is offline. Nothing was sent."
 const UNSURE = "Remy didn’t confirm that. Check before you try again."
@@ -53,6 +54,8 @@ export class CoreSource implements WorkSource {
   /** Descriptions that were read in full, with the version each one is. */
   private bodies = new Map<string, { at: number; text: string }>()
   private waiting = new Map<string, Waiting>()
+  /** The latest edit to each project's repositories, until it ends. */
+  private saving = new Map<string, Promise<unknown>>()
   /** How many screens show each log, newest last. */
   private shown = new Map<string, number>()
   private catching = new Set<string>()
@@ -124,6 +127,7 @@ export class CoreSource implements WorkSource {
       connections: from.connections(state.apps, agents),
       did: state.activity.map(from.did).sort((a, b) => b.at - a.at),
       computers: from.computers(copy.all("runner")),
+      coders: from.coders(copy.all("runner")),
       adds: this.adds(),
       invite: this.code,
       joined: this.joined,
@@ -224,7 +228,8 @@ export class CoreSource implements WorkSource {
     const { copy } = this
     switch (command.type) {
       case "thread.start": {
-        const { made } = await this.change({ op: "thread.create", text: command.text, agent: command.agent, project: command.project, issue: command.issue, about: command.about?.kind === "area" ? undefined : command.about as About | undefined }, command.key)
+        this.saved(command.project ?? copy.get("issue", command.issue)?.project)
+        const { made } = await this.change({ op: "thread.create", text: command.text, agent: command.agent, project: command.project, issue: command.issue, runner: command.runner, repo: command.repo, about: command.about?.kind === "area" ? undefined : command.about as About | undefined }, command.key)
         return { id: made }
       }
       case "thread.say": await this.change({ op: "thread.send", thread: command.thread, text: command.text }, command.key); return {}
@@ -270,11 +275,35 @@ export class CoreSource implements WorkSource {
         await allow().catch((error) => { if (error instanceof Refused && error.code === "conflict" && access() === before) return allow(); throw error })
         return {}
       }
+      case "project.repo": {
+        const entry = () => JSON.stringify(copy.get("project", command.project)?.repos.find((r) => r.repo.toLowerCase() === command.repo.toLowerCase()))
+        // What he saw when he asked. One he added a moment ago isn't here yet, and has no settings to lose.
+        const known = [undefined, JSON.stringify({ repo: command.repo }), entry()]
+        const save = async () => {
+          const project = copy.get("project", command.project)
+          if (!project) throw new Refused("That project is gone.")
+          if (command.remove && !known.includes(entry())) throw new Refused("That changed since you opened it. Check it and try again.")
+          const repos = withRepo(project.repos, command.repo, command.remove)
+          if (repos.length !== project.repos.length) await this.change({ op: "project.update", project: project.id, expect: project.revision, set: { repos } })
+        }
+        // The list is replaced whole, so a change made meanwhile is read before this one is made to it, and his own are made one after the other.
+        const edit = () => save().catch((error) => { if (error instanceof Refused && error.code === "conflict") return save(); throw error })
+        const last = this.saving.get(command.project)
+        const saving = last ? last.then(edit, edit) : edit()
+        this.saving.set(command.project, saving)
+        try { await saving } finally { if (this.saving.get(command.project) === saving) this.saving.delete(command.project) }
+        return {}
+      }
       case "computer.remove": await this.ask({ type: "runners.remove", runner: command.computer }); return {}
       case "did.undo":
         if (!(await this.client.undo(command.did, this.client.state.activity.find((a) => a.id === command.did)?.run))) throw new Refused(this.client.state.errors["undo-" + command.did] ?? "Couldn’t undo that.")
         return {}
     }
+  }
+
+  /** Refuses while his edits to this project's repositories are on their way, because work would start in one he doesn't see. */
+  private saved(project?: string) {
+    if (project && this.saving.has(project)) throw new Refused("The project’s repositories are still being saved. Try again in a moment.", "unsent")
   }
 
   /** Waits for these runs to end, and returns those that haven’t in time. */
@@ -315,8 +344,15 @@ export class CoreSource implements WorkSource {
     const left = { ...patch }
     // Giving it to a bot starts the bot, and the brain says who has it and that it is in progress once the work begins. If it can't start, the issue stays as it was.
     if (assignee && assignee !== "me" && (assignee !== now || patch.state === "doing") && open && !busy && !blocked) {
+      this.saved(issue.project)
+      const at = copy.get("project", issue.project), who = copy.get("agent", assignee)
+      const project = at && from.project(at), agent = who && from.agent(who, copy)
+      const coding = from.codes(project, agent)
+      const coder = coding ? from.coderFor(from.coders(copy.all("runner")), project, agent) : undefined
+      const why = coding && from.refusal(coder, project)
+      if (why) throw new Refused(why)
       // The issue's own words can be someone else's, so they reach the bot as the issue and never as what he said.
-      started = (await this.change({ op: "thread.create", agent: assignee, issue: id, text: "Work on this issue." }).catch((error) => {
+      started = (await this.change({ op: "thread.create", agent: assignee, issue: id, runner: coder?.id, repo: coder && project?.repo, text: "Work on this issue." }).catch((error) => {
         const there = copy.all("thread").find((t) => t.issue === id && t.active && t.agent === assignee)
         if (error instanceof Refused && error.code === "conflict" && there) return { made: there.id }
         throw error

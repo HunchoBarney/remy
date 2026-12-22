@@ -340,12 +340,13 @@ function tvEntry(tv: TvSettings, state: DeviceState | undefined, offline: boolea
 }
 
 /** Devices: every device in the home on the left, with what it's doing; the chosen one on the right with its controls, its agents and what Remy did there. */
-export function DevicesView({ more, computers }: { more?: (device: Device) => ReactNode; computers?: Computers }) {
+export function DevicesView({ more, computers, adding: given }: { more?: (device: Device) => ReactNode; computers?: Computers; /** Kept by the new app, so another screen can open it. */ adding?: { on: boolean; set: (on: boolean) => void } }) {
   const seen = useDevices()
   const client = useClient()
   const { settings, deviceStates, features, connection, errors } = useRemyState()
   const [chosen, setChosen] = useState<string | null>(null)
-  const [adding, setAdding] = useState(false)
+  const own = useState(false)
+  const [adding, setAdding] = given ? [given.on, given.set] : own
   const offline = connection === "offline"
   const coders = computers?.list ?? []
   const both = pairs(seen ?? [], coders)
@@ -368,7 +369,8 @@ export function DevicesView({ more, computers }: { more?: (device: Device) => Re
   // A PC can use its code while this Mac's connection is away for a moment.
   const keepsAdding = canAdd || (links && computers !== undefined)
   const listError = errors["load-devices"]
-  useEffect(() => { if (!keepsAdding) setAdding(false) }, [keepsAdding])
+  const close = useEffectEvent(() => { if (adding) setAdding(false) })
+  useEffect(() => { if (!keepsAdding) close() }, [keepsAdding])
   const show = (id: string) => { setAdding(false); setChosen(id) }
   return (
     <div className="grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] @[760px]/view:grid-cols-[292px_minmax(0,1fr)]">

@@ -1,0 +1,38 @@
+import { expect, it } from "vitest"
+import type { Runner } from "../../../../../brain/src/core-contract"
+import { coderFor, coders, NO_CODER, NO_REPO, refusal } from "./from-core"
+import type { Agent, Project } from "./model"
+
+const runner = (id: string, created_at: number, more: Partial<Runner> = {}): Runner => ({ id, name: id, kind: "pc", engines: ["codex"], parallel: 1, online: true, revision: 1, created_at, updated_at: created_at, ...more })
+const project = (...on: string[]): Project => ({ id: "p", name: "p", key: "P", repos: [], branch: "main", folders: on.map((id) => ({ runner: id, name: "p" })) })
+const pick = (list: Runner[], ...more: [Project?, Agent?]) => coderFor(coders(list), ...more)?.id
+
+it("lists every computer that can code, his own included, the newest first", () => {
+  const list = coders([runner("brain", 9, { kind: "brain" }), runner("dev_mac", 1, { kind: "mac" }), runner("dev_new", 4, { engines: [] }), runner("rnr_a", 2), runner("rnr_b", 2, { online: false })])
+  expect(list).toEqual([{ id: "rnr_b", name: "rnr_b", kind: "pc", online: false }, { id: "rnr_a", name: "rnr_a", kind: "pc", online: true }, { id: "dev_mac", name: "dev_mac", kind: "mac", online: true }])
+})
+
+it("starts on one that has the project, then one that's online, then the newest", () => {
+  const list = [runner("old", 1), runner("away", 2, { online: false }), runner("new", 3)]
+  expect(pick(list)).toBe("new")
+  expect(pick(list, project("old"))).toBe("old")
+  expect(pick(list, project("away")), "having the project comes before being online, as in Chat").toBe("away")
+  expect(pick(list, project("away", "old"))).toBe("old")
+  expect(pick(list.map((r) => ({ ...r, online: false })))).toBe("new")
+  expect(pick([])).toBeUndefined()
+})
+
+it("starts on the bot's own computer while that one can code", () => {
+  const bot = { runner_id: "away" } as Agent, app = { ...project("old"), repo: "him/app" }
+  const list = [runner("old", 1), runner("away", 2, { online: false })]
+  expect(pick(list, app, bot)).toBe("away")
+  expect(pick(list.slice(0, 1), app, bot)).toBe("old")
+})
+
+it("doesn't start on a computer with nothing of the project to work on", () => {
+  const [mac, pc] = [runner("mac", 1), runner("pc", 2)], folder = project("mac")
+  expect(pick([mac, pc], folder, { runner_id: "pc" } as Agent), "the bot's own can't").toBe("mac")
+  const [a, b] = coders([mac, pc])
+  expect([refusal(a, folder), refusal(b, folder), refusal(undefined, folder)]).toEqual([NO_REPO, undefined, NO_CODER])
+  expect(refusal(a, { ...folder, repo: "him/app" })).toBeUndefined()
+})
