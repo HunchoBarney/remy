@@ -4284,6 +4284,54 @@ test("Home connections: scoped browser returns distinguish verified, failed and 
   assert.equal(inside.startGoogleConnectScan.mock.callCount(), 1);
 });
 
+test("Home connections: Add another account never leaves a second copy of an address, and says so or that it failed", async (t) => {
+  const { say, sent, instance, stored } = home({ COMPOSIO_API_KEY: "fixture", BRAIN_URL: "https://brain.test" });
+  stored.set("appsKey", "fixture-key");
+  stored.set("homeName", "owner");
+  let rows = [connectionFixture("ca_had")];
+  let next = { id: "", address: "", had: "ACTIVE" };
+  const deleted: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    const path = new URL(url).pathname;
+    if (init?.method === "DELETE") {
+      deleted.push(path.split("/").at(-1)!);
+      rows = rows.filter((row) => !path.endsWith("/" + row.id));
+      return Response.json({ success: true });
+    }
+    if (path.endsWith("/session")) return Response.json({ session_id: "s" });
+    if (path.endsWith("/link")) return Response.json({ redirect_url: "https://connect.test", connected_account_id: next.id });
+    if (path.endsWith("/connected_accounts")) return Response.json({ items: rows });
+    return Response.json({ items: [{ slug: "gmail", name: "Gmail", composio_managed_auth_schemes: ["OAUTH2"] }] });
+  });
+  const signIn = async (id: string, { address = "same@example.test", had = "ACTIVE", add = true, status = "success" } = {}) => {
+    rows = [connectionFixture("ca_had", had)];
+    next = { id, address, had };
+    deleted.length = 0;
+    sent.length = 0;
+    await say({ type: "apps.connect", id: "link", slug: "gmail", ...(add ? { add: true } : {}) });
+    rows.push({ ...connectionFixture(id, status === "success" ? "ACTIVE" : "FAILED"), state: { val: { displayName: address } } });
+    const reply = await worker.fetch(new Request(`https://brain.test/v1/apps/connected?home=owner&key=fixture-key&app=gmail&status=${status}&connected_account_id=${id}`),
+      { HOME: { idFromName: () => "owner", get: () => instance } } as never);
+    return { page: await reply.text(), notice: sent.find((frame: any) => frame.signin)?.signin };
+  };
+
+  const repeat = await signIn("ca_again", { address: "Same@example.test" });
+  assert.deepEqual(deleted, ["ca_again"]);
+  assert.match(repeat.page, /already connected/i);
+  assert.deepEqual(repeat.notice, { slug: "gmail", result: "repeat", account: "Same@example.test" });
+
+  for (const [id, options] of [["ca_other", { address: "other@example.test" }], ["ca_reconnect", { add: false }], ["ca_fresh", { had: "EXPIRED" }]] as const) {
+    const kept = await signIn(id, options);
+    assert.deepEqual(deleted, [], id);
+    assert.equal(kept.notice, undefined, id);
+  }
+
+  const failed = await signIn("ca_denied", { status: "failed" });
+  assert.deepEqual(deleted, []);
+  assert.match(failed.page, /sign-in failed/i);
+  assert.deepEqual(failed.notice, { slug: "gmail", result: "failed" });
+});
+
 test("Home disconnect logs neither client text nor provider errors while reloading apps", async (t) => {
   const logged = t.mock.method(console, "log", () => {});
   const errors = t.mock.method(console, "error", () => {});

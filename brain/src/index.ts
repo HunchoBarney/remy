@@ -286,7 +286,7 @@ type Inbound =
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
   | { type: "apps.list"; id: string; removal_history?: boolean }
   | { type: "apps.catalog"; id: string; query?: string; category?: string; cursor?: string; limit?: number; ready?: boolean }
-  | { type: "apps.connect"; id: string; slug: string }
+  | { type: "apps.connect"; id: string; slug: string; add?: boolean }
   | { type: "apps.remove"; id: string; slug: string; key: string }
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "scan.status"; id: string }
@@ -761,12 +761,15 @@ const CONNECT_SCAN_GMAIL_ACCOUNTS = 3;
 const CONNECT_SCAN_EXPIRY = 10 * 60_000;
 type GoogleConnectSource = Exclude<ConnectScanSource, "outlook">;
 type ConnectCallback = { attempt: string; account: string | null; status: string | null };
-type ConnectResult = "verified" | "failed" | undefined;
+type ConnectResult = "verified" | "failed" | "repeat" | undefined;
+type SignIn = { slug: string; result: "failed" | "repeat"; account?: string };
 type ConnectBinding = { account: string; started: number; node: string; conn: string };
 type ConnectAttempt = ConnectBinding & { nonce: string };
 type ConnectOwner = ConnectBinding & { generation: string; connection_key?: string };
 const googleConnectSource = (app: string | undefined): app is GoogleConnectSource => app === "gmail" || app === "googlecalendar";
 const connectPending = (source: GoogleConnectSource) => "connectPending:" + source;
+/** The account an "Add another account" sign-in is for. */
+const connectAdd = (source: GoogleConnectSource) => "connectAdd:" + source;
 const connectOwner = (source: GoogleConnectSource) => "connectOwner:" + source;
 const OUTLOOK_CONNECT_EXPIRY = 10 * 60_000;
 const OUTLOOK_ENROLLED = "outlookMailNamespaceTouched";
@@ -872,7 +875,8 @@ export default {
         catch { console.warn(JSON.stringify({ event: "apps_callback_failed" })); }
       }
       const message = result === "verified" ? "Connection verified. Return to Remy to check your apps."
-        : result === "failed" ? "Sign-in failed. Return to Remy to try again." : "Remy couldn’t verify this sign-in. Check the connection in Remy.";
+        : result === "failed" ? "Sign-in failed. Return to Remy to try again."
+        : result === "repeat" ? "That account is already connected. Nothing changed." : "Remy couldn’t verify this sign-in. Check the connection in Remy.";
       return new Response(`<!doctype html><meta charset=utf-8><title>Remy</title><p style="font:16px -apple-system,sans-serif;margin:3em">${message} You can close this tab.</p>`,
         { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } });
     }
@@ -1811,6 +1815,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const revision = this.connectionRevision;
     if (this.wiped || !key || key !== (await this.ctx.storage.get<string>("appsKey"))) return;
     if (app === undefined || app === "gmail") await (await this.homeMailDesk())?.forget();
+    if (app && googleConnectSource(app) && callback) {
+      const repeat = await this.repeatedAccount(app, callback);
+      if (repeat) return "repeat";
+      if (callback.status === "failed") await this.pushApps(await this.ctx.storage.get<string>("homeName"), { slug: app, result: "failed" }).catch(() => {});
+    }
     if (callback?.attempt) {
       if (app === "outlook" && this.outlookMailEnabled()) return this.outlookConnected(callback);
       if (googleConnectSource(app)) return this.googleConnectCallback(app, callback);
@@ -1848,13 +1857,26 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return verified ? "verified" : undefined;
   }
 
+  /** Whether this callback added an account already connected. If so it is gone again, and every window is told. */
+  private async repeatedAccount(source: GoogleConnectSource, callback: ConnectCallback): Promise<boolean> {
+    if (!callback.account || callback.account !== await this.ctx.storage.get<string>(connectAdd(source))) return false;
+    await this.ctx.storage.delete(connectAdd(source));
+    if (callback.status !== "success") return false;
+    const home = await this.ctx.storage.get<string>("homeName");
+    const account = await (await this.apps(home, false))?.dropRepeat(source, callback.account).catch(() => undefined);
+    if (!account) return false;
+    if ((await this.ctx.storage.get<ConnectAttempt>(connectPending(source)))?.account === callback.account) await this.ctx.storage.delete(connectPending(source));
+    await this.pushApps(home, { slug: source, result: "repeat", account }).catch(() => {});
+    return true;
+  }
+
   /** Sends every window the apps as they are now, so a sign-in that ended while Home was open doesn't pass for a working one. */
-  private async pushApps(home: string | undefined): Promise<void> {
+  private async pushApps(home: string | undefined, signin?: SignIn): Promise<void> {
     const revision = this.connectionRevision;
     const listed = await (await this.apps(home))?.list("accounts", this.mailboxCheck(home));
     const outlook = await this.outlookAccounts(home);
     if (!listed || this.wiped || revision !== this.connectionRevision) return;
-    for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home) this.pushToSocket(ws, JSON.stringify({ type: "apps", apps: this.withOutlookMailStatus(ws, listed, outlook) }));
+    for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home) this.pushToSocket(ws, JSON.stringify({ type: "apps", apps: this.withOutlookMailStatus(ws, listed, outlook), ...(signin ? { signin } : {}) }));
   }
 
   private connectScanCapable(node: Partial<Attachment>): boolean {
@@ -4940,6 +4962,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             return send({ type: "apps.connect", id: message.id, error: "unavailable" });
           }
           await this.ctx.storage.put(connectPending(slug), { ...attempt, account: connection.account } satisfies ConnectAttempt);
+        }
+        if (message.add === true && googleConnectSource(slug) && !("refused" in connection) && connection.account) {
+          await this.ctx.storage.put(connectAdd(slug), connection.account);
         }
         return send("refused" in connection
           ? { type: "apps.connect", id: message.id, error: connection.reason, ...(connection.name ? { name: connection.name } : {}) }

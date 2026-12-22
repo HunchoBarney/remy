@@ -938,6 +938,19 @@ export class ComposioApps implements Apps {
     return worked;
   }
 
+  /** After "Add another account": a second sign-in to an address already connected is deleted, so the one he had stays. Returns the address. */
+  async dropRepeat(slug: string, id: string): Promise<string | undefined> {
+    const rows = await this.accountRows(undefined, "removal");
+    const address = (row: ConnectedRow) => accountLabel(row.state?.val?.displayName)?.toLowerCase();
+    const added = rows.find((row) => row.id === id && this.activeRow(row, slug));
+    const email = added && address(added);
+    if (!email?.includes("@") || !rows.some((row) => row.id !== id && this.activeRow(row, slug) && !this.suspended(row.id) && address(row) === email)) return;
+    await this.deleteConnection({ id, toolkit: { slug } }, connectorRemoval("home.apps.repeat"));
+    await this.dropAccountSession({ app: slug, id });
+    await this.store.put(undefined);
+    return accountLabel(added!.state!.val!.displayName);
+  }
+
   /** Deletes every Composio account this home has for `slug`. */
   async disconnect(slug: string, audit = connectorRemoval("home.apps.disconnect")): Promise<void> {
     const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&toolkit_slugs=${encodeURIComponent(slug)}&limit=100`);
