@@ -265,7 +265,7 @@ type Inbound =
   | RunnerInbound
   | { type: "bots.get"; id: string }
   | { type: "bots.change"; id: string; command: unknown }
-  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe"; /** The invite as its row showed it when he pressed Accept. */ shown?: { title: string; start?: number } }
+  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe" }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.detail"; id: string; item: string }
   | MailRequest
@@ -4211,12 +4211,6 @@ export class Home extends DurableObject<Env> {
         if (item.app === "googlecalendar") {
           if (message.action !== "rsvp") throw new Refusal("That invitation can only be answered with an RSVP.");
           if (!this.mayApprove(ws)) throw new Refusal("device_key_required");
-          if (message.shown && (message.answer ?? "yes") === "yes") {
-            const accepted = await this.acceptShown(ws, home, item, message.shown, timeZone, admission?.live);
-            send({ type: "feed", id: message.id, ...(await feedForWindow()) });
-            await this.changed(ws, home, timeZone, accepted, ["calendar"]);
-            return;
-          }
           if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
           const { apps, run, google } = await this.inviteRoute(home, item.id, timeZone);
           const ask = await this.calendar.rsvp(apps, run, item.id, message.answer ?? "yes", timeZone, google, true);
@@ -4684,8 +4678,7 @@ export class Home extends DurableObject<Env> {
         const { apps, run, google } = await this.inviteRoute(home, id, timeZone);
         const item = await this.calendar.rsvp(apps, run, id, message.answer, timeZone, google);
         this.feed.hide(id);
-        const [calendar] = await Promise.all([this.calendarNow(home, timeZone), this.feedChanged(home)]);
-        send({ type: "calendar", id: message.id, ...calendar });
+        send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
         return send({ type: "activity", item });
       }
       case "calendar.show":
@@ -5130,25 +5123,6 @@ export class Home extends DurableObject<Env> {
       await this.calendar.cachePrimaryInvite(google, id, startOfDay(day, timeZone), startOfDay(nextDay(nextDay(day)), timeZone), timeZone);
     }
     return { apps, run, google };
-  }
-
-  /**
-   * Accepts an invite on the press itself: its row said what and when, so there is nothing left to ask.
-   * If it moved or was renamed since, nothing is sent and the row is read again.
-   */
-  private async acceptShown(ws: WebSocket, home: string | undefined, item: Kept, shown: { title?: unknown; start?: unknown }, timeZone: string, live?: () => boolean): Promise<ActivityItem> {
-    this.calendar.invalidate("googlecalendar");
-    const route = await this.inviteRoute(home, item.id, timeZone);
-    if (shown.title !== item.title || shown.start !== item.due_at || !this.calendar.shows(item, timeZone, route.google)) {
-      await this.feed.moved("googlecalendar", item.id.split(":")[1]);
-      this.feedChanged(home);
-      throw new Refusal("That invite has changed. Check it, then accept it again.");
-    }
-    if (ws.readyState >= 2 || live?.() === false) throw new Refusal("Stopped before answering the invite.");
-    const accepted = await this.calendar.rsvp(route.apps, route.run, item.id, "yes", timeZone, route.google);
-    this.feed.hide(item.id);
-    this.feedChanged(home, ws);
-    return accepted;
   }
 
   private async tasksNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> {
@@ -5699,7 +5673,6 @@ export class Home extends DurableObject<Env> {
     const receipt = approved && this.receipts.get(approved);
     if (receipt && approved.account?.app === "googlecalendar" && approved.tool === "GOOGLECALENDAR_PATCH_EVENT") {
       this.feed.hide(googleEventId(`googlecalendar:${await sha256(approved.account.id)}:`, String(approved.arguments.event_id)));
-      this.feedChanged(home);
     }
     if (what.size || receipt) await this.changed(ws, home, timeZone, receipt && activity(receipt), [...what]);
     if (mailed) this.mailChanged(home);
@@ -5795,28 +5768,16 @@ export class Home extends DurableObject<Env> {
   private async lookForMail(home: string | undefined, sent = false): Promise<void> {
     const { gmail, outlook = [] } = await this.cloudReads(home, false);
     const moved = async (source: MailSource) => {
-      await Promise.all([this.recentMail.moved(source), source.app === "gmail" ? this.feed.moved("gmail", source.key) : undefined]);
+      await Promise.all([this.recentMail.moved(source), source.app === "gmail" ? this.feed.mailMoved("gmail", source.key) : undefined]);
     };
     if (sent) await Promise.all(gmail.map(moved));
     const at = sent ? Date.now() : await this.mailNews.look([...gmail, ...outlook], moved);
-    await this.refeed(home, at);
-  }
-
-  /** Sends every open window whose feed is older than `at` its feed again. */
-  private async refeed(home: string | undefined, at: number, except?: WebSocket): Promise<void> {
     await Promise.all(this.ctx.getWebSockets().map(async (ws) => {
       const { home: theirs, fed } = attached(ws);
-      if (ws === except || theirs !== home || !fed || fed.at > at) return;
+      if (theirs !== home || !fed || fed.at > at) return;
       const feed = await this.pushFeed(ws, at);
       if (feed?.reading) await this.lateFeed(ws, async () => await this.pushFeed(ws, at) ?? {});
     }));
-  }
-
-  /** An item left or changed outside a feed read, so the windows showing it are told. */
-  private feedChanged(home: string | undefined, except?: WebSocket): Promise<void> {
-    const told = this.refeed(home, Date.now(), except).catch((error) => console.warn(JSON.stringify({ event: "feed_push_failed", ...feedFailure(error) })));
-    this.ctx.waitUntil(told);
-    return told;
   }
 
   /** Has the judge read the emails the rules couldn't settle, and sends the window its feed again once it has. */

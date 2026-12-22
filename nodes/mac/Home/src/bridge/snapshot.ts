@@ -71,8 +71,8 @@ export function readSnapshot(now: number, today: number, key: string | null): Sn
   }
 }
 
-const feedRow = ({ id, connection_key, app, kind, from, title, at, due_at, end_at, all_day, clash, rank, chip, bundle, reply_expected }: FeedItem): FeedItem =>
-  ({ id, connection_key, app, kind, from: from && { name: from.name, ...(from.id ? { id: from.id } : {}) }, title, at, due_at, end_at, all_day, clash, rank, chip, bundle, reply_expected })
+const feedRow = ({ id, connection_key, app, kind, from, title, at, due_at, rank, chip, bundle, reply_expected }: FeedItem): FeedItem =>
+  ({ id, connection_key, app, kind, from: from && { name: from.name, ...(from.id ? { id: from.id } : {}) }, title, at, due_at, rank, chip, bundle, reply_expected })
 const mailRow = ({ mail_kind, matters, unread, answered, can_reply, ...row }: MailRow): MailRow => ({ ...feedRow(row), mail_kind, matters, unread, answered, can_reply })
 const suggestionRow = ({ id, connection_key, kind, title, at, expires_at, rule, catchup, mail_actions, items, source }: Suggestion): Suggestion =>
   ({ id, connection_key, kind, title, at, expires_at, rule, catchup, mail_actions: mail_actions?.map(({ kind, label }) => ({ kind, label })), items: items?.map(({ app, title, due_at, connection_key }) => ({ app, title, why: "", due_at, connection_key })),
