@@ -40,7 +40,7 @@ export function windowFailure(type: string, error: unknown): string {
   const doing = DOING[type] ?? DOING[type.split(".")[0]] ?? "do that";
   const again = WRITES.has(type) ? "Check whether it went through before trying again." : "Try again in a minute.";
   if (error instanceof ComposioError) {
-    if (error.refusedRemy) return `Couldn't ${doing}: ${REMY_FAULT} Try again later, and send feedback from Settings if it keeps happening.`;
+    if (error.refusedRemy) return `Couldn't ${doing}: ${REMY_FAULT} ${WRITES.has(type) ? again : "Try again later, and send feedback from Settings if it keeps happening."}`;
     if (error.status === 401 || error.status === 403) return `Couldn't ${doing}: an app signed Remy out. Reconnect it at the top of Home.`;
     if (error.status === 429) return `Couldn't ${doing}: your apps are limiting requests right now. ${again}`;
     if (error.status >= 500 || error.status === 408) return `Couldn't ${doing}: Remy's app service didn't answer. ${again}`;

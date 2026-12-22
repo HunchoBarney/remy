@@ -55,3 +55,19 @@ test("apps whose items are on screen say they were checked", async () => {
   await me.sees("Manage apps")
   assert.doesNotMatch(await me.text(), /Not checked/)
 })
+
+for (const [how, brainVars] of [["as shipped", {}], ["with request receipts on", { REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" }]]) test("Stop ends a request at once, " + how, async () => {
+  await stop()
+  rig = await startRig({ connected: ["googlecalendar"], brainVars })
+  me = await person(rig)
+  await me.sees("Design review", 20_000)
+  assert.equal(rig.mac.features.includes("request.receipts.v1"), "REQUEST_RECEIPTS" in brainVars)
+  rig.model.thinks = 6_000
+  const answer = me.ask("Plan tomorrow")
+  await new Promise((done) => setTimeout(done, 1_500))
+  const asked = rig.mac.pageFrames.findLast(({ to, message }) => to === "mac" && message.type === "request").message.id
+  const pressed = Date.now()
+  rig.mac.receive({ type: "stop", id: "rig-stop", run: asked })
+  assert.match((await answer).text, /^Okay, I stopped/)
+  assert.ok(Date.now() - pressed < 2_000)
+})

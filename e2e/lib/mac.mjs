@@ -455,7 +455,7 @@ export class Mac {
       setTimeout(() => this.held.has(id) && this.settle(id, "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."), 20_000).unref()
       return
     }
-    if (!this.features.includes("request.receipts.v1")) return this.write({ ...message, id })
+    if (!this.features.includes("request.receipts.v1")) return this.write(message)
     const request = randomUUID()
     this.localOf.set(request, id)
     this.receipts.set(id, { request, frame: { ...message, id: request }, pending: true })
