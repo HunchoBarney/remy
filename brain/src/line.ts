@@ -14,7 +14,7 @@ const LONG_MS = 5 * 60_000;
 const USUAL = { places: 4, perMinute: 20 };
 
 /** One call's place in the line. It keeps it when jarvis-keys turns it away. */
-export interface Turn { rank: Rank; at: number; since: number }
+export interface Turn { readonly rank: Rank; at: number; since: number }
 /** Ends a call. `refused`: jarvis-keys had no room for it, so it didn't run and nothing is sent for this many ms. */
 export type Leave = (refused?: number) => void;
 
@@ -35,8 +35,14 @@ export class ModelLine {
   private timer?: ReturnType<typeof setTimeout>;
   private closed?: Error;
 
-  turn(rank: Rank): Turn {
-    return { rank, at: this.arrived++, since: Date.now() };
+  /** `rank` may be a question, for a call that starts or stops being what he waits on while it is in line. */
+  turn(rank: Rank | (() => Rank)): Turn {
+    return { get rank() { return typeof rank === "function" ? rank() : rank; }, at: this.arrived++, since: Date.now() };
+  }
+
+  /** Looks at the line again, for when something a rank depends on changed. */
+  look(): void {
+    this.serve();
   }
 
   /** Resolves when the call may be sent. Rejects as soon as `signal` stops it. */
