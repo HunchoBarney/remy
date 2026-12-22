@@ -24,6 +24,7 @@ import { Accounts } from "./accounts.ts";
 import { body as agentBody, type Home as AgentHome } from "./core/body.ts";
 import { Core, CORE, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
+import { forThread, type Heard, said, type Talk } from "./core/said.ts";
 import { RUNNER } from "./core/runners.ts";
 import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
 import { type Errand as PhoneErrand, Line as PhoneCalls } from "./phone/line.ts";
@@ -367,6 +368,8 @@ const APP_ONLY = {
 } satisfies Partial<Attachment>;
 /** `appVoice`: an app-only Mac that may speak its requests (src/app-voice.ts). */
 interface Attachment { appVoice?: boolean }
+/** `talk`: where what he says goes while the window works with threads (src/core/said.ts). */
+interface Attachment { talk?: Talk }
 /** `appTools`: the Mac tools an app-only Mac offered Chat, already cut to the allowed ones (src/app-tools.ts). */
 interface Attachment { appTools?: string[] }
 
@@ -1523,6 +1526,10 @@ export class Home extends DurableObject<Env> {
   private readonly bots = new Bots(this.ctx.storage.sql);
   private readonly botSessions = new WeakMap<WebSocket, object>();
   private shared?: Core;
+  /** Each install's last `talk`, for what he says before its window is back after a reconnect. */
+  private readonly talks = new Map<string, Talk>();
+  /** The core's runs whose words are read to him. */
+  private readonly aloud = new Set<string>();
   private callRecord?: CallRecord;
   /** Whose work the shared core does, kept so it goes on with no window open: the home, the install its model calls are billed to, and his time zone. */
   private seat?: Seat;
@@ -3899,6 +3906,11 @@ export class Home extends DurableObject<Env> {
         const desktopOpen = !attachment.appOnly && !selected && !this.wiped && attachment.kind === "mac" && attachment.node && typeof message.text === "string"
           ? this.admitOpen(attachment.node, id, message.text, apps) : undefined;
         const start = pipelined && attachment.conn ? this.receiptsHandled(attachment.conn) : Promise.resolve();
+        const talk = attachment.appVoice && message.via === "voice" && this.usesCore(ws) ? attachment.talk ?? (attachment.talk === null ? null : this.talks.get(attachment.node!)) : undefined;
+        if (talk !== undefined && forThread(this.core(), message.text, talk)) {
+          this.ctx.waitUntil(start.then(() => this.hears(ws, id, message.text, talk, work?.abort.signal)).finally(() => { if (work) this.finishReceiptWork(id, work); }));
+          break;
+        }
         ingress.started = true;
         if (message.card !== undefined) ingress.card = typeof message.card === "string" ? message.card : null;
         const unnamed = attachment.appOnly === true && message.via === "typed" && message.card === undefined;
@@ -4141,6 +4153,7 @@ export class Home extends DurableObject<Env> {
     return {
       model: this.env.MODEL,
       timeZone: () => this.seat?.timeZone ?? "America/Los_Angeles",
+      note: ({ run }) => (this.aloud.has(run.id) ? VOICE_NOTE : ""),
       client: async ({ run, scheduled }, waiting) => {
         const { home, install } = await this.coreSeat();
         const watched = () => [...this.coreWindows()].some(({ logs }) => logs.includes(run.thread));
@@ -4215,6 +4228,28 @@ export class Home extends DurableObject<Env> {
     };
   }
 
+  /** Puts what he said into the conversation he is looking at, and answers so it can be read to him. */
+  private async hears(ws: WebSocket, id: string, text: string, talk: Talk, signal?: AbortSignal): Promise<void> {
+    if (!this.receiptOpen(id) || signal?.aborted) return;
+    await this.takeSeat(ws);
+    const started = Date.now();
+    const heard = await said(this.core(), {
+      id, text, talk, node: attached(ws).node!, aloud: this.aloud, over: () => this.wiped || signal?.aborted === true,
+      shows: (thread) => {
+        const { coreLogs = [], node } = attached(ws);
+        ws.serializeAttachment({ ...attached(ws), coreLogs: [...coreLogs.filter((log) => log !== thread), thread].slice(-8), talk: thread });
+        this.talks.set(node!, thread);
+      },
+    }).catch((error): Heard => {
+      console.error(JSON.stringify({ event: "said_failed", error: error instanceof Error ? error.name : "error" }));
+      return { state: "error", text: "Remy hit an error on its side. Try again." };
+    });
+    if (!heard) return;
+    this.receiptDone(id, heard.state === "error" ? "error" : "done");
+    const to = this.reach(ws);
+    if (to && !(to.readyState >= 2)) to.send(JSON.stringify({ type: "reply", id, text: heard.text, state: heard.state, ms: Date.now() - started, actions: [], ...(heard.state === "error" ? { history: false } : {}) }));
+  }
+
   /** The email conversations he handed to whoever does this run: the one its thread is about, then those linked to its issue. */
   private handedMail(run: CoreRun): MailGiven[] {
     const { store } = this.core();
@@ -4270,7 +4305,9 @@ export class Home extends DurableObject<Env> {
       reply = { type: "error", id: message.id, error: "Remy hit an error on its side, and nothing was changed. Try again.", code: "refused" };
     }
     if (message.type === "core.watch" && reply.type === "core") {
-      ws.serializeAttachment({ ...attached(ws), coreLogs: message.logs });
+      ws.serializeAttachment({ ...attached(ws), coreLogs: message.logs, talk: message.talk });
+      if (message.talk === undefined) this.talks.delete(node);
+      else this.talks.set(node, message.talk);
       for (const line of this.lines.values()) line.look();
     }
     const ms = Date.now() - started;
