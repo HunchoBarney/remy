@@ -149,6 +149,7 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     assert.deepEqual(await helper.ok("turn.revoke", { commandIds: ["steer", "queue", "launched", "making", "never"] }, 60_000), { stopped: true });
     const { threads } = await helper.ok("thread.list", {}, 60_000);
     assert.deepEqual(threads.map(({ status, queue }) => [status, queue]), threads.map(() => ["stopped", undefined]));
+    assert.ok(threads.some(({ commandId }) => commandId === "launched"));
     await assert.rejects(helper.task("Late.", { commandId: "never" }), /revoked/);
     await sleep(6_000);
     assert.deepEqual(inputs(run), [RUNS_ON]);
