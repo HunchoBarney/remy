@@ -9,7 +9,7 @@ import SQLite3
 import TypedStream
 
 /// A read-only look at Messages' own history (~/Library/Messages/chat.db), the record Remy reads back before it says a
-/// text went out (KAR-479). Each look opens the database read-only, never waits on a busy one and keeps nothing it read.
+/// text went out (KAR-479), and what typed Chat reads a chat from (ChatTools). Each look opens the database read-only, never waits on a busy one and keeps nothing it read.
 /// The schema is Messages' private one, as open-source readers document it, so anything it can't read the expected way
 /// counts as not seen.
 struct MessagesReadback {
@@ -119,6 +119,80 @@ struct MessagesReadback {
         return result
     }
 
+    /// A chat as typed Chat finds one to read (ChatTools): a group by the name it was given, a person's by their handle.
+    struct Chat: Equatable {
+        let row: Int64
+        let name: String
+        /// Everyone else in it, in order: one handle in a person's chat, several with commas between in a group.
+        let handle: String
+        let group: Bool
+    }
+
+    /// One message, as Chat reads it: `text` is nil when the row holds something Remy can't read.
+    struct Line: Equatable {
+        let mine: Bool
+        let handle: String
+        let text: String?
+        let date: Date
+    }
+
+    func chats() throws -> [Chat] {
+        _ = try store()
+        return try open { db in
+            try query(db, """
+                SELECT c.ROWID, c.display_name, c.guid LIKE '%;+;%',
+                  (SELECT group_concat(id) FROM (SELECT DISTINCT h.id AS id FROM chat_handle_join j JOIN handle h ON h.ROWID = j.handle_id
+                    WHERE j.chat_id = c.ROWID ORDER BY h.id))
+                FROM chat c
+                """) { statement in
+                try rows(db, statement) {
+                    Chat(row: sqlite3_column_int64(statement, 0), name: Self.string(statement, 1), handle: Self.string(statement, 3),
+                         group: sqlite3_column_int64(statement, 2) != 0)
+                }
+            }
+        }
+    }
+
+    /// The newest `count` messages in these chats together, oldest first.
+    func recent(in chats: [Int64], count: Int) throws -> [Line] {
+        _ = try store()
+        let found: [Line] = try open { db in
+            try chats.flatMap { chat in
+                try query(db, """
+                    SELECT CASE WHEN length(CAST(m.text AS BLOB)) <= \(Self.maxBodyBytes) THEN CAST(m.text AS BLOB) END,
+                      CASE WHEN length(m.attributedBody) <= \(Self.maxBodyBytes) THEN m.attributedBody END,
+                      length(CAST(m.text AS BLOB)), m.is_from_me, h.id, m.date
+                    FROM chat_message_join cm JOIN message m ON m.ROWID = cm.message_id LEFT JOIN handle h ON h.ROWID = m.handle_id
+                    WHERE cm.chat_id = ? ORDER BY cm.message_date DESC, cm.message_id DESC LIMIT ?
+                    """, .integer(chat), .integer(Int64(count))) { statement in
+                    try rows(db, statement) {
+                        Line(mine: sqlite3_column_int64(statement, 3) == 1, handle: Self.string(statement, 4),
+                             text: Self.body(statement, length: 2).flatMap { String(data: $0, encoding: .utf8) },
+                             date: Date(timeIntervalSinceReferenceDate: Double(sqlite3_column_int64(statement, 5)) / 1_000_000_000))
+                    }
+                }.reversed()
+            }
+        }
+        // Each chat's rows are in order already; a stable merge by date keeps them so when two share a time.
+        let merged = found.enumerated().sorted { ($0.element.date, $0.offset) < ($1.element.date, $1.offset) }
+        return merged.suffix(count).map(\.element)
+    }
+
+    private func rows<T>(_ db: OpaquePointer, _ statement: OpaquePointer, _ read: () -> T) throws -> [T] {
+        var found: [T] = []
+        while true {
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: found.append(read())
+            case SQLITE_DONE: return found
+            default: throw failure(db)
+            }
+        }
+    }
+
+    private static func string(_ statement: OpaquePointer, _ column: Int32) -> String {
+        bytes(statement, column).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    }
+
     private func route(_ db: OpaquePointer, chat: String) throws -> Route? {
         try query(db, """
             SELECT c.ROWID, h.id, h.service, (SELECT COUNT(*) FROM chat_handle_join WHERE chat_id = c.ROWID)
@@ -201,8 +275,8 @@ struct MessagesReadback {
 
     /// The row's whole text: its text column, else the string of the attributed string archived in attributedBody.
     /// Nil when neither reads cleanly.
-    private static func body(_ statement: OpaquePointer) -> Data? {
-        guard sqlite3_column_int64(statement, 9) <= maxBodyBytes else { return nil }
+    private static func body(_ statement: OpaquePointer, length: Int32 = 9) -> Data? {
+        guard sqlite3_column_int64(statement, length) <= maxBodyBytes else { return nil }
         if let text = bytes(statement, 0), !text.isEmpty { return text }
         let header: [UInt8] = [4, 11] + Array("streamtyped".utf8) + [0x81, 0xe8, 0x03, 0x84, 1, 0x40, 0x84, 0x84, 0x84]
         guard let archive = bytes(statement, 1), archive.last == 0x86,

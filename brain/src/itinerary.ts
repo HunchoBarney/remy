@@ -475,9 +475,15 @@ export function withoutReferences(line: string): string {
     .replace(/\(\s*\)|\[\s*\]/g, "").replace(/\s*[-–|:,]\s*(?=[-–|:,]|$)/g, "").replace(/\s{2,}/g, " ").trim();
 }
 
+/** A subject line without the day and time it prints, which the card shows beside it. */
+function undatedLine(line: string, sentAt: number): string {
+  const spans = [...datesIn(line, sentAt), ...timesIn(line)].sort((a, b) => b.at - a.at);
+  return spans.reduce((rest, one) => rest.slice(0, one.at).replace(/\s*(?:\b(?:on|at|for)|[,:–—-])?\s*$/i, "") + rest.slice(one.end), line).replace(/^[\s,:–—-]+|[\s,:–—-]+$/g, "");
+}
+
 /** What an appointment is called when the email names nobody it is with. */
-export const appointmentTitle = (subject: string) =>
-  withoutReferences(subject.replace(/^(?:re|fwd?):\s*/i, "").replace(/\s*(?:is )?(?:confirmed|booked)\.?$/i, "")).slice(0, 80) || "Appointment";
+export const appointmentTitle = (subject: string, sentAt: number) =>
+  withoutReferences(undatedLine(subject.replace(/^(?:re|fwd?):\s*/i, ""), sentAt).replace(/\s*(?:is )?(?:confirmed|booked)\.?$/i, "")).slice(0, 80) || "Appointment";
 
 function appointment(text: string, subject: string, source: string, sentAt: number, home: string): Segment | undefined {
   const all = subject + " " + text;
@@ -492,7 +498,7 @@ function appointment(text: string, subject: string, source: string, sentAt: numb
   }).find((one) => one.minutes !== undefined);
   if (!when || when.minutes === undefined) return;
   const who = trimName(new RegExp(`\\b[Aa]ppointment (?:with|at)\\s+(?:the\\s+)?${NAME}`).exec(subject + "\n" + text)?.[1]);
-  const title = who ? `Appointment with ${who}` : appointmentTitle(subject);
+  const title = who ? `Appointment with ${who}` : appointmentTitle(subject, sentAt);
   const place = /\b(?:location|address|where|clinic|office)\s*:\s*([^;\n]{3,100}?)(?=\s+(?:date|time|when|phone|please|to cancel)\b|[;\n]|\.\s|$)/i.exec(text)?.[1]?.trim();
   const zone = statedZone(text, when.clockEnd) ?? home;
   const start = instant(when.day.value, when.minutes, zone);

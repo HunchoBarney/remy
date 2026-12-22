@@ -1,5 +1,6 @@
 import { tool, type Tool } from "@openai/agents";
 import { type Direct, FINAL, object } from "../agent.ts";
+import { narrowed } from "../app-tools.ts";
 
 const PRONOUN = /\b(him|her|them|this (?:person|guy|girl|dude|chat)|that (?:person|guy|girl|dude))\b/i;
 const ELSEWHERE = /\b(?:slack|whatsapp|discord|teams|telegram|signal|instagram|linkedin|messenger|e-?mail|gmail|outlook)\b/i;
@@ -30,21 +31,30 @@ export function messagesCall({ action, ...args }: Record<string, unknown>): [str
     : ["messages_read", args, who ? `Reading your chat with ${who}` : "Reading the chat open in Messages"];
 }
 
-/** The person's Messages chats: read one, and reply only after their yes. */
-export function messagesTool(direct: Direct): Tool {
+const ACTIONS = { read: "messages_read", send: "messages_send" };
+
+/** The person's Messages chats: read one, and reply only after their yes. `offered`: the only node tools this Mac runs, for typed Chat. */
+export function messagesTool(direct: Direct, offered?: readonly string[]): Tool {
+  const readOnly = offered && !offered.includes("messages_send");
+  const { actions, description } = narrowed(ACTIONS, readOnly ? [
+    "The person's Messages (iMessage and texts), for reading only: you can't send a text from here yet.",
+    "chat is a person's name (their one-on-one chat), a phone number or email, or with group: true a group chat's name. Always pass it, and pass the name whole as they wrote it: the Mac matches it to Contacts.",
+    "If the Mac answers with a question (which person or group), ask them exactly that.",
+    "read: the chat's last messages (count, default 8), oldest first.",
+  ] : [
+    "The person's Messages (iMessage and texts). \"Text\", \"message\" or \"tell\" someone, or \"send them a text\", is send: never web_search for it.",
+    "chat is a person's name (their one-on-one chat), a phone number or email, or with group: true a group chat's name or one of its members.",
+    "Pass the name as you heard it, whole, even when it sounds garbled: the Mac matches it to Contacts and recent chats by sound. Never ask the person to spell it.",
+    "For \"him\", \"her\", \"them\" or \"this person\", pass the name of the person just discussed; leave chat out when they mean the chat open in Messages or nobody was named.",
+    "Set group only when they say group or name a group chat. If the Mac answers with a question (which person, or only a group was found), ask them exactly that.",
+    "read: the chat's last messages (count, default 8), oldest first; read aloud only what they asked for.",
+    "send: send text in that chat. Call this without asking first. The Mac asks once with the exact words and recipient.",
+  ], offered);
   return tool({
     name: "messages",
-    description: [
-      "The person's Messages (iMessage and texts). \"Text\", \"message\" or \"tell\" someone, or \"send them a text\", is send: never web_search for it.",
-      "chat is a person's name (their one-on-one chat), a phone number or email, or with group: true a group chat's name or one of its members.",
-      "Pass the name as you heard it, whole, even when it sounds garbled: the Mac matches it to Contacts and recent chats by sound. Never ask the person to spell it.",
-      "For \"him\", \"her\", \"them\" or \"this person\", pass the name of the person just discussed; leave chat out when they mean the chat open in Messages or nobody was named.",
-      "Set group only when they say group or name a group chat. If the Mac answers with a question (which person, or only a group was found), ask them exactly that.",
-      "read: the chat's last messages (count, default 8), oldest first; read aloud only what they asked for.",
-      "send: send text in that chat. Call this without asking first. The Mac asks once with the exact words and recipient.",
-    ].join(" "),
+    description,
     parameters: object({
-      action: { type: "string", enum: ["read", "send"] },
+      action: { type: "string", enum: actions },
       chat: { type: "string" }, group: { type: "boolean" }, text: { type: "string" }, count: { type: "integer" }, final: FINAL,
     }, ["action"]),
     strict: false,

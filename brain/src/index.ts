@@ -1,6 +1,6 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type { Bot } from "./bot-contract.ts";
-import { botAnswer, botInput, Bots } from "./bots.ts";
+import { botAnswer, botInput, Bots, type BotUsage } from "./bots.ts";
 import { BotFollowups, type Followup } from "./bot-followups.ts";
 import type { ContactWork } from "./contacts.ts";
 import type OpenAI from "openai";
@@ -54,11 +54,12 @@ import { APP_VOICE_CAPABILITY, appVoiceRequest, type SpokenLine, spokenLines, TA
 import { homeBriefing, homeBriefingRequest, LOCAL_ITEM_SPEECH_CAPABILITY, LOCAL_SPEECH_CAPABILITY, spokenItems } from "./home-briefing.ts";
 import { alertKind, OFFER_ALERTS_CAPABILITY } from "./offer-alerts.ts";
 import { MAIL_CAPABILITY, type MailRequest } from "./mail-contract.ts";
-import { MailDesk, mailLooks } from "./mail-desk.ts";
+import { HELP_MS, MailDesk, mailLooks } from "./mail-desk.ts";
 import { MAIL_RETRY_MS, MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
 import { outlookActionSource } from "./outlook-mail.ts";
 import { outlookGrant, type OutlookGrantRequest, OutlookLinks, outlookMailConfig, type OutlookMailBroker, OUTLOOK_MAIL_USER_PREFIX } from "./outlook-grants.ts";
 import { composeMailFacts, passportConsent, passportFromFact, passportInput, passportNote, passportNumberInput, researchMail, type TravelProfile } from "./mail-research.ts";
+import { ModelLine, RANK, type Rank } from "./line.ts";
 import { type Budget, failedReply, keysClient, keysFetch, type KeysEnv, limitReply, type ModelStats, transient } from "./keys.ts";
 import { actionFailed, failureCode, REMY_FAULT, windowFailure } from "./failure.ts";
 import { type CacheFamily, PromptCache, type PromptCacheEnv } from "./prompt-cache.ts";
@@ -97,6 +98,7 @@ import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
 import { type Addressable, changedMailHold, composingRoles, type Control, control, declines, draftAddressees, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, startsAnswer, sendBody, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopsCalls, stopsEverything, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, retrying, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
+import { APP_TOOLS_CAPABILITY, appTools } from "./app-tools.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
 import { confirmPush, type Notification, Push, type PushEnv, type Registration, registration, remotePush, replyPush, sealKey } from "./push.ts";
 import { archiveReply, archiveResult, clutterEstimate, recheck, WrittenTo, type InboxScope, isCleanup, KINDS, REMY_UNSUBSCRIBE, runUnsubscribe, type Scan, scanInbox, type Unsubscribe, unsubscribeTargets } from "./cleanup.ts";
@@ -163,6 +165,8 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv, PhoneEnv, GitH
   CORE?: string;
   /** "on" lets the alarm start timed daily bots while Home is closed; otherwise a daily bot starts only on a visit to Bots. */
   BOT_SCHEDULES?: string;
+  /** "off" keeps a Mac in app-only mode from giving typed Chat its Calendar, Reminders, Mail and Messages tools (src/app-tools.ts); otherwise they're on for a Mac that offers them. */
+  APP_TOOLS?: string;
   /** "off" refuses speech from an app-only Mac, whatever it offers (src/app-voice.ts). */
   APP_VOICE?: string;
   /** "required" refuses an install that hasn't registered a device key (src/device-keys.ts); set it once every node sends one and today's installs have re-linked. */
@@ -363,6 +367,8 @@ const APP_ONLY = {
 } satisfies Partial<Attachment>;
 /** `appVoice`: an app-only Mac that may speak its requests (src/app-voice.ts). */
 interface Attachment { appVoice?: boolean }
+/** `appTools`: the Mac tools an app-only Mac offered Chat, already cut to the allowed ones (src/app-tools.ts). */
+interface Attachment { appTools?: string[] }
 
 /** One request the brain is working on. `replaced`: a newer request took over, so it ends without a word; `quiet`: a spoken stop already answered for it. */
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone or an app-only Mac stops or signs out its own run from a newer socket; `alone`: what stops such a run once its install has had no socket open for ALONE_MS; `left`: its connection ended it, not him. */
@@ -701,6 +707,10 @@ const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 const BOT_RETRY_MS = 60 * 1000;
 /** How long one proactive check may take before the alarm gives up on it and schedules the next. */
 const CHECK_TIMEOUT_MS = 2 * 60 * 1000;
+/** How long a mail check waits for the model to read new mail before it goes on with what the rules found. */
+const MAIL_READ_MS = 50_000;
+/** How long one model call of an agent may take. */
+const AGENT_CALL_MS = 4 * 60 * 1000;
 /** How long one feed send, or one check of whether it posted, may take before its outcome counts as unknown. */
 const SEND_TIMEOUT_MS = 20_000;
 const APP_NAMES: Record<string, string> = { gmail: "Gmail", outlook: "Outlook", slack: "Slack" };
@@ -879,7 +889,8 @@ export class PhoneLine extends DurableObject<Env> {
       response.webSocket.accept();
       return response.webSocket as unknown as PhoneSocket;
     };
-    const model = () => ({ client: keysClient(this.env, undefined, undefined, this.env.SERVICE_TIER), model: this.env.SIMPLE_MODEL ?? this.env.MODEL });
+    const turns = new ModelLine();
+    const model = (rank: Rank, ms: number) => ({ client: keysClient(this.env, undefined, undefined, this.env.SERVICE_TIER, undefined, undefined, { line: turns, rank, ms }), model: this.env.SIMPLE_MODEL ?? this.env.MODEL });
     return this.made ??= new PhoneCalls({
       sql: this.ctx.storage.sql, account: setup.account, base: setup.base, secret: setup.secret, twilio: new Twilio(setup.account),
       live: async () => {
@@ -899,8 +910,8 @@ export class PhoneLine extends DurableObject<Env> {
         context: () => home.phoneContext(), show: (frames) => home.phoneShow(frames), call: (call, lines) => home.phoneCall(call, lines), gone: (call) => home.phoneGone(call),
         consent: (id) => home.phoneConsent(id), away: () => home.phoneAway(),
       },
-      next: (row, lines) => nextStep(model(), row, lines, AbortSignal.timeout(12_000)),
-      report: (row, lines) => callReport(model(), row, lines, AbortSignal.timeout(20_000)),
+      next: (row, lines) => nextStep(model(RANK.first, 12_000), row, lines, AbortSignal.timeout(12_000)),
+      report: (row, lines) => callReport(model(RANK.later, 20_000), row, lines, AbortSignal.timeout(120_000)),
       alarm: (at) => {
         if (this.alarmAt !== undefined && this.alarmAt <= at) return;
         this.alarmAt = at;
@@ -1530,6 +1541,8 @@ export class Home extends DurableObject<Env> {
   private readonly suggestions = new Suggestions(this.ctx.storage.sql);
   private readonly turns = new TurnLog(this.ctx.storage.sql);
   private readonly promptCache = new PromptCache(this.env);
+  /** Each install's model calls, in line for the places jarvis-keys gives it. */
+  private readonly lines = new Map<string, ModelLine>();
   /** The screens showing now, by session id (src/screens.ts). */
   private readonly screenSessions = new Map<string, Session>();
   /** Screen messages are handled one at a time, so an offer is relayed before the candidates sent after it. */
@@ -1825,7 +1838,8 @@ export class Home extends DurableObject<Env> {
     if (this.wiped) return;
     const { home, install } = attached(ws);
     const mind = helping ? { model: this.env.MODEL,
-      client: keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: () => true, progress: { handoff: false, steps: 0 } })) } : undefined;
+      client: keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: () => true, progress: { handoff: false, steps: 0 } }), undefined, { ...this.inLine(install, RANK.first), ms: HELP_MS,
+        dispatch: () => { if (this.wiped || ws.readyState >= 2) throw new Error("The window closed"); } }) } : undefined;
     await desk.handle(message, (answer) => { if (!this.wiped) send({ ...answer }); }, mind);
   }
 
@@ -2475,7 +2489,15 @@ export class Home extends DurableObject<Env> {
     const ws = this.ctx.getWebSockets()[0];
     if (!ws) return undefined;
     const { install } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
-    return (said) => promiseReader(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL)(said);
+    return (said) => promiseReader(keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, this.inLine(install, RANK.later)), this.env.MODEL)(said);
+  }
+
+  /** Where `install`'s model calls wait when there isn't room for them all, and who goes first. */
+  private inLine(install: string | undefined, rank: Rank | (() => Rank)) {
+    const key = install ?? this.env.KEYS_TOKEN;
+    const line = this.lines.get(key) ?? new ModelLine();
+    this.lines.set(key, line);
+    return { line, rank };
   }
 
   /**
@@ -2795,6 +2817,7 @@ export class Home extends DurableObject<Env> {
     this.bots.wipe();
     this.shared?.agents?.end();
     this.shared = undefined;
+    for (const line of this.lines.values()) line.close();
     this.resumes.clear();
     await this.mailConnectScan.cancel();
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
@@ -2904,12 +2927,12 @@ export class Home extends DurableObject<Env> {
   }
 
   /** One bot run's model call: its granted reads, then one tool-free answer billed to the Mac's install and the home's allowance. */
-  private botAnswerer(home: string, install: string | undefined, timeZone: string) {
-    return async (bot: Bot, request: string, signal: AbortSignal, usage: { dispatch(): void; settled(): void }) => {
+  private botAnswerer(home: string, install: string | undefined, timeZone: string, rank: Rank) {
+    return async (bot: Bot, request: string, signal: AbortSignal, usage: BotUsage) => {
       const input = await botInput(bot, request, this.tasks, this.calendar, timeZone, Date.now(), () => !signal.aborted);
       signal.throwIfAborted();
       const budget = this.budget(home, { waited: () => false, progress: { handoff: true, steps: 0 } });
-      return botAnswer(keysClient(this.env, install, undefined, undefined, budget, undefined, { retry: false, ...usage }), this.env.MODEL, input, signal);
+      return botAnswer(keysClient(this.env, install, undefined, undefined, budget, undefined, { ...this.inLine(install, rank), retry: false, ...usage }), this.env.MODEL, input, signal);
     };
   }
 
@@ -2942,7 +2965,7 @@ export class Home extends DurableObject<Env> {
       try {
         this.bots.scheduled({
           node, conn, limit, zone, taken: this.working().map((r) => r.slot),
-          wait: (work) => this.ctx.waitUntil(work), answer: this.botAnswerer(home, install, zone), resolve: refuse, track: refuse,
+          wait: (work) => this.ctx.waitUntil(work), answer: this.botAnswerer(home, install, zone, RANK.later), resolve: refuse, track: refuse,
         });
       } finally {
         const { revision } = this.bots.snapshot();
@@ -3186,21 +3209,29 @@ export class Home extends DurableObject<Env> {
     const sortable = options.alreadyScanned ? legacy : this.feed.repliesKnown(sources, legacy);
     if (link?.install && !options.legacyPartial && sortable.length) {
       try {
-        const client = keysClient(this.env, link.install, undefined, undefined, this.budget(home), undefined, { retry: false });
-        const classifyBy = AbortSignal.timeout(20_000);
-        return ranked(await this.mail.check(legacy, now, (fresh) => classifyMail(client, fresh, localDay(now, timeZone), classifyBy), {
+        const client = (ms: number) => keysClient(this.env, link.install, undefined, undefined, this.budget(home), undefined, { ...this.inLine(link.install, RANK.later), retry: false, ms });
+        const reading = this.mail.check(legacy, now, (fresh) => classifyMail(client(20_000), fresh, localDay(now, timeZone)), {
           profile, timeZone,
-          lookup: (targets, consentedProfile) => researchMail(client, targets, consentedProfile, AbortSignal.timeout(30_000), this.env.WEB_SEARCH_SOURCES === "on")
+          lookup: (targets, consentedProfile) => researchMail(client(30_000), targets, consentedProfile, undefined, this.env.WEB_SEARCH_SOURCES === "on")
             .catch((error) => {
               console.warn(JSON.stringify({ event: "mail_sources_failed", error: error instanceof Error ? error.name : "error" }));
               return targets.map((target) => composeMailFacts(target, consentedProfile));
             }),
-        }, sortable));
+        }, sortable);
+        // Reading that waits its turn goes on without the check, and the next check has what it found.
+        this.ctx.waitUntil(reading.catch(() => {}));
+        return ranked(await this.soon(reading, MAIL_READ_MS) ?? this.mail.candidates(legacy, now, profile, { timeZone }));
       } catch (error) {
         console.warn(JSON.stringify({ event: "mail_intents_failed", error: error instanceof Error ? error.name : "error" }));
       }
     }
     return ranked(this.mail.candidates(legacy, now, profile, { timeZone }));
+  }
+
+  /** What `work` finds, or undefined when it takes longer than `ms`. */
+  private soon<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+    let timer: ReturnType<typeof setTimeout>;
+    return Promise.race([work, new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), ms); })]).finally(() => clearTimeout(timer));
   }
 
   private refreshingMail?: Promise<void>;
@@ -3439,7 +3470,7 @@ export class Home extends DurableObject<Env> {
         ws.send(JSON.stringify({ type: "error", id: message.id, error: "tap_required" }));
         return;
       }
-      if (message.type === "result" || message.type === "asking") return;
+      if (message.type === "asking" || (message.type === "result" && !this.appTools(connection).length)) return;
       if (typeof message.type === "string" && message.type.startsWith("screen.")) {
         ws.send(JSON.stringify({ type: "error", ...("id" in message ? { id: message.id } : {}), error: "screens_off" }));
         return;
@@ -3562,6 +3593,7 @@ export class Home extends DurableObject<Env> {
           ...(typeof message.screens === "object" && message.screens !== null
             ? { share: { send: (message.screens as { send?: unknown }).send === true, view: (message.screens as { view?: unknown }).view === true } } : {}),
           ...(attached(ws).appOnly ? { ...APP_ONLY, appVoice: device.kind === "mac" && this.env.APP_VOICE !== "off" && capabilities.includes(APP_VOICE_CAPABILITY) } : {}),
+          appTools: undefined,
         } satisfies Attachment);
         if (before.node) {
           await this.joined(ws, before.node, device.name, device.kind);
@@ -3588,7 +3620,11 @@ export class Home extends DurableObject<Env> {
         const owner = (ws.deserializeAttachment() as Attachment).home === OWNER;
         const billing = this.env.KEYS_ADMIN && device.kind === "mac" && attached(ws).keyed && billingAccounts(this.env).includes(before.home ?? "");
         const appOnly = attached(ws).appOnly;
-        const controls = appOnly ? ["app-only.v1", ...(attached(ws).appVoice ? [APP_VOICE_CAPABILITY] : [])] : gazeFeatures(owner, this.env.GAZE);
+        /** Only now, with the echo going out: a request that outlived the last connection may be waiting to call one, and the Mac refuses until it hears this. */
+        if (appOnly && this.env.APP_TOOLS !== "off" && device.kind === "mac" && capabilities.includes(APP_TOOLS_CAPABILITY)) {
+          ws.serializeAttachment({ ...attached(ws), appTools: appTools(message.tools) });
+        }
+        const controls = appOnly ? ["app-only.v1", ...(attached(ws).appVoice ? [APP_VOICE_CAPABILITY] : []), ...(this.appTools(attached(ws)).length ? [APP_TOOLS_CAPABILITY] : [])] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
         if (attached(ws).github && this.gitHubMac(ws)) controls.push("github.app");
         ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link"] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
@@ -3596,7 +3632,8 @@ export class Home extends DurableObject<Env> {
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
         if (attached(ws).appOnly && before.node) {
-          if (this.pendingNode === before.node && this.pendingAction?.tool === REMY_MAC) this.clearConfirm();
+          if (this.pendingNode === before.node && this.pendingAction?.tool === REMY_MAC
+              && !this.appTools(attached(ws)).includes(String(this.pendingAction.arguments?.tool))) this.clearConfirm();
           if (this.pendingRecipient?.node === before.node) this.pendingRecipient = undefined;
         }
         const waiting = this.pendingConfirm;
@@ -4104,10 +4141,11 @@ export class Home extends DurableObject<Env> {
     return {
       model: this.env.MODEL,
       timeZone: () => this.seat?.timeZone ?? "America/Los_Angeles",
-      client: async ({ run }) => {
+      client: async ({ run, scheduled }, waiting) => {
         const { home, install } = await this.coreSeat();
         const watched = () => [...this.coreWindows()].some(({ logs }) => logs.includes(run.thread));
-        return keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: watched, progress: { handoff: false, steps: 0 } }), undefined, { family: "core" });
+        return keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: watched, progress: { handoff: false, steps: 0 } }), undefined,
+          { ...this.inLine(install, () => (watched() ? RANK.first : scheduled ? RANK.later : RANK.asked)), ms: AGENT_CALL_MS, waiting, family: "core" });
       },
       memory: async ({ text }) => {
         const facts = await this.memoryFor((await this.coreSeat()).home).context(text);
@@ -4231,10 +4269,16 @@ export class Home extends DurableObject<Env> {
       console.error(JSON.stringify({ event: "core_failed", type: message.type, error: error instanceof Error ? error.name : "error" }));
       reply = { type: "error", id: message.id, error: "Remy hit an error on its side, and nothing was changed. Try again.", code: "refused" };
     }
-    if (message.type === "core.watch" && reply.type === "core") ws.serializeAttachment({ ...attached(ws), coreLogs: message.logs });
+    if (message.type === "core.watch" && reply.type === "core") {
+      ws.serializeAttachment({ ...attached(ws), coreLogs: message.logs });
+      for (const line of this.lines.values()) line.look();
+    }
     const ms = Date.now() - started;
     if (ms > 100) console.warn(JSON.stringify({ event: "core_slow", type: message.type, ms }));
     ws.send(JSON.stringify(reply));
+    if (message.type === "core.get" && reply.type === "core" && (message.query.op === "open" || message.query.op === "sync")) {
+      for (const live of this.core().agents!.doing()) ws.send(JSON.stringify({ type: "core.live", ...live }));
+    }
   }
 
   /** A task's lookup while it's fresh: kept in storage for ERRAND_KEEP_MS, so a restart doesn't pay for it again. */
@@ -4292,7 +4336,7 @@ export class Home extends DurableObject<Env> {
           this.bots.change(message.command, {
             node, conn: attached(ws).conn, limit, zone: timeZone, taken: this.working().map((r) => r.slot),
             wait: (work) => this.ctx.waitUntil(work),
-            answer: this.botAnswerer(home, install, timeZone),
+            answer: this.botAnswerer(home, install, timeZone, RANK.asked),
             resolve: (id) => {
               if (!this.followups.resolve(id, sources)) throw new Refusal("That thread changed. Refresh and check it again.");
               waitingOn = this.followups.list(sources);
@@ -4568,7 +4612,7 @@ export class Home extends DurableObject<Env> {
           const waiting = (feed.items as FeedItem[]).filter((item) => (item.kind === "waiting" || item.kind === "promised") && !item.draft && !feed.waitingOn?.some((caseRow) => caseRow.item === item.id)).map((item) => this.feed.item(item.id, true))
             .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply));
           if (!waiting.length) return;
-          this.ctx.waitUntil(this.draftFeed(ws, waiting).then(async (drafted) => { if (drafted) await push(); })
+          this.ctx.waitUntil(this.draftFeed(ws, waiting, RANK.later).then(async (drafted) => { if (drafted) await push(); })
             .catch((error) => console.error(JSON.stringify({ event: "feed_drafts_failed", error: error instanceof Error ? error.name : "error" }))));
         };
         const judgeOpen = () => this.judgeOpen(ws, openMail, push);
@@ -4639,7 +4683,7 @@ export class Home extends DurableObject<Env> {
         if (ids.length > DRAFTS_AT_ONCE) throw new Refusal(`Draft up to ${DRAFTS_AT_ONCE} replies at a time.`);
         const items = ids.map((id) => this.answerable(String(id)))
           .filter((item): item is Kept => Boolean(item && SOURCES[item.app]?.reply && (item.kind === "reply" || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised")));
-        await this.draftFeed(ws, items, message.explicit === true);
+        await this.draftFeed(ws, items, RANK.first, message.explicit === true);
         return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
       }
       case "feed.detail": {
@@ -5240,7 +5284,7 @@ export class Home extends DurableObject<Env> {
           .filter((item) => item.app === "slack" && item.kind === "mention").slice(0, CATCHUP_ITEMS);
         const { calendars, events } = await this.calendar.get(apps, run, now, startOfDay(nextDay(localDay(now, timeZone), 15), timeZone), timeZone, false, google);
         const { install } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
-        const value = await catchup(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, pings, events, now, timeZone,
+        const value = await catchup(keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { ...this.inLine(install, RANK.first), dispatch: () => { if (!unchanged()) throw new Error("That suggestion has gone"); } }), this.env.MODEL, pings, events, now, timeZone,
           new Set(calendars.filter((calendar) => calendar.writable).map((calendar) => calendar.id)));
         if (!unchanged()) throw new Refusal("That suggestion has gone.");
         this.catchups.set(suggestion.id, { at: now, value });
@@ -5257,7 +5301,7 @@ export class Home extends DurableObject<Env> {
           const { install, macPlace, ipPlace, locationTimeZone } = attached(ws);
           looking = (async () => {
             const place = requestLocation(macPlace, ipPlace, macPlace || ipPlace ? undefined : await this.ctx.storage.get<Place>("placeSet"), locationTimeZone);
-            const { verificationFailed, ...value } = await errand(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, task, Date.now(), timeZone, place);
+            const { verificationFailed, ...value } = await errand(keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, this.inLine(install, RANK.first)), this.env.MODEL, task, Date.now(), timeZone, place);
             if (verificationFailed) throw new Refusal("I couldn't verify an answer for this task. Try again.");
             if (!value.facts.length && !value.options.length) return value;
             const kept = await this.ctx.storage.get<Record<string, Errand>>("errands") ?? {};
@@ -6250,9 +6294,9 @@ export class Home extends DurableObject<Env> {
     this.ctx.waitUntil(this.mailJudge.check(open, async (batch) => {
       const whole = await this.recentMail.whole(batch);
       const mails = whole.flatMap((mail, n) => mail && connected(batch[n].id) ? [{ mail, n }] : []);
-      const client = keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { retry: false,
+      const client = keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { ...this.inLine(install, RANK.later), retry: false, ms: 20_000,
         dispatch: () => { if (!mails.every(({ n }) => connected(batch[n].id))) throw new Error("A mailbox was disconnected"); } });
-      const answers = await judgeMail(client, mails.map(({ mail }) => mail), today, AbortSignal.timeout(20_000));
+      const answers = await judgeMail(client, mails.map(({ mail }) => mail), today);
       const judged: (Judged | undefined)[] = batch.map(() => undefined);
       for (const [at, { mail, n }] of mails.entries()) if (answers[at]) judged[n] = batch[n].cut ? { ...answers[at], said: triage(mail) } : answers[at];
       return judged;
@@ -6275,7 +6319,7 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Drafts a reply or a nudge for each item that has none, in one model call, and keeps them; how many it drafted. */
-  private async draftFeed(ws: WebSocket, items: Kept[], explicit = false): Promise<number> {
+  private async draftFeed(ws: WebSocket, items: Kept[], rank: Rank, explicit = false): Promise<number> {
     const current = this.feed.current();
     const { install, home } = attached(ws);
     const wanted = items.filter((item) => {
@@ -6285,7 +6329,8 @@ export class Home extends DurableObject<Env> {
     if (!wanted.length) return 0;
     for (const item of wanted) this.drafting.add(item.id);
     try {
-      const written = await drafts(keysClient(this.env, install, undefined, undefined, this.budget(home)), this.env.MODEL, wanted);
+      const written = await drafts(keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { ...this.inLine(install, rank),
+        dispatch: () => { if (!wanted.every(({ id }) => current(id))) throw new Error("An app was disconnected"); } }), this.env.MODEL, wanted);
       let kept = 0;
       for (const [i, draft] of written.entries()) if (draft && current(wanted[i].id)) {
         this.feed.keepDraft(wanted[i], draft);
@@ -6800,6 +6845,11 @@ export class Home extends DurableObject<Env> {
     ws.close(code, reason);
   }
 
+  /** The Mac tools typed Chat may run on this app-only connection now. */
+  private appTools(connection: Partial<Attachment>): string[] {
+    return connection.appOnly && this.env.APP_TOOLS !== "off" ? appTools(connection.appTools) : [];
+  }
+
   private endDeviceControl(ws: WebSocket): void {
     const { conn, kind } = attached(ws);
     for (const hold of this.remoteHolds.values()) if (hold.requester === ws || hold.target === ws) hold.finish("expired");
@@ -7070,7 +7120,11 @@ export class Home extends DurableObject<Env> {
       && source.keyed === true && attachment.keyed === true && (source.remote === true || source.remoteRequester === true)
       && attachment.remote === true && Boolean(source.node && attachment.node && source.home === attachment.home);
     const ask = (tool: string, args: Record<string, unknown>) => new Promise<NodeResult>((resolve) => {
-      if (attached(ws).appOnly || (requester && attached(requester).appOnly)) return resolve({ ok: false, error: "Device control is unavailable in app-only mode." });
+      /** Chat's own Mac tools run on the connection the Mac has now, as that one agreed to them: the request can outlive the one it came from. */
+      const now = !requester && this.appTools(attached(ws)).includes(tool) ? this.reach(ws) : undefined;
+      const chatOnly = now !== undefined && this.appTools(attached(now)).includes(tool);
+      if (!chatOnly && !requester && this.appTools(attached(ws)).includes(tool)) return resolve({ ok: false, error: `The ${label} isn't connected to Remy right now, so that wasn't done.` });
+      if (!chatOnly && (attached(ws).appOnly || (requester && attached(requester).appOnly))) return resolve({ ok: false, error: "Device control is unavailable in app-only mode." });
       if (tool === REMY_SHOW_VIEW) {
         const current = attached(ws);
         if (requester || current.kind !== "mac" || current.remyViews !== true) return resolve({ ok: false, error: REMY_VIEW_FALLBACK });
@@ -7196,7 +7250,7 @@ export class Home extends DurableObject<Env> {
       let timer = setTimeout(timedOut, CALL_TIMEOUT_MS);
       abort?.addEventListener("abort", stopped, { once: true });
       this.calls.set(call, {
-        conn: attachment.conn,
+        conn: now ? attached(now).conn : attachment.conn,
         node: attachment.node,
         ...(requester ? { remote: true as const } : {}),
         lost: (error) => going ? unanswered(error) : { ok: false, error },
@@ -7341,6 +7395,7 @@ export class Home extends DurableObject<Env> {
       label,
       stuck: () => stuck,
       appOnly: attachment.appOnly,
+      appTools: this.appTools(attachment),
       tools: attachment.appOnly ? [] : (await this.ctx.storage.get<NodeTool[]>(toolsKey(attachment.node))) ?? [],
       screen: attachment.screen ?? true,
       windowLayout: attachment.windowLayout === true,
@@ -8307,8 +8362,9 @@ export class Home extends DurableObject<Env> {
         if (partial.text && shown()) ws.send(JSON.stringify({ type: "reply.partial", id, text: partial.text }));
       }, Math.max(0, partial.at + PARTIAL_MS - Date.now()));
     };
+    const tellWaiting = (on: boolean) => { if (!turn.abort.signal.aborted) link.status(on ? { state: "acting", device: "cloud", step: "Waiting for its turn" } : { state: "thinking" }); };
     const clientFor = (family: CacheFamily) => keysClient(this.env, attachment.install, model, undefined, callBudget,
-      this.promptCache.for(attachment.install ? attachment.node : undefined, family), { family, ...(family === "agent" ? { words } : {}) });
+      this.promptCache.for(attachment.install ? attachment.node : undefined, family), { ...this.inLine(attachment.install, background ? RANK.asked : RANK.first), waiting: tellWaiting, family, ...(family === "agent" ? { words } : {}) });
     const weatherPlace = turn.location && "lat" in turn.location ? turn.location : undefined;
     const weatherZone = weatherPlace?.tz ?? timeZone;
     const forecast = weatherPlace && WEATHER.test(text) ? this.weather.get(weatherPlace, weatherZone).then(({ forecast }) => forecast) : undefined;
@@ -8720,7 +8776,9 @@ export class Home extends DurableObject<Env> {
         && released?.ok === true && !released.unsure && !unconfirmed
         && name === "messages_send" && heldMac && distinctMessage(heldMac, args) && turn.consent !== admittedPrompt
         && admittedToken && turn.consentToken && turn.consentToken !== admittedToken;
-      if (!nextMessage) confirm.answers = replay?.answers;
+      /** In app-only Chat a tap is used up for its own card: a question the Mac asked anew has a new token, and takes its own tap. */
+      const newQuestion = origin.appOnly && !unconfirmed && turn.consentToken !== undefined && turn.consentToken !== admittedToken;
+      if (!nextMessage && !newQuestion) confirm.answers = replay?.answers;
       if (confirm.mac.reminded) reply = confirm.mac.reminder;
     }
     if (state !== "confirm" && !unsure && !turn.uncertain) this.receiptDone(id, stopped ? "stopped" : state);
@@ -8771,7 +8829,7 @@ export class Home extends DurableObject<Env> {
       const nodeTool = tool === REMY_MAC ? String(this.pendingAction?.arguments.tool ?? "").toUpperCase() : tool;
       if (!confirm.cloud && attachment.registered === "ios") this.ctx.waitUntil(this.notify({ ...attachment, node: this.pendingNode }, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
       this.pendingConfirm.sent = {
-        type: "confirm", id: this.pendingConfirm.id, prompt: confirm.mac ? turn.consent : reply, ...(isReceiptRun(id) ? { run: id } : {}), ...(this.pendingAction ? { app: turn.consentApp ?? reply.split(":")[0] } : {}),
+        type: "confirm", id: this.pendingConfirm.id, prompt: confirm.mac ? turn.consent : reply, ...(isReceiptRun(id) ? { run: id } : {}), ...(origin.appOnly && confirm.mac && turn.consentToken ? { question: turn.consentToken } : {}), ...(this.pendingAction ? { app: turn.consentApp ?? reply.split(":")[0] } : {}),
         kind: /_(SEND|REPLY|POST|FORWARD|INVITE|SHARE)(_|$)/.test(nodeTool) ? "send"
           : /(^|_)(DELETE|TRASH|REMOVE|CANCEL|FORGET)(_|$)/.test(nodeTool) ? "delete" : /(^|_)PAY(_|$)/.test(nodeTool) ? "pay" : "other",
         expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS,
