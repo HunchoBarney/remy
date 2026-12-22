@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   CommandId,
   MessageId,
+  type OrchestrationV2ThreadProjection,
   ProjectId,
   ThreadId,
   type ModelSelection,
@@ -18,7 +19,7 @@ import { engineEnvironment } from "./harness/git.ts";
 import { Harness, type Plan, type ThreadStatus } from "./harness/harness.ts";
 import { CODEX, effortOf, listModels, selectModel, type ModelChoice } from "./harness/models.ts";
 import { Slots, defaultLimit } from "./harness/slots.ts";
-import type { Queued, Task } from "./harness/state.ts";
+import type { Queued, Sent, Task } from "./harness/state.ts";
 import { findTools } from "./harness/tools.ts";
 import { encodeLine, probeId, type Line } from "./jsonl.ts";
 import { AllowedRoots } from "./paths.ts";
@@ -31,6 +32,7 @@ import {
   type AuthState,
   type Request,
   type TurnMode,
+  type TurnOutcome,
 } from "./protocol.ts";
 import { T3Client } from "./t3client.ts";
 import { authFrom, isUnknownThread, unchecked } from "./t3results.ts";
@@ -52,6 +54,10 @@ const SIGN_IN_IN_PROGRESS: ReadonlySet<string> = new Set(["starting", "waiting",
 const KEPT_FINISHED_TURNS = 256;
 const STOP_REASON = "Stopped in Remy";
 const BEGIN_WAIT_MS = 60_000;
+/** How long T3 may take to settle a message the agent hadn't read, and to answer at all. */
+const UNREAD_WAIT_MS = 10_000;
+const UNREAD_ANSWER_MS = 30_000;
+const T3_END_MS = 1_000;
 const CHILDREN_STOP_CONFIRM_MS = 10_000;
 
 interface Connection {
@@ -137,6 +143,10 @@ export class Adapter {
   private readonly stopped = new Map<string, number>();
   /** Stops still ending what a thread did, its agents too. */
   private readonly ending = new Map<string, Promise<unknown>>();
+  /** The T3 that a message into a running turn was given to, by message. While it runs, it still delivers it. */
+  private readonly given = new Map<string, T3Client>();
+  /** Turns that run a message once more. When T3 ends under one of them too, the message waits for him in the queue. */
+  private readonly again = new Set<string>();
   private queuesResumed = false;
 
   constructor(input: {
@@ -294,16 +304,21 @@ export class Adapter {
     switch (method) {
       case "models.list":
         return { result: listModels((await this.codex())?.models ?? []) };
-      case "thread.list":
+      case "thread.list": {
+        await harness.recover();
+        const cutOff = harness.state.tasks.filter(({ threadId, sent }) => sent && !this.activeByThread.has(threadId));
+        const begins = await Promise.all(cutOff.map(({ threadId }) => this.ask(threadId, (task) => this.adopt(harness, task)).catch((error) => this.diagnostics.log(`messages: ${messageOf(error)}`))));
         return {
           result: await harness.threads(params, (threadId) => this.liveStatus(threadId), (childId) => this.children?.working(childId) === true),
           after: () => {
+            for (const begin of begins) if (typeof begin === "function") begin();
             this.queuesResumed = true;
             this.resumeQueues(harness);
             harness.resumeWatches();
             harness.endLostChecks();
           },
         };
+      }
       case "thread.read":
         return { result: await this.threadRead(harness, params) };
       case "thread.stop":
@@ -440,6 +455,18 @@ export class Adapter {
       if (error instanceof ProtocolError) throw error;
       this.diagnostics.log(`${message}: ${tagOf(error)}`);
       return fail("unavailable", message);
+    }
+  }
+
+  /** Asks T3 what it knows, and asks the next T3 when that one ended meanwhile. */
+  private async look<A>(run: (client: T3Client) => Promise<A>, message: string): Promise<A> {
+    const asked = this.connection;
+    try {
+      return await this.call(run, message);
+    } catch (error) {
+      // The link breaks a moment before the end is known.
+      if (!asked || (await within(asked.server.exited, T3_END_MS)) === undefined || this.shutdownResult) throw error;
+      return this.call(run, message);
     }
   }
 
@@ -596,7 +623,7 @@ export class Adapter {
   // ---- turns
 
   private async codex() {
-    const config = await this.call((client) => client.call(client.rpc["server.getConfig"]({})), "Could not read the provider.");
+    const config = await this.look((client) => client.call(client.rpc["server.getConfig"]({})), "Could not read the provider.");
     if (authFrom(config.providers).state === "signedOut") fail("authRequired", "Sign in with ChatGPT first.");
     return config.providers.find((provider) => provider.instanceId === CODEX);
   }
@@ -633,9 +660,12 @@ export class Adapter {
     const { prompt, mode } = promptAndMode(params);
     const asked = { model: optionalString(params.model, "model"), effort: optionalString(params.effort, "effort") };
     if (harness && typeof params.threadId === "string" && harness.task(params.threadId)) {
-      return this.ask(params.threadId, (task, still) => {
+      return this.ask(params.threadId, async (before, still) => {
+        const known = await this.alreadyHad(harness, before, still, said(params).commandId);
+        if (known) return known;
+        const task = harness.task(before.threadId) ?? before;
         if (this.activeByThread.has(task.threadId)) fail("busy", "A turn is already running on this thread.");
-        return this.nextTurn(harness, task, { turnId: newTurnId(), text: prompt }, still, { mode, ...asked });
+        return this.nextTurn(harness, task, { turnId: newTurnId(), text: prompt, ...said(params) }, still, { mode, ...asked });
       });
     }
     const cwd = this.roots.check(params.cwd);
@@ -684,10 +714,12 @@ export class Adapter {
     void turn.finished.then((outcome) => {
       if (this.activeByThread.get(threadId) === turn) this.activeByThread.delete(threadId);
       this.slots.leave(turn);
-      this.harness?.update(threadId, { outcome });
+      // Its own message is settled with it, unless the engine may still hold it.
+      const kept = this.shutdownResult || outcome === "crashed" || (outcome === "failed" && this.harness?.task(threadId)?.sent?.some(({ messageId, over }) => over && messageId === turn.messageId));
+      this.harness?.update(threadId, { outcome }, kept ? undefined : turn.messageId);
       void this.harness?.announceSize(threadId);
       this.pruneTurns();
-      if (this.harness && outcome === "completed") this.advance(this.harness, threadId);
+      if (this.harness) void this.goOn(this.harness, turn, outcome);
       this.armIdle();
     });
     return turn;
@@ -790,18 +822,25 @@ export class Adapter {
     const text = harness.queued(threadId, turnId) ?? "";
     // From here the engine may work in the worktree, so it is never undone again.
     harness.update(threadId, { launched: true });
+    harness.sending(threadId, { messageId: turn.messageId, turnId, text });
+    // Without an answer T3 may have the message or not. It is settled like after any crash, never dropped.
+    let unanswered = false;
     try {
       await this.call(async (client) => {
         this.checkFolder(turn);
-        return this.continueThread(client, turn, await this.ensureProject(client, turn.cwd), modelSelection, withNote(note, text));
+        try {
+          return await this.continueThread(client, turn, await this.ensureProject(client, turn.cwd), modelSelection, withNote(note, text));
+        } catch (error) {
+          unanswered = isUnanswered(error) || this.connection?.client !== client;
+          throw error;
+        }
       }, "Could not start the turn.");
     } catch (error) {
       this.diagnostics.log(`launch failed: ${messageOf(error)}`);
-      harness.unqueue(threadId, turnId);
+      if (!this.shutdownResult && !unanswered) harness.overSent(threadId, { messageId: turn.messageId });
       turn.preparing = undefined;
-      return turn.finish("failed");
+      return turn.finish(unanswered ? "crashed" : "failed");
     }
-    harness.unqueue(threadId, turnId);
     turn.preparing = undefined;
     this.follow(turn);
   }
@@ -825,7 +864,7 @@ export class Adapter {
   }
 
   /** Starts a task's next turn with this message, ahead of any queue. */
-  private async nextTurn(harness: Harness, task: Task, message: Queued, still: () => boolean, asked: ModelChoice & { readonly mode?: TurnMode } = {}): Promise<Handled> {
+  private async nextTurn(harness: Harness, task: Task, message: Queued & { readonly commandId?: string }, still: () => boolean, asked: ModelChoice & { readonly mode?: TurnMode } = {}): Promise<Handled> {
     const { threadId } = task;
     const mode = asked.mode ?? task.mode;
     const plan = harness.unmade(task);
@@ -833,8 +872,8 @@ export class Adapter {
     const modelSelection = await this.modelSelection(mode, asked, task);
     const cwd = plan?.path ?? harness.folder(task);
     if (!still() || !harness.task(threadId)) fail("stale", "This task was stopped.");
-    harness.resumed(threadId, { turnId: message.turnId, prompt: message.text, mode, model: modelSelection.model, effort: effortOf(modelSelection) });
-    const turn = this.newTurn(threadId, cwd, mode, message.turnId);
+    harness.resumed(threadId, { turnId: message.turnId, prompt: message.text, messageId: message.messageId, from: message.from, mode, model: modelSelection.model, effort: effortOf(modelSelection) }, message.commandId);
+    const turn = this.newTurn(threadId, cwd, mode, message.turnId, message.messageId);
     const ending = this.ending.get(threadId);
     return this.beginAfterReply(turn, async (signal) => {
       // An earlier Stop would take the agents this turn starts for the ones it still ends.
@@ -843,11 +882,14 @@ export class Adapter {
     });
   }
 
-  /** Runs a task's next queued message, unless what came before it didn't end well. */
-  private advance(harness: Harness, threadId: string) {
-    this.ask(threadId, async (task, still) => {
-      const next = task.queue?.[0];
-      if (!next || !still() || this.activeByThread.has(threadId) || !(task.outcome === "completed" || next.turnId === task.turnId)) return;
+  /** Runs a task's next message: one its last turn didn't read, or the first in the queue when that turn ended well. */
+  private advance(harness: Harness, threadId: string, hold = false): Promise<void> {
+    return this.ask(threadId, async (asked, still) => {
+      const begin = await this.adopt(harness, asked, hold);
+      if (typeof begin === "function") return begin();
+      const task = harness.task(threadId);
+      const next = task?.queue?.[0];
+      if (!task || !next || !still() || this.activeByThread.has(threadId) || !(task.outcome === "completed" || next.turnId === task.turnId)) return;
       (await this.queuedTurn(harness, task, next, still))?.after?.();
     }).catch((error) => this.diagnostics.log(`queue: ${messageOf(error)}`));
   }
@@ -866,8 +908,14 @@ export class Adapter {
     return undefined;
   }
 
+  /** After a turn: the queue when it ended well, and a message its agent hadn't read however it ended. */
+  private async goOn(harness: Harness, { threadId, turnId }: Turn, outcome: TurnOutcome) {
+    const hold = this.again.delete(turnId) && outcome === "crashed";
+    if (!this.shutdownResult && (outcome === "completed" || harness.task(threadId)?.sent)) await this.advance(harness, threadId, hold);
+  }
+
   private resumeQueues(harness: Harness) {
-    for (const { threadId, queue } of harness.state.tasks) if (queue?.length) this.advance(harness, threadId);
+    for (const { threadId, queue, sent } of harness.state.tasks) if (queue?.length || sent) void this.advance(harness, threadId);
   }
 
   private turnMessage(harness: Harness, params: Record<string, unknown>): Promise<Handled> {
@@ -876,51 +924,70 @@ export class Adapter {
     if (typeof text !== "string" || text.trim() === "") return fail("invalid", "text must be a string.");
     if (delivery !== "steer" && delivery !== "queue") return fail("invalid", "delivery must be steer or queue.");
     if (harness.state.child(threadId)) return refuseChild();
+    const { commandId } = said(params);
     return this.ask(threadId, async (asked, still) => {
-      const active = this.activeByThread.get(threadId);
       // One that is being stopped takes nothing more, so this comes after it.
-      if (active?.stopRequested) await active.finished;
+      const stopping = this.activeByThread.get(threadId);
+      if (stopping?.stopRequested) await stopping.finished;
+      const known = await this.alreadyHad(harness, asked, still, commandId);
+      if (known) return known;
       // A task stopped before its agent began is gone by then.
-      const task = active?.stopRequested ? (harness.task(threadId) ?? fail("stale", "This task was stopped.")) : asked;
+      const task = harness.task(threadId) ?? fail("stale", "This task was stopped.");
+      const active = this.activeByThread.get(threadId);
       if (active?.running) {
-        if (delivery === "steer") return this.steer(harness, active, text, still);
+        if (delivery === "steer") return this.steer(harness, active, text, still, commandId);
         const message = { turnId: newTurnId(), text };
-        harness.queue(threadId, message);
+        harness.queue(threadId, message, commandId);
         return { result: { turnId: message.turnId, threadId } };
       }
-      const message = { turnId: newTurnId(), text };
+      const message = { turnId: newTurnId(), text, ...said(params) };
       const held = task.queue?.[0];
       if (delivery === "steer" || !held) return this.nextTurn(harness, task, message, still);
       const begun = await this.queuedTurn(harness, task, held, still);
       if (!begun) return this.nextTurn(harness, harness.task(threadId) ?? task, message, still);
       const { after } = begun;
-      harness.queue(threadId, message);
+      harness.queue(threadId, { turnId: message.turnId, text }, commandId);
       return { result: { turnId: message.turnId, threadId }, ...(after ? { after } : {}) };
     });
   }
 
   /** Adds a message to a running turn. One the turn no longer took runs as a turn of its own. */
-  private async steer(harness: Harness, turn: Turn, text: string, still: () => boolean): Promise<Handled> {
+  private async steer(harness: Harness, turn: Turn, text: string, still: () => boolean, commandId: string | undefined): Promise<Handled> {
     const { threadId, turnId } = turn;
     const joined = { result: { turnId, threadId } };
     if (turn.preparing && !turn.sent) {
-      harness.amend(threadId, turnId, text);
+      harness.amend(threadId, turnId, text, commandId);
       return joined;
     }
+    const sent = { messageId: steerId(commandId ?? randomUUID()), turnId, text, ...(commandId === undefined ? {} : { commandId }) };
+    harness.sending(threadId, sent);
+    try {
+      return await this.steerInto(harness, turn, sent, still);
+    } catch (error) {
+      // An error says that nothing happened. Without an answer, the next helper looks what did.
+      if (!this.shutdownResult) harness.overSent(threadId, sent);
+      throw error;
+    }
+  }
+
+  private async steerInto(harness: Harness, turn: Turn, { commandId, text, ...sent }: Sent, still: () => boolean): Promise<Handled> {
+    const { threadId, turnId } = turn;
+    const messageId = MessageId.make(sent.messageId);
+    const joined = { result: { turnId, threadId } };
     await within(turn.begun, BEGIN_WAIT_MS);
-    const instead = () => this.nextTurn(harness, harness.task(threadId)!, { turnId: newTurnId(), text }, still);
+    const instead = async () => (await this.alreadyHad(harness, harness.task(threadId) ?? fail("stale", "This task was stopped."), still, commandId)) ?? fail("stale", "This task was stopped.");
     if (!turn.running) return instead();
     if (turn.runId === undefined) return fail("busy", "This turn hasn't started yet. Try again.");
-    const messageId = MessageId.make(`remy-steer-${randomUUID()}`);
     let own: boolean;
     try {
       own = await this.call(async (client) => {
+        this.given.set(messageId, client);
         await client.call(
           client.rpc["orchestration.dispatchCommand"]({
             type: "message.dispatch",
             createdBy: "user",
             creationSource: "web",
-            commandId: CommandId.make(randomUUID()),
+            commandId: CommandId.make(messageId),
             threadId: ThreadId.make(threadId),
             messageId,
             text,
@@ -937,18 +1004,126 @@ export class Adapter {
     }
     if (!own) return joined;
     await turn.finished;
+    if (this.shutdownResult) return fail("unavailable", "The code server is shutting down.");
+    return instead();
+  }
+
+  /**
+   * Settles the messages the engine was given for turns that are over. One the agent never got goes ahead of the queue, and
+   * the answer is "waits", unless it is to be held for him. T3 may already run it by itself; that becomes the task's turn,
+   * and the answer begins it.
+   */
+  private async adopt(harness: Harness, { threadId }: Task, hold = false): Promise<(() => void) | "waits" | undefined> {
+    const unsettled = () => (this.shutdownResult || this.activeByThread.has(threadId) ? undefined : harness.task(threadId)?.sent);
+    const answersBy = Date.now() + UNREAD_ANSWER_MS;
+    // Counts from T3's first answer: before that it can't have settled anything.
+    let settlesBy: number | undefined;
+    for (; unsettled(); await new Promise((resolve) => setTimeout(resolve, 200))) {
+      const there = this.connection !== undefined;
+      let known: Pick<OrchestrationV2ThreadProjection, "runs" | "messages" | "turnItems" | "providerTurns">;
+      try {
+        known = await this.conversation(threadId);
+      } catch (error) {
+        // One that can't start won't soon. One that was there may only be busy, or have ended just now.
+        if (!there || Date.now() > answersBy) throw error;
+        continue;
+      }
+      settlesBy ??= Date.now() + UNREAD_WAIT_MS;
+      const late = Date.now() > settlesBy;
+      if (Date.now() > settlesBy + UNREAD_WAIT_MS) return undefined;
+      // He may have stopped the task while T3 answered.
+      const sent = unsettled();
+      if (!sent) return undefined;
+      const runOf = ({ messageId }: Sent) => known.runs.findLast((run) => run.userMessageId === messageId);
+      const running = sent.find((message) => {
+        const run = runOf(message);
+        if (!run || run.status === "queued") return false;
+        // A short one can be over already, and he hasn't seen it.
+        return !isTerminalRun(run.status) || (run.status === "completed" && !message.over && this.given.has(message.messageId));
+      });
+      if (running) {
+        if (!running.over) return this.takeOver(harness, threadId, running);
+        const { client } = await this.connect();
+        await this.stopThread(client, threadId, runOf(running)!.id);
+        continue;
+      }
+      // What T3 would run later is taken from it first, so it can only run from this task's queue.
+      const waiting = sent.flatMap((message) => runOf(message) ?? []).filter((run) => run.status === "queued");
+      if (waiting.length > 0) {
+        await Promise.all(waiting.map((run) => this.cancelWaiting(threadId, run.id)));
+        continue;
+      }
+      const settled = sent.map((message) => {
+        const { messageId } = message;
+        const run = runOf(message);
+        // A run that failed has told him why. One that was cut off before Codex took its turn never got to the agent.
+        if (run) return { message, read: run.status === "completed" || run.status === "failed" || known.providerTurns.some(({ runAttemptId }) => runAttemptId === run.activeAttemptId), id: undefined };
+        if (!known.messages.some(({ id }) => id === messageId)) return { message, read: false, id: messageId };
+        // T3 calls it completed at first, then pending once it is on its way, and completed again once the agent has it.
+        const item = known.turnItems.find((candidate) => candidate.type === "user_message" && candidate.messageId === messageId);
+        const read = item === undefined || (item.status === "completed" && Number(item.updatedAt.epochMilliseconds) > Number(item.startedAt?.epochMilliseconds));
+        // T3 is still deciding what to do with it, or hasn't begun to. One Codex refused may get a run of its own, unless he stopped it.
+        const deciding = !late && !read && !(item?.status === "cancelled" && message.over) && this.given.get(messageId) === this.connection?.client;
+        return item?.status === "pending" || deciding ? undefined : { message, read, id: messageId };
+      });
+      if (settled.some((one) => one === undefined)) continue;
+      const waits = harness.settle(threadId, settled.map((one) => {
+        const { message, read, id } = one!;
+        const next = { turnId: newTurnId(), text: message.text, from: [...(message.from ?? []), message.turnId], ...(id === undefined ? {} : { messageId: id }) };
+        return { ...message, ...(read ? {} : { next }) };
+      }), hold);
+      for (const { messageId } of sent) this.given.delete(messageId);
+      const next = harness.task(threadId)?.queue?.[0];
+      if (waits && next) this.again.add(next.turnId);
+      return waits ? "waits" : undefined;
+    }
+    return undefined;
+  }
+
+  /** What T3 has of a task's conversation, which is nothing when it never got a message. */
+  private conversation(threadId: string) {
+    return this.call(async (client) => {
+      try {
+        return await client.call(client.rpc["orchestration.getThreadProjection"]({ threadId: ThreadId.make(threadId), fields: ["runs", "messages", "turnItems", "providerTurns"] }));
+      } catch (error) {
+        if (isUnknownThread(error, threadId)) return { runs: [], messages: [], turnItems: [], providerTurns: [] };
+        throw error;
+      }
+    }, "Could not read the conversation.");
+  }
+
+  private async cancelWaiting(threadId: string, runId: RunId) {
+    await this.call(
+      (client) => client.call(client.rpc["orchestration.dispatchCommand"]({ type: "queued-run.cancel", commandId: CommandId.make(randomUUID()), threadId: ThreadId.make(threadId), runId })),
+      "Could not take back a waiting message.",
+      // It may have begun meanwhile, which the next look shows.
+    ).catch((error) => this.diagnostics.log(`messages: ${messageOf(error)}`));
+  }
+
+  /** The answer to a message that an earlier helper got but couldn't answer. What that helper still owed him begins first. */
+  private async alreadyHad(harness: Harness, task: Task, still: () => boolean, commandId: string | undefined): Promise<Handled | undefined> {
+    const known = () => (commandId === undefined ? undefined : harness.state.command(commandId));
+    const begin = await this.adopt(harness, task);
+    const now = harness.task(task.threadId);
+    const after = begin === "waits" && now?.queue?.[0] ? (await this.queuedTurn(harness, now, now.queue[0], still))?.after : begin;
+    const result = known();
+    if (result) return { result, ...(typeof after === "function" ? { after } : {}) };
+    if (typeof after === "function") after();
+    return undefined;
+  }
+
+  /** Makes a run T3 began by itself for a message the task's turn. The message stays noted until that turn ends. */
+  private takeOver(harness: Harness, threadId: string, { messageId, commandId }: Sent): () => void {
     const task = harness.task(threadId)!;
-    const late = this.newTurn(threadId, turn.cwd, task.mode, undefined, messageId);
-    harness.resumed(threadId, { turnId: late.turnId, mode: task.mode, model: task.model, effort: task.effort });
-    this.activeByThread.set(threadId, late);
-    this.turns.set(late.turnId, late);
-    this.slots.hold(late);
-    return {
-      result: { turnId: late.turnId, threadId },
-      after: () => {
-        this.emit("turn.thread", { turnId: late.turnId, threadId });
-        this.follow(late);
-      },
+    const turn = this.newTurn(threadId, task.path, task.mode, undefined, messageId);
+    this.given.delete(messageId);
+    harness.resumed(threadId, { turnId: turn.turnId, messageId, mode: task.mode, model: task.model, effort: task.effort }, commandId);
+    this.activeByThread.set(threadId, turn);
+    this.turns.set(turn.turnId, turn);
+    this.slots.hold(turn);
+    return () => {
+      this.emit("turn.thread", { turnId: turn.turnId, threadId });
+      this.follow(turn);
     };
   }
 
@@ -973,11 +1148,20 @@ export class Adapter {
     this.stopped.set(threadId, (this.stopped.get(threadId) ?? 0) + 1);
     const turn = this.activeByThread.get(threadId);
     harness.unqueue(threadId);
+    harness.overSent(threadId);
     const ended = !turn || (await this.stopTurn(turn));
+    const over = await this.isOver(harness, threadId);
     const { children } = this;
     if (await this.stopStrays(threadId)) await within(children?.settled(threadId) ?? Promise.resolve(), CHILDREN_STOP_CONFIRM_MS);
-    const unconfirmed = [...(ended ? [] : [threadId]), ...(children?.active(threadId) ?? [])];
+    const unconfirmed = [...(ended && over ? [] : [threadId]), ...(children?.active(threadId) ?? [])];
     return { stopped: unconfirmed.length === 0, unconfirmed };
+  }
+
+  /** Whether nothing he said into what he stopped can still run. T3 may hold such a message, or have begun it. */
+  private async isOver(harness: Harness, threadId: string): Promise<boolean> {
+    const left = () => harness.task(threadId)?.sent?.some(({ over }) => over) === true;
+    if (left()) await this.advance(harness, threadId);
+    return !left();
   }
 
   private liveStatus(threadId: string): { status: ThreadStatus; turnId: string } | undefined {
@@ -992,8 +1176,11 @@ export class Adapter {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) fail("invalid", "limit must be 1 to 500.");
     const before = optionalString(params.before, "before");
     const { server } = await this.connect();
+    const task = harness.task(threadId);
+    // One that waits in the queue is shown there, though the engine may still have it from an earlier turn.
+    const hidden = [...(task?.replaced ?? []), ...(task?.queue ?? []).flatMap(({ messageId }) => messageId ?? [])];
     try {
-      return await page(history(server, threadId), before, limit);
+      return await page(history(server, threadId), before, limit, hidden);
     } catch (error) {
       if (error instanceof ProtocolError) throw error;
       this.diagnostics.log(`thread.read: ${messageOf(error)}`);
@@ -1015,7 +1202,6 @@ export class Adapter {
     prompt: string,
   ) {
     const threadId = ThreadId.make(turn.threadId);
-    const messageId = MessageId.make(turn.messageId);
     let projection;
     try {
       projection = await client.call(client.rpc["orchestration.getThreadProjection"]({ threadId, fields: ["runs"] }));
@@ -1027,12 +1213,20 @@ export class Adapter {
         await this.launchThread(client, turn, projectId, modelSelection, prompt, task.title);
         return;
       }
+      if (isUnanswered(error)) throw error;
       return fail("stale", "The code server does not know this thread.");
     }
     if (projection.thread.projectId !== projectId) fail("invalid", "cwd does not match the thread's working copy.");
-    // A helper that died right after sending this had no time to note it.
-    if (projection.runs.some((run) => run.userMessageId === messageId)) return;
-    if (projection.runs.some((run) => !isTerminalRun(run.status))) fail("busy", "A turn is already running on this thread.");
+    // His messages wait in the task's queue only, so any T3 still holds is one that was settled.
+    const held = projection.runs.filter((run) => run.status === "queued" && run.userMessageId.startsWith("remy-"));
+    await Promise.all(held.map((run) => this.cancelWaiting(threadId, run.id)));
+    if (projection.runs.some((run) => !isTerminalRun(run.status) && !held.includes(run))) fail("busy", "A turn is already running on this thread.");
+    // T3 gives a message one run, and that was the held one's.
+    if (projection.runs.some((run) => run.userMessageId === turn.messageId)) {
+      const messageId = `remy-${randomUUID()}`;
+      this.harness?.renamed(turn.threadId, turn.messageId, messageId);
+      turn.messageId = messageId;
+    }
     if (projection.thread.runtimeMode !== "approval-required") {
       await client.call(
         client.rpc["orchestration.dispatchCommand"]({
@@ -1051,7 +1245,7 @@ export class Adapter {
         creationSource: "web",
         commandId: CommandId.make(randomUUID()),
         threadId,
-        messageId,
+        messageId: MessageId.make(turn.messageId),
         text: prompt,
         attachments: [],
         modelSelection,
@@ -1169,14 +1363,28 @@ export class Adapter {
     if (this.harness && typeof params.turnId === "string" && !this.turns.has(params.turnId) && this.harness.queuedOn(params.turnId)) {
       return { result: { stopped: await this.unqueue(this.harness, params.turnId) } };
     }
-    const turn = this.turnFor(params);
-    return { result: { stopped: await this.cancel(turn) } };
+    const { harness } = this;
+    const turnId = optionalString(params.turnId, "turnId");
+    const now = harness && turnId !== undefined && !this.turns.get(turnId)?.running ? harness.carried(turnId) : [];
+    if (harness && now.length > 0) return { result: { stopped: (await Promise.all(now.map((one) => this.stopCarried(harness, one.threadId, one.turnId)))).every(Boolean) } };
+    return { result: { stopped: await this.cancel(this.turnFor(params)) } };
+  }
+
+  /** Stops the turn that a message of an earlier one has now. */
+  private async stopCarried(harness: Harness, threadId: string, turnId: string): Promise<boolean> {
+    const turn = this.turns.get(turnId);
+    if (turn?.running) return this.cancel(turn);
+    if (harness.unqueue(threadId, turnId)) return true;
+    harness.overSent(threadId, { turnId });
+    return this.isOver(harness, threadId);
   }
 
   /** The person's own Stop. Its message is forgotten first, or a helper that ends meanwhile would leave it for the next one. */
-  private cancel(turn: Turn): Promise<boolean> {
+  private async cancel(turn: Turn): Promise<boolean> {
     this.harness?.unqueue(turn.threadId, turn.turnId);
-    return this.stopTurn(turn);
+    this.harness?.overSent(turn.threadId, { turnId: turn.turnId });
+    const stopped = await this.stopTurn(turn);
+    return (!this.harness || (await this.isOver(this.harness, turn.threadId))) && stopped;
   }
 
   private stopTurn(turn: Turn): Promise<boolean> {
@@ -1279,8 +1487,10 @@ export class Adapter {
       );
     } catch (error) {
       this.diagnostics.log(`force stop refused: ${tagOf(error)}`);
+      // When T3 itself ended, so did the turn.
+      await within(turn.finished, FORCE_STOP_CONFIRM_MS);
       turn.stopping = false;
-      return false;
+      return !turn.running;
     }
     await within(turn.finished, FORCE_STOP_CONFIRM_MS);
     turn.finish("stopped");
@@ -1316,6 +1526,12 @@ export class Adapter {
 }
 
 const newTurnId = () => `turn-${randomUUID()}`;
+
+/** What Swift calls this one thing the person said. */
+const said = ({ commandId }: Record<string, unknown>): { readonly commandId?: string } => (typeof commandId === "string" ? { commandId } : {});
+
+/** The engine's id for a message into a running turn, which a repeat of the same command finds again. */
+const steerId = (commandId: string) => MessageId.make(`remy-steer-${encodeURIComponent(commandId)}`);
 
 const refuseChild = (): never =>
   fail("unsupported", "This agent belongs to a task.", { reason: "child", detail: "This agent works for a task. Write to the task or stop it there." });
@@ -1356,6 +1572,9 @@ export const signInLink = (state: { authorizationUrl: string | null; interaction
     return null;
   }
 };
+
+/** The link to T3 broke, so it may have done what it was asked or not. */
+const isUnanswered = (error: unknown) => tagOf(error) === "RpcClientError";
 
 const tagOf = (error: unknown) =>
   typeof error === "object" && error !== null && "_tag" in error ? String((error as { _tag: unknown })._tag) : error instanceof Error ? error.name : "error";

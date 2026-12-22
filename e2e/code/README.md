@@ -32,7 +32,11 @@ const state = await code.perform({ command: { type: "wake" }, revision: 0 });
 - `codexFrames()`, `processes()` and `paths` are for checks. `paths.helperLog` has the helper's own complaints.
 - Extra options: `editing` offers the Edit mode the app keeps off, `idleExitSeconds` replaces the helper's 120, `slowSeconds` replaces 60 for "slowly", `email` names the account.
 
-`makeRepo(path, kind)` makes a small TypeScript project with history, a feature branch and a bare `origin` beside it. Kinds: `app`, `worktree`, `detached`, `husky`, `lfs`, `vscode-merge-base`, `submodule`, `symlink`, `gh`, `dirty`.
+`harness: true` opens the coding harness instead (nodes/mac/CodeServer/HARNESS.md), as `defaults write <bundle id> code.harness -bool true` does in the app: tasks get their own worktree in `paths.worktrees`, `onUpdate` gets each `remy:code-update` and `onTerminal` each `remy:code-terminal`. `githubToken` connects GitHub as `rig-person`, and `github.mjs` is a local Git server that takes only that token. `maxRunning` limits how many tasks run at once.
+
+In the whole rig, use `startRig({ code: { signedIn: true, harness: true } })` or `node rig.mjs --code --code-signed-in --code-harness`. `npm run test:code` runs the journeys of both modes. A journey marked `todo` says which side still lacks what.
+
+`makeRepo(path, kind)` makes a small TypeScript project with history, a feature branch and a bare `origin` beside it. Kinds: `app`, `worktree`, `detached`, `husky`, `lfs`, `filter`, `vscode-merge-base`, `submodule`, `symlink`, `gh`, `dirty`.
 
 ## What the fake Codex does
 

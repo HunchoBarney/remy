@@ -5,6 +5,7 @@ import { createServer as createSocket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
+import { startGitHub } from "./code/github.mjs"
 import { setClock } from "./lib/clock.mjs"
 import { cache, from, install, repo, startCloud, wranglerRequire } from "./lib/cloud.mjs"
 import { ME, macPlanner } from "./lib/life.mjs"
@@ -16,6 +17,7 @@ import { makeServices } from "./lib/services.mjs"
 const freePort = () => new Promise((done) => { const server = createSocket().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => done(port)) }) })
 
 export function buildHome() {
+  install()
   const root = join(from.home, "nodes/mac/Home")
   const out = join(cache, "home")
   const done = spawnSync(process.execPath, ["node_modules/vite/bin/vite.js", "build", "--outDir", out, "--emptyOutDir", "--logLevel", "error"], { cwd: root, encoding: "utf8" })
@@ -37,13 +39,15 @@ async function startPhone(brain, options, log) {
 }
 
 /** The real Mac Code stack and a project for the folder panel. Built only for someone who asks for Code. */
-async function prepareCode({ folder, ...options }, dir) {
+async function prepareCode({ folder, harness, ...options }, dir) {
   const done = spawnSync(process.execPath, [join(repo, "e2e/code/setup.mjs")], { stdio: ["ignore", "ignore", "inherit"] })
   if (done.status !== 0) throw new Error("The Code engine isn't set up. Run node e2e/code/setup.mjs to see why.")
   const { makeRepo, startCode } = await import("./code/index.mjs")
   const project = join(dir, "projects/notes-api")
   if (folder === undefined && !existsSync(project)) makeRepo(project)
-  return { folder: folder === undefined ? project : folder, start: (settings) => startCode({ ...options, ...settings }) }
+  const github = harness ? await startGitHub() : undefined
+  if (folder === undefined) github?.publish({ path: project, origin: project + ".origin.git" })
+  return { github, folder: folder === undefined ? project : folder, start: (settings) => startCode({ ...options, harness, githubToken: github?.token, ...settings }) }
 }
 
 /** What is finished in the Brain but still switched off in brain/wrangler.toml. Nothing here spends or schedules by itself. */
@@ -88,13 +92,13 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
   }
   let mac = makeMac("mac", { port })
   const rig = {
-    dir, cloud, services, model, opened, panel, invite, phone, makeMac, get mac() { return mac }, get url() { return mac.url },
+    dir, cloud, services, model, opened, panel, invite, phone, github: coding?.github, makeMac, get mac() { return mac }, get url() { return mac.url },
     onOpen: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
     fault: (match, options) => { const one = { match, ...options }; services.faults.push(one); return () => services.faults.splice(services.faults.indexOf(one), 1) },
     /** Called before the Mac app quits, which takes its window with it. */
     onQuit: (listener) => { quitting.add(listener) },
     async restart() { await Promise.all([...quitting].map((listener) => listener())); await mac.stop(); mac = await makeMac("mac", { port: mac.port }).start(); return mac },
-    async stop() { await mac.stop(); web.closeAllConnections(); web.close(); await cloud.stop(); services.save(); phone?.live.stop() },
+    async stop() { await mac.stop(); coding?.github?.close(); web.closeAllConnections(); web.close(); await cloud.stop(); services.save(); phone?.live.stop() },
   }
   if (signIn && !mac.saved.signedIn) {
     const { code: ticket, account } = await invite()
@@ -109,7 +113,7 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2)
   const value = (name) => { const at = args.indexOf("--" + name); return at < 0 ? undefined : args[at + 1] }
-  const code = args.includes("--code") && { signedIn: args.includes("--code-signed-in"), editing: args.includes("--code-editing"), folder: value("folder") }
+  const code = args.includes("--code") && { signedIn: args.includes("--code-signed-in"), editing: args.includes("--code-editing"), harness: args.includes("--code-harness"), folder: value("folder") }
   const rig = await startRig({ code, dir: value("dir"), port: Number(value("port") ?? 4870), connected: value("connected")?.split(",") ?? [], core: args.includes("--core"), next: args.includes("--next"), log: args.includes("--quiet") ? undefined : console.log })
   if (code) rig.onOpen((url) => url.startsWith("https://auth.openai.com/") && void rig.mac.code.signIn())
   console.log("\nRemy is running: " + rig.url + "\nState: " + rig.dir + (code ? "\nCode's folder panel returns " + rig.panel.folder : "") + "\nPress Control-C to stop.")

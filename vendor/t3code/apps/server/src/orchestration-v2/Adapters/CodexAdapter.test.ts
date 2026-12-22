@@ -1598,7 +1598,13 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         [
           { messageId: steerMessageId, status: "pending", runId: turn.runId },
           ...(scenario.rejected || scenario.recorded
-            ? [{ messageId: steerMessageId, status: "completed", runId: turn.runId }]
+            ? [
+                {
+                  messageId: steerMessageId,
+                  status: scenario.recorded ? "completed" : "cancelled",
+                  runId: turn.runId,
+                },
+              ]
             : []),
         ],
       );
