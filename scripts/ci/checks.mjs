@@ -21,7 +21,7 @@ const home = {
 
 export const checks = {
   brain: {
-    inputs: ["brain/"],
+    inputs: ["brain/", "jarvis-keys/wrangler.toml"],
     cwd: "brain", node: NODE, install: pnpm, cores: 4,
     steps: [
       ["corepack pnpm typecheck", {
@@ -42,6 +42,13 @@ export const checks = {
     needs: { command: "google-chrome", why: "Google Chrome on Linux (it reads /proc)" },
     steps: [["npm run build"], ['CHROME="$(command -v google-chrome)" npm run bench:load -- --guard --no-build']],
   },
+  journeys: {
+    // The real Brain, jarvis-keys and Home together, used as a person would, with stand-ins for everything outside.
+    inputs: ["e2e/", "scripts/ci/journeys.sh", "brain/", "jarvis-keys/", ...home.inputs, "nodes/mac/Sources/Remy/BrainLink.swift", "nodes/mac/.gitignore"],
+    cwd: "e2e", node: NODE, uses: ["brain", "jarvis-keys", "home"], cores: 4,
+    needs: { command: "google-chrome", why: "Google Chrome" },
+    steps: [["../scripts/ci/journeys.sh"]],
+  },
   "mac-evals": { inputs: ["nodes/mac/evals/"], cwd: "nodes/mac/evals", node: NODE, cores: 1, steps: [["npm test"]] },
   "jarvis-keys": {
     inputs: ["jarvis-keys/"],
@@ -60,7 +67,7 @@ export const checks = {
   "test-isolation": {
     inputs: ["", "!vendor/t3code/", "!vendor/t3code-patches/"],
     inPlan: true, cores: 1,
-    steps: [["python3 -I -B scripts/ci/test-test-isolation.py", "python3 -I -B scripts/ci/check-test-isolation.py", "node --test scripts/ci/check.test.mjs"]],
+    steps: [["python3 -I -B scripts/ci/test-test-isolation.py", "python3 -I -B scripts/ci/check-test-isolation.py", "node --test scripts/ci/check.test.mjs scripts/ci/land.test.mjs"]],
   },
   remycode: {
     inputs: ["nodes/mac/RemyCode/"],
