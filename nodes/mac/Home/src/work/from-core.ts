@@ -1,5 +1,6 @@
 import type { ActivityItem, ConnectedApp, Task, TaskList } from "@/bridge/types"
 import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Project as CoreProject, Request as CoreRequest, Result, Run, Thread as CoreThread } from "../../../../../brain/src/core-contract"
+import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
 import type { Agent, Connection, Did, Entry, Issue, IssueState, Project, Pull, Request, RequestKind, Thread } from "./model"
 
@@ -37,7 +38,7 @@ export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<
   const diff = newest(results.filter((r) => r.kind === "diff" && r.stats))?.stats
   const step = !run ? undefined : run.stopping ? "Stopping" : run.lost ? (runner?.name ?? "Its computer") + " is offline" : run.state === "running" ? live.get(run.id)?.step : run.reason
   return {
-    id: t.id, title: t.title, agent: t.agent, at: t.last_at, state: t.state === "idle" ? undefined : t.state, step, started_at: going ? run.started_at ?? run.created_at : undefined,
+    id: t.id, title: t.title, agent: t.agent, at: t.last_at, state: t.state === "idle" ? undefined : t.state, step: step && stepTitle(step, "started"), started_at: going ? run.started_at ?? run.created_at : undefined,
     parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made), added: diff?.added, removed: diff?.removed,
     runner: runner?.kind === "brain" ? undefined : runner?.name, ...(unread && { unread }),
   }
@@ -87,7 +88,7 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
         break
       case "step": {
         const key = run + ":" + body.step
-        const item = { text: body.title, output: body.detail, failed: body.state === "failed" || undefined }
+        const item = { text: stepTitle(body.title, body.state), output: body.detail, failed: body.state === "failed" || undefined }
         const seen = steps.get(key)
         if (seen) seen.entry.items[seen.at] = { ...item, output: item.output ?? seen.entry.items[seen.at].output }
         else {
@@ -119,7 +120,11 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
         out.push({ id, at, kind: "notice", text: body.what })
     }
   }
-  for (const entry of out) if (entry.kind === "steps") entry.label = entry.items.length === 1 ? entry.items[0].text : entry.items.length + " steps"
+  for (const entry of out) if (entry.kind === "steps") {
+    const { items: [first, ...more], items } = entry
+    const failed = items.filter((item) => item.failed).length
+    entry.label = more.length ? items.length + " steps" + (failed ? `, ${failed} failed` : "") : first.text
+  }
   for (const [run, { text, at }] of live) if (text) out.push({ id: "live:" + run, at, kind: "say", agent: from.get("run", run)?.agent ?? agentName, text })
   return out
 }
