@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { Bell, Brain, CalendarDays, Circle, CircleDashed, Hourglass, Mail, NotebookText, Paperclip, Pin, Reply, type LucideIcon } from "lucide-react"
+import { Brain, CalendarDays, Circle, Mail, NotebookText, Paperclip, Pin, Reply, type LucideIcon } from "lucide-react"
 import { ContactActions, ContactFields } from "@/components/contact-actions"
 import { ContactAvatar } from "@/components/contact-list"
 import { ShowMore } from "@/components/cards"
+import { SourceIcon } from "@/components/source-icon"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { sourcesOf } from "@/bridge/contact-sources"
@@ -15,7 +16,7 @@ import { fold, type Contact } from "@/lib/contacts"
 import { morphId, openDetail, type Detail } from "@/lib/detail"
 import { ago, clock, dayLabel, until } from "@/lib/format"
 import { openMail } from "@/lib/mail"
-import { inMail, isTheirs, mailLines, mailQuery, meetingsWith, mentions, notesAbout, owedBetween, type People } from "@/lib/person"
+import { inMail, isTheirs, mailLines, mailQuery, meetingsWith, mentions, notesAbout, owedBetween, type Owed, type People } from "@/lib/person"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import type { useDirectory } from "@/components/contact-search"
@@ -47,21 +48,22 @@ function Section<T>({ title, rows, first = 4, failed, retry, loading, children }
   )
 }
 
-function Line({ icon: Icon, title, text, at, strong, mark, late, lines = 1, detail, press }: { icon?: LucideIcon; title: ReactNode; text?: ReactNode; at?: string; strong?: boolean; mark?: ReactNode; late?: boolean; lines?: 1 | 2; detail?: NonNullable<Detail>; press?: () => void }) {
+function Line({ icon: Icon, app, title, text, at, strong, mark, late, lines = 1, detail, press }: { icon?: LucideIcon; app?: string; title: ReactNode; text?: ReactNode; at?: string; strong?: boolean; mark?: ReactNode; late?: boolean; lines?: 1 | 2; detail?: NonNullable<Detail>; press?: () => void }) {
   const go = detail ? () => openDetail(detail) : press
   const Row = go ? "button" : "div"
   return (
     <li>
       <Row {...(go && { type: "button" as const, onClick: go })} data-morph={detail && morphId(detail)}
         className={cn("flex w-full items-start gap-2.5 rounded-[10px] px-2.5 py-1.5 text-left outline-none", go && "hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/60")}>
+        {app && <SourceIcon source={app} mac="Reminders" className="mt-0.5 size-4" />}
         {Icon && <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} />}
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline gap-2">
             <span dir="auto" className={cn("min-w-0 flex-1 truncate text-body", strong ? "font-semibold" : "font-medium")}>{title}</span>
             {mark}
-            {at && <span className="shrink-0 text-small text-muted-foreground tabular">{at}</span>}
+            {at && <span className={cn("shrink-0 text-small tabular", late ? "text-coral" : "text-muted-foreground")}>{at}</span>}
           </span>
-          {text && <span dir="auto" className={cn("block text-small wrap-anywhere", lines === 2 ? "line-clamp-2" : "truncate", late ? "text-coral" : "text-muted-foreground")}>{text}</span>}
+          {text && <span dir="auto" className={cn("block text-small wrap-anywhere text-muted-foreground", lines === 2 ? "line-clamp-2" : "truncate")}>{text}</span>}
         </span>
       </Row>
     </li>
@@ -88,9 +90,9 @@ function Meeting({ event, person, now }: { event: CalEvent; person: Contact; now
   )
 }
 
-const owedIcons: Record<string, LucideIcon> = { reply: Reply, promised: CircleDashed, waiting: Hourglass, task: Circle }
+const owedLine = (row: Owed) => <Line key={row.key} app={row.app} icon={row.app ? undefined : Circle} detail={row.detail} title={row.title} text={row.note} at={row.at} late={row.late} />
 
-/** `more` is what else the new app knows about them, in place of what is coming and what is open here. */
+/** `more` is what the new app's shared work says about them, in place of his to-dos from other apps, which that has too. */
 export function ContactPage({ person, people, data, more, pinned, scroll, onScroll, openPerson, openCompany }: {
   person: Contact
   people: People
@@ -146,12 +148,12 @@ export function ContactPage({ person, people, data, more, pinned, scroll, onScro
     else openDetail({ kind: "feed", id: pressed })
   }, [pressed, gmail, query, read, found])
   const events = useMemo(() => {
-    const near = calendar?.events.filter(event => event.attendees?.length) ?? []
+    const near = calendar?.events ?? []
     const ids = new Set(near.map(event => event.id))
     return [...near, ...data.events.filter(event => !ids.has(event.id))]
   }, [calendar, data.events])
-  const { next, past } = meetingsWith(person, events, now)
   const about = useMemo(() => mentions(person, people.firsts), [person, people])
+  const { next, past } = useMemo(() => meetingsWith(person, events, about, now), [person, events, about, Math.floor(now / 60_000)]) // eslint-disable-line react-hooks/exhaustive-deps
   const owed = useMemo(() => owedBetween(person, { feed, tasks }, about, now), [person, feed, tasks, about]) // eslint-disable-line react-hooks/exhaustive-deps
   const written = useMemo(() => notesAbout(notes, facts, about), [notes, facts, about])
   const chat = data.chats[card ?? handle ?? ""] ?? none
@@ -186,9 +188,11 @@ export function ContactPage({ person, people, data, more, pinned, scroll, onScro
 
         <div className="mt-6 grid gap-x-8 gap-y-5 @[700px]/person:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
           <div className="min-w-0 space-y-5">
-            {more && <div className="px-2.5 [&>div>section:first-child]:mt-0">{more}</div>}
-            <Section title="Next" rows={more ? none : next} first={2} failed={lost && !past.length && !next.length} retry={() => sources.loadMeetings(true)}>{event => <Meeting key={event.id} event={event} person={person} now={now} />}</Section>
-            <Section title="Open" rows={more ? none : owed}>{row => <Line key={row.key} icon={row.detail.kind === "task" ? Circle : owedIcons[feed.find(item => item.id === row.key)?.kind ?? ""] ?? Bell} detail={row.detail} title={row.title} text={row.note} late={row.late} />}</Section>
+            <Section title="Needs you" rows={owed.needs}>{owedLine}</Section>
+            <Section title="You promised" rows={owed.promised}>{owedLine}</Section>
+            <Section title={`Waiting on ${first}`} rows={owed.waiting}>{owedLine}</Section>
+            <Section title="Coming up" rows={next} first={2} failed={lost && !past.length && !next.length} retry={() => sources.loadMeetings(true)}>{event => <Meeting key={event.id} event={event} person={person} now={now} />}</Section>
+            {more ?? <Section title="To-dos" rows={owed.todos}>{owedLine}</Section>}
             {colleagues.length > 0 && <Section title="People" rows={colleagues} first={6}>{other => (
               <li key={other.ids[0]}><button type="button" onClick={() => openPerson(other.id)} className="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-left outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/60">
                 <ContactAvatar person={other} className="size-7" /><span className="min-w-0 flex-1 truncate text-body font-medium">{other.name}</span><span className="min-w-0 truncate text-small text-muted-foreground">{other.title}</span>
@@ -204,7 +208,7 @@ export function ContactPage({ person, people, data, more, pinned, scroll, onScro
             {appWork.map(app => <Section key={app} title={names.get(app) ?? app} rows={person.work.filter(row => row.app === app)}>{row => <Line key={row.id} title={row.title || "(No subject)"} text={items.get(row.id)?.snippet !== row.title && items.get(row.id)?.snippet} at={when(row.at)} detail={items.has(row.id) ? { kind: "feed", id: row.id } : undefined} />}</Section>)}
           </div>
           <div className="min-w-0 space-y-5">
-            <Section title="Met" rows={past} failed={lost && (past.length > 0 || next.length > 0)} retry={() => sources.loadMeetings(true)}>{event => <Meeting key={event.id} event={event} person={person} now={now} />}</Section>
+            <Section title="Met lately" rows={past} failed={lost && (past.length > 0 || next.length > 0)} retry={() => sources.loadMeetings(true)}>{event => <Meeting key={event.id} event={event} person={person} now={now} />}</Section>
             <Section title="Notes" rows={written}>{row => <Line key={row.key} icon={row.fact ? Brain : NotebookText} title={row.fact ? <span className="font-normal whitespace-normal">{row.title}</span> : row.title} text={row.text} lines={2} at={row.fact ? undefined : ago(row.at)} press={() => goNote(row.fact ? { fact: row.fact } : { id: row.note! })} />}</Section>
           </div>
         </div>
