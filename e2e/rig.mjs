@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { createServer as createSocket } from "node:net"
 import { tmpdir } from "node:os"
@@ -58,7 +58,9 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
   const { WebSocketServer, WebSocket } = cloud.require("ws")
   const coding = code && await prepareCode(code === true ? {} : code, dir)
   const panel = { folder: coding?.folder, allow: true, asked: [] }
-  const makeMac = (name = "mac", options = {}) => new Mac({ next, dir: join(dir, name), home: pages, brain: cloudURL, keys: cloud.keys, WebSocket, open, panel, code: coding && ((settings) => coding.start({ ...settings, onOpen: open })), local: macPlanner(), log, ...options })
+  // An app from before 0.2.1 doesn't say which card a typed yes is for.
+  const namesCard = readFileSync(join(from.home, "nodes/mac/Sources/Remy/BrainLink.swift"), "utf8").includes('frame["card"]')
+  const makeMac = (name = "mac", options = {}) => new Mac({ next, namesCard, dir: join(dir, name), home: pages, brain: cloudURL, keys: cloud.keys, WebSocket, open, panel, code: coding && ((settings) => coding.start({ ...settings, onOpen: open })), local: macPlanner(), log, ...options })
   const invite = async (name = ME.name) => {
     if (owner) return { code: (await cloud.admin("/admin/owner-code", { method: "POST" })).json.code, account: { id: "owner" } }
     const made = await cloud.admin("/admin/invites", { method: "POST", body: { name } })

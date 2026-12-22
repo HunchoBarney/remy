@@ -41,8 +41,8 @@ const INJECTED = `(() => {
 })()`
 
 export class Mac {
-  constructor({ next = false, dir, home, brain, keys, WebSocket, open = () => {}, code, panel = {}, local = {}, version = { version: "0.2.0", build: "14" }, timeZone = "America/Los_Angeles", port = 0, log = () => {} }) {
-    Object.assign(this, { next, dir, home, brainURL: brain, keysCall: keys, WebSocket, onOpen: open, codeFactory: code, panel, version, timeZone, port, log })
+  constructor({ next = false, namesCard = true, dir, home, brain, keys, WebSocket, open = () => {}, code, panel = {}, local = {}, version = { version: "0.2.0", build: "14" }, timeZone = "America/Los_Angeles", port = 0, log = () => {} }) {
+    Object.assign(this, { next, namesCard, dir, home, brainURL: brain, keysCall: keys, WebSocket, onOpen: open, codeFactory: code, panel, version, timeZone, port, log })
     mkdirSync(dir, { recursive: true })
     this.file = join(dir, "mac.json")
     this.saved = existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : { hidden: [], permissions: {}, receipts: {}, local: { calendars: [], events: [], lists: [], tasks: [], ...local } }
@@ -293,7 +293,7 @@ export class Mac {
         this.asked.set(id, { text, at: Date.now() })
         this.update(id, { title: text, state: "running", started_at: Date.now() })
         this.sent.set(id, Date.now())
-        this.submit(id, { type: "request", id, text, via: "typed", ...(message.receipt ? { receipt: true } : {}), card: message.card ?? null })
+        this.submit(id, { type: "request", id, text, via: "typed", ...(message.receipt ? { receipt: true } : {}), ...(this.namesCard ? { card: message.card ?? null } : {}) })
         if (!message.receipt) ok()
         return
       }
