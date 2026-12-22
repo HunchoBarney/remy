@@ -5944,7 +5944,7 @@ test("an invite retains its source calendar when another calendar in the same ac
 async function invited(t: { after: (done: () => void) => void }, given: { start?: { date: string } | { dateTime: string }; end?: { date: string } | { dateTime: string }; zone?: string } = {}) {
   const at = (hours: number) => ({ dateTime: new Date(Date.now() + hours * HOUR).toISOString() });
   const event = { summary: "Board  prep", start: given.start ?? at(1), end: given.end ?? at(2), organizer: { email: "host@example.test" }, status: "needsAction" };
-  const google = { answers: true, down: false, silent: false }, writes: Record<string, unknown>[] = [];
+  const google: { answers: boolean; down: boolean; silent: boolean; full?: boolean; says?: string; read?: () => void } = { answers: true, down: false, silent: false }, writes: Record<string, unknown>[] = [];
   const provider = homeReadProvider((tool, args) => {
     const done = (data: unknown) => Response.json({ result_type: "completed", data });
     if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
@@ -5952,11 +5952,14 @@ async function invited(t: { after: (done: () => void) => void }, given: { start?
     if (tool === "GOOGLECALENDAR_PATCH_EVENT") {
       writes.push(args);
       if (google.answers) event.status = String(args.rsvp_response);
+      if (google.says) event.status = google.says;
       if (google.silent) return Response.json({}, { status: 504 });
       return done({ response_data: { attendees: [{ self: true, responseStatus: event.status }] } });
     }
     assert.equal(tool, "GOOGLECALENDAR_EVENTS_LIST");
     if (google.down && writes.length) return Response.json({}, { status: 503 });
+    google.read?.();
+    if (google.full && writes.length) return done({ items: [], nextPageToken: "more" });
     const guests = Array.from({ length: 60 }, (_, n) => ({ email: `guest${n}@example.test`, responseStatus: "accepted" }));
     return done({ items: [{ id: "board", status: "confirmed", summary: event.summary, created: new Date(Date.now() - DAY).toISOString(), start: event.start, end: event.end, organizer: event.organizer,
       attendees: [...guests, { email: "me@example.test", self: true, responseStatus: event.status }] }] });
@@ -6035,7 +6038,7 @@ test("a yes Google took without saying so is shown as sent, never as failed", as
   await landed.accept({ answer: "yes", shown: landed.shown });
   const said = (home: typeof landed) => home.sent.find((frame) => frame.type === "activity").item;
   assert.deepEqual([landed.sent.find((frame) => frame.id === "accept").unconfirmed, said(landed).verified], [undefined, true], "reading it again shows it landed");
-  for (const how of [{ answers: false }, { down: true }]) {
+  for (const how of [{ answers: false }, { down: true }, { says: "declined" }, { full: true }]) {
     const unknown = await invited(t);
     Object.assign(unknown.google, { silent: true, ...how });
     await unknown.accept({ answer: "yes", shown: unknown.shown });
@@ -6045,6 +6048,25 @@ test("a yes Google took without saying so is shown as sent, never as failed", as
     assert.equal(said(unknown).verified, false);
     assert.equal(unknown.writes.length, 1);
   }
+});
+
+test("an accepted invite leaves the other window even when its apps can't be checked again", async (t) => {
+  const { sent, other, invite, writes, shown, accept } = await invited(t);
+  const before = other.sent.length, fetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetch; });
+  globalThis.fetch = (async (input: any, init?: any) => writes.length && String(input).includes("/connected_accounts") ? Response.json({}, { status: 503 }) : fetch(input, init)) as typeof fetch;
+  await accept({ answer: "yes", shown });
+  assert.equal(sent.find((frame) => frame.id === "accept").accepted, invite.id);
+  assert.ok(other.sent.slice(before).some((frame) => frame.type === "feed" && frame.accepted === invite.id));
+});
+
+test("an accept that took too long to check isn't sent after Home has stopped waiting", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { sent, writes, shown, accept, google } = await invited(t);
+  google.read = () => t.mock.timers.tick(16_000);
+  await accept({ answer: "yes", shown });
+  assert.deepEqual(writes, []);
+  assert.match(sent.find((frame) => frame.id === "accept").error, /nothing was sent/);
 });
 
 test("an accepted invite comes back when its organizer moves it and asks again", async (t) => {

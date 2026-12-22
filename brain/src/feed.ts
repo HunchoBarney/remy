@@ -101,7 +101,8 @@ const incompleteRead = (read: AppRead | undefined) => !read || (!Array.isArray(r
 /** Runs one Composio tool for the home and returns its data. */
 export type Execute = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 
-const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 /**
  * How long one app's feed is reused before Composio is asked again. Each refresh is one billed tool call per
@@ -1098,7 +1099,18 @@ export class Feed {
   /** The invite as Google has it this moment, if it still waits for his answer. */
   async invite(run: Execute, item: Kept, timeZone: string): Promise<Kept | undefined> {
     const read = await SOURCES.googlecalendar.read(run, this.now(), (_key, find) => find(), timeZone);
-    return readItems(read).find((one) => one.ref?.event === item.ref?.event);
+    const found = readItems(read).find((one) => one.ref?.event === item.ref?.event);
+    if (!found && !Array.isArray(read) && read.incomplete) throw new Error("Google Calendar's list was cut short.");
+    return found;
+  }
+
+  /** The event behind an invite as Google has it this moment, answered or not; undefined when Google doesn't show it. */
+  async inviteEvent(run: Execute, item: Kept): Promise<Record<string, any> | undefined> {
+    const start = item.due_at!, until = Math.max(item.end_at ?? start, start) + MINUTE;
+    const page = googleCalendarPage(await run("GOOGLECALENDAR_EVENTS_LIST", {
+      calendarId: "primary", timeMin: new Date(start - MINUTE).toISOString(), timeMax: new Date(until).toISOString(), singleEvents: true, maxResults: 50,
+    }));
+    return page.rows.find((event) => String(event.id) === item.ref?.event);
   }
 
   /** A reply to `id` whose send timed out, so it may have posted: kept until readback settles it, with a seven-day warning for a migrated id. */

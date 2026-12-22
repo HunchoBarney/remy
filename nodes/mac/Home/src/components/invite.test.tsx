@@ -2,6 +2,7 @@
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { MotionConfig } from "motion/react"
+import { toast } from "sonner"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { FeedItem, Inbound, Outbound } from "@/bridge/types"
@@ -9,6 +10,7 @@ import { acceptInvite, inviteWhen } from "@/lib/invite"
 import { RemyProvider } from "@/state"
 import { NeedsYou } from "./needs-you"
 
+vi.mock("sonner", () => ({ toast: vi.fn() }))
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const start = new Date(2026, 11, 24, 15).getTime()
@@ -50,6 +52,28 @@ it("brings the invite back with the reason when the answer didn't go", async () 
   await receive({ type: "error", id: sent()[0].id, error: "That invite has changed. Check it, then accept it again." })
   expect(accept()).toBeDefined()
   expect(el.textContent).toContain("That invite has changed.")
+})
+
+it("keeps the invite away while Google may still take the answer, then says it wasn't confirmed", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    const { el, accept, sent, receive } = inbox()
+    await act(async () => accept()!.click())
+    await act(async () => { await vi.advanceTimersByTimeAsync(50_000) })
+    expect(accept()).toBeUndefined()
+    await receive({ type: "feed", id: sent()[0].id, accepted: invite.id, unconfirmed: true })
+    expect(el.textContent).not.toContain("Board prep")
+    expect(toast).toHaveBeenCalledWith("Sent your yes to “Board prep”. Google Calendar hasn’t confirmed it.")
+  } finally { vi.useRealTimers() }
+})
+
+it("leaves when another window accepted it, and keeps his mail updates", async () => {
+  const { client, accept, receive } = inbox()
+  await receive({ type: "connection", state: "online" })
+  client.state = { ...client.state, updates: ["gmail:1"] }
+  await receive({ type: "feed", accepted: invite.id })
+  expect(accept()).toBeUndefined()
+  expect(client.state.updates).toEqual(["gmail:1"])
 })
 
 it("doesn't accept the next invite with the second half of a double press", async () => {

@@ -147,6 +147,8 @@ const MAX_CALENDARS = 10;
 const CALENDAR_PAGE_SIZE = 50;
 const EVENT_PAGE_SIZE = 250;
 const MAX_ATTENDEES = 50;
+/** How long accepting an invite may take before its answer goes, then for each call. Together they fit in the time Home waits (ACCEPT_WAIT_MS). */
+export const ACCEPT_MS = { before: 15_000, read: 10_000, write: 20_000, reread: 10_000 };
 /** Today's next meetings with guests that get a prep thread: one Gmail search each, kept for the day. */
 const PREP_EVENTS = 3;
 /** A failed prep search is tried again after this long, not on every read. */
@@ -718,16 +720,17 @@ export class Calendar {
 
   /**
    * Accepts a Google invite just read from his main calendar, which tells its organizer. The receipt is `verified` only when
-   * Google's answer, or `waiting` reading it again after no answer, shows it landed: otherwise it was sent, not confirmed.
+   * Google's answer, or `reread` after no answer, shows his yes on that event: otherwise it was sent, not confirmed.
    */
-  async accept(google: GoogleCalendarRoute, invite: Kept, timeZone: string, waiting: () => Promise<boolean>): Promise<ActivityItem> {
+  async accept(google: GoogleCalendarRoute, invite: Kept, timeZone: string, reread: () => Promise<Record<string, any> | undefined>): Promise<ActivityItem> {
     if (!google.writable) throw new Refusal("Refresh the calendar first.");
     if (this.answering.has(invite.id)) throw new Refusal("That invite is already being answered.");
     this.answering.add(invite.id);
     try {
-      const data = await google.run("GOOGLECALENDAR_PATCH_EVENT", { calendar_id: "primary", event_id: invite.ref!.event, rsvp_response: "accepted" }).catch(async (error) => {
+      const data = await google.run("GOOGLECALENDAR_PATCH_EVENT", { calendar_id: "primary", event_id: invite.ref!.event, rsvp_response: "accepted" }, AbortSignal.timeout(ACCEPT_MS.write)).catch(async (error) => {
         if (!unknownOutcome(error)) throw error;
-        return await waiting().catch(() => true) ? undefined : { attendees: [{ self: true, responseStatus: "accepted" }] };
+        const event = await reread().catch(() => undefined);
+        return list(event?.attendees).some((attendee) => attendee.self && attendee.responseStatus === "accepted") ? event : undefined;
       }) as any;
       const written = data?.response_data ?? data;
       const mine = list(written?.attendees).find((attendee) => attendee.self)?.responseStatus;

@@ -7,7 +7,7 @@ import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
 import { type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, unknownOutcome } from "./apps.ts";
-import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
+import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
@@ -4217,8 +4217,8 @@ export class Home extends DurableObject<Env> {
           if (!this.mayApprove(ws)) throw new Refusal("device_key_required");
           if (message.shown && message.answer === "yes") {
             const accepted = await this.acceptShown(ws, home, item, message.shown, timeZone, admission?.live);
+            this.inviteAnswered(home, item.id, accepted.verified ? undefined : UNCONFIRMED_HIDE_MS);
             send({ type: "feed", id: message.id, accepted: item.id, ...(accepted.verified ? {} : { unconfirmed: true }) });
-            this.feedChanged(home);
             await this.changed(ws, home, timeZone, accepted, ["calendar"]);
             return;
           }
@@ -4688,8 +4688,7 @@ export class Home extends DurableObject<Env> {
         const id = String(message.event ?? "");
         const { apps, run, google } = await this.inviteRoute(home, id, timeZone);
         const item = await this.calendar.rsvp(apps, run, id, message.answer, timeZone, google);
-        this.feed.answered(id);
-        const [calendar] = await Promise.all([this.calendarNow(home, timeZone), this.feedChanged(home)]);
+        const [calendar] = await Promise.all([this.calendarNow(home, timeZone), this.inviteAnswered(home, id)]);
         send({ type: "calendar", id: message.id, ...calendar });
         return send({ type: "activity", item });
       }
@@ -5142,17 +5141,22 @@ export class Home extends DurableObject<Env> {
    * Google is read first. If any of that differs by now, or it no longer waits for him, nothing is sent and the row is read again.
    */
   private async acceptShown(ws: WebSocket, home: string | undefined, item: Kept, shown: InviteShown, timeZone: string, live?: () => boolean): Promise<ActivityItem> {
+    const pressed = Date.now();
     const { google } = await this.cloudReads(home);
     if (!google?.writable || !item.id.startsWith(`googlecalendar:${google.key}:`)) throw new Refusal("Refresh the calendar first.");
-    const now = await this.feed.invite(google.run, item, timeZone);
+    const within = (ms: number): Execute => (tool, args) => google.run(tool, args, AbortSignal.timeout(ms));
+    const now = await this.feed.invite(within(ACCEPT_MS.read), item, timeZone).catch((error) => {
+      console.error(JSON.stringify({ event: "invite_read_failed", ...feedFailure(error) }));
+      throw new Refusal("Couldn't check that invite in Google Calendar, so nothing was sent. Try again.");
+    });
     if (!now || shown.title !== now.title || shown.start !== now.due_at || shown.end !== now.end_at || Boolean(shown.all_day) !== Boolean(now.all_day) || shown.from !== now.from?.id) {
       await this.feed.moved("googlecalendar", google.key);
       this.feedChanged(home);
       throw new Refusal(now ? "That invite has changed. Check it, then accept it again." : "That invite no longer needs an answer.");
     }
     if (ws.readyState >= 2 || live?.() === false) throw new Refusal("Stopped before answering the invite.");
-    const accepted = await this.calendar.accept(google, now, timeZone, async () => await this.feed.invite(google.run, item, timeZone) !== undefined);
-    this.feed.answered(item.id, accepted.verified ? undefined : UNCONFIRMED_HIDE_MS);
+    if (Date.now() - pressed > ACCEPT_MS.before) throw new Refusal("That took too long, so nothing was sent. Try again.");
+    const accepted = await this.calendar.accept(google, now, timeZone, () => this.feed.inviteEvent(within(ACCEPT_MS.reread), now));
     if (!accepted.verified) await this.feed.moved("googlecalendar", google.key);
     return accepted;
   }
@@ -5704,8 +5708,7 @@ export class Home extends DurableObject<Env> {
     const approved = asked && actions.some((line) => line.endsWith(`${asked.tool}: done`)) ? asked : undefined;
     const receipt = approved && this.receipts.get(approved);
     if (receipt && approved.account?.app === "googlecalendar" && approved.tool === "GOOGLECALENDAR_PATCH_EVENT") {
-      this.feed.answered(googleEventId(`googlecalendar:${await sha256(approved.account.id)}:`, String(approved.arguments.event_id)));
-      this.feedChanged(home);
+      this.inviteAnswered(home, googleEventId(`googlecalendar:${await sha256(approved.account.id)}:`, String(approved.arguments.event_id)));
     }
     if (what.size || receipt) await this.changed(ws, home, timeZone, receipt && activity(receipt), [...what]);
     if (mailed) this.mailChanged(home);
@@ -5816,6 +5819,13 @@ export class Home extends DurableObject<Env> {
       const feed = await this.pushFeed(ws, at);
       if (feed?.reading) await this.lateFeed(ws, async () => await this.pushFeed(ws, at) ?? {});
     }));
+  }
+
+  /** An invite he answered leaves every open window now, whether or not their feeds can be read again. */
+  private inviteAnswered(home: string | undefined, id: string, hideMs?: number): Promise<void> {
+    this.feed.answered(id, hideMs);
+    for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home && attached(ws).fed) this.pushToSocket(ws, JSON.stringify({ type: "feed", accepted: id }));
+    return this.feedChanged(home);
   }
 
   /** An item left or changed outside a feed read, so the windows showing it are told. */
