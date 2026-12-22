@@ -177,6 +177,7 @@ export function PinMap({ pin, onMove, className }: { pin: Pin; onMove: (pin: Pin
   const n = 2 ** z
   const tx = Math.floor(at.x), ty = Math.floor(at.y)
   const slide = (from: { x: number; y: number }, dx: number, dy: number) => onMove(placeOf(from.x + dx / 256, from.y + dy / 256, z))
+  const drag = (e: { clientX: number; clientY: number }) => { const h = held.current; if (h && (h.moved ||= e.clientX !== h.x || e.clientY !== h.y)) slide(h.from, h.x - e.clientX, h.y - e.clientY) }
   return (
     <div className={cn("relative h-[260px] overflow-hidden rounded-card border bg-muted", className)}>
       <div
@@ -185,8 +186,8 @@ export function PinMap({ pin, onMove, className }: { pin: Pin; onMove: (pin: Pin
         tabIndex={0}
         className="absolute inset-0 cursor-grab touch-none rounded-card outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:cursor-grabbing"
         onPointerDown={(e) => { if (e.button === 0) { e.currentTarget.setPointerCapture(e.pointerId); held.current = { x: e.clientX, y: e.clientY, from: at } } }}
-        onPointerMove={(e) => { const h = held.current; if (h && (h.moved ||= e.clientX !== h.x || e.clientY !== h.y)) slide(h.from, h.x - e.clientX, h.y - e.clientY) }}
-        onPointerUp={() => { held.current = null }}
+        onPointerMove={drag}
+        onPointerUp={(e) => { drag(e); held.current = null }}
         onLostPointerCapture={() => { held.current = null }}
         onKeyDown={(e) => {
           const step = e.shiftKey ? 64 : 8

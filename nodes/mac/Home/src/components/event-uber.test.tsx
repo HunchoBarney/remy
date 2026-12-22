@@ -104,6 +104,28 @@ it.each([["before", false], ["after", true]])("goes back to the event when its p
   expect(dropOff().drop).toEqual({ latitude: 37.795551, longitude: -122.393539 })
 })
 
+it.each<[string, Partial<CalEvent>]>([
+  ["the place changes and changes back", { place: "Ferry Building", pin: { lat: 37.795551, lon: -122.393539 } }],
+  ["the point goes missing and returns", { pin: undefined }],
+])("stays on the event when %s", (_, change) => {
+  const { button, press, map, sync } = show(tower)
+  press("Uber")
+  press("Move")
+  act(() => { map()!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })) })
+  sync({ ...tower, ...change })
+  sync({ ...tower })
+  expect(button("Open Uber")).toBeUndefined()
+  expect(map()).toBeNull()
+  expect(button("Uber")).toBeDefined()
+})
+
+it("keeps the review through a refresh that changes nothing", () => {
+  const { button, press, sync } = show(tower)
+  press("Uber")
+  sync({ ...tower, pin: { lon: tower.pin!.lon, lat: tower.pin!.lat } })
+  expect(button("Open Uber")).toBeDefined()
+})
+
 it("goes back to the event instead of opening Uber once the event is over", () => {
   const { button, press, opened } = show(tower)
   press("Uber")
@@ -115,14 +137,17 @@ it("goes back to the event instead of opening Uber once the event is over", () =
 })
 
 it("follows a drag back to where it started", () => {
-  const { press, map, dropOff } = show(tower)
+  const { card, press, map, dropOff } = show(tower)
   press("Uber")
   press("Move")
   map()!.setPointerCapture = () => {}
   const point = (type: string, clientX: number) => act(() => { map()!.dispatchEvent(new PointerEvent(type, { clientX, clientY: 100, button: 0, bubbles: true })) })
   point("pointerdown", 100)
   point("pointermove", 180)
+  expect(card().textContent).toContain("Dropped pin")
+  expect(card().textContent).not.toContain("-122.40582")
   point("pointermove", 100)
+  expect(card().textContent).toContain("-122.40582")
   point("lostpointercapture", 100)
   point("pointermove", 180)
   press("Open Uber")

@@ -516,8 +516,9 @@ function EventDetail({ id, searched, container, go, open, uber }: { id: string; 
   const pending = !searched && e !== hit && attendees.find((p) => p.you)?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:")
   const rsvp = (answer: "yes" | "no" | "maybe") => client.send({ type: "event.rsvp", event: e.id, answer }, `rsvp-${e.id}`)
   const dropOff = uber && !virtual && e.place && e.end > clock() ? e.pin : undefined
-  const to = JSON.stringify([e.calendar, e.place, dropOff])
-  if (ride?.to === to && dropOff) {
+  const to = JSON.stringify([e.id, e.calendar, e.place, dropOff?.lat, dropOff?.lon])
+  if (ride && ride.to !== to) setRide(null)
+  else if (ride && dropOff) {
     const pin = ride.moved ?? dropOff
     return (
       <DetailCard
