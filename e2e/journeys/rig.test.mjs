@@ -30,6 +30,7 @@ test("an email goes out only after a yes", async () => {
 
 test("quitting and opening again keeps the conversation and the sign-in", async () => {
   await rig.restart()
+  assert.ok(me.page.isClosed(), "a window left open while Remy is away fills up with refused loads")
   await me.reopen()
   await me.go("Chat")
   await me.sees(/Reply to Dana/)
