@@ -117,6 +117,10 @@ Runs with `runner: "brain"` are Remy and the bots (`brain/src/core/agents.ts`). 
 - **`read_only`** on an agent keeps it from changing anything, whatever its tools and connections. Work it starts is read only too.
 - **Bots from before the core** (`bots.*`) are copied in when a client first sends `open` (`brain/src/core/old-bots.ts`), with their instructions, daily time, pause and read-only access to Remy's own tasks and calendar. `old_bot` is the bot a copy came from: its earlier runs stay in `bots.get`. A daily bot that had no time asks at 8:00. From then on the core runs their schedules. With `CORE` off the old ones run them again, as they were, and nothing runs twice in a day. Opening again copies only new bots and what he changed in the old ones since; a copy he changed or deleted stays that way.
 
+## Phone calls
+
+A call Remy makes for him (docs/phone.md) is a thread named `thr_call_` and the call's id, with one run on the Brain (`brain/src/phone/record.ts`). A call that needs his yes, and anything the other side asks him, are requests. What the other side said arrives as `other` messages when the call ends, with a `call` result. The phone line stays in charge of the call: an answer or a stop anywhere in the app is passed to it, and the run ends when the call has. What he writes in the thread during a call is taken up by Remy after it.
+
 ## Work that starts other work
 
 The tools are in `brain/src/tools/work.ts`. An agent gets them by its `tools`, checked at each call. Chat gets them, as Remy, when its window lists `core.v1` and may approve.

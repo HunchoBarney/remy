@@ -113,3 +113,28 @@ test("a call that is stopped leaves the line, and the rest go on", async (t) => 
   await end("task 1");
   assert.deepEqual(calls, ["task 1", "task 3"]);
 });
+
+test("Remy's own reading still gets its turn while he keeps asking for more", async (t) => {
+  const { ask, calls, end, after, settle } = line(t, { places: 1 });
+  void ask("task 0", RANK.asked);
+  void ask("mail", RANK.later);
+  for (let n = 0; n < 6; n++) {
+    void ask(`task ${n + 1}`, RANK.asked);
+    await after(59_000);
+    await end(calls.at(-1)!);
+  }
+  await settle();
+  assert.deepEqual(calls, ["task 0", "task 1", "task 2", "task 3", "task 4", "task 5", "mail"]);
+});
+
+test("nothing that waits is sent once the home is gone", async (t) => {
+  const { it, ask, calls, end, settle } = line(t, { places: 1 });
+  void ask("task 1", RANK.asked);
+  const waits = ask("task 2", RANK.asked);
+  await settle();
+  it.close();
+  await assert.rejects(waits, /removed/);
+  await end("task 1");
+  await assert.rejects(ask("chat", RANK.first), /removed/);
+  assert.deepEqual(calls, ["task 1"]);
+});
