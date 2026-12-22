@@ -78,7 +78,8 @@ final class HelperProcess: HelperChannel, @unchecked Sendable {
         while true {
             let count = Foundation.read(handle.fileDescriptor, &bytes, bytes.count)
             if count < 0 && (errno == EAGAIN || errno == EINTR) {
-                usleep(10_000)
+                var ready = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+                _ = poll(&ready, 1, -1)
                 continue
             }
             guard count > 0 else {
@@ -115,8 +116,21 @@ final class HelperProcess: HelperChannel, @unchecked Sendable {
         #else
         let flags: Int32 = 0
         #endif
-        let sent = data.withUnsafeBytes { Foundation.send(input.fileDescriptor, $0.baseAddress, $0.count, flags) }
-        guard sent == data.count else { throw HelperFailure.transport }
+        let deadline = ContinuousClock.now + .seconds(5)
+        try data.withUnsafeBytes { bytes in
+            var start = 0
+            while start < bytes.count {
+                let sent = Foundation.send(input.fileDescriptor, bytes.baseAddress! + start, bytes.count - start, flags)
+                if sent > 0 {
+                    start += sent
+                } else {
+                    guard sent < 0, errno == EAGAIN || errno == EINTR, ContinuousClock.now < deadline
+                    else { throw HelperFailure.transport }
+                    var ready = pollfd(fd: input.fileDescriptor, events: Int16(POLLOUT), revents: 0)
+                    _ = poll(&ready, 1, 100)
+                }
+            }
+        }
     }
 
     func exited(within limit: Duration) async -> Bool {

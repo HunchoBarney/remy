@@ -40,6 +40,7 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
     private var heldDisconnect: Int?
     /// auth.connect goes unanswered until `answerConnect()`.
     var holdConnect = false
+    var connectError: String?
     private var heldConnect: Int?
     private var exitedFlag = false
     private(set) var terminations = 0
@@ -77,6 +78,7 @@ private final class FakeHelper: HelperChannel, @unchecked Sendable {
             if holdForget { return lock.withLock { heldForget = id } }
             reply(id, ["forgotten": true])
         case "auth.connect":
+            if let connectError { return error(id, connectError) }
             if holdConnect { return lock.withLock { heldConnect = id } }
             reply(id, ["url": signInURL])
         case "auth.disconnect":
@@ -873,6 +875,35 @@ private func linked(_ trial: Trial, _ spawned: Spawned) throws -> CodeSessions {
     try await perform(sessions, ["type": "connect"])
     #expect(fake.calls("auth.connect").count == 2, "the helper decides: it joins a live flow or starts a fresh one")
     #expect(await opened.urls.map(\.query) == ["client_id=remy", "client_id=remy&state=second"])
+    #expect(await sessions.close())
+}
+
+@Test func connectingAgainAfterFinishingInTheBrowserOpensNothingAndIsNoError() async throws {
+    let trial = try Trial()
+    defer { try? FileManager.default.removeItem(at: trial.directory) }
+    let fake = FakeHelper()
+    fake.auth = ["state": "signedOut"]
+    let helper = CodeHelper(channel: fake)
+    let hello = try await helper.start()
+    let opened = Opened()
+    let sessions = try CodeSessions(directory: trial.directory, account: trial.account, helper: helper, hello: hello,
+                                    pick: { trial.project }, confirm: { _ in true }, open: { await opened.add($0) })
+    fake.connectError = "stale"
+    try await perform(sessions, ["type": "connect"])
+    fake.connectError = "unavailable"
+    await #expect(throws: CodeError.unavailable) { try await perform(sessions, ["type": "connect"]) }
+
+    fake.connectError = nil
+    fake.holdConnect = true
+    let revision = await sessions.snapshot.revision
+    let late = Task { try await sessions.perform(request(["type": "connect"], revision: revision)) }
+    let deadline = ContinuousClock.now + .seconds(8)
+    while fake.calls("auth.connect").count < 3, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    fake.event("auth", ["state": "connected"])
+    while await sessions.snapshot.codex != .ready, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    fake.answerConnect()
+    #expect(try await late.value.codex == .ready)
+    #expect(await opened.urls.isEmpty, "he is already signed in, so the late page stays closed")
     #expect(await sessions.close())
 }
 
