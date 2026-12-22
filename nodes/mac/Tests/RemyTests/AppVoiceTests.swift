@@ -304,6 +304,34 @@ final class AppVoiceTests: XCTestCase {
         XCTAssertFalse(rig.sent.frames.contains { $0["type"] as? String == "voice.turns" })
     }
 
+    func testACrashedPageClosesTheMicrophone() {
+        let home = HomeLink(brain: BrainLink())
+        var closed = 0
+        home.window.onClose = { closed += 1 }
+        let page = home.window.page
+        home.window.pageCrashed()
+        XCTAssertEqual(closed, 1)
+        XCTAssertNotEqual(home.window.page, page, "a press the old page queued opens nothing")
+    }
+
+    func testATypedYesNamesTheCardHeWasLookingAtAndSpeechNeverDoes() {
+        let rig = Rig()
+        rig.connect()
+        rig.brain.request(id: "t", text: "yes", card: "c1")
+        XCTAssertEqual(rig.sent.frames.last?["card"] as? String, "c1")
+        rig.brain.request(id: "n", text: "yes")
+        XCTAssertTrue(rig.sent.frames.last?["card"] is NSNull)
+        rig.brain.request(id: "s", text: "yes", speech: clear, card: "c1")
+        XCTAssertEqual(rig.sent.frames.last?["via"] as? String, "voice")
+        XCTAssertNil(rig.sent.frames.last?["card"])
+        let home = HomeLink(brain: rig.brain)
+        var cards: [String?] = []
+        home.ask = { _, _, _, card in cards.append(card) }
+        home.window.onMessage?(["type": "request", "id": "1", "text": "yes", "via": "typed", "card": "c2"])
+        home.window.onMessage?(["type": "request", "id": "2", "text": "yes", "via": "typed"])
+        XCTAssertEqual(cards, ["c2", nil])
+    }
+
     func testAClosedWindowsPressOpensNothing() async {
         let home = HomeLink(brain: BrainLink())
         var pressed: [Bool] = []
@@ -369,9 +397,18 @@ final class AppVoiceTests: XCTestCase {
     }
 
     func testAQuietMicrophoneClosesEvenWhileRemyWorks() {
-        XCTAssertFalse(Voice.quietTooLong(19, waiting: false))
-        XCTAssertTrue(Voice.quietTooLong(21, waiting: false))
-        XCTAssertFalse(Voice.quietTooLong(59, waiting: true))
-        XCTAssertTrue(Voice.quietTooLong(61, waiting: true))
+        var quiet = TalkQuiet(since: 100)
+        XCTAssertFalse(quiet.over(at: 119, waiting: false))
+        XCTAssertTrue(quiet.over(at: 121, waiting: false))
+        XCTAssertFalse(quiet.over(at: 159, waiting: true))
+        XCTAssertTrue(quiet.over(at: 161, waiting: true))
+        quiet.said("  ", at: 115)
+        quiet.said("", at: 118)
+        XCTAssertTrue(quiet.over(at: 121, waiting: false), "an empty transcript isn't speech")
+        quiet.said("Wait", at: 119)
+        XCTAssertFalse(quiet.over(at: 130, waiting: false))
+        quiet.answered(at: 138)
+        XCTAssertFalse(quiet.over(at: 150, waiting: false))
+        XCTAssertTrue(quiet.over(at: 159, waiting: false))
     }
 }

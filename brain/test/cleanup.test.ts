@@ -29,27 +29,38 @@ const mail = (id: string, sender: string, labels: string[], daysAgo = 1) => ({
   messageId: id, threadId: `t${id}`, sender, subject: "(fake)", labelIds: ["INBOX", ...labels], messageTimestamp: new Date(NOW - daysAgo * DAY).toISOString(),
 });
 
-/** Gmail search over fake messages, for what a cleanup asks: in:, category:, is:, from:, after:, before: and {…} for any of them. */
-function searched(message: Record<string, any>, query: string): boolean {
-  const labels: string[] = message.labelIds ?? [];
-  const address = (/<([^>]+)>/.exec(String(message.sender ?? ""))?.[1] ?? String(message.sender ?? "")).toLowerCase();
-  const domain = address.split("@")[1] ?? "";
-  const at = Date.parse(String(message.messageTimestamp ?? ""));
-  const day = (value: string) => Date.parse(value.replaceAll("/", "-") + "T00:00:00Z");
-  const term = (text: string): boolean => {
-    if (text.startsWith("{")) return text.slice(1, -1).trim().split(/\s+/).some(term);
+type FakeMessage = Record<string, any>;
+
+/** Gmail search over fake messages, for what a cleanup asks: in:, category:, is:, from:, after:, before: and {…} for any of them. The query is read once, then asked of each message. */
+function search(query: string): (message: FakeMessage) => boolean {
+  const labels = (message: FakeMessage): string[] => message.labelIds ?? [];
+  const at = (message: FakeMessage) => Date.parse(String(message.messageTimestamp ?? ""));
+  const from = (message: FakeMessage) => (/<([^>]+)>/.exec(String(message.sender ?? ""))?.[1] ?? String(message.sender ?? "")).toLowerCase();
+  const term = (text: string): (message: FakeMessage) => boolean => {
+    if (text.startsWith("{")) {
+      const any = text.slice(1, -1).trim().split(/\s+/).map(term);
+      return (message) => any.some((matches) => matches(message));
+    }
     const [op, value] = [text.slice(0, text.indexOf(":")), text.slice(text.indexOf(":") + 1).toLowerCase()];
+    const label = value.toUpperCase();
+    const day = Date.parse(value.replaceAll("/", "-") + "T00:00:00Z");
     switch (op) {
-      case "in": return labels.includes(value.toUpperCase());
-      case "category": return value === "primary" ? labels.includes("CATEGORY_PERSONAL") || !labels.some((label) => label.startsWith("CATEGORY_")) : labels.includes(`CATEGORY_${value.toUpperCase()}`);
-      case "is": return value === "read" ? !labels.includes("UNREAD") : labels.includes(value.toUpperCase());
-      case "from": return address === value || domain === value || domain.endsWith(`.${value}`);
-      case "after": return at >= day(value);
-      case "before": return at < day(value);
+      case "in": return (message) => labels(message).includes(label);
+      case "category": return value === "primary"
+        ? (message) => labels(message).includes("CATEGORY_PERSONAL") || !labels(message).some((name) => name.startsWith("CATEGORY_"))
+        : (message) => labels(message).includes(`CATEGORY_${label}`);
+      case "is": return value === "read" ? (message) => !labels(message).includes("UNREAD") : (message) => labels(message).includes(label);
+      case "from": return (message) => {
+        const address = from(message), domain = address.split("@")[1] ?? "";
+        return address === value || domain === value || domain.endsWith(`.${value}`);
+      };
+      case "after": return (message) => at(message) >= day;
+      case "before": return (message) => at(message) < day;
       default: throw new Error(`unexpected search ${text}`);
     }
   };
-  return (query.match(/\{[^}]*\}|\S+/g) ?? []).every(term);
+  const every = (query.match(/\{[^}]*\}|\S+/g) ?? []).map(term);
+  return (message) => every.every((matches) => matches(message));
 }
 
 /** Gmail through Composio over \`messages\` and \`sent\`, searched, up to 500 a page (IDs only when asked); what ran is in \`executed\`. */
@@ -68,7 +79,7 @@ function gmail(messages: ReturnType<typeof mail>[], options: { unread?: number; 
     if (failure) throw failure;
     if (tool === "GMAIL_GET_LABEL") return { id: "INBOX", messagesTotal: messages.length, messagesUnread: options.unread ?? messages.filter((m) => m.labelIds.includes("UNREAD")).length };
     if (tool === "GMAIL_FETCH_EMAILS") {
-      const found = [...messages, ...sent].filter((message) => searched(message, String(args.query ?? "")));
+      const found = [...messages, ...sent].filter(search(String(args.query ?? "")));
       const start = Number(args.page_token ?? 0);
       const page = found.slice(start, start + args.max_results).map((message) => args.ids_only ? { id: message.messageId, threadId: message.threadId } : message);
       return { messages: page, resultSizeEstimate: found.length, ...(start + args.max_results < found.length ? { nextPageToken: String(start + args.max_results) } : {}) };

@@ -6,7 +6,7 @@ import type { MailAnswer, MailCompose, MailFile, MailOut, MailRequest, MailView 
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import { gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, sentWords } from "./mail-read.ts";
-import { changeOf, changeThread, composeOf, deliver, saveDraft, sentCopy } from "./mail-send.ts";
+import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import type { Sql } from "./memory.ts";
 
 /** A mail read he's waiting on: longer than Gmail's slow days, shorter than his patience. */
@@ -34,6 +34,7 @@ const isMailRead = (message: { type: string }): message is MailRead => (MAIL_REA
 interface Mailboxes {
   activeAccounts(signal?: AbortSignal): Promise<AccountRoute[]>;
   execute(tool: string, args: Record<string, unknown>, signal?: AbortSignal, account?: AccountRoute): Promise<unknown>;
+  upload(tool: string, file: { app: string; name: string; mime: string; md5: string }): Promise<{ key: string; url: string; headers?: Record<string, string> }>;
 }
 export interface MailHost {
   apps(): Promise<Mailboxes | undefined>;
@@ -59,6 +60,7 @@ export function mailFailure(error: unknown): string {
   const limit = limitReply(error);
   if (limit) return limit;
   if (error instanceof ComposioError) {
+    if (error.refusedRemy) return "Remy can't reach Gmail because of a problem on Remy's side";
     if (error.status === 401 || error.status === 403 || error.status === 409) return "Gmail signed Remy out";
     if (error.status === 429) return "Gmail is limiting requests";
     if (error.status >= 500 || error.status === 408) return "Gmail didn't answer";
@@ -181,7 +183,7 @@ export class MailDesk {
     const saved = this.drafts.get(mail.key);
     this.drafts.delete(mail.key);
     const draft = await saved?.catch(() => undefined) ?? mail.draft;
-    if (draft) await this.route(mail.account).then((route) => this.writer(route)("GMAIL_DELETE_DRAFT", { draft_id: draft })).catch((error) => this.failed("mail.draft.discard", error));
+    if (draft && !mail.draft_files) await this.route(mail.account).then((route) => this.writer(route)("GMAIL_DELETE_DRAFT", { draft_id: draft })).catch((error) => this.failed("mail.draft.discard", error));
   }
 
   private saveDraft(run: MailRun, mail: MailCompose): Promise<string> {
@@ -353,6 +355,13 @@ export class MailDesk {
           if (!(error instanceof ComposioError) || error.status !== 404) throw error;
         });
         return send({ type: "ok", id });
+      }
+      case "mail.upload": {
+        const file = fileOf(message);
+        const { app } = await this.route(message.account);
+        const apps = await this.host.apps();
+        if (!apps) throw new Refusal("Cloud apps aren't available");
+        return send({ type: "mail.upload", id, ...await apps.upload("GMAIL_SEND_EMAIL", { app, ...file }) });
       }
       default:
         throw new Refusal("Mail can't do that yet");

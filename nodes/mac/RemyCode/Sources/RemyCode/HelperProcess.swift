@@ -1,6 +1,6 @@
 import Foundation
 
-enum HelperFailure: Error, Equatable {
+enum HelperFailure: String, Error, Equatable {
     case transport, protocolError, timeout
 }
 
@@ -14,6 +14,12 @@ protocol HelperChannel: AnyObject, Sendable {
     /// Closes its input, then escalates through TERM and KILL for its process
     /// group; true only once the process and its group are gone.
     func terminate() async -> Bool
+    /// The exit status once it has exited, when known.
+    var status: Int32? { get }
+}
+
+extension HelperChannel {
+    var status: Int32? { nil }
 }
 
 /// The helper as a child process in its own process group. Stdout carries
@@ -72,7 +78,8 @@ final class HelperProcess: HelperChannel, @unchecked Sendable {
         while true {
             let count = Foundation.read(handle.fileDescriptor, &bytes, bytes.count)
             if count < 0 && (errno == EAGAIN || errno == EINTR) {
-                usleep(10_000)
+                var ready = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+                _ = poll(&ready, 1, -1)
                 continue
             }
             guard count > 0 else {
@@ -93,6 +100,7 @@ final class HelperProcess: HelperChannel, @unchecked Sendable {
     }
 
     var isolated: Bool { group != nil }
+    var status: Int32? { process.isRunning ? nil : process.terminationStatus }
 
     private var gone: Bool {
         guard !process.isRunning else { return false }
@@ -108,8 +116,21 @@ final class HelperProcess: HelperChannel, @unchecked Sendable {
         #else
         let flags: Int32 = 0
         #endif
-        let sent = data.withUnsafeBytes { Foundation.send(input.fileDescriptor, $0.baseAddress, $0.count, flags) }
-        guard sent == data.count else { throw HelperFailure.transport }
+        let deadline = ContinuousClock.now + .seconds(5)
+        try data.withUnsafeBytes { bytes in
+            var start = 0
+            while start < bytes.count {
+                let sent = Foundation.send(input.fileDescriptor, bytes.baseAddress! + start, bytes.count - start, flags)
+                if sent > 0 {
+                    start += sent
+                } else {
+                    guard sent < 0, errno == EAGAIN || errno == EINTR, ContinuousClock.now < deadline
+                    else { throw HelperFailure.transport }
+                    var ready = pollfd(fd: input.fileDescriptor, events: Int16(POLLOUT), revents: 0)
+                    _ = poll(&ready, 1, 100)
+                }
+            }
+        }
     }
 
     func exited(within limit: Duration) async -> Bool {

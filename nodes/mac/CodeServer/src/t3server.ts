@@ -14,6 +14,7 @@ export interface ServerOptions {
   readonly baseDir: string;
   readonly serverEntry: string | undefined;
   readonly diagnostics: Diagnostics;
+  readonly environment?: NodeJS.ProcessEnv;
 }
 
 export type ExitInfo = { readonly code: number | null; readonly signal: NodeJS.Signals | null };
@@ -138,7 +139,7 @@ export class T3Server {
       {
         cwd: options.baseDir,
         detached: true,
-        env: t3Environment(process.env, codex),
+        env: t3Environment({ ...process.env, ...options.environment }, codex),
         stdio: ["pipe", "pipe", "pipe", "pipe"],
       },
     );
@@ -201,6 +202,11 @@ export class T3Server {
     const { ticket } = (await response.json()) as { ticket?: unknown };
     if (typeof ticket !== "string") throw new Error("T3 returned no socket ticket");
     return ticket;
+  }
+
+  /** Reads one of T3's own pages. */
+  get(path: string, headers: Record<string, string> = {}): Promise<Response> {
+    return fetch(`${this.origin}${path}`, { headers: { ...headers, authorization: `Bearer ${this.accessToken}` } });
   }
 
   /** Stops T3 and anything it left in its process group; true once the child has exited. */

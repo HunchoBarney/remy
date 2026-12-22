@@ -68,6 +68,13 @@ test("deleting a turn or a conversation returns the exchanges to unlearn; a forg
   assert.deepEqual(transcript.page(), { turns: [], more: false });
 });
 
+test("a forget reaches words kept only in an answer's Markdown, such as a link's address", () => {
+  const transcript = new Transcript(memorySql());
+  const answered = transcript.add({ who: "remy", text: "Your profile", markdown: "[Your profile](https://example.com/alice)" });
+  transcript.add({ who: "remy", text: "Your list", markdown: "**Your list**" });
+  assert.deepEqual(transcript.removeMentioning(["Alice"]).turns.map((turn) => turn.id), [answered.id]);
+});
+
 const NOW = Date.UTC(2026, 10, 25, 18);
 const DATA: Record<string, unknown> = {
   GMAIL_FETCH_EMAILS: { messages: [{ messageId: "m1", threadId: "t1", sender: "Priya Shah <priya@example.com>", subject: "Dinner Friday?", preview: { body: "Are we\nstill on?" }, messageTimestamp: new Date(NOW - HOUR).toISOString(),
@@ -266,6 +273,17 @@ test("rank puts due, invites starting soon, people waiting, money, then the rest
     f: ["starts in 2 h", false], g: ["Sat 10 AM", false], h: ["$3,150.00", false], i: ["waiting 20 m", true], j: ["waiting 5 h", true], k: ["no reply 3 d", false],
   });
   assert.ok(arranged.every((entry) => entry.chip!.length <= 24));
+});
+
+test("among people waiting, one held up on him or in a hurry comes before one who asks, and both before one who only says something", () => {
+  const mail = (id: string, title: string, snippet: string, hours: number): FeedItem => ({ id, app: "gmail", kind: "reply", title, snippet, at: NOW - hours * HOUR, from: { name: id, handle: `${id}@example.com`, id: `${id}@example.com` } });
+  const arranged = arrange([
+    mail("photos", "Photos from Tahoe", "Finally uploaded them! The one of you on the sled is my favourite.", 28),
+    mail("contract", "Contract redlines, need your OK", "Legal came back with two changes.", 3),
+    mail("call", "Intro call this week?", "I'm free Tuesday 2 to 4pm. Does either work?", 20),
+    mail("deck", "Re: Q4 deck", "Can you send me the corrected version by 4pm tomorrow?", 1),
+  ], NOW, "America/Los_Angeles");
+  assert.deepEqual(arranged.sort((a, b) => a.rank! - b.rank!).map(({ id }) => id), ["contract", "deck", "call", "photos"]);
 });
 
 test("a sender becomes a name and a handle", () => {

@@ -50,6 +50,8 @@ interface ScanResult {
   read: number;
   found: number;
   incomplete: boolean;
+  /** Incomplete only because there is more than one scan reads, so there is nothing to try again. */
+  capped?: boolean;
   foundBy?: Partial<Record<ScanType, number>>;
 }
 type ScanRecord = MailScanFrame & { generation?: string };
@@ -140,9 +142,9 @@ export class MailConnectScan {
           timer = setTimeout(() => deadline.abort(), Math.max(0, frame.deadline_at - this.now()));
         })]).catch((): ScanResult => ({ read: 0, found: 0, incomplete: true }));
         if (stop.signal.aborted) return;
-        const { read, found, incomplete, foundBy } = result;
+        const { read, found, incomplete, capped, foundBy } = result;
         const settled: MailScanFrame = { ...frame, state: !incomplete ? "done" : read || found ? "partial" : "failed",
-          read, found, ...(found ? { first_offer_at: this.now() } : {}), ...(incomplete ? { retry: true } : {}),
+          read, found, ...(found ? { first_offer_at: this.now() } : {}), ...(incomplete && !capped ? { retry: true } : {}),
           ...(found && foundBy && Object.keys(foundBy).length ? { found_by: foundBy } : {}) };
         await this.storage.put(key(source), generation === undefined ? settled : { ...settled, generation } satisfies ScanRecord);
         if (stop.signal.aborted) return;

@@ -3,8 +3,8 @@ import { type MailCompose, type MailOut, SEND_HOLD_MAX_MS, SEND_HOLD_MS } from "
 import { FRAME_BYTES, jsonBytes } from "./mail-read.ts";
 import type { Sql } from "./memory.ts";
 
-/** A message that couldn't go out near the time he pressed Send isn't sent hours later without him. */
-export const LATE_MS = 10 * 60_000;
+/** A message that couldn't go out within this long of when it was due isn't sent later without him. */
+export const LATE_MS = 3 * 60_000;
 /** How long a sent message stays in the list, without its words, for Home to catch up, and how long its key alone is remembered. */
 const SHOWN_MS = 10 * 60_000;
 const REMEMBERED_MS = 24 * 60 * 60_000;
@@ -92,6 +92,14 @@ export class MailOutbox {
     this.courier.changed();
     this.start(mail.key, due);
     this.courier.wake(due);
+  }
+
+  /** Sends one he already said yes to and waits for the outcome; undefined when its mailbox was removed meanwhile. The same key never sends twice, not even after an unclear answer: that takes a new yes. */
+  async sendNow(mail: MailCompose): Promise<MailOut | undefined> {
+    if (!this.row(mail.key)) this.hold(mail, 0);
+    await this.run();
+    while (this.working.has(mail.key)) await new Promise((resolve) => setTimeout(resolve, 100));
+    return this.items().find((item) => item.key === mail.key);
   }
 
   private start(key: string, due: number): void {

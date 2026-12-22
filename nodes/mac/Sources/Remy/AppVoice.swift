@@ -298,6 +298,25 @@ final class AppVoice {
         """ }
 }
 
+/// When the talk button's microphone closes by itself: counted from his press, and again from each word said or answer
+/// that came. A reconnect, an empty transcript or a request that stays stuck doesn't keep it open.
+struct TalkQuiet {
+    static let nobodySpeaks: TimeInterval = 20
+    /// An answer is on its way; a later one lands in the chat.
+    static let answerComes: TimeInterval = 60
+    private var since: TimeInterval
+
+    init(since: TimeInterval) { self.since = since }
+
+    mutating func said(_ words: String, at now: TimeInterval) {
+        if words.contains(where: { $0.isLetter || $0.isNumber }) { since = now }
+    }
+
+    mutating func answered(at now: TimeInterval) { since = now }
+
+    func over(at now: TimeInterval, waiting: Bool) -> Bool { now - since > (waiting ? Self.answerComes : Self.nobodySpeaks) }
+}
+
 /// What he and Live say to each other with no request, so the chat holds it too. Words a request took, and Live reading
 /// out the brain's answer, are already in the chat and left out.
 struct SpokenExchange {

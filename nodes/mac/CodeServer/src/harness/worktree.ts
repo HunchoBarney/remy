@@ -1,0 +1,193 @@
+import { randomInt } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { Git, copyIndex, zeroSplit } from "./git.ts";
+import { refuse, type Ignores } from "./projects.ts";
+
+const MAX_UNCOMMITTED_BYTES = 500 * 1024 * 1024;
+const LETTERS = "abcdefghijkmnpqrstuvwxyz";
+
+const slug = (text: string, length: number) =>
+  text
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .slice(0, length)
+    .replace(/^-+|-+$/g, "");
+
+const suffix = () => Array.from({ length: 4 }, () => LETTERS[randomInt(LETTERS.length)]).join("");
+
+export interface Place {
+  readonly branch: string;
+  readonly path: string;
+}
+
+/** A branch and folder nobody uses yet. */
+export const choosePlace = async (git: Git, input: { root: string; projectId: string; worktrees: string; title: string }): Promise<Place> => {
+  const name = slug(input.title, 40) || "task";
+  const folder = join(input.worktrees, `${slug(basename(input.root), 24) || "project"}-${input.projectId.slice(-8)}`);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const leaf = `${name}-${suffix()}`;
+    const place = { branch: `remy/${leaf}`, path: join(folder, leaf) };
+    if (!existsSync(place.path) && !(await git.ask(input.root, ["rev-parse", "--verify", "--quiet", `refs/heads/${place.branch}`]))) return place;
+  }
+  return refuse("branchTaken", "Remy couldn't pick a free branch name. Try again.");
+};
+
+/** The commit a task starts from, and the name to show for it. */
+export const resolveBase = async (git: Git, root: string, base: string | undefined): Promise<{ base: string; commit: string }> => {
+  const head = await git.line(root, ["rev-parse", "HEAD"]);
+  if (base === undefined) return { base: (await git.ask(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])) ?? head, commit: head };
+  if (base.startsWith("-") || /[\0\s]/.test(base)) return refuse("unknownBase", "That branch doesn't exist in this project.");
+  for (const ref of [`refs/heads/${base}`, `refs/remotes/${base}`, `refs/remotes/origin/${base}`, `refs/tags/${base}`, ...(/^[0-9a-f]{7,64}$/.test(base) ? [base] : [])]) {
+    const commit = await git.ask(root, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]);
+    if (commit) return { base, commit };
+  }
+  return refuse("unknownBase", "That branch doesn't exist in this project.");
+};
+
+const sizeOf = (path: string) => {
+  try {
+    const stats = lstatSync(path);
+    return stats.isFile() ? stats.size : 0;
+  } catch {
+    return 0;
+  }
+};
+
+/**
+ * The person's uncommitted work as a tree, made through a copy of his index: his folder, index and
+ * stash are only read. Undefined when there is nothing.
+ */
+export const snapshotUncommitted = async (git: Git, root: string, ignores: Ignores, signal?: AbortSignal): Promise<string | undefined> => {
+  const [changed, conflicts] = await Promise.all([
+    git.run(root, [...ignores, "ls-files", "-z", "--modified", "--others", "--exclude-standard"]).then(({ text }) => zeroSplit(text)),
+    git.run(root, ["ls-files", "-z", "--unmerged"]).then(({ text }) => text !== ""),
+  ]);
+  if (conflicts) return refuse("unfinishedMerge", "A merge is unfinished in your folder. Finish it, or start the task without your uncommitted changes.");
+  // Without its program, a file meant to be stored encrypted would be copied readable.
+  const [filtered] = await git.filtered(root, changed);
+  if (filtered !== undefined) {
+    return refuse("uncommittedFiltered", `${filtered} goes through a program this project's settings name, which Remy doesn't run. Commit it, or start the task without your uncommitted changes.`);
+  }
+  let bytes = 0;
+  for (const path of changed) {
+    bytes += sizeOf(join(root, path));
+    if (bytes > MAX_UNCOMMITTED_BYTES) return refuse("uncommittedTooLarge", "Your uncommitted files are over 500 MB. Ignore or commit the large ones, or start the task without them.");
+  }
+  const scratch = mkdtempSync(join(tmpdir(), "remy-index-"));
+  try {
+    const env = await copyIndex(git, root, scratch);
+    const options = { env, timeoutMs: 300_000, ...(signal ? { signal } : {}) };
+    const submodules = await git.submodules(root);
+    await git.run(root, [...ignores, "add", "--all", "--", ".", ...submodules.map((path) => `:(exclude,literal)${path}`)], options);
+    const tree = await git.line(root, ["write-tree"], options);
+    return tree === (await git.line(root, ["rev-parse", "HEAD^{tree}"])) ? undefined : tree;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+};
+
+/** Puts a snapshot into a fresh worktree as uncommitted changes. */
+export const applyUncommitted = async (git: Git, path: string, tree: string, signal?: AbortSignal) => {
+  await git.run(path, ["read-tree", "-m", "-u", "HEAD", tree], { timeoutMs: 300_000, ...(signal ? { signal } : {}) });
+  await git.run(path, ["read-tree", "HEAD"]);
+  await git.run(path, ["update-index", "-q", "--refresh"], { allow: [1] });
+};
+
+const notReady = (names: readonly string[]) =>
+  names.length === 0 ? undefined : `${names.length === 1 ? "The submodule" : "The submodules"} ${names.join(", ")} couldn't be copied and ${names.length === 1 ? "is" : "are"} empty.`;
+
+/** Fills submodules from the copies already in the person's repository, so nothing is downloaded. */
+const fillSubmodules = async (git: Git, commonDir: string, path: string, signal?: AbortSignal): Promise<string | undefined> => {
+  const listed = await git.run(path, ["config", "--file", ".gitmodules", "--null", "--get-regexp", "^submodule\\..*\\.path$"], { allow: [1, 128] });
+  const missing: string[] = [];
+  for (const record of zeroSplit(listed.text)) {
+    const [key = "", folder = ""] = record.split("\n");
+    const name = key.slice("submodule.".length, -".path".length);
+    const source = join(commonDir, "modules", name);
+    if (name.split("/").includes("..") || !existsSync(source)) {
+      missing.push(folder);
+      continue;
+    }
+    try {
+      await git.guard(source);
+      await git.run(
+        path,
+        ["-c", "protocol.file.allow=always", "-c", `submodule.${name}.url=${source}`, "-c", `submodule.${name}.active=true`, "submodule", "update", "--init", "--checkout", "--", folder],
+        { timeoutMs: 600_000, ...(signal ? { signal } : {}) },
+      );
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      missing.push(folder);
+    }
+  }
+  return notReady(missing);
+};
+
+/** Creates the branch and its worktree. The answer is one sentence when something is incomplete. */
+export const createWorktree = async (
+  git: Git,
+  input: Place & { root: string; commonDir: string; commit: string; lfs: boolean; signal?: AbortSignal },
+): Promise<string | undefined> => {
+  const signal = input.signal ? { signal: input.signal } : {};
+  mkdirSync(dirname(input.path), { recursive: true, mode: 0o700 });
+  await git.run(input.root, ["worktree", "add", "--quiet", "--no-checkout", "--no-track", "-b", input.branch, "--", input.path, input.commit], { timeoutMs: 600_000, ...signal });
+  return fill(git, input);
+};
+
+/** Puts the files into a new worktree, with large files and submodules from what is already on this Mac. */
+const fill = async (git: Git, input: { path: string; commonDir: string; lfs: boolean; signal?: AbortSignal }): Promise<string | undefined> => {
+  const signal = input.signal ? { signal: input.signal } : {};
+  // Settings can depend on the branch or folder, so only the new folder says what a checkout would run.
+  await git.guard(input.path);
+  await git.run(input.path, ["reset", "--quiet", "--hard"], { timeoutMs: 600_000, ...signal });
+  const notes: string[] = [];
+  if (input.lfs) {
+    await git.run(input.path, ["lfs", "checkout"], { allow: [1, 2], timeoutMs: 600_000, ...signal });
+    const files = await git.run(input.path, ["lfs", "ls-files"], { allow: [1, 2], ...signal });
+    const absent = files.text.split("\n").filter((line) => /^[0-9a-f]+ - /.test(line)).length;
+    if (absent > 0) notes.push(`${absent} large ${absent === 1 ? "file isn't" : "files aren't"} on this Mac yet, so the task sees small placeholders. Run git lfs pull in your folder to get them.`);
+  }
+  const submodules = existsSync(join(input.path, ".gitmodules")) ? await fillSubmodules(git, input.commonDir, input.path, input.signal) : undefined;
+  if (submodules) notes.push(submodules);
+  return notes.length > 0 ? notes.join(" ") : undefined;
+};
+
+/** Removes a task's folder, and its branch when every commit on it is also somewhere else. The caller has looked for changes: Git's own look would go inside submodules. */
+export const removeWorktree = async (git: Git, task: Place & { root: string; commonDir: string }, unmerged: number): Promise<boolean> => {
+  const shared = ["--git-dir", task.commonDir];
+  if (existsSync(task.path)) await git.run(task.commonDir, [...shared, "worktree", "remove", "--force", "--", task.path], { timeoutMs: 600_000 });
+  await git.run(task.commonDir, [...shared, "worktree", "prune"], { allow: [1, 128] });
+  if (unmerged > 0) return false;
+  return (await git.run(task.commonDir, [...shared, "branch", "--quiet", "-D", "--", task.branch], { allow: [1] })).exitCode === 0;
+};
+
+/** Puts back a task's folder from its branch, or from the commit the branch was on. */
+export const restoreWorktree = async (git: Git, task: Place & { root: string; commonDir: string; lfs: boolean }, tip: string): Promise<string | undefined> => {
+  const shared = ["--git-dir", task.commonDir];
+  await git.run(task.commonDir, [...shared, "worktree", "prune"], { allow: [1, 128] });
+  if (!(await git.ask(task.commonDir, [...shared, "rev-parse", "--verify", "--quiet", `refs/heads/${task.branch}`]))) {
+    if (!(await git.ask(task.commonDir, [...shared, "rev-parse", "--verify", "--quiet", `${tip}^{commit}`]))) {
+      return refuse("branchGone", "This task's branch was deleted and its last commit is gone too.");
+    }
+    await git.run(task.commonDir, [...shared, "branch", "--no-track", "--", task.branch, tip]);
+  }
+  const used = (await git.run(task.commonDir, [...shared, "worktree", "list", "--porcelain"])).text.split("\n").includes(`branch refs/heads/${task.branch}`);
+  if (used) return refuse("branchInUse", "This task's branch is open in another folder. Switch that folder to another branch first.");
+  mkdirSync(dirname(task.path), { recursive: true, mode: 0o700 });
+  await git.run(task.commonDir, [...shared, "worktree", "add", "--quiet", "--no-checkout", "--", task.path, task.branch], { timeoutMs: 600_000 });
+  return fill(git, task);
+};
+
+/** Undoes a worktree nothing ever ran in: it holds only copies of what the person's repository has. */
+export const undoWorktree = async (git: Git, input: Place & { root: string; commit: string }) => {
+  if (existsSync(input.path)) {
+    await git.run(input.root, ["worktree", "remove", "--force", "--force", "--", input.path], { allow: [128], timeoutMs: 300_000 });
+    rmSync(input.path, { recursive: true, force: true });
+  }
+  await git.run(input.root, ["worktree", "prune"], { allow: [1, 128] });
+  await git.run(input.root, ["update-ref", "-d", `refs/heads/${input.branch}`, input.commit], { allow: [1, 128] });
+};

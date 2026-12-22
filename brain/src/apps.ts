@@ -137,6 +137,9 @@ export interface ActivityItem {
   existing?: true;
   /** A link to the exact result, never an app's home page. */
   proof?: { label: string; url: string };
+  /** The agent that did it on the shared core, and the thread it did it in. */
+  agent?: string;
+  thread?: string;
 }
 
 /** Where an app's answer links to the thing it made or changed. */
@@ -220,13 +223,28 @@ async function failure(reply: Response): Promise<string> {
 }
 
 /**
- * A Composio refusal. The model hears all of it; the log gets Composio's
+ * Whether a 401 or 403 is about Remy's key. Composio answers those only for the project key everywhere but /execute,
+ * where an app's own refusal can come back the same way, so there its words decide.
+ */
+const keyRefused = (status: number, path: string, detail: string) =>
+  (status === 401 || status === 403) && (path !== "/execute" || /\bapi[ _-]?key\b|no authentication provided/i.test(detail));
+
+/** What an action's result says when Composio refused Remy itself, before anything reached the app. */
+export const REMY_REFUSED = "Remy's app service refused Remy.";
+
+/**
+ * A Composio refusal. The model hears all of it, except about Remy's key, which Composio quotes in part; the log gets Composio's
  * words only where they can't repeat what the person asked, an app's name as
  * they said it, or a tool's arguments, such as an email body.
  */
 export class ComposioError extends Error {
+  /** Composio refused Remy's own project key, not one of the person's accounts, so reconnecting an app can't help. */
+  readonly refusedRemy: boolean;
+
   constructor(readonly status: number, readonly path: string, detail: string) {
-    super(`Composio answered ${status} to ${path}: ${detail}`);
+    const refusedRemy = keyRefused(status, path, detail);
+    super(refusedRemy ? `Composio answered ${status} to ${path}: it refused Remy's own key` : `Composio answered ${status} to ${path}: ${detail}`);
+    this.refusedRemy = refusedRemy;
   }
 
   get summary(): string {
@@ -319,6 +337,7 @@ function checkWriteResult(tool: string, args: Record<string, unknown>, reply: Ex
 /** An approved action's result; one whose outcome is unknown is `unsure`, so nobody takes it for a failure and runs it again. */
 export function settle(ran: Promise<{ ok: boolean; text: string; data?: unknown }>): Promise<{ ok: boolean; text: string; data?: unknown; unsure?: boolean }> {
   return ran.catch((error) => {
+    if (error instanceof ComposioError && error.refusedRemy) return { ok: false, text: REMY_REFUSED };
     if (!unknownOutcome(error)) return { ok: false, text: error instanceof Error ? error.message : String(error) };
     console.error(JSON.stringify({ event: "action_unsure", error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
     return { ok: false, unsure: true, text: "The app didn't say whether it went through." };
@@ -493,6 +512,15 @@ export class ComposioApps implements Apps {
     private readonly timeout = COMPOSIO_TIMEOUT_MS,
   ) {}
 
+  /** Where one file for `tool` goes: the address takes the bytes once, and `key` then names the file in that tool's arguments. */
+  async upload(tool: string, file: { app: string; name: string; mime: string; md5: string }): Promise<{ key: string; url: string; headers?: Record<string, string> }> {
+    const reply = await this.request("POST", "/files/upload/request", { toolkit_slug: file.app, tool_slug: tool, filename: file.name, mimetype: file.mime, md5: file.md5 });
+    if (!reply.ok) throw new ComposioError(reply.status, "/files/upload/request", await failure(reply));
+    const made = (await reply.json()) as { key?: string; new_presigned_url?: string; metadata?: { storage_backend?: string } };
+    if (!made.key || !URL.canParse(made.new_presigned_url ?? "") || new URL(made.new_presigned_url!).protocol !== "https:") throw new Error("Composio gave nowhere to put the file");
+    return { key: made.key, url: made.new_presigned_url!, ...(made.metadata?.storage_backend === "azure_blob_storage" ? { headers: { "x-ms-blob-type": "BlockBlob" } } : {}) };
+  }
+
   /** Every call to Composio, abandoned with a TimeoutError once `timeout` passes, so a hung read can't hold up the home. */
   private request(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
     if (signal?.aborted) return Promise.reject(stoppedBeforeDispatch());
@@ -504,6 +532,13 @@ export class ComposioApps implements Apps {
     });
   }
 
+  /** Composio's refusal as an error. One about Remy's own key is Remy's fault and is logged as that, wherever it came up. */
+  private refused(status: number, path: string, detail: string): ComposioError {
+    const error = new ComposioError(status, path, detail);
+    if (error.refusedRemy) console.error(JSON.stringify({ event: "app_service_refused_remy", fault: "remy", status, path }));
+    return error;
+  }
+
   /**
    * The toolkit Composio's catalog has for `name`: an exact slug or name match, or the only search hit.
    * Several loose hits come back as their names, since Composio doesn't rank them and a wrong guess would open another app's sign-in.
@@ -511,7 +546,7 @@ export class ComposioApps implements Apps {
   private async toolkit(name: string, signal?: AbortSignal, exactSlug = false): Promise<{ slug: string; name: string; no_auth?: boolean; composio_managed_auth_schemes?: string[] } | string[]> {
     if (exactSlug && !connectorSlug(name)) return [];
     const reply = await this.request("GET", `/toolkits?search=${encodeURIComponent(name)}&limit=20`, undefined, signal);
-    if (!reply.ok) throw new ComposioError(reply.status, "/toolkits", await failure(reply));
+    if (!reply.ok) throw this.refused(reply.status, "/toolkits", await failure(reply));
     const { items = [] } = (await reply.json()) as { items?: { slug: string; name: string; no_auth?: boolean; composio_managed_auth_schemes?: string[] }[] };
     if (exactSlug) return items.find((item) => item.slug === name) ?? [];
     return items.find((item) => plain(item.slug) === plain(name) || plain(item.name) === plain(name)) ?? (items.length === 1 ? items[0] : items.slice(0, 5).map((item) => item.name));
@@ -520,14 +555,15 @@ export class ComposioApps implements Apps {
   /** Makes the project's Composio-managed auth config for `app` unless it has one, so no toolkit needs a dashboard step. */
   private async ensureAuthConfig(app: string, signal?: AbortSignal): Promise<void> {
     const listed = await this.request("GET", `/auth_configs?toolkit_slug=${app}&is_composio_managed=true&limit=50`, undefined, signal);
-    if (!listed.ok) throw new ComposioError(listed.status, "/auth_configs", await failure(listed));
+    if (!listed.ok) throw this.refused(listed.status, "/auth_configs", await failure(listed));
     const { items = [] } = (await listed.json()) as { items?: { status?: string; toolkit?: { slug?: string } }[] };
     if (items.some((item) => item.toolkit?.slug === app && item.status !== "DISABLED")) return;
     const made = await this.request("POST", "/auth_configs", { toolkit: { slug: app }, auth_config: { type: "use_composio_managed_auth" } }, signal);
     if (!made.ok) {
       const error = await failure(made);
-      console.error(JSON.stringify({ event: "composio_auth_config_failed", app, status: made.status, error }));
-      throw new ComposioError(made.status, "/auth_configs", error);
+      const refused = this.refused(made.status, "/auth_configs", error);
+      if (!refused.refusedRemy) console.error(JSON.stringify({ event: "composio_auth_config_failed", app, status: made.status, error }));
+      throw refused;
     }
   }
 
@@ -548,7 +584,7 @@ export class ComposioApps implements Apps {
       instant: false,
       ...(account ? { connected_accounts: { [account.app]: [account.id] } } : {}),
     }, signal);
-    if (!reply.ok) throw new ComposioError(reply.status, "/tool_router/session", await failure(reply));
+    if (!reply.ok) throw this.refused(reply.status, "/tool_router/session", await failure(reply));
     const { session_id } = (await reply.json()) as { session_id: string };
     return session_id;
   }
@@ -596,7 +632,7 @@ export class ComposioApps implements Apps {
         else await this.store.put(undefined);
         continue;
       }
-      if (!reply.ok) throw new ComposioError(reply.status, path, await failure(reply));
+      if (!reply.ok) throw this.refused(reply.status, path, await failure(reply));
       return (await reply.json().catch(() => {
         signal?.throwIfAborted();
         if (method === "POST" && (path === "/execute" || path === "/link")) {
@@ -636,7 +672,7 @@ export class ComposioApps implements Apps {
     callback.searchParams.set("attempt", attempt);
     const path = "/connected_accounts/link";
     const reply = await this.request("POST", path, { auth_config_id: config, user_id: this.user, callback_url: callback.toString() });
-    if (!reply.ok) throw new ComposioError(reply.status, path, "Outlook sign-in link was refused.");
+    if (!reply.ok) throw this.refused(reply.status, path, "Outlook sign-in link was refused.");
     const { redirect_url, connected_account_id } = await reply.json() as { redirect_url?: string; connected_account_id?: string };
     if (!redirect_url || !/^https:\/\//.test(redirect_url) || !connected_account_id) throw new TypeError("Outlook sign-in link was incomplete.");
     return { url: redirect_url, account: connected_account_id };
@@ -686,7 +722,7 @@ export class ComposioApps implements Apps {
     for (let page = 0; page < ACCOUNT_PAGES; page++) {
       const query = new URLSearchParams({ user_ids: this.user, limit: "100", ...(cursor ? { cursor } : {}) });
       const listed = await this.request("GET", `/connected_accounts?${query}`, undefined, signal);
-      if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", "Couldn't read the home's app connections.");
+      if (!listed.ok) throw this.refused(listed.status, "/connected_accounts", "Couldn't read the home's app connections.");
       const { items, next_cursor, total_items, total_pages } = (await listed.json()) as {
         items?: ConnectedRow[]; next_cursor?: unknown; total_items?: number; total_pages?: number;
       };
@@ -734,7 +770,7 @@ export class ComposioApps implements Apps {
   private async accountLookup({ app, id }: AccountRoute, signal?: AbortSignal): Promise<ConnectedRow[]> {
     const query = new URLSearchParams({ user_ids: this.user, toolkit_slugs: app, connected_account_ids: id });
     const reply = await this.request("GET", `/connected_accounts?${query}`, undefined, signal);
-    if (!reply.ok) throw new ComposioError(reply.status, "/connected_accounts", "Couldn't verify the app connection.");
+    if (!reply.ok) throw this.refused(reply.status, "/connected_accounts", "Couldn't verify the app connection.");
     const { items } = await reply.json() as { items?: ConnectedRow[] };
     if (!Array.isArray(items)) throw new ComposioError(502, "/connected_accounts", "The app connections were unreadable.");
     return items.filter((row) => row?.id === id);
@@ -894,7 +930,7 @@ export class ComposioApps implements Apps {
   /** Deletes every Composio account this home has for `slug`. */
   async disconnect(slug: string, audit = connectorRemoval("home.apps.disconnect")): Promise<void> {
     const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&toolkit_slugs=${encodeURIComponent(slug)}&limit=100`);
-    if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", "Could not read app connections for removal.");
+    if (!listed.ok) throw this.refused(listed.status, "/connected_accounts", "Could not read app connections for removal.");
     const { items = [] } = (await listed.json()) as { items?: { id: string; toolkit?: { slug?: string } }[] };
     for (const item of items.filter((account) => account.toolkit?.slug === slug)) {
       await this.deleteConnection(item, audit);
@@ -911,7 +947,7 @@ export class ComposioApps implements Apps {
     const isolated = this.user.startsWith(OUTLOOK_MAIL_USER_PREFIX);
     for (;;) {
       const listed = await this.request("GET", `/connected_accounts?user_ids=${encodeURIComponent(this.user)}&limit=100`);
-      if (!listed.ok) throw new ComposioError(listed.status, "/connected_accounts", "Could not read app connections for removal.");
+      if (!listed.ok) throw this.refused(listed.status, "/connected_accounts", "Could not read app connections for removal.");
       const { items } = (await listed.json()) as { items?: { id: string; user_id?: string; toolkit?: { slug?: string } }[] };
       if (isolated && (!Array.isArray(items) || items.some((item) => !item || item.user_id !== this.user
         || typeof item.id !== "string" || !item.id || item.toolkit?.slug !== "outlook"))) {
@@ -936,7 +972,7 @@ export class ComposioApps implements Apps {
     });
     const outcome = reply.ok ? "deleted" : reply.status === 404 ? "not_found" : "failed";
     console.log(JSON.stringify({ ...entry, outcome, status: reply.status }));
-    if (outcome === "failed") throw new ComposioError(reply.status, "/connected_accounts", "Could not remove the app connection.");
+    if (outcome === "failed") throw this.refused(reply.status, "/connected_accounts", "Could not remove the app connection.");
   }
 
   /** Runs `tool` for the home's own reads (the Home feed) and returns its data; a failure throws without the app's words. */
@@ -984,7 +1020,7 @@ export class ComposioApps implements Apps {
     if (EXCLUDED.test(tool) || !/^[A-Z0-9_]+$/.test(tool)) return undefined;
     const reply = await this.request("GET", `/tools/${tool}`);
     if (reply.status === 404) return undefined;
-    if (!reply.ok) throw new ComposioError(reply.status, "/tools", await failure(reply));
+    if (!reply.ok) throw this.refused(reply.status, "/tools", await failure(reply));
     const { toolkit } = (await reply.json()) as { toolkit?: { slug?: string; name?: string } };
     const slug = toolkit?.slug ?? tool.split("_")[0].toLowerCase();
     if (slug.toLowerCase() === "whoop") return undefined;
@@ -1001,7 +1037,10 @@ export class ComposioApps implements Apps {
     if (action.account) {
       const { app, id } = action.account;
       if (!action.tool.startsWith(app.toUpperCase() + "_")
-          || !(await this.activeAccounts().catch(() => [])).some((active) => active.app === app && active.id === id)) {
+          || !(await this.activeAccounts().catch((error) => {
+            if (error instanceof ComposioError && error.refusedRemy) throw error;
+            return [];
+          })).some((active) => active.app === app && active.id === id)) {
         return { ok: false, text: "The account this action was prepared for is no longer available." };
       }
     }
