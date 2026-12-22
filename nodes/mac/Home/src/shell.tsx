@@ -235,7 +235,8 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   useEffect(() => {
     const lookup = (event: Event) => {
       event.preventDefault()
-      setMemoryTarget({ tab: "notes", id: "", query: (event as CustomEvent<string>).detail })
+      const { detail } = event as CustomEvent<string | { id: string } | { fact: string }>
+      setMemoryTarget(typeof detail === "string" ? { tab: "notes", id: "", query: detail } : "fact" in detail ? { id: detail.fact } : { tab: "notes", id: detail.id })
       setView("memory")
     }
     window.addEventListener("remy:find-note", lookup)

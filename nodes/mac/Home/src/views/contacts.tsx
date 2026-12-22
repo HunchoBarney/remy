@@ -1,142 +1,240 @@
-import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
-import { BookUser, CalendarDays, GitPullRequest, Mail, MessageCircle, Pin, RotateCw, Search, X } from "lucide-react"
-import { PersonAvatar } from "@/components/person"
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react"
+import { BookUser, RotateCw, Search, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { ContactList, type ListItem } from "@/components/contact-list"
+import { ContactPage } from "@/components/contact-person"
 import { useDirectory } from "@/components/contact-search"
+import { ContactSidebar, groupsOf, inScope, ScopeMenu, type Scope } from "@/components/contact-sidebar"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
-import { findContacts, type Contact } from "@/lib/contacts"
-import { openDetail } from "@/lib/detail"
-import { dayLabel, clock } from "@/lib/format"
-import { cn } from "@/lib/utils"
+import { Skeleton } from "@/components/ui/skeleton"
+import { sourcesOf } from "@/bridge/contact-sources"
+import { mark } from "@/bridge/contacts"
+import { openContactsSettings } from "@/lib/call"
+import { clock as currentTime } from "@/lib/clock"
+import { mailFinder } from "@/lib/contact-mail"
+import { findContacts, fold, type Contact } from "@/lib/contacts"
+import { letterOf, peopleIn, type People } from "@/lib/person"
+import { dayLabel } from "@/lib/format"
 import { useClient, useRemyState } from "@/state"
 
 export { ContactSearch } from "@/components/contact-search"
 
-function ContactDetail({ person, pinned, more }: { person: Contact; pinned: boolean; more?: ReactNode }) {
-  const { contacts } = useClient()
-  const { feed, apps } = useRemyState()
-  const sources = new Map(apps.map(app => [app.slug, app.name]))
-  const recent = new Map(feed.map(item => [item.id, item]))
-  const fields = [
-    ...person.emails.map(value => ["Email", value]),
-    ...person.phones.map(value => ["Phone", value]),
-    ...[...new Map(person.work.filter(row => !["gmail", "outlook", "googlecalendar"].includes(row.app))
-      .map(row => [row.app, row.handle]))].map(([app, value]) => [sources.get(app) ?? app, value]),
-  ]
-  const from = [...new Set([...(person.mac ? ["Mac Contacts"] : []), ...person.work.map(row => sources.get(row.app) ?? row.app)])]
+const DAY = 86_400_000
+const PAGE = 10
+/** Fewer people than this fit on a screen or two, where letters would only spread them out. */
+const LETTERS = 40
+
+/** The list under its headings: letters by name, or how long ago for the ones in order of when they last spoke. */
+function listed(people: People, scope: Scope, query: string, pinned: Set<Contact>): ListItem[] {
+  if (query.trim()) return findContacts(people.all, query).map(person => ({ person }))
+  const app = scope.startsWith("app:") && scope !== "app:mac" ? scope.slice(4) : undefined
+  const items: ListItem[] = []
+  let head = ""
+  const under = (next: string, item: ListItem) => {
+    if (next !== head) items.push({ head: next })
+    head = next
+    items.push(item)
+  }
+  if (scope === "recent" || app) {
+    const today = new Date(currentTime()).setHours(0, 0, 0, 0)
+    const rows = (app ? people.all : people.recent).flatMap(person => {
+      const last = app ? person.work.find(row => row.app === app) : person.last
+      return last ? [{ person, last }] : []
+    })
+    if (app) rows.sort((a, b) => b.last.at - a.last.at)
+    for (const { person, last } of rows) {
+      const day = dayLabel(last.at)
+      under(last.at >= today + DAY ? "Coming up" : day === "Today" || day === "Yesterday" ? day : last.at > today - 7 * DAY ? "This week" : "Earlier", { person, note: last.title || person.subtitle, at: last.at })
+    }
+    return items
+  }
+  const rows = people.byName.filter(person => inScope(scope, person, one => pinned.has(one)))
+  if (scope !== "all" && scope !== "app:mac") return rows.map(person => ({ person }))
+  const pins = rows.filter(person => pinned.has(person))
+  for (const person of pins) under("Pinned", { person })
+  for (const person of rows) if (!pinned.has(person)) under(rows.length > LETTERS ? letterOf(person) : pins.length ? "Everyone" : "", { person })
+  return items
+}
+
+function Notice({ data, waiting }: { data: ReturnType<typeof useDirectory>; waiting: boolean }) {
+  const client = useClient()
+  const { connection, paused, errors, partial } = useRemyState()
+  const { status, contacts, mac, work } = data
+  const apps = connection === "offline" || paused ? "Connected apps offline" : errors["load-feed"] || errors["load-apps"] || (work === null && !waiting) ? "App contacts unavailable" : partial.length ? "Some apps unavailable" : ""
+  const text = status === "denied" ? "Contacts is off" : status === "unavailable" ? "Couldn’t read Mac Contacts" : status === "ready" && !mac.length ? "No Mac contacts" : ""
   return (
-    <section aria-label="Contact details" tabIndex={0} className="min-h-0 overflow-y-auto px-2 pt-1 pb-6 outline-offset-[-2px]">
-      <div className="flex items-center gap-4">
-        <PersonAvatar person={person} className="size-14 @[680px]/contacts:size-20 [&_[data-slot=avatar-fallback]]:text-lg" />
-        <div className="min-w-0 flex-1 wrap-anywhere">
-          <h2 dir="auto" className="text-xl leading-tight font-semibold tracking-tight @[680px]/contacts:text-2xl">{person.name}</h2>
-          {person.organization && person.organization !== person.name && <p dir="auto" className="mt-1 text-muted-foreground">{person.organization}</p>}
-          <p className="mt-1 text-meta text-muted-foreground">{from.join(" · ")}</p>
-        </div>
-        <Button variant="ghost" size="icon" title={pinned ? "Unpin contact" : "Pin for this window"} aria-label={pinned ? "Unpin contact" : "Pin contact"} aria-pressed={pinned} onClick={() => contacts.pin(person.id)}>
-          <Pin className={pinned ? "fill-current" : undefined} />
+    <div aria-live="polite" className="shrink-0 text-small text-muted-foreground empty:hidden">
+      {(status === "off" || status === "unavailable" || (status === "reading" && !mac.length)) && (
+        <Button variant="pill" size="sm" className="my-1 w-full rounded-full" disabled={status === "reading"} onClick={() => contacts.readMac()}>
+          <BookUser />{status === "reading" ? "Reading contacts…" : "Show Mac Contacts"}
         </Button>
-      </div>
-      <div className={cn(more && "@[1000px]/contacts:grid @[1000px]/contacts:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] @[1000px]/contacts:gap-x-10")}>
-      <div>
-      <dl className="mt-5 divide-y divide-border/60">
-        {fields.map(([label, value]) => (
-          <div key={`${label}:${value}`} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 py-3">
-            <dt className="text-meta text-muted-foreground">{label}</dt>
-            <dd dir="auto" className="min-w-0 wrap-anywhere select-text">{value}</dd>
-          </div>
-        ))}
-      </dl>
-      {person.work.length > 0 && (
-        <>
-          <h3 className="mt-6 text-meta font-medium text-muted-foreground">Recent</h3>
-          <ul>
-            {person.work.map(row => {
-              const item = recent.get(row.id)
-              const snippet = item?.at === row.at && item.app === row.app ? item.snippet : null
-              const Icon = row.app === "googlecalendar" ? CalendarDays : row.app === "slack" ? MessageCircle : row.app === "github" ? GitPullRequest : Mail
-              return (
-                <li key={row.id} className="flex items-start gap-3 py-3">
-                  <Icon aria-hidden className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
-                  <div className="min-w-0 wrap-anywhere select-text">
-                    {item ? <button onClick={() => openDetail({ kind: "feed", id: row.id })} dir="auto" className="rounded text-left font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">{row.title || "(No subject)"}</button> : <p dir="auto" className="font-medium">{row.title || "(No subject)"}</p>}
-                    {snippet && snippet !== row.title && <p dir="auto" className="mt-0.5 text-muted-foreground">{snippet}</p>}
-                    <p className="mt-1 text-meta text-muted-foreground">{sources.get(row.app)} · {dayLabel(row.at)}, {clock(row.at)}</p>
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
-        </>
       )}
-      </div>
-      {more}
+      {text && <p className="flex min-h-6 items-center gap-1 px-2.5">{text}{status === "denied" && <Button size="xs" variant="ghost" className="ml-auto rounded-full text-foreground" onClick={() => openContactsSettings(client)}>System Settings</Button>}</p>}
+      {apps && <p className="flex min-h-6 items-center px-2.5">{apps}</p>}
+    </div>
+  )
+}
+
+function Nobody({ data }: { data: ReturnType<typeof useDirectory> }) {
+  const client = useClient()
+  const { connection, apps, connectingApps } = useRemyState()
+  const { status, contacts } = data
+  const phase = connectingApps.gmail?.phase
+  const gmail = apps.some(app => app.slug === "gmail" && app.status === "connected")
+  return (
+    <section aria-label="Contact directory" className="col-span-2 grid min-h-0 place-items-center pb-[12vh]">
+      <div role="status" className="flex max-w-80 flex-col items-center text-center">
+        <BookUser aria-hidden className="size-8 text-muted-foreground" strokeWidth={1.5} />
+        <h2 className="mt-3 text-lead font-semibold">{connection === "online" ? "No contacts yet" : "Connected apps offline"}</h2>
+        {status !== "off" && status !== "reading" && <p className="mt-1 text-body text-muted-foreground">{status === "denied" ? "Contacts access is off" : status === "unavailable" ? "Couldn’t read Mac Contacts" : "No Mac contacts"}</p>}
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
+          {status === "denied" ? <Button className="rounded-full px-3.5" onClick={() => openContactsSettings(client)}>Open System Settings</Button>
+            : status !== "ready" && <Button className="rounded-full px-3.5" disabled={status === "reading"} onClick={() => contacts.readMac()}>Show Mac Contacts</Button>}
+          {!gmail && connection === "online" && <Button variant="pill" className="rounded-full px-3.5" disabled={phase === "opening" || phase === "browser"} onClick={() => client.connectApp("gmail")}>Connect Gmail</Button>}
+        </div>
       </div>
     </section>
   )
 }
 
-const pageSize = 80
+const Rows = ({ count }: { count: number }) => (
+  <div aria-hidden className="animate-in space-y-3 px-2.5 pt-3 duration-200 fill-mode-backwards fade-in-0 delay-150">
+    {Array.from({ length: count }, (_, i) => <div key={i} className="flex items-center gap-2.5"><Skeleton className="size-8 rounded-full" /><Skeleton className="h-3.5 rounded-full" style={{ width: `${40 + (i * 17) % 35}%` }} /></div>)}
+  </div>
+)
 
-function Directory({ initialId, more }: { initialId?: string; more?: (person: Contact) => ReactNode }) {
-  const { people, contacts, pinned, status, work, mac } = useDirectory()
-  const { connection, paused, errors, partial, loaded } = useRemyState()
-  const [selected, select] = useState(initialId)
-  const [query, setQuery] = useState("")
-  const [limit, setLimit] = useState(pageSize)
-  const results = useMemo(() => findContacts(people, query), [people, query])
-  const ordered = useMemo(() => {
-    const pins = new Set(pinned)
-    return [...results.filter(p => pins.has(p.id)), ...results.filter(p => !pins.has(p.id))]
-  }, [results, pinned])
-  const chosen = ordered.find(p => p.id === selected) ?? ordered[0]
-  const shown = ordered.slice(0, limit)
-  if (chosen && !shown.includes(chosen)) shown.unshift(chosen)
-  const failure = errors["load-feed"] || errors["load-apps"] || work === null
-  const note = connection === "offline" || paused ? "Connected apps offline" : failure ? "App contacts unavailable"
-    : !loaded.apps || !work ? "Loading app contacts…" : partial.length ? "Some apps unavailable" : ""
-  const group = (p: Contact) => pinned.includes(p.id) ? "Pinned" : p.work.length ? "Recent" : "Mac Contacts"
-  const input = (value: string) => { setQuery(value); setLimit(pageSize) }
+function Directory({ focusId, more }: { focusId?: string; more?: (person: Contact) => ReactNode }) {
+  const client = useClient()
+  const data = useDirectory()
+  const { contacts, pinned: marks, status, work, mac, photos } = data
+  const people = peopleIn(data.people)
+  const { place } = contacts
+  const { apps, settings, connection, paused, errors, loaded, features } = useRemyState()
+  const box = useRef<HTMLDivElement>(null)
+  const search = useRef<HTMLInputElement>(null)
+
+  const waiting = work === undefined && connection !== "offline" && !paused && !errors["load-feed"]
+  const best: Scope = people.recent.length || (waiting && !mac.length) ? "recent" : "all"
+  const [picked, setPicked] = useState<Scope | undefined>(focusId ? undefined : place.scope)
+  const [seen, setSeen] = useState<Scope>()
+  if (!picked && !seen && people.all.length > 0) setSeen(best)
+  const [query, setQuery] = useState(focusId ? "" : place.query)
+  const [selected, setSelected] = useState(focusId ?? place.id)
+  const [hit, setHit] = useState<string>()
+
+  const pinned = useMemo(() => {
+    const set = new Set(marks)
+    return new Set(set.size ? people.all.filter(person => person.ids.some(id => set.has(mark(id)))) : [])
+  }, [people, marks])
+  const groups = useMemo(() => groupsOf(people.all, pinned.size, people.recent.length, apps), [people, pinned, apps])
+  const wanted = picked ?? seen ?? best
+  const known = [...groups.main, ...groups.companies, ...groups.sources].some(group => group.scope === wanted) ? wanted : best
+  const sought = !query && selected ? people.byId.get(selected) : undefined
+  const outside = Boolean(focusId && !picked && sought && !inScope(known, sought, one => pinned.has(one)))
+  const scope: Scope = outside ? "all" : known
+  const items = useMemo(() => listed(people, scope, query, pinned), [people, scope, query, pinned])
+  const rows = useMemo(() => items.flatMap(item => item.person ?? []), [items])
+  const chosen = useMemo(() => {
+    const person = people.byId.get((query ? hit : selected) ?? "")
+    return person && rows.includes(person) ? person : rows[0]
+  }, [people, rows, query, hit, selected])
+  const shown = useDeferredValue(chosen)
+
+  const go = (next: Scope) => {
+    setPicked(next)
+    setQuery("")
+    Object.assign(place, { scope: next, query: "", list: 0 })
+    box.current?.querySelector("[data-contact-list]")?.scrollTo(0, 0)
+  }
+  const type = (value: string) => {
+    setQuery(value)
+    setHit(undefined)
+    place.query = value
+    if (!value && hit) place.list = undefined
+    if (value) box.current?.querySelector("[data-contact-list]")?.scrollTo(0, 0)
+  }
+  const choose = (person: Contact) => {
+    setSelected(person.id)
+    setHit(person.id)
+    place.id = person.id
+  }
+  const openPerson = (id: string) => {
+    const person = people.byId.get(id)
+    if (!person) return
+    if (query || !rows.includes(person)) go("all")
+    choose(person)
+  }
+  const openPage = () => box.current?.querySelector<HTMLElement>("[aria-label='Contact details']")?.focus()
+
+  const macAllowed = settings?.contacts
+  useEffect(() => { contacts.openMac(macAllowed) }, [contacts, macAllowed])
+  useEffect(() => {
+    if (status !== "denied") return
+    const again = () => contacts.readMac(false)
+    window.addEventListener("focus", again)
+    return () => window.removeEventListener("focus", again)
+  }, [contacts, status])
+  const online = connection === "online"
+  const calendars = apps.some(app => (app.slug === "googlecalendar" || app.slug === "outlook") && app.status === "connected")
+  useEffect(() => { if (online && calendars) sourcesOf(contacts).loadMeetings() }, [contacts, online, calendars])
+  useEffect(() => {
+    const find = mailFinder(client)
+    if (find) sourcesOf(contacts).loadSent(find)
+  }, [client, contacts, online, apps, features])
+
+  useLayoutEffect(() => {
+    const slash = (e: globalThis.KeyboardEvent) => {
+      const at = e.target as HTMLElement | null
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || at?.closest?.("input,textarea,[contenteditable],[role=dialog],[role=menu]")) return
+      e.preventDefault()
+      search.current?.focus()
+      search.current?.select()
+    }
+    window.addEventListener("keydown", slash)
+    return () => window.removeEventListener("keydown", slash)
+  }, [])
+
+  const move = (e: KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+    const typing = e.target === search.current
+    const steps: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, ...(!typing && { PageDown: PAGE, PageUp: -PAGE, Home: -Infinity, End: Infinity }) }
+    const step = steps[e.key]
+    if (step === undefined || !rows.length) return
+    e.preventDefault()
+    choose(rows[Math.max(0, Math.min(rows.length - 1, rows.indexOf(chosen) + step))])
+  }
+
+  const nobody = !people.all.length
+  const loading = nobody && (waiting || (online && !loaded.apps && !errors["load-apps"]) || status === "reading")
   return (
-    <div className={"mx-auto grid h-full min-h-0 grid-rows-[minmax(0,45%)_minmax(0,1fr)] gap-4 px-4 pt-2 @[470px]/contacts:grid-rows-1 @[680px]/contacts:gap-10 @[680px]/contacts:px-9 " + (more ? "max-w-[1360px] @[470px]/contacts:grid-cols-[clamp(178px,24%,300px)_minmax(0,1fr)]" : "max-w-[1100px] @[470px]/contacts:grid-cols-[minmax(178px,28%)_minmax(0,1fr)]")}>
-      <section aria-label="Contact directory" className="flex min-h-0 min-w-0 flex-col gap-2">
-        <InputGroup className="h-10 shrink-0 rounded-xl bg-background/75">
-          <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
-          <InputGroupInput aria-label="Find a contact" placeholder="Find a contact" autoComplete="off" spellCheck={false}
-            value={query} onChange={e => input(e.target.value)} onKeyDown={e => { if (e.key === "Escape") input("") }} />
-          {query && <InputGroupAddon align="inline-end" className="has-[>button]:mr-0"><InputGroupButton size="icon-xs" aria-label="Clear search" onClick={() => input("")}><X /></InputGroupButton></InputGroupAddon>}
-        </InputGroup>
-        <div aria-live="polite" className="shrink-0 text-meta text-muted-foreground">
-          <Button variant="ghost" size="sm" className="text-foreground" disabled={status === "reading"} onClick={() => contacts.readMac()}>
-            {status === "ready" ? <RotateCw /> : <BookUser />}
-            {status === "ready" ? "Refresh Mac Contacts" : status === "reading" ? "Reading contacts…" : "Show Mac Contacts"}
-          </Button>
-          {status === "denied" && <p className="px-2">Contacts access is off in System Settings.</p>}
-          {status === "unavailable" && <p className="px-2">Couldn’t read Mac Contacts.</p>}
-          {status === "ready" && !mac.length && <p className="px-2">No Mac contacts</p>}
-          {note && <p className="px-2">{note}</p>}
+    <div ref={box} className="grid h-full min-h-0 grid-cols-[minmax(208px,34%)_minmax(0,1fr)] gap-x-3 pr-2 pl-3 @[660px]/contacts:grid-cols-[264px_minmax(0,1fr)] @[660px]/contacts:gap-x-6 @[800px]/contacts:grid-cols-[168px_236px_minmax(0,1fr)] @[800px]/contacts:gap-x-3 @[1000px]/contacts:grid-cols-[180px_288px_minmax(0,1fr)] @[1000px]/contacts:gap-x-6">
+      <div className="hidden min-h-0 flex-col pt-1 @[800px]/contacts:flex"><ContactSidebar groups={groups} scope={query ? "all" : scope} go={go} /></div>
+      {nobody && !loading ? <Nobody data={data} /> : <><section aria-label="Contact directory" onKeyDown={move} className="flex min-h-0 min-w-0 flex-col gap-1">
+        <div className="flex shrink-0 items-center gap-1 @[800px]/contacts:hidden">
+          <ScopeMenu groups={groups} scope={query ? "all" : scope} go={go} />
         </div>
-        <div key={query} className="min-h-0 flex-1 overflow-y-auto pb-3">
-          {shown.map((person, i) => (
-            <div key={person.id}>
-              {(!i || group(person) !== group(shown[i - 1])) && <h3 className="px-2.5 pt-3 pb-1.5 text-meta font-medium text-muted-foreground">{group(person)}</h3>}
-              <button type="button" aria-label={`${person.name}, ${person.subtitle}`} aria-current={person === chosen ? "true" : undefined}
-                className={cn("flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left focus-visible:outline-2 focus-visible:-outline-offset-2", person === chosen ? "bg-foreground/[0.08]" : "hover:bg-foreground/[0.04]")}
-                onClick={() => select(person.id)}>
-                <PersonAvatar person={person} className="size-10" />
-                <span className="min-w-0 flex-1">
-                  <span dir="auto" className="block truncate font-medium">{person.name}</span>
-                  <span dir="auto" className="block truncate text-meta text-muted-foreground">{person.subtitle}</span>
-                </span>
-                {pinned.includes(person.id) && <Pin aria-hidden className="size-3.5 shrink-0" />}
-              </button>
-            </div>
-          ))}
-          {shown.length < ordered.length && <Button variant="ghost" onClick={() => setLimit(limit + pageSize)}>Show more</Button>}
-          {!shown.length && (people.length > 0 || !note) && <p role="status" className="px-2 pt-4 text-muted-foreground">{query.trim() ? "No matching contacts" : "No contacts yet"}</p>}
+        <div className="flex shrink-0 items-center gap-1 pb-1">
+          <InputGroup className="h-8 rounded-full bg-background/75">
+            <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
+            <InputGroupInput ref={search} aria-label="Find a contact" placeholder="Find a contact" autoComplete="off" spellCheck={false} value={query} onChange={e => type(e.target.value)}
+              onKeyDown={e => {
+                if (e.nativeEvent.isComposing) return
+                if (e.key === "Escape" && query) { e.stopPropagation(); type("") }
+                else if (e.key === "Escape") e.currentTarget.blur()
+                else if (e.key === "Enter" && chosen) { e.preventDefault(); openPage() }
+              }} />
+            {query && <InputGroupAddon align="inline-end" className="has-[>button]:mr-0"><InputGroupButton size="icon-xs" className="rounded-full" aria-label="Clear search" onClick={() => { type(""); search.current?.focus() }}><X /></InputGroupButton></InputGroupAddon>}
+          </InputGroup>
+          {(status === "ready" || (status === "reading" && mac.length > 0)) && <Button variant="ghost" size="icon-sm" title="Refresh Mac Contacts" aria-label="Refresh Mac Contacts" disabled={status === "reading"} className="shrink-0 rounded-full text-muted-foreground" onClick={() => contacts.readMac()}><RotateCw /></Button>}
         </div>
+        <Notice data={data} waiting={waiting} />
+        {loading ? <Rows count={8} />
+          : rows.length ? <ContactList key={query ? "found" : scope} items={items} chosen={chosen} choose={choose} open={openPage} isPinned={person => pinned.has(person)} photos={photos} scroll={query ? 0 : focusId && !picked ? undefined : place.list} onScroll={top => { if (!query) place.list = top }} />
+            : <p role="status" className="px-2.5 pt-3 text-body text-muted-foreground">{query.trim() ? "No matching contacts" : scope === "pinned" ? "No pinned contacts" : "No contacts yet"}</p>}
       </section>
-      {chosen && <ContactDetail key={chosen.id} person={chosen} more={more?.(chosen)} pinned={pinned.includes(chosen.id)} />}
+      {shown ? <ContactPage key={shown.ids[0]} person={shown} people={people} data={data} more={more?.(shown)} pinned={pinned.has(shown)} scroll={place.pages.get(shown.ids[0]) ?? 0}
+        onScroll={top => place.pages.set(shown.ids[0], top)} openPerson={openPerson} openCompany={organization => go(`org:${fold(organization)}`)} />
+        : loading ? <div aria-hidden className="mx-auto w-full max-w-[560px] animate-in space-y-6 px-2.5 pt-1 duration-200 fill-mode-backwards fade-in-0 delay-150"><div className="flex items-center gap-4"><Skeleton className="size-16 rounded-full" /><Skeleton className="h-6 w-44 rounded-full" /></div><Skeleton className="h-40 rounded-[14px]" /></div> : null}</>}
     </div>
   )
 }
@@ -145,5 +243,8 @@ function Directory({ initialId, more }: { initialId?: string; more?: (person: Co
 export function ContactsView({ more }: { more?: (person: Contact) => ReactNode }) {
   const { contacts } = useClient()
   const { focus } = useSyncExternalStore(contacts.subscribe, contacts.snapshot, contacts.snapshot)
-  return <div className="@container/contacts h-full"><Directory key={focus?.revision} initialId={focus?.id} more={more} /></div>
+  const [first] = useState(() => contacts.place.focused)
+  const fresh = focus && focus.revision !== first ? focus : undefined
+  useEffect(() => { if (focus) contacts.place.focused = focus.revision }, [contacts, focus])
+  return <div className="@container/contacts h-full"><Directory key={fresh?.revision} focusId={fresh?.id} more={more} /></div>
 }
