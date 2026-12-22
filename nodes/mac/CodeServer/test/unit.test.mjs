@@ -262,8 +262,9 @@ test("T3 and Codex find the helper's Git first, whatever was in its place, or do
     const tools = join(root, "tools");
     mkdirSync(tools);
     assert.equal(found(t3Environment(env, tools)).stdout.split("\n")[0], join(bin, "git"));
+    for (const split of [`${root}/odd:${tools}`, `${tools}:relative`, `${tools}:`]) assert.throws(() => t3Environment(env, split), /colon/);
     writeFileSync(join(tools, "git"), "#!/bin/sh\n", { mode: 0o755 });
-    assert.throws(() => t3Environment(env, `${root}/odd:${tools}`), /another Git/, "a colon in where the app is");
+    assert.throws(() => t3Environment(env, tools), /another Git/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
