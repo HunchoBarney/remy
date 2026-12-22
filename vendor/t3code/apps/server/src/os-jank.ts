@@ -256,6 +256,8 @@ export const refreshPathFromLoginShell = Effect.fn("refreshPathFromLoginShell")(
   const platform = yield* HostProcess.Platform;
   if (platform !== "darwin" && platform !== "linux") return;
   const env = yield* HostProcess.Environment;
+  // Remy chose this PATH and its order; a login shell puts its own folders first.
+  if (env.REMY_AGENT_PATH) return;
   const [shell] = listLoginShellCandidates(platform, env.SHELL);
   if (!shell) return;
 

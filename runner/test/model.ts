@@ -17,6 +17,8 @@ export class Model {
   delayMs = 0;
   /** Answers this HTTP status instead. */
   refuse = 0;
+  /** Refuses a call without this key. */
+  key = "";
   private readonly scripts: Record<string, Turn[]>;
   private server: Server | undefined;
   private count = 0;
@@ -28,6 +30,7 @@ export class Model {
       let body = "";
       for await (const chunk of request) body += chunk;
       if (request.method !== "POST" || !request.url!.endsWith("/responses")) return void response.writeHead(404).end();
+      if (this.key && request.headers.authorization !== `Bearer ${this.key}`) return void response.writeHead(401, { "content-type": "application/json" }).end('{"error":{"message":"Wrong key.","type":"invalid_request_error"}}');
       if (this.refuse) return void response.writeHead(this.refuse, { "content-type": "application/json" }).end('{"error":{"message":"The model said no.","type":"invalid_request_error"}}');
       this.sent += body;
       const input: Record<string, any>[] = JSON.parse(body).input;
