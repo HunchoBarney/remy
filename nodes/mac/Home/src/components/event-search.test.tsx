@@ -7,7 +7,7 @@ import { RemyClient } from "@/bridge/client"
 import type { CalEvent, ConnectionAccount, FoundEvent, Inbound, Outbound } from "@/bridge/types"
 import { Command, CommandList } from "@/components/ui/command"
 import { openDetail } from "@/lib/detail"
-import { useAskedDay, askDay } from "@/lib/show-day"
+import { useAskedDay, askDay, type Day } from "@/lib/show-day"
 import { RemyProvider } from "@/state"
 import { DetailHost } from "./details"
 import { EventSearch } from "./event-search"
@@ -45,7 +45,7 @@ function mount({ events = [] as CalEvent[], accounts = [work] } = {}) {
   const root = createRoot(el)
   clean = () => { act(() => root.unmount()); el.remove(); client.dispose() }
   const opened = vi.fn()
-  let asked: number | null = null
+  let asked: Day | null = null
   function Asked() { asked = useAskedDay(); return null }
   const type = (query: string, wait = 300) => {
     act(() => root.render(<MotionConfig reducedMotion="always"><RemyProvider client={client}>
@@ -78,7 +78,7 @@ it("opens Calendar on the chosen event's day with its card, which can't answer t
   answer([found("a", "Dinner <img src=x onerror=alert(1)>", 45, { place: "Elm Street", attendees: [{ name: "Me", you: true, status: "pending" }] })])
   press("Dinner")
   expect(opened).toHaveBeenCalled()
-  expect(asked()).toBe(day(45))
+  expect(asked()).toEqual({ at: day(45) })
   const card = document.querySelector("[role=dialog]")!
   expect(card.textContent).toContain("Dinner <img src=x onerror=alert(1)>")
   expect(card.textContent).toContain("Family")

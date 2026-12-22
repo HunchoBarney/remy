@@ -127,8 +127,9 @@ test("in the new app he answers an email in the Mail area, finds an old one with
 })
 
 test("⌘K finds an event by its place, long past or months off, opens Calendar on its day, and says when it can't look", async () => {
+  /** Early in his morning, above where Calendar's grid opens by itself. */
   const event = (summary, days) => {
-    const start = new Date(Date.now() + days * 86_400_000).setHours(12, 0, 0, 0)
+    const start = new Date(Date.now() + days * 86_400_000).setUTCHours(13, 0, 0, 0)
     rig.services.world.events.push({ id: "evfar" + rig.services.world.events.length, summary, start, end: start + 3_600_000, tz: rig.mac.timeZone, location: "450 Sutter St", attendees: [], organizerSelf: true, organizer: "karan@example.com", status: "confirmed" })
     return new Date(start).toLocaleDateString("en-US", { timeZone: rig.mac.timeZone, month: "short", day: "numeric" })
   }
@@ -151,7 +152,10 @@ test("⌘K finds an event by its place, long past or months off, opens Calendar 
     await me.page.getByRole("dialog").getByText("450 Sutter St").waitFor()
     assert.equal(await me.page.locator("[data-shell=next]").getAttribute("data-area"), "calendar")
     await me.page.keyboard.press("Escape")
-    await me.page.getByRole("region", { name: "Calendar grid" }).getByText("Dentist cleaning").first().waitFor()
+    const shown = me.page.getByRole("region", { name: "Calendar grid" }).getByText("Dentist cleaning").first()
+    await shown.waitFor()
+    await settle(500)
+    assert.ok(await shown.evaluate((part) => new Promise((done) => new IntersectionObserver(([one]) => done(one.isIntersecting)).observe(part))), "the event is scrolled out of view")
     const fixed = rig.fault("GOOGLECALENDAR_EVENTS_LIST", { status: 503 })
     try {
       await search("plumber")

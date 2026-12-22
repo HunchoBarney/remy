@@ -69,8 +69,24 @@ function TodayPopover({ rail }: { rail: ReactNode }) {
   )
 }
 
+/** Opens the day something else asked Calendar for, such as a ⌘K search result, and says which hour the grid starts at. */
+function useAskedHour() {
+  const asked = useAskedDay()
+  const { showDay } = useCalendar()
+  const [opened, setOpened] = useState({ hour: 8, times: 0 })
+  useEffect(() => {
+    if (!asked) return
+    askDay(null)
+    const at = new Date(asked.at)
+    setOpened(({ times }) => ({ hour: asked.all_day ? 8 : Math.max(0, at.getHours() - 1), times: times + 1 }))
+    showDay(at)
+  }, [asked, showDay])
+  return opened
+}
+
 function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
   const { view, monthName, year } = useCalendar()
+  const opened = useAskedHour()
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header className="@container/header flex h-12 shrink-0 items-center gap-2 border-b px-3">
@@ -88,22 +104,10 @@ function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
         {view === "month" && <MonthView />}
         {view === "agenda" && <AgendaView />}
         {view === "year" && <YearView />}
-        {(view === "day" || view === "week") && <TimeGrid view={view} scrollToHour={8} />}
+        {(view === "day" || view === "week") && <TimeGrid key={opened.times} view={view} scrollToHour={opened.hour} />}
       </div>
     </div>
   )
-}
-
-/** Opens the day something else asked Calendar for, such as a ⌘K search result. */
-function AskedDay() {
-  const at = useAskedDay()
-  const { showDay } = useCalendar()
-  useEffect(() => {
-    if (at === null) return
-    askDay(null)
-    showDay(new Date(at))
-  }, [at, showDay])
-  return null
 }
 
 export function CalendarCN({ events, calendars, fallback, rail, filter }: { events: CalEvent[]; calendars: CalendarSource[]; fallback: string; rail: ReactNode; filter: ReactNode }) {
@@ -148,7 +152,6 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
       >
         <HomeEventDetails.Provider value={{ requestDelete }}>
           <CalendarShortcuts enabled viewOnly />
-          <AskedDay />
           <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border focus-visible:outline-ring">
             <Sidebar rail={rail} />
             <Body filter={filter} rail={rail} />

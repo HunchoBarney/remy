@@ -15,7 +15,7 @@ const long = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", 
 const when = (at: number) => new Date(at).getFullYear() === new Date(clock()).getFullYear() ? dayLabel(at, clock()) : long.format(at)
 const plain = (value: string) => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
 
-interface Row { id: string; title: string; at: number; end: number; calendar?: string; place?: string; attendees?: Person[]; reminder?: boolean; found?: FoundEvent }
+interface Row { id: string; title: string; at: number; end: number; all_day?: boolean; calendar?: string; place?: string; attendees?: Person[]; reminder?: boolean; found?: FoundEvent }
 
 /** Events matching what he typed in ⌘K: what Home already holds at once, then every day of every Google Calendar as it answers. */
 export function EventSearch({ query, run, openCalendar }: { query: string; run: (open: () => void) => void; openCalendar: () => void }) {
@@ -47,9 +47,9 @@ export function EventSearch({ query, run, openCalendar }: { query: string; run: 
 
   const answered = eventSearch?.query === q ? eventSearch.rows : null
   const found: Row[] = (answered ?? []).filter((event) => connected.includes(event.connection_key))
-    .map((event) => ({ id: event.id, title: event.title, at: event.start, end: event.end, calendar: event.calendar, found: event }))
+    .map((event) => ({ id: event.id, title: event.title, at: event.start, end: event.end, all_day: event.all_day, calendar: event.calendar, found: event }))
   const listed: Row[] = [
-    ...(calendar?.events ?? []).map((e) => ({ id: e.id, title: e.title, at: e.start, end: e.end, calendar: e.calendar, place: e.place, attendees: e.attendees })),
+    ...(calendar?.events ?? []).map((e) => ({ id: e.id, title: e.title, at: e.start, end: e.end, all_day: e.all_day, calendar: e.calendar, place: e.place, attendees: e.attendees })),
     ...agenda.map((a) => ({ id: a.id, title: a.title, at: a.at, end: a.end ?? a.at, calendar: a.calendar, place: a.place, reminder: a.kind === "reminder" })),
   ].filter(has).sort(nearest)
   const held = new Set(found.flatMap((row) => [row.id, series(row)]))
@@ -66,7 +66,7 @@ export function EventSearch({ query, run, openCalendar }: { query: string; run: 
       {(row) => (
         <CommandItem key={row.id} value={`event:${row.id}`} keywords={[row.title]} onSelect={() => run(() => {
           if (row.found) client.keepEvent(row.found)
-          if (!row.reminder) { askDay(row.at); openCalendar() }
+          if (!row.reminder) { askDay({ at: row.at, all_day: row.all_day }); openCalendar() }
           openDetail({ kind: "event", id: row.id })
         })}>
           <CalendarDays /><span className="truncate">{row.title}</span>
