@@ -191,6 +191,7 @@ test("the Brain dying with a card up says it wasn't sent, and dying during the s
   await rig.cloud.crash()
   await me.sees(/while I was working on “Reply to Dana saying Lunch works.*A change may already have gone through, so check before asking again\./, 20_000)
   await me.shot("cut-off-change")
+})
 
 test("a card left alone past a minute, when an idle Brain would have slept, still sends once he presses it", async () => {
   await me.close()
