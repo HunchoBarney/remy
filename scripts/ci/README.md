@@ -19,7 +19,7 @@ One brain test file: `corepack pnpm test test/calendar.test.ts` in `brain/`.
 
 ## How it decides
 
-`checks.mjs` lists each check, what it reads (`inputs`) and its steps. A check's inputs are hashed together. If that
+`checks.mjs` lists each check, what it reads (`inputs`) and its steps. That entry and the inputs are hashed together. If that
 hash is the same as on the base, the check isn't affected. If a run already passed with that hash, the check isn't
 repeated: on your machine for as long as the checkout exists, and on GitHub for 30 days, on any branch. So a pull request that
 passed isn't tested again on main, and a second push repeats only what it touched.
@@ -31,7 +31,8 @@ This is only safe while `inputs` lists everything a check reads. `check.test.mjs
 outside its check's inputs. It can't see a file opened by a path built at run time, so list those by hand. A check also reads every
 file directly in its folder or one above it, except Markdown, because tools look there for settings. Symbolic links aren't
 allowed, because Git records where one points and not what is there. Every check
-also runs on main once a day whatever changed, and a change to these scripts or to `ci.yml` runs them all.
+also runs on main once a day whatever changed, and a change to these scripts or to `ci.yml` runs them all. A change
+to `checks.mjs` repeats only the checks whose entries it changed.
 
 Macs are the scarce runners, so a Mac check waits while a pull request is a draft, and a check marked `afterMerge` runs on
 main and in batches rather than on each pull request.

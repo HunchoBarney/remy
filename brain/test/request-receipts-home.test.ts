@@ -10957,3 +10957,61 @@ for (const [body, reminder] of [["I got an email from Ada", "get milk"], ["Hi", 
     });
   }
 }
+
+test("pressing yes on a card that is gone says so in the chat, and Not now stays quiet", async (t) => {
+  for (const yes of [true, false]) {
+    const { ws, frame, ask, drain, sent, access } = await mailFixture(t);
+    const card = await ask();
+    access().clearConfirm();
+    await frame(ws, "confirm.answer", { id: card, source: "tap", yes });
+    await drain();
+    assert.equal(ws.last("confirm.cleared")!.outcome, "expired");
+    const gone = "That card had already gone when you pressed it, so this press did nothing. If you still want it, ask me again.";
+    assert.equal(ws.last("turn")!.turn.text === gone, yes);
+    assert.equal(access().transcript.page({ limit: 20 }).turns.some((turn: any) => turn.text === gone), yes);
+    assert.deepEqual(sent, []);
+  }
+});
+
+test("a second yes on a card already approved never says the press did nothing", async (t) => {
+  for (const how of ["tap", "voice"]) await t.test(how, async (t) => {
+    const { ws, frame, ask, drain, sent } = await mailFixture(t, undefined, [VOICE_CONFIRMATION]);
+    const card = await ask();
+    if (how === "tap") await frame(ws, "confirm.answer", { id: card, source: "tap", yes: true });
+    else await frame(ws, "request", spokenAnswer("approve", card));
+    await drain();
+    assert.equal(sent.length, 1);
+    await frame(ws, "confirm.answer", { id: card, source: "tap", yes: true });
+    await drain();
+    assert.equal(ws.last("confirm.cleared")!.outcome, "expired");
+    assert.doesNotMatch(ws.last("turn")!.turn.text, /did nothing/);
+    assert.equal(sent.length, 1);
+  });
+});
+
+test("a yes from another of his computers never says a card still waiting is gone", async (t) => {
+  const { ws, frame, ask, drain, sent, access } = await mailFixture(t);
+  const card = await ask();
+  access().pendingNode = "another-install";
+  await frame(ws, "confirm.answer", { id: card, source: "tap", yes: true });
+  await drain();
+  assert.equal(ws.last("confirm.cleared")!.outcome, "expired");
+  assert.equal(access().transcript.page({ limit: 20 }).turns.some((turn: any) => /did nothing/.test(turn.text)), false);
+  assert.equal(access().pendingConfirm.id, card);
+  assert.deepEqual(sent, []);
+});
+
+test("a timer keeps the home awake until its card is answered or runs out", async (t) => {
+  for (const how of ["approved", "declined", "typed over"]) await t.test(how, async (t) => {
+    const { ws, frame, ask, say, drain, access } = await mailFixture(t);
+    assert.equal(access().cardAwake, undefined);
+    const card = await ask();
+    const awake = access().cardAwake;
+    assert.ok(awake._idleTimeout > 299_000 && awake._idleTimeout <= 300_000, `${awake._idleTimeout} ms`);
+    if (how === "typed over") await say("next", "What's new?");
+    else await frame(ws, "confirm.answer", { id: card, source: "tap", yes: how === "approved" });
+    await drain();
+    assert.equal(access().cardAwake, undefined);
+    assert.equal(awake._destroyed, true);
+  });
+});

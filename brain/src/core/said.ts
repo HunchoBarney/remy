@@ -1,122 +1,221 @@
 import { affirmative } from "../agent.ts";
 import { TAP_TO_APPROVE } from "../app-voice.ts";
-import type { About, CoreCommand } from "../core-contract.ts";
+import type { About, Request, Run } from "../core-contract.ts";
 import { declines, stopsCalls } from "../runs.ts";
 import { spoken } from "../tools/web-search.ts";
+import { scheduleThread } from "./agents.ts";
+import { inbound } from "./commands.ts";
 import type { Core, Listener } from "./core.ts";
 import { CoreError } from "./store.ts";
-import { BRAIN_RUNNER, isActive } from "./work.ts";
+import { BRAIN_RUNNER, isActive, tookBy, type Work } from "./work.ts";
 
 /** Where what he says goes: the thread on his screen, or what a new one is about; null for a new one about nothing. */
 export type Talk = string | About | null;
+/** What a window's `core.watch` says about it, without `to` for Chat. Undefined when the message will be refused. */
+export function watches(message: unknown): { to?: Talk } | undefined {
+  const { success, data } = inbound.safeParse(message);
+  return success && data.type === "core.watch" ? (data.talk === undefined ? {} : { to: data.talk as Talk }) : undefined;
+}
 /** Said to him for a spoken request. */
 export interface Heard { state: "done" | "confirm" | "error"; text: string }
 interface Asked {
-  id: string; text: string; talk: Talk;
+  id: string; text: string;
   /** The install he spoke on. */
   node: string;
-  /** The thread his words go to, before anything in it changes. What he says next goes there too. */
+  /** The thread his words go to, before anything in it changes. */
   shows(thread: string): void;
   /** The runs whose words are read to him. */
   aloud: Set<string>;
-  /** Nobody listens for the answer any more. The work goes on. */
-  over(): boolean;
+  /** He stopped this request, so what it started stops too. */
+  stop: AbortSignal;
+  /** The home is gone. */
+  gone(): boolean;
 }
+/** How things were as he spoke, so that whatever happens before his words are handled doesn't change what they mean. `runs` is missing in a thread his last words are still making. */
+interface Spoke { thread: string; about?: About; there: boolean; cards: string[]; runs?: string[] }
+/** What one request did, kept so that sending it again does nothing more. `command` is how his words were handed to work that was already going. */
+type Did = { reply: string } | { stopped: string[]; title: string } | { thread: string; run: string; command?: string; from: number; old: string[] };
 
 /** The microphone closes after 60 seconds with no answer, so he hears that it goes on before that. */
 export const SAID_MS = 45_000;
+/** How long a Stop waits to hear that the work has ended before he is told that it hasn't said so. */
+const STOP_MS = 1500;
 const STILL = "I'm still working on it. You'll find the answer in the conversation.";
+const STOPPED = "Okay, I stopped.";
+const GONE = "That conversation is gone.";
 const LONGEST = 1200;
+const YES = /^(?:(?:ok(?:ay)?|um+|uh+|well|hey remy|remy)[, ]+)*(?:yes|yeah|yep|yup|sure|absolutely|of course|sounds good|please do|go ahead|go for it|do it|send it|allow|i approve|approved?|confirm(?:ed)?)\b/i;
+/** Words that sound like a yes, however they go on. */
+const saysYes = (text: string) => affirmative(text) || YES.test(text.trim());
 
+const keyOf = (node: string, id: string) => `${node}:said:${id}`;
 /** Every run in `thread` and under it that is still going. */
-const going = ({ work, store }: Core, thread: string) => {
-  const runs = store.all("run", { thread });
+const going = (work: Work, thread: string) => {
+  const runs = work.store.all("run", { thread });
   return [...new Map([...runs, ...runs.flatMap((run) => work.under(run.id))].map((run) => [run.id, run])).values()].filter(isActive);
 };
-
-/** Whether his words are for this thread. Hanging up, stopping everything, and a stop with nothing going here are Chat's to answer. */
-export const forThread = (core: Core, text: string, talk: Talk) =>
-  !stopsCalls(text) && (!stopsCalls(text, true) || (typeof talk === "string" && going(core, talk).length > 0));
+/** What waits for him in `thread`. A bot that asks before each scheduled run asks for the thread that run will go in. */
+const waiting = ({ store }: Work, thread: string) =>
+  store.all("request", { state: ["open"] }).filter((request) => (request.thread ? request.thread === thread : request.agent !== undefined && scheduleThread(store, request.agent) === thread));
+const cardsIn = (requests: Request[]) => requests.filter(({ kind }) => kind === "approval").map(({ id }) => id);
 
 /**
- * What he said out loud, put into the conversation he is looking at as if he had typed it, and what to say back. It can
+ * Decides, as his words arrive, which thread they go to; undefined for Chat. `coming`: his last words are still making
+ * that thread. Hanging up, stopping everything, and a stop with nothing to stop here are Chat's to answer. The same
+ * request sent again keeps its first answer.
+ */
+export function takes({ store, work }: Core, node: string, id: string, text: string, talk: Talk | undefined, coming: (thread: string) => boolean): { thread: string; first: boolean } | undefined {
+  const key = `${keyOf(node, id)}:at`;
+  const before = store.answered(key)?.answer as Partial<Spoke> | undefined;
+  if (before) return before.thread === undefined ? undefined : { thread: before.thread, first: false };
+  const here = typeof talk === "string" ? talk : undefined;
+  const there = here !== undefined && store.get("thread", here) !== undefined;
+  const next = here !== undefined && !there && coming(here);
+  const cards = there ? cardsIn(waiting(work, here)) : [], runs = there ? going(work, here).map((run) => run.id) : [];
+  const chat = talk === undefined || stopsCalls(text) || (stopsCalls(text, true) && !next && !runs.length && !cards.length);
+  const spoke: Partial<Spoke> = chat ? {} : { thread: there || next ? here : `thr_said_${id}`, ...(talk && typeof talk === "object" ? { about: talk } : {}), there, cards, ...(next ? {} : { runs }) };
+  store.change(() => store.keep(key, "said", spoke));
+  return spoke.thread === undefined ? undefined : { thread: spoke.thread, first: true };
+}
+
+/**
+ * What he said out loud, put into the conversation `takes` chose as if he had typed it, and what to say back. It can
  * stop work and turn a request down, but it approves nothing.
  */
-export async function said(core: Core, { id, text, talk, node, shows, aloud, over }: Asked, wait = SAID_MS): Promise<Heard | undefined> {
+export async function said(core: Core, asked: Asked, wait = SAID_MS): Promise<Heard | undefined> {
   const { store } = core;
-  const key = `${node}:said:${id}`;
-  const change = (command: CoreCommand) => {
-    const reply = core.handle({ type: "core.change", id, key: `said:${id}`, command }, node);
-    if (reply.type === "error") throw new CoreError(reply.code, reply.error);
-    return reply;
-  };
-  const here = typeof talk === "string" && store.get("thread", talk) ? talk : undefined;
-  const thread = here ?? `thr_said_${id}`;
-  const from = store.head(thread);
-  const open = store.all("request", { state: ["open"], thread });
+  const { id, text, node, aloud, stop, gone } = asked;
+  const key = keyOf(node, id);
+  let did: Did;
   try {
-    if (here && stopsCalls(text, true)) {
-      const { title } = store.need("thread", here);
-      const { unconfirmed } = change({ op: "run.stop", thread: here }) as { unconfirmed?: string[] };
-      return { state: "done", text: `${unconfirmed?.length ? "Stopping" : "Stopped"} “${title}”.` };
-    }
-    const approvals = open.filter(({ kind }) => kind === "approval");
-    if (approvals.length && affirmative(text)) return { state: "done", text: TAP_TO_APPROVE };
-    const no = approvals.length > 0 && declines(text, [], true);
-    if (no && open.length > 1) return { state: "done", text: "More than one thing is waiting there, so I left them all. Tap No on the one you mean." };
-    shows(thread);
-    if (no) change({ op: "request.answer", request: approvals[0].id, yes: false });
-    else if (here) change({ op: "thread.send", thread, text });
-    else core.change((work) => {
-      if (store.answered(key)) return;
-      work.createThread({ id: thread, text, ...(talk && typeof talk === "object" ? { about: talk } : {}) });
-      work.say(thread, text, "me");
-      work.startRun(thread, { text });
-      store.keep(key, "thread.create", { made: thread });
-    });
+    did = store.answered(key)?.answer ?? core.change((work) => {
+      const next = stop.aborted ? { reply: STOPPED } : act(work, asked, store.answered(`${key}:at`)!.answer);
+      store.keep(key, "said", next);
+      return next;
+    }).value;
   } catch (error) {
     if (error instanceof CoreError) return { state: "error", text: error.message };
     throw error;
   }
-  const before = new Set(open.map((request) => request.id));
-  const mine = core.work.activeRuns(thread).map((run) => run.id);
-  for (const run of mine) aloud.add(run);
-  let changed = () => {};
-  const listener: Listener = { changed: () => changed() };
-  core.listeners.add(listener);
+  if ("reply" in did) return { state: "done", text: did.reply };
+  if ("stopped" in did) return ended(core, did.stopped, gone, did.title);
+
+  const { command } = did, words = did;
+  let run = did.run;
+  aloud.add(run);
   try {
-    for (const until = Date.now() + wait; ;) {
-      if (over()) return undefined;
-      const heard = answer(core, thread, from, before);
-      if (heard) return heard;
-      const left = until - Date.now();
-      if (left <= 0) return { state: "done", text: STILL };
+    const heard = await until(core, wait, () => {
+      const took = command && tookBy(store, command);
+      if (took && took !== run) {
+        aloud.delete(run);
+        aloud.add(run = took);
+      }
+      return gone() || stop.aborted || answer(core, words, run);
+    }, stop);
+    if (gone()) return undefined;
+    if (!stop.aborted) return typeof heard === "object" ? heard : { state: "done", text: STILL };
+    if (!going(core.work, words.thread).some((other) => other.id === run)) return { state: "done", text: "That had already finished." };
+    core.change((work) => work.stopRuns([run]));
+    return await ended(core, [run], gone);
+  } finally {
+    aloud.delete(run);
+  }
+}
+
+/** What to tell him about runs that were asked to stop, once they have ended or it has waited long enough to hear. */
+async function ended(core: Core, runs: string[], gone: () => boolean, title?: string): Promise<Heard | undefined> {
+  const left = () => runs.some((name) => [core.store.get("run", name), ...core.work.under(name)].some((run) => run && isActive(run)));
+  await until(core, STOP_MS, () => gone() || !left() || undefined);
+  if (gone()) return undefined;
+  if (left()) return { state: "done", text: `I told ${title ? `“${title}”` : "it"} to stop, but it hasn't said that it has, so it may still be going.` };
+  return { state: "done", text: title ? `Stopped “${title}”.` : STOPPED };
+}
+
+/** The first thing `found` gives as the core changes, or undefined after `ms`. */
+async function until<T>(core: Core, ms: number, found: () => T | undefined | false, stop?: AbortSignal): Promise<T | undefined> {
+  let wake = () => {};
+  const listener: Listener = { changed: () => wake() };
+  const stopped = () => wake();
+  core.listeners.add(listener);
+  stop?.addEventListener("abort", stopped);
+  try {
+    for (const end = Date.now() + ms; ;) {
+      const value = found();
+      if (value) return value;
+      const left = end - Date.now();
+      if (left <= 0) return undefined;
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, Math.min(500, left));
-        changed = () => { clearTimeout(timer); resolve(); };
+        wake = () => { clearTimeout(timer); resolve(); };
       });
     }
   } finally {
     core.listeners.delete(listener);
-    for (const run of mine) aloud.delete(run);
+    stop?.removeEventListener("abort", stopped);
   }
 }
 
+function act(work: Work, { text, shows }: Asked, { thread, about, there, cards: seen, runs }: Spoke): Did {
+  const { store } = work;
+  work.expire();
+  const here = store.get("thread", thread);
+  if (there && !here) return { reply: GONE };
+  if (stopsCalls(text, true) && (!runs || runs.length)) {
+    if (!here) return { reply: STOPPED };
+    const now = going(work, thread);
+    const mine = runs ? now.filter((run) => runs.includes(run.id)) : now;
+    if (mine.length) {
+      work.stopRuns(mine.map((run) => run.id));
+      return { stopped: mine.map((run) => run.id), title: here.title };
+    }
+    return { reply: `“${here.title}” had already finished.${now.length ? " Something newer is going there now. Say stop again to stop that too." : ""}` };
+  }
+  const open = here ? waiting(work, thread) : [];
+  const cards = open.filter(({ kind }) => kind === "approval");
+  const card = cards.find((request) => seen.includes(request.id));
+  const no = (seen.length > 0 || cards.length > 0) && declines(text, [], true);
+  if (no && open.length > 1) return { reply: "More than one thing is waiting there, so I left them all. Tap No on the one you mean." };
+  if (no && !card) return { reply: cards.length ? "That came up while you were speaking, so I left it. Say no again if you mean that one." : "That was already settled, so I changed nothing." };
+  // Only a clear no gets past a card: anything else might be meant, or taken, as a yes.
+  if (!no && cards.length) return { reply: saysYes(text) ? TAP_TO_APPROVE : `That has to wait, because something there needs your tap first: ${cards[0].title.replace(/[.?!]$/, "")}. Tap it, or say no, and then tell me again.` };
+  if (!no && seen.length) return { reply: "What was waiting there has gone, so I did nothing. Say it again if you still want it." };
+  if (here && !open.length && saysYes(text) && work.activeRuns(thread).length) return { reply: "Nothing there waits for a yes right now, so I didn't pass that on." };
+  shows(thread);
+  const from = store.head(thread);
+  if (no) {
+    const { id: request, run } = card!;
+    work.answer(request, { yes: false });
+    return run ? { thread, run, from, old: [] } : { reply: "Okay, I won't." };
+  }
+  const old = open.map((request) => request.id);
+  if (!here) work.createThread({ id: thread, text, ...(about ? { about } : {}) });
+  const taker = work.taker(thread);
+  work.say(thread, text, "me", taker);
+  const command = taker && work.steer(taker, text);
+  return { thread, run: (taker ?? work.startRun(thread, { text })).id, ...(command ? { command } : {}), from, old };
+}
+
 /** What came of it, once there is something to tell him: a new request, an end, or an agent that said something and now waits for its helpers. */
-function answer({ store, work, agents }: Core, thread: string, from: number, before: ReadonlySet<string>): Heard | undefined {
-  if (!store.get("thread", thread)) return { state: "done", text: "That conversation is gone." };
-  const asked = store.all("request", { state: ["open"], thread }).find((request) => !before.has(request.id));
-  if (asked?.kind === "approval") return { state: "confirm", text: `This needs your yes first: ${asked.title.replace(/[.?!]$/, "")}.` };
-  if (asked) return { state: "done", text: (asked.questions ?? []).map(({ text, options }) => [text, options?.join(", ")].filter(Boolean).join(" ")).join(" ") };
-  const active = work.activeRuns(thread);
-  const { events } = store.events(thread, { after: from, limit: 200 });
-  const words = events.flatMap(({ body }) => (body.type === "message" && body.from === "agent" ? [body.text] : [])).at(-1);
-  if (active.length) return words && active.every((run) => run.runner === BRAIN_RUNNER && run.state !== "queued" && !agents?.busy(run)) ? { state: "done", text: short(words) } : undefined;
-  const last = store.all("run", { thread }).sort((a, b) => (a.ended_at ?? 0) - (b.ended_at ?? 0)).at(-1);
-  if (last?.state === "failed") return { state: "error", text: last.reason ?? "That didn't work." };
-  if (last?.state === "stopped") return { state: "done", text: "That was stopped." };
+function answer({ store, agents }: Core, { thread, from, old }: Extract<Did, { run: string }>, name: string): Heard | undefined {
+  const run = store.get("run", name);
+  if (!run) return { state: "done", text: GONE };
+  const asked = store.all("request", { state: ["open"], thread }).find((request) => !old.includes(request.id) && (request.run ?? name) === name);
+  if (asked) return asks(asked);
+  if (run.stopping) return { state: "done", text: "It's stopping." };
+  const { events } = store.events(thread, { run: name, limit: 200 });
+  const words = events.flatMap(({ seq, body }) => (seq > from && body.type === "message" && body.from === "agent" ? [body.text] : [])).at(-1);
+  if (isActive(run)) return words && idle(run, agents) ? { state: "done", text: short(words) } : undefined;
+  if (run.state === "failed") return { state: "error", text: run.reason ?? "That didn't work." };
+  if (run.state === "stopped") return { state: "done", text: "That was stopped." };
   return { state: "done", text: words ? short(words) : "Done." };
 }
+
+/** It waits for its helpers, not for a turn. */
+const idle = (run: Run, agents: Core["agents"]) => run.runner === BRAIN_RUNNER && run.state === "running" && agents !== undefined && !agents.busy(run);
+
+const asks = ({ kind, title, questions = [] }: Request): Heard => kind === "approval"
+  ? { state: "confirm", text: `This needs your yes first: ${title.replace(/[.?!]$/, "")}.` }
+  : { state: "done", text: questions.map(({ text, options }) => [text, options?.join(", ")].filter(Boolean).join(" ")).join(" ") };
 
 function short(words: string): string {
   const text = spoken(words);

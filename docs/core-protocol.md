@@ -51,10 +51,12 @@ The brain also sends, with no `id`:
 
 A window that also takes speech (docs/node-protocol.md, "Talking in the app") says where his words go with `talk` in `core.watch`: the thread he is looking at, an `about` for a new thread on what he has open, or null for a new thread. Left out, they go to Chat. `brain/src/core/said.ts` does the rest.
 
-- His words are sent as if typed there. A new thread is named `thr_said_` and the request's id, so the window that is talking can open it, and what he says next goes there too. The same request sent again starts nothing.
-- **A spoken yes approves nothing.** With an approval open in that thread he is told to tap it, and it stays open. A spoken no turns it down when it is the only thing waiting there. A question isn't answered by voice: his words go in the thread like any others.
-- "Stop" stops what that thread runs and started, and the answer names it. "Stop everything" and "hang up" work as in Chat.
-- The spoken `reply` is the agent's last message, a request that opened (`state: "confirm"` for an approval), or why it failed. After 45 seconds he hears that it goes on, and the answer is in the thread. If the Brain restarts first, the work goes on but no `reply` comes.
+- Which thread they go to is settled as they arrive, and so is what was waiting or going there: nothing that happens before they are handled changes what they mean. The same request sent again keeps its first answer and starts nothing.
+- His words are sent as if typed there. A new thread is named `thr_said_` and the request's id, so the window that is talking can open it, and what he says next goes there too.
+- **A spoken yes approves nothing.** While an approval waits in that thread, only a clear no gets past it, and it turns down only the approval that was there when he spoke, when nothing else waits. Anything else is answered with what to tap and goes nowhere, so it can't be taken as a yes. With work going and nothing waiting, words that begin with a yes aren't passed on either. A question isn't answered by voice: his words go in the thread like any others.
+- "Stop" stops what was going in that thread and what it started. He hears that it stopped, that it had already finished, or that it hasn't said so yet. "Stop everything" and "hang up" work as in Chat.
+  A `stop` or `request.stop` for the spoken request stops the run that took his words, also when they reached a run that ended first and another took them over.
+- The spoken `reply` is the last message of the run that took his words, a request that opened (`state: "confirm"` for an approval), or why it failed. After 45 seconds he hears that it goes on, and the answer is in the thread. If the Brain restarts first, the work goes on but no `reply` comes.
 
 ## Changing things
 
@@ -102,7 +104,8 @@ What a runner must do:
 
 What the brain does:
 
-- Starts one run at a time in a thread and at most `parallel` on a device, oldest first. A waiting run's `reason` says what for. Runs the device began count, but the device decides when those go: it may hold a helper back and say why in `reason`.
+- Puts each folder in `runner.hello` into a project the first time that device lists it: the project with the same `repo`, else a new one with the folder's name. One he takes out of a project isn't put back. A folder is in one project at a time, and a project has 50 at most. A `start` names a folder of the project that the device lists now.
+- Starts one run at a time in a thread and at most `parallel` on a device, oldest first. A run in `needs_you` gives up its place, so more than `parallel` can be going once he answers: the device decides which goes on first. A waiting run's `reason` says what for. Runs the device began count, but the device decides when those go: it may hold a helper back and say why in `reason`.
 - A paused agent's queued runs wait until he resumes it.
 - What he says in a thread goes to the run at work there, never to one still waiting.
 - While a device is away, its runs keep their last state and get `lost: true`.
@@ -133,7 +136,11 @@ Runs with `runner: "brain"` are Remy and the bots (`brain/src/core/agents.ts`). 
 - **Approvals.** A change that Chat would ask about becomes a `request` with the exact action in `details`. A yes runs that action once, as shown. The agent isn't held up: it goes on, and the answer reaches it as news. If he writes in the thread instead, the open approval is canceled.
 - **Durable.** Each step is stored before the next. After a restart a run goes on from its last step. A change that was cut off is never repeated: the agent is told it may have happened.
 - **At once:** 16 runs. One that waits for him or its helpers gives up its place.
-- **Schedules** run with no app open. One that is more than an hour late waits for its next time. `ask_first` puts "Run it now?" in Needs you.
+- **Schedules** run with no app open. One that is more than an hour late waits for its next time. `ask_first` puts "Run it now?" in Needs you. A schedule's runs share one thread. If he gives that thread to another agent, the schedule gets a new one.
+- **`ask_always`** asks before every run, whoever starts it: a schedule, he himself or another agent. The run stays `queued` with a request whose `id` starts with `<run>:start` until he says yes, and a no ends it. His yes is for exactly what the request shows: if the work, or what the bot does or may use, changes first, that request is canceled and a new one takes its place. When such a change comes while a run is going, the run stops. What a bot hands to itself is part of the run he said yes to. A device can't begin a run for such a bot.
+- **`read_only`** on an agent keeps it from changing anything, whatever its tools and connections. Work it starts is read only too.
+- **`glance`** cuts what an agent sees of his to-dos and calendars to titles and times: open to-dos, and events from now until the end of tomorrow, 25 of each at most.
+- **Bots from before the core** (`bots.*`) are copied in when a client first sends `open` (`brain/src/core/old-bots.ts`), with their instructions, daily time and pause. A copy can do no more than the old bot: it is `read_only`, only glances at Remy's own tasks and calendar, and has `ask_always` if the old one asked. `old_bot` is the bot a copy came from: its earlier runs stay in `bots.get`. A daily bot that had no time asks at 8:00. From then on the core runs their schedules. With `CORE` off the old ones run them again, as they were, and what was due on a day is done once, by either. When he gives a copy a new time, it runs at that time too, also on a day it already ran. New old bots, and what he changes in the old ones, come over when he makes the change or, if `CORE` was off, before anything runs once it is on again. Where he changed the same thing in both, the copy keeps his change, except that access he took from the old bot is taken from the copy too. A copy he deleted stays deleted.
 
 ## Phone calls
 

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { said } from "../src/core/said.ts";
+import { said, takes } from "../src/core/said.ts";
 import { type Ask, type Item, lab, last, say, use } from "./agent-lab.ts";
+import { RunnerStandIn } from "./runner-standin.ts";
 
 const email = (to: string) => use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: to, subject: "Hi", body: "Hello" } });
 
@@ -19,7 +20,13 @@ async function talking(t: Parameters<typeof lab>[0], answer: Parameters<typeof l
     return reply();
   };
   const threads = () => it.list("thread").map(({ id }) => id);
-  return { it, ws, send, looks, speak, threads };
+  /** As a Mac that also negotiated receipts. */
+  const receipts = () => {
+    const receiptGeneration = it.home.requestReceipts.open(ws.deserializeAttachment().node);
+    ws.serializeAttachment({ ...ws.deserializeAttachment(), install: "i", registered: "mac", keyed: true, registeredKey: "k", receiptGeneration, requestReceipts: true, receiptsPipeline: true, checked: Date.now() });
+    it.home.receiptAdmission = async (socket: unknown) => it.home.receiptSocket(socket);
+  };
+  return { it, ws, send, looks, speak, threads, receipts };
 }
 
 test("what he says goes into the conversation he is looking at, and its answer is read to him", async (t) => {
@@ -44,9 +51,11 @@ test("with no conversation open he gets a new one that his window hears at once,
   const thread = `thr_said_${id}`;
   assert.deepEqual([threads(), it.object("thread", thread).title], [[thread], "Find flights to Rome"]);
   await it.until(() => ws.sent.some((message: any) => message.type === "core.changed" && message.events.some((event: any) => event.log === thread)), "its events");
+  assert.equal((await speak("Find flights to Rome", id)).text, "Heard: Find flights to Rome");
   await looks(null);
-  await speak("Find flights to Rome", id);
-  assert.equal(it.list("run", { thread }).length, 1, "a resend starts nothing");
+  assert.equal((await speak("Find flights to Rome", id)).text, "Heard: Find flights to Rome");
+  assert.deepEqual([threads(), it.list("run", { thread }).length], [[thread], 1], "a resend starts nothing");
+  await looks(thread);
   await speak("Only direct ones");
   assert.deepEqual(threads(), [thread]);
   assert.equal(it.list("run", { thread }).length, 2);
@@ -125,7 +134,8 @@ test("work that takes long goes on, and he is told so before the microphone clos
   const { it } = await talking(t, async () => { await new Promise<void>((resolve) => { release = resolve; }); return say("Here it is."); });
   await it.change({ op: "thread.create" });
   const aloud = new Set<string>();
-  const heard = await said(it.core, { id: "mac-long", text: "Look into it", talk: null, node: "n", shows: () => {}, aloud, over: () => false }, 20);
+  takes(it.core, "n", "mac-long", "Look into it", null, () => false);
+  const heard = await said(it.core, { id: "mac-long", text: "Look into it", node: "n", shows: () => {}, aloud, stop: new AbortController().signal, gone: () => false }, 20);
   assert.match(heard!.text, /still working/);
   assert.equal(aloud.size, 0);
   release();
@@ -164,4 +174,394 @@ test("what he said before a dropped window came back still goes where he was loo
   await it.home.webSocketMessage(back, JSON.stringify({ type: "request", id: "mac-held-1", text: "Add Rome", via: "voice", final: true }));
   await it.until(() => back.sent.some((message: any) => message.type === "reply"), "the answer");
   assert.deepEqual([threads(), it.said(thread).at(-1)], [[thread], "Heard: Add Rome"]);
+});
+
+test("a no that is sent again changes nothing more, and an answer after many steps is still found", async (t) => {
+  const { it, looks, speak } = await talking(t, (ask) => ask.input.at(-1)!.role === "user" ? email("ada@example.com") : say(/He said no/.test(last(ask.input)) ? "Okay, I won't." : "Waiting."));
+  await looks(null);
+  await speak("Email Ada");
+  const [card] = await it.asked();
+  const id = `mac-${crypto.randomUUID()}`;
+  for (let n = 0; n < 2; n++) assert.equal((await speak("No", id)).text, "Okay, I won't.");
+  assert.equal(it.object("request", card.id).state, "declined");
+  assert.deepEqual(it.log(card.thread!).filter((body) => body.from === "me").map((body) => body.text), ["Email Ada"]);
+
+  let release = () => {};
+  const long = await talking(t, async () => { await new Promise<void>((resolve) => { release = resolve; }); return say("Found it."); });
+  const thread = (await long.it.change({ op: "thread.create" })).made;
+  await long.looks(thread);
+  const heard = long.speak("Search everything");
+  await long.it.until(() => long.it.asks.length === 1, "the work to start");
+  long.it.core.change(() => { for (let n = 0; n < 250; n++) long.it.core.store.append(thread, { type: "step", step: `s${n}`, title: "Looked", state: "done" }); });
+  release();
+  assert.equal((await heard).text, "Found it.");
+});
+
+const spoken = (id: string, text: string, more: object = {}) => ({ type: "request", id, text, via: "voice", final: true, ...more });
+const never = () => new Promise<Item>(() => {});
+const settled = () => new Promise((resolve) => setTimeout(resolve, 25));
+
+test("however a yes goes on, it neither approves nor takes the card away, on the Brain and on his Mac", async (t) => {
+  const { it, looks, speak, threads } = await talking(t, (ask) => ask.input.at(-1)!.role === "user" ? email("ada@example.com") : say("Waiting."));
+  await looks(null);
+  await speak("Email Ada");
+  const [card] = await it.asked();
+  for (const yes of ["Yes, send that email to Ada.", "okay, yes please go ahead with that one", "Go ahead and do both"]) assert.match((await speak(yes)).text, /needs a tap/);
+  assert.equal(it.object("request", card.id).state, "open");
+
+  const mac = new RunnerStandIn();
+  const runner = await it.mac(mac);
+  const thread = (await it.change({ op: "thread.create", runner, text: "Fix the test" })).made;
+  await it.until(() => mac.started.length, "the Mac to start");
+  mac.report(mac.started[0].run, { type: "request", kind: "approval", key: "install", title: "Install dependencies?" });
+  await it.asked(2);
+  await looks(thread);
+  assert.match((await speak("Yes, install the dependencies.")).text, /needs a tap/);
+  await settled();
+  assert.deepEqual(mac.told.filter((command) => command.op === "message"), []);
+  assert.equal(threads().length, 2);
+});
+
+test("a yes said just before the card opens leaves the card for his tap", async (t) => {
+  let ask = (_: Item) => {};
+  const { it, looks, speak } = await talking(t, (asked) => last(asked.input) === "Email Ada" ? new Promise<Item>((resolve) => { ask = resolve; }) : say("Waiting."));
+  const thread = (await it.change({ op: "thread.create", text: "Email Ada" })).made;
+  await it.until(() => it.asks.length, "the work to start");
+  await looks(thread);
+  assert.match((await speak("Yes")).text, /Nothing there waits/);
+  ask(email("ada@example.com"));
+  const [card] = await it.asked();
+  await settled();
+  assert.equal(it.object("request", card.id).state, "open");
+});
+
+test("a yes to a bot that asks before each run starts nothing", async (t) => {
+  const { it, looks, speak } = await talking(t, () => say("Good morning."));
+  const now = new Date();
+  const agent = (await it.change({ op: "agent.create", agent: { name: "Morning", instructions: "Say good morning.", schedule: { minute: (now.getUTCHours() * 60 + now.getUTCMinutes() + 1439) % 1440, time_zone: "UTC" }, ask_first: true } })).made;
+  it.core.change((work: any) => work.createThread({ id: `thr_${agent}`, title: "Morning", agent }));
+  it.core.change(() => it.core.store.setFired(agent, 0));
+  it.core.agents.tick();
+  const [card] = await it.asked();
+  await looks(`thr_${agent}`);
+  assert.match((await speak("Yes")).text, /needs a tap/);
+  assert.deepEqual([it.object("request", card.id).state, it.list("run").length], ["open", 0]);
+  assert.equal((await speak("No")).text, "Okay, I won't.");
+  assert.equal(it.object("request", card.id).state, "declined");
+});
+
+test("what he was told stands when the same words are sent again, wherever he looks by then", async (t) => {
+  const { it, looks, speak } = await talking(t, (ask) => last(ask.input) === "Email Ada" ? email("ada@example.com") : ask.all.includes("Email Ada") ? say("Waiting.") : never());
+  await looks(null);
+  await speak("Email Ada");
+  const [card] = await it.asked();
+  assert.match((await speak("Yes", "mac-same-yes")).text, /needs a tap/);
+  await it.change({ op: "request.answer", request: card.id, yes: false });
+  await it.ended(card.thread!);
+  const runs = it.list("run").length;
+  assert.match((await speak("Yes", "mac-same-yes")).text, /needs a tap/);
+  assert.equal(it.list("run").length, runs);
+
+  const [one, two] = [(await it.change({ op: "thread.create", text: "First" })).made, (await it.change({ op: "thread.create", text: "Second" })).made];
+  await it.until(() => [one, two].every((thread) => it.object("thread", thread).state === "running"), "both to run");
+  await looks(one);
+  const stopped = (await speak("Stop", "mac-same-stop")).text;
+  await looks(two);
+  assert.equal((await speak("Stop", "mac-same-stop")).text, stopped);
+  assert.equal(it.object("thread", two).state, "running");
+  await looks(undefined);
+  assert.equal((await speak("Stop", "mac-same-stop")).text, stopped);
+});
+
+test("stopping a spoken request stops the work it started, with and without receipts", async (t) => {
+  const { it, ws, send, looks, receipts } = await talking(t, never);
+  const stops = async (id: string, start: object, stop: object) => {
+    await looks(null);
+    await send(start);
+    await it.until(() => it.list("run").some((run) => run.state === "running"), "the work to start");
+    await send(stop);
+    await it.until(() => it.list("run").every((run) => run.state === "stopped"), "the work to stop");
+    await it.until(() => ws.sent.some((message: any) => message.type === "reply" && message.text === "Okay, I stopped." && (message.id === id || id === "receipt")), "the reply");
+    assert.deepEqual([it.home.aloud.size, it.home.hearing.size, it.core.listeners.size], [0, 0, 0]);
+  };
+  await stops("mac-stop-1", spoken("mac-stop-1", "Plan travel"), { type: "stop", run: "mac-stop-1" });
+  await stops("mac-stop-2", spoken("mac-stop-2", "Plan dinner"), { type: "stop" });
+  receipts();
+  ws.sent.length = 0;
+  const id = crypto.randomUUID();
+  it.home.env.REQUEST_RECEIPTS = "on";
+  await stops("receipt", spoken(id, "Plan a party", { reserve: true }), { type: "request.stop", request: id });
+});
+
+test("one stopped or cut off before it began starts nothing, and an error leaves no receipt open", async (t) => {
+  const { it, ws, send, looks, receipts } = await talking(t, () => say("Started."), { REQUEST_RECEIPTS: "on" });
+  receipts();
+  await looks(null);
+  const seat = it.home.takeSeat;
+  let go = () => {}, begun = false;
+  it.home.takeSeat = () => { begun = true; return new Promise<void>((resolve) => { go = resolve; }); };
+  const id = crypto.randomUUID();
+  await send(spoken(id, "Do the job", { reserve: true }));
+  await it.until(() => begun, "the seat");
+  await send({ type: "request.stop", request: id });
+  go();
+  await settled();
+  assert.equal(it.asks.length, 0);
+  it.home.takeSeat = async () => { throw new Error("storage failed"); };
+  await send(spoken(crypto.randomUUID(), "Do the job", { reserve: true }));
+  await it.until(() => ws.sent.some((message: any) => message.type === "reply" && message.state === "error"), "the error");
+  assert.equal(it.home.receiptOpen(ws.sent.findLast((message: any) => message.type === "request.receipt").run), false);
+  it.home.takeSeat = seat;
+});
+
+test("his words go where the window said before he spoke, not after, and a slow one doesn't pull the next one back", async (t) => {
+  const { it, send, looks } = await talking(t, () => say("Done."));
+  const [one, two] = [(await it.change({ op: "thread.create" })).made, (await it.change({ op: "thread.create" })).made];
+  const words = (thread: string) => it.log(thread).flatMap((body) => (body.type === "message" && body.from === "me" ? [body.text] : []));
+  void looks(one);
+  void send(spoken("mac-first", "First"));
+  void looks(two);
+  void send(spoken("mac-second", "Second"));
+  await it.until(() => words(two).length, "both");
+  assert.deepEqual([words(one), words(two)], [["First"], ["Second"]]);
+  await it.ended(one);
+  await it.ended(two);
+});
+
+test("he hears the answer to his own words, not to other work in the same conversation", async (t) => {
+  let first = (_: Item) => {};
+  const { it, looks, speak } = await talking(t, (ask) => last(ask.input) === "One" ? new Promise<Item>((resolve) => { first = resolve; }) : say(`Answered ${last(ask.input)}`));
+  const thread = (await it.change({ op: "thread.create", text: "One" })).made;
+  await it.until(() => it.asks.length === 1, "the first");
+  await it.change({ op: "thread.send", thread, text: "Two", queue: true });
+  await looks(thread);
+  const heard = speak("Voice");
+  await it.until(() => it.log(thread).some((body) => body.text === "Voice"), "his words");
+  first(say("Original"));
+  assert.equal((await heard).text, "Answered Voice");
+});
+
+test("an answer goes only to a window that may still speak, and a request on its way is known to be running", async (t) => {
+  let release = (_: Item) => {};
+  const { it, looks, send } = await talking(t, () => new Promise<Item>((resolve) => { release = resolve; }));
+  await looks(null);
+  void send(spoken("mac-away-1", "Plan travel"));
+  await it.until(() => it.asks.length, "the work to start");
+  const back = await it.open(["core.v1", "app-only.voice.v1"]);
+  await it.home.webSocketMessage(back, JSON.stringify({ type: "request.resume", id: "mac-away-1" }));
+  assert.equal(back.sent.find((message: any) => message.type === "request.resumed")?.state, "running");
+  const plain = await it.open([]);
+  release(say("Here."));
+  await it.ended("thr_said_mac-away-1");
+  await settled();
+  assert.deepEqual(plain.sent.filter((message: any) => message.id === "mac-away-1"), []);
+});
+
+test("stop everything reaches the threads even while an email waits in Chat", async (t) => {
+  const { it, looks, speak } = await talking(t, (ask) => last(ask.input).includes("Email Ada") ? email("ada@example.com") : never());
+  const thread = (await it.change({ op: "thread.create", text: "Planning" })).made;
+  await it.until(() => it.asks.length === 1, "the work to start");
+  assert.equal((await speak("Email Ada")).state, "confirm");
+  await looks(thread);
+  assert.match((await speak("Stop everything")).text, /won't do that\. Stopp(ing|ed).*Planning/);
+  await it.ended(thread);
+  assert.deepEqual([it.home.pendingConfirm, it.ran], [undefined, []]);
+});
+
+test("a passport number he says is neither kept nor sent on", async (t) => {
+  const { it, looks, speak, threads } = await talking(t, () => say("Saved."));
+  await looks(null);
+  assert.match((await speak("My passport number is X12345678")).text, /don't need or save passport/);
+  assert.deepEqual([threads(), it.asks.length], [[], 0]);
+});
+
+/** Holds the next spoken request between its arrival and the change it makes, until `go`. */
+async function held(it: any, speaking: () => Promise<any>) {
+  const seat = it.home.takeSeat.bind(it.home);
+  let go = () => {}, begun = false;
+  it.home.takeSeat = () => { begun = true; return new Promise<void>((resolve) => { go = resolve; }); };
+  const reply = speaking();
+  await it.until(() => begun, "his words to arrive");
+  it.home.takeSeat = seat;
+  return { go: () => go(), reply };
+}
+
+test("while something waits for a tap, only a no gets past it, whatever else he says", async (t) => {
+  const { it, looks, speak, threads } = await talking(t, (ask) => ask.input.at(-1)!.role === "user" ? email("ada@example.com") : say("Waiting."));
+  await looks(null);
+  await speak("Email Ada");
+  const [card] = await it.asked();
+  for (const words of ["Sure, send the email to Ada", "Okay, send it to Ada then", "Install the dependencies"]) assert.match((await speak(words)).text, /tap/);
+  assert.equal(it.object("request", card.id).state, "open");
+
+  const mac = new RunnerStandIn();
+  const runner = await it.mac(mac);
+  const thread = (await it.change({ op: "thread.create", runner, text: "Fix the test" })).made;
+  await it.until(() => mac.started.length, "the Mac to start");
+  mac.report(mac.started[0].run, { type: "request", kind: "approval", key: "install", title: "Install dependencies?" });
+  await it.asked(2);
+  await looks(thread);
+  assert.match((await speak("Okay, install the dependencies.")).text, /needs your tap first: Install dependencies/);
+  await settled();
+  assert.deepEqual(mac.told.filter((command) => command.op === "message"), []);
+  assert.equal(threads().length, 2);
+});
+
+test("an answer counts only for the card that was there when he spoke", async (t) => {
+  const { it, looks, speak } = await talking(t, (ask) => last(ask.input).includes("Email") ? email("ada@example.com") : say("Waiting."));
+  await looks(null);
+  await speak("Email Ada");
+  for (const [words, reply] of [["Yes", /has gone, so I did nothing/], ["No", /already settled/]] as const) {
+    const [card] = await it.asked();
+    const spoke = await held(it, () => speak(words));
+    await it.change({ op: "request.answer", request: card.id, yes: false });
+    await it.ended(card.thread!);
+    const runs = it.list("run").length;
+    spoke.go();
+    assert.match((await spoke.reply).text, reply);
+    assert.equal(it.list("run").length, runs, "it starts nothing");
+    await it.change({ op: "thread.send", thread: card.thread!, text: "Email her again" });
+  }
+  const [card] = await it.asked();
+  const no = await held(it, () => speak("No"));
+  await it.change({ op: "request.answer", request: card.id, yes: false });
+  await it.ended(card.thread!);
+  await it.change({ op: "thread.send", thread: card.thread!, text: "Email her again" });
+  const [newer] = await it.asked();
+  no.go();
+  assert.match((await no.reply).text, /came up while you were speaking/);
+  assert.equal(it.object("request", newer.id).state, "open");
+});
+
+test("a yes to a scheduled bot is refused in the thread its run will go in, even its second one", async (t) => {
+  const { it, looks, speak } = await talking(t, () => say("Good morning."));
+  const now = new Date();
+  const schedule = { minute: (now.getUTCHours() * 60 + now.getUTCMinutes() + 1439) % 1440, time_zone: "UTC" };
+  const bot = (await it.change({ op: "agent.create", agent: { name: "Morning", instructions: "Say good morning.", schedule, ask_first: true } })).made;
+  it.core.change((work: any) => { work.createThread({ id: `thr_${bot}`, title: "Remy's now" }); work.createThread({ id: `thr_${bot}_2`, title: "Morning", agent: bot }); });
+  it.core.change(() => it.core.store.setFired(bot, 0));
+  it.core.agents.tick();
+  await it.asked();
+  await looks(`thr_${bot}_2`);
+  assert.match((await speak("Yes")).text, /needs a tap/);
+  assert.equal(it.list("run").length, 0);
+});
+
+test("the same request sent again before or while it works is one request, wherever he looks by then", async (t) => {
+  let answer = (_: Item) => {};
+  const { it, ws, looks, send } = await talking(t, () => new Promise<Item>((resolve) => { answer = resolve; }));
+  await looks(null);
+  const spoke = await held(it, () => send(spoken("mac-once", "Plan travel")));
+  await looks(undefined);
+  void send(spoken("mac-once", "Plan travel"));
+  await settled();
+  spoke.go();
+  await it.until(() => it.asks.length, "the work to start");
+  void send(spoken("mac-once", "Plan travel"));
+  await settled();
+  assert.deepEqual([it.asks.length, it.core.listeners.size, it.list("run").length], [1, 1, 1]);
+  answer(say("Here."));
+  await it.until(() => ws.sent.some((message: any) => message.type === "reply"), "the answer");
+  await settled();
+  assert.deepEqual(ws.sent.filter((message: any) => message.type === "reply").map((message: any) => message.text), ["Here."]);
+});
+
+test("one stopped before it began stays stopped when it is sent again", async (t) => {
+  const { it, send, looks, speak } = await talking(t, () => say("Started."));
+  await looks(null);
+  const spoke = await held(it, () => speak("Plan travel", "mac-early-stop"));
+  await send({ type: "stop", run: "mac-early-stop" });
+  spoke.go();
+  assert.equal((await spoke.reply).text, "Okay, I stopped.");
+  assert.equal((await speak("Plan travel", "mac-early-stop")).text, "Okay, I stopped.");
+  assert.equal(it.asks.length, 0);
+});
+
+test("sending an old request again never reaches newer work that has the same words", async (t) => {
+  let n = 0;
+  const { it, send, looks, speak } = await talking(t, () => n++ ? never() : say("First answer."));
+  await looks(null);
+  assert.equal((await speak("Check again", "mac-old")).text, "First answer.");
+  const [thread] = it.list("thread");
+  await it.change({ op: "thread.send", thread: thread.id, text: "Check again" });
+  await it.until(() => it.asks.length === 2, "the newer work");
+  assert.equal((await speak("Check again", "mac-old")).text, "First answer.");
+  await send({ type: "stop", run: "mac-old" });
+  await settled();
+  assert.equal(it.object("thread", thread.id).state, "running");
+});
+
+test("Stop says what really happened: still going on a Mac that is away, already finished, or gone", async (t) => {
+  let answer = (_: Item) => {};
+  const { it, ws, looks, send, speak } = await talking(t, () => new Promise<Item>((resolve) => { answer = resolve; }));
+  const mac = new RunnerStandIn();
+  const runner = await it.mac(mac);
+  await looks((await it.change({ op: "thread.create", runner })).made);
+  await send(spoken("mac-away", "Fix the test"));
+  await it.until(() => mac.started.length, "the Mac to start");
+  it.core.runners.gone(runner);
+  await send({ type: "stop", run: "mac-away" });
+  await it.until(() => ws.sent.some((message: any) => message.id === "mac-away"), "the answer");
+  assert.match(ws.sent.find((message: any) => message.id === "mac-away").text, /hasn't said that it has/);
+
+  const thread = (await it.change({ op: "thread.create", text: "Planning" })).made;
+  await looks(thread);
+  for (const gone of [false, true]) {
+    await it.until(() => it.object("thread", thread).state === "running", "the work");
+    await settled();
+    const stop = await held(it, () => speak("Stop"));
+    answer(say("Finished."));
+    await it.ended(thread);
+    if (gone) await it.change({ op: "thread.delete", thread });
+    stop.go();
+    assert.match((await stop.reply).text, gone ? /conversation is gone/ : /“Planning” had already finished/);
+    if (!gone) await it.change({ op: "thread.send", thread, text: "More" });
+  }
+  assert.equal(it.list("thread").length, 1, "it never became a request");
+});
+
+test("a watch the core refuses, or one for Chat, is what counts for his next words", async (t) => {
+  const { it, ws, looks, send, speak } = await talking(t, () => say("Done."));
+  const [one, two] = [(await it.change({ op: "thread.create" })).made, (await it.change({ op: "thread.create" })).made];
+  await looks(one);
+  await send({ type: "core.watch", id: "bad", talk: two, logs: Array(9).fill(two) });
+  await speak("Still here");
+  assert.ok(it.log(one).some((body) => body.text === "Still here"));
+  await Promise.all([looks(undefined), speak("Question for Chat")]);
+  assert.ok(ws.sent.some((message: any) => message.type === "turn"));
+  await looks(null);
+  const slow = await held(it, () => speak("Plan travel"));
+  await looks(undefined);
+  slow.go();
+  await slow.reply;
+  ws.sent.length = 0;
+  await speak("Another for Chat");
+  assert.ok(ws.sent.some((message: any) => message.type === "turn"));
+});
+
+test("two things said one after the other, before or after his thread is gone, share one new thread", async (t) => {
+  const { it, looks, send } = await talking(t, () => say("Done."));
+  await looks(null);
+  void send(spoken("mac-pair-1", "Plan travel"));
+  void send(spoken("mac-pair-2", "To Rome"));
+  const words = (thread: string) => it.log(thread).flatMap((body) => (body.type === "message" && body.from === "me" ? [body.text] : []));
+  await it.until(() => it.list("thread").length && words("thr_said_mac-pair-1").length === 2, "both");
+  await it.ended("thr_said_mac-pair-1");
+  await it.change({ op: "thread.delete", thread: "thr_said_mac-pair-1" });
+  const back = await it.open(["core.v1", "app-only.voice.v1"]);
+  for (const id of ["mac-pair-3", "mac-pair-4"]) {
+    void it.home.webSocketMessage(back, JSON.stringify(spoken(id, id)));
+    await it.until(() => back.sent.some((message: any) => message.type === "reply" && message.id === id), "the answer");
+  }
+  assert.deepEqual([it.list("thread").length, words("thr_said_mac-pair-3")], [1, ["mac-pair-3", "mac-pair-4"]]);
+});
+
+test("a window that can't be answered isn't told that an answer is coming", async (t) => {
+  const { it, looks, send } = await talking(t, never);
+  await looks(null);
+  await send(spoken("mac-plain", "Plan travel"));
+  await it.until(() => it.asks.length, "the work to start");
+  const back = await it.open([]);
+  await it.home.webSocketMessage(back, JSON.stringify({ type: "request.resume", id: "mac-plain" }));
+  assert.equal(back.sent.find((message: any) => message.type === "request.resumed").state, "unknown");
 });
