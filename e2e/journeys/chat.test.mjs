@@ -59,13 +59,15 @@ test("asking six things at once gets six answers, the last ones after waiting th
   let working = 0, most = 0
   const until = async (look) => { for (let tries = 0; tries < 100 && !await look(); tries++) await settle(10) }
   const { respond } = rig.model
+  /** Chat's own calls, streamed or not: the check of an answer asks for JSON. */
+  const asks = (body) => JSON.stringify(body.input).includes("Research topic number") && body.text?.format?.type !== "json_schema"
   rig.model.respond = async (body) => {
-    if (!body.stream) return respond(body)
+    if (!asks(body)) return respond(body)
     most = Math.max(most, ++working)
     try { return await respond(body) } finally { working-- }
   }
   rig.model.thinks = 3_000
-  rig.model.override = (body) => body.stream ? "Answered" : undefined
+  rig.model.override = (body) => asks(body) ? "Answered" : undefined
   try {
     for (let n = 1; n <= 6; n++) { await box.fill("Research topic number " + n); await me.page.keyboard.press("Enter"); await until(async () => !await box.inputValue()) }
     const heard = (type) => rig.mac.frames.slice(from).filter(({ to, message }) => to === "mac" && message.type === type).map(({ message }) => message)
