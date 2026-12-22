@@ -81,7 +81,7 @@ Task {
     guard request.count <= 320_000, let request = try? JSONDecoder().decode(CodeRequest.self, from: request)
     else { return output.send(["id": id, "error": "Unavailable"]) }
     do { output.send(try await sessions.perform(request), ["id": id]) } catch {
-        let rejection = (error as? TerminalRefusal)?.message ?? (error as? CodeError ?? .unavailable).localizedDescription
+        let rejection = (error as? TerminalRefusal)?.message ?? (error as? FolderRefusal)?.message ?? (error as? CodeError ?? .unavailable).localizedDescription
         output.send(await sessions.snapshot, ["id": id, "rejection": rejection])
     }
 }

@@ -19,6 +19,8 @@ export interface BotRun {
   state: "running" | "waiting" | "done" | "failed" | "stopped";
   usage?: "pending" | "recorded" | "unknown";
   result?: string;
+  /** Waiting for a yes that only another Mac in the home can give. Any of them can decline it. */
+  elsewhere?: true;
 }
 export interface WaitingOn { id: string; title: string; detail: string; at: number; item?: string }
 export interface BotSnapshot {

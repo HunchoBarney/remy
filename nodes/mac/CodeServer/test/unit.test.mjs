@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +7,8 @@ import { test } from "node:test";
 import { LineSplitter, encodeLine, probeId, truncateUtf8 } from "../src/jsonl.ts";
 import { AllowedRoots } from "../src/paths.ts";
 import { parseArgs } from "../src/args.ts";
-import { authFrom, isUnknownThread, turnDiffText } from "../src/t3results.ts";
+import { engineEnvironment } from "../src/harness/git.ts";
+import { authFrom, isUnknownThread } from "../src/t3results.ts";
 import { bundledCodex, t3Environment, warmCodex } from "../src/t3server.ts";
 import { Turn } from "../src/turns.ts";
 
@@ -161,62 +163,6 @@ test("Codex that T3 cannot find to run reads unavailable, never signed out", () 
   assert.deepEqual(authFrom([]), { state: "unavailable" });
 });
 
-test("a turn diff keeps tracked repositories' patches beside the root patch, under their folders", () => {
-  const root = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-old\n+new\n";
-  const nested = [
-    "diff --git a/lib.c b/lib.c",
-    "--- a/lib.c",
-    "+++ b/lib.c",
-    "@@ -1,2 +1,2 @@",
-    "--- a/not-a-header",
-    "+++ b/not-a-header",
-    "diff --git a/old name.txt b/new name.txt",
-    "similarity index 90%",
-    "rename from old name.txt",
-    "rename to new name.txt",
-    "diff --git a/gone.txt b/gone.txt",
-    "deleted file mode 100644",
-    "--- a/gone.txt",
-    "+++ /dev/null",
-    "@@ -1 +0,0 @@",
-    "-bye",
-    "",
-  ].join("\n");
-  const combined = turnDiffText({
-    diff: root,
-    repositories: [{ name: "lib", repositoryPath: "/w/vendor/lib", relativePath: "vendor/lib", diff: nested }],
-  });
-  assert.equal(
-    combined,
-    root +
-      [
-        "diff --git a/vendor/lib/lib.c b/vendor/lib/lib.c",
-        "--- a/vendor/lib/lib.c",
-        "+++ b/vendor/lib/lib.c",
-        "@@ -1,2 +1,2 @@",
-        "--- a/not-a-header",
-        "+++ b/not-a-header",
-        "diff --git a/vendor/lib/old name.txt b/vendor/lib/new name.txt",
-        "similarity index 90%",
-        "rename from vendor/lib/old name.txt",
-        "rename to vendor/lib/new name.txt",
-        "diff --git a/vendor/lib/gone.txt b/vendor/lib/gone.txt",
-        "deleted file mode 100644",
-        "--- a/vendor/lib/gone.txt",
-        "+++ /dev/null",
-        "@@ -1 +0,0 @@",
-        "-bye",
-        "",
-      ].join("\n"),
-  );
-  assert.equal(turnDiffText({ diff: root }), root);
-  assert.equal(turnDiffText({ diff: "", repositories: [] }), "");
-  assert.equal(
-    turnDiffText({ diff: "", repositories: [{ name: "lib", repositoryPath: "/w/lib", relativePath: "lib", diff: "diff --git a/x b/x\n--- a/x\n+++ b/x\n" }] }),
-    "diff --git a/lib/x b/lib/x\n--- a/lib/x\n+++ b/lib/x\n",
-  );
-});
-
 test("only T3's thread-not-found reply counts as an unknown thread for Forget", () => {
   const threadId = "00000000-0000-4000-8000-000000000000";
   const notFound = `No orchestration projection exists for thread ${threadId}.`;
@@ -256,7 +202,6 @@ test("a Read-only turn declines each non-question request once, across replays a
       cwd: "/w",
       emit: (event, params) => events.push({ event, ...params }),
       nextApprovalId: () => `approval-${++counter}`,
-      onComplete: async () => {},
       readOnly,
       decline: (requestId) => declined.push(requestId),
     });
@@ -291,9 +236,9 @@ test("a finished message that differs from what was streamed is corrected, each 
   const turn = new Turn({
     turnId: "turn-1", threadId: "thread-1", messageId: run.userMessageId, cwd: "/w",
     emit: (event, { turnId: _, id, text }) => events.push([event.slice("turn.".length), id, text]),
-    nextApprovalId: () => "", onComplete: async () => {}, readOnly: true, decline: () => {},
+    nextApprovalId: () => "", readOnly: true, decline: () => {},
   });
-  turn.applySnapshot({ runs: [run], turnItems: [], runtimeRequests: [], messages: [], checkpoints: [] });
+  turn.applySnapshot({ runs: [run], turnItems: [], runtimeRequests: [], messages: [] });
   const item = (name, text, streaming, more) => turn.applyEvent({ type: "turn-item.updated", payload: { type: "assistant_message", id: `item-${name}`, runId: run.id, messageId: name, text, streaming, ...more } });
   const message = (name, text, streaming) => turn.applyEvent({ type: "message.updated", payload: { id: name, role: "assistant", runId: run.id, text, streaming } });
   item("draft", "The value is", true);
@@ -311,4 +256,44 @@ test("a finished message that differs from what was streamed is corrected, each 
     ["correction", "item-draft", ""],
     ["delta", "late", "Only as a message"],
   ]);
+});
+
+test("T3 and Codex find the helper's Git first, whatever was in its place, or don't start", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "remy-git-")));
+  try {
+    const bin = join(root, "bin");
+    const found = (env) => spawnSync("/bin/sh", ["-c", "command -v git && git --version && git status"], { cwd: root, env, encoding: "utf8" });
+    const his = join(root, "it's his git");
+    writeFileSync(his, "#!/bin/sh\necho his \"$@\"\n", { mode: 0o755 });
+    mkdirSync(bin);
+    for (const before of [
+      () => {},
+      () => writeFileSync(join(bin, "git"), "old", { mode: 0o600 }),
+      () => symlinkSync(his, join(bin, "git")),
+      () => writeFileSync(join(bin, "git.new"), "left over", { mode: 0o400 }),
+    ]) {
+      rmSync(join(bin, "git"), { force: true });
+      before();
+      const env = engineEnvironment(bin, "/usr/bin:/bin", his);
+      assert.equal(env.REMY_AGENT_PATH, "/usr/bin:/bin");
+      const { stdout, status } = found(env);
+      assert.equal(stdout, `${join(bin, "git")}\nhis --version\n`);
+      assert.equal(status, 128);
+    }
+    assert.match(readFileSync(his, "utf8"), /echo his/);
+    assert.equal(spawnSync(join(bin, "git"), ["--version"]).status, 0);
+    engineEnvironment(bin, "/usr/bin:/bin", undefined);
+    assert.equal(spawnSync(join(bin, "git"), ["--version"]).status, 127);
+    assert.throws(() => engineEnvironment(join(root, "a:b"), "/usr/bin:/bin", his), /another Git/);
+
+    const env = engineEnvironment(bin, "/usr/bin:/bin", his);
+    const tools = join(root, "tools");
+    mkdirSync(tools);
+    assert.equal(found(t3Environment(env, tools)).stdout.split("\n")[0], join(bin, "git"));
+    for (const split of [`${root}/odd:${tools}`, `${tools}:relative`, `${tools}:`]) assert.throws(() => t3Environment(env, split), /colon/);
+    writeFileSync(join(tools, "git"), "#!/bin/sh\n", { mode: 0o755 });
+    assert.throws(() => t3Environment(env, tools), /another Git/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
