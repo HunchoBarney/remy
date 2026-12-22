@@ -2,6 +2,7 @@ import { ArrowRight, AudioLines, BellDot, History, ListTodo, Search, SquarePen, 
 import { useEffect, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { InlineError } from "@/components/inline-error"
 import { inboxItems } from "@/lib/inbox"
 import { useRemyState } from "@/state"
 import { Chat } from "@/views/chat"
@@ -74,10 +75,18 @@ function NewChat({ route }: { route: Route }) {
 function NeedsPage({ route }: { route: Route }) {
   const work = useWork()
   const { paused } = useRemyState()
-  const reading = work.loading && !work.offline && !paused
+  const { source } = useStore()
+  const reading = Boolean(work.loading && !work.offline && !paused)
+  const [late, setLate] = useState(false)
+  useEffect(() => {
+    if (!reading) return setLate(false)
+    if (late) return
+    const timer = setTimeout(() => setLate(true), 10_000)
+    return () => clearTimeout(timer)
+  }, [reading, late])
   return (
     <div className="@container/view h-full overflow-y-auto">
-      <Inbox onChat={() => route.go(placeFor("chat"))} decided={work.requests.length} decisions={work.requests.length || reading ? <div className="space-y-2.5 px-3 pb-1">{reading && <Skeleton className="h-[62px] rounded-row" />}{work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : undefined} />
+      <Inbox onChat={() => route.go(placeFor("chat"))} decided={work.requests.length} decisions={work.requests.length || reading ? <div className="space-y-2.5 px-3 pb-1">{reading && (late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="h-[62px] rounded-row" />)}{work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : undefined} />
     </div>
   )
 }

@@ -80,6 +80,24 @@ it("keeps an answer he is typing into a request when the first mail row arrives"
   expect(el.querySelector("main article input")).toBe(field)
 })
 
+it("says so, with Retry, when what the bots asked for hasn't loaded after 10 seconds", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    const work = new MockWork("empty"), reload = vi.fn()
+    work.read = ((now) => () => now)({ ...work.read(), loading: true })
+    const main = (await open("needs", Object.assign(work, { reload }), gmail, { type: "feed", items: [] })).querySelector("main")!
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    await pass(9_900)
+    expect(main.querySelector('[data-slot="skeleton"]')).not.toBeNull()
+    await pass(200)
+    expect(main.querySelector('[data-slot="skeleton"]')).toBeNull()
+    expect(main.querySelector("[role=alert]")!.textContent).toContain("Couldn’t load what your bots asked for")
+    await act(async () => main.querySelector<HTMLButtonElement>("[role=alert] button")!.click())
+    expect(reload).toHaveBeenCalledOnce()
+    expect(main.querySelector('[data-slot="skeleton"]')).not.toBeNull()
+  } finally { vi.useRealTimers() }
+})
+
 it("says nothing needs him only once everything was read and no card waits", async () => {
   const says = async (from: MockWork, ...messages: object[]) => {
     const text = (await open("needs", from, ...messages)).querySelector("main")!.textContent!

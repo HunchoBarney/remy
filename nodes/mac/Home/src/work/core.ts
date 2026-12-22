@@ -359,6 +359,11 @@ export class CoreSource implements WorkSource {
     this.changed()
   }
 
+  reload = () => {
+    clearTimeout(this.timers.get("retry"))
+    if (this.ready) void this.begin()
+  }
+
   /** Opens, or catches up from where the last connection ended, then sends again what never got an answer. */
   private async begin() {
     const turn = ++this.starting

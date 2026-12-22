@@ -373,6 +373,18 @@ it("asks a new connection for nothing until that connection says it has the core
   expect(h.mac.sent).toEqual([])
 })
 
+it("loads at once when he asks again, though the first answer never came", async () => {
+  const h = await open()
+  h.hold()
+  await h.connect()
+  expect(h.read().loading).toBe(true)
+  h.release()
+  h.source.reload()
+  await settle()
+  expect(h.read().loading).toBeFalsy()
+  expect(h.mac.sent.filter((m) => m.type === "core.get" && m.query.op === "open")).toHaveLength(2)
+})
+
 it("shows one comment for one press, and who wrote those from another app", async () => {
   const h = await open()
   await h.connect()
