@@ -27,9 +27,12 @@ import { CatchUp } from "./catchup"
 import { InlineError } from "./inline-error"
 import { PlanSheet } from "./plan-sheet"
 import { logoOf, PersonAvatar } from "./person"
+import { later } from "./later"
 import { SourceChips } from "./source-chips"
 import { SourceIcon } from "./source-icon"
 import { TVSetup } from "./tv-setup"
+
+const CallDetail = later(() => import("./call-detail").then((m) => m.CallDetail))
 
 const taskApps: Record<string, string> = { mac: "Reminders", remy: "Remy", linear: "Linear", todoist: "Todoist", asana: "Asana", notion: "Notion", googletasks: "Google Tasks", microsoft_todo: "Microsoft To Do", ticktick: "TickTick" }
 const unavailableFeedCopy = {
@@ -550,6 +553,7 @@ export function DetailHost({ container, go }: { container: HTMLElement | null; g
   const open = current !== null && !gone
   if (!detail) return null
   if (detail.kind === "tv") return <TvCard container={container} open={open} />
+  if (detail.kind === "call") return <CallDetail key={detail.id} id={detail.id} container={container} open={open} />
   if (detail.kind === "feed") return item ? <Thread key={detail.id} item={item as FeedItem} container={container} open={open} caret={detail.caret} /> : null
   if (detail.kind === "suggestion") return item ? <SuggestionDetail key={detail.id} s={item as Suggestion} container={container} open={open} go={go} /> : null
   if (detail.kind === "plan") return <PlanSheet key="plan" paused={detail.id === "paused"} container={container} open={open} />

@@ -14,6 +14,12 @@ before(async () => {
 after(async () => { await me?.close(); await rig?.stop() })
 const settle = (ms) => new Promise((done) => setTimeout(done, ms))
 
+test("someone who needs an answer comes before someone who only shared photos", async () => {
+  const text = await me.text()
+  assert.ok(text.indexOf("Contract redlines, need your OK") >= 0)
+  assert.ok(text.indexOf("Contract redlines, need your OK") < text.indexOf("Photos from Tahoe"))
+})
+
 test("opening an email shows all of it", async () => {
   await me.page.getByRole("button", { name: /^Dana Wu: Contract/ }).first().click()
   await me.sees(/a 60 day exit/)
@@ -39,6 +45,18 @@ test("an email that asks for an answer can be answered where it is read", async 
 
 test("people in Slack are shown by name, never by id", async () => {
   assert.doesNotMatch(await me.text(), /\bU0[A-Z0-9]+\b/)
+})
+
+test("Home lists the trip, the bill and the appointment found in his mail, soonest first", async () => {
+  await me.go("Home")
+  const coming = me.page.getByRole("region", { name: "Coming up" })
+  await coming.waitFor({ timeout: 30_000 })
+  const text = await coming.innerText()
+  const at = ["Amari", "PG&E", "Seattle"].map((one) => text.indexOf(one))
+  assert.ok(at.every((one, n) => one >= 0 && one > (at[n - 1] ?? -1)), text)
+  await coming.getByRole("button", { name: /Seattle/ }).click()
+  await coming.getByText("Check-in reminder").waitFor()
+  await me.go("Inbox")
 })
 
 test("an invite accepted in the Inbox is accepted in the calendar", async () => {
