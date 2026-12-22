@@ -36,6 +36,8 @@ const INJECTED = `(() => {
   const deliver = (message) => window.remy ? window.remy.receive(message) : early.push(message)
   events.addEventListener("remy", (event) => { while (window.remy && early.length) window.remy.receive(early.shift()); deliver(JSON.parse(event.data)) })
   events.addEventListener("code", (event) => window.dispatchEvent(new CustomEvent("remy:code", { detail: JSON.parse(event.data) })))
+  events.addEventListener("code-update", (event) => window.dispatchEvent(new CustomEvent("remy:code-update", { detail: JSON.parse(event.data) })))
+  events.addEventListener("code-terminal", (event) => window.dispatchEvent(new CustomEvent("remy:code-terminal", { detail: JSON.parse(event.data) })))
   events.addEventListener("code-ready", () => { handlers.remyCode = remyCode; window.dispatchEvent(new Event("remy:code-ready")) })
   events.addEventListener("code-gone", () => { delete handlers.remyCode })
   events.addEventListener("reload", () => location.reload())
@@ -151,6 +153,7 @@ export class Mac {
   async openCode(account) {
     this.code = await this.codeFactory({
       dir: join(this.dir, "code"), account, onSnapshot: (snapshot) => this.emit("code", snapshot),
+      onUpdate: (update) => this.emit("code-update", update), onTerminal: (output) => this.emit("code-terminal", output),
       pickFolder: () => (typeof this.panel.folder === "function" ? this.panel.folder() : this.panel.folder) ?? null,
       confirm: (detail) => { this.panel.asked?.push(detail); return typeof this.panel.allow === "function" ? this.panel.allow(detail) : this.panel.allow === true },
       log: (entry) => this.log("code " + JSON.stringify(entry).slice(0, 400)),
@@ -209,6 +212,7 @@ export class Mac {
       const id = url.searchParams.get("page")
       this.pages.set(id, response)
       request.on("close", () => this.pages.delete(id))
+      this.code?.documentChanged()
       if (this.code) response.write("event: code-ready\ndata: {}\n\n")
       return
     }

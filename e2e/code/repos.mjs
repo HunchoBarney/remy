@@ -119,6 +119,12 @@ const variants = {
     for (const [key, value] of [["lfs.repositoryformatversion", "0"], ["filter.lfs.clean", "git-lfs clean -- %f"], ["filter.lfs.smudge", "git-lfs smudge -- %f"],
       ["filter.lfs.process", "git-lfs filter-process"], ["filter.lfs.required", "true"]]) git(path, "config", key, value);
   },
+  filter(path) {
+    write(path, { ".gitattributes": "*.csv filter=tidy\n", "data/people.csv": "name,notes\nSam,3\n" });
+    commit(path, "Tidy tables before they are committed");
+    git(path, "config", "filter.tidy.clean", "sort");
+    git(path, "config", "filter.tidy.required", "true");
+  },
   "vscode-merge-base"(path) {
     git(path, "switch", "-q", "feature/search");
     git(path, "config", "branch.feature/search.vscode-merge-base", "origin/main");

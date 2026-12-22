@@ -8,11 +8,14 @@ struct Wiring {
     let account: UUID
     let helper: URL
     let editing: Bool
+    /// With a place, the coding harness runs instead of the private copies, as `code.harness` does in the app.
+    var harness: HarnessPlace?
+    var github: (any GitHubTokens)?
 
     func open(
         pick: @escaping CodeSessions.PickFolder, confirm: @escaping CodeSessions.Confirm,
         openURL: @escaping @Sendable (URL) async -> Void
-    ) throws -> CodeSessions {
+    ) throws -> any CodeServing {
         let present: CodeSessions.Present = { _ in throw CodeError.unavailable }
         let terminal: CodeSessions.Terminal = { (.unavailable, nil) }
         let copies = try CodeSessions.copies(in: directory, account: account)
@@ -20,7 +23,13 @@ struct Wiring {
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: base.path)
-        let link = HelperLink { [helper] in try CodeHelper(executable: helper, baseDirectory: base, allowedRoots: [copies]) }
+        let link = HelperLink { [helper, harness] in
+            try CodeHelper(executable: helper, baseDirectory: base, allowedRoots: [copies], harness: harness)
+        }
+        if harness != nil {
+            return try HarnessSessions(directory: directory, account: account, link: link, github: github,
+                                       pick: pick, open: openURL)
+        }
         #if EDITING_OPTION
         if editing {
             return try CodeSessions(

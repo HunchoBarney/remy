@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Stands in for "codex app-server": no model and no account, but real files, real commands and
 // real edits. Plain words in the prompt choose what it does; ../README.md lists them.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -21,6 +21,11 @@ const note = (entry) => {
 if (args.includes("--version")) {
   process.stdout.write("codex-cli " + VERSION + "\n");
   process.exit(0);
+}
+// Runs a project's own command as it is: the sandbox itself is Codex's.
+if (args[0] === "sandbox") {
+  const [file, ...rest] = args.slice(args.indexOf("--") + 1);
+  process.exit(spawnSync(file, rest, { stdio: "inherit" }).status ?? 1);
 }
 if (!args.includes("app-server") || args.includes("--help")) {
   note({ event: "refused", args });
@@ -95,7 +100,18 @@ const at = (turn) => ({ threadId: turn.thread.id, turnId: turn.id });
 const begin = (turn, item) => tell("item/started", { item, ...at(turn), startedAtMs: Date.now() });
 const finish = (turn, item) => tell("item/completed", { item, ...at(turn), completedAtMs: Date.now() });
 
+/** Codex reads what was said into a running turn before its next step, and records it then. */
+const read = (turn) => {
+  for (const { text, clientId } of turn.unread.splice(0)) {
+    const item = { type: "userMessage", id: randomUUID(), clientId, content: [{ type: "text", text, text_elements: [] }] };
+    begin(turn, item);
+    finish(turn, item);
+    turn.steered.push(text);
+  }
+};
+
 const think = async (turn, ...headings) => {
+  read(turn);
   const id = "rs_" + randomUUID();
   begin(turn, { type: "reasoning", id, summary: [], content: [] });
   const summary = [];
@@ -133,7 +149,10 @@ const commandItem = (turn, id, command, rest) => ({
 
 /** Runs a real command in the working copy and reports it as Codex does. */
 const execute = async (turn, command, { id = "exec-" + randomUUID(), started = false } = {}) => {
-  if (!started) begin(turn, commandItem(turn, id, command));
+  if (!started) {
+    read(turn);
+    begin(turn, commandItem(turn, id, command));
+  }
   if (turn.stopped) throw new Interrupted();
   const startedAt = Date.now();
   let output = "";
@@ -304,7 +323,7 @@ const installPackages = async (turn) => {
     writeFileSync(join(modules, name, "package.json"), JSON.stringify({ name, version: "1.0.0", bin: Object.fromEntries(commands.map((bin) => [bin, "bin/" + bin])) }, null, 2) + "\n");
     for (const bin of commands) {
       const file = join(modules, name, "bin", bin);
-      writeFileSync(file, "#!/usr/bin/env node\nconsole.log('" + bin + " (stand-in)');\n");
+      writeFileSync(file, "#!/usr/bin/env node\nconsole.log('" + bin + " (stand-in) ' + process.argv.slice(2).join(' '));\n" + (bin === "vitest" ? "console.log('      Tests  3 passed (3)');\n" : ""));
       chmodSync(file, 0o755);
       if (!existsSync(join(modules, ".bin", bin))) symlinkSync("../" + name + "/bin/" + bin, join(modules, ".bin", bin));
     }
@@ -442,6 +461,12 @@ const story = async (turn, prompt) => {
     const lines = files.slice(0, 40).map((name, index) => index + 1 + ". `" + name + "` is part of this project.").join("\n");
     await speak(turn, said.join("\n\n") + "\n\nOne file at a time:\n\n" + lines, { overMs: slowSeconds * 1000 });
   } else await speak(turn, said.join("\n\n"));
+  while (turn.unread.length > 0) {
+    const before = turn.steered.length;
+    read(turn);
+    const extras = turn.steered.slice(before);
+    await speak(turn, extras.map((extra) => 'You also said: "' + extra + '".').join("\n\n"), extras.some((extra) => has(extra, "slowly")) ? { overMs: slowSeconds * 1000 } : {});
+  }
   return {};
 };
 
@@ -468,7 +493,7 @@ const runTurn = async (message) => {
   thread.cwd = params.cwd ?? thread.cwd;
   const prompt = textOf(params.input);
   const turn = {
-    id: randomUUID(), thread, startedAt: seconds(), startedAtMs: Date.now(), steered: [], stopped: false,
+    id: randomUUID(), thread, startedAt: seconds(), startedAtMs: Date.now(), unread: [], steered: [], stopped: false,
     approvalPolicy: params.approvalPolicy ?? "never", canWrite: ["workspaceWrite", "dangerFullAccess"].includes(params.sandboxPolicy?.type),
   };
   thread.turn = turn;
@@ -477,7 +502,7 @@ const runTurn = async (message) => {
   send({ id: message.id, result: { turn: describeTurn(turn, "inProgress") } });
   tell("thread/status/changed", { threadId: thread.id, status: { type: "active", activeFlags: [] } });
   tell("turn/started", { threadId: thread.id, turn: describeTurn(turn, "inProgress") });
-  const item = { type: "userMessage", id: randomUUID(), clientId: null, content: [{ type: "text", text: prompt, text_elements: [] }] };
+  const item = { type: "userMessage", id: randomUUID(), clientId: params.clientUserMessageId ?? null, content: [{ type: "text", text: prompt, text_elements: [] }] };
   begin(turn, item);
   finish(turn, item);
   try {
@@ -537,7 +562,7 @@ const replies = {
   "thread/turns/list": () => ({ data: [], nextCursor: null, backwardsCursor: null }),
   "turn/steer": (params) => {
     const turn = threads.get(params.threadId)?.turn;
-    turn?.steered.push(textOf(params.input));
+    turn?.unread.push({ text: textOf(params.input), clientId: params.clientUserMessageId ?? null });
     return turn && { turnId: turn.id };
   },
   "turn/interrupt": (params) => {
