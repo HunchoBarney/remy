@@ -345,21 +345,22 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     const before = await mac.request();
     await mac.kill();
     core.change({ op: "run.stop", run: mac.first(stops) });
-    const helper = await mac.start();
+    // What goes on names no recording, so it gets the first one here, which works until it is ended.
+    const helper = await mac.start({ FAKE_CODEX_SCENARIOS: `turn_interrupt,${SCENARIOS}` });
     assert.equal((await core.ended(mac.first(stops))).state, "stopped");
-    assert.equal(mac.times("Not this one."), 1);
-
-    const again = await core.wait("it asks again or ends", () => core.requests().find(({ id }) => id !== before.id) ?? ["done", "failed"].includes(core.runs(asking)[0].state));
-    if (again.id) core.change({ op: "request.answer", request: again.id, yes: true });
-    assert.equal((await core.ended(mac.first(asking))).state, "done");
+    const goingOn = () => mac.begun().filter((text) => /Remy closed or lost its connection[\s\S]*Go on\.$/.test(text)).length;
+    await core.wait("Codex is told to go on with both", () => goingOn() === 2);
     assert.equal(core.get("request", before.id).state, "canceled");
-
-    await core.wait("Codex is told to go on", () => mac.given().some((text) => /Remy closed or lost its connection/.test(text)));
-    assert.equal(core.runs(goes)[0].state, "running");
-    mac.send(goes, "[read] [last] That's all.");
-    assert.equal((await core.ended(mac.first(goes))).state, "done", helper.stderr.slice(-2000));
-    assert.equal(mac.times("That's all."), 1);
-    assert.equal(core.runs(goes).length, 1);
+    await sleep(500);
+    for (const thread of [goes, asking]) {
+      assert.equal(core.runs(thread)[0].state, "running");
+      mac.send(thread, "[read] [last] That's all.");
+      assert.equal((await core.ended(mac.first(thread))).state, "done", helper.stderr.slice(-2000));
+      assert.equal(core.runs(thread).length, 1);
+    }
+    assert.equal(mac.times("That's all."), 2);
+    assert.equal(mac.times("Not this one."), 1);
+    assert.equal(goingOn(), 2);
   });
 
   test("a run that was only on disk when its helper was killed begins once", async () => {
