@@ -35,7 +35,7 @@ public enum HarnessCommand: Decodable, Sendable {
     case pullRequest(threadId: String), comments(threadId: String)
     case watch(threadId: String, autoFix: Bool)
     /// The pull request as he saw it when he said yes.
-    case merge(threadId: String, number: Int, base: String, expectedHead: String, method: String?)
+    case merge(threadId: String, number: Int, url: String, base: String, expectedHead: String, method: String?)
     case removeWorkspace(threadId: String, discard: Bool), restoreWorkspace(threadId: String)
     /// Both commands as the form shows them: one that is empty or left out is cleared.
     case saveSetup(folderId: String, install: String?, test: String?)
@@ -52,7 +52,7 @@ public enum HarnessCommand: Decodable, Sendable {
 
     private enum Fields: CodingKey {
         case type, threadId, folderId, turnId, approvalId, terminalId, text, delivery, answers, path, offset, scope, message, paths
-        case title, body, draft, autoFix, method, number, base, expectedHead, discard, install, test, query, cols, rows, data
+        case title, body, draft, autoFix, method, number, url, base, expectedHead, discard, install, test, query, cols, rows, data
     }
 
     public init(from decoder: Decoder) throws {
@@ -114,8 +114,8 @@ public enum HarnessCommand: Decodable, Sendable {
         case "merge":
             let method = try optional(.method, 32)
             guard method.map(["squash", "merge", "rebase"].contains) ?? true else { throw CodeError.invalid }
-            self = .merge(threadId: try thread(), number: try fields.decode(Int.self, forKey: .number), base: try text(.base, 512),
-                          expectedHead: try text(.expectedHead, 128), method: method)
+            self = .merge(threadId: try thread(), number: try fields.decode(Int.self, forKey: .number), url: try text(.url, 2048),
+                          base: try text(.base, 512), expectedHead: try text(.expectedHead, 128), method: method)
         case "removeWorkspace": self = .removeWorkspace(threadId: try thread(), discard: try flag(.discard) ?? false)
         case "restoreWorkspace": self = .restoreWorkspace(threadId: try thread())
         case "saveSetup":

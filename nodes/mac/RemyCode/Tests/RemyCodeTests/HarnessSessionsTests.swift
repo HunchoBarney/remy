@@ -199,9 +199,10 @@ import Testing
     #expect(pushes.count == 2 && pushes[0] != pushes[1], "the refused push did nothing, so the next one is a new command")
     try await sessions.run(["type": "openPullRequest", "threadId": task.id, "title": "Cart", "body": "Fixes it"])
     #expect(await sessions.snapshot.thread(task.id)?.pullRequest?.number == 7)
-    for (number, base, head) in [(7, "main", "old"), (7, "next", "abc"), (6, "main", "abc")] {
+    let url = "https://github.com/acme/shop/pull/7"
+    for (number, url, base, head) in [(7, url, "main", "old"), (7, url, "next", "abc"), (6, url, "main", "abc"), (7, "https://github.com/acme/fork/pull/7", "main", "abc")] {
         await #expect(throws: CodeError.stale) {
-            try await sessions.run(["type": "merge", "threadId": task.id, "number": number, "base": base, "expectedHead": head])
+            try await sessions.run(["type": "merge", "threadId": task.id, "number": number, "url": url, "base": base, "expectedHead": head])
         }
     }
     #expect(trial.world.calls("pr.merge").isEmpty)
@@ -212,16 +213,16 @@ import Testing
     try await sessions.until { $0.thread(task.id)?.status == .running && $0.thread(task.id)?.fixing?.turnId == "fix-1" }
     trial.world.helper.event("turn.finished", ["turnId": "fix-1", "outcome": "completed"])
     try await sessions.until { $0.thread(task.id)?.status == .completed && $0.thread(task.id)?.fixing == nil }
-    try await sessions.run(["type": "merge", "threadId": task.id, "number": 7, "base": "main", "expectedHead": "abc", "method": "squash"])
+    try await sessions.run(["type": "merge", "threadId": task.id, "number": 7, "url": url, "base": "main", "expectedHead": "abc", "method": "squash"])
     let sent = try #require(trial.world.calls("pr.merge").first)
-    #expect(sent["number"] as? Int == 7 && sent["base"] as? String == "main" && sent["expectedHead"] as? String == "abc" && sent["method"] as? String == "squash")
+    #expect(sent["number"] as? Int == 7 && sent["url"] as? String == url && sent["base"] as? String == "main" && sent["expectedHead"] as? String == "abc" && sent["method"] as? String == "squash")
     let merged = try #require(await sessions.snapshot.thread(task.id))
     #expect(merged.pullRequest?.state == .merged && merged.watching == nil && merged.busy == nil)
     #expect(await sessions.close())
 }
 
-@Test(arguments: ["headMoved", "baseChanged"])
-func aPullRequestThatChangedIsShownAgainInsteadOfMerged(_ reason: String) async throws {
+@Test(arguments: [("stale", "headMoved"), ("stale", "baseChanged"), ("invalid", "noPullRequest")])
+func aPullRequestThatChangedIsShownAgainInsteadOfMerged(_ code: String, _ reason: String) async throws {
     let trial = try HarnessTrial()
     defer { trial.remove() }
     let sessions = try trial.sessions()
@@ -229,13 +230,39 @@ func aPullRequestThatChangedIsShownAgainInsteadOfMerged(_ reason: String) async 
     let task = try await trial.start(sessions, folder, "Fix the cart")
     trial.world.helper.on("pr.get") { helper, id, _ in helper.reply(id, ["pullRequest": FakeHarness.pull()]) }
     try await sessions.run(["type": "pullRequest", "threadId": task.id])
-    trial.world.helper.on("pr.merge") { helper, id, _ in helper.error(id, "stale", ["reason": reason, "detail": "The pull request changed."]) }
+    trial.world.helper.on("pr.merge") { helper, id, _ in helper.error(id, code, ["reason": reason, "detail": "The pull request changed."]) }
     trial.world.helper.on("pr.get") { helper, id, _ in helper.reply(id, ["pullRequest": FakeHarness.pull(head: "new")]) }
     await #expect(throws: CodeRefusal("The pull request changed.")) {
-        try await sessions.run(["type": "merge", "threadId": task.id, "number": 7, "base": "main", "expectedHead": "abc"])
+        try await sessions.run(["type": "merge", "threadId": task.id, "number": 7, "url": "https://github.com/acme/shop/pull/7", "base": "main", "expectedHead": "abc"])
     }
     #expect(await sessions.snapshot.thread(task.id)?.pullRequest?.headCommit == "new", "what he is asked about next is what it is now")
     #expect(trial.world.calls("pr.merge").count == 1 && trial.world.calls("pr.merge").first?["method"] == nil)
+    #expect(await sessions.close())
+}
+
+@Test func aNewPullRequestIsWatchedInPlaceOfTheOneBefore() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Fix the cart")
+    try await sessions.run(["type": "openPullRequest", "threadId": task.id, "title": "Cart", "body": ""])
+    #expect(trial.world.calls("pr.watch").isEmpty, "he didn't ask for it")
+    try await sessions.run(["type": "watch", "threadId": task.id, "autoFix": false])
+    trial.world.helper.on("pr.open") { helper, id, _ in
+        var next = FakeHarness.pull()
+        next["number"] = 8
+        next["updatedAt"] = "2026-12-22T01:00:00Z"
+        next["checks"] = ["state": "failing", "pending": 2, "items": [Any]()]
+        helper.reply(id, next)
+    }
+    try await sessions.run(["type": "openPullRequest", "threadId": task.id, "title": "Cart", "body": ""])
+    #expect(trial.world.calls("pr.watch").map { $0["autoFix"] as? Bool } == [false, false])
+    let page = try #require(try JSONSerialization.jsonObject(with: await sessions.snapshot.payload(since: nil)) as? Fields)
+    let pull = try #require((page["threads"] as? [Fields])?.first?["pullRequest"] as? Fields)
+    #expect((pull["checks"] as? Fields)?["pending"] as? Int == 2 && pull["updatedAt"] as? String == "2026-12-22T01:00:00Z")
+    try await sessions.run(["type": "comments", "threadId": task.id])
+    #expect(trial.world.calls("pr.comments").last?["number"] as? Int == 8)
     #expect(await sessions.close())
 }
 

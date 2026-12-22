@@ -120,27 +120,26 @@ extension HarnessSessions {
             }
             edit(id) { $0.show(pull) }
             publish()
+            // The helper goes on watching the one the branch had before.
+            if let watching = try task(id).watching { try? await watch(id, autoFix: watching.autoFix) }
         case .pullRequest(let id): try await look(id)
         case .comments(let id):
             let thread = try helperId(id)
-            let comments = try await withGitHub(id) { helper, _ in try await helper.comments(thread: thread) }
+            let number = try task(id).pullRequest?.number
+            let comments = try await withGitHub(id) { helper, _ in try await helper.comments(thread: thread, number: number) }
             edit(id) { $0.comments = Array(comments.prefix(500)) }
             publish()
-        case .watch(let id, let autoFix):
-            let thread = try helperId(id)
-            let watching = try await withGitHub(id) { helper, _ in try await helper.watch(thread: thread, autoFix: autoFix) }
-            edit(id) { $0.watching = watching ? HarnessWatch(autoFix: autoFix) : nil }
-            publish()
-        case .merge(let id, let number, let base, let head, let method):
-            if let shown = try task(id).pullRequest, (shown.number, shown.base, shown.headCommit) != (number, base, head) { throw CodeError.stale }
+        case .watch(let id, let autoFix): try await watch(id, autoFix: autoFix)
+        case .merge(let id, let number, let url, let base, let head, let method):
+            if let shown = try task(id).pullRequest, (shown.number, shown.url, shown.base, shown.headCommit) != (number, url, base, head) { throw CodeError.stale }
             do {
                 let done = try await acting(id, "merge") { sessions, thread in
                     try await sessions.withGitHub(id) {
-                        try await $0.merge(thread: thread, number: number, base: base, expectedHead: head, method: method, commandId: $1)
+                        try await $0.merge(thread: thread, number: number, url: url, base: base, expectedHead: head, method: method, commandId: $1)
                     }
                 }
                 guard done.merged else { throw CodeError.unconfirmed }
-            } catch let error as HelperError where error.code == "stale" {
+            } catch let error as HelperError where ["stale", "invalid"].contains(error.code) {
                 // It isn't the one he said yes to any more: he sees what it is now, and is asked again.
                 try? await look(id)
                 throw error
@@ -251,6 +250,13 @@ extension HarnessSessions {
     }
 
     /// One action at a time on a task; other tasks go on.
+    private func watch(_ id: String, autoFix: Bool) async throws {
+        let thread = try helperId(id)
+        let watching = try await withGitHub(id) { helper, _ in try await helper.watch(thread: thread, autoFix: autoFix) }
+        edit(id) { $0.watching = watching ? HarnessWatch(autoFix: autoFix) : nil }
+        publish()
+    }
+
     /// Reads a task's pull request again.
     private func look(_ id: String) async throws {
         let thread = try helperId(id)

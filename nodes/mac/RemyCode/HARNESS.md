@@ -17,7 +17,7 @@ Off for everyone. `defaults write <bundle id> code.harness -bool true` turns it 
 
 When GitHub never confirmed a sign-out and Remy can't check it, `github.unconfirmed` is true, and the page can offer "I removed it on GitHub" (`gitHubRemoved`). Nothing else sends that.
 
-**Merging.** `merge` names the pull request, base and commit he said yes to. If any of them changed, nothing is merged and the page gets what it is now.
+**Merging.** `merge` names the pull request (`number` and `url`), base and commit he said yes to. If any of them changed, nothing is merged and the page gets what it is now.
 
 `GitHubRelay` is that connection over the Brain's socket. The Mac offers `github.v1` only with the harness on, and asks nothing until the Brain lists `github.app`. `BrainLink` hands it every GitHub frame before anything else, so none reaches the page.
 

@@ -324,16 +324,16 @@ extension CodeHelper {
         (try await ask("pr.get", ["threadId": .string(thread)]) as Pull).pullRequest
     }
 
-    func comments(thread: String) async throws -> [HarnessComment] {
-        (try await ask("pr.comments", ["threadId": .string(thread)]) as Comments).comments
+    func comments(thread: String, number: Int?) async throws -> [HarnessComment] {
+        (try await ask("pr.comments", ["threadId": .string(thread), "number": number.map { .number(Double($0)) }]) as Comments).comments
     }
 
     func watch(thread: String, autoFix: Bool) async throws -> Bool {
         (try await ask("pr.watch", ["threadId": .string(thread), "autoFix": .bool(autoFix)]) as Watching).watching
     }
 
-    func merge(thread: String, number: Int, base: String, expectedHead: String, method: String?, commandId: String) async throws -> Merged {
-        try await ask("pr.merge", ["threadId": .string(thread), "number": .number(Double(number)), "base": .string(base),
+    func merge(thread: String, number: Int, url: String, base: String, expectedHead: String, method: String?, commandId: String) async throws -> Merged {
+        try await ask("pr.merge", ["threadId": .string(thread), "number": .number(Double(number)), "url": .string(url), "base": .string(base),
                                    "expectedHead": .string(expectedHead), "method": JSON(method), "commandId": .string(commandId)], limit: Self.long)
     }
 }
