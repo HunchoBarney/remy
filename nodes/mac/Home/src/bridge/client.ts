@@ -848,17 +848,20 @@ export class RemyClient {
   }
 
   private waitingRevision = -1
+  /** The newest change to the bots he heard of while a read of them was still on its way. */
+  private botsMissed = -1
 
   async bots(command?: BotCommand) {
     if (this.state.connection !== "online" || !this.state.features.includes("bots.v1") || (command && command.op !== "stop" && this.state.paused)) return
     const generation = this.state.homeGeneration
     const target = !command ? "bots-load" : command.op === "run" ? `bot-run-${command.bot}` : command.op === "stop" ? `bot-stop-${command.run}` : "bots-change"
     const reply = await this.write(command ? { type: "bots.change", command } : { type: "bots.get" }, target, "bots")
-    if (!reply && command && generation === this.state.homeGeneration) void this.bots()
-    if (!reply || generation !== this.state.homeGeneration || reply.revision < (this.state.bots?.revision ?? -1)) return
-    const { bots, history, tracking, revision, waitingOn } = reply
-    this.set({ bots: { bots, history, tracking, revision }, ...this.waiting(waitingOn, revision) })
-    if (command?.op === "tracking" && tracking) this.refreshFeed()
+    const missed = !command && this.botsMissed > (reply?.revision ?? -1)
+    if (!command) this.botsMissed = -1
+    if (generation !== this.state.homeGeneration) return
+    if (missed || (!reply && command)) void this.bots()
+    if (!reply || reply.revision < (this.state.bots?.revision ?? -1)) return
+    if (command?.op === "tracking" && reply.tracking) this.refreshFeed()
     return reply
   }
 
@@ -1787,8 +1790,16 @@ export class RemyClient {
         const found = s.tv.found.find((t) => t.host === host)
         return this.set({ tv: { ...s.tv, pairing: { host, name: was?.name ?? found?.name, brand: message.brand ?? was?.brand ?? found?.brand, state: message.state, length: message.length, message: message.message } } })
       }
+      case "bots": {
+        if (message.revision < (s.bots?.revision ?? -1)) return
+        const { bots, history, tracking, revision, waitingOn } = message
+        this.set({ bots: { bots, history, tracking, revision }, ...this.waiting(waitingOn, revision) })
+        return
+      }
       case "bots.changed":
-        if (message.revision > (s.bots?.revision ?? -1)) void this.bots()
+        if (message.revision <= (s.bots?.revision ?? -1)) return
+        if (s.writing["bots-load"]) this.botsMissed = Math.max(this.botsMissed, message.revision)
+        else void this.bots()
         return
       case "usage": {
         if (message.id) this.pending.delete(message.id)

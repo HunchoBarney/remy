@@ -2642,10 +2642,10 @@ export class Home extends DurableObject<Env> {
     this.bots.release((conn) => !open.has(conn));
   }
 
-  /** An open Home on any of the home's Macs loads its bots again: the schedule started or queued one while nobody asked, or Stop everything ended some. */
-  private botsChanged(home: string, revision: number) {
+  /** An open Home on any of the home's Macs loads its bots again: the schedule started or queued one while nobody asked, Stop everything ended some, or another Mac (`asked`, which has its own reply) changed them. */
+  private botsChanged(home: string, revision: number, asked?: WebSocket) {
     const frame = JSON.stringify({ type: "bots.changed", revision });
-    for (const socket of this.ctx.getWebSockets()) if (attached(socket).home === home && attached(socket).bots) this.pushToSocket(socket, frame);
+    for (const socket of this.ctx.getWebSockets()) if (socket !== asked && attached(socket).home === home && attached(socket).bots) this.pushToSocket(socket, frame);
   }
 
   /** One alarm serves the chat's expiry, the next proactive check and the request log's 30 days, whichever comes first. */
@@ -3295,7 +3295,10 @@ export class Home extends DurableObject<Env> {
             this.bots.stopNode(node, conn);
             const stopped = this.bots.snapshot().revision;
             const { home } = attached(ws);
-            if (home && stopped !== revision) this.botsChanged(home, stopped);
+            if (home && stopped !== revision) {
+              this.botsChanged(home, stopped);
+              this.ctx.waitUntil(this.schedule());
+            }
           }
           const stops = (owner: string | undefined, run?: string) => node === owner && (message.run === undefined || message.run === run);
           for (const work of this.localWork) if (stops(work.node, work.run)) this.localWork.delete(work);
@@ -3827,6 +3830,7 @@ export class Home extends DurableObject<Env> {
             sources.push(...gmail, ...outlook);
           }
           if (!botLive()) throw new Refusal("Reconnect this Mac to use bots.");
+          const { revision } = this.bots.snapshot();
           this.bots.change(message.command, {
             node, conn: attached(ws).conn, limit, zone: timeZone, taken: [...this.runs.values()].map((r) => r.slot),
             wait: (work) => this.ctx.waitUntil(work),
@@ -3841,6 +3845,8 @@ export class Home extends DurableObject<Env> {
               waitingOn = this.followups.list(sources);
             },
           });
+          const changed = this.bots.snapshot().revision;
+          if (op !== "visit" && changed !== revision) this.botsChanged(home, changed, ws);
           if (op === "save" || op === "pause" || op === "approve" || op === "stop") await this.schedule();
         }
         const snapshot = this.bots.snapshot(node);
