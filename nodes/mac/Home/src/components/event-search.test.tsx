@@ -107,6 +107,13 @@ it("lists coming events first, nearest first, with what Home already holds, and 
   expect(titles()).toEqual(["Swim at gym", "Gym intro", "Yoga at gym", "Old gym tour"])
 })
 
+it("keeps two different events that only share a title", () => {
+  const local = (id: string, days: number): CalEvent => ({ id: `mac:${id}@${day(days)}`, calendar: "mac:home", title: "Dentist", start: day(days), end: day(days) + 3_600_000 })
+  const { type, titles } = mount({ events: [local("first", 1), local("second", 9)] })
+  type("dentist", 100)
+  expect(titles()).toEqual(["Dentist", "Dentist", "Searching Calendar…"])
+})
+
 it("a late answer to an earlier search never replaces a newer one", () => {
   const { type, answer, titles } = mount()
   type("seattle")
