@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { Git, GitError, claimOf, claimWorktree, copyIndex, isLinked, real, zeroSplit } from "./git.ts";
+import { Git, GitError, claimOf, claimWorktree, copyIndex, isLinked, isLocked, isWorktree, real, zeroSplit } from "./git.ts";
 import { currentBranch, refuse, type Ignores } from "./projects.ts";
 
 const MAX_UNCOMMITTED_BYTES = 500 * 1024 * 1024;
@@ -98,7 +98,7 @@ export const snapshotUncommitted = async (git: Git, root: string, commit: string
 /** Puts a snapshot into a fresh worktree as uncommitted changes. */
 export const applyUncommitted = async (git: Git, path: string, tree: string) => {
   await git.run(path, ["read-tree", "-m", "-u", "HEAD", tree], { timeoutMs: 300_000 });
-  await git.run(path, ["read-tree", "HEAD"]);
+  await git.run(path, ["read-tree", "--reset", "HEAD"]);
   await git.run(path, ["update-index", "-q", "--refresh"], { allow: [1] });
 };
 
@@ -192,6 +192,10 @@ export const removeWorktree = async (git: Git, task: Place & { threadId: string;
   return (await git.run(task.commonDir, [...shared, "branch", "--quiet", "-D", "--", task.branch], { allow: [1] })).exitCode === 0;
 };
 
+/** Whether a worktree has this branch checked out. */
+const isUsed = async (git: Git, { commonDir, branch }: { commonDir: string; branch: string }): Promise<boolean> =>
+  (await git.run(commonDir, ["--git-dir", commonDir, "worktree", "list", "--porcelain"])).text.split("\n").includes(`branch refs/heads/${branch}`);
+
 /** Puts back a task's folder from its branch, or from the commit the branch was on. */
 export const restoreWorktree = async (git: Git, task: Place & { threadId: string; root: string; commonDir: string; lfs: boolean }, tip: string): Promise<string | undefined> => {
   const shared = ["--git-dir", task.commonDir];
@@ -202,16 +206,15 @@ export const restoreWorktree = async (git: Git, task: Place & { threadId: string
     }
     await git.run(task.commonDir, [...shared, "branch", "--no-track", "--", task.branch, tip]);
   }
-  const used = (await git.run(task.commonDir, [...shared, "worktree", "list", "--porcelain"])).text.split("\n").includes(`branch refs/heads/${task.branch}`);
-  if (used) return refuse("branchInUse", "This task's branch is open in another folder. Switch that folder to another branch first.");
+  if (await isUsed(git, task)) return refuse("branchInUse", "This task's branch is open in another folder. Switch that folder to another branch first.");
   mkdirSync(dirname(task.path), { recursive: true, mode: 0o700 });
   await git.run(task.commonDir, [...shared, "worktree", "add", "--quiet", "--no-checkout", "--", task.path, task.branch], { timeoutMs: 600_000 });
   claimWorktree(task);
   return fill(git, task);
 };
 
-/** The files in a new worktree that differ from `tree`, new and ignored ones included. A missing file isn't one. */
-const differing = async (git: Git, path: string, tree: string): Promise<Set<string>> => {
+/** The files in a new worktree that differ from `tree`, new and ignored ones included, and apart from them those that are missing. */
+const differing = async (git: Git, path: string, tree: string): Promise<{ changed: Set<string>; gone: Set<string> }> => {
   const scratch = mkdtempSync(join(tmpdir(), "remy-index-"));
   try {
     const env = { GIT_INDEX_FILE: join(scratch, "index") };
@@ -220,15 +223,17 @@ const differing = async (git: Git, path: string, tree: string): Promise<Set<stri
       [["--modified", "--others"], ["--deleted"]].map(async (which) => zeroSplit((await git.run(path, ["ls-files", "-z", ...which], { env, timeoutMs: 300_000 })).text)),
     );
     const missing = new Set(gone);
-    return new Set(found!.filter((name) => !missing.has(name)));
+    return { changed: new Set(found!.filter((name) => !missing.has(name))), gone: missing };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 };
 
+const indexOf = (git: Git, path: string) => git.line(path, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+
 /** Whether someone staged anything, or may be about to: the index, once there is one, must have each file as in the commit or in his copied changes. */
 const staged = async (git: Git, path: string, trees: readonly string[]): Promise<boolean> => {
-  const index = await git.line(path, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+  const index = await indexOf(git, path);
   // Git is still at work there, or was cut off.
   if (existsSync(`${index}.lock`)) return true;
   if (!existsSync(index)) return false;
@@ -248,7 +253,10 @@ const untouched = async (git: Git, input: Place & { commonDir: string; commit: s
   if (at[0] !== commit || at[1] !== `refs/heads/${input.branch}`) return false;
   // A copy that was cut off left some files as in the commit and some as in his folder.
   const [fromCommit, fromCopy] = await Promise.all([differing(git, path, commit), copied === undefined ? undefined : differing(git, path, copied)]);
-  if ([...fromCommit].some((name) => fromCopy === undefined || fromCopy.has(name))) return false;
+  if ([...fromCommit.changed].some((name) => fromCopy === undefined || fromCopy.changed.has(name))) return false;
+  // Git writes the index once every file is there, so only before that may one be missing. The index knows which were left out on purpose.
+  const deleted = existsSync(await indexOf(git, path)) ? zeroSplit((await git.run(path, ["ls-files", "-z", "--deleted"])).text) : [];
+  if (deleted.some((name) => fromCopy === undefined || fromCopy.gone.has(name))) return false;
   if (await staged(git, path, copied === undefined ? [commit] : [commit, copied])) return false;
   for (const name of await git.submodules(path)) {
     const folder = join(path, name);
@@ -260,20 +268,26 @@ const untouched = async (git: Git, input: Place & { commonDir: string; commit: s
   return true;
 };
 
-/** Undoes a worktree nothing ever ran in. False when its folder holds anything of someone else's, and then it stays. */
+/**
+ * Undoes a worktree nothing ever ran in. False when its folder holds anything of someone else's, or isn't the one made for
+ * this task any more, and then all of it stays.
+ */
 export const undoWorktree = async (git: Git, input: Place & { threadId: string; commonDir: string; commit: string; copied?: string }): Promise<boolean> => {
+  const shared = ["--git-dir", input.commonDir];
   try {
     if (!(await untouched(git, input))) return false;
+    if (isLinked(input)) {
+      if (!isWorktree(input) || isLocked(input)) return false;
+      await git.run(input.commonDir, [...shared, "worktree", "remove", "--force", "--", input.path], { timeoutMs: 300_000 });
+    } else {
+      if (existsSync(input.path)) rmdirSync(input.path);
+      forgetWorktree(input);
+    }
+    // One he moved elsewhere still has it checked out.
+    if (await isUsed(git, input)) return false;
   } catch (error) {
     if (error instanceof GitError) return false;
     throw error;
-  }
-  const shared = ["--git-dir", input.commonDir];
-  if (existsSync(join(input.path, ".git"))) {
-    await git.run(input.commonDir, [...shared, "worktree", "remove", "--force", "--force", "--", input.path], { timeoutMs: 300_000 });
-  } else {
-    if (existsSync(input.path)) rmdirSync(input.path);
-    forgetWorktree(input);
   }
   await git.run(input.commonDir, [...shared, "update-ref", "-d", `refs/heads/${input.branch}`, input.commit], { allow: [1, 128] });
   return true;

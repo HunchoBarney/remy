@@ -97,6 +97,20 @@ test("uncommitted work comes along exactly, and his folder, index and stash stay
   assert.equal(git(plan.path, "rev-parse", "HEAD"), git(folder, "rev-parse", "HEAD"), "nothing was committed");
 });
 
+test("in a sparse checkout his uncommitted work comes along, and what he left out isn't deleted", async () => {
+  const root = scratch();
+  const folder = await shapes["sparse checkout"](root);
+  write(folder, { "src/a.txt": "mine\n", "src/new.txt": "new\n" });
+  const harness = makeHarness(root);
+  const { projectId } = await harness.handle("project.open", { path: folder });
+  const { plan, threadId } = await startTask(harness, projectId, { workspace: { includeUncommitted: true } });
+  const status = (path) => git(path, "status", "--porcelain");
+  assert.equal(status(plan.path), status(folder));
+  assert.equal(existsSync(join(plan.path, "other")), false);
+  await harness.abandon(threadId);
+  assert.equal(existsSync(plan.path), false);
+});
+
 test("what his own Git ignores, wherever he says so, never comes along", async () => {
   for (const [settings, file] of [["", ".config/git/ignore"], ["[core]\n\texcludesFile = ~/my ignores\n", "my ignores"]]) {
     const root = scratch();
@@ -366,6 +380,52 @@ for (const [name, change] of Object.entries({
     assert.equal(git(task.path, "status", "--porcelain"), "");
     await makeHarness(root).threads({}, () => undefined);
     assert.deepEqual([fingerprint(plan.path), existsSync(task.path)], [before, true]);
+  });
+}
+
+test("a stop while a later helper is still looking counts", async () => {
+  for (const change of [() => {}, (path) => write(path, { "theirs.txt": "kept\n" })]) {
+    const root = scratch();
+    const folder = plainRepo(root);
+    const first = makeHarness(root);
+    const { projectId } = await first.handle("project.open", { path: folder });
+    const { plan, threadId } = await startTask(first, projectId, { waits: true, commandId: "press" });
+    change(plan.path);
+    const second = makeHarness(root);
+    const { turnId } = second.task(threadId);
+    const listing = second.threads({}, () => undefined);
+    await new Promise((done) => setTimeout(done, 5));
+    assert.equal(second.unqueue(threadId, turnId), true);
+    const { threads } = await listing;
+    assert.deepEqual(threads.map(({ status, queue }) => [status, queue]), existsSync(plan.path) ? [["stopped", undefined]] : []);
+    assert.deepEqual((await second.once("press", () => assert.fail("ran again"))).result, { turnId, threadId });
+  }
+});
+
+for (const [name, change] of Object.entries({
+  "one he deleted a file in": (path) => rmSync(join(path, "README.md")),
+  "one he made there himself, on the same branch": (path, folder, branch) => (git(folder, "worktree", "remove", "--force", path), git(folder, "worktree", "add", "-q", path, branch)),
+  "one he locked": (path, folder) => void git(folder, "worktree", "lock", path),
+  "one he moved": (path, folder) => (git(folder, "worktree", "move", path, `${path}-his`), `${path}-his`),
+})) {
+  test(`a half-made folder left behind stays when it is ${name}`, async () => {
+    const root = scratch();
+    const folder = plainRepo(root);
+    const first = makeHarness(root);
+    const { projectId } = await first.handle("project.open", { path: folder });
+    const { plan, threadId } = await startTask(first, projectId, { waits: true });
+    const lock = join(git(plan.path, "rev-parse", "--absolute-git-dir"), "index.lock");
+    writeFileSync(lock, "");
+    const second = makeHarness(root);
+    await second.threads({}, () => undefined);
+    rmSync(lock);
+    const now = change(plan.path, folder, plan.branch) || plan.path;
+    const before = fingerprint(now);
+    await makeHarness(root).threads({}, () => undefined);
+    assert.deepEqual(fingerprint(now), before);
+    assert.equal(git(now, "rev-parse", "--abbrev-ref", "HEAD"), plan.branch);
+    assert.equal(git(now, "rev-parse", "HEAD"), git(folder, "rev-parse", "HEAD"));
+    assert.equal(makeHarness(root).task(threadId).left.length, 1);
   });
 }
 

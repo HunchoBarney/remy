@@ -194,7 +194,9 @@ export class Harness {
         const left: Left[] = [];
         const { copied: _, ...own } = task;
         for (const place of task.left ?? []) if (!(await this.undo({ ...own, ...place }))) left.push(place);
-        if (left.length !== (task.left?.length ?? 0)) this.state.saveTask({ ...task, left });
+        // He may have stopped it meanwhile.
+        const now = this.state.task(task.threadId);
+        if (now && left.length !== (task.left?.length ?? 0)) this.state.saveTask({ ...now, left });
       }
       for (const task of this.state.tasks) {
         if (made(task)) continue;
@@ -715,7 +717,11 @@ export class Harness {
     try {
       const place = await choosePlace(this.git, { root: task.root, projectId: task.projectId, worktrees: this.worktrees, title: task.title });
       const left = undone ? [] : [{ path, branch, baseCommit, ...(copied === undefined ? {} : { copied }) }];
-      this.state.saveTask({ ...task, ...place, left: [...(task.left ?? []), ...left] });
+      const now = this.state.task(task.threadId);
+      if (!now) return;
+      // Stopped meanwhile, it isn't made again.
+      if (!waits(now)) return await this.abandon(task.threadId);
+      this.state.saveTask({ ...now, ...place, left: [...(now.left ?? []), ...left] });
     } catch (error) {
       this.log(`another folder: ${error instanceof Error ? error.message : "error"}`);
     }
@@ -729,7 +735,7 @@ export class Harness {
     const task = this.state.task(threadId);
     if (!task || task.launched) return;
     if (await this.undo(task)) return this.state.dropTask(threadId, receipt);
-    const { queue, ...kept } = task;
+    const { queue, ...kept } = this.state.task(threadId) ?? task;
     const later = queue?.filter(({ turnId }) => turnId !== task.turnId);
     this.state.saveTask({ ...kept, ...(later?.length ? { queue: later } : {}), ready: true, launched: true, outcome: "stopped", updatedAt: new Date().toISOString() });
   }

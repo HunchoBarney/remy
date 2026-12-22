@@ -246,6 +246,27 @@ describe("only as many turns as the computer can hold", { timeout: 300_000 }, ()
   }
 });
 
+test("a Stop that comes with a later helper's first list counts", { timeout: 180_000 }, async () => {
+  for (const [stop, answer] of [["turn.stop", "stopped"], ["thread.stop", "stopped"], ["turn.unqueue", "removed"]]) {
+    const run = scratch();
+    let helper = await start(run);
+    const { turnId, threadId } = await helper.task("Not this.");
+    helper.child.kill("SIGKILL");
+    await helper.exited;
+    helper = await start(run);
+    const id = helper.nextId;
+    helper.nextId += 2;
+    const params = { turnId, threadId };
+    helper.send(`${JSON.stringify({ id, method: "thread.list", params: {} })}\n${JSON.stringify({ id: id + 1, method: stop, params })}`);
+    const [listed, stopped] = await Promise.all([id, id + 1].map((wanted) => helper.waitFor((line) => line.id === wanted, `reply ${wanted}`, 60_000)));
+    assert.equal(stopped.result?.[answer], true, stop);
+    assert.deepEqual(listed.result.threads.filter(({ queue }) => queue), [], stop);
+    await helper.ok("thread.list", {});
+    await sleep(2_000);
+    assert.deepEqual(inputs(run), [], stop);
+  }
+});
+
 test("a message sent with the Stop of a task that never began is refused", { timeout: 60_000 }, async () => {
   const run = scratch();
   const helper = await start(run);
