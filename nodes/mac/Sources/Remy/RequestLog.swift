@@ -12,6 +12,14 @@ final class RequestLog: @unchecked Sendable {
         return RequestLog()
     }()
 
+    /// How connecting went (ConnectionLog): its own file, so a long outage never rolls his requests over. Nothing personal goes in it.
+    static let connections: RequestLog = {
+        #if DEBUG
+        if let directory { return RequestLog(directory: directory, name: "connections") }
+        #endif
+        return RequestLog(name: "connections")
+    }()
+
     #if DEBUG
     /// A debug harness sets this before the first write, so its log stays out of the person's.
     nonisolated(unsafe) static var directory: URL?
@@ -37,9 +45,9 @@ final class RequestLog: @unchecked Sendable {
     }()
 
     /// A test that names the person's folder gets its own instead, so fixtures never land in his log.
-    init(directory: URL = RequestLog.folder) {
+    init(directory: URL = RequestLog.folder, name: String = "requests") {
         let refused = Self.underTest && directory.standardizedFileURL.path == Self.person.standardizedFileURL.path
-        file = (refused ? Self.folder : directory).appending(path: "requests.jsonl")
+        file = (refused ? Self.folder : directory).appending(path: name + ".jsonl")
     }
 
     func write(_ event: String, _ fields: [String: Any]) {

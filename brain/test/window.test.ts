@@ -3679,7 +3679,7 @@ test("JARA-139-07: a home over its day can still disconnect an app and forget it
       ["home.mac.apps.disconnect", "gmail", "deleted"],
     ]);
     assert.ok(events.every(({ request }) => request === events[0].request));
-    assert.doesNotMatch(JSON.stringify(events), /ca1|"d1"/);
+    assert.doesNotMatch(JSON.stringify(events), /\bca1\b|"d1"/);
     await say({ type: "memory.forget", id: "m1", ids: "all" });
     assert.ok(calls.some((call) => call.startsWith("DELETE https://api.supermemory.ai/")), calls.join("\n"));
   } finally {
@@ -4462,7 +4462,7 @@ test("a wait for a place outlasts any limit on the call itself, holds none of hi
 
 test("a call turned away gives its hold back while it waits, runs on what the budget says when its turn comes, and is over when that is no", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-21T10:00:00Z") });
-  let held = 0, full = true, says: Record<string, unknown> = {}, settled = 0, dispatched = 0;
+  let held = 0, full = true, gone = false, says: Record<string, unknown> = {}, settled = 0, dispatched = 0;
   const models: unknown[] = [];
   const KEYS = { fetch: async (request: Request) => {
     models.push((await request.json() as { model: string }).model);
@@ -4475,7 +4475,7 @@ test("a call turned away gives its hold back while it waits, runs on what the bu
   };
   const stats: ModelStats = { calls: 0, ms: 0, tiered: 0, usage: [] };
   const client = keysClient({ KEYS: KEYS as any, KEYS_URL: "https://keys", KEYS_TOKEN: "t" }, "t", stats, undefined, budget as any, undefined,
-    { retry: false, dispatch: () => { dispatched++; }, settled: () => { settled++; } });
+    { retry: false, dispatch: (again) => { if (again && gone) throw new Error("gone"); if (!again) dispatched++; }, settled: () => { settled++; } });
   const settle = async () => { for (let i = 0; i < 50; i++) await new Promise((done) => setImmediate(done)); };
   const ask = { model: "gpt-6.2-sol", input: "hi" };
   const answered = client.responses.create(ask);
@@ -4505,6 +4505,16 @@ test("a call turned away gives its hold back while it waits, runs on what the bu
   stop.abort();
   await stopped;
   assert.deepEqual([held, dispatched, settled], [0, 3, 3]);
+
+  const kept = assert.rejects(client.responses.create(ask), "it is asked again before it is sent again");
+  await settle();
+  t.mock.timers.tick(45_000);
+  await settle();
+  const sent = models.length;
+  gone = true;
+  t.mock.timers.tick(45_000);
+  await kept;
+  assert.deepEqual([models.length, held, settled], [sent, 0, 4]);
 });
 
 test("a model call names the work it is for, and hears how much of the owner's monthly cap is used, even when refused", async () => {

@@ -16,6 +16,8 @@ export interface Task {
   readonly title: string;
   readonly createdAt: string;
   readonly commandId?: string;
+  /** Its worktree is there. */
+  readonly ready?: boolean;
   /** The engine knows its thread. Until then nothing has run in its worktree. */
   readonly launched: boolean;
   readonly updatedAt: string;
@@ -27,8 +29,27 @@ export interface Task {
   readonly effort?: string;
   readonly outcome?: TurnOutcome;
   readonly lfs?: boolean;
+  /** His uncommitted work that was put into its folder, as a tree. */
+  readonly copied?: string;
   /** Where its branch was when its folder was removed. */
   readonly tip?: string;
+  /** Messages the engine doesn't have yet, in order. One a turn has begun with is `turnId`'s, and first. */
+  readonly queue?: readonly Queued[];
+}
+
+export interface Queued {
+  readonly turnId: string;
+  readonly text: string;
+}
+
+/** An agent that a task's agent started. */
+export interface Child {
+  readonly taskId: string;
+  readonly parentThreadId: string;
+  readonly title: string;
+  readonly status: "queued" | "running" | "waiting" | "completed" | "failed" | "stopped";
+  readonly createdAt: string;
+  readonly updatedAt: string;
 }
 
 interface Command {
@@ -41,6 +62,7 @@ interface Saved {
   setups: Record<string, SavedSetup>;
   tasks: Record<string, Task>;
   commands: Record<string, Command>;
+  children?: Record<string, Child>;
 }
 
 const KEPT_COMMANDS = 1_000;
@@ -99,10 +121,25 @@ export class State {
     this.write();
   }
 
-  dropTask(threadId: string) {
-    const commandId = this.saved.tasks[threadId]?.commandId;
+  dropTask(threadId: string, receipt = true) {
+    const task = this.saved.tasks[threadId];
+    if (receipt && task?.commandId !== undefined) this.saved.commands[task.commandId] = { at: Date.now(), result: { turnId: task.firstTurnId, threadId } };
     delete this.saved.tasks[threadId];
-    if (commandId !== undefined) delete this.saved.commands[commandId];
+    for (const [id, child] of Object.entries(this.saved.children ?? {})) if (child.taskId === threadId) delete this.saved.children![id];
+    if (!receipt && task?.commandId !== undefined) delete this.saved.commands[task.commandId];
+    this.write();
+  }
+
+  child(threadId: string): Child | undefined {
+    return this.saved.children?.[threadId];
+  }
+
+  children(taskId: string): Array<readonly [string, Child]> {
+    return Object.entries(this.saved.children ?? {}).filter(([, child]) => child.taskId === taskId);
+  }
+
+  saveChild(threadId: string, child: Child) {
+    (this.saved.children ??= {})[threadId] = child;
     this.write();
   }
 

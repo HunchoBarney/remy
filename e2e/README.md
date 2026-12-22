@@ -29,6 +29,20 @@ Needs Node 24, corepack and Chrome (`REMY_RIG_CHROME` for another path). The fir
 
 Put `e2e/` on your branch (merge main once this lands) and run the journeys: they build whatever Home, Brain and jarvis-keys are checked out. A journey marked `todo` describes how Remy should behave and fails today. Remove the mark in the change that makes it pass; a passing journey still marked `todo` shows as ✔ with its old reason.
 
+## Rehearsing an update
+
+An update replaces the Brain first and the Mac app after it, and may have to go back. `release/upgrade.mjs` takes one person's saved data through six steps: today's pair, the new Brain with the old app, both new, the old Brain with the new app, both old, and updated again. At each step it looks for everything made before it, and uses Remy.
+
+```sh
+git worktree add ../live <commit of the live Brain>
+git worktree add ../app <tag of the installed app>
+node e2e/release/upgrade.mjs --live ../live --app ../app   # --keys <checkout> when jarvis-keys came from elsewhere
+```
+
+Read each step's ✔ or ✖. `release/devices.mjs` records what an iPhone, a TV and a PC hear from a Brain, and compares two recordings with `--diff`.
+
+`REMY_RIG_BRAIN`, `REMY_RIG_KEYS` and `REMY_RIG_HOME` name another checkout for that part, `REMY_RIG_CACHE_LOCAL` keeps its build apart, and `REMY_RIG_LIVE=1` sets the switches as they are in production, so every journey can run against what an update will meet.
+
 ## Writing a journey
 
 ```js
@@ -43,6 +57,8 @@ rig.fault("GMAIL_FETCH_EMAILS", { delay: 8000 })   // slow, by any part of the a
 rig.fault("backend.composio.dev", { status: 503, times: 1 })
 await startRig({ mailbox: "huge" })                // more old mail than Remy reads in one go; the usual is about 13 a day
 rig.services.deliver({ from: "Priya Shah <priya.shah@acme.co>", subject: "Call at 4?", body: "Can you join?" })
+await startRig({ talk: true })                     // the talk button; press it, then:
+await rig.mac.speak("What's on tomorrow?")         // what he says out loud, and what would be read back
 rig.mac.setOnline(false)                           // Wi-Fi off, then true
 await rig.restart(); await me.reopen()             // quit and open again, same state
 await me.click("Connect Gmail"); await me.signInPage("allow")

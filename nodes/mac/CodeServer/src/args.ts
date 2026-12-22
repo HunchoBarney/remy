@@ -9,6 +9,8 @@ export interface Options {
   readonly worktrees?: string;
   /** The person's real home, read only to find his tools and Git identity. */
   readonly userHome?: string;
+  /** How many turns may work at once. Without it the computer's memory decides. */
+  readonly maxRunning?: number;
 }
 
 const DEFAULT_IDLE_EXIT_SECONDS = 120;
@@ -19,6 +21,7 @@ export const parseArgs = (argv: readonly string[]): Options => {
   let serverEntry: string | undefined;
   let worktrees: string | undefined;
   let userHome: string | undefined;
+  let maxRunning: number | undefined;
   let idleExitSeconds = DEFAULT_IDLE_EXIT_SECONDS;
   for (let index = 0; index < argv.length; index++) {
     const flag = argv[index];
@@ -41,6 +44,10 @@ export const parseArgs = (argv: readonly string[]): Options => {
       case "--user-home":
         userHome = resolve(value);
         break;
+      case "--max-running":
+        maxRunning = Number(value);
+        if (!Number.isSafeInteger(maxRunning) || maxRunning < 1) throw new Error("--max-running must be a whole number from 1");
+        break;
       case "--idle-exit-seconds": {
         const seconds = Number(value);
         if (!Number.isFinite(seconds) || seconds < 0) throw new Error("--idle-exit-seconds must be a number of seconds, 0 for never");
@@ -53,5 +60,5 @@ export const parseArgs = (argv: readonly string[]): Options => {
   }
   if (!baseDir) throw new Error("--base-dir is required");
   if (allowedRoots.length === 0) throw new Error("at least one --allowed-root is required");
-  return { baseDir, allowedRoots, serverEntry, idleExitSeconds, ...(worktrees ? { worktrees } : {}), ...(userHome ? { userHome } : {}) };
+  return { baseDir, allowedRoots, serverEntry, idleExitSeconds, ...(worktrees ? { worktrees } : {}), ...(userHome ? { userHome } : {}), ...(maxRunning ? { maxRunning } : {}) };
 };

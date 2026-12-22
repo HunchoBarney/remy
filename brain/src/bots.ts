@@ -35,7 +35,7 @@ const commands = z.discriminatedUnion("op", [
 ]);
 
 /** What a run's model call tells its bot. `waiting` hears when it has to wait for a place, and when it gets one. */
-export interface BotUsage { dispatch(): void; settled(): void; waiting(on: boolean): void }
+export interface BotUsage { dispatch(again: boolean): void; settled(): void; waiting(on: boolean): void }
 interface State extends BotSnapshot { visits: Record<string, string>; waitingNodes: Record<string, string>; waitingConnections: Record<string, string> }
 interface Context {
   node: string;
@@ -298,8 +298,9 @@ export class Bots {
       const live = () => !this.wiped && !abort.signal.aborted && run.state === "running";
       try {
         const reply = ctx.answer(bot, run.request, abort.signal, {
-          dispatch: () => {
-            if (!live() || run.usage) throw changed();
+          dispatch: (again) => {
+            if (!live() || (run.usage && !again)) throw changed();
+            if (again) return;
             run.usage = "pending";
             this.save();
           },
