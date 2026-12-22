@@ -7680,7 +7680,7 @@ export class Home extends DurableObject<Env> {
       ({ title, details, action }) => turn.ask(`${title}${details.length ? ` (${details.map(({ label, value }) => `${label}: ${value}`).join("; ")})` : ""}. Should I go ahead?`, action!, "Remy")) : [];
     const goalText = replay?.mac?.request ?? text;
     const quietly = () => !!mailScope || passportPrivate || turn.private || !this.transcript.get(said.id);
-    const by = () => ({ turn: said.id, why: affirmative(goalText) ? rows.YES : rows.because(goalText, quietly()) });
+    const by = () => ({ turn: quietly() ? undefined : said.id, why: affirmative(goalText) ? rows.YES : rows.ASKED });
     let steps = 0;
     turn.acted = (action, app, result, did = crypto.randomUUID()) => this.ctx.waitUntil(this.didAct(did, action, app, result, by()));
     turn.stepped = (tool, args, result) => {
@@ -8332,7 +8332,7 @@ export class Home extends DurableObject<Env> {
     }
     if (state !== "confirm" && !unsure && !turn.uncertain) this.receiptDone(id, stopped ? "stopped" : state);
     if (state !== "confirm" && (steps >= TASK_STEPS || (background && turn.actions.length))) {
-      this.did(rows.ranFor(id, goalText, quietly(), stopped ? "stopped" : unsure || turn.uncertain || reply === MAC_UNCONFIRMED ? "unconfirmed" : state === "error" ? "failed" : "done"), { turn: said.id });
+      this.did(rows.ranFor(id, stopped ? "stopped" : unsure || turn.uncertain || reply === MAC_UNCONFIRMED ? "unconfirmed" : state === "error" ? "failed" : "done"), { turn: by().turn });
     }
     if (turn.resume && state === "done" && !stopped && !turn.private && from && attachment.kind === "mac" && this.transcript.get(said.id)) {
       await this.armResume({ slug: turn.resume, request: text, conn: from, turn: said.id, at: Date.now() }, attachment.home);

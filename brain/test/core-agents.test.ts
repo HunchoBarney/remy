@@ -422,7 +422,7 @@ test("an agent's email Gmail refused, or never answered for, says so under the a
   }
 });
 
-test("deleting a thread takes what he asked for out of its rows, and keeps what was done", async (t) => {
+test("no row holds what he asked an agent for, and once its thread is deleted its rows lead nowhere", async (t) => {
   const it = lab(t, (ask) => ask.input.some((item) => item.type === "function_call_output") ? say("Done.") : use("add_task", { title: "Buy stamps" }));
   const ws = await it.open();
   const thread = (await it.change({ op: "thread.create", agent: (await it.change({ op: "agent.create", agent: { name: "Lists", instructions: "", tools: ["tasks"] } })).made, text: "Sort my errands" })).made;
@@ -431,7 +431,7 @@ test("deleting a thread takes what he asked for out of its rows, and keeps what 
     await it.home.webSocketMessage(ws, JSON.stringify({ type: "did.get", id }));
     return ws.sent.find((message) => message.id === id).items.map((row: any) => [row.text, row.why, row.thread]).sort();
   };
-  assert.deepEqual(await record("before"), [["Added “Buy stamps” to your tasks", "You asked: “Sort my errands”", thread], ["Lists finished “Sort my errands”", "You asked: “Sort my errands”", thread]]);
+  assert.deepEqual(await record("before"), [["Added “Buy stamps” to your tasks", "You asked Remy to.", thread], ["Lists finished its run", "You asked Remy to.", thread]]);
   await it.change({ op: "thread.delete", thread });
   assert.deepEqual(await record("after"), [["Added “Buy stamps” to your tasks", "You asked Remy to.", undefined], ["Lists finished its run", "You asked Remy to.", undefined]]);
 });

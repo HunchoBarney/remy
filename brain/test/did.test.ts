@@ -4,7 +4,7 @@ import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { Core } from "../src/core/core.ts";
-import { acted, because, botRan, connected, coreEnded, type Did, DID_DAYS, DID_ROWS, DidLog, drafted, mailed, onDevice, plain, ranFor, removed, replied, told } from "../src/did.ts";
+import { acted, botRan, connected, coreEnded, type Did, DID_DAYS, DID_ROWS, DidLog, drafted, mailed, onDevice, plain, ranFor, removed, replied, told } from "../src/did.ts";
 import { fakeComposio, type FakeAccount } from "./fake-composio.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -144,7 +144,7 @@ test("a window that was closed sees what a bot did while it was", async (t) => {
   const rows = await start().open().did();
   assert.deepEqual(rows.map(({ agent, state, item }) => [agent, state, item?.kind]), [["writer", "done", "agent"]]);
   assert.match(rows[0].text, /finished its run$/);
-  assert.equal(rows[0].why, "You asked: “Plan the review”");
+  assert.equal(rows[0].why, "You started it.");
   assert.deepEqual(await start().open().did({ agent: "remy" }), []);
 });
 
@@ -258,9 +258,6 @@ test("an account that comes, goes and comes back has a row for each", () => {
 test("no line carries a message, a code or an amount", () => {
   assert.equal(plain("Your security code is 482913"), "Your security code is …");
   assert.equal(plain("Invoice for $1,240.50\ndue"), "Invoice for … due");
-  assert.equal(because("Text mom that the alarm code is 1234"), "You asked Remy to.");
-  assert.equal(because("Add dentist on Friday"), "You asked: “Add dentist on Friday”");
-  assert.equal(because("Add dentist on Friday", true), "You asked Remy to.");
   const rows = [
     acted("1", { tool: "SLACK_SEND_MESSAGE", arguments: { channel: "C1", markdown_text: "private words" } }, { slug: "slack", name: "Slack" }, { ok: true }),
     acted("2", { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "dana@example.test", subject: "Quote", body: "private words" } }, { slug: "gmail", name: "Gmail" }, { ok: true }),
@@ -297,14 +294,9 @@ test("no word of a message, a post, a reply or a comment reaches the table, in a
     }
   }
   for (const tool of ["messages_send", "mail_send", "mail_reply", "mail_draft"]) record.record(onDevice("r", tool, { ...nested, chat: "Mom", to: "Dana Wu", subject: "Kitchen quote" }, { ok: true })!);
-  const said = ["Text mom marzipan", "Tell Sam marzipan", "Add dentist on Friday. Telegram mom marzipan", "Create a post marzipan", "Add a comment marzipan", "Can you open Discord and say marzipan", "Create a Telegram to Sam marzipan", "Add happy birthday marzipan to the doc", "Mark it done, marzipan", "marzipan"];
-  for (const [i, request] of said.entries()) {
-    record.record({ id: `why:${i}`, text: "Added a to-do", why: because(request) });
-    record.record(ranFor(String(i), request, false, "done"));
-    record.record(botRan(undefined, { id: String(i), bot: "x", state: "done", request } as never));
-  }
+  record.record(botRan(undefined, { id: "1", bot: "x", state: "done", request: "Sort marzipan" } as never));
   const table = JSON.stringify(db.exec("SELECT * FROM did").toArray());
-  assert.equal(db.exec("SELECT id FROM did").toArray().length, tools.length * 3 + 4 + said.length * 3);
+  assert.equal(db.exec("SELECT id FROM did").toArray().length, tools.length * 3 + 5);
   assert.doesNotMatch(table, /marzipan/i);
   assert.match(table, /Kitchen quote/);
 });
@@ -317,7 +309,7 @@ test("what failed or can't be confirmed never reads as done", () => {
   assert.deepEqual([acted("a", issue, app, { ok: true })!.text, acted("b", issue, app, { ok: false })!.text, acted("c", issue, app, { ok: false, unsure: true })!.state],
     ["Created the issue “Fix login” in Linear", "Couldn't create the issue “Fix login” in Linear", "unconfirmed"]);
   assert.equal(onDevice("r", "messages_send", { chat: "Mom" }, { ok: false, error: "Send it to Mom?" }), undefined);
-  assert.equal(ranFor("r", "sort my downloads", false, "failed").text, "Didn't finish “sort my downloads”");
+  assert.equal(ranFor("r", "failed").text, "Didn't finish what you asked");
   assert.equal(botRan(undefined, { id: "1", bot: "x", state: "failed", request: "Sort it" } as never).text, "A bot didn't finish its run");
 });
 
@@ -343,7 +335,7 @@ test("with the core on, a bot's run and Remy's work on an issue are rows once th
   run({ issue }, "Login loop", "failed", "The checks never passed.");
   run({ agent: bot }, "Sort it", "stopped");
   assert.deepEqual(rows().map(({ agent, name, text, state, why, about }) => [agent === bot ? "bot" : agent, name, text, state, why, about]).sort(), [
-    ["bot", "Coder", "Coder finished “Fix login”", "done", "You asked: “Fix login”", "Fix the login loop"],
+    ["bot", "Coder", "Coder finished its run", "done", "You asked Remy to.", "Fix the login loop"],
     ["remy", undefined, "Didn't finish “Login loop”", "failed", "Something went wrong while it was working.", issue],
   ].sort());
   assert.deepEqual(rows().find(({ state }) => state === "done")!.item, { kind: "pull_request", title: "Fix the login loop", url: "https://github.com/o/r/pull/7" });

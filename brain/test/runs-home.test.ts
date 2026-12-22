@@ -4389,15 +4389,21 @@ test("an event a request added is in the record with its undo, and undoing it fr
   const start = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10) + "T09:00";
   const { home, ws, sent, say, settle, done } = scriptedMac((_body, n) => n === 1 ? toolCall(n, "add_event", { title: "Dentist", start, calendar: "remy" }) : modelSays("Added."));
   try {
-    await say("add", "Add dentist tomorrow at 9", "typed");
+    await say("add", "Add dentist tomorrow at 9, the marzipan one", "typed");
     await settle(() => replies(sent).length > 0);
     const [row, ...rest] = await record(home, ws, sent);
     assert.deepEqual(rest, []);
     assert.match(row.text, /^Added “Dentist”/);
-    assert.deepEqual([row.why, row.undo, row.run], ["You asked: “Add dentist tomorrow at 9”", true, "add"]);
+    assert.deepEqual([row.why, row.undo, row.run], ["You asked Remy to.", true, "add"]);
     assert.ok(sent.some((frame) => frame.type === "activity" && frame.item.id === row.id));
     await home.webSocketMessage(ws as never, JSON.stringify({ type: "run.review", id: "undo", run: row.run, keep: false, activity: row.id }));
     const [after] = await record(home, ws, sent);
     assert.deepEqual([after.id, after.undone, after.undo], [row.id, true, undefined]);
+    const asked = sent.find((frame) => frame.turn?.who === "you").turn;
+    assert.deepEqual([asked.text, after.turn], ["Add dentist tomorrow at 9, the marzipan one", asked.id]);
+    assert.doesNotMatch(JSON.stringify((home as any).record.sql.exec("SELECT * FROM did").toArray()), /marzipan/);
+    await home.webSocketMessage(ws as never, JSON.stringify({ type: "history.delete", id: "forget", turns: [asked.id] }));
+    const [left] = await record(home, ws, sent);
+    assert.deepEqual([left.id, left.turn], [row.id, undefined]);
   } finally { await done(); }
 });

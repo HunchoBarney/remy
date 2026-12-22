@@ -6,7 +6,7 @@ import type { Changed, CoreStore } from "./core/store.ts";
 import { CALENDAR_APPS } from "./calendar.ts";
 import type { MailScanFrame } from "./mail-connect-scan.ts";
 import type { MailOut } from "./mail-contract.ts";
-import { SECRETS, type Sql } from "./memory.ts";
+import type { Sql } from "./memory.ts";
 import { TASK_APPS } from "./tasks.ts";
 
 /**
@@ -41,6 +41,8 @@ export interface Did {
   undone?: true;
   /** The conversation it happened in. */
   thread?: string;
+  /** The chat turn that asked for it, where the reason can be read for as long as he keeps it. */
+  turn?: string;
 }
 
 /** A row as it is written. */
@@ -54,8 +56,6 @@ export interface Entry extends Omit<Did, "at" | "agent" | "state" | "undo" | "ru
   key?: string;
   /** The account's hash, as in feed ids. */
   account?: string;
-  /** The chat turn `why` quotes. */
-  turn?: string;
 }
 
 type Kept = Pick<Did, "name" | "text" | "app" | "about" | "item" | "why" | "state" | "thread" | "undone"> & { bare?: string };
@@ -77,23 +77,8 @@ export function plain(value: unknown, max = 120): string | undefined {
   return (text.length > max ? text.slice(0, max - 1).trimEnd() + "…" : text) || undefined;
 }
 
-/** What a request may start with to be quoted: work on his own things, never something to say to someone. */
-const OWN_WORK = /^(?:(?:please|can you|could you|remy),? )*(?:add|create|schedule|plan|move|reschedule|book|cancel|delete|remove|check off|mark|complete|close|reopen|archive|clean|clear|sort|tidy|organi[sz]e|open|find|compare|export|download|rename|fix|run|set up|review|summari[sz]e) (.+)$/i;
-/** A second part, a quotation, someone being spoken to, or a word for reaching them: any of these may bring a message's words with it. */
-const MAY_SAY = /[,:;.!?"“”«»\n](?!\d)|(?:^|\s)['‘]|\b(?:and|then|that|because|i|i['’]\w+|we|we['’]\w+|you|your|you['’]\w+|us|love|happy|sorry|thanks?|text|message|e-?mail|mail|tell|let|know|ask|ping|inform|notify|repl(?:y|ies)|respond|answer|send|write|say|saying|says|dm|sms|imessage|slack|discord|teams|telegram|signal|messenger|instagram|linkedin|whatsapp|chat|channel|thread|tweet|post|publish|comment|note|card|caption|draft)\b/i;
-
-/** His request in his own words, only when it is short and has no place for a message's words or anything private. */
-export const asked = (request: string): string | undefined => {
-  const text = request.trim().replace(/[.!?]$/, "");
-  const rest = OWN_WORK.exec(text)?.[1];
-  return rest && rest.split(/\s+/).length <= 10 && !MAY_SAY.test(rest) && !SECRETS.test(text) ? plain(text, 100) : undefined;
-};
 export const YES = "You said yes.";
-const ASKED = "You asked Remy to.";
-export const because = (request: string, quiet = false): string => {
-  const words = quiet ? undefined : asked(request);
-  return words ? `You asked: “${words}”` : ASKED;
-};
+export const ASKED = "You asked Remy to.";
 
 /** Each past-tense verb a line starts with, and how it reads after "Couldn't". */
 const VERBS: Record<string, string> = {
@@ -291,11 +276,9 @@ export function onDevice(run: string, tool: string, args: Record<string, unknown
 }
 
 /** A request that worked through several steps on a device, which no other row shows. */
-export function ranFor(run: string, request: string, quiet: boolean, end: "done" | "failed" | "stopped" | "unconfirmed"): Entry {
-  const words = quiet ? undefined : asked(request);
-  const what = words ? `“${words}”` : "what you asked";
+export function ranFor(run: string, end: "done" | "failed" | "stopped" | "unconfirmed"): Entry {
   return { id: `run:${run}`, state: end === "stopped" ? "failed" : end,
-    text: end === "done" ? `Finished ${what}` : end === "stopped" ? `Stopped partway through ${what}` : end === "failed" ? `Didn't finish ${what}` : `Couldn't confirm ${what}`,
+    text: `${{ done: "Finished", stopped: "Stopped partway through", failed: "Didn't finish", unconfirmed: "Couldn't confirm" }[end]} what you asked`,
     why: end === "stopped" ? "You stopped it." : ASKED };
 }
 
@@ -304,16 +287,15 @@ const oclock = (minutes: number) => `${(Math.floor(minutes / 60) + 11) % 12 + 1}
 /** A bot's run, once it finished or failed. `cut` says what ended it early. */
 export const botRan = (bot: Bot | undefined, run: BotRun, cut?: string): Entry => {
   const name = bot?.name ?? "A bot";
-  const own = run.request === bot?.instructions;
   return {
     id: `bot:${run.id}`, agent: run.bot, name, item: { kind: "agent", id: run.bot, title: name }, state: run.state === "done" ? "done" : "failed",
     text: run.state === "done" ? `${name} finished its run` : `${name} didn't finish its run`,
-    why: cut ?? (own && bot?.trigger === "daily" ? `It runs every day${bot.time === undefined ? "" : ` at ${oclock(bot.time)}`}.` : own ? "You started it." : because(run.request)),
+    why: cut ?? (run.request === bot?.instructions && bot?.trigger === "daily" ? `It runs every day${bot.time === undefined ? "" : ` at ${oclock(bot.time)}`}.` : "You started it."),
   };
 };
 
 const coreWhy = (run: Run, store: Pick<CoreStore, "get">): string => {
-  if (!run.parent) return run.title === store.get("agent", run.agent)?.name ? "It ran on its schedule." : because(run.title);
+  if (!run.parent) return run.title === store.get("agent", run.agent)?.name ? "It ran on its schedule." : ASKED;
   const from = store.get("agent", store.get("run", run.parent)?.agent ?? "")?.name;
   return from ? `${from} asked for it.` : ASKED;
 };
@@ -329,13 +311,14 @@ export function coreEnded({ changes }: Changed, store: Pick<CoreStore, "get" | "
     const remy = run.agent === "remy";
     if (remy && !run.parent && !run.issue && !thread?.project) return [];
     const name = remy ? undefined : store.get("agent", run.agent)?.name ?? "A bot";
-    const words = run.issue ? plain(store.get("issue", run.issue)?.title, 100) : asked(run.title);
-    const line = (what = remy ? "what you asked" : "its run") => run.state === "done" ? `${name ? `${name} finished` : "Finished"} ${what}` : `${name ? `${name} didn't` : "Didn't"} finish ${what}`;
+    const words = run.issue ? plain(store.get("issue", run.issue)?.title, 100) : undefined;
+    const what = words ? `“${words}”` : remy ? "what you asked" : "its run";
+    const line = run.state === "done" ? `${name ? `${name} finished` : "Finished"} ${what}` : `${name ? `${name} didn't` : "Didn't"} finish ${what}`;
     const pull = store.all("result", { thread: run.thread }).find((result) => result.run === run.id && result.kind === "pull_request");
     return [{
       id: `core:${run.id}`, agent: run.agent, name, state: run.state, thread: run.thread, about: plain(pull?.title) ?? run.issue,
       item: pull ? { kind: "pull_request", title: plain(pull.title), url: pull.url } : run.issue ? { kind: "issue", id: run.issue } : name ? { kind: "agent", id: run.agent, title: name } : undefined,
-      text: line(words && `“${words}”`), bare: line(),
+      text: line,
       why: run.state === "failed" ? "Something went wrong while it was working." : coreWhy(run, store),
     } as Entry];
   });
@@ -443,11 +426,11 @@ export class DidLog {
     const until = typeof before === "number" && Number.isFinite(before) ? before : Number.MAX_SAFE_INTEGER;
     const who = typeof agent === "string" && agent ? agent : null;
     const where = "at >= ? AND (? IS NULL OR agent = ?)";
-    const rows = this.sql.exec(`SELECT id, at, agent, data FROM did WHERE at < ? AND ${where} ORDER BY at DESC, rowid DESC LIMIT ?`, until, from, who, who, limit).toArray();
+    const rows = this.sql.exec(`SELECT id, at, agent, turn, data FROM did WHERE at < ? AND ${where} ORDER BY at DESC, rowid DESC LIMIT ?`, until, from, who, who, limit).toArray();
     const last = rows.length ? Number(rows[rows.length - 1].at) : 0;
     if (rows.length === limit) {
       const shown = new Set(rows.map((row) => row.id));
-      rows.push(...this.sql.exec(`SELECT id, at, agent, data FROM did WHERE at = ? AND ${where} ORDER BY rowid DESC`, last, from, who, who).toArray().filter((row) => !shown.has(row.id)));
+      rows.push(...this.sql.exec(`SELECT id, at, agent, turn, data FROM did WHERE at = ? AND ${where} ORDER BY rowid DESC`, last, from, who, who).toArray().filter((row) => !shown.has(row.id)));
     }
     const more = rows.length >= limit && this.sql.exec(`SELECT id FROM did WHERE at < ? AND ${where} LIMIT 1`, last, from, who, who).toArray().length > 0;
     return { items: rows.map((row) => this.shown(row)), more };
@@ -461,23 +444,21 @@ export class DidLog {
     }));
   }
 
-  /** Chat turns he deleted: no row quotes them any more. */
+  /** Chat turns he deleted: no row leads to them any more. */
   forgetTurns(turns: string[]): void {
-    for (const turn of turns) this.change("turn = ?", [turn], (row) => ({ ...row, why: ASKED, ...(/^run:/.test(row.id) ? { text: row.text.replace(/“[^”]*”/, "what you asked") } : {}) }));
+    this.tell(turns.flatMap((turn) => this.sql.exec("UPDATE did SET turn = NULL WHERE turn = ? RETURNING id", turn).toArray().map((row) => String(row.id))));
   }
 
-  /** A thread he deleted: its rows keep what was done in his apps, without what he asked for or what its runs were called. */
+  /** A thread he deleted: its rows keep what was done, and lead nowhere. */
   forgetThread(thread: string): void {
-    this.sql.exec("DELETE FROM did_by WHERE json_extract(by, '$.thread') = ?", thread);
-    this.change("json_extract(data, '$.thread') = ?", [thread], ({ thread: _, ...row }) => ({ ...row, why: row.why?.startsWith("You asked:") ? ASKED : row.why,
-      ...(row.id.startsWith("core:") ? { text: row.bare ?? row.text, about: undefined, item: row.item?.kind === "agent" ? row.item : undefined } : {}) }));
+    this.sql.exec("UPDATE did_by SET by = json_remove(by, '$.thread') WHERE json_extract(by, '$.thread') = ?", thread);
+    this.change("json_extract(data, '$.thread') = ?", [thread], ({ thread: _, ...row }) => row);
   }
 
-  private change(where: string, bindings: string[], next: (row: Kept & { id: string }) => Kept): void {
+  private change(where: string, bindings: string[], next: (row: Kept) => Kept): void {
     const changed: string[] = [];
     for (const { id, data } of this.sql.exec(`SELECT id, data FROM did WHERE ${where}`, ...bindings).toArray()) {
-      const { id: _, ...row } = next({ ...JSON.parse(String(data)) as Kept, id: String(id) }) as Kept & { id?: string };
-      const text = JSON.stringify(row);
+      const text = JSON.stringify(next(JSON.parse(String(data))));
       if (text === data) continue;
       this.sql.exec("UPDATE did SET data = ? WHERE id = ?", text, String(id));
       changed.push(String(id));
@@ -493,13 +474,13 @@ export class DidLog {
 
   private tell(ids: string[], gone: string[] = []): void {
     if (!this.options.changed || (!ids.length && !gone.length)) return;
-    const items = ids.flatMap((id) => this.sql.exec("SELECT id, at, agent, data FROM did WHERE id = ?", id).toArray()).map((row) => this.shown(row));
+    const items = ids.flatMap((id) => this.sql.exec("SELECT id, at, agent, turn, data FROM did WHERE id = ?", id).toArray()).map((row) => this.shown(row));
     this.options.changed(items, gone);
   }
 
-  private shown({ id, at, agent, data }: Record<string, unknown>): Did {
+  private shown({ id, at, agent, turn, data }: Record<string, unknown>): Did {
     const { bare: _, ...row } = JSON.parse(String(data)) as Kept;
     const undo = row.undone ? undefined : this.options.undo?.(String(id));
-    return { id: String(id), at: Number(at), agent: String(agent), ...row, ...(undo ? { undo: true as const, ...undo } : {}) };
+    return { id: String(id), at: Number(at), agent: String(agent), ...row, ...(turn ? { turn: String(turn) } : {}), ...(undo ? { undo: true as const, ...undo } : {}) };
   }
 }

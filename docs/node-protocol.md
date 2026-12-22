@@ -144,7 +144,7 @@ An app-only Mac (`appOnly: true`) types only, unless both sides agree on speech.
 
 - `did.get {id, before?, agent?}` answers `did {id, items, more}`, newest first, 50 at a time. `before` is the `at` of the last row the client has. Rows of one moment always arrive on one page, so none is skipped. `agent` keeps one agent's rows.
 - After its first `did.get`, a socket is pushed `did {items, gone?}` with no `id` whenever rows are added or change. `items` replace rows with the same `id`, and `gone` names rows to drop, such as a failed try that a later one made good.
-- A row is `{id, at, agent, name?, text, app?, about?, item?, why?, state, undo?, run?, undone?, thread?}`:
+- A row is `{id, at, agent, name?, text, app?, about?, item?, why?, state, undo?, run?, undone?, thread?, turn?}`:
   - `id` is the same as the row's `activity` receipt when it has one, so a client that shows both shows it once.
   - `agent` is `remy` or a bot's id, and `name` is the bot's name when it did this.
   - `text` is one plain line in the past tense, `about` is what it was about when the line doesn't say, and `why` is one line for when the person opens it.
@@ -152,8 +152,9 @@ An app-only Mac (`appOnly: true`) types only, unless both sides agree on speech.
   - `state` is `done`, `failed` or `unconfirmed`. The last means the app or device never said, so it may have gone through.
   - `undo: true` is there only while it can be taken back: with `run`, by `run.review {run, keep: false, activity: id}`, otherwise by `activity.undo {activities: [id]}`. Once it is, the row comes back with `undone: true`.
   - `thread` is the conversation it happened in, for work in the shared core (docs/core-protocol.md).
+  - `turn` is the `id` of his chat turn that asked for it (`history`), so a client can open the request there. It goes when he deletes the turn.
 
-The home writes a row where it learns how something ended, never where it was only asked for. A row says who, what kind of thing and how it ended, never a message's words, a code, an amount or a credential. A title comes only from the tools and arguments listed in did.ts as holding one, so any other app or tool has none, and an app's own error is never quoted. An email's subject may be its `about`. A request is quoted only when it is short, about his own things and has no place for words meant for someone. Removing an account takes the names, titles and links out of its rows, and deleting chat turns or a thread takes out the requests they quote.
+The home writes a row where it learns how something ended, never where it was only asked for. A row says who, what kind of thing and how it ended, never a message's words, a code, an amount or a credential. A title comes only from the tools and arguments listed in did.ts as holding one, so any other app or tool has none, and an app's own error is never quoted. An email's subject may be its `about`. His request is never in a row, not even in part. Removing an account takes the names, titles and links out of its rows, and deleting a chat turn or a thread takes out the link to it.
 
 ## Consent
 
