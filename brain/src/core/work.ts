@@ -29,6 +29,8 @@ const REACH = ["ask_always", "instructions", "tools", "connections", "read_only"
 export const startOf = (run: Run) => `${run.id}:start`;
 /** Where the bot as it was when he said yes to `run` is kept, until the run ends. */
 const yesTo = (run: string) => `${run}:yes`;
+/** Kept there instead when what he said yes to isn't what would run. */
+const NO_LONGER = "changed";
 export const START = "start:";
 /** The open questions whether a bot may run at all, which no run waits behind. */
 export const asksToRun = (store: CoreStore, agent: string) => store.all("request", { state: ["open"], agent }).filter((request) => request.id.startsWith(START) && !request.run);
@@ -223,7 +225,7 @@ export class Work {
     });
     store.setBody(run, text);
     // What an agent hands to itself is part of the run he said yes to.
-    if (above?.agent === who.id) store.setBody(yesTo(run), who.ask_always ? this.reach(who) : store.body(yesTo(above.id)));
+    if (above?.agent === who.id) store.setBody(yesTo(run), store.body(yesTo(above.id)));
     for (const command of owed ?? []) store.keep(`took:${command}`, "run", run);
     store.append(name, { type: "run", state: "queued" }, run);
     if (above) store.append(above.thread, { type: "child", child: run, thread: name, title: started.title }, above.id);
@@ -282,7 +284,7 @@ export class Work {
     return here.sort((a, b) => rank(b) - rank(a))[0]?.folder;
   }
 
-  private mayWrite(thread: Thread, { read_only, tools }: Agent): boolean {
+  mayWrite(thread: Thread, { read_only, tools }: Agent): boolean {
     return !thread.read_only && !read_only && (tools === "all" || tools.includes("code"));
   }
 
@@ -311,32 +313,39 @@ export class Work {
     });
   }
 
-  /** Puts a run back in the queue when its device doesn't have it, so whether it may start is decided again. What he added goes with it. */
-  recall(run: Run): void {
-    const { store } = this;
-    const added = store.ordersFor(run.id).flatMap((command) => (command.op === "message" ? [command.text] : []));
-    store.dropOrders(run.id);
-    if (added.length) store.setBody(run.id, [store.body(run.id), ...added].filter(Boolean).join("\n\n"));
-    store.set("run", run, { sent: undefined, lost: undefined });
-  }
-
-  /** Its device says it has `run`. Its start may have arrived without an answer, or just as it was put back in the queue. */
-  received(run: Run): void {
-    const unanswered = !run.sent || this.unanswered(run);
-    if (!run.sent) this.dropStart(run);
-    if (!run.sent || run.lost) this.store.set("run", run, { sent: true, lost: undefined, reason: run.sent && run.reason });
-    if (unanswered && this.store.need("agent", run.agent).ask_always && this.start(run) !== "yes") this.stopRuns([run.id]);
-  }
-
   /** Whether the device of `run` hasn't said that it got its start. */
   unanswered(run: Run): boolean {
-    return this.store.ordersFor(run.id).some((command) => command.op === "start");
+    return run.runner !== BRAIN_RUNNER && this.store.ordersFor(run.id).some((command) => command.op === "start");
+  }
+
+  /** Ends a run whose start its device hasn't answered. The stop keeps it from ever starting there, also when the start did arrive. */
+  revoke(run: Run, reason: string): void {
+    this.moveRun(run.id, "stopped", { reason });
+    this.order(run, { op: "stop" });
+  }
+
+  /** Queues what `run` was for again, with what he added, so whether it may start is decided anew. */
+  again(run: Run): void {
+    const { store } = this;
+    const yes = store.body(yesTo(run.id)), text = store.body(run.id);
+    const added = store.ordersFor(run.id).flatMap((command) => (command.op === "message" ? [command] : []));
+    this.revoke(run, `${store.need("agent", run.agent).name} changed before this started, so it was queued again.`);
+    const next = this.startRun(run.thread, { agent: run.agent, title: run.title, text, parent: store.get("run", run.parent ?? "")?.id, issue: run.issue, runner: run.runner, scheduled: run.scheduled, owed: added.map(({ command }) => command) });
+    store.set("run", next, { repo: run.repo });
+    store.setBody(yesTo(next.id), yes);
+    for (const { text } of added) this.add(next, text);
+  }
+
+  /** Gives a run nothing has started more to do. A yes to each run was for the work without it. */
+  private add(run: Run, text: string): void {
+    this.store.setBody(run.id, [this.store.body(run.id), text].filter(Boolean).join("\n\n"));
+    if (this.store.need("agent", run.agent).ask_always) this.store.setBody(yesTo(run.id), NO_LONGER);
   }
 
   /** What he adds to a run that is going, and the command that takes it there. One nothing has started takes it with the rest of its text. */
   steer(run: Run, text: string): string | undefined {
     if (run.issue) this.expectCoder(run.issue, run.agent);
-    if (run.state === "queued" && !run.sent) this.store.setBody(run.id, [this.store.body(run.id), text].filter(Boolean).join("\n\n"));
+    if (run.state === "queued" && !run.sent) this.add(run, text);
     // A phone call takes no messages, so Remy goes on with it when the call ends.
     else if (!run.sent && run.runner) {
       const command = crypto.randomUUID();
@@ -353,8 +362,7 @@ export class Work {
   /** Asks whoever runs `run` to do something. The Brain's own runs take it from storage the same way (agents.ts). */
   private order(run: Run, order: Order): string | undefined {
     if (!run.sent || !run.runner) return undefined;
-    // A run has one start, so a device that gets it twice does it once.
-    const command = order.op === "start" ? run.id : crypto.randomUUID();
+    const command = crypto.randomUUID();
     this.store.order(run.runner, { command, run: run.id, ...order } as RunnerCommand);
     return command;
   }
@@ -374,8 +382,6 @@ export class Work {
     if (ended) {
       this.closeRequests(name);
       store.setBody(yesTo(name), "");
-      const asked = this.startRequest(run);
-      if (asked) store.setBody(asked.id, "");
       const late = store.ordersFor(name).flatMap((command) => (command.op === "message" ? [command] : []));
       store.dropOrders(name);
       if (late.length && state !== "stopped") this.startRun(run.thread, { agent: run.agent, text: late.map(({ text }) => text).join("\n\n"), runner: run.runner, owed: late.map(({ command }) => command) });
@@ -457,10 +463,9 @@ export class Work {
     return this.store.all("request", { thread: run.thread }).filter((request) => request.id.startsWith(startOf(run))).sort((a, b) => a.id.length - b.id.length || (a.id < b.id ? -1 : 1)).at(-1);
   }
 
-  /** He said yes to `run`, for `agent` as it is now. */
+  /** He asked for `run`, which is his yes for `agent` as it is now, unless it asks before each run. */
   agreed(run: Run, agent: Agent): void {
-    // One that asks before each run shows him the work too.
-    if (!agent.ask_always) this.store.setBody(yesTo(run.id), this.reach(agent));
+    this.store.setBody(yesTo(run.id), agent.ask_always ? NO_LONGER : this.reach(agent));
   }
 
   /** Whether `run` may start, still waits for the yes its agent needs, or has to ask for it. A yes counts for exactly what he was shown. */
@@ -470,15 +475,13 @@ export class Work {
     const needed = agent.ask_always || (agent.ask_first && (yes || (run.scheduled && !run.parent)));
     if (!needed || yes === this.reach(agent)) return "yes";
     const asked = this.startRequest(run);
-    if (!asked || this.store.body(asked.id) !== this.asksFor(run, agent)) return "ask";
-    return asked.state === "approved" ? "yes" : "waits";
+    return asked?.state === "open" && this.store.body(asked.id) === this.asksFor(run, agent) ? "waits" : "ask";
   }
 
   askToStart(run: Run): void {
     const agent = this.store.need("agent", run.agent);
     const before = this.startRequest(run);
     this.dropStart(run);
-    if (before) this.store.setBody(before.id, "");
     const { id } = this.ask({ id: before ? `${startOf(run)}:${Number(before.id.slice(startOf(run).length + 1) || 1) + 1}` : startOf(run), kind: "approval", title: `Run ${agent.name} now?`, yes: "Run", run: run.id, details: this.startDetails(run, agent) });
     this.store.setBody(id, this.asksFor(run, agent));
   }
@@ -486,6 +489,7 @@ export class Work {
   /** Takes back the question whether `run` may start, but not the run. */
   dropStart(run: Run): void {
     const asked = this.startRequest(run);
+    if (asked) this.store.setBody(asked.id, "");
     if (asked?.state !== "open") return;
     this.store.set("request", asked, { state: "canceled", answered_at: this.store.now });
     this.store.append(run.thread, { type: "request", request: asked.id, state: "canceled" }, run.id);
@@ -547,7 +551,11 @@ export class Work {
     const settled = store.set("request", request, { state, ...answer, answered_at: store.now });
     if (request.thread) store.append(request.thread, { type: "request", request: request.id, state }, request.run);
     const run = request.run ? store.get("run", request.run) : undefined;
-    if (run?.state === "queued" && request.id.startsWith(startOf(run)) && state !== "approved") this.moveRun(run.id, "stopped", { reason: state === "declined" ? "You said no, so it didn't start." : "It didn't start." });
+    if (run?.state === "queued" && request.id.startsWith(startOf(run))) {
+      const agent = store.need("agent", run.agent);
+      if (state === "approved") store.setBody(yesTo(run.id), store.body(request.id) === this.asksFor(run, agent) ? this.reach(agent) : NO_LONGER);
+      else this.moveRun(run.id, "stopped", { reason: state === "declined" ? "You said no, so it didn't start." : "It didn't start." });
+    }
     if (run?.state === "needs_you" && !run.stopping && !store.all("request", { state: ["open"], thread: run.thread }).some((other) => other.run === run.id)) {
       this.moveRun(run.id, "running");
     }
@@ -761,8 +769,12 @@ export class Work {
     const now = this.store.set("agent", agent, changed);
     // A question whether to run it was about the agent as it was.
     if (now.paused || !now.ask_first || now.ask_always || this.reach(now) !== this.reach(agent)) for (const { id } of asksToRun(this.store, name)) this.withdraw(id);
-    // What is going had his yes for the agent as it was. One that may not have reached its device is looked at when that is back.
-    if (now.ask_always && REACH.some((key) => JSON.stringify(now[key]) !== JSON.stringify(agent[key]))) this.stopRuns(this.activeRuns().flatMap((run) => (run.agent === name && run.sent && !(run.lost && this.unanswered(run)) ? [run.id] : [])));
+    // What is going had his yes for the agent as it was. What may not have started yet asks for a new one.
+    if (now.ask_always && REACH.some((key) => JSON.stringify(now[key]) !== JSON.stringify(agent[key]))) {
+      const sent = this.activeRuns().filter((run) => run.agent === name && run.sent);
+      this.stopRuns(sent.flatMap((run) => (this.unanswered(run) ? [] : [run.id])));
+      for (const run of sent) if (this.unanswered(run)) this.again(run);
+    }
     return now;
   }
 
