@@ -55,9 +55,9 @@ function pc(t: TestContext, state: object = {}) {
   const set = (next: object) => writeFileSync(join(bin, "state.json"), JSON.stringify(next));
   set(state);
   const calls = () => (existsSync(join(bin, "calls.txt")) ? readFileSync(join(bin, "calls.txt"), "utf8").trim().split("\n") : []);
-  const run = async (typed = "", args: string[] = [], path = `${bin}${WINDOWS ? ";" : ":"}${env.PATH}`) => {
+  const run = async (typed = "", args: string[] = [], path = `${bin}${WINDOWS ? ";" : ":"}${env.PATH}`, more: object = {}, powershell = shell) => {
     writeFileSync(join(bin, "calls.txt"), "");
-    const child = spawn(shell, ["-NoProfile", ...(WINDOWS ? ["-ExecutionPolicy", "Bypass"] : []), "-File", script, "-Folder", folder, "-Name", "His PC", "-DockerWait", "1", ...args], { env: { ...env, ...own, HOME: root, PATH: path } });
+    const child = spawn(powershell, ["-NoProfile", ...(WINDOWS ? ["-ExecutionPolicy", "Bypass"] : []), "-File", script, "-Folder", folder, "-Name", "His PC", "-DockerWait", "1", ...args], { env: { ...env, ...own, HOME: root, PATH: path, ...more } });
     let said = "";
     for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (text: string) => (said += text));
     child.stdin.end(typed);
@@ -137,6 +137,22 @@ test("whatever is wrong with Docker is said in words, before anything is changed
   if (WINDOWS) {
     const { said } = await run("", [], `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0`);
     if (!existsSync(`${process.env.ProgramFiles}\\Docker\\Docker\\resources\\bin\\docker.exe`)) assert.match(said, /needs Docker Desktop, which isn't on this PC/);
+  }
+});
+
+// Windows runs no stand-in for an .exe, so this is tried elsewhere.
+test("Docker Desktop is found and started where he installed it for everyone, or for himself alone", { skip: skip || (WINDOWS && "needs a stand-in .exe") }, async (t) => {
+  const powershell = spawnSync(shell, ["-NoProfile", "-Command", "(Get-Process -Id $PID).Path"], { encoding: "utf8" }).stdout.trim();
+  for (const [name, at] of [["ProgramFiles", "Docker/Docker"], ["LOCALAPPDATA", "Programs/DockerDesktop"]] as const) {
+    const { root, bin, run } = pc(t, { off: true });
+    const app = join(root, "apps", at);
+    mkdirSync(join(app, "resources", "bin"), { recursive: true });
+    const stub = (file: string, text: string) => writeFileSync(join(app, file), text, { mode: 0o755 });
+    stub("resources/bin/docker.exe", `#!/bin/sh\nexec "${process.execPath}" "${bin}/docker.mjs" "$@"\n`);
+    stub("Docker Desktop.exe", `#!/bin/sh\necho '{}' > "${bin}/state.json"\n`);
+    const { code, said } = await run("GOOD-CODE-0001\n", [], join(root, "empty"), { [name]: join(root, "apps") }, powershell);
+    assert.equal(code, 0, said);
+    assert.match(said, /Docker is not running\. Starting it[\s\S]*Ready\./);
   }
 });
 
