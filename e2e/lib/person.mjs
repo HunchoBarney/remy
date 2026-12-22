@@ -2,6 +2,7 @@ import { createRequire } from "node:module"
 import { existsSync, mkdirSync } from "node:fs"
 import { basename, join } from "node:path"
 import { afterEach, beforeEach } from "node:test"
+import { offset, shiftDate } from "./clock.mjs"
 import { repo } from "./cloud.mjs"
 
 const CHROMES = [process.env.REMY_RIG_CHROME, "/usr/bin/google-chrome", "/usr/local/bin/google-chrome", "/usr/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
@@ -30,6 +31,7 @@ export async function person(rig, { width = 1080, height = 720, shots = join(rep
   const { chromium } = createRequire(join(repo, "nodes/mac/Home/package.json"))("playwright")
   const browser = await chromium.launch({ headless, executablePath: CHROMES.find((path) => path && existsSync(path)), args: ["--no-sandbox", "--use-gl=swiftshader", "--enable-unsafe-swiftshader"] })
   const context = await browser.newContext({ viewport: { width, height }, timezoneId: rig.mac.timeZone, colorScheme: dark ? "dark" : "light", deviceScaleFactor: 1 })
+  if (offset) await context.addInitScript(shiftDate, offset)
   const errors = []
   const attach = (page) => {
     page.on("pageerror", (error) => errors.push(String(error)))

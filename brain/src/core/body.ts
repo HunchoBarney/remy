@@ -5,6 +5,7 @@ import { type AppAction, appRead, settle } from "../apps.ts";
 import { type Bulk, isBulk } from "../bulk.ts";
 import type { Agent, Request } from "../core-contract.ts";
 import { failedReply, limitReply, MAX_OUTPUT_TOKENS, replyCents, transient } from "../keys.ts";
+import { CALLS_GUIDE } from "../tools/calls.ts";
 import { MEMORY_GUIDE } from "../tools/memory.ts";
 import { WORK_GUIDE } from "../tools/work.ts";
 import { UNTRUSTED_GUIDE } from "../untrusted.ts";
@@ -20,6 +21,8 @@ export interface Home {
   /** What Remy knows about him that fits this work. */
   memory(job: Job): Promise<string>;
   timeZone(): string;
+  /** Whether this run may use Remy's phone. */
+  calls(job: Job): boolean;
   /** What this run should know about how he asked, now. */
   note?(job: Job): string;
   /** The tools this agent may use now. `turn` is this one call's; `ask` stops it for his answer. */
@@ -155,6 +158,9 @@ export function body(home: Home): Body {
       if (name === "tell_work") return "Wrote to a helper";
       if (name === "stop_work") return "Stopped a helper";
       if (name === "ask_him") return "Asked him";
+      if (name === "call_for_him") return `Arranged a call to ${String(given.who ?? "someone").slice(0, 120)}`;
+      if (name === "call_him") return "Arranged a call to him";
+      if (name === "stop_calls") return "Stopped his calls";
       if (name === "look") return given.id ? `Read ${given.id.length < 20 ? given.id : `a ${given.kind}`}` : `Looked at his ${given.kind === "agent" ? "bots" : `${given.kind}s`}`;
       if (given.change?.op) { const [kind, verb] = String(given.change.op).split("."); return `${capital(verb)} ${kind === "agent" ? "bot" : kind}${given.change[kind]?.title ?? given.change[kind]?.name ? `: ${given.change[kind].title ?? given.change[kind].name}` : typeof given.change[kind] === "string" && given.change[kind].length < 20 ? ` ${given.change[kind]}` : ""}`; }
       return given.title ? `${capital(words(name))}: ${String(given.title).slice(0, 120)}` : capital(words(name));
@@ -170,7 +176,7 @@ export function body(home: Home): Body {
         "You work in the background and he reads what you write in this thread, so be brief and plain: the result first, then only what he must know. Say what you did, what you couldn't do and why. Never report something as done unless a tool's result shows it.",
         "Use only your tools. Call several at once when they don't depend on each other. Read before you change anything. When a tool stops for his yes, he sees the exact change; the answer reaches you later, so don't ask in words as well. If something important is unclear and you can't find it out, ask him with ask_him. Otherwise choose sensibly and say what you chose.",
         readOnly ? "This work is read only: don't change anything." : "", home.note?.(job) ?? "",
-        UNTRUSTED_GUIDE, may(agent, "memory") ? `${MEMORY_GUIDE} Here forget takes only ids, and he says yes to it in Needs you, not in words.` : "", may(agent, "agents") || may(agent, "code") ? WORK_GUIDE : "",
+        UNTRUSTED_GUIDE, may(agent, "memory") ? `${MEMORY_GUIDE} Here forget takes only ids, and he says yes to it in Needs you, not in words.` : "", may(agent, "agents") || may(agent, "code") ? WORK_GUIDE : "", home.calls(job) ? CALLS_GUIDE : "",
         agent.instructions ? `${remy ? "What he wants from you" : "Your instructions from him"}:\n${agent.instructions}` : "",
         `It was ${new Date(run.created_at).toLocaleString("en-US", { timeZone: home.timeZone(), dateStyle: "full", timeStyle: "short" })} (${home.timeZone()}) when this work started.`,
       ].filter(Boolean).join("\n\n");

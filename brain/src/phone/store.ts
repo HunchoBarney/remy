@@ -52,12 +52,19 @@ export interface Call {
   follow_ups?: string[];
   questions?: Question[];
   timing?: { answer_ms?: number; stop_ms?: number; reconnects?: number };
+  /** The run in the shared record that asked for it, which hears how it went. */
+  run?: string;
 }
 /** What only the phone needs to know about a call; the window never sees it. */
 export interface Inner {
   sid?: string;
   /** The caller typed the right PIN on this call. */
   verified?: boolean;
+  /** What he called them, when the call's own name says it otherwise. */
+  called?: string;
+  /** When the work that asked for this call began, and when he last asked there to be called with the result. */
+  began?: number;
+  wants?: number;
   /** Until when a window may say it shows this call, or Remy may have told him about it on the phone. */
   see_by?: number;
   /** He asked for it on a call with Remy, so Remy has to tell him about it there. */
@@ -84,8 +91,19 @@ export interface Inner {
   opened?: number;
   /** The call has been written up in the thread. */
   told?: boolean;
+  /** His home couldn't be told how this call stands, so it is told again. */
+  untold?: boolean;
 }
 export type Row = Call & { inner: Inner };
+/** Which phone calls to stop: those for him, only the one with `who`, or with `later` also those to him that ring or are set for later; `mine`, only those to him. */
+export interface CallStop { who?: string; later?: boolean; mine?: boolean }
+/** `request`: only what it or any request under it made. `undialed`: only what hasn't dialed. `never`: requests that ask for such a call and may not have made it yet, so they can't any more. */
+export interface CallStops extends CallStop { request?: string; undialed?: boolean; never?: string[] }
+/** A call that was stopped. `at`: one to him that was set for then. `unsure`: the phone company hasn't confirmed it yet, and is told again. */
+export interface Stopped { who: string; dialed: boolean; at?: number; unsure?: true }
+/** What there is when a stop ended no call. `never`: a request it covers can't make a call any more. `going`: who a call that is still on is to. `yet`: a request that may still make one. */
+export interface Left { never: boolean; going?: string; yet?: string }
+
 export interface Line { who: "remy" | "you" | "them" | "note"; text: string; at: number }
 export interface PhoneRequest { id: string; call: string; prompt: string; app?: string; kind: "send" | "delete" | "pay" | "other"; expires_at: number }
 
@@ -93,6 +111,8 @@ export interface PhoneRequest { id: string; call: string; prompt: string; app?: 
 export const OPEN: readonly CallState[] = ["dialing", "live"];
 const KEEP = 200;
 const DAY_MS = 24 * 60 * 60_000;
+/** How long a request is known to have made its call, or to have been stopped. */
+export const ASKED_MS = 30 * DAY_MS;
 
 export class PhoneStore {
   private readonly sql: Sql;
@@ -160,14 +180,18 @@ export class PhoneStore {
     return true;
   }
 
-  /** The call `key` already made, "" when it was stopped before it made one, or undefined the first time. */
+  /** The call `key` already made, "" when it, or the run it is under, was stopped before it made one, or undefined the first time. */
   asked(key: string): string | undefined {
-    const row = this.sql.exec("SELECT call FROM phone_asked WHERE key = ?", key).toArray()[0];
+    const row = this.sql.exec("SELECT call FROM phone_asked WHERE key IN (?, ?) ORDER BY length(key) DESC", key, key.slice(0, key.lastIndexOf(":"))).toArray()[0];
     return row && String(row.call);
   }
-  /** One request makes at most one call, however often it arrives. */
+  /** The calls made for `key` and for every request under it. */
+  made(key: string): string[] {
+    return this.sql.exec("SELECT call FROM phone_asked WHERE key = ? OR substr(key, 1, ?) = ?", key, key.length + 1, `${key}:`).toArray().map((row) => String(row.call));
+  }
+  /** One request makes at most one call, however often it arrives. Kept for `ASKED_MS`, so an older request may not call him by itself. */
   askOnce(key: string, call: string, now: number): void {
-    this.sql.exec("DELETE FROM phone_asked WHERE at <= ?", now - 30 * DAY_MS);
+    this.sql.exec("DELETE FROM phone_asked WHERE at <= ?", now - ASKED_MS);
     this.sql.exec("INSERT OR IGNORE INTO phone_asked (key, call, at) VALUES (?, ?, ?)", key, call, now);
   }
 
@@ -187,6 +211,11 @@ export class PhoneStore {
   /** Calls that ended without a write-up yet, so whether they asked not to be called isn't known, and deleted ones whose thread hasn't gone yet. */
   unsettled(): Row[] {
     return this.sql.exec("SELECT json FROM phone_calls WHERE state IN ('done', 'failed')").toArray().map((row) => JSON.parse(String(row.json)) as Row).filter((row) => row.inner.told && (!row.summary || row.inner.gone));
+  }
+
+  /** Calls of the last day his home doesn't know the state of. */
+  untold(now: number): Row[] {
+    return this.sql.exec("SELECT json FROM phone_calls WHERE at > ? AND json_extract(json, '$.inner.untold')", now - DAY_MS).toArray().map((row) => JSON.parse(String(row.json)) as Row);
   }
 
   /** Calls Twilio couldn't be told to end when everything else about them was wiped. */
@@ -214,10 +243,24 @@ export class PhoneStore {
     this.sql.exec("DELETE FROM phone_rings WHERE at <= ?", now);
     return due.filter((row) => Number(row.at) > now - 10 * 60_000).map((row) => ({ brief: String(row.brief), ...(row.key ? { key: String(row.key) } : {}) }));
   }
-  /** Drops the calls to him that were set for later: all of them, or the one a request set. */
+  /** Drops the calls to him that were set for later: all of them, or those of a request and of every one under it. */
+  /** He said at `at` not to call him: that covers work that began by `until`. */
+  hush(at: number, until: number): void {
+    this.sql.exec("INSERT OR REPLACE INTO phone_switch (slot, value) VALUES (2, ?)", JSON.stringify({ at, until: Math.max(until, this.hushes()?.until ?? 0) }));
+  }
+  private hushes(): { at: number; until: number } | undefined {
+    const row = this.sql.exec("SELECT value FROM phone_switch WHERE slot = 2").toArray()[0];
+    return row && JSON.parse(String(row.value));
+  }
+  /** Whether he said not to call him about work like this, and hasn't asked for it there since. */
+  hushed({ began = 0, wants = 0 }: Inner): boolean {
+    const said = this.hushes();
+    return said !== undefined && wants <= said.at && began <= said.until;
+  }
   dropRings(key?: string): number[] {
-    const at = this.sql.exec("SELECT at FROM phone_rings WHERE ? IS NULL OR key = ? ORDER BY at", key ?? null, key ?? null).toArray().map((row) => Number(row.at));
-    this.sql.exec("DELETE FROM phone_rings WHERE ? IS NULL OR key = ?", key ?? null, key ?? null);
+    const [mine, values] = key ? ["key = ? OR substr(key, 1, ?) = ?", [key, key.length + 1, `${key}:`]] as const : ["1", []] as const;
+    const at = this.sql.exec(`SELECT at FROM phone_rings WHERE ${mine} ORDER BY at`, ...values).toArray().map((row) => Number(row.at));
+    this.sql.exec(`DELETE FROM phone_rings WHERE ${mine}`, ...values);
     return at;
   }
   nextRing(): number | undefined {
@@ -228,6 +271,7 @@ export class PhoneStore {
   /** Everything but the numbers that asked not to be called. */
   wipe(): void {
     for (const table of ["phone_settings", "phone_calls", "phone_lines", "phone_requests", "phone_rings", "phone_asked", "phone_used"]) this.sql.exec(`DELETE FROM ${table}`);
+    this.sql.exec("DELETE FROM phone_switch WHERE slot = 2");
     this.sql.exec("UPDATE phone_people SET consent = NULL");
   }
 

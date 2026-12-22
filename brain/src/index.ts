@@ -4,7 +4,7 @@ import { botAnswer, botInput, Bots, type BotUsage } from "./bots.ts";
 import { BotFollowups, type Followup } from "./bot-followups.ts";
 import type { ContactWork } from "./contacts.ts";
 import type OpenAI from "openai";
-import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
+import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, type Tool, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn, windowHint } from "./agent.ts";
 import { type AccountRoute, type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, unknownOutcome } from "./apps.ts";
 import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
@@ -36,7 +36,7 @@ import { type PhoneEnv, phoneRoute, phoneSetup } from "./phone/routes.ts";
 import { nextStep, report as callReport } from "./phone/errand.ts";
 import { Twilio } from "./phone/twilio.ts";
 import { Gate } from "./phone/gate.ts";
-import { type Call as PhoneCall, type Line as PhoneSaid, PhoneStore } from "./phone/store.ts";
+import { type Call as PhoneCall, type CallStop, type CallStops, type Left, type Line as PhoneSaid, ASKED_MS, PhoneStore, type Stopped } from "./phone/store.ts";
 import { PhoneError, type Socket as PhoneSocket } from "./phone/voice.ts";
 import { cloudLabel, pays, remoteConfirm, remoteSendEffect, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
@@ -74,6 +74,7 @@ import { SupermemoryMemory } from "./supermemory.ts";
 import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { appsTool } from "./tools/apps.ts";
 import { askHimTool } from "./tools/ask-him.ts";
+import { asksForResult, calledAs, callTools, leadsToCall } from "./tools/calls.ts";
 import { gmailTool, MAIL_SEND, type MailGiven, sendApproved } from "./tools/gmail.ts";
 import { forgetIn, forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.ts";
 import { actOnCore, type Asker, REMY_CORE, workTools } from "./tools/work.ts";
@@ -102,7 +103,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Addressable, changedMailHold, composingRoles, type Control, control, declines, draftAddressees, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, startsAnswer, sendBody, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopsCalls, stopsEverything, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
+import { type Addressable, callStop, changedMailHold, composingRoles, type Control, control, declines, draftAddressees, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, startsAnswer, sendBody, sendMailboxes, sendRoles, speaksOfCalls, steeringTask, type StopAction, stopAction, stopRecipient, stopsEverything, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, retrying, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
 import { APP_TOOLS_CAPABILITY, appTools } from "./app-tools.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
@@ -788,6 +789,8 @@ function pcSetup(env: Env): { command: string; script: string } | undefined {
   return { command: `irm ${origin}/pc | iex`, script: `& {\n  $was = $env:REMY_BRAIN\n  try {\n    $env:REMY_BRAIN = '${origin}'\n    irm https://raw.githubusercontent.com/HunchoBarney/remy/main/runner/pc/get.ps1 | iex\n  } finally { $env:REMY_BRAIN = $was }\n}\n` };
 }
 const runnerGate = (env: Env) => (env.RUNNERS === "on" && (env.CORE === "on" || env.CORE === "owner") ? everyRunner(env) : undefined);
+/** How long his typed request for a store call dials by itself. After that it waits for his tap. */
+const STALE_ASK_MS = 24 * 60 * 60_000;
 /** What a node hears when it sends faster than RATES. */
 const PASSPORT_WITHHELD = "I don't need or save passport numbers. For travel checks, share only the issuing country.";
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
@@ -1013,8 +1016,16 @@ export class PhoneLine extends DurableObject<Env> {
     return this.line.look(call);
   }
 
-  stopCalls(which?: { request?: string; undialed?: boolean; later?: boolean }): Promise<{ who: string; dialed: boolean; at?: number }[]> {
+  stopCalls(which?: CallStops): Promise<Stopped[]> {
     return this.line.stopCalls(which);
+  }
+
+  async outcome(never: string[], which: CallStop, all?: string[]): Promise<Left> {
+    return this.line.outcome(never, which, all);
+  }
+
+  async hold(by: string): Promise<void> {
+    this.line.hold(by);
   }
 
   async propose(errand: PhoneErrand): Promise<{ call: PhoneCall } | { refused: string }> {
@@ -2558,14 +2569,60 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return lines && phoneSetup(this.env) ? lines.get(lines.idFromName(OWNER)) : undefined;
   }
 
-  /** Stops the calls Remy is making for him and says so; "" when there were none. `later`: also the calls to him set for later. */
-  private async hangUp(ws: WebSocket, later: boolean): Promise<string> {
+  private hasPhone(ws: WebSocket): boolean {
+    return attached(ws).home === OWNER && this.phoneLine() !== undefined;
+  }
+
+  /** Stops the calls Remy is making for him and says so; "" when there were none. */
+  private async hangUp(ws: WebSocket, which: CallStops): Promise<string> {
     const { home, timeZone } = attached(ws);
     if (home !== OWNER || !this.mayApprove(ws)) return "";
-    const calls = await (async () => await this.phoneLine()?.stopCalls({ later }) ?? [])().catch(() => undefined);
+    let left: Left | undefined;
+    const calls = await (async () => {
+      const line = this.phoneLine(), stopped = await line?.stopCalls({ later: false, ...which }) ?? [];
+      if (line && !stopped.length) left = await this.leftOf(line, which, which.never ?? []);
+      return stopped;
+    })().catch(() => undefined);
+    if (left && !calls?.length) return [left.never && "Okay, I won't make that call.", left.going && `My call to ${left.going} is still on. If you mean that one, say "Don't call ${left.going}" or press Cancel or Hang up on it.`,
+      left.yet && `I may still make a call for “${left.yet}”. If you mean that one, press Stop on it.`].filter(Boolean).join(" ");
     if (!calls) return "I couldn't reach the phone line, so a call may still be going. Press Hang up on it.";
     const clock = (at: number) => new Date(at).toLocaleString("en-US", { timeZone: timeZoneOf(timeZone) ?? "America/Los_Angeles", weekday: "short", hour: "numeric", minute: "2-digit" });
-    return calls.map(({ who, dialed, at }) => at ? `I won't call you ${clock(at)}.` : dialed ? `I hung up the call to ${who}.` : `I won't call ${who}.`).join(" ");
+    return calls.map(({ who, dialed, at, unsure }) => at ? `I won't call you ${clock(at)}.` : unsure ? `I'm still trying to hang up the call to ${who}.` : dialed ? `I hung up the call to ${who}.` : `I won't call ${who}.`).join(" ");
+  }
+
+  /** The requests still being worked on, in Chat and in threads, that ask for a call `which` covers. */
+  private yetToCall(which: CallStop): string[] {
+    // Remy may also call him with how a call for him went.
+    return [...new Set([which, ...(which.mine ? [{}] : [])].flatMap((one) => this.askedToCall(one).map(({ id }) => id)))];
+  }
+
+  /** What is left after a stop that ended no call. */
+  private async leftOf(line: NonNullable<ReturnType<Home["phoneLine"]>>, which: CallStop, never: string[]): Promise<Left | undefined> {
+    if (!never.length && which.who === undefined && !which.later) return undefined;
+    const all = which.who === undefined ? [] : this.askedToCall({});
+    const left = await line.outcome(never, which, all.map(({ id }) => id));
+    const yet = all.find(({ id }) => id === left.yet)?.text;
+    return { ...left, yet: yet && (yet.length > 100 ? `${yet.slice(0, 99).trimEnd()}…` : yet) };
+  }
+
+  private askedToCall(which: CallStop): { id: string; text: string }[] {
+    const chat = [...this.runs.values()].filter((run) => leadsToCall(run.request, which)).map((run) => ({ id: run.id, text: run.request }));
+    if (!this.hasCore()) return chat;
+    const { store, work } = this.core();
+    // Only the message that asks for it: another call the same work was asked for goes on.
+    return [...chat, ...work.activeRuns().flatMap((run) => [store.body(run.id) ?? "", ...this.wroteTo(run).map(({ text }) => text)].flatMap((text, n) => leadsToCall(text, which) ? [{ id: `${run.id}:${n}`, text }] : []))];
+  }
+
+  /** What he added to `run` after he asked for it. */
+  private wroteTo(run: CoreRun): { text: string; at: number }[] {
+    const { store } = this.core();
+    const words: { text: string; at: number }[] = [];
+    for (let before: number | undefined; ;) {
+      const { events, more } = store.events(run.thread, { run: run.id, before, limit: 200 });
+      words.unshift(...events.flatMap(({ body, at }) => (body.type === "message" && body.from === "me" ? [{ text: body.text, at }] : [])));
+      if (!more) return words;
+      before = events[0].seq;
+    }
   }
 
   /** Stops the call `run` placed, and keeps it from placing one. Without `run`, any call that hasn't dialed: his Mac also sends that when it sleeps or quits, which must not cut off a call that is going. */
@@ -4259,10 +4316,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     this.shared.listeners.add({ waiting: () => this.tellWaiting() });
     // What came due while it was made was asked before that.
     this.tellWaiting();
-    if (this.phoneLine()) {
-      this.callRecord = new CallRecord(this.shared, this.recordLine(), (work) => this.ctx.waitUntil(work.catch((error) => console.error(JSON.stringify({ event: "phone_record_failed", error: error instanceof Error ? error.name : "error" })))));
-      this.ctx.waitUntil(this.callRecord.catchUp().catch(() => console.warn(JSON.stringify({ event: "phone_record_late" }))));
-    }
+    // Also with the phone off, so a call that was going when it was switched off doesn't stay open for good.
+    this.callRecord = new CallRecord(this.shared, this.recordLine(), (work) => this.ctx.waitUntil(work.catch((error) => console.error(JSON.stringify({ event: "phone_record_failed", error: error instanceof Error ? error.name : "error" })))));
+    this.ctx.waitUntil(this.callRecord.catchUp().catch(() => console.warn(JSON.stringify({ event: "phone_record_late" }))));
     return this.shared;
   }
 
@@ -4279,8 +4335,18 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** The phone line as the shared record uses it, found again for each use so it stays right after the line restarts. */
   private recordLine(): RecordLine {
+    /** The line is the owner's, so no other home may hear of its calls. */
+    const line = async () => ((await this.ctx.storage.get<string>("homeName")) === OWNER && !this.wiped ? this.phoneLine() : undefined);
+    /** A stop or a hold that gets lost lets a call go on, so it is tried again. */
+    const surely = async (run: () => Promise<unknown>) => {
+      for (const ms of [300, 1_000]) {
+        try { return void await run(); } catch { await new Promise((resolve) => setTimeout(resolve, ms)); }
+      }
+      await run();
+    };
+    const ask = async (message: Record<string, unknown>) => await (await line())?.message({ id: "record", ...message } as unknown as PhoneMessage) as Record<string, unknown> | undefined;
     const send = async (message: Record<string, unknown>) => {
-      const reply = await this.phoneLine()?.message({ id: "record", ...message } as unknown as PhoneMessage) as Record<string, unknown> | undefined;
+      const reply = await ask(message);
       return reply?.type === "error" ? String(reply.error) : undefined;
     };
     return {
@@ -4290,8 +4356,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         return error === "busy" ? "Remy was already on another call, so it didn't make this one." : error === "changed" ? "This call's details changed, so Remy didn't make it." : "Remy couldn't make this call. Try again in a minute.";
       },
       reply: async (call, question, text) => { await send({ type: "phone.call.reply", call, question, text }); },
-      stop: async (call) => { await send({ type: "phone.call.stop", call }); },
-      look: async (call) => this.phoneLine()?.look(call),
+      stop: (call) => surely(() => send({ type: "phone.call.stop", call })),
+      stopRun: (run) => surely(async () => (await line())?.stopCalls({ request: run })),
+      hold: (by) => surely(async () => (await line())?.hold(by)),
+      open: async () => ((await ask({ type: "phone.get" }))?.phone as { calls: PhoneCall[] } | undefined)?.calls.filter(({ state }) => ["asking", "starting", "dialing", "live"].includes(state)) ?? [],
+      look: async (call) => (await line())?.look(call),
     };
   }
 
@@ -4359,6 +4428,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const facts = await this.memoryFor((await this.coreSeat()).home).context(text);
         return facts && untrusted("memory", facts);
       },
+      calls: (job) => this.callsFor(job) !== undefined,
       tools: async (job, turn, ask) => {
         const { agent, readOnly } = job;
         const { home, timeZone } = await this.coreSeat();
@@ -4381,6 +4451,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           ...[...(readOnly ? [] : planTools(plans, turn)), ...planReads(plans, turn, readOnly, agent.glance)].filter(({ name }) => may(agent, name === "add_event" || name === "agenda" ? "calendar" : "tasks")),
           ...(apps ? [appsTool(apps, turn, undefined)] : []),
           ...(mail ? [mail] : []),
+          ...this.agentCalls(job, turn),
           ...workTools(this.core(), job, ask),
         ];
       },
@@ -4424,6 +4495,46 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     };
   }
 
+  /** Remy's phone, for work Remy itself does and he can see: not a bot's, a schedule's, a helper's or read-only work. */
+  private callsFor({ agent, run, scheduled, readOnly }: Parameters<AgentHome["client"]>[0]) {
+    return agent.id === REMY_AGENT && !run.parent && !scheduled && !readOnly && this.seat?.home === OWNER ? this.phoneLine() : undefined;
+  }
+
+  private agentCalls(job: Parameters<AgentHome["client"]>[0], turn: Turn): Tool[] {
+    const line = this.callsFor(job);
+    if (!line) return [];
+    const { run, text } = job;
+    const { store } = this.core();
+    // His message and the run it starts are saved as one, next to each other. What Chat or an agent wrote for this run isn't his word for a call.
+    const [start] = store.events(run.thread, { run: run.id, after: 0, limit: 1 }).events;
+    const [asked] = start ? store.events(run.thread, { before: start.seq, limit: 1 }).events : [];
+    const his = asked?.body.type === "message" && asked.body.from === "me" && asked.body.text === text;
+    const wrote = () => this.wroteTo(run);
+    const more = wrote(), added = more.length;
+    // Neither is what he asked before he added something, nor anything he isn't known to have typed: the microphone may have heard someone else.
+    turn.tapOnly = added > 0 || !his || asked.body.type !== "message" || !asked.body.typed;
+    turn.canDispatch = () => !turn.abort.signal.aborted;
+    const request = `${run.id}:${added}`;
+    const wants = [...(his ? [{ text, at: asked.at }] : []), ...more].filter((one) => asksForResult(one.text)).at(-1)?.at;
+    const stop = callStop(more.at(-1)?.text ?? (his ? text : ""));
+    turn.calls = {
+      propose: async (errand) => {
+        const result = await line.propose({ ...errand, request, run: run.id, called: calledAs([text, ...more.map((one) => one.text)], errand.called), began: start?.at, wants, asked: errand.asked && wrote().length === added && Date.now() - asked.at < STALE_ASK_MS });
+        if ("refused" in result) return result;
+        this.callRecord?.made(result.call);
+        if (wrote().length === added || result.call.state !== "starting") return result;
+        await line.hold(request);
+        return { call: { ...result.call, state: "asking", starts_at: undefined } };
+      },
+      // After that, a "don't call me" he said since may be forgotten.
+      callHim: async (brief, at) => Date.now() - asked.at < ASKED_MS ? line.callHim(brief, at, request) : { refused: "He asked for that too long ago. He has to ask again." },
+      stop: async () => { await line.stopCalls({ request }); },
+      // Only the last thing he wrote, so a correction takes an earlier "stop" back.
+      ...(stop ? { stopAsked: async () => { const never = this.yetToCall(stop), stopped = await line.stopCalls({ ...stop, never }); return { stopped, never: false, ...(stopped.length ? {} : await this.leftOf(line, stop, never)) }; } } : {}),
+    };
+    return callTools(turn.calls, turn).filter(({ name }) => name !== "call_him" || !turn.tapOnly);
+  }
+
   /** Whether what he just said is for a thread, settled as it arrives. Undefined when it is for Chat. */
   private hear(ws: WebSocket, id: string, text: string): Hearing | undefined {
     const { conn, node = "", talk } = attached(ws);
@@ -4431,7 +4542,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const known = this.hearing.get(key);
     if (known) return Object.assign(known, { conn });
     const to = (talk ?? this.ctx.storage.kv.get<{ to?: Talk }>(`talk:${node}`))?.to;
-    const taken = takes(this.core(), node, said, text, to, (thread) => [...this.hearing.values()].some((other) => other.waits && other.thread === thread));
+    const taken = takes(this.core(), node, said, text, to, (thread) => [...this.hearing.values()].some((other) => other.waits && other.thread === thread), this.hasPhone(ws));
     if (!taken) return undefined;
     // What he says next goes there too, until the window says otherwise.
     if (taken.first && taken.thread !== to) this.talksTo(ws, { to: taken.thread });
@@ -8129,7 +8240,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** "Stop everything" while a card waits in Chat reaches the threads and calls too. */
   private async stopsRest(ws: WebSocket): Promise<string> {
-    return [this.stopThreads(ws), await this.hangUp(ws, false)].filter(Boolean).join(" ");
+    return [this.stopThreads(ws), await this.hangUp(ws, {})].filter(Boolean).join(" ");
   }
 
   /** A spoken stop or progress question about the runs going now, answered from their state. */
@@ -8139,7 +8250,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const runs = steer.runs.map((run) => this.runs.get(run)).filter((run): run is Run => run !== undefined);
     if (steer.kind === "stop") {
       for (const run of runs) this.stopRun(run);
-      const threads = [stopsEverything(text) ? this.stopThreads(ws) : "", stopsCalls(text) ? await this.hangUp(ws, !stopsEverything(text)) : ""].filter(Boolean).join(" ");
+      const calls = callStop(text);
+      const threads = [stopsEverything(text) ? this.stopThreads(ws) : "", calls ? await this.hangUp(ws, calls) : ""].filter(Boolean).join(" ");
       if (threads && !runs.length) return this.say(ws, id, text, via, prefix + threads);
       const cut = runs.flatMap((run) => run.turn.midStep ? [{ name: named(run), place: run.turn.midStep }] : []);
       const said = stopped ?? (steer.clarifyExclusion && runs.length === 1
@@ -8520,18 +8632,22 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }
     let carried: Pick<Run, "label" | "slot" | "sendHints" | "editOf"> | undefined;
     const answering = mine && this.pendingConfirm !== undefined && started - this.pendingConfirm.at <= CONFIRM_TTL_MS;
-    if (!clarification && fresh === undefined && (stopsCalls(text) ? !stopsEverything(text) : !answering && !steerable().length && stopsCalls(text, true))) {
-      const said = await this.hangUp(ws, stopsCalls(text));
+    const calls = callStop(text, !answering && !steerable().length);
+    // Words about calls stop only calls, never other work, and a question or a change of mind stops nothing.
+    const ofCalls = !stopsEverything(text) && this.hasPhone(ws) && speaksOfCalls(text);
+    if (!clarification && fresh === undefined && calls && !stopsEverything(text)) {
+      const never = ofCalls && this.mayApprove(ws) ? this.yetToCall(calls) : [];
+      const said = await this.hangUp(ws, { ...calls, never });
       if (said) return void await this.say(ws, id, text, via, said);
     }
     if (!clarification && concurrent && fresh === undefined) {
-      const steer = resuming || approveArchive ? undefined : control(text, steerable(), answering, held.length > 0);
+      const steer = resuming || approveArchive || ofCalls ? undefined : control(text, steerable(), answering, held.length > 0);
       if (steer?.kind === "redirect") carried = this.replace(this.runs.get(steer.run)!, ws, text);
       else if (steer) return void await this.steer(ws, id, text, via, steer);
       else if (!answering && stopsEverything(text) && this.usesCore(ws) && this.hasCore() && this.core().work.activeRuns().length) return void await this.steer(ws, id, text, via, { kind: "stop", runs: [] });
     }
     if (!clarification && fresh === undefined && stopsAll) {
-      const said = await this.hangUp(ws, false);
+      const said = await this.hangUp(ws, {});
       if (said) return void await this.say(ws, id, text, via, said);
     }
     const limit = concurrent ? runLimit(await this.tier(((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).home), this.env.RUN_LIMITS) : 1;
@@ -8872,7 +8988,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const line = attachment.home === OWNER && this.mayApprove(ws) && (via === "typed" || (via === "voice" && speechFinal)) ? this.phoneLine() : undefined;
     const mayCall = async () => this.mayApprove(ws) && await this.admitted(ws, true);
     if (line) turn.calls = {
-      propose: async (errand) => await mayCall() ? line.propose({ ...errand, request: id, spoken: onCall }) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
+      propose: async (errand) => await mayCall() ? line.propose({ ...errand, request: id, called: calledAs([text], errand.called), began: started, wants: asksForResult(text) ? started : undefined, spoken: onCall }) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
       callHim: async (brief, at) => await mayCall() ? line.callHim(brief, at, id) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
       stop: async () => { await line.stopCalls({ request: id }); },
     };
