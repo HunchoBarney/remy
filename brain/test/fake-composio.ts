@@ -45,7 +45,7 @@ export function gmailMatches(query: string, mail: FakeMail, now: number): boolea
   return group(undefined, false);
 }
 
-export interface FakeAccount { app: string; id: string; name?: string; mail?: FakeMail[]; delay?: number; fail?: number; /** Only looks for new ids answer. */ reads?: false; tools?: Record<string, unknown> }
+export interface FakeAccount { app: string; id: string; name?: string; mail?: FakeMail[]; delay?: number; fail?: number; status?: string; /** Only looks for new ids answer. */ reads?: false; tools?: Record<string, unknown> }
 
 const wait = (ms: number, signal?: AbortSignal | null) => new Promise<void>((resolve, reject) => {
   const timer = setTimeout(resolve, ms);
@@ -55,7 +55,7 @@ const wait = (ms: number, signal?: AbortSignal | null) => new Promise<void>((res
 /** A stand-in for Composio's API, with several accounts, each as slow or as broken as asked. Nothing here reaches the network. */
 export function fakeComposio(accounts: FakeAccount[], user = "owner") {
   const calls: { tool: string; account?: string; arguments: any }[] = [];
-  const row = (account: FakeAccount) => ({ id: account.id, user_id: user, status: "ACTIVE", toolkit: { slug: account.app },
+  const row = (account: FakeAccount) => ({ id: account.id, user_id: user, status: account.status ?? "ACTIVE", toolkit: { slug: account.app },
     ...(account.name ? { state: { val: { displayName: account.name } } } : {}) });
   const gmail = (account: FakeAccount, tool: string, args: any) => {
     const shape = (mail: FakeMail, whole = true) => ({ messageId: mail.id, threadId: mail.thread ?? mail.id, sender: mail.from, to: mail.to ?? "me@example.test", subject: mail.subject,

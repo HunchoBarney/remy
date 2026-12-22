@@ -44,6 +44,12 @@ test("only mail a person wrote can get a reply draft", () => {
   assert.deepEqual(wrong, []);
 });
 
+test("build and alert robots are notices, and people whose names only look like theirs stay people", () => {
+  const kind = (name: string, handle: string) => mailKind({ from: { name, handle }, subject: "Site", text: "Can you look at this today?" }).kind;
+  for (const [name, handle] of [["Build Bot", "builds@studio.test"], ["Studio CI", "ci@studio.test"], ["Site checks", "monitoring@studio.test"]]) assert.equal(kind(name, handle), "notification", handle);
+  for (const [name, handle] of [["Tom Abbot", "tom.abbot@studio.test"], ["Jan Bot", "jan@studio.test"], ["Ci Wang", "ci.wang@studio.test"], ["Cindy Moss", "cindy@studio.test"], ["Bill Buildsworth", "buildsworth@studio.test"]]) assert.equal(kind(name, handle), "person", handle);
+});
+
 test("the labelled mailbox through Gmail: Needs you holds no noise, only people can be drafted for, and the intake keeps every real item with its type", async () => {
   const now = Date.UTC(2026, 11, 10, 18);
   const ordered = [...LABELLED_MAIL].sort((a, b) => Number(b.kind === "person") - Number(a.kind === "person"));
