@@ -56,11 +56,12 @@ export function copyBots(work: Work, bots: readonly Bot[], visits: Readonly<Reco
     if (same(before, copy) && row.visit === visit) continue;
     let agent = row && String(row.agent), name = row && String(row.name);
     const free = (name: string) => {
-      const taken = new Set(store.all("agent").filter(({ id }) => id !== agent).map(({ name }) => name.toLowerCase()));
+      const taken = new Set(store.all("agent").filter(({ id, deleted }) => id !== agent && !deleted).map(({ name }) => name.toLowerCase()));
       for (let n = 1; ; n++) { const next = n > 1 ? `${name.slice(0, 44)} ${n}` : name; if (!taken.has(next.toLowerCase())) return next; }
     };
     let scheduled = false;
-    const live = agent && store.get("agent", agent);
+    const found = agent ? store.get("agent", agent) : undefined;
+    const live = found && !found.deleted ? found : undefined;
     if (!agent) {
       const { paused, ...draft } = copy;
       name = free(copy.name);

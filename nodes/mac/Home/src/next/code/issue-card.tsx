@@ -140,8 +140,8 @@ function DueDate({ due, now, onSave }: { due?: number; now: number; onSave: (due
   )
 }
 
-/** Words of an issue that he presses to change. One that changed elsewhere meanwhile is shown to him before his can replace it. */
-function Words({ label, value, long, disabled, onSave }: { label: string; value: string; long?: boolean; disabled?: boolean; onSave: (text: string, was: string) => Promise<boolean> }) {
+/** Words he presses to change, an issue's or a bot's name. One that changed elsewhere meanwhile is shown to him before his can replace it. */
+export function Words({ label, value, long, disabled, onSave }: { label: string; value: string; long?: boolean; disabled?: boolean; onSave: (text: string, was: string) => Promise<boolean> }) {
   const [edit, setEdit] = useState<{ text: string; was: string }>()
   const [saving, setSaving] = useState(false)
   if (!edit) return (
@@ -161,7 +161,7 @@ function Words({ label, value, long, disabled, onSave }: { label: string; value:
     setSaving(false)
   }
   const props = {
-    "aria-label": long ? "Description" : "Title", autoFocus: true, value: edit.text, readOnly: saving,
+    "aria-label": long ? "Description" : label.charAt(0).toUpperCase() + label.slice(1), autoFocus: true, value: edit.text, readOnly: saving,
     onChange: (e: { target: { value: string } }) => setEdit({ ...edit, text: e.target.value }),
     onKeyDown: (e: KeyboardEvent) => {
       if (e.nativeEvent.isComposing || e.keyCode === 229) return

@@ -53,8 +53,8 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const sent = draft.sent?.type === "thread.start" ? draft.sent : undefined
   const shown: Kept = sent ? { text, agent: sent.agent, project: sent.project ?? null, issue: sent.issue, runner: sent.runner ? { id: sent.runner, project: sent.project, agent: sent.agent } : undefined } : draft
   const guess = !thread && !about && shown.project === undefined && !given && !home ? guessProject(text, work) : undefined
-  const project = work.projects.find((p) => p.id === shown.project) ?? (shown.project === undefined ? work.projects.find((p) => p.id === (agentOf(work, shown.agent ?? given)?.project ?? home)) : undefined)
-  const agent = agentOf(work, shown.agent ?? given) ?? taker(work, project?.id)
+  const project = work.projects.find((p) => p.id === shown.project) ?? (shown.project === undefined ? work.projects.find((p) => p.id === (work.agents.find((a) => a.id === (shown.agent ?? given))?.project ?? home)) : undefined)
+  const agent = work.agents.find((a) => a.id === (shown.agent ?? given)) ?? taker(work, project?.id)
   const issue = work.issues.find((i) => i.id === shown.issue)
   const codes = sent ? Boolean(sent.runner) : !thread && !about && isCoding(project, agent)
   const on = (id: string) => ({ id, project: project?.id, agent: agent?.id })
@@ -96,6 +96,9 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     }
     if (!thread && answer.id) onStarted?.(store.read().threads.find((t) => t.id === answer.id) ?? { id: answer.id, project: about ? undefined : project?.id })
   }
+
+  const gone = thread ? agentOf(work, work.threads.find((t) => t.id === thread)?.agent) : undefined
+  if (gone?.deleted) return <p className="px-4 py-2 text-center text-small text-muted-foreground">{gone.name} was deleted. This chat takes no more messages.</p>
 
   return (
     <div className="relative">

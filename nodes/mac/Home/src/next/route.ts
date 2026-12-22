@@ -24,6 +24,8 @@ export class Route {
     this.index = this.stack.length - 1
     this.arrive(place)
   }
+  /** A conversation opened from inside Bots stays there, so back is the bot's page. */
+  open = (thread: Pick<Thread, "id" | "project">) => this.go(this.read().area === "bots" ? { area: "bots", page: "chat", id: thread.id } : threadPlace(thread))
   /** Changes area, back to where he left it. Asking for the area he is in goes to its front page. */
   enter = (area: Area) => this.go(this.read().area === area ? { area } : this.last(area))
   step = (by: -1 | 1) => {

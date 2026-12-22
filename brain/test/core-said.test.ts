@@ -253,7 +253,7 @@ test("a yes said just before the card opens leaves the card for his tap", async 
 });
 
 test("a yes to a bot that asks before each run starts nothing", async (t) => {
-  const { it, looks, speak } = await talking(t, () => say("Good morning."));
+  const { it, looks, speak } = await talking(t, () => say("Good morning."), { BOT_SCHEDULES: "on" });
   const now = new Date();
   const agent = (await it.change({ op: "agent.create", agent: { name: "Morning", instructions: "Say good morning.", schedule: { minute: (now.getUTCHours() * 60 + now.getUTCMinutes() + 1439) % 1440, time_zone: "UTC" }, ask_first: true } })).made;
   it.core.change((work: any) => work.createThread({ id: `thr_${agent}`, title: "Morning", agent }));
@@ -451,7 +451,7 @@ test("an answer counts only for the card that was there when he spoke", async (t
 });
 
 test("a yes to a scheduled bot is refused in the thread its run will go in, even its second one", async (t) => {
-  const { it, looks, speak } = await talking(t, () => say("Good morning."));
+  const { it, looks, speak } = await talking(t, () => say("Good morning."), { BOT_SCHEDULES: "on" });
   const now = new Date();
   const schedule = { minute: (now.getUTCHours() * 60 + now.getUTCMinutes() + 1439) % 1440, time_zone: "UTC" };
   const bot = (await it.change({ op: "agent.create", agent: { name: "Morning", instructions: "Say good morning.", schedule, ask_first: true } })).made;
