@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { codexFrames, makeScratch, removeScratch, sleep, startHelper } from "./harness.mjs";
+import { agentTools, codexFrames, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
 import { plainRepo } from "./repos.mjs";
 
 const RUNS_ON = "[replay:turn_interrupt] Run sleep 30, then answer.";
@@ -23,8 +23,8 @@ const scratch = () => {
   run.worktrees = join(run.root, "worktrees");
   return run;
 };
-const start = async (run, args = []) => {
-  const helper = startHelper(run, { env: { FAKE_CODEX_SCENARIOS: SCENARIOS }, args: ["--worktrees", run.worktrees, "--user-home", run.home, ...args] });
+const start = async (run, args = [], options = {}) => {
+  const helper = startHelper(run, { ...options, env: { FAKE_CODEX_SCENARIOS: SCENARIOS }, args: ["--worktrees", run.worktrees, "--user-home", run.home, ...args] });
   helpers.push(helper);
   await helper.ok("hello", { protocol: 1 }, 60_000);
   const { projectId } = await helper.ok("project.open", { path: run.repo });
@@ -232,5 +232,24 @@ describe("agents a task starts", { timeout: 300_000 }, () => {
     const [{ params }] = helper.events("turn.child");
     assert.deepEqual(await helper.ok("thread.stop", { threadId }, 60_000), { stopped: true, unconfirmed: [] });
     assert.equal((await helper.thread(params.threadId)).status, "stopped");
+  });
+
+  test("a task's folder stays while an agent it started still works in it", async () => {
+    const run = scratch();
+    const helper = await start(run, [], { server: serverAllowing(run, ["create_threads"]) });
+    const { turnId, threadId } = await helper.task(APPROVAL);
+    const { approvalId } = await helper.asked(turnId);
+    const tools = await agentTools(run);
+    assert.ok((await tools.call("create_threads", { threads: [{ prompt: RUNS_ON, target: { options: { remySandbox: "workspaceWrite" } } }] })).result);
+    await until(() => received(run, "turn/start").length === 2, "the agent to start");
+    await helper.ok("turn.answer", { turnId, approvalId, allow: true });
+    assert.equal(await helper.ended(turnId), "completed");
+    const { path } = (await helper.thread(threadId)).workspace;
+    for (const discard of [false, true]) {
+      const { removed, kept } = await helper.ok("workspace.remove", { threadId, discard }, 60_000);
+      assert.deepEqual([removed, kept?.reason, existsSync(path)], [false, "running", true]);
+    }
+    assert.deepEqual(await helper.ok("thread.stop", { threadId }, 60_000), { stopped: true, unconfirmed: [] });
+    assert.equal((await helper.ok("workspace.remove", { threadId, discard: true }, 60_000)).removed, true);
   });
 });

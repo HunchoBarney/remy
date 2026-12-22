@@ -151,7 +151,7 @@ export class Adapter {
         log: (message) => this.diagnostics.log(message),
         emit: this.emit,
         redact: (secret) => this.diagnostics.redact(secret),
-        running: (threadId) => this.activeByThread.has(threadId),
+        running: (threadId) => this.activeByThread.has(threadId) || this.straysOf(threadId).length > 0 || (this.children?.active(threadId).length ?? 0) > 0,
       });
       this.children = new Children({
         state: this.harness.state,
@@ -1137,23 +1137,22 @@ export class Adapter {
     return (await this.stopStrays(turn.threadId)) && stopped;
   }
 
-  /**
-   * Stops each stray run except those of another running turn or another task. A run whose starter is
-   * unknown is stopped too. True once T3 reports none of them working; stopping one can wake
-   * another, so it looks again.
-   */
+  /** The stray runs a thread answers for: not another running turn's or another task's. One whose starter is unknown counts. */
+  private straysOf(threadId: string): string[] {
+    return this.strays().filter((stray) => {
+      const owner = this.working.ownerOf(stray, (id) => id === threadId || this.activeByThread.has(id) || this.harness?.task(id) !== undefined);
+      return owner === undefined || owner === threadId;
+    });
+  }
+
+  /** Stops a thread's stray runs. True once T3 reports none of them working; stopping one can wake another, so it looks again. */
   private async stopStrays(threadId: string): Promise<boolean> {
-    const left = () =>
-      this.strays().filter((stray) => {
-        const owner = this.working.ownerOf(stray, (id) => id === threadId || this.activeByThread.has(id) || this.harness?.task(id) !== undefined);
-        return owner === undefined || owner === threadId;
-      });
-    for (let round = 0; round < STRAY_STOP_ROUNDS && left().length > 0; round++) {
+    for (let round = 0; round < STRAY_STOP_ROUNDS && this.straysOf(threadId).length > 0; round++) {
       const client = this.connection?.client;
       if (!client) return true;
-      await Promise.all(left().map((stray) => this.stopThread(client, stray, this.working.runOf(stray))));
+      await Promise.all(this.straysOf(threadId).map((stray) => this.stopThread(client, stray, this.working.runOf(stray))));
     }
-    return left().length === 0;
+    return this.straysOf(threadId).length === 0;
   }
 
   /** Interrupts a stray run, so Codex itself stops, then force-stops its thread. */
