@@ -142,6 +142,8 @@ export interface PullRequest { state?: "draft" | "open" | "merged" | "closed"; c
 /** Work to track. One with no project is a personal to-do. Its `id` is its key, such as REMY-12, and never changes. */
 export interface Issue extends Row {
   title: string;
+  /** Which of its title and body someone other than him wrote, in whole or in part: data to whoever works on it. */
+  others?: ("title" | "body")[];
   /** The start of its body, which only `read` returns in full; `body_at` moves when the body changes. */
   excerpt: string;
   body_at: number;
@@ -296,7 +298,7 @@ export type CoreCommand =
   | { op: "issue.comment"; issue: string; text: string }
   /** All or none. One that is already here from the same `source` is left as it is, so an import can always be sent again. */
   | { op: "issue.import"; issues: ImportedIssue[] }
-  | { op: "issue.delete"; issue: string }
+  | { op: "issue.delete"; issue: string; expect?: number }
   | { op: "request.answer"; request: string; yes: boolean }
   | { op: "request.answer"; request: string; answers: Record<string, string[]> }
   | { op: "agent.create"; agent: AgentDraft }

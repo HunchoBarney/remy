@@ -48,7 +48,7 @@ function Assignee({ issue, open, onOpenChange }: { issue: Issue; open?: boolean;
   const run = useRun()
   const agent = agentOf(work, issue.assignee)
   return (
-    <Pick label="Give it to" align="end" value={issue.assignee} open={open} onOpenChange={onOpenChange} choices={agentChoices(work, true)} onPick={(assignee) => void run({ type: "issue.update", issue: issue.id, patch: { assignee, ...(assignee !== "me" && issue.state !== "done" && { state: "doing" as const }) } })}>
+    <Pick label="Give it to" align="end" value={issue.assignee} open={open} onOpenChange={onOpenChange} choices={agentChoices(work, true, issue.project)} onPick={(assignee) => void run({ type: "issue.update", issue: issue.id, patch: { assignee, ...(assignee !== "me" && issue.state !== "done" && { state: "doing" as const }) } })}>
       <button aria-label={issue.assignee ? "With " + (agent?.name ?? "you") : "Give it to someone"} onClick={(e) => e.stopPropagation()} className="grid size-7 shrink-0 place-items-center rounded-full outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50">
         {issue.assignee === "me" ? <span className="grid size-[20px] place-items-center rounded-full bg-foreground/80 text-[9px] font-semibold text-background">You</span> : <Face agent={agent} size={20} />}
       </button>

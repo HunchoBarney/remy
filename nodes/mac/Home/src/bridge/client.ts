@@ -963,7 +963,7 @@ export class RemyClient {
 
   private set(patch: Partial<RemyState>) {
     this.state = { ...this.state, ...patch }
-    if (patch.connection || patch.features || patch.apps || patch.settings) this.mail.sync(this.state)
+    if (patch.connection || patch.features || patch.apps || patch.settings || patch.mail) this.mail.sync(this.state)
     this.listeners.forEach((listener) => listener())
     this.saveTimer ??= setTimeout(() => {
       this.saveTimer = undefined
@@ -2160,6 +2160,7 @@ export class RemyClient {
         }
         return this.set({
           feed,
+          ...(message.accepted && { suggestions: s.suggestions.filter(({ id }) => id !== "calendar.rsvp:" + message.accepted && id !== "calendar.connect:" + message.accepted) }),
           mail,
           mailMore: message.mail ? message.mail_more === true : s.mailMore,
           updates,

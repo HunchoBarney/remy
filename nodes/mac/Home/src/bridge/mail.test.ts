@@ -4,9 +4,10 @@ import contract from "../../../../../brain/src/mail-contract.ts?raw"
 import homeLink from "../../../Sources/Remy/HomeLink.swift?raw"
 import type { MailAnswer, MailChange, MailCompose, MailOut, MailRequest, MailRow, MailThread } from "@/lib/mail"
 import { composeOf, ready } from "@/lib/mail-compose"
+import { unanswered } from "@/lib/mail-needs"
 import { mailKey } from "@/lib/mail-rows"
 import { MailDesk } from "./mail"
-import type { ConnectedApp, Inbound } from "./types"
+import type { ConnectedApp, Inbound, MailRow as HomeRow } from "./types"
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), dismiss: vi.fn() }) }))
 
@@ -27,7 +28,7 @@ const gmail = (...keys: string[]): ConnectedApp => ({ slug: "gmail", name: "Gmai
 function setup(keys = ["work", "home"]) {
   const sent: Sent[] = []
   const desk = new MailDesk((message) => { sent.push(message as Sent) })
-  const home = { connection: "online" as "online" | "offline", features: ["mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never }
+  const home = { connection: "online" as "online" | "offline", features: ["mail.v1"], apps: [gmail(...keys)], loaded: { apps: true } as never, settings: null as never, mail: null as HomeRow[] | null }
   const sync = (change: Partial<typeof home> = {}) => desk.sync(Object.assign(home, change))
   sync()
   const last = <T extends MailRequest["type"]>(type: T) => sent.filter((message): message is Extract<Sent, { type: T }> => message.type === type).at(-1)!
@@ -151,6 +152,88 @@ describe("lists", () => {
     expect(t.ids()).toEqual(["a"])
     t.desk.open({ label: "SENT" }, "work")
     expect(t.ids()).toEqual(["s"])
+  })
+})
+
+describe("what Home has heard since a list was read", () => {
+  const told = (id: string, change: Partial<HomeRow> = {}): HomeRow => ({ id: "gmail:box:" + id + "-1", connection_key: "work", app: "gmail", kind: "reply", title: "Subject " + id, at: NOW - HOUR, mail_kind: "person", matters: true, reply_expected: true, ...change })
+  const asks = { kind: "person", matters: true, reply: "yes" } as const
+  const listed = async (rows: MailRow[]) => {
+    const t = setup(["work"])
+    t.desk.open({ label: "INBOX" })
+    t.page(t.last("mail.list").id, "work", rows, 0)
+    await flush()
+    return t
+  }
+
+  it("stops counting what he answered or put off there, and counts it again if Home does", async () => {
+    const t = await listed(["a", "b", "c"].map((id, i) => row(id, i + 1, { sort: asks })))
+    const waiting = () => t.desk.waiting().filter(unanswered).map((entry) => entry.id)
+    expect(waiting()).toEqual(["a", "b", "c"])
+    t.sync({ mail: [told("a", { answered: true }), told("b", { dealt: true, matters: false }), told("c")] })
+    expect(waiting()).toEqual(["c"])
+    expect(t.desk.sorting().find((part) => part.id === "reply")?.count).toBe(1)
+    t.sync({ mail: [told("a"), told("b"), told("c")] })
+    expect(waiting()).toEqual(["a", "b", "c"])
+  })
+
+  it("still knows an email is answered once a newer one takes its place in Home's rows", async () => {
+    const t = await listed([row("a", 1, { sort: asks })])
+    t.sync({ mail: [told("a", { answered: true })] })
+    t.sync({ mail: [told("a", { id: "gmail:box:a-2", reply_expected: false })] })
+    expect(t.desk.waiting().filter(unanswered)).toEqual([])
+  })
+
+  it("lists an email again when his reply to it doesn't send", async () => {
+    const t = setup(["work"])
+    t.desk.open({ label: "INBOX" }, "work", "reply")
+    t.page(t.last("mail.list").id, "work", [row("a", 1, { sort: asks })], 0)
+    await flush()
+    void t.desk.sendMail({ key: "reply-1", account: "work", to: ["ana@example.com"], subject: "Re: Subject a", text: "Yes", thread: "a" })
+    const out = (state: MailOut["state"]): MailOut => ({ key: "reply-1", account: "work", state, to: ["ana@example.com"], subject: "Re: Subject a", at: NOW, thread: "a" })
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out("sending")] })
+    await flush()
+    t.sync({ mail: [told("a")] })
+    expect(t.ids()).toEqual([])
+    t.say({ type: "mail.outbox", items: [out("failed")] })
+    expect(t.ids()).toEqual(["a"])
+  })
+
+  const reply: MailCompose = { key: "reply-1", account: "work", to: ["ana@example.com"], subject: "Re: Subject a", text: "Yes", thread: "a" }
+  const sent = (state: MailOut["state"], at: number): MailOut => ({ key: "reply-1", account: "work", state, to: ["ana@example.com"], subject: "Re: Subject a", at, thread: "a" })
+
+  it("keeps an email that arrived after he pressed Send, however late the send is confirmed", async () => {
+    const t = setup(["work"])
+    t.desk.open({ label: "INBOX" }, "work", "reply")
+    t.page(t.last("mail.list").id, "work", [row("a", 1, { sort: asks })], 0)
+    await flush()
+    void t.desk.sendMail(reply)
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [sent("sending", NOW + 2_000)] })
+    await flush()
+    t.say({ type: "mail.outbox", items: [sent("sent", NOW + 90_000)] })
+    expect(t.ids()).toEqual([])
+    t.desk.refresh()
+    t.page(t.last("mail.list").id, "work", [row("a", 1, { sort: asks, at: NOW + 1_000, messages: ["a-1", "a-2"] })], 0)
+    await flush()
+    expect(t.ids()).toEqual(["a"])
+  })
+
+  it("leaves it to Gmail's list when it never saw when he pressed Send", async () => {
+    const t = setup(["work"])
+    t.desk.open({ label: "INBOX" }, "work", "reply")
+    t.page(t.last("mail.list").id, "work", [row("a", 1, { sort: asks })], 0)
+    await flush()
+    void t.desk.loadOutbox()
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [sent("sent", NOW)] })
+    await flush()
+    expect(t.desk.snapshot().outbox).toMatchObject([{ key: "reply-1", state: "sent" }])
+    expect(t.ids()).toEqual(["a"])
+  })
+
+  it("doesn't count mail Home has judged to want nothing, or speak for a newer message", async () => {
+    const t = await listed([row("a", 1, { sort: asks }), row("b", 2, { sort: asks, messages: ["b-1", "b-2"] })])
+    t.sync({ mail: [told("a", { reply_expected: false }), told("b", { answered: true })] })
+    expect(t.desk.waiting().filter(unanswered).map((entry) => entry.id)).toEqual(["b"])
   })
 })
 

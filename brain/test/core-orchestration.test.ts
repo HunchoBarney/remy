@@ -483,3 +483,37 @@ test("words still being heard don't stop anything or drop a Gmail cleanup plan",
   assert.equal(reply().text, "That confirmation changed. Answer the current question.");
   assert.deepEqual([Boolean(it.home.pendingConfirm), it.object("thread", thread).state, calls], [true, "running", []]);
 });
+
+test("work that finishes without a pull request leaves its issue for him to look at, with a line of what came out", async (t) => {
+  let release: (() => void) | undefined;
+  const it = lab(t, async (ask) => {
+    if (last(ask.input).includes("once more")) await new Promise<void>((resolve) => { release = resolve; });
+    return say("Skipped blank titles.\n\nAdded a test.");
+  });
+  await it.open();
+  await it.change({ op: "issue.create", issue: { title: "Blank titles" } });
+  const thread = (await it.change({ op: "thread.create", issue: "TODO-1", text: "Fix it" })).made!;
+  await it.ended(thread);
+  assert.equal(it.object("issue", "TODO-1").state, "in_review");
+  assert.equal(it.list("run", { thread })[0].reason, "Skipped blank titles. Added a test.");
+  await it.change({ op: "thread.send", thread, text: "Look once more" });
+  await it.until(() => Boolean(release), "the model to be asked again");
+  assert.equal(it.object("issue", "TODO-1").state, "in_progress");
+  release!();
+  await it.until(() => it.object("issue", "TODO-1").state === "in_review", "back in review");
+});
+
+test("an issue of a project with code is never given to an agent that can't code", async (t) => {
+  const it = lab(t, (ask) => ask.input.at(-1)!.type === "function_call_output" ? say(last(ask.input)) : start({ title: "x", text: "x", issue: "APP-1", agent: "Day planner" }));
+  await it.open();
+  const project = (await it.change({ op: "project.create", project: { name: "App", prefix: "APP", repos: [{ repo: "a/b" }] } })).made!;
+  const agent = (await it.change({ op: "agent.create", agent: { name: "Day planner", instructions: "Plan.", tools: ["calendar"] } })).made!;
+  await it.change({ op: "issue.create", issue: { title: "Fix it", project } });
+  await assert.rejects(it.change({ op: "thread.create", issue: "APP-1", agent, text: "Work on this issue." }), /Day planner can't write code, so it can't take APP-1/);
+  const quiet = (await it.change({ op: "thread.create", issue: "APP-1", agent })).made!;
+  await assert.rejects(it.change({ op: "thread.send", thread: quiet, text: "Do it" }), /can't write code/);
+  const thread = (await it.change({ op: "thread.create", text: "Have Day planner do APP-1" })).made!;
+  await it.ended(thread);
+  assert.match(it.said(thread).at(-1)!, /can't write code/);
+  assert.deepEqual([it.list("run").filter((run) => run.issue === "APP-1").length, it.object("issue", "APP-1").state], [0, "todo"]);
+});
