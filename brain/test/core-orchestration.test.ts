@@ -356,13 +356,13 @@ async function busyHome(t: any) {
   const ws = await it.open(["core.v1", "app-only.voice.v1"]);
   const thread = (await it.change({ op: "thread.create", text: "Plan the trip" })).made;
   await it.until(() => it.asks.length === 1, "the work to start");
-  it.home.phoneLine = () => ({ stopCalls: async ({ later }: { later: boolean }) => { calls.push(later); return later ? [] : [{ who: "the store", dialed: true }]; } });
+  it.home.phoneLine = () => ({ stopCalls: async ({ later }: { later?: boolean }) => { if (later === undefined) return []; calls.push(later); return later ? [] : [{ who: "the store", dialed: true }]; } });
   const card = async (text: string) => {
     void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "card", text, via: "typed", card: null }));
     await it.until(() => it.home.pendingConfirm, "the card");
   };
   const says = async (text: string, via = "typed") => {
-    void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "stop", text, via, ...(via === "voice" ? { final: true } : { card: it.home.pendingConfirm.id }) }));
+    void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "stop", text, via, ...(via === "voice" ? { final: true } : { card: it.home.pendingConfirm?.id ?? null }) }));
     const replies = () => ws.sent.filter((message: any) => message.type === "reply" && message.id === "stop");
     await it.until(() => replies().length, "the answer");
     assert.equal(replies().length, 1);
@@ -381,46 +381,71 @@ for (const via of ["typed", "voice"]) for (const [kind, words] of [["an email", 
   assert.deepEqual([it.home.pendingConfirm, it.ran, it.list("agent").length, calls], [undefined, [], 1, [false]]);
 });
 
+const plan = (it: any, ws: unknown) => it.home.ask(ws, { prompt: "Archive 3 emails?", action: { tool: "REMY_BULK", arguments: { ids: ["1", "2", "3"], gmailCleanup: { label: "Promotions" } } } }, "Clean up my Gmail");
+/** Changes the card after Stop arrived and before it is handled. */
+const meanwhile = (it: any, change: () => void) => {
+  const answer = it.home.answer.bind(it.home);
+  it.home.answer = (...args: unknown[]) => { change(); return answer(...args); };
+};
+
 for (const via of ["typed", "voice"]) test(`"stop everything" ${via} while a Gmail cleanup waits drops the plan and stops the threads and calls too`, async (t) => {
   const { it, ws, thread, calls, says } = await busyHome(t);
-  it.home.ask(ws, { prompt: "Archive 3 emails?", action: { tool: "REMY_BULK", arguments: { ids: ["1", "2", "3"], gmailCleanup: { label: "Promotions" } } } }, "Clean up my Gmail");
+  plan(it, ws);
   assert.ok(it.home.pendingConfirm);
   assert.match(await says("Stop everything", via), andTheRest("Okay, I didn't archive anything\\."));
   await it.ended(thread);
   assert.deepEqual([it.home.pendingConfirm, it.ran, it.asks.length, calls], [undefined, [], 1, [false]]);
 });
 
-test("\"stop everything\" said as the card changes leaves the new card and still stops the threads and calls", async (t) => {
+for (const [kind, change] of [
+  ["another email", (it: any, ws: unknown) => it.home.ask(ws, { prompt: "Email Bea?", action: { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "bea@example.com" } } }, "Email Bea")],
+  ["a Gmail cleanup", plan],
+] as const) test(`"stop everything" said as ${kind} takes the card's place leaves the new card and still stops the rest`, async (t) => {
   const { it, ws, thread, calls, card, says } = await busyHome(t);
   await card("Email Ada");
-  const answer = it.home.answer.bind(it.home);
-  it.home.answer = (...args: unknown[]) => {
-    it.home.clearConfirm();
-    it.home.ask(ws, { prompt: "Email Bea?", action: { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "bea@example.com" } } }, "Email Bea");
-    return answer(...args);
-  };
+  meanwhile(it, () => { it.home.clearConfirm(); change(it, ws); });
   assert.match(await says("Stop everything"), andTheRest("That confirmation changed\\. Answer the current question\\."));
   await it.ended(thread);
-  assert.deepEqual([it.home.pendingAction.arguments.recipient_email, it.ran, calls], ["bea@example.com", [], [false]]);
+  assert.notEqual(it.home.pendingAction.arguments.recipient_email, "ada@example.com");
+  assert.deepEqual([Boolean(it.home.pendingConfirm), it.ran, calls], [true, [], [false]]);
+});
+
+test("\"stop everything\" said to a card that has just gone still stops Chat's own work", async (t) => {
+  const { it, ws, thread, calls } = await busyHome(t);
+  ws.serializeAttachment({ ...ws.deserializeAttachment(), appOnly: false, voiceConfirmations: true });
+  void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "bikes", text: "Research bikes", via: "typed" }));
+  await it.until(() => it.asks.length === 2, "Chat's work");
+  void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "stop", text: "Stop everything", via: "voice", quiet: true, final: true, voice_confirmation: "gone" }));
+  const reply = () => ws.sent.find((message: any) => message.type === "reply" && message.id === "stop");
+  await it.until(reply, "the answer");
+  assert.match(reply().text, andTheRest("Stopped the bikes one\\."));
+  await it.ended(thread);
+  assert.deepEqual([[...it.home.runs.values()].filter((run: any) => !run.stopped), calls], [[], [false]]);
 });
 
 test("a phone line that breaks doesn't lose the answer to \"stop everything\", and a no alone settles only the card", async (t) => {
-  const { it, thread, card, says } = await busyHome(t);
-  await card("Email Ada");
-  it.home.phoneLine = () => ({ stopCalls: () => { throw new Error("gone"); } });
-  assert.match(await says("Stop everything"), /won't do that\. Stopp(ing|ed) “Plan the trip”\. I couldn't reach the phone line/);
-  await it.ended(thread);
-
-  const other = await busyHome(t);
-  await other.card("Email Ada");
-  assert.equal(await other.says("No"), "Okay, I won't do that.");
-  assert.deepEqual([other.it.home.pendingConfirm, other.it.object("thread", other.thread).state, other.calls], [undefined, "running", []]);
-});
-
-test("a window that may not approve turns down its card with \"stop everything\" but reaches no threads or calls", async (t) => {
+  for (const line of [() => { throw new Error("gone"); }, () => ({ stopCalls: () => { throw new Error("gone"); } })]) {
+    const { it, thread, card, says } = await busyHome(t);
+    await card("Email Ada");
+    it.home.phoneLine = line;
+    assert.match(await says("Stop everything"), /won't do that\. Stopp(ing|ed) “Plan the trip”\. I couldn't reach the phone line/);
+    await it.ended(thread);
+  }
   const { it, thread, calls, card, says } = await busyHome(t);
   await card("Email Ada");
-  it.home.mayApprove = () => false;
-  assert.equal(await says("Stop everything"), "Okay, I won't do that.");
-  assert.deepEqual([it.object("thread", thread).state, calls], ["running", []]);
+  assert.equal(await says("No"), "Okay, I won't do that.");
+  assert.deepEqual([it.home.pendingConfirm, it.object("thread", thread).state, calls], [undefined, "running", []]);
+});
+
+test("a window that may not approve can stop its own card and Chat's work, but no threads or calls", async (t) => {
+  for (const kind of ["email", "cleanup", "nothing"]) {
+    const { it, ws, thread, calls, card, says } = await busyHome(t);
+    if (kind === "email") await card("Email Ada");
+    if (kind === "cleanup") plan(it, ws);
+    it.home.mayApprove = () => false;
+    void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "bikes", text: "Research bikes", via: "typed", card: null }));
+    await it.until(() => [...it.home.runs.values()].some((run: any) => run.id === "bikes"), "Chat's work");
+    assert.match(await says("Stop everything"), /Stopped the bikes one\.$/);
+    assert.deepEqual([it.home.pendingConfirm, it.object("thread", thread).state, calls], [undefined, "running", []]);
+  }
 });
