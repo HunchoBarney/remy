@@ -91,10 +91,14 @@ Sometimes Remy has nothing left to send: GitHub renewed the sign-in, or made it,
 the app's secret because he changed it or deleted the app. GitHub may still count Remy as signed in, so `detail` names the
 app and asks him to remove it there. That lasts until one of these:
 
-- GitHub's `github_app_authorization` webhook says he removed it.
-- He signs in to the same app again and signs out, which GitHub confirms for both.
-- He says he removed it: `github.disconnect` with `removed: true`. It covers only the app `detail` named.
-- 184 days pass, when GitHub's own limits have ended every token from it.
+- He says he removed it: `github.disconnect` with `removed: true` and the warning's `unconfirmed_id`.
+- He signs in to the same app with the same account again and signs out, which GitHub confirms for both. If GitHub never
+  said which account it was for, this doesn't count.
+- 185 days pass, when GitHub's own limits have ended every token from it.
+
+Each sign-in keeps one id for as long as it's owed, and only something about that one ends it. GitHub's
+`github_app_authorization` webhook doesn't say when he removed Remy, so it ends nothing by itself: Remy checks at once what
+it still can. Every change in what's owed sends `github` again.
 
 GitHub may still be making a sign-in it hasn't answered for, as long as its code lasts: 10 minutes. `detail` says so, and
 none of the above ends it before then.
@@ -112,9 +116,9 @@ the socket is one of the owner's Macs that proved its device key. Without `githu
 
 | Mac sends | Brain replies with the same `id` |
 |---|---|
-| `github.status {id}` | `github {id, state, login?, detail?, app?: {name, url}, repositories?: "all"\|"selected", manage_url?, unconfirmed?}` |
+| `github.status {id}` | `github {id, state, login?, detail?, app?: {name, url}, repositories?: "all"\|"selected", manage_url?, unconfirmed?, unconfirmed_id?}` |
 | `github.connect {id}` | `github.connect {id, url}`, or `{id, error, detail}` |
-| `github.disconnect {id, removed?}` | `github {id, state, detail?, unconfirmed?}`, like `github.status` |
+| `github.disconnect {id, removed?, unconfirmed_id?}` | `github`, as for `github.status` |
 | `github.token {id, repository, host?, needs?, refused?}` | `github.token {id, host, repository, token, expires_at, login}`, or `{id, host, repository, error, detail, retry_after?}` |
 
 The brain also sends, without an `id`:
@@ -137,9 +141,11 @@ seconds. Keep the token in memory only.
 **Token errors:** any state but `connected`, and `no_access` (he didn't choose that repository, or can't write to it),
 `needs_permission` (he hasn't accepted a new permission), `rate_limited`, `invalid`.
 
-`detail` is plain words that are safe to show. `unconfirmed: true` is there only while `detail` asks him to remove the app on
-GitHub himself; show him a way to say he did, which sends `github.disconnect {id, removed: true}`. That ends what the status
-asked about and nothing else: a working connection stays signed in. A socket without a proven device key gets
+`detail` is plain words that are safe to show. `unconfirmed: true` and `unconfirmed_id` are there only while `detail` asks him
+to remove the app on GitHub himself. Show him a way to say he did, which sends `github.disconnect {id, removed: true,
+unconfirmed_id}` with the id from the frame he was looking at. That ends the one the warning was about and nothing else: an
+id that's missing, old or already used changes nothing, and a working connection stays signed in. The reply may already hold
+the next warning, with an id of its own. A socket without a proven device key gets
 `error {id, error: "device_key_required"}`.
 
 ## Agents

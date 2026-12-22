@@ -250,7 +250,7 @@ test("his word that he removed Remy on GitHub never signs a working connection o
   const mac = f.connect();
   await f.say(mac, hello);
   await signIn(f, mac);
-  assert.equal((await f.say(mac, { type: "github.disconnect", removed: true })).state, "connected");
+  assert.equal((await f.say(mac, { type: "github.disconnect", removed: true, unconfirmed_id: "x" })).state, "connected");
   assert.equal((await f.say(mac, { type: "github.status" })).state, "connected");
   assert.equal(f.composio.deleted, 0);
 });

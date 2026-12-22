@@ -326,8 +326,8 @@ test("a revocation GitHub refuses isn't a sign-out: it stays owed, he's told, an
   }
 });
 
-/** He presses "I removed it on GitHub". */
-const removed = (github: GitHubApp) => github.answer({ type: "github.disconnect", id: "1", removed: true }, { node: "n", live: () => true });
+/** He presses "I removed it on GitHub" beside the warning with this id. */
+const removed = (github: GitHubApp, warning = github.status().unconfirmed_id) => github.answer({ type: "github.disconnect", id: "1", removed: true, unconfirmed_id: warning }, { node: "n", live: () => true });
 
 /** Signs him out after the access ran out, with the renewal that needs acted on at GitHub and its answer lost, then tries again. */
 async function lostWhileEnding() {
@@ -344,16 +344,23 @@ async function lostWhileEnding() {
   return f;
 }
 
-test("a sign-out whose renewal's answer was lost stays owed until he removes Remy on GitHub", async () => {
+test("a sign-out whose renewal's answer was lost stays owed until he says he removed Remy on GitHub", async () => {
   const f = await lostWhileEnding();
   assert.equal(f.github.audit().some(({ what, outcome }) => what === "revoke_grant" && ["ok", "dead"].includes(outcome)), false);
   const calls = f.hub.calls.length;
   f.hub.now += 30 * 24 * HOUR;
   await f.make().sweep();
   assert.equal(f.hub.calls.length, calls, "there's nothing left to send");
-  await f.event("github_app_authorization", { action: "revoked", sender: { id: 202 } });
-  assert.match(f.github.status().detail!, /hasn't confirmed/, "someone else's");
   await f.event("github_app_authorization", { action: "revoked", sender: { id: OWNER_ID } });
+  await f.settle();
+  assert.equal(f.github.status().unconfirmed, true, "GitHub's notice doesn't say when he removed it");
+  for (const wrong of ["", "x", true, null]) {
+    await removed(f.github, wrong as string);
+    assert.equal(f.github.status().unconfirmed, true);
+  }
+  await f.github.answer({ type: "github.disconnect", id: "1", removed: true }, { node: "n", live: () => true });
+  assert.equal(f.github.status().unconfirmed, true, "it has to say which one");
+  await removed(f.github);
   assert.equal(f.github.nextSweep(), undefined);
   assert.equal(f.statuses.at(-1)!.detail, DETAILS.signed_out);
 });
@@ -385,10 +392,11 @@ test("his word that he removed Remy on GitHub ends only what Remy can't check", 
 
 test("his word on a working connection changes nothing", async () => {
   const f = await lostWhileEnding();
+  const warning = f.github.status().unconfirmed_id;
   await f.signIn();
   const { token } = await f.token();
   assert.equal(f.github.status().unconfirmed, undefined);
-  const reply = await removed(f.github);
+  const reply = await removed(f.github, warning);
   assert.deepEqual([reply.state, reply.unconfirmed], ["connected", undefined]);
   assert.equal((await f.token()).token, token);
   assert.equal((await f.github.asHim("GET", "/user")).status, 200);
@@ -575,7 +583,7 @@ function gated(f: ReturnType<typeof setup>) {
 const soon = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 test("nothing he or GitHub says ends a sign-in GitHub may still be making", async () => {
-  for (const said of ["his word", "webhook", "an earlier sign-in ending"]) {
+  for (const said of ["his word", "GitHub's notice", "an earlier sign-in ending"]) {
     const f = setup();
     const allowed = f.hub.allow(await f.authorize());
     if (said === "an earlier sign-in ending") await f.connect();
@@ -584,7 +592,7 @@ test("nothing he or GitHub says ends a sign-in GitHub may still be making", asyn
     f.hub.fault = failing(RENEW, "lost");
     const coming = github.callback(allowed, f.browser);
     await soon();
-    if (said === "webhook") {
+    if (said === "GitHub's notice") {
       const body = JSON.stringify({ action: "revoked", sender: { id: OWNER_ID } });
       await github.event({ event: "github_app_authorization", delivery: crypto.randomUUID(), signature: f.hub.signed(body) }, body);
     } else if (said === "his word") await removed(github);
@@ -602,6 +610,83 @@ test("nothing he or GitHub says ends a sign-in GitHub may still be making", asyn
     assert.equal((await removed(f.github)).detail, DETAILS.signed_out);
     assert.equal(f.github.nextSweep(), undefined);
   }
+});
+
+test("a sign-in whose account GitHub never named is settled only by its own warning", async () => {
+  for (const user of [OWNER_ID, 202]) {
+    const f = setup();
+    const allowed = f.hub.allow(await f.authorize(), user);
+    f.hub.fault = failing(RENEW, "lost");
+    await f.github.callback(allowed, f.browser);
+    f.hub.fault = () => undefined;
+    assert.match(f.statuses.at(-1)!.detail!, /hasn't confirmed a sign-in/);
+    await f.connect();
+    assert.match((await f.github.disconnect()).detail!, /hasn't confirmed a sign-in/, "the owner's sign-out says nothing about it");
+    f.hub.now = f.github.nextSweep()!;
+    await f.github.sweep();
+    assert.match(f.statuses.at(-1)!.detail!, /on every account you tried/);
+    assert.equal((await removed(f.github)).detail, DETAILS.signed_out);
+  }
+});
+
+test("a late notice from GitHub leaves a newer sign-in owed", async () => {
+  const f = setup();
+  await f.connect();
+  await f.github.disconnect();
+  await f.signIn();
+  f.hub.now += 9 * HOUR;
+  f.hub.fault = failing(RENEW, "lost");
+  await f.github.disconnect();
+  f.hub.fault = () => undefined;
+  f.hub.now = f.github.nextSweep()!;
+  await f.github.sweep();
+  const warning = f.github.status().unconfirmed_id;
+  assert.ok(warning);
+  await f.event("github_app_authorization", { action: "revoked", sender: { id: OWNER_ID } });
+  await f.settle();
+  assert.equal(f.github.status().unconfirmed_id, warning);
+  assert.equal(f.hub.refreshes.size, 1);
+});
+
+test("GitHub's notice has Remy check at once what it still can", async () => {
+  const f = setup();
+  await f.connect();
+  f.hub.fault = failing(/\/grant$/, { status: 422 });
+  await f.github.disconnect();
+  f.hub.revokeAll();
+  await f.event("github_app_authorization", { action: "revoked", sender: { id: OWNER_ID } });
+  await f.settle();
+  assert.equal(f.github.nextSweep(), undefined);
+  assert.equal(f.statuses.at(-1)!.detail, DETAILS.signed_out);
+});
+
+test("his Macs hear every change in what's owed, and never one that isn't so any more", async () => {
+  const f = setup();
+  const wrong = f.hub.allow(await f.authorize(), 202);
+  const before = f.statuses.length;
+  assert.match((await f.github.callback(wrong, f.browser) as any).say, /different GitHub account/);
+  assert.equal(f.hub.refreshes.size, 0);
+  assert.equal(f.statuses.at(-1)!.detail, DETAILS.signed_out);
+  assert.equal(f.statuses.slice(before).some(({ detail }) => /hasn't confirmed/.test(detail ?? "")), false);
+  const allowed = f.hub.allow(await f.authorize());
+  f.hub.fault = failing(RENEW, "lost");
+  await f.github.callback(allowed, f.browser);
+  assert.deepEqual(f.statuses.at(-1), f.github.status());
+  assert.match(f.statuses.at(-1)!.detail!, /10 minutes/);
+});
+
+test("a token owed at GitHub is let go when it expires, also if the server's key is gone for good", async () => {
+  const f = setup();
+  await f.connect();
+  await f.token();
+  f.hub.fault = failing(/\/token$/, { status: 503 });
+  await f.github.macGone("a".repeat(64));
+  const locked = setup({ key: "", sql: f.sql, hub: f.hub });
+  for (let tries = 0; tries < 20 && locked.github.nextSweep() !== undefined; tries++) {
+    f.hub.now = locked.github.nextSweep()!;
+    await locked.github.sweep();
+  }
+  assert.equal(locked.github.nextSweep(), undefined);
 });
 
 test("a sign-in that came in after GitHub ended the last one is ended too", async () => {
@@ -633,13 +718,18 @@ test("his word covers only the app he was asked to remove, and only once he was 
   f.hub.fault = failing(RENEW, "lost");
   await f.github.disconnect();
   f.hub.fault = () => undefined;
-  await removed(f.github);
+  const old = f.github.status().unconfirmed_id;
   f.hub.now = f.github.nextSweep()!;
   await f.github.sweep();
   const second = f.hub.app!.name;
   assert.notEqual(second, first);
   assert.match(f.github.status().detail!, new RegExp(`Remove ${first} in`));
-  assert.match(String((await removed(f.github)).detail), new RegExp(`Remove ${second} in`));
+  const shown = f.github.status().unconfirmed_id!;
+  assert.equal(old, undefined, "while Remy can still end it, there's nothing to confirm");
+  assert.match(String((await removed(f.github, shown)).detail), new RegExp(`Remove ${second} in`));
+  assert.equal(f.statuses.at(-1)!.unconfirmed_id, f.github.status().unconfirmed_id);
+  assert.notEqual(f.github.status().unconfirmed_id, shown);
+  assert.match(String((await removed(f.github, shown)).detail), new RegExp(`Remove ${second} in`), "his other Mac's button was about the first one");
   assert.equal((await removed(f.github)).detail, DETAILS.signed_out);
 });
 
