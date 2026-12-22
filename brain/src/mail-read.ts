@@ -1,6 +1,6 @@
 import { Refusal } from "./calendar.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
-import { MAIL_PAGE_SIZE, type MailAccount, type MailAddress, type MailFile, type MailLabel, type MailMessage, type MailPage, type MailRow, type MailThread, type MailView } from "./mail-contract.ts";
+import { MAIL_PAGE_SIZE, type MailAccount, type MailAddress, type MailFile, type MailLabel, type MailMessage, type MailPage, type MailRow, type MailSort, type MailThread, type MailView } from "./mail-contract.ts";
 import { gmailMailKind } from "./mail-kind.ts";
 
 /** One mailbox's Gmail tools: the brain's scoped Composio call, or a stand-in in tests. */
@@ -102,7 +102,7 @@ function header(raw: Raw, name: string): string | undefined {
 
 export const messageAt = (raw: Raw) => when(raw.messageTimestamp ?? raw.internalDate) || when(header(raw, "date"));
 const subject = (raw: Raw) => headerText(raw.subject ?? raw.preview?.subject ?? header(raw, "subject")).slice(0, 500);
-const sender = (raw: Raw): MailAddress => addresses(raw.sender ?? raw.from ?? header(raw, "from"))[0]
+export const sender = (raw: Raw): MailAddress => addresses(raw.sender ?? raw.from ?? header(raw, "from"))[0]
   ?? { name: headerText(raw.sender ?? raw.from ?? header(raw, "from")).slice(0, 200) || "Unknown", email: "" };
 const recipients = (raw: Raw, name: "to" | "cc" | "bcc" | "reply-to") => addresses(header(raw, name) ?? raw[name === "reply-to" ? "replyTo" : name]);
 
@@ -215,9 +215,10 @@ export function fitThread(thread: MailThread, limit = FRAME_BYTES): MailThread {
 }
 
 /** One page of a mailbox, its messages joined into conversations, newest first. */
-export async function mailPage(run: MailRun, account: string, view: MailView, cursor?: string, signal?: AbortSignal): Promise<MailPage> {
+export async function mailPage(run: MailRun, account: string, view: MailView, cursor?: string, signal?: AbortSignal, sorting?: () => Promise<Sorter>): Promise<MailPage> {
   const label = view.label;
   const query = view.query?.trim();
+  const sorter = soon(sorting?.());
   const data = await run("GMAIL_FETCH_EMAILS", {
     max_results: MAIL_PAGE_SIZE, include_payload: false, verbose: false, include_spam_trash: label === "SPAM" || label === "TRASH",
     ...(label ? { label_ids: [label] } : {}), ...(query ? { query } : {}), ...(cursor ? { page_token: cursor } : {}),
@@ -233,14 +234,16 @@ export async function mailPage(run: MailRun, account: string, view: MailView, cu
     const rest = threads.get(thread) ?? [];
     if (!rest.some((one) => messageId(one) === id)) threads.set(thread, [...rest, raw]);
   }
-  const rows = [...threads].map(([id, raws]) => row(id, account, raws)).sort((a, b) => b.at - a.at);
+  const sort = threads.size ? sorter.now() ?? await sorter.wait() : sorted;
+  const rows = [...threads].map(([id, raws]) => row(id, account, raws, sort)).sort((a, b) => b.at - a.at);
   return { account, rows, ...(next ? { next } : {}) };
 }
 
-function row(id: string, account: string, raws: Raw[]): MailRow {
+function row(id: string, account: string, raws: Raw[], sort: Sorter): MailRow {
   const messages = raws.sort((a, b) => messageAt(a) - messageAt(b));
   const newest = messages[messages.length - 1];
   const labels = new Set(messages.flatMap((raw) => [...gmailLabels(raw)]));
+  const said = sort(messages);
   const people = new Map<string, MailRow["people"][number]>();
   for (const raw of messages) {
     const own = gmailLabels(raw);
@@ -256,15 +259,29 @@ function row(id: string, account: string, raws: Raw[]): MailRow {
     id, account, subject: subject(messages[0]) || subject(newest), people: [...people.values()], snippet: snippet(newest), at: messageAt(newest),
     unread: labels.has("UNREAD"), starred: labels.has("STARRED"), labels: [...labels], messages: messages.map((raw) => messageId(raw)!),
     ...(messages.some((raw) => attached(raw).length) ? { files: true as const } : {}), ...(labels.has("DRAFT") ? { draft: true as const } : {}),
-    ...sorted(messages),
+    ...(said ? { sort: said } : {}),
   };
 }
 
-/** Remy's sorting of the newest message somebody else wrote. */
-function sorted(messages: Raw[]): Pick<MailRow, "sort"> {
+/** What Remy says of a conversation, from its messages oldest first. */
+export type Sorter = (messages: Raw[]) => MailSort | undefined;
+
+/** The mail doesn't wait long for its sorting: the next read has it. */
+const SORT_MS = 1_000;
+function soon(wanted?: Promise<Sorter>) {
+  let found = wanted ? undefined : sorted;
+  void wanted?.then((sorter) => { found = sorter; }, () => { found = sorted; });
+  return { now: () => found, wait: () => new Promise<Sorter>((resolve) => {
+    const timer = setTimeout(() => resolve(sorted), SORT_MS);
+    void wanted?.then(resolve, () => resolve(sorted)).finally(() => clearTimeout(timer));
+  }) };
+}
+
+/** The kind of the newest message somebody else wrote. */
+function sorted(messages: Raw[]): MailSort | undefined {
   const incoming = messages.filter((raw) => !["SENT", "DRAFT"].some((label) => gmailLabels(raw).has(label))).pop();
   const from = incoming && sender(incoming);
-  return incoming && from?.email ? { sort: { kind: gmailMailKind(incoming, { name: from.name, handle: from.email }).kind } } : {};
+  return incoming && from?.email ? { kind: gmailMailKind(incoming, { name: from.name, handle: from.email }).kind } : undefined;
 }
 
 const answered = (data: unknown): Raw | undefined => {
@@ -314,7 +331,8 @@ export async function threadMessages(run: MailRun, thread: string, signal?: Abor
 }
 
 /** A whole conversation. A message Gmail sent without its parts is read again when it's one he'll see open, and left for mail.body otherwise. */
-export async function mailThread(run: MailRun, account: string, thread: string, signal?: AbortSignal): Promise<MailThread> {
+export async function mailThread(run: MailRun, account: string, thread: string, signal?: AbortSignal, sorting?: () => Promise<Sorter>): Promise<MailThread> {
+  const sorter = soon(sorting?.());
   const raws = await threadMessages(run, thread, signal);
   if (!raws.length) throw new Error("Gmail did not return that conversation");
   const drafts = raws.some((raw) => gmailLabels(raw).has("DRAFT")) ? draftIds(run, signal).catch(() => new Map<string, string>()) : undefined;
@@ -327,10 +345,11 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
     return message(raw, hasParts(raw));
   }));
   const ids = await drafts;
+  const sort = (sorter.now() ?? await sorter.wait())(raws);
   const all = messages.filter((one): one is MailMessage => one !== undefined).map((one) => one.draft === undefined ? one : { ...one, draft: ids?.get(one.id) ?? "" });
   const kept = all.some((one) => !one.labels.includes("TRASH")) ? all.filter((one) => !one.labels.includes("TRASH")) : all;
   return fitThread({ id: thread, account, subject: subject(raws[0]), labels: [...new Set(raws.flatMap((raw) => [...gmailLabels(raw)]))], messages: kept,
-    ...sorted(raws) });
+    ...(sort ? { sort } : {}) });
 }
 
 /** A conversation's messages with whatever words Gmail gave for each, for Remy to read rather than for showing. */
