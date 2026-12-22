@@ -48,6 +48,8 @@ export interface Task {
   readonly queue?: readonly Queued[];
   /** Messages given to the engine, until the turn they are for has ended. One its agent never got still has to run. */
   readonly sent?: readonly Sent[];
+  /** What T3 called messages that Codex never took and that were given to it again under another name. */
+  readonly replaced?: readonly string[];
 }
 
 export interface Sent {

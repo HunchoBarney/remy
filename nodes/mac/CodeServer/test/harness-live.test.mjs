@@ -234,6 +234,8 @@ describe("adding to a task", { timeout: 900_000 }, () => {
       assert.equal(await helper.ended(later.turnId), "completed");
       assert.equal(await helper.ended(behind.turnId), "completed");
       assert.deepEqual(inputs(run), ["Begin.", "Next.", "Behind.", "Go on."]);
+      const { items } = await helper.ok("thread.read", { threadId });
+      assert.deepEqual(items.filter(({ kind }) => kind === "user").map(({ text }) => text), ["Begin.", "Next.", "Behind.", "Go on."]);
     });
   }
 
@@ -401,6 +403,21 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     assert.notEqual(next.turnId, turnId);
     assert.equal(await helper.ended(next.turnId), "completed");
     assert.deepEqual(inputs(run), [RUNS_ON, "Go on."]);
+  });
+
+  test("Stop is confirmed when T3 crashes during it", async () => {
+    for (const wait of [0, 300]) {
+      const run = scratch();
+      const helper = await start(run);
+      const { turnId, threadId } = await unread(run, helper, "A.");
+      const stop = helper.ok("turn.stop", { turnId }, 60_000);
+      await sleep(wait);
+      process.kill(t3Of(helper), "SIGKILL");
+      assert.equal((await stop).stopped, true);
+      const { turnId: next } = await helper.say(threadId, "Go on.", "steer");
+      assert.equal(await helper.ended(next), "completed");
+      assert.deepEqual(inputs(run), [RUNS_ON, "Go on."]);
+    }
   });
 
   test("a message into a turn he then stops is over with it", async () => {

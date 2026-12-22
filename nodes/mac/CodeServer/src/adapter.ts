@@ -57,7 +57,6 @@ const BEGIN_WAIT_MS = 60_000;
 /** How long T3 may take to settle a message the agent hadn't read, and to answer at all. */
 const UNREAD_WAIT_MS = 10_000;
 const UNREAD_ANSWER_MS = 30_000;
-const T3_END_MS = 5_000;
 const CHILDREN_STOP_CONFIRM_MS = 10_000;
 
 interface Connection {
@@ -901,8 +900,6 @@ export class Adapter {
   /** After a turn: the queue when it ended well, and a message its agent hadn't read however it ended. */
   private async goOn(harness: Harness, { threadId, turnId }: Turn, outcome: TurnOutcome) {
     if (this.again.delete(turnId) && outcome === "crashed") return void this.held.add(threadId);
-    // A turn hears of T3's end before the connection is given up.
-    if (outcome === "crashed" && this.connection) await within(this.connection.server.exited, T3_END_MS);
     if (!this.shutdownResult && (outcome === "completed" || harness.task(threadId)?.sent)) await this.advance(harness, threadId);
   }
 
@@ -1010,12 +1007,13 @@ export class Adapter {
     // Counts from T3's first answer: before that it can't have settled anything.
     let settlesBy: number | undefined;
     for (; unsettled(); await new Promise((resolve) => setTimeout(resolve, 200))) {
+      const there = this.connection !== undefined;
       let known: Pick<OrchestrationV2ThreadProjection, "runs" | "messages" | "turnItems" | "providerTurns">;
       try {
         known = await this.conversation(threadId);
       } catch (error) {
-        // T3 is there but didn't answer.
-        if (!this.connection || Date.now() > answersBy) throw error;
+        // One that can't start won't soon. One that was there may only be busy, or have ended just now.
+        if (!there || Date.now() > answersBy) throw error;
         continue;
       }
       settlesBy ??= Date.now() + UNREAD_WAIT_MS;
@@ -1172,7 +1170,7 @@ export class Adapter {
     const before = optionalString(params.before, "before");
     const { server } = await this.connect();
     try {
-      return await page(history(server, threadId), before, limit);
+      return await page(history(server, threadId), before, limit, harness.task(threadId)?.replaced);
     } catch (error) {
       if (error instanceof ProtocolError) throw error;
       this.diagnostics.log(`thread.read: ${messageOf(error)}`);
@@ -1466,8 +1464,10 @@ export class Adapter {
       );
     } catch (error) {
       this.diagnostics.log(`force stop refused: ${tagOf(error)}`);
+      // When T3 itself ended, so did the turn.
+      await within(turn.finished, FORCE_STOP_CONFIRM_MS);
       turn.stopping = false;
-      return false;
+      return !turn.running;
     }
     await within(turn.finished, FORCE_STOP_CONFIRM_MS);
     turn.finish("stopped");

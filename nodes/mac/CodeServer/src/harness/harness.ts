@@ -793,7 +793,7 @@ export class Harness {
 
   renamed(threadId: string, from: string, to: string) {
     const task = this.state.task(threadId);
-    if (task?.sent) this.state.saveTask({ ...task, sent: task.sent.map((message) => (message.messageId === from ? { ...message, messageId: to } : message)) });
+    if (task?.sent) this.state.saveTask({ ...task, replaced: [...(task.replaced ?? []), from], sent: task.sent.map((message) => (message.messageId === from ? { ...message, messageId: to } : message)) });
   }
 
   /** Messages the engine was given are never to run: one of them, or all of a turn's or of the task's. */
@@ -813,9 +813,10 @@ export class Harness {
     if (!task) return false;
     const runs = ({ messageId }: Sent) => task.sent?.some((message) => message.messageId === messageId && !message.over) === true;
     const next = messages.flatMap((message) => (message.next && runs(message) ? [message.next] : []));
+    const replaced = messages.flatMap((message) => (message.next && runs(message) && message.next.messageId === undefined ? [message.messageId] : []));
     const { outcome, ...rest } = without(task, ({ messageId }) => messages.some((message) => message.messageId === messageId));
     this.state.saveTask(
-      { ...rest, ...(next[0] ? { turnId: next[0].turnId, queue: [...next, ...(task.queue ?? [])] } : outcome === undefined ? {} : { outcome }) },
+      { ...rest, ...(replaced.length > 0 ? { replaced: [...(task.replaced ?? []), ...replaced] } : {}), ...(next[0] ? { turnId: next[0].turnId, queue: [...next, ...(task.queue ?? [])] } : outcome === undefined ? {} : { outcome }) },
       ...messages.map((message) => ({ commandId: message.commandId, turnId: message.next && runs(message) ? message.next.turnId : message.turnId })),
     );
     return next.length > 0;
