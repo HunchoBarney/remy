@@ -30,13 +30,17 @@ final class HomeLink {
                                               "mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.outbox", "mail.file"]
 
     let window: HomeWindow
-    var ask: ((_ id: String, _ text: String, _ receipt: Bool) -> Void)?
+    /// `card`: the waiting card he was looking at as he typed.
+    var ask: ((_ id: String, _ text: String, _ receipt: Bool, _ card: String?) -> Void)?
     /// Answers the brain's question under the given request id, which Home
     /// marks as its own so the reply is never spoken.
     var answer: ((_ id: String, _ yes: Bool) -> Void)?
     /// Stops one agent run by its id, or every run when nil.
     var stop: ((String?) -> Void)?
     var listen: (() -> String?)?
+    /// The app window's talk button (`AppVoice`), nil unless this Mac offers it: whether it shows, and pressing it on or off.
+    var talk: (available: () -> Bool, press: (_ on: Bool) async -> String?)?
+    private var talking = AppVoice.Shown()
     var permissionsChanged: (() -> Void)?
     var pause: ((Bool) -> Void)?
     /// Listen for "Hey Remy" on this Mac, and its switch.
@@ -276,6 +280,18 @@ final class HomeLink {
         window.send(["type": "voice", "state": voice])
     }
 
+    /// The talk button's conversation: its phase, what he's saying as he says it, and why it ended if it failed.
+    func show(_ talk: AppVoice.Shown) {
+        talking = talk
+        sendTalk()
+    }
+
+    private func sendTalk() {
+        var message: [String: Any] = ["type": "voice", "state": talking.phase.rawValue, "partial": talking.partial]
+        if let error = talking.error { message["error"] = error }
+        window.send(message)
+    }
+
     /// A request on its way to the brain or the Mac's own lane, spoken or typed.
     func requested(id: String, text: String) {
         let at = asked[id]?.at ?? now
@@ -428,7 +444,22 @@ final class HomeLink {
                 }
                 retiredConfirmations[id] = expiry.intValue
                 allowed = true
-            case "voice.start", "wake.settings", "eyes.settings", "eyes.calibrate": allowed = false
+            case "voice.start", "voice.stop":
+                guard let talk, type == "voice.stop" || talk.available() else {
+                    allowed = false
+                    break
+                }
+                let page = window.page
+                Task {
+                    guard type == "voice.stop" || window.page == page else { return }
+                    if let reason = await talk.press(type == "voice.start") {
+                        window.send(["type": "error", "id": id, "error": reason])
+                    } else {
+                        ok(id)
+                    }
+                }
+                return
+            case "wake.settings", "eyes.settings", "eyes.calibrate": allowed = false
             case "settings.set": allowed = ["login", "crash_reports"].contains(message["key"] as? String ?? "")
             case "permission.request": allowed = ["Calendar", "Reminders"].contains(message["app"] as? String ?? "")
             default: allowed = true
@@ -596,7 +627,7 @@ final class HomeLink {
             }
             let receipt = message["receipt"] as? Bool == true
             typed[id] = .home
-            ask?(id, text, receipt)
+            ask?(id, text, receipt, message["card"] as? String)
             if !receipt { ok(id) }
         case "confirm.answer":
             let yes = message["yes"] as? Bool ?? false
@@ -686,12 +717,13 @@ final class HomeLink {
     private func hello() {
         window.send(connection(brain.connected))
         if let features { window.send(["type": "features", "types": features]) }
-        window.send(["type": "voice", "state": voiceState])
+        if talk == nil { window.send(["type": "voice", "state": voiceState]) }
         window.send(["type": "paused", "paused": paused])
         eventKitRevision += 1
         eventKitAccess = (eventKit.calendarAllowed, eventKit.remindersAllowed)
         watchEventKit()
         window.send(["type": "settings", "settings": settings()])
+        if talk != nil { sendTalk() }
         window.send(["type": "activity", "items": activity])
         if let place { window.send(place) }
         made.forEach(window.send)
@@ -824,6 +856,7 @@ final class HomeLink {
             settings.merge(native.fields) { $1 }
         }
         if brain.appOnly { settings["alerts"] = nil }
+        if talk?.available() == true { settings["talk"] = true }
         return settings
     }
 

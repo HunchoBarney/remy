@@ -1,8 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import type { CoreWire } from "./core-wire.ts";
 import type { Down, Up } from "./protocol.ts";
 
 /** `token` is asked for on every connection, so a short-lived one is never stale. */
-export interface LinkOptions { url: string; token: () => string | Promise<string> }
+export interface LinkOptions { url: string; token: () => string | Promise<string>; wire?: CoreWire }
 
 interface Handlers {
   hello(): Up;
@@ -36,11 +37,13 @@ export class Link {
   /** False when there is no connection: the journal keeps the event, and the next welcome says to send it. */
   send(message: Up): boolean {
     if (this.socket?.readyState !== WebSocket.OPEN) return false;
-    this.socket.send(JSON.stringify(message));
+    for (const said of this.options.wire?.up(message) ?? [message]) this.socket.send(JSON.stringify(said));
     // Work just began on a quiet link: a dead connection must show in seconds from here on.
     if (this.pace === "idle" && this.handlers.active()) this.beat();
     return true;
   }
+
+  hello(): void { this.send(this.handlers.hello()); }
 
   close(): void {
     this.closed = true;
@@ -92,15 +95,17 @@ export class Link {
         opened = true;
         clearTimeout(connecting);
         this.socket = socket;
-        this.send(this.handlers.hello());
+        this.hello();
         this.beat();
       };
       socket.onmessage = ({ data }) => {
         if (ended) return;
         if (data === "pong") return this.beat();
-        let message: Down;
+        let message;
         try { message = JSON.parse(String(data)); } catch { return; }
-        this.handlers.receive(message);
+        const { down, up } = this.options.wire?.down(message) ?? { down: [message as Down], up: [] };
+        for (const said of up) socket.send(JSON.stringify(said));
+        for (const one of down) this.handlers.receive(one);
       };
       socket.onerror = done;
       socket.onclose = done;

@@ -97,6 +97,8 @@ final class WebRTCLiveTransport: NSObject, LiveTransport, @unchecked Sendable {
         }
     }
 
+    func silence() { playsAudio = false }
+
     /// Takes Live's incoming voice, muted when replies aren't spoken.
     func adopt(_ output: LiveVoiceOutput) {
         let plays = lock.withLock { () -> Bool in
