@@ -14,6 +14,11 @@ test("a signed-in person opens Remy, asks, and the answer comes from their own c
   await me.sees(/Lunch with Jordan/)
 })
 
+test("a calendar that can't be read is never called an empty one", async () => {
+  const fixed = rig.fault("GOOGLECALENDAR_EVENTS_LIST", { status: 503 })
+  try { assert.doesNotMatch((await me.ask("What's on my calendar tomorrow?")).text, /Nothing on your calendar/) } finally { fixed() }
+})
+
 test("an email goes out only after a yes", async () => {
   await me.go("Chat")
   const { text } = await me.ask("Reply to Dana saying Both changes are fine, please send it")

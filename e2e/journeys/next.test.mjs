@@ -1,0 +1,136 @@
+import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
+import { after, before, test } from "node:test"
+import { person } from "../lib/person.mjs"
+import { startRig } from "../rig.mjs"
+
+/** What is finished but still switched off, switched on together, then off again on the same accounts. */
+let rig, account
+/** More model calls at once and a minute than jarvis-keys allows as shipped, so its limits don't decide these journeys. The last one runs without. */
+const ROOM = { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" }
+const settle = (ms) => new Promise((done) => setTimeout(done, ms))
+const start = async (options) => {
+  rig = await startRig({ connected: ["gmail", "googlecalendar"], keysVars: ROOM, ...options })
+  for (let tries = 0; !rig.mac.features && tries < 200; tries++) await settle(50)
+  assert.ok(rig.mac.features, "the Mac never came online")
+}
+before(async () => { await start({ next: true }) })
+after(async () => { await rig?.stop() })
+const inbox = async () => (await rig.mac.ask({ type: "mail.list", view: { label: "INBOX" } })).page.rows
+const find = async (subject) => (await inbox()).find((row) => row.subject === subject)
+const change = (command) => rig.mac.ask({ type: "core.change", key: randomUUID(), command })
+const reply = (thread, text, hold) => {
+  const compose = { key: randomUUID(), account, to: ["dana@acme.co"], subject: "Re: Contract redlines, need your OK", text, thread }
+  return rig.mac.ask({ type: "mail.send", compose, hold }).then((said) => { assert.equal(said.type, "mail.outbox", said.error); return compose.key })
+}
+const went = async (text, wait = 10_000) => { for (const until = Date.now() + wait; Date.now() < until; await settle(100)) if (rig.services.outbox.some((one) => one.body === text)) return true; return false }
+
+test("the Mac is offered Mail and the shared record", async () => {
+  for (const one of ["mail.v1", "core.v1"]) assert.ok(rig.mac.features.includes(one), one)
+  account = (await rig.mac.ask({ type: "mail.accounts" })).accounts[0].key
+})
+
+test("a new email is in Mail at once", async () => {
+  rig.services.deliver({ from: "Theo Park <theo@acme.co>", subject: "Can you cover standup?", body: "I'm stuck at the dentist. Can you run standup tomorrow?" })
+  assert.ok(await find("Can you cover standup?"))
+})
+
+test("archiving takes an email out of the Inbox in Gmail too, and it can be put back", async () => {
+  const { id } = await find("Dinner Saturday?")
+  assert.deepEqual((await rig.mac.ask({ type: "mail.change", account, threads: [id], change: "archive" })).done, [id])
+  assert.equal(await find("Dinner Saturday?"), undefined)
+  await rig.mac.ask({ type: "mail.change", account, threads: [id], change: "inbox" })
+  assert.ok(await find("Dinner Saturday?"))
+})
+
+test("a trashed email can be found in Trash and put back", async () => {
+  const { id } = await find("Dinner Saturday?")
+  await rig.mac.ask({ type: "mail.change", account, threads: [id], change: "trash" })
+  assert.equal(await find("Dinner Saturday?"), undefined)
+  const trash = (await rig.mac.ask({ type: "mail.list", view: { label: "TRASH" } })).page.rows
+  assert.deepEqual(trash.map((row) => row.id), [id])
+  await rig.mac.ask({ type: "mail.change", account, threads: [id], change: "untrash" })
+  assert.ok(await find("Dinner Saturday?"))
+})
+
+test("an answer taken back in time never goes, and one left alone goes once", async () => {
+  const { id } = await find("Contract redlines, need your OK")
+  const key = await reply(id, "Wait, not yet.", 3_000)
+  await rig.mac.ask({ type: "mail.unsend", key })
+  await reply(id, "Both are fine.", 1_000)
+  assert.ok(await went("Both are fine."))
+  await settle(3_500)
+  assert.deepEqual(rig.services.outbox.map(({ body }) => body), ["Both are fine."])
+})
+
+test("Remy can write the answer from what the email says", async () => {
+  const { id } = await find("Contract redlines, need your OK")
+  assert.match((await rig.mac.ask({ type: "mail.help", account, thread: id, kind: "reply" })).text, /fine with me/)
+})
+
+test("an email he answered in Mail is no longer waiting on him", async () => {
+  const me = await person(rig)
+  try {
+    await me.sees("Design review", 20_000)
+    await me.go("Inbox")
+    await me.page.getByRole("button", { name: /^Jordan Lee: Dinner/ }).first().waitFor()
+    await me.page.getByRole("button", { name: /^Dana Wu: Contract redlines/ }).first().waitFor({ state: "detached", timeout: 15_000 })
+  } finally { await me.close() }
+})
+
+test("switched off, Home opens clean, refuses politely, and still answers", async () => {
+  assert.ok((await change({ op: "issue.create", issue: { title: "Kept while switched off" } })).made)
+  rig.model.thinks = 5_000
+  assert.ok((await change({ op: "thread.create", title: "Caught halfway", text: "What's on my calendar tomorrow?" })).made)
+  const { dir } = rig
+  await rig.stop()
+  await start({ dir })
+  for (const one of ["mail.v1", "core.v1"]) assert.ok(!rig.mac.features.includes(one), one)
+  assert.equal((await rig.mac.ask({ type: "core.get", query: { op: "open" } })).type, "error")
+  const me = await person(rig)
+  try {
+    await me.sees("Design review", 20_000)
+    for (const place of ["Chat", "Calendar", "Bots", "Contacts", "Tasks", "Inbox", "Activity", "Devices", "Home"]) { await me.go(place); await settle(400); assert.ok((await me.page.getByRole("main").innerText()).trim(), place + " is empty") }
+    await me.go("Chat")
+    assert.match((await me.ask("What's on my calendar tomorrow?")).text, /Lunch with Jordan/)
+    assert.deepEqual(me.errors, [])
+  } finally { await me.close() }
+})
+
+test("switched on again, nothing he made is lost", async () => {
+  const { dir } = rig
+  await rig.stop()
+  await start({ dir, next: true })
+  const open = () => rig.mac.ask({ type: "core.get", query: { op: "open" } })
+  assert.match(JSON.stringify(await open()), /Kept while switched off/)
+  const thread = async () => (await open()).changes.find(({ kind, object }) => kind === "thread" && object.title === "Caught halfway")?.object
+  for (let tries = 0; (await thread())?.state !== "done" && tries < 40; tries++) await settle(500)
+  assert.match((await thread()).preview, /Lunch with Jordan/)
+  assert.ok(await find("Can you cover standup?"))
+})
+
+test("an email he pressed Send on still goes when Mail is switched off before it left", async () => {
+  const { id } = await find("Contract redlines, need your OK")
+  await reply(id, "One more thing.", 5_000)
+  const { dir } = rig
+  await rig.stop()
+  await start({ dir })
+  assert.ok(await went("One more thing.", 15_000), "it never left and nothing says so")
+})
+
+test("six tasks at once all finish, and Chat still answers while they work", { todo: "jarvis-keys allows a Mac four model calls at once: the fifth task fails, and Chat says an error on Remy's side stopped it" }, async () => {
+  await rig.stop()
+  await start({ next: true, keysVars: {} })
+  rig.model.thinks = 12_000
+  rig.model.override = (body) => body.stream ? "Finished." : undefined
+  const tasks = []
+  for (let n = 1; n <= 6; n++) tasks.push((await change({ op: "thread.create", title: "Task " + n, text: "Do task number " + n })).made)
+  const me = await person(rig)
+  try {
+    await me.go("Chat")
+    const { text } = await me.ask("Say when you're finished", { wait: 60_000 })
+    const states = async () => (await rig.mac.ask({ type: "core.get", query: { op: "open" } })).changes.filter(({ kind, object }) => kind === "thread" && tasks.includes(object.id)).map(({ object }) => object.state)
+    for (let tries = 0; !(await states()).every((state) => ["done", "failed"].includes(state)) && tries < 60; tries++) await settle(500)
+    assert.deepEqual({ chat: text, tasks: await states() }, { chat: "Finished.", tasks: Array(6).fill("done") })
+  } finally { await me.close() }
+})

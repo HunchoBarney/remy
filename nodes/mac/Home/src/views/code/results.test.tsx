@@ -47,6 +47,7 @@ it("has one next step at each point", () => {
 
 it("says why a task waits", () => {
   expect(taskState({ ...task, status: "starting", waitingFor: { position: 2, why: "memory" } })).toMatchObject({ label: "Waiting", why: "This Mac is low on memory · 2nd in line" })
+  expect(taskState({ ...task, status: "completed", mode: "ask" })).toEqual({ label: "Done", tone: "read", why: "Read-only" })
   expect(taskState({ ...task, status: "starting", waitingFor: { position: 11, why: "limit" } }).why).toBe("Other tasks are running · 11th in line")
 })
 
