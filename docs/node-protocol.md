@@ -40,6 +40,7 @@ A device that is signed in to a home adds another device to it. The device being
 - A hello with no `device`, or with the string `"mac"` (today's Mac), means `{kind: "mac", name: "Mac"}`, so the shipped Mac works unchanged.
 - `runs: true`: the node gets `run`, `label` and `slot` on each call, so it can draw one cursor colour per run.
 - Macs that send `consent_tier: "spoken" | "tap"` on every tool result carrying a consent question advertise `consent.tiers.v1` in `hello.capabilities`. If such a Mac omits the tier, the question requires a tap. Macs without the capability use the legacy question policy.
+- A node that lists `reply.partial.v1` in `hello.capabilities` gets `reply.partial {id, text}` while the answer to something typed on it is written, at most ten a second. `text` is the whole answer so far, as Markdown that may end mid-mark. It can start over, or stop without a last frame, so each one replaces the one before and the request's `turn` replaces them all. Answers that may be private or are still being checked send none.
 - The brain answers `ready`, then pushes `features`, `quick`, `place` and `weather`. A node that has no use for them can ignore them.
 
 ## Messages
@@ -47,7 +48,7 @@ A device that is signed in to a home adds another device to it. The device being
 | Direction | Message |
 |---|---|
 | node → brain | `hello`, `request {id, text}`, `result {id, ok, text?, image?, error?}`, `asking {id, prompt?, kind?, app?, host?}`, `stop {run?}`, `confirm.answer {id, yes}` |
-| brain → node | `ready`, `call {id, tool, args, run?, label?, slot?, from?}`, `approval {id, yes}`, `cancel {id}`, `status {...}`, `activity {item}`, `confirm {...}`, `confirm.cleared {id, outcome}`, `reply {id, text, state, ms, quiet?, marks?}`, `ended {id}`, `run.stopped {id}` |
+| brain → node | `ready`, `call {id, tool, args, run?, label?, slot?, from?}`, `approval {id, yes}`, `cancel {id}`, `status {...}`, `activity {item}`, `confirm {...}`, `confirm.cleared {id, outcome}`, `reply.partial {id, text}`, `reply {id, text, state, ms, quiet?, marks?}`, `ended {id}`, `run.stopped {id}` |
 
 - `image` is a base64 PNG with no `data:` prefix.
 - `github.*` messages, offered to the owner's Mac while the Remy GitHub App is on, are in [github-app.md](github-app.md).

@@ -21,6 +21,9 @@ const uncited = (reply: string) => reply.replace(/\s*\(\[[^\]]*\]\([^)]*\)\)/g, 
 /** The answer as its Markdown, without citations, which travel as sources. */
 export const markdown = (reply: string) => uncited(reply).replaceAll("\r\n", "\n").trim();
 
+/** The part of an answer written so far, without a citation that isn't finished. */
+export const unfinished = (reply: string) => markdown(reply.replace(/\s*\(\[[^)]*$/, ""));
+
 /** The same for an answer he reads: its lists and paragraphs keep their lines. */
 export function written(reply: string): string {
   return uncited(reply)

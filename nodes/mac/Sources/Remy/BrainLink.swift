@@ -26,6 +26,7 @@ final class BrainLink {
     static let typingVerifyCapability = "typing.verify.v1"
     /// This Mac shows the connection scan's progress, so the brain scans right after Gmail or Calendar connects (KAR-432).
     static let scanProgressCapability = "scan.progress"
+    static let partialReplyCapability = "reply.partial.v1"
     /// It can say things on this Mac without Live (LocalSpeech), including an offer's items, and turns an important
     /// offer into a notification (OfferAlerts). See docs/node-protocol.md.
     static let localSpeechCapabilities = ["speech.local", "speech.items.v1"]
@@ -773,7 +774,7 @@ final class BrainLink {
                 + (offerClarification ? [ClarificationPrompt.capability] : [])
                 + ["bots.v1", Self.coreCapability, Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])
         } else {
-            frame["capabilities"] = ["bots.v1", Self.coreCapability, Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability]
+            frame["capabilities"] = ["bots.v1", Self.coreCapability, Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability, Self.partialReplyCapability]
                 + (requiresReceipts ? [Self.requiredReceiptsCapability] : [])
         }
         return frame
