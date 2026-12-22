@@ -29,12 +29,13 @@ for (const [start, stop] of [["setTimeout", "clearTimeout"], ["setInterval", "cl
  * now and then. Here a request lives as long as the signal that can abort it.
  */
 const requests = new WeakMap()
-globalThis.Request = class Request extends globalThis.Request {
-  constructor(input, init) {
-    super(input, init)
-    if (init?.signal) requests.set(init.signal, [...requests.get(init.signal) ?? [], this])
-  }
-}
+globalThis.Request = new Proxy(Request, {
+  construct(target, args) {
+    const request = new target(...args), signal = args[1]?.signal
+    if (signal) requests.set(signal, [...requests.get(signal) ?? [], request])
+    return request
+  },
+})
 
 /** Tests replace console.error, so this writes past it. */
 const say = (text) => writeSync(2, text + "\n")

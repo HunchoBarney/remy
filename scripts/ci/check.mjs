@@ -303,13 +303,17 @@ async function ciPlan({ event, full, draft, branch }) {
 /**
  * The time a file with this content gets before a Swift build, in whole seconds. Swift recompiles a file whose time isn't
  * exactly what it was at the last build, and a checkout stamps every file with the current time, so a restored build would
- * compile everything again. A time taken from the content is the same on every runner and changes when the content does.
+ * compile everything again. A time taken from the content is the same on every runner and changes when the content does. It is
+ * the content on disk, because .gitattributes can check one Git blob out as different bytes.
  */
-export const contentTime = (sha) => 1_000_000_000 + parseInt(sha256(sha).slice(0, 7), 16)
+export const contentTime = (bytes) => 1_000_000_000 + parseInt(sha256(bytes).slice(0, 7), 16)
 
 function stampTimes(check) {
   const files = filesOf("HEAD").filter(([path]) => reads(check, path))
-  for (const [path, sha] of files) if (lstatSync(join(ROOT, path)).isFile()) utimesSync(join(ROOT, path), contentTime(sha), contentTime(sha))
+  for (const file of files.map(([path]) => join(ROOT, path)).filter((file) => lstatSync(file).isFile())) {
+    const time = contentTime(readFileSync(file))
+    utimesSync(file, time, time)
+  }
   console.log(`[check] ${existsSync(join(ROOT, check.cwd, ".build")) ? "continuing the last build on main" : "no earlier build to continue from"}`)
 }
 

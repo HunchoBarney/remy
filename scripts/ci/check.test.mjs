@@ -39,8 +39,9 @@ test("a change to how checks run runs every check", () => {
 })
 
 test("a file's build time comes from its content alone, in whole seconds and in the past", () => {
-  const times = Array.from({ length: 2000 }, (_, i) => contentTime(`100644 blob ${i}`))
-  assert.equal(contentTime("100644 blob 7"), times[7])
+  const times = Array.from({ length: 2000 }, (_, i) => contentTime(`let x = ${i}`))
+  assert.equal(contentTime(Buffer.from("let x = 7")), times[7])
+  assert.notEqual(contentTime(Buffer.from("let x = 7", "utf16le")), times[7])
   assert.ok(new Set(times).size > 1990)
   for (const t of times) assert.ok(Number.isInteger(t) && t < Date.parse("2020-01-01") / 1000)
 })
@@ -198,6 +199,7 @@ test("aborted", async () => {
   for (let i = 0; i < 5; i++) { await new Promise((done) => setTimeout(done, 5)); gc() }
   stop.abort()
   await assert.rejects(waiting, /stopped/)
+  assert.ok(new Request("https://example.test").clone() instanceof Request)
 })`
   assert.equal((await run({ "abort.test.mjs": code })).ok, true)
 })
