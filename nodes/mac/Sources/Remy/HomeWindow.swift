@@ -31,6 +31,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     private var renderedView: (view: View, revision: Int)?
     private var showRevision = 0
     private var requestedOffer: String?
+    private var requestedNeeds: NeedsAlerts.Target?
+    private var renderedThread: String?
     let surface: AppSurface?
     let codeHost = CodeHost()
 
@@ -75,6 +77,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         sentAttention = now
         sendAttention(webView, now)
     }
+
+    var visible: Bool { window?.isVisible == true && window?.isMiniaturized == false }
 
     @objc private func appActivityChanged(_ notification: Notification) {
         updateAttention(appActive: notification.name == NSApplication.didBecomeActiveNotification)
@@ -152,7 +156,32 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         deliverViewRequest()
     }
 
+    /// A notification about a request: that conversation, or everything that needs him.
+    func showNeeds(_ target: NeedsAlerts.Target) {
+        showRevision += 1
+        requestedView = nil
+        requestedNeeds = target
+        show()
+        deliverViewRequest()
+    }
+
+    func isShowing(thread: String) -> Bool {
+        NSApp.isActive && window?.isKeyWindow == true && renderedThread == thread
+    }
+
+    static func needsRequest(_ target: NeedsAlerts.Target, revision: Int) -> [String: Any] {
+        var detail: [String: Any] = ["type": "navigate", "view": "home", "needs": true, "revision": revision]
+        if case .thread(let id) = target { detail["thread"] = id }
+        return detail
+    }
+
     private func deliverViewRequest() {
+        if let target = requestedNeeds, pageReady, let webView,
+           let data = try? JSONSerialization.data(withJSONObject: Self.needsRequest(target, revision: showRevision)),
+           let detail = String(data: data, encoding: .utf8) {
+            requestedNeeds = nil
+            webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent(\"remy:navigate\", {detail: \(detail)}))")
+        }
         if let offer = requestedOffer, pageReady, let webView,
            let data = try? JSONSerialization.data(withJSONObject: ["type": "navigate", "view": "home", "offer": offer, "revision": showRevision]),
            let detail = String(data: data, encoding: .utf8) {
@@ -582,7 +611,9 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         pageReady = false
         requestedView = nil
         requestedOffer = nil
+        requestedNeeds = nil
         renderedView = nil
+        renderedThread = nil
         sentAttention = nil
     }
 
@@ -591,6 +622,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
               let url = message.frameInfo.request.url, url.scheme == Self.scheme, url.host == "app",
               let body = message.body as? [String: Any] else { return }
         if body["type"] as? String == "view.rendered" {
+            renderedThread = body["thread"] as? String
             if let revision = body["revision"] as? Int,
                let view = (body["view"] as? String).flatMap(View.init(rawValue:)) {
                 renderedView = (view, revision)
@@ -634,6 +666,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         cancelClose()
         pageReady = false
         renderedView = nil
+        renderedThread = nil
         webView.reload()
     }
 }

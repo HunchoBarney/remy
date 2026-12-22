@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fail } from "../protocol.ts";
@@ -38,7 +38,7 @@ const withNewFiles = async <A>(git: Git, path: string, use: (env: NodeJS.Process
   try {
     await git.guard(path);
     const env = await copyIndex(git, path, scratch);
-    await git.run(path, ["add", "--intent-to-add", "--all", "--", ...(await addable(git, path, await git.submodules(path)))], { env, timeoutMs: 120_000 });
+    await git.run(path, ["add", "--intent-to-add", "--all", "--sparse", "--", ...(await addable(git, path, await git.submodules(path)))], { env, timeoutMs: 120_000 });
     return await use(env);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -193,9 +193,12 @@ export const commit = async (
   for (const path of chosen ?? []) {
     if ((await git.run(task.path, ["status", "--porcelain", "-z", "--untracked-files=all", SHALLOW, "--", literal(path)])).text !== "") present.push(path);
   }
-  const add = chosen === undefined ? await addable(git, task.path, submodules) : present.filter((path) => !submodules.includes(path)).map(literal);
-  if (add.length > 0) await git.run(task.path, ["add", "--all", "--", ...add], { timeoutMs: 300_000 });
-  const moved = chosen === undefined ? submodules : present.filter((path) => submodules.includes(path));
+  // Outside a sparse checkout, `git add` doesn't find a deleted file by its name.
+  const sparse = (await git.ask(task.path, ["config", "--type=bool", "--get", "core.sparseCheckout"])) === "true";
+  const byIndex = present.filter((path) => submodules.includes(path) || (sparse && lstatSync(join(task.path, path), { throwIfNoEntry: false }) === undefined));
+  const add = chosen === undefined ? await addable(git, task.path, submodules) : present.filter((path) => !byIndex.includes(path)).map(literal);
+  if (add.length > 0) await git.run(task.path, ["add", "--all", "--sparse", "--", ...add], { timeoutMs: 300_000 });
+  const moved = chosen === undefined ? submodules : byIndex;
   if (moved.length > 0) await git.run(task.path, ["update-index", "--remove", "-z", "--stdin"], { input: moved.join("\0") });
   const only = chosen === undefined ? [] : ["--", ...present.map(literal)];
   const staged = chosen !== undefined && present.length === 0 ? "" : (await git.run(task.path, ["diff", "--cached", "--name-only", "--no-renames", SHALLOW, "-z", "HEAD", ...only])).text;
