@@ -24,7 +24,9 @@ function CheckMark({ state }: { state: string }) {
   return <CircleDashed className="size-4 shrink-0 text-muted-foreground" aria-label="Running" />
 }
 
-/** The page's one confirm: it names the pull request and the commit, and merges only that commit. */
+const sameToMerge = (a: CodePullRequest, b?: CodePullRequest) => a.number === b?.number && a.base === b.base && a.headCommit === b.headCommit
+
+/** The page's one confirm: it names the pull request, where it goes and the commit, and merges only that. */
 export function MergeButton({ client, threadId, primary }: { client: CodeClient; threadId: string; primary?: boolean }) {
   const pr = useThread(client, threadId)?.pullRequest
   const offline = useOffline(client)
@@ -32,7 +34,7 @@ export function MergeButton({ client, threadId, primary }: { client: CodeClient;
   const [asking, setAsking] = useState<CodePullRequest>()
   const key = `${threadId}:work`
   if (!pr?.headCommit || pr.state !== "open") return null
-  const moved = asking && (pr.headCommit !== asking.headCommit || pr.number !== asking.number)
+  const moved = asking && !sameToMerge(asking, pr)
   return <>
     <Button variant={primary ? "default" : "outline"} disabled={offline || pr.mergeable !== "yes" || actions.pending(key)} onClick={() => setAsking(pr)}><GitMerge /> Merge</Button>
     <AlertDialog open={!!asking} onOpenChange={open => { if (!open) setAsking(undefined) }}>
@@ -47,10 +49,10 @@ export function MergeButton({ client, threadId, primary }: { client: CodeClient;
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction disabled={moved || offline} onClick={() => {
+          <AlertDialogAction disabled={moved || offline} onClick={e => {
             const now = client.getSnapshot().threads.find(t => t.id === threadId)?.pullRequest
-            if (!asking?.headCommit || now?.headCommit !== asking.headCommit || now.number !== asking.number) return
-            void actions.run(key, { type: "merge", threadId, expectedHead: asking.headCommit })
+            if (!asking?.headCommit || !sameToMerge(asking, now)) return e.preventDefault()
+            void actions.run(key, { type: "merge", threadId, number: asking.number, base: asking.base, expectedHead: asking.headCommit })
           }}>Merge</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -69,7 +71,10 @@ export function ConnectGitHub({ client }: { client: CodeClient }) {
     <div>
       <Button disabled={offline || actions.pending("github")}
         onClick={() => void actions.run("github", { type: "connectGitHub" }).then(setSent)}>Connect GitHub</Button>
-      {(sent || github.detail) && <p role="status" className="mt-2 text-small text-muted-foreground">{github.detail ?? "Finish connecting in your browser."}</p>}
+      {(sent || github.detail || github.unconfirmed) && <p role="status" className="mt-2 text-small text-muted-foreground">
+        {github.detail ?? (github.unconfirmed ? "GitHub hasn’t confirmed the sign-out." : "Finish connecting in your browser.")}</p>}
+      {github.unconfirmed && <Button size="sm" variant="outline" className="mt-2" disabled={offline || actions.pending("github")}
+        onClick={() => void actions.run("github", { type: "gitHubRemoved" })}>I removed it on GitHub</Button>}
       {actions.error("github") && <p role="alert" className="mt-2 text-destructive">{actions.error("github")}</p>}
     </div>
   )
@@ -132,6 +137,7 @@ function Contents({ client, threadId }: { client: CodeClient; threadId: string }
   const thread = useThread(client, threadId)
   const folder = useFolder(client, thread?.folderId)
   const connected = useCode(client, s => s.github?.state === "connected")
+  const unconfirmed = useCode(client, s => s.github?.unconfirmed)
   const offline = useOffline(client)
   const actions = useActions(client)
   const [resolved, setResolved] = useState(false)
@@ -158,6 +164,7 @@ function Contents({ client, threadId }: { client: CodeClient; threadId: string }
   const autoFix = thread.watching?.autoFix ?? false
   return (
     <div>
+      {unconfirmed && <div className="mb-4"><ConnectGitHub client={client} /></div>}
       {again(reading, "pullRequest")}
       <h3 className="font-semibold wrap-anywhere">{pr.title}</h3>
       <p className="mt-1 mb-3 flex flex-wrap items-center gap-x-2 text-small text-muted-foreground">

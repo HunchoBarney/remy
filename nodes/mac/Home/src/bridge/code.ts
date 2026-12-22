@@ -103,7 +103,8 @@ export type CodeSnapshot = {
   harness?: boolean
   models?: CodeModel[]
   defaultModel?: string
-  github?: { state: "connected" | "signedOut" | "unavailable"; login?: string; detail?: string }
+  /** `unconfirmed`: GitHub never confirmed a sign-out, and Remy can't check it. */
+  github?: { state: "connected" | "signedOut" | "unavailable"; login?: string; detail?: string; unconfirmed?: boolean }
   open?: { threadId?: string; draft?: string; nonce: number }
 }
 /** Whether a task finished in a sandbox that let Codex read and nothing more, so it can't have changed a file. */
@@ -137,13 +138,13 @@ export type HarnessCommand =
   | { type: "commit"; threadId: string; message: string; paths?: string[] }
   | { type: "openPullRequest"; threadId: string; title: string; body: string; draft?: boolean }
   | { type: "watch"; threadId: string; autoFix: boolean }
-  | { type: "merge"; threadId: string; method?: "squash" | "merge" | "rebase"; expectedHead: string }
+  | { type: "merge"; threadId: string; number: number; base: string; method?: "squash" | "merge" | "rebase"; expectedHead: string }
   | { type: "removeWorkspace"; threadId: string; discard?: boolean }
   | { type: "saveSetup"; folderId: string; install?: string; test?: string }
   | { type: "branches"; folderId: string; query?: string }
   | { type: "openRepository"; folderId: string; path: string }
   | { type: "removeFolder"; folderId: string }
-  | { type: "connectGitHub" }
+  | { type: "connectGitHub" } | { type: "gitHubRemoved" }
   | { type: "terminalOpen"; threadId: string; cols: number; rows: number; terminalId?: string }
   | { type: "terminalWrite"; terminalId: string; data: string }
   | { type: "terminalResize"; terminalId: string; cols: number; rows: number }
