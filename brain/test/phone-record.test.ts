@@ -265,3 +265,13 @@ test("only his own words in a thread start a call by themselves, and only Remy i
   await it.until(() => it.asks.length >= asks + 2, "both to start");
   for (const ask of it.asks.slice(asks)) assert.ok(!tools(ask).includes("call_for_him"));
 });
+
+test("a thread that waits for a call goes on when he deletes the call", async (t) => {
+  const { it, line, runs } = phone(t, callThem);
+  await it.open();
+  const { made } = await it.change({ op: "thread.create", text: "Call Main Street Hardware and see if they have a charger" });
+  await it.until(() => it.said(made).length === 1 && line.store.waiting().length === 1, "the call to wait for his yes");
+  assert.equal((await line.message({ type: "phone.call.delete", id: "d", call: line.store.waiting()[0].id })).type, "phone");
+  await it.ended(made);
+  assert.equal(runs(made)[0].state, "done");
+});
