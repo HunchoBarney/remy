@@ -532,9 +532,6 @@ function retireBusyProposal(job?: Run) {
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
 interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; canDispatch?: () => boolean; approval?: SendApproval; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void; /** Where he said yes. */ window?: WebSocket }
 
-/** The last question on one device: when it went up, and when the one before it did. */
-interface Question { id: string; at: number; before?: number }
-
 /** What a yes to forgetting covers. */
 const forgetTarget = ({ arguments: { all, ids, about } }: AppAction): ForgetTarget | "all" => all === true ? "all"
   : { ids: (ids ?? []) as number[], ...(typeof about === "string" ? { about } : {}) };
@@ -3502,7 +3499,7 @@ export class Home extends DurableObject<Env> {
         ingress.started = true;
         if (message.card !== undefined) ingress.card = typeof message.card === "string" ? message.card : null;
         const unnamed = attachment.appOnly === true && message.via === "typed" && message.card === undefined;
-        this.ctx.waitUntil((unnamed ? start.then(async () => { ingress.card = await this.loneQuestion(attachment.node); }) : start).then(() => this.answer(ws, id, message.text, apps, message.via, message.looking_at, aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true, undefined, undefined, undefined, desktopOpen, ingress, chosenPrompt)).then((outcome) => {
+        this.ctx.waitUntil((unnamed ? start.then(() => { ingress.card = this.loneQuestion(attachment.node); }) : start).then(() => this.answer(ws, id, message.text, apps, message.via, message.looking_at, aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true, undefined, undefined, undefined, desktopOpen, ingress, chosenPrompt)).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
           const before = JSON.stringify(this.quick.items());
           this.quick.record(message.text, outcome.state === "confirm");
@@ -5280,6 +5277,7 @@ export class Home extends DurableObject<Env> {
   private restoreCleanup(): boolean {
     const sql = this.ctx.storage.sql;
     sql.exec("CREATE TABLE IF NOT EXISTS cleanup_confirm (slot INTEGER PRIMARY KEY, expires INTEGER NOT NULL, plan TEXT NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS questions (node TEXT PRIMARY KEY, id TEXT NOT NULL, at INTEGER NOT NULL, previous INTEGER)");
     const row = sql.exec("SELECT expires, plan FROM cleanup_confirm WHERE slot = 1").toArray()[0];
     if (!row) return false;
     if (Number(row.expires) <= Date.now()) {
@@ -5367,30 +5365,22 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Asks the person before a delete, with the same confirm a run that stops for consent sends. */
-  /** Saving which question went up last, one after another. */
-  private noting: Promise<unknown> = Promise.resolve();
-
-  /** Remembers when this question went up and when the one before it did, for a Mac whose typed yes names no card. */
-  private noteQuestion(): void {
-    const key = `question:${this.pendingNode}`;
-    const { id, at } = this.pendingConfirm!;
-    this.noting = this.noting.then(async () => {
-      const last = await this.ctx.storage.get<Question>(key);
-      await this.ctx.storage.put(key, { id, at, ...(last && last.id !== id ? { before: last.at } : {}) } satisfies Question);
-    }).catch((error) => console.warn(JSON.stringify({ event: "question_not_noted", error_class: errorClass(error, "failed") })));
-    this.ctx.waitUntil(this.noting);
+  /** Remembers when this question goes up and when the one before it did, before he sees it, for a Mac whose typed yes names no card. */
+  private noteQuestion(node: string | undefined, { id, at }: { id: string; at: number }): void {
+    this.ctx.storage.sql.exec("INSERT INTO questions (node, id, at) VALUES (?, ?, ?) ON CONFLICT (node) DO UPDATE SET previous = questions.at, id = excluded.id, at = excluded.at", node ?? "", id, at);
   }
 
   /** The waiting card, when no other was up in the last few minutes: his yes could mean that one. Null otherwise. */
-  private async loneQuestion(node: string | undefined): Promise<string | null> {
-    await this.noting;
-    const last = await this.ctx.storage.get<Question>(`question:${node}`);
+  private loneQuestion(node: string | undefined): string | null {
     const card = this.pendingConfirm;
-    if (!card || this.pendingContested || (last && last.id !== card.id)) return null;
-    return last?.before !== undefined && last.at - last.before <= 2 * CONFIRM_TTL_MS ? null : card.id;
+    const last = this.ctx.storage.sql.exec("SELECT id, at, previous FROM questions WHERE node = ?", node ?? "").toArray()[0];
+    if (!card || this.pendingContested || last?.id !== card.id) return null;
+    return last.previous !== null && Number(last.at) - Number(last.previous) <= 2 * CONFIRM_TTL_MS ? null : card.id;
   }
 
   private ask(ws: WebSocket, ask: Ask): void {
+    const confirm: NonNullable<typeof this.pendingConfirm> = { id: crypto.randomUUID(), at: Date.now() };
+    this.noteQuestion(attached(ws).node, confirm);
     const contested = this.waiting(ws);
     this.clearConfirm();
     this.pendingContested = contested;
@@ -5399,8 +5389,7 @@ export class Home extends DurableObject<Env> {
     this.pendingToken = undefined;
     this.pendingAction = ask.action;
     this.receipts.set(ask.action, ask.receipt);
-    this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
-    this.noteQuestion();
+    this.pendingConfirm = confirm;
     this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, app: ask.app, kind: ask.kind ?? "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS };
     ws.send(JSON.stringify(this.pendingConfirm.sent));
   }
@@ -7736,9 +7725,11 @@ export class Home extends DurableObject<Env> {
     const weather = simple ? undefined : await forecast;
     let learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
     turn.learning = learning;
-    turn.forgetAllAsked = Date.now() - ((await this.ctx.storage.get<number>("forgetAllAskedAt")) ?? 0) <= CONFIRM_TTL_MS;
-    const forgetAsked = await this.ctx.storage.get<ForgetTarget & { at: number }>("forgetAsked");
-    if (forgetAsked && Date.now() - forgetAsked.at <= CONFIRM_TTL_MS) turn.forgetAsked = forgetAsked;
+    if (!turn.forgetByCard) {
+      turn.forgetAllAsked = Date.now() - ((await this.ctx.storage.get<number>("forgetAllAskedAt")) ?? 0) <= CONFIRM_TTL_MS;
+      const forgetAsked = await this.ctx.storage.get<ForgetTarget & { at: number }>("forgetAsked");
+      if (forgetAsked && Date.now() - forgetAsked.at <= CONFIRM_TTL_MS) turn.forgetAsked = forgetAsked;
+    }
     const runner = new Runner({
       tracingDisabled: true,
       callModelInputFilter: steering(() => link.stuck?.()),
@@ -8156,6 +8147,7 @@ export class Home extends DurableObject<Env> {
       ws.send(JSON.stringify({ type: "history.deleted", turns: forgotten.turns.map((gone) => gone.id) }));
     }
     if (state === "confirm" && !keepConfirm) {
+      this.noteQuestion(attached(ws).node, confirm);
       const contested = this.waiting(ws);
       if (contested && tapOnly) ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm!.id, outcome: "expired" }));
       this.clearConfirm();
@@ -8166,7 +8158,6 @@ export class Home extends DurableObject<Env> {
       this.pendingAction = turn.consentAction;
       const runTag = this.pendingRun = { ...tag, id, budget: progress };
       this.pendingConfirm = confirm;
-      this.noteQuestion();
       const tool = this.pendingAction?.tool ?? "";
       const nodeTool = tool === REMY_MAC ? String(this.pendingAction?.arguments.tool ?? "").toUpperCase() : tool;
       if (!confirm.cloud && attachment.registered === "ios") this.ctx.waitUntil(this.notify({ ...attachment, node: this.pendingNode }, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));

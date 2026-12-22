@@ -464,6 +464,11 @@ test("forgetting waits on a card, so a yes forgets only what he was looking at, 
     await ask("typed", "Yes, forget everything", { card: null });
     assert.deepEqual(await kept(), [color.id], "asked on another device");
     ws.serializeAttachment({ ...ws.deserializeAttachment(), node: "n1" });
+    await (home as any).ctx.storage.put("forgetAsked", { ids: [color.id], at: Date.now() });
+    args = { ids: [color.id] };
+    for (const [via, fields] of [["voice", {}], ["typed", { card: null }], ["typed", {}]] as const) await ask(via, "Yes, forget it", fields);
+    assert.deepEqual(await kept(), [color.id], "a hands-free Mac was asked, not this one");
+    args = { all: true };
     await ask("voice", "Forget everything");
     await frame({ type: "confirm.answer", id: card(), yes: true, source: "tap" });
     await settle();
