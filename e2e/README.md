@@ -52,6 +52,7 @@ await me.ask("What's on my calendar tomorrow?")
 await me.sees("Lunch with Jordan")
 await me.shot("tomorrow")                          // e2e/shots/01-tomorrow.png
 
+await startRig({ owner: true })                    // in the owner's home instead of an invited person's
 rig.fault("GMAIL_FETCH_EMAILS", { delay: 8000 })   // slow, by any part of the address or tool name
 rig.fault("backend.composio.dev", { status: 503, times: 1 })
 await startRig({ mailbox: "huge" })                // more old mail than Remy reads in one go; the usual is about 13 a day
@@ -60,6 +61,7 @@ await startRig({ talk: true })                     // the talk button; press it,
 await rig.mac.speak("What's on tomorrow?")         // what he says out loud, and what would be read back
 rig.mac.setOnline(false)                           // Wi-Fi off, then true
 await rig.restart(); await me.reopen()             // quit and open again, same state
+await rig.cloud.crash()                            // the Brain and jarvis-keys die where they stand and start again on what they had stored
 await me.click("Connect Gmail"); await me.signInPage("allow")
 await startRig({ code: { signedIn: true } })       // the real Code engine; true alone starts signed out of ChatGPT
 rig.panel.folder = "/path/to/repo"                 // what the folder panel returns; null cancels. A small project by default

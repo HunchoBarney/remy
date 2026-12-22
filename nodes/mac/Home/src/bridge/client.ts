@@ -5,7 +5,7 @@ import type { BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
 import { PHONE_FEATURE, PhoneLine } from "./phone"
 import { toast } from "sonner"
-import type { SourceCheck } from "./types"
+import type { SourceCheck, TaughtSender } from "./types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
 import { clearSnapshot, freshParts, homeKey, readSnapshot, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
 import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
@@ -87,6 +87,7 @@ export interface RemyState {
   calendar: { from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; loading: boolean; checkedAt?: number; incomplete?: string[]; conflicting?: boolean } | null
   calendarGrid: RemyState["calendar"]
   mutes: { app: string; id: string; name: string }[]
+  taught: TaughtSender[]
   tasks: { lists: TaskList[]; tasks: Task[] } | null
   catalog: { query: string; category: string; apps: CatalogApp[]; total: number; next?: string; categories: CatalogCategory[]; loading: boolean } | null
   settings: Settings | null
@@ -97,7 +98,7 @@ export interface RemyState {
   usage: PlanUsage | null
   billing: BillingStatus | null
   /** The latest usage.notice or usage.paused, for the toast or the plan sheet; at tells one arrival from the next. */
-  planEvent: { kind: "notice" | "paused"; resets_at: number; at: number } | null
+  planEvent: { kind: "notice" | "paused"; resets_at: number; at: number } | { kind: "spending"; percent: number; key: string; resets_at: number; at: number } | null
   /** Window messages beyond the base set that the brain says it handles; controls for the rest stay hidden. */
   features: string[]
   errors: Record<string, string>
@@ -160,6 +161,7 @@ const initial: RemyState = {
   calendar: null,
   calendarGrid: null,
   mutes: [],
+  taught: [],
   tasks: null,
   settings: null,
   appOnly: false,
@@ -295,6 +297,8 @@ export class RemyClient {
   private refreshOnSignIn = false
   /** The signed-in home's key the saved Home is read and written under; none means nothing is shown or saved. */
   private key = homeKey()
+  /** The last notice about his spending limit he pressed OK on. */
+  private spendingSeen: string | null = null
 
   constructor(private bridge: Bridge) {
     this.state = { ...initial, appOnly: globalThis.window?.remyAppOnly === true, weather: cachedWeather(), ...this.restore() }
@@ -302,6 +306,7 @@ export class RemyClient {
       try {
         const ids = JSON.parse(localStorage.getItem(`remy.hidden.${this.key}`) ?? "[]")
         if (Array.isArray(ids)) this.state.hiddenNotices = ids.filter(id => typeof id === "string")
+        this.spendingSeen = localStorage.getItem(`remy.spending.${this.key}`)
       } catch {}
     }
   }
@@ -453,7 +458,7 @@ export class RemyClient {
       homeGeneration: this.state.homeGeneration + 1, settings: null, sent: {}, composerDraft: "", confirms: [], runs: [],
       catchups: {}, errands: {}, travel: {}, link: null,
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
-      feed: [], mail: null, mailSearch: null, foundMail: [], updates: [], partial: [], reading: [], mutes: [], replyEdits: {}, unavailableFeedDetails: {},
+      feed: [], mail: null, mailSearch: null, foundMail: [], updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
       suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
       loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
@@ -596,6 +601,13 @@ export class RemyClient {
     if (this.freshAt.apps !== undefined) this.set({ stale: { ...this.state.stale, apps: this.freshAt.apps } })
     if (this.state.connection !== "online") return
     this.send({ type: "apps.list", id: `apps-load-${this.inventoryScope}-${nextId()}`, removal_history: true }, "load-apps")
+  }
+
+  sawSpending(key: string) {
+    this.spendingSeen = key
+    if (this.state.planEvent?.kind === "spending") this.set({ planEvent: null })
+    if (!this.key) return
+    try { localStorage.setItem(`remy.spending.${this.key}`, key) } catch {}
   }
 
   hideNotice(id: string) {
@@ -945,6 +957,7 @@ export class RemyClient {
       feed, mail: s.mail && s.mail.filter(item => visible(item.id)), foundMail: s.foundMail.filter(item => visible(item.id)), suggestions,
       ...(s.mailSearch?.rows ? { mailSearch: { ...s.mailSearch, rows: s.mailSearch.rows.filter(item => visible(item.id)) } } : {}),
       waitingOn: s.waitingOn?.filter(row => !row.item || visible(row.item)),
+      taught: s.taught.filter(({ box }) => visible(box)),
       replyEdits: Object.fromEntries(Object.entries(s.replyEdits).filter(([id]) => visible(id))),
       unavailableFeedDetails: Object.fromEntries(Object.entries(s.unavailableFeedDetails).filter(([id]) => visible(id))),
     })
@@ -1748,7 +1761,7 @@ export class RemyClient {
         return
       }
       case "feed.mutes":
-        return this.set({ mutes: list(message.senders, s.mutes) })
+        return this.set({ mutes: list(message.senders, s.mutes), taught: list(message.taught, s.taught).filter(({ box }) => this.contacts.mailVisible(box)) })
       case "calendar": {
         if (s.calendar && (message.from !== s.calendar.from || message.to !== s.calendar.to)) return
         if (message.part !== "mac" && Array.isArray(message.events) && Array.isArray(message.calendars)) this.checked("calendar", message.checks)
@@ -1899,7 +1912,15 @@ export class RemyClient {
       }
       case "usage.notice":
       case "usage.paused": {
-        if (!message.usage || (s.features.includes("billing.test") && (s.billing?.state === "past_due" || message.usage.plan !== s.usage?.plan))) return
+        if (!message.usage) {
+          if (!message.spending) return
+          const { percent, limit } = message.spending
+          const cap = `${message.resets_at}:${limit}`
+          const key = `${cap}:${percent < 100 ? "near" : "reached"}`
+          if (this.spendingSeen === key || this.spendingSeen === `${cap}:reached` || (s.planEvent?.kind === "spending" && s.planEvent.key === key && s.planEvent.percent === percent)) return
+          return this.set({ planEvent: { kind: "spending", percent, key, resets_at: message.resets_at, at: Date.now() } })
+        }
+        if (s.features.includes("billing.test") && (s.billing?.state === "past_due" || message.usage.plan !== s.usage?.plan)) return
         const kind = message.type === "usage.paused" ? "paused" : "notice"
         const repeat = kind === "paused" && s.planEvent?.kind === "paused" && s.planEvent.resets_at === message.resets_at
         this.set({ usage: { ...message.usage, live: message.live ?? message.usage.live }, planEvent: repeat ? s.planEvent : { kind, resets_at: message.resets_at, at: Date.now() } })

@@ -5,7 +5,7 @@ import { mock, test, type TestContext } from "node:test";
 import { REMY_MAC } from "../src/agent.ts";
 import { ComposioApps } from "../src/apps.ts";
 import type { OutlookGrantRequest } from "../src/outlook-grants.ts";
-import { holdCents, keysClient, type ModelStats, replyCents } from "../src/keys.ts";
+import { holdCents, keysClient, limitReply, type ModelStats, replyCents } from "../src/keys.ts";
 import { ModelLine } from "../src/line.ts";
 import { type Admit, type Caps, DEFAULT_CAPS, type Service, Spend } from "../src/spend.ts";
 import { CEILING_PERCENT, LIGHT_MODEL, NOTICE_PERCENT, PLANS, SPOKEN_ALERTS_PER_DAY, TOPUP, ULTRAFAST_SHARE } from "../src/plans.ts";
@@ -577,7 +577,7 @@ test("after its hello, a node hears the home's place from Cloudflare's IP locati
     const { stored, sent, say } = home();
     stored.set("place", { city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.slice(0, 3), [{ type: "ready", reads_unsure: true }, { type: "features", types: ["feed.detail", "feed.find", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
+    assert.deepEqual(sent.slice(0, 3), [{ type: "ready", reads_unsure: true }, { type: "features", types: ["feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "eyes", "eyes.buttons", "tv"] }, { type: "place", city: "San Francisco", region: "California", country: "US", lat: 37.77, lon: -122.42, tz: "America/Los_Angeles", source: "ip" }]);
     const weather = sent.find((message) => message.type === "weather")!;
     assert.deepEqual([weather.type, weather.id, weather.place, weather.units, weather.now.temp, weather.now.text], ["weather", undefined, { city: "San Francisco", source: "ip" }, "f", 54, "Clear"]);
     await say({ type: "weather.get", id: "w1" });
@@ -2568,7 +2568,7 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
   try {
     const { sent, say } = home({ COMPOSIO_API_KEY: "key", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
     await say({ type: "hello", device: "mac", tools: [] });
-    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "feed.find", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "eyes", "eyes.buttons", "tv"] });
+    assert.deepEqual(sent.find((message) => message.type === "features"), { type: "features", types: ["feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember", "eyes", "eyes.buttons", "tv"] });
     await say({ type: "feed.get", id: "f1" });
     const pushed = sent.pop();
     const answered = sent.pop();
@@ -4524,6 +4524,40 @@ test("a call turned away gives its hold back while it waits, runs on what the bu
   t.mock.timers.tick(45_000);
   await kept;
   assert.deepEqual([models.length, held, settled], [sent, 0, 4]);
+});
+
+test("a model call names the work it is for, and hears how much of the owner's monthly cap is used, even when refused", async () => {
+  const works: (string | null)[] = [], months: number[][] = [];
+  let status = 429;
+  const month = { "x-remy-month-percent": "101", "x-remy-month-limit": "5000" };
+  const KEYS = { fetch: async (request: Request) => {
+    works.push(request.headers.get("x-remy-work"));
+    return status === 200 ? Response.json({ id: "r1", object: "response", status: "completed", output: [], usage: { input_tokens: 1, output_tokens: 1 } }, { headers: month })
+      : Response.json({ error: { code: "owner_monthly_limit", message: "no" } }, { status, headers: { "retry-after": "1000", ...month } });
+  } };
+  const client = (work?: string) => keysClient({ KEYS: KEYS as any, KEYS_URL: "https://keys", KEYS_TOKEN: "t" }, "t", undefined, undefined, undefined, undefined, { work, month: (percent, limit) => { months.push([percent, limit]); } });
+  const ask = { model: "gpt-6.2-sol", input: "hi" };
+  assert.equal(limitReply(await client("w1").responses.create(ask).catch((error) => error)), "Remy has reached the spending limit you set for this month. It resets on the 1st.");
+  status = 200;
+  await client("w1").responses.create(ask);
+  const own = client();
+  await own.responses.create(ask);
+  await own.responses.create(ask);
+  await client().responses.create(ask);
+  assert.deepEqual([works[0], works[1]], ["w1", "w1"]);
+  assert.equal(works[2], works[3], "a client is one piece of work");
+  assert.equal(new Set(works).size, 3);
+  assert.deepEqual(months, Array(5).fill([101, 5000]));
+});
+
+test("his windows hear how much of his spending limit is used once it is nearly used up", () => {
+  const { instance, sent, connect } = home() as any;
+  const other = connect();
+  const at = new Date("2026-12-20T10:00:00Z");
+  instance.spendingSeen(79, 5000, at);
+  instance.spendingSeen(80, 5000, at);
+  const told = [{ type: "usage.notice", spending: { percent: 80, limit: 5000 }, resets_at: Date.UTC(2027, 0, 1) }];
+  assert.deepEqual([sent, other.sent], [told, told]);
 });
 
 test("JARA-139-07: calls that find a home's allowance empty at once share one take from the Directory", async () => {

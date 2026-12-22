@@ -28,6 +28,7 @@ import asyncio
 import errno
 import json
 import logging
+import os
 import random
 import re
 import ssl
@@ -177,7 +178,10 @@ class Node:
         self.on_brain: Callable[[dict[str, Any]], None] | None = None
 
     def hello(self) -> dict[str, Any]:
-        return {"type": "hello", "device": {"kind": "windows", "name": self.name, "remote": True}, "tools": TOOLS,
+        # What a runner on this PC goes by too (runner/pc/setup.ps1), so Remy can show the two as one.
+        computer = os.environ.get("COMPUTERNAME")
+        return {"type": "hello", "device": {"kind": "windows", "name": self.name, "remote": True,
+                                            **({"computer": computer} if computer else {})}, "tools": TOOLS,
                 "time_zone": self.time_zone, "runs": True}
 
     def _set_state(self, state: str, detail: str = "") -> None:

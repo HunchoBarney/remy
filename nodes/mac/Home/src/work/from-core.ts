@@ -13,7 +13,7 @@ export const coreState = Object.fromEntries(Object.entries(states).map(([core, s
 export const corePriority: IssuePriority[] = ["none", "low", "medium", "high", "urgent"]
 export const active = (run: Run) => run.state === "queued" || run.state === "running" || run.state === "needs_you"
 
-export const project = (p: CoreProject): Project => ({ id: p.id, name: p.name, key: p.prefix, repo: p.repos[0]?.repo, path: p.folders[0]?.name, branch: p.repos[0]?.default_branch ?? "main" })
+export const project = (p: CoreProject): Project => ({ id: p.id, name: p.name, key: p.prefix, repo: p.repos[0]?.repo, path: p.folders[0]?.name, folders: p.folders, branch: p.repos[0]?.default_branch ?? "main" })
 
 export function agent(a: CoreAgent, from: Lookup): Agent {
   const kind = kindOf(a)
@@ -40,7 +40,7 @@ export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<
   return {
     id: t.id, title: t.title, agent: t.agent, at: t.last_at, state: t.state === "idle" ? undefined : t.state, step: step && stepTitle(step, "started"), started_at: going ? run.started_at ?? run.created_at : undefined,
     parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made), added: diff?.added, removed: diff?.removed,
-    runner: runner?.kind === "brain" ? undefined : runner?.name, ...(unread && { unread }),
+    ...(runner && runner.kind !== "brain" && { runner: runner.name, runner_id: runner.id }), ...(unread && { unread }),
   }
 }
 
