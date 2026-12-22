@@ -413,6 +413,17 @@ test("people behind a full page of newer automated mail are found with one more 
   assert.deepEqual([onPage.searches, onPage.single, onPage.titles.length], [0, 20, 19]);
 });
 
+test("a question only the scan found still shows after he teaches that its sender doesn't need him, and what she only told him goes", async (t) => {
+  const note = (id: string, subject: string, text: string, ago: number) => mail(id, "Priya Shah <priya@studio.test>", subject, text, ago);
+  const long = "The printers sent over the last proofs this morning and they look right to me, with the blue a little deeper than before and the spine text moved up as we said last week. ";
+  const { rows, list, say, settle } = await scanned(t, [{ app: "gmail", id: "ca_mail", mail: [note("one", "Mural 1", "The mural is done.", 60_000), note("two", "Mural 2", "The paint is dry.", 120_000),
+    ...behind(70, note("asks", "Proofs", long + "Can you confirm the date?", 4 * DAY), note("told", "Delivery", "The boxes are here.", 4 * DAY + HOUR))] }]);
+  const matters = (all: any[]) => ["Proofs", "Delivery"].map((title) => all.find((row) => row.title === title)?.matters);
+  assert.deepEqual(matters(rows), [true, true]);
+  for (const title of ["Mural 1", "Mural 2"]) { await say({ type: "feed.act", id: "teach", item: rows.find((row: any) => row.title === title).id, action: "teach", needs: false }); await settle(); }
+  assert.deepEqual(matters(await list()), [true, false]);
+});
+
 test("someone he writes to whose question Gmail filed under Promotions is still listed and can be answered, and a stranger's isn't", async (t) => {
   const promoted = (id: string, from: string, subject: string) => mail(id, from, subject, "Can you confirm the start date by Friday?", 4 * DAY, ["INBOX", "CATEGORY_PROMOTIONS"]);
   const { rows, open } = await scanned(t, [{ app: "gmail", id: "ca_mail", mail: behind(70, promoted("known", "Priya Shah <priya@studio.test>", "Contract question"), promoted("stranger", "Kit Lane <kit@lane.test>", "Kitchen question"),

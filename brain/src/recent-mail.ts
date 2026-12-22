@@ -47,6 +47,10 @@ export function gist(value: unknown, max = 160): string {
 
 interface Read { id: string; thread: string; from?: FeedItem["from"]; to: string[]; subject: string; text: string; cut?: true; clipped?: boolean; at: number; sent: boolean; unread: boolean; url?: string; labels?: string[]; headers?: Map<string, string> }
 
+/** What a row says about an email a person wrote, whichever read found it. */
+const fromPerson = (mail: TriageMail, clipped = false): Pick<RecentMail, "can_reply" | "asks" | "clipped"> => !personLike(mail) ? {}
+  : { can_reply: true, ...(ASK.test(ownMail(mail.text)) ? { asks: true } : {}), ...(clipped ? { clipped: true } : {}) };
+
 type Sent = Record<string, number>;
 /** The later time for each conversation, for 30 days after it. */
 const recentSent = (now: number, ...times: (Sent | undefined)[]): Sent => {
@@ -75,7 +79,7 @@ function conversations(messages: Read[], now: number, wrote: Sent = {}): Pick<Pa
     const first = triage(mail);
     return { id: last.id, kind: "reply", from: last.from, title: line(last.subject, 200) ?? "(no subject)", snippet: gist(last.text) || undefined, at: last.at,
       ...(last.url ? { url: last.url } : {}), first, ...(first.sure ? {} : { text: mailBody(last.text).slice(0, 1200), ...(last.cut ? { cut: true as const } : {}), ...(written ? { known: true as const } : {}), ...(last.labels ? { labels: last.labels } : {}) }),
-      ...(personLike(mail) ? { can_reply: true as const, ...(ASK.test(ownMail(last.text)) ? { asks: true as const } : {}), ...(last.clipped ? { clipped: true as const } : {}) } : {}), ...(last.unread ? { unread: true as const } : {}), ...(answered ? { answered: true as const } : {}), ref: { message: last.id, thread: last.thread } };
+      ...fromPerson(mail, last.clipped), ...(last.unread ? { unread: true as const } : {}), ...(answered ? { answered: true as const } : {}), ref: { message: last.id, thread: last.thread } };
   });
   return { rows, sent };
 }
@@ -197,7 +201,7 @@ export class RecentMails {
       const answered = (value?.sent?.[mail.thread] ?? 0) >= mail.at;
       const first = scannedTriage(mail, answered);
       if (!first.matters && !answered) return [];
-      return [{ id: mail.id, app, connection_key, kind: "reply", from: mail.from, title: mail.subject, snippet: gist(text) || undefined, at: mail.at, mail_kind: first.kind, matters: first.matters, first, ...(answered ? { answered: true as const } : {}), ...(personLike(mail) ? { can_reply: true as const } : {}),
+      return [{ id: mail.id, app, connection_key, kind: "reply", from: mail.from, title: mail.subject, snippet: gist(text) || undefined, at: mail.at, mail_kind: first.kind, matters: first.matters, first, ...(answered ? { answered: true as const } : {}), ...fromPerson({ ...mail, text }, !mail.body && text.length >= CLIPPED),
         ...(first.sure ? {} : { text: text.slice(0, 1200), ...(app === "gmail" && !mail.body ? { cut: true as const } : {}), ...(mail.known ? { known: true as const } : {}), ...(mail.labels ? { labels: mail.labels } : {}) }), ...(mail.labels?.includes("UNREAD") ? { unread: true as const } : {}),
         ...(source.multi ? {} : { url: mail.url ?? (app === "gmail" ? "https://mail.google.com/mail/u/0/#inbox/" + mail.thread : undefined) }) }];
     });
