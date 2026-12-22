@@ -22,7 +22,12 @@ export type GitHubMessage =
   | { type: "github.disconnect"; id: string; removed?: unknown; unconfirmed_id?: unknown }
   | { type: "github.token"; id: string; repository?: unknown; host?: unknown; needs?: unknown; refused?: unknown };
 /** The Mac asking: its install, and whether it's still signed in to this home. */
-export interface Asker { node: string; live(): boolean }
+export interface Asker {
+  node: string;
+  live(): boolean;
+  /** A runner's gateway: a token for Git alone, and only this much of it. It asks before every push, so one it still has is given again uncounted. */
+  git?: "read" | "write";
+}
 /** Where the browser goes next in a sign-in: on to GitHub, to the page that creates the app, or to a last word. */
 export type GitHubStep = { cookie?: string } & ({ go: string } | { create: { state: string; manifest: string } } | { say: string; more?: string; again?: string; ok?: boolean });
 
@@ -598,8 +603,10 @@ export class GitHubApp {
     this.cancelled++;
     const row = this.grant();
     await this.release(() => {
-      if (this.grant()?.ended) this.sql.exec("UPDATE github_tokens SET gone = ? WHERE gone = 0", this.now());
-      else this.sql.exec("DELETE FROM github_tokens");
+      // Ending a working sign-in ends its tokens. Without one, and for a computer that left before, each token is owed on its own.
+      const grant = this.grant();
+      if (grant && !grant.ended) this.sql.exec("DELETE FROM github_tokens WHERE gone = 0");
+      this.sql.exec("UPDATE github_tokens SET gone = ?", this.now());
       this.sql.exec("DELETE FROM github_state WHERE name = 'grant'");
       this.sql.exec("DELETE FROM github_flows");
     });
@@ -791,18 +798,24 @@ export class GitHubApp {
       return this.refuse(asker, undefined, "invalid");
     }
     const who = asker.node.slice(0, 12);
+    const ask = `${repository.toLowerCase()}|${asker.git ? `git:${asker.git}` : [...new Set(needs.map(String))].sort().join(",")}`;
+    if (message.refused === true) this.sql.exec("UPDATE github_tokens SET stale = 1 WHERE node = ? AND ask = ?", asker.node, ask);
+    const kept = () => {
+      const grant = this.grant();
+      const row = grant && !grant.ended ? this.sql.exec("SELECT id, sealed, expires FROM github_tokens WHERE node = ? AND ask = ? AND stale = 0 AND gone = 0 AND expires > ? ORDER BY expires DESC LIMIT 1", asker.node, ask, this.now() + RENEW_MS).toArray()[0] : undefined;
+      return row && this.vault.open<string>(`token:${row.id}`, String(row.sealed)).then((token) => ({ token, expires_at: new Date(Number(row.expires)).toISOString(), login: grant!.login }));
+    };
+    const again = asker.git && kept();
+    if (again) return again;
     const used = this.sql.exec("SELECT COUNT(*) AS asks, SUM(outcome = 'minted') AS minted, MIN(at) AS first FROM github_audit WHERE who = ? AND what = 'token' AND outcome != 'rate_limited' AND at > ?", who, this.now() - HOUR).toArray()[0];
     const retry_after = Math.max(1, Math.ceil((Number(used.first ?? this.now() - HOUR + MINUTE) + HOUR - this.now()) / 1000));
     const going = [...this.minting.keys()].filter((key) => key.startsWith(`${asker.node}|`)).length;
     if (Number(used.asks) + going >= TOKEN_LIMITS.asks) return this.refuse(asker, repository, "rate_limited", { retry_after });
-    const ask = `${repository.toLowerCase()}|${[...new Set(needs.map(String))].sort().join(",")}`;
-    if (message.refused === true) this.sql.exec("UPDATE github_tokens SET stale = 1 WHERE node = ? AND ask = ?", asker.node, ask);
-    const grant = this.grant();
-    const kept = grant && !grant.ended ? this.sql.exec("SELECT id, sealed, expires FROM github_tokens WHERE node = ? AND ask = ? AND stale = 0 AND gone = 0 AND expires > ? ORDER BY expires DESC LIMIT 1", asker.node, ask, this.now() + RENEW_MS).toArray()[0] : undefined;
-    if (kept) {
-      const token = await this.vault.open<string>(`token:${kept.id}`, String(kept.sealed));
+    const reused = kept();
+    if (reused) {
+      const reply = await reused;
       this.note(who, "token", repository, "reused");
-      return { token, expires_at: new Date(Number(kept.expires)).toISOString(), login: grant!.login };
+      return reply;
     }
     const flight = `${asker.node}|${ask}`;
     const joined = this.minting.get(flight);
@@ -829,8 +842,8 @@ export class GitHubApp {
     if (state !== "connected") return this.refuse(asker, repository, state, { detail });
     const found = await this.repository(repository);
     if ("error" in found) return this.refuse(asker, repository, found.error);
-    const wanted = { ...CODING_PERMISSIONS, ...Object.assign({}, ...needs.map((need) => NEEDS[need])) } as Permissions;
-    const required: Permissions = { contents: "write", pull_requests: "write", ...Object.assign({}, ...needs.map((need) => NEEDS[need])) };
+    const wanted = asker.git ? { metadata: "read", contents: asker.git } : { ...CODING_PERMISSIONS, ...Object.assign({}, ...needs.map((need) => NEEDS[need])) } as Permissions;
+    const required: Permissions = asker.git ? { contents: asker.git } : { contents: "write", pull_requests: "write", ...Object.assign({}, ...needs.map((need) => NEEDS[need])) };
     if (Object.entries(required).some(([name, level]) => !covers(found.permissions[name], level))) return this.refuse(asker, repository, "needs_permission");
     const permissions = Object.fromEntries(Object.entries(wanted).flatMap(([name, level]) => covers(found.permissions[name], level) ? [[name, level]] : found.permissions[name] ? [[name, "read"]] : []));
     const app = await this.credentials();
