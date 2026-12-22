@@ -429,6 +429,16 @@ describe("Code workspace", () => {
     expect(v.send).toHaveBeenLastCalledWith({ type: "disconnect" })
   })
 
+  it("says a finished task could only read while Code can't make changes, and why Edit is off", async () => {
+    const v = mount({ modes: ["ask"], folders: [{ ...store, mode: "ask" }] })
+    await v.click("Cart, Completed")
+    expect(v.el.textContent).toContain("Codex could only read this project, so it changed no files. Code can’t make changes yet.")
+    await v.click("Folder permissions")
+    expect(document.body.textContent).toContain("Not available yet. For now Codex can read your project and answer.")
+    act(() => v.push({ modes: ["ask", "edit"] }))
+    expect(v.el.textContent).not.toContain("could only read")
+  })
+
   it("lets a sign-in abandoned in the browser start again at once, or be cleared with Refresh", async () => {
     const v = mount({ codex: "signedOut" })
     await v.click("Engine")

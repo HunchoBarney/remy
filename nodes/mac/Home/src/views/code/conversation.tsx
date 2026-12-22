@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { ArrowDown, ChevronRight, CircleAlert, CircleStop, Clock3, RefreshCw, Terminal } from "lucide-react"
+import { ArrowDown, ChevronRight, CircleAlert, CircleStop, Clock3, Eye, RefreshCw, Terminal } from "lucide-react"
 import type { CodeClient, CodeStep, CodeThread } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
@@ -16,6 +16,7 @@ export function TaskStatus({ state, compact }: { state: TaskState; compact?: boo
       {tone === "failed" ? <CircleAlert className="size-3.5 shrink-0 text-destructive" /> :
         tone === "stopped" ? <CircleStop className="size-3.5 shrink-0" /> :
         tone === "queued" ? <Clock3 className="size-3.5 shrink-0" /> :
+        tone === "read" ? <Eye className="size-3.5 shrink-0" /> :
         <StatusDot color={tone === "needsYou" ? "yellow" : tone === "done" ? "green" : "indigo"} />}
       <span className={compact ? "sr-only" : "truncate"}>{label}{why && ` · ${why}`}</span>
     </span>
@@ -158,6 +159,7 @@ export function Conversation({ client, threadId, openThread }: {
   const steps = thread?.steps
   const blocks = useBlocks(steps ?? [])
   const first = steps?.[0]
+  const read = !!thread && taskState(thread).tone === "read"
   const top = useRef<{ first?: CodeStep; from: number; height: number }>({ from, height: 0 })
   if (from > blocks.length) setFrom(Math.max(0, blocks.length - SHOWN))
   else if (blocks.length - from > SHOWN * 2 && following.current) setFrom(blocks.length - SHOWN)
@@ -170,7 +172,7 @@ export function Conversation({ client, threadId, openThread }: {
     else if (following.current) node.scrollTop = node.scrollHeight
     else setBelow(true)
     top.current = { first, from, height: node.scrollHeight }
-  }, [steps, first, from])
+  }, [steps, first, from, read])
 
   if (!thread) return <p role="status" className="flex-1 px-1 pt-2 text-muted-foreground">This task isn’t on this Mac.</p>
   const active = isActive(thread)
@@ -207,6 +209,8 @@ export function Conversation({ client, threadId, openThread }: {
         {!!thread.setup?.length && (active || thread.setup.some(s => s.status === "failed")) && <Preparing setup={thread.setup} />}
         {openThread && <Children client={client} threadId={threadId} openThread={openThread} />}
         {thread.status === "running" && <TextShimmer className="text-small">Working…</TextShimmer>}
+        {read && <p className="my-3 text-small text-muted-foreground">
+          Codex could only read this time, so it changed no files.{!thread.parentId && " To have it make changes, start a new task and choose Edit & run local checks."}</p>}
         {thread.error && <p role="alert" className="wrap-anywhere text-destructive">{thread.error}</p>}
         {error && <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-destructive">
           <span className="wrap-anywhere">{error}</span>
