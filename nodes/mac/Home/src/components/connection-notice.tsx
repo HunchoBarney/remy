@@ -180,14 +180,20 @@ export function AppConnections({ others = false }: { others?: boolean }) {
   )
 }
 
-export function BrokenApps() {
+/** The apps that stopped and that he hasn't hidden, once this is known to be current. */
+export function useStopped(): Stopped[] {
   const { apps, connection, hiddenNotices, stale, errors } = useRemyState()
-  if (connection !== "online" || stale.apps !== undefined || errors["load-apps"]) return null
-  const broken = stoppedConnections(apps, hiddenNotices)
+  return connection !== "online" || stale.apps !== undefined || errors["load-apps"] ? [] : stoppedConnections(apps, hiddenNotices)
+}
+
+export const StoppedRows = ({ rows }: { rows: Stopped[] }) => rows.map((row) => <ConnectionRow key={row.id} row={row} notice />)
+
+export function BrokenApps() {
+  const broken = useStopped()
   if (!broken.length) return null
   return (
     <section aria-label="Apps that stopped working" role="status" className="mx-5 mb-2 max-h-[28vh] divide-y overflow-y-auto rounded-xl bg-muted text-[12.5px]">
-      {broken.map((row) => <ConnectionRow key={row.id} row={row} notice />)}
+      <StoppedRows rows={broken} />
     </section>
   )
 }

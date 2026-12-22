@@ -59,6 +59,10 @@ final class Voice {
     /// Off for the app's talk button (`AppVoice`): no wake engine runs, and the microphone closes with the conversation.
     var wakes = true
     var instructions: String = Voice.instructions
+    /// Talking in the app window: nobody speaking closes the conversation, also while Remy works.
+    var inApp = false
+    /// The latest conversation was opened by a press, so his words are for Remy and keep it open.
+    private var pressed = false
     /// His words and Live's as they're transcribed, and each time Live hands words over as a request.
     var onHeard: ((_ delta: LiveTranscriptDelta, _ taken: Bool) -> Void)?
     var onSpoke: ((LiveTranscriptDelta) -> Void)?
@@ -138,6 +142,8 @@ final class Voice {
     /// Prepared on the listener's hit, not yet created: the checker hasn't
     /// confirmed the wake, and an unconfirmed wake must not bill.
     private var awaitingConfirm = false
+    /// The first try to connect failed and a second is about to start. No session is open, but he is still being heard.
+    private var reopening = false
     /// `start` has been called on the session.
     private var starting = false
     /// Connected in Standby but not hearing the room: only the wake word listens.
@@ -171,6 +177,9 @@ final class Voice {
     private var wakeFailed = false
     /// A failure is showing, cleared once the microphone runs and the wake engine is loaded.
     private var faulted = false
+    /// The wake word would be heard now: nothing failed, and the detector runs again after a talk.
+    var hearsWake: Bool { !faulted && wakeWord.isListening }
+    var onHearsWake: (() -> Void)?
     private static let recoverEvery: TimeInterval = 30
     /// The current speech turn and pending delegations, written as `turn` rows.
     private var turns = TurnLog()
@@ -221,7 +230,7 @@ final class Voice {
                     }
                     continue
                 }
-                guard self.session == nil else { continue }
+                guard self.session == nil, !self.reopening else { continue }
                 if let problem = self.health.withLock({ $0.problem(at: now) }) {
                     self.recoverMicrophone(problem.rawValue, silence: problem == .digitalSilence)
                 } else if self.wakeFailed || now - self.wakeWord.spottedAt > Self.wakeStalledFor {
@@ -308,6 +317,7 @@ final class Voice {
         record(turns.end())
         let closing = session
         session = nil
+        reopening = false
         closing?.silence()
         Task { _ = await closing?.close() }
     }
@@ -397,6 +407,12 @@ final class Voice {
     /// conversation already open keeps going.
     func listenNow() -> Bool {
         guard armed else { return false }
+        if micFailed {
+            do { try microphone.start() } catch { return false }
+            micFailed = false
+            faulted = wakeFailed
+            health.withLock { $0.restarted(at: ProcessInfo.processInfo.systemUptime) }
+        }
         if onMac == nil, session == nil || awaitingConfirm || gated {
             wake(at: ProcessInfo.processInfo.systemUptime)
         }
@@ -409,6 +425,13 @@ final class Voice {
         guard let session else { return }
         Self.log.notice("live_sleep")
         ended(closing: session)
+    }
+
+    /// `sleep`, without the last of what Live was saying.
+    func hush() {
+        guard let session else { return ended() }
+        session.silence()
+        sleep()
     }
 
     /// Where a briefing goes: its items, said on this Mac with Live asleep, or, while another request's spoken answer is still
@@ -476,6 +499,7 @@ final class Voice {
                 self.wake(at: moment, confirmed: true)
             }
         }
+        onHearsWake?()
     }
 
     /// The checker already hears "Hey Remy": in the 0.7 s before it confirms
@@ -489,9 +513,10 @@ final class Voice {
         session.prepare()
         let broker = broker
         Task { await broker.warm() }
-        guard !hearsOnMac, earlyLive.allow(at: ProcessInfo.processInfo.systemUptime) else { return }
-        Self.log.notice("live_early_start")
-        start(session)
+        if !hearsOnMac, earlyLive.allow(at: ProcessInfo.processInfo.systemUptime) {
+            Self.log.notice("live_early_start")
+            start(session)
+        }
         let generation = armLifetime.generation
         Task { [weak self, weak session] in
             do { try await Task.sleep(for: .seconds(EarlyLive.unconfirmedFor)) } catch { return }
@@ -512,7 +537,7 @@ final class Voice {
         let generation = armLifetime.generation
         Task { [weak self] in
             _ = await session.close()
-            guard let self, self.armLifetime.accepts(generation), self.session == nil else { return }
+            guard let self, self.armLifetime.accepts(generation), self.session == nil, !self.reopening else { return }
             do {
                 try self.microphone.start()
             } catch {
@@ -523,10 +548,13 @@ final class Voice {
 
     private func wake(at moment: TimeInterval, confirmed: Bool = false) {
         guard armed else { return }
+        pressed = !confirmed
         if confirmed { onConfirmedWake?() }
         Self.log.notice("wake warm=\(self.session != nil, privacy: .public)")
         wakeWord.stop()
+        wakeRevision += 1
         awaitingConfirm = false
+        reopening = false
         gated = false
         pauseHold.release()
         microphone.relay.capture(since: moment)
@@ -688,6 +716,7 @@ final class Voice {
         let session = LiveSession(transport: transport, broker: broker,
                                   config: LiveSessionConfig(instructions: instructions, idleTimeoutS: 5))
         self.session = session
+        reopening = false
         requests = VoiceRequestQueue()
         sessionReady = false
         starting = false
@@ -723,6 +752,7 @@ final class Voice {
                 self.retriedStart = true
                 let generation = self.armLifetime.generation
                 self.session = nil
+                self.reopening = true
                 Task { _ = await session.close() }
                 do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
                 guard self.armLifetime.accepts(generation), self.session == nil, self.wokeAt == woke else { return }
@@ -762,7 +792,7 @@ final class Voice {
                     return
                 }
             }
-            talkQuiet.said(delta.text, at: now)
+            talkQuiet.said(delta.text, at: now, toRemy: !wakes || pressed)
             onHeard?(delta, taken)
             onState?(.listening)
         case .outputTranscript(let delta):
@@ -821,7 +851,7 @@ final class Voice {
             logUsage(usage, closed: nil)
         case .closed(let reason, _):
             if pauseHold.holding { return dropHeld() }
-            ended(state: Self.stateAfterLiveClosed(reason, listening: !awaitingConfirm && !gated, working: !working.isEmpty, wakes: wakes))
+            ended(state: Self.stateAfterLiveClosed(reason, listening: !awaitingConfirm && !gated, working: !working.isEmpty && !inApp, wakes: wakes))
         case .started, .paused:
             break
         }
@@ -841,6 +871,7 @@ final class Voice {
                 append(to: request.id, text: "I didn't catch that. Say it again?")
                 return
             }
+            talkQuiet.asked(at: ProcessInfo.processInfo.systemUptime)
             turns.continued()
             turns.requested(request.id, at: ProcessInfo.processInfo.systemUptime)
             if supportsClarification {
@@ -870,8 +901,9 @@ final class Voice {
     /// "Hey Remy" needs no new connection, unless it heard speech that wasn't
     /// for Remy in the meantime (a TV, people talking): then it closes now.
     private func closeIfIdle() {
-        if !wakes {
-            guard armed, talkQuiet.over(at: ProcessInfo.processInfo.systemUptime, waiting: !working.isEmpty || requests.waiting) else { return }
+        if inApp {
+            guard armed, !wakes || session != nil, !awaitingConfirm,
+                  talkQuiet.over(at: ProcessInfo.processInfo.systemUptime, waiting: !working.isEmpty || requests.waiting) else { return }
             Self.log.notice("live_idle_close")
             return ended(closing: session)
         }
@@ -912,6 +944,7 @@ final class Voice {
         onMac?.cancel()
         onMac = nil
         session = nil
+        reopening = false
         sessionReady = false
         awaitingConfirm = false
         gated = false
@@ -942,14 +975,24 @@ final class Voice {
             Task { _ = await closing?.close() }
             return
         }
-        onState?(state)
         let generation = armLifetime.generation
+        onState?(state)
+        if inApp { closing?.silence() }
         Task { [weak self] in
             _ = await closing?.close()
-            guard let self, self.armLifetime.accepts(generation), self.session == nil else { return }
+            guard let self, self.armLifetime.accepts(generation) else { return }
+            guard self.session == nil, !self.reopening else {
+                // He pressed Talk meanwhile. The closed call stopped the microphone, and the new one may not run it yet.
+                guard self.inApp, !self.sessionReady else { return }
+                do { try self.microphone.start() } catch {
+                    self.ended(closing: self.session, state: .error("The microphone stopped. Try again."))
+                }
+                return
+            }
             do {
                 try self.microphone.start()
-                try self.listenForWake()
+                // A talk that ended later can have closed first, and starting again would lose what he is saying now.
+                if !self.inApp || !self.wakeWord.isListening { try self.listenForWake() }
             } catch {
                 self.microphoneFailed(error)
             }
@@ -1111,6 +1154,12 @@ final class Voice {
         nextRecovery = ProcessInfo.processInfo.systemUptime + Self.retryDelay(afterFailures: failedRestarts)
         RequestLog.shared.write("voice_restart_failed", ["attempt": failedRestarts])
         faulted = true
+        if wokeAt != nil {
+            // A connection being tried again would open unseen behind the error.
+            wokeAt = nil
+            reopening = false
+            microphone.relay.stop()
+        }
         onState?(.error(message))
     }
 

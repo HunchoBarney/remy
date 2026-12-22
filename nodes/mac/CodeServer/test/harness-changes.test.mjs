@@ -62,6 +62,53 @@ test("an edit in the same second as a commit, keeping the size, still shows", as
   assert.match((await wholeDiff(run)).text, /\+FORTY/);
 });
 
+for (const [name, options] of Object.entries({ cone: [], "sparse index": ["--sparse-index"], patterns: ["--no-cone"] })) {
+  test(`his changes outside a sparse checkout come along and are committed (${name})`, async () => {
+    for (const chosen of [false, true]) {
+      let theirs;
+      const run = await setUp((root) => {
+        const folder = plainRepo(root);
+        write(folder, { "src/move.txt": "enough text to be recognised as the same file\n", "other/b.txt": "b\n", "other/gone.txt": "bye\n", "other/stays.txt": "same\n" });
+        git(folder, "add", ".");
+        git(folder, "commit", "-qm", "more");
+        git(folder, "mv", "src/move.txt", "other/moved.txt");
+        write(folder, { "other/b.txt": "edited\n" });
+        git(folder, "rm", "-q", "other/gone.txt");
+        git(folder, "add", ".");
+        git(folder, "sparse-checkout", "set", ...options, "src");
+        write(folder, { "src/a.txt": "mine\n", "other/new.txt": "new\n" });
+        theirs = fingerprint(folder);
+        return folder;
+      }, { includeUncommitted: true });
+      assert.deepEqual(fingerprint(run.folder), theirs);
+      const wanted = [["other/b.txt", "modified"], ["other/gone.txt", "deleted"], ["other/moved.txt", "renamed"], ["other/new.txt", "added"], ["src/a.txt", "modified"]];
+      const { files } = await run.call("changes.status");
+      assert.deepEqual(files.map(({ path, status }) => [path, status]).sort(), wanted);
+      assert.equal(existsSync(join(run.path, "other/stays.txt")), false);
+      await run.call("changes.commit", { message: "All of it", ...(chosen ? { paths: files.map(({ path }) => path) } : {}) });
+      assert.deepEqual(git(run.path, "show", "--name-status", "--format=", "HEAD").split("\n").map((line) => line.split("\t").at(-1)), wanted.map(([path]) => path));
+      assert.equal(git(run.path, "show", "HEAD:other/b.txt"), "edited");
+      assert.equal(git(run.path, "status", "--porcelain"), "");
+    }
+  });
+}
+
+test("a submodule he staged at another commit comes along that way", async () => {
+  let wanted;
+  const run = await setUp(async (root) => {
+    const folder = await shapes["submodules checked out"](root);
+    const library = join(folder, "vendor/library");
+    write(library, { "README.md": "newer\n" });
+    git(library, "commit", "-qam", "newer");
+    git(folder, "add", "vendor/library");
+    wanted = git(folder, "write-tree");
+    return folder;
+  }, { includeUncommitted: true });
+  assert.equal(readFileSync(join(run.path, "vendor/library/README.md"), "utf8"), "newer\n");
+  await run.call("changes.commit", { message: "The submodule" });
+  assert.equal(git(run.path, "rev-parse", "HEAD^{tree}"), wanted);
+});
+
 test("a large diff comes whole, in parts that each fit one line", async () => {
   const run = await setUp();
   const line = `é"\\\t${"x".repeat(60)}\n`;
