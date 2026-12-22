@@ -25,6 +25,7 @@ import { GrantedApps, may, usesApps } from "./core/grants.ts";
 import { RUNNER } from "./core/runners.ts";
 import type { CoreCommand, CoreInbound, CoreOutbound, RunnerInbound } from "./core-contract.ts";
 import { type Errand as PhoneErrand, Line as PhoneCalls } from "./phone/line.ts";
+import { CallRecord, type RecordLine } from "./phone/record.ts";
 import { type PhoneEnv, phoneRoute, phoneSetup } from "./phone/routes.ts";
 import { nextStep, report as callReport } from "./phone/errand.ts";
 import { Twilio } from "./phone/twilio.ts";
@@ -889,6 +890,10 @@ export class PhoneLine extends DurableObject<Env> {
     return this.line.message(message);
   }
 
+  async look(call: string): Promise<{ call: PhoneCall; lines?: PhoneSaid[] } | undefined> {
+    return this.line.look(call);
+  }
+
   stopCalls(): Promise<{ who: string; dialed: boolean }[]> {
     return this.line.stopCalls();
   }
@@ -1444,6 +1449,7 @@ export class Home extends DurableObject<Env> {
   private readonly bots = new Bots(this.ctx.storage.sql);
   private readonly botSessions = new WeakMap<WebSocket, object>();
   private shared?: Core;
+  private callRecord?: CallRecord;
   /** Whose work the shared core does, kept so it goes on with no window open: the home, the install its model calls are billed to, and his time zone. */
   private seat?: Seat;
   private coreWakeAt = 0;
@@ -2234,6 +2240,10 @@ export class Home extends DurableObject<Env> {
 
   /** A call for his thread. `lines` comes with a finished one: its write-up joins the chat, and Remy knows it from then on. */
   async phoneCall(call: PhoneCall, lines?: PhoneSaid[]): Promise<void> {
+    if (this.hasCore()) {
+      this.core();
+      this.callRecord?.moved(call, lines);
+    }
     if (!lines || this.wiped || !call.summary || (call.kind === "you" && !call.answered_at)) return;
     const minutes = Math.max(1, Math.round((call.seconds ?? 0) / 60));
     const title = call.kind === "you" ? `Phone call, ${minutes} min` : `Called ${call.who}${call.answered_at ? `, ${minutes} min` : ""}`;
@@ -3727,13 +3737,37 @@ export class Home extends DurableObject<Env> {
 
   /** The shared threads, runs, issues and agents, whose tables are made the first time a client that negotiated them needs them. */
   private core(): Core {
-    return this.shared ??= new Core(this.ctx.storage.sql, (work) => this.ctx.storage.transactionSync(work), () => this.coreWindows(), {
+    if (this.shared) return this.shared;
+    this.shared = new Core(this.ctx.storage.sql, (work) => this.ctx.storage.transactionSync(work), () => this.coreWindows(), {
       online: () => this.ctx.getWebSockets().flatMap((ws) => this.reachable(ws) && attached(ws).runner || []),
       send: (runner, message) => {
         const ws = this.runnerSocket(runner);
         return ws !== undefined && this.pushToSocket(ws, JSON.stringify(message));
       },
     }, undefined, agentBody(this.agentHome()));
+    if (this.phoneLine()) {
+      this.callRecord = new CallRecord(this.shared, this.recordLine(), (work) => this.ctx.waitUntil(work.catch((error) => console.error(JSON.stringify({ event: "phone_record_failed", error: error instanceof Error ? error.name : "error" })))));
+      this.ctx.waitUntil(this.callRecord.catchUp().catch(() => console.warn(JSON.stringify({ event: "phone_record_late" }))));
+    }
+    return this.shared;
+  }
+
+  /** The phone line as the shared record uses it, found again for each use so it stays right after the line restarts. */
+  private recordLine(): RecordLine {
+    const send = async (message: Record<string, unknown>) => {
+      const reply = await this.phoneLine()?.message({ id: "record", ...message } as unknown as PhoneMessage) as Record<string, unknown> | undefined;
+      return reply?.type === "error" ? String(reply.error) : undefined;
+    };
+    return {
+      answer: async (call, yes, action) => {
+        const error = await send({ type: "phone.call.answer", call, yes, action, consent: yes });
+        if (error === undefined || error === "gone" || error === "not_found") return undefined;
+        return error === "busy" ? "Remy was already on another call, so it didn't make this one." : error === "changed" ? "This call's details changed, so Remy didn't make it." : "Remy couldn't make this call. Try again in a minute.";
+      },
+      reply: async (call, question, text) => { await send({ type: "phone.call.reply", call, question, text }); },
+      stop: async (call) => { await send({ type: "phone.call.stop", call }); },
+      look: async (call) => this.phoneLine()?.look(call),
+    };
   }
 
   /** Whether this home has ever used the core. Asking must not make its tables. */

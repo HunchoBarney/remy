@@ -659,6 +659,12 @@ export class Line {
     return rows.map(({ who, state }) => ({ who, dialed: OPEN.includes(state) }));
   }
 
+  /** A call as the shared record keeps it, with what was said once it's written up. */
+  look(id: string): { call: Call; lines?: Said[] } | undefined {
+    const row = this.store.get(id);
+    return row && { call: shownCall(row), ...(row.inner.told && row.summary ? { lines: this.store.lines(id) } : {}) };
+  }
+
   /** Calls his own number. `ask`: nobody asked for it now, so his settings and quiet hours decide. */
   async callHim(brief: string | undefined, asked: boolean): Promise<Call> {
     const settings = this.store.settings();
