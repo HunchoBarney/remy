@@ -11,18 +11,20 @@ import { inboxItems } from "@/lib/inbox"
 import { useRemyState } from "@/state"
 import { Chat } from "@/views/chat"
 import { TextShimmer } from "@/components/ui/text-shimmer"
-import { Home } from "@/views/home"
+import { Home, type OwnToDo } from "@/views/home"
 import { Inbox } from "@/views/inbox"
 import type { View } from "@/shell"
-import { useStore, useWork } from "@/work/store"
-import { live } from "@/work/model"
+import { useRun, useStore, useWork } from "@/work/store"
+import { closed, live, type IssueState } from "@/work/model"
+import { TASK } from "@/work/from-core"
+import { hasTime } from "@/lib/format"
 import { Ask } from "./ask"
 import { Issues, matching } from "./code/issues"
-import { agentOf, Dot, Face, Since } from "./bits"
+import { agentOf, Dot, Face, Since, useMinute } from "./bits"
 import { useNeeds } from "./calls"
 import { DidView, Done } from "./did"
 import { RequestCard } from "./request"
-import { addDevice, threadPlace, useAreaPlace, type Place, type Route } from "./route"
+import { addDevice, issuePlace, threadPlace, useAreaPlace, type Place, type Route } from "./route"
 import { Older, Side, SideGroup, SideItem, ThreadTree } from "./side"
 import { ThreadView } from "./thread"
 
@@ -137,15 +139,33 @@ function useMovable(children: ReactNode) {
   return { place: <div ref={ref} className="contents" />, portal: createPortal(children, host) }
 }
 
+/** His own to-dos due today or overdue. One he ticks off here stays, so he can take it back. */
+function useDueToDos(route: Route): OwnToDo[] {
+  const work = useWork()
+  const run = useRun()
+  const tomorrow = new Date(useMinute()).setHours(24, 0, 0, 0)
+  const [ticked, setTicked] = useState<Record<string, IssueState>>({})
+  const mine = [...matching(work.issues, "mine", undefined, true), ...work.issues.filter((i) => i.id in ticked && closed(i))]
+  return mine.filter((i) => !i.id.startsWith(TASK) && i.due !== undefined && i.due < tomorrow).map((i) => ({
+    id: i.id, title: i.title, due: i.due, due_all_day: !hasTime(i.due!), done: closed(i),
+    onPress: () => route.go(issuePlace(i)),
+    onToggle: () => {
+      if (!closed(i)) setTicked((was) => ({ ...was, [i.id]: i.state }))
+      void run({ type: "issue.update", issue: i.id, patch: { state: closed(i) ? ticked[i.id] : "done" } })
+    },
+  }))
+}
+
 function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const work = useWork()
+  const todos = useDueToDos(route)
   const { ref, wide } = useWide()
   const coming = useMovable(<Fresh parts={["suggestions"]}><ComingUp /></Fresh>)
   const { requests, waiting } = useNeeds()
   const running = work.threads.filter((t) => t.state === "running")
   return (
     <div ref={ref} data-wide={wide || undefined} className="home-wide"><div>
-      <div className="@container/view min-w-0"><Home coming={wide ? null : coming.place} done={wide ? null : <Done route={route} narrow />} preview={preview} go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
+      <div className="@container/view min-w-0"><Home todos={todos} coming={wide ? null : coming.place} done={wide ? null : <Done route={route} narrow />} preview={preview} go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
         decided={requests.length + waiting}
         decisions={requests.length ? <div className="space-y-2 pb-1">{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
         working={running.length ? running.map((t) => (

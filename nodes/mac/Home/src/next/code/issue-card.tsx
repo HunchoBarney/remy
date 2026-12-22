@@ -3,7 +3,8 @@ import { ChevronRight, Folder, Play, Plus, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { DetailCard, Group } from "@/components/detail-card"
 import { Button } from "@/components/ui/button"
-import { ago, dayLabel } from "@/lib/format"
+import { Input } from "@/components/ui/input"
+import { ago, dayLabel, dueAt, hasTime, isoDay, taskDeadline } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import type { IssueState, Thread } from "@/work/model"
 import { cantCode, closed, live } from "@/work/model"
@@ -41,6 +42,7 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
   const idle = !closed(issue) && !running
   /** A task from one of his to-do apps is changed there. */
   const own = !issue.id.startsWith(TASK)
+  const todo = own && (!issue.project || issue.assignee === "me")
   const rewrite = async (field: "title" | "body", text: string, was: string) => Boolean(await run({ type: "issue.update", issue: issue.id, patch: { [field]: text }, was: { [field]: was } }))
   const remove = () => {
     if (running) return void toast.error("Stop the work on this issue before removing it.")
@@ -66,7 +68,8 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
         <Group title="With"><Pick label="Give it to" value={issue.assignee} choices={agentChoices(work, true, issue.project)} onPick={(assignee) => set({ assignee, ...(assignee !== "me" && { state: "doing" as const }) })}><button className={field}>{issue.assignee === "me" ? "You" : agent ? <><Face agent={agent} size={18} /> {agent.name}</> : <span className="text-muted-foreground">Nobody</span>}</button></Pick></Group>
         <Group title="Priority"><Pick label="Priority" value={String(issue.priority)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}><button className={field}><Priority level={issue.priority} /> {priorities[issue.priority]}</button></Pick></Group>
         {project && <Group title="Project"><span className="flex h-7 items-center gap-2 text-body"><Folder className="size-3.5" /> {project.name}</span></Group>}
-        {issue.due && <Group title="Due"><span className="text-body">{dayLabel(issue.due, now)}</span></Group>}
+        {todo ? <Group title="Due"><DueDate key={issue.id} due={issue.due} now={now} onSave={(due) => set({ due })} /></Group>
+          : issue.due && <Group title="Due"><span className="text-body">{dayLabel(issue.due, now)}</span></Group>}
         {blockers.length > 0 && <Group title="Blocked by">{blockers.map((b) => <button key={b.id} className={field} onClick={() => route.go(issuePlace(b))}><IssueGlyph state={b.state} /> <span className="truncate">{b.title}</span></button>)}</Group>}
         {issue.labels.length > 0 && <Group title="Labels"><span className="flex flex-wrap gap-1">{issue.labels.map((l) => <span key={l} className="rounded-full border px-2 text-small text-muted-foreground">{l}</span>)}</span></Group>}
         {own && <button className={cn(field, "text-muted-foreground")} onClick={remove}><Trash2 className="size-3.5" /> Remove issue</button>}
@@ -100,6 +103,26 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
         </form>
       </section>
     </DetailCard>
+  )
+}
+
+/** His to-do's day, and a time if he gives it one. Nothing is changed until he saves. */
+function DueDate({ due, now, onSave }: { due?: number; now: number; onSave: (due: number | undefined) => void }) {
+  const [edit, setEdit] = useState<{ date: string; time: string }>()
+  const said = due === undefined ? undefined : taskDeadline(due, !hasTime(due), now)!.label
+  const open = () => setEdit(due === undefined ? { date: "", time: "" } : { date: isoDay(new Date(due)), time: hasTime(due) ? new Date(due).toTimeString().slice(0, 5) : "" })
+  if (!edit) return <button type="button" aria-label={said ? "Change due date, " + said : "Add a date"} className={cn(field, !said && "text-muted-foreground")} onClick={open}>{said ?? "Add a date"}</button>
+  const save = (next: number | undefined) => { setEdit(undefined); if (next !== due) onSave(next) }
+  return (
+    <form data-keeps-escape className="space-y-1.5" onKeyDown={(e) => { if (e.key === "Escape") setEdit(undefined) }} onSubmit={(e) => { e.preventDefault(); if (edit.date) save(dueAt(edit.date, edit.time)) }}>
+      <Input type="date" aria-label="Due date" autoFocus required min="1970-01-02" value={edit.date} onChange={(e) => setEdit({ ...edit, date: e.target.value })} />
+      <Input type="time" aria-label="Due time, optional" value={edit.time} onChange={(e) => setEdit({ ...edit, time: e.target.value })} />
+      <span className="flex flex-wrap gap-1.5">
+        <Button type="submit" size="xs" className="rounded-full px-3">Save</Button>
+        {due !== undefined && <Button type="button" size="xs" variant="ghost" className="rounded-full px-3" onClick={() => save(undefined)}>Remove date</Button>}
+        <Button type="button" size="xs" variant="ghost" className="rounded-full px-3" onClick={() => setEdit(undefined)}>Cancel</Button>
+      </span>
+    </form>
   )
 }
 
