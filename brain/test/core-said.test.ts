@@ -654,7 +654,8 @@ test("under receipts, what became of a stop comes before the receipt that ends i
   it.core.runners.gone(runner);
   ws.sent.length = 0;
   await send({ type: "request.stop", request: id });
-  const [reply, receipt] = ws.sent.filter((message: any) => message.type === "reply" || message.type === "request.receipt");
+  const [named, reply, receipt] = ws.sent.filter((message: any) => message.type === "reply" || message.type === "request.receipt");
+  assert.deepEqual([named.state, named.run], ["accepted", reply.id], "a Mac that missed it learns whose reply this is");
   assert.match(reply.text, /hasn't said that it has/);
   assert.equal(receipt.type, "request.receipt");
 
@@ -679,4 +680,81 @@ test("two installs that use the same id don't share a conversation", async (t) =
   await it.home.webSocketMessage(ws, JSON.stringify(spoken("mac-same", "Theirs")));
   await it.until(() => ws.sent.some((message: any) => message.type === "reply"), "the answer");
   assert.equal(threads().length, 2);
+});
+
+test("a correction said before the card appears replaces it, and he is told only of the one that waits", async (t) => {
+  let release = (_: Item) => {};
+  const { it, looks, speak } = await talking(t, (ask) => {
+    if (last(ask.input) === "Email Ada") return new Promise<Item>((resolve) => { release = resolve; });
+    return last(ask.input) === "Actually, email Bea" ? email("bea@example.com") : say("Waiting.");
+  });
+  await looks(null);
+  const first = speak("Email Ada");
+  await it.until(() => it.asks.length, "the work to start");
+  const second = speak("Actually, email Bea");
+  await it.until(() => it.core.store.ordersFor(it.list("run")[0].id).length, "his correction");
+  release(email("ada@example.com"));
+  for (const reply of [await first, await second]) assert.match(reply.text, /needs your tap first: Send an email to bea@example\.com/);
+  assert.deepEqual(it.list("request").map(({ state, title }) => [state, title.includes("bea")]).sort(), [["canceled", false], ["open", true]]);
+  assert.match(it.asks.find((ask) => last(ask.input) === "Actually, email Bea")!.all, /He said this out loud/);
+});
+
+test("stop everything ends what waits its turn for good, and sent again it ends nothing newer that waits", async (t) => {
+  const { it, send, looks, speak } = await talking(t, () => say("Done."));
+  await looks(null);
+  const stop = { type: "request", id: "typed-all", text: "Stop everything", via: "typed", card: null };
+  const first = await held(it, () => speak("Plan travel", "mac-early"));
+  void send(stop);
+  first.go();
+  for (const reply of [await first.reply, await speak("Plan travel", "mac-early")]) assert.equal(reply.text, "Okay, I stopped.");
+  assert.equal(it.list("run").length, 0);
+  const second = await held(it, () => speak("Plan dinner"));
+  void send(stop);
+  second.go();
+  await second.reply;
+  assert.equal(it.list("run").length, 1);
+});
+
+test("what waits its turn doesn't start once its install signed out, and one that isn't let in doesn't let the next go first", async (t) => {
+  const { it, looks, send } = await talking(t, never);
+  await looks(null);
+  const { node } = (it.home.ctx.getWebSockets()[0]).deserializeAttachment();
+  const seat = it.home.takeSeat.bind(it.home);
+  let go = () => {};
+  const hold = () => { it.home.takeSeat = () => new Promise<void>((resolve) => { go = resolve; it.home.takeSeat = seat; }); };
+  hold();
+  void send(spoken("mac-gone-1", "Plan travel"));
+  void send(spoken("mac-gone-2", "To Rome"));
+  await settled();
+  it.home.endWork(node);
+  go();
+  await settled();
+  assert.equal(it.list("run").length, 0);
+
+  const again = await talking(t, never);
+  const thread = (await again.it.change({ op: "thread.create" })).made;
+  await again.looks(thread);
+  const slow = await held(again.it, () => again.speak("Plan travel"));
+  const allow = again.it.home.allow;
+  again.it.home.allow = async () => false;
+  await again.send(spoken("mac-refused", "To Rome"));
+  again.it.home.allow = allow;
+  const stop = again.speak("Stop");
+  await settled();
+  slow.go();
+  assert.match((await stop).text, /^Stopped/);
+  assert.deepEqual(again.it.list("run").map((run) => run.state), ["stopped"]);
+});
+
+test("work on a computer that was taken away while it was stopping isn't called finished", async (t) => {
+  const { it, looks, speak } = await talking(t, never);
+  const mac = new RunnerStandIn();
+  const runner = await it.mac(mac);
+  await looks((await it.change({ op: "thread.create", runner, text: "Fix the test" })).made);
+  await it.until(() => mac.started.length, "the Mac to start");
+  it.core.runners.gone(runner);
+  const stop = speak("Stop");
+  await it.until(() => it.list("run")[0].stopping, "the stop");
+  it.core.runners.removed(runner);
+  assert.match((await stop).text, /can't say that “Fix the test” stopped\. .*removed before/);
 });

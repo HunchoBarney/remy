@@ -25,7 +25,7 @@ import { Accounts } from "./accounts.ts";
 import { body as agentBody, type Home as AgentHome } from "./core/body.ts";
 import { Core, CORE, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
-import { type Heard, said, takes, type Talk, watches } from "./core/said.ts";
+import { drops, type Heard, said, stopsOnce, takes, type Talk, watches } from "./core/said.ts";
 import { RUNNER } from "./core/runners.ts";
 import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, Runner as CoreRunner, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
 import { GATED, type RunnerGate, type RunnerHome } from "./runner-gate.ts";
@@ -165,7 +165,7 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv, PhoneEnv, GitH
   RUN_LIMITS?: string;
   /** "on" offers Home the Mail view (src/mail-desk.ts); unset, nothing about it shows or answers. */
   MAIL_VIEW?: string;
-  /** "on" serves the shared threads, runs, issues and agents (src/core/, docs/core-protocol.md) to clients that ask for `core.v1`; unset is off. */
+  /** "on" serves the shared threads, runs, issues and agents (src/core/, docs/core-protocol.md) to clients that ask for `core.v1`, "owner" in the owner's home alone; unset is off. */
   CORE?: string;
   /** "on", with CORE, lets a computer that only runs work join a home (src/runner-gate.ts); unset is off. */
   RUNNERS?: string;
@@ -775,7 +775,7 @@ function pcSetup(env: Env): { command: string; script: string } | undefined {
   if (protocol !== "https:" && protocol !== "http:") return undefined;
   return { command: `irm ${origin}/pc | iex`, script: `& {\n  $was = $env:REMY_BRAIN\n  try {\n    $env:REMY_BRAIN = '${origin}'\n    irm https://raw.githubusercontent.com/HunchoBarney/remy/main/runner/pc/get.ps1 | iex\n  } finally { $env:REMY_BRAIN = $was }\n}\n` };
 }
-const runnerGate = (env: Env) => (env.RUNNERS === "on" && env.CORE === "on" ? everyRunner(env) : undefined);
+const runnerGate = (env: Env) => (env.RUNNERS === "on" && (env.CORE === "on" || env.CORE === "owner") ? everyRunner(env) : undefined);
 /** What a node hears when it sends faster than RATES. */
 const PASSPORT_WITHHELD = "I don't need or save passport numbers. For travel checks, share only the issuing country.";
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
@@ -2837,6 +2837,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       work.left = true;
       this.localWork.delete(work);
     }
+    for (const heard of this.hearing.values()) if (heard.waits && theirs(heard.node)) this.unhear(heard);
     for (const [key, kept] of this.unheard) if (theirs(kept.node)) this.unheard.delete(key);
   }
 
@@ -3520,7 +3521,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const run = this.requestReceipts.stopRequest(install, generation, request);
       if (run) this.cancelReceipt(run);
       // His Mac takes the receipt as the last word on it, so what became of a spoken request goes first.
-      if (run) await [...this.hearing.values()].find((heard) => heard.run === run && !heard.waits)?.told;
+      const heard = run ? [...this.hearing.values()].find((heard) => heard.run === run && !heard.waits) : undefined;
+      if (heard) {
+        ws.send(JSON.stringify({ type: "request.receipt", request, run, state: "accepted" }));
+        await heard.told;
+      }
     }
     const reserved = message.type === "request.reserve" ? this.requestReceipts.reserve(install, generation, request) : undefined;
     const status = reserved?.state === "reserved" ? reserved
@@ -3564,8 +3569,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const watch = message.type === "core.watch" && this.usesCore(ws) ? watches(message) : undefined;
     if (watch) this.talksTo(ws, watch);
     // What he said before "stop everything" and hasn't started yet doesn't start.
-    if (message.type === "request" && typeof message.text === "string" && stopsEverything(message.text) && (message.via === "typed" || message.final === true) && this.usesCore(ws)) {
-      for (const heard of this.hearing.values()) if (heard.waits) heard.abort.abort();
+    if (message.type === "request" && typeof message.text === "string" && stopsEverything(message.text) && (message.via === "typed" || message.final === true)
+        && node && !this.wiped && this.usesCore(ws) && stopsOnce(this.core(), node, String(message.id).slice(0, 80).toLowerCase())) {
+      for (const heard of this.hearing.values()) if (heard.waits) this.unhear(heard);
     }
     const ingress: RequestContext = {
       heard: message.type === "request" && message.via === "voice" && node && !this.wiped && typeof message.id === "string" && isRequestId(message.id) && typeof message.text === "string" && message.text.trim() && this.speaks(ws)
@@ -3602,8 +3608,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       return ingress.admission || ingress.withdrawal || ingress.heard ? handled.finally(() => {
         if (!ingress.started) {
           if (ingress.heard && ingress.heard.run === undefined) {
-            this.hearing.delete(ingress.heard.key);
-            ingress.heard.next();
+            const { key, turn, next } = ingress.heard;
+            this.hearing.delete(key);
+            void turn.then(next);
           }
           ingress.admission?.finish();
           ingress.withdrawal?.release?.();
@@ -3673,8 +3680,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           remyViews: device.kind === "mac" && capabilities.includes(REMY_VIEWS_CAPABILITY),
           bots: device.kind === "mac" && capabilities.includes("bots.v1"),
           partials: capabilities.includes(PARTIALS),
-          core: this.env.CORE === "on" && Boolean(before.home && before.node) && capabilities.includes(CORE),
-          runner: this.env.CORE === "on" && before.home && before.node && (device.kind === "mac" || device.kind === "windows") && capabilities.includes(RUNNER) ? `dev_${before.node.slice(0, 16)}` : undefined,
+          core: this.coreOn && Boolean(before.home && before.node) && capabilities.includes(CORE),
+          runner: this.coreOn && before.home && before.node && (device.kind === "mac" || device.kind === "windows") && capabilities.includes(RUNNER) ? `dev_${before.node.slice(0, 16)}` : undefined,
           github: device.kind === "mac" && capabilities.includes("github.v1"),
           mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
           scanProgress: device.kind === "mac" && capabilities.includes(SCAN_PROGRESS_CAPABILITY),
@@ -3722,7 +3729,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const controls = appOnly ? ["app-only.v1", ...(attached(ws).appVoice ? [APP_VOICE_CAPABILITY] : []), ...(this.appTools(attached(ws)).length ? [APP_TOOLS_CAPABILITY] : [])] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
         if (attached(ws).github && this.gitHubMac(ws)) controls.push("github.app");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(runnerGate(this.env) ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
         ws.send(JSON.stringify({ type: "quick", items: this.quick.items() }));
@@ -3825,7 +3832,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         }
         const run = typeof message.run === "string" ? this.runs.get(message.run)
           ?? (current ? [...this.runs.values()].find((going) => going.node === node && going.approvalFor === message.run) : undefined) : undefined;
-        for (const heard of this.hearing.values()) if ((message.run === undefined || message.run === heard.run || (typeof message.run === "string" && message.run.toLowerCase() === heard.said)) && (heard.conn === conn || (installWide && heard.node === node))) heard.abort.abort();
+        for (const heard of this.hearing.values()) if ((message.run === undefined || message.run === heard.run || (typeof message.run === "string" && message.run.toLowerCase() === heard.said)) && (heard.conn === conn || (installWide && heard.node === node))) this.unhear(heard);
         if (message.run !== undefined && !run) break;
         const asked = (going: Run) => going.from === conn || (installWide && going.node === node);
         for (const going of run ? [run] : [...this.runs.values()].filter((going) => asked(going) || (conn !== undefined && going.on.has(conn)))) {
@@ -4002,8 +4009,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           ingress.started = true;
           heard.run = id;
           this.hearing.set(heard.key, heard);
-          if (ingress.admission?.live() === false) heard.abort.abort();
-          this.ctx.waitUntil(heard.told = this.hears(ws, id, message.text, heard, start).finally(() => {
+          this.ctx.waitUntil(heard.told = this.hears(ws, id, message.text, heard, start, () => ingress.admission?.live() !== false).finally(() => {
             this.hearing.delete(heard.key);
             ingress.admission?.finish();
             if (work) this.finishReceiptWork(id, work);
@@ -4091,7 +4097,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       case "runner.live":
       case "runner.part": {
         const { runner, kind } = attached(ws);
-        if (!runner || this.wiped || this.env.CORE !== "on" || !this.mayApprove(ws) || !(await this.allow("runner")) || ws.readyState >= 2) break;
+        if (!runner || this.wiped || !this.coreOn || !this.mayApprove(ws) || !(await this.allow("runner")) || ws.readyState >= 2) break;
         this.core().runners.handle(runner, kind === "windows" ? "pc" : "mac", message);
         break;
       }
@@ -4183,7 +4189,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       send: (runner, message) => {
         const connection = this.gated()[runner];
         if (connection) {
-          const gate = runnerGate(this.env);
+          const gate = this.runnerGate;
           if (!gate) return false;
           this.ctx.waitUntil(gate.send(runner, message).catch(() => false).then((sent) => { if (!sent && this.gated()[runner] === connection) this.runnerLeft(runner); }));
           return true;
@@ -4228,9 +4234,18 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     };
   }
 
+  /** `CORE` is `on` for every home, or `owner` for the owner's alone. */
+  private get coreOn(): boolean {
+    const { CORE: on, HOME } = this.env;
+    return on === "on" || (on === "owner" && this.ctx.id.equals(HOME.idFromName(OWNER)));
+  }
+
+  /** Where computers that only run work for this home get in, if it has the core. */
+  private get runnerGate() { return this.coreOn ? runnerGate(this.env) : undefined; }
+
   /** Whether this home has ever used the core. Asking must not make its tables. */
   private hasCore(): boolean {
-    return this.env.CORE === "on" && !this.wiped
+    return this.coreOn && !this.wiped
       && (this.shared !== undefined || this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'core_objects'").toArray().length > 0);
   }
 
@@ -4365,6 +4380,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return heard;
   }
 
+  /** Stops one spoken request: for good when its words haven't reached the thread, else the run that took them. */
+  private unhear(heard: Hearing): void {
+    heard.abort.abort();
+    if (heard.waits && !this.wiped) drops(this.core(), heard.node, heard.said);
+  }
+
   /** Where an install's window says his words go, also for what he says before it is back after a reconnect. */
   private talksTo(ws: WebSocket, talk: { to?: Talk }): void {
     const { node, appVoice } = attached(ws);
@@ -4373,7 +4394,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** Puts what he said into its conversation, one after another as he said them, and answers so it can be read to him. */
-  private async hears(ws: WebSocket, id: string, text: string, hearing: Hearing, start: Promise<unknown>): Promise<void> {
+  private async hears(ws: WebSocket, id: string, text: string, hearing: Hearing, start: Promise<unknown>, live: () => boolean): Promise<void> {
     const started = Date.now(), { said: key, node, abort } = hearing;
     let heard: Heard | undefined;
     try {
@@ -4381,8 +4402,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       await start;
       await this.takeSeat(ws);
       if (this.wiped) return;
+      if (!live() || !this.receiptOpen(id) || !this.receiptDispatch(id)) this.unhear(hearing);
       hearing.waits = false;
-      if (!this.receiptOpen(id) || !this.receiptDispatch(id)) abort.abort();
       const answer = passportNumberInput(text) ? { state: "done", text: PASSPORT_WITHHELD } as const : said(this.core(), {
         id: key, text, node, aloud: this.aloud, stop: abort.signal, gone: () => this.wiped,
         shows: (thread) => {
@@ -4431,21 +4452,21 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** The runners connected through the gate, each with its last hello, kept so a restart still knows them. */
-  private gated(): Record<string, string> { return (runnerGate(this.env) && this.ctx.storage.kv.get<Record<string, string>>(RUNNERS_CONNECTED)) ?? {}; }
+  private gated(): Record<string, string> { return (this.runnerGate && this.ctx.storage.kv.get<Record<string, string>>(RUNNERS_CONNECTED)) ?? {}; }
 
   private runnerLeft(runner: string): void {
     const { [runner]: known, ...rest } = this.gated();
     if (known) this.ctx.storage.kv.put(RUNNERS_CONNECTED, rest);
-    if (!this.wiped && this.env.CORE === "on") this.core().runners.gone(runner);
+    if (!this.wiped && this.coreOn) this.core().runners.gone(runner);
   }
 
   async runnerAdded(runner: string, name: string, kind: CoreRunner["kind"]): Promise<void> {
-    if (this.wiped || !runnerGate(this.env)) throw new Error("runners are off");
+    if (this.wiped || !this.runnerGate) throw new Error("runners are off");
     if (this.core().runners.added(runner, name, kind)) await this.announce(`${name} was added to your home. It can now do coding work for you.`);
   }
 
   async runnerSays(runner: string, kind: CoreRunner["kind"], message: RunnerInbound): Promise<boolean> {
-    if (this.wiped || !runnerGate(this.env) || !(await this.allow("runner"))) return false;
+    if (this.wiped || !this.runnerGate || !(await this.allow("runner"))) return false;
     if (message.type === "runner.hello") this.ctx.storage.kv.put(RUNNERS_CONNECTED, { ...this.gated(), [runner]: crypto.randomUUID() });
     else if (!this.gated()[runner]) return false;
     this.core().runners.handle(runner, kind, message);
@@ -4473,7 +4494,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private async coreMessage(ws: WebSocket, message: CoreInbound): Promise<void> {
     const { core, node } = attached(ws);
     const refuse = (error: string) => ws.send(JSON.stringify({ type: "error", id: message.id, error, code: "refused" }));
-    if (!core || !node || this.wiped || this.env.CORE !== "on") return refuse("Update Remy to use this.");
+    if (!core || !node || this.wiped || !this.coreOn) return refuse("Update Remy to use this.");
     if (!this.mayApprove(ws)) {
       console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", type: message.type }));
       return refuse("device_key_required");
@@ -5621,13 +5642,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         return this.pushDevices();
       }
       case "runners.invite": {
-        const gate = runnerGate(this.env), setup = pcSetup(this.env);
+        const gate = this.runnerGate, setup = pcSetup(this.env);
         if (!gate || !setup || !home || !(await this.admitted(ws, true))) return send({ type: "error", id: message.id, error: "unavailable" });
         const invited = await gate.invite(home);
         return send({ type: "runners.invite", id: message.id, ...invited, ...("code" in invited && { command: setup.command }) });
       }
       case "runners.remove": {
-        const gate = runnerGate(this.env);
+        const gate = this.runnerGate;
         if (!gate || !home || typeof message.runner !== "string" || !message.runner.startsWith(GATED)) return send({ type: "error", id: message.id, error: "unavailable" });
         // Each step can be done again, for a removal that was cut off between them.
         await gate.remove(home, message.runner);
@@ -6181,7 +6202,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   /** Runs an approved action the home does itself rather than an app; undefined for an app's own action. */
   private local(action: AppAction, context: Local = {}): Promise<{ ok: boolean; text: string; unsure?: boolean }> | undefined {
     if (action.tool === REMY_BULK) return this.bulk(action, context);
-    if (action.tool === REMY_CORE) return Promise.resolve(this.env.CORE === "on" ? actOnCore(this.core(), this.remy(), action.arguments as unknown as CoreCommand) : { ok: false, text: "That isn't available." });
+    if (action.tool === REMY_CORE) return Promise.resolve(this.coreOn ? actOnCore(this.core(), this.remy(), action.arguments as unknown as CoreCommand) : { ok: false, text: "That isn't available." });
     if (action.tool === REMY_BULK_UNDO) return this.unbulk(action, context);
     if (action.tool === REMY_UNDO) return this.undoReceipt(String(action.arguments.receipt ?? ""), context);
     if (action.tool === REMY_UNSUBSCRIBE) return this.unsubscribe(action, context);
@@ -7147,7 +7168,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     this.endDeviceControl(ws);
     for (const run of this.runs.values()) if (run.outlives && run.node === node) this.countAlone(run);
     this.droppedSockets.add(ws);
-    if (runner && !this.wiped && this.env.CORE === "on" && !this.runnerSocket(runner)) this.core().runners.gone(runner);
+    if (runner && !this.wiped && this.coreOn && !this.runnerSocket(runner)) this.core().runners.gone(runner);
   }
 
   /** Whether what this connection asked for goes on once it closes: an iPhone's, and an app-only Mac's or PC's. A device Remy controls loses its runs instead, since their steps need the connection that asked. */
@@ -7875,7 +7896,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** Whether this window works with threads, issues and bots. */
   private usesCore(ws: WebSocket): boolean {
-    return attached(ws).core === true && this.env.CORE === "on" && this.mayApprove(ws);
+    return attached(ws).core === true && this.coreOn && this.mayApprove(ws);
   }
 
   /** Stops the work in every thread and says so; "" when there was none. */

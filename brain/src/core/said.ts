@@ -83,6 +83,20 @@ export function takes({ store, work }: Core, node: string, id: string, text: str
   return spoke.thread === undefined ? undefined : { thread: spoke.thread, first: true };
 }
 
+/** Whether this is the first time his "stop everything" arrives, so that sending it again reaches nothing newer. */
+export function stopsOnce({ store }: Core, node: string, id: string): boolean {
+  const key = `${node}:stop:${id}`;
+  if (store.answered(key)) return false;
+  store.change(() => store.keep(key, "said", true));
+  return true;
+}
+
+/** A request stopped before its words reached the thread stays stopped, also when it is sent again. */
+export function drops({ store }: Core, node: string, id: string): void {
+  const key = keyOf(node, id);
+  if (!store.answered(key)) store.change(() => store.keep(key, "said", { reply: STOPPED }));
+}
+
 /**
  * What he said out loud, put into the conversation `takes` chose as if he had typed it, and what to say back. It can
  * stop work and turn a request down, but it approves nothing.
@@ -132,7 +146,12 @@ async function ended(core: Core, runs: string[], gone: () => boolean, title?: st
   const left = () => runs.some((name) => [core.store.get("run", name), ...core.work.under(name)].some((run) => run && isActive(run)));
   await until(core, STOP_MS, () => gone() || !left() || undefined);
   if (gone()) return undefined;
-  if (!left() && !runs.some((name) => core.store.get("run", name)?.state === "stopped")) return { state: "done", text: title ? `“${title}” had already finished.` : FINISHED };
+  const now = runs.flatMap((name) => core.store.get("run", name) ?? []);
+  if (!left() && !now.some(({ state }) => state === "stopped")) {
+    const failed = now.find(({ state }) => state === "failed");
+    if (failed) return { state: "done", text: `I can't say that ${title ? `“${title}”` : "it"} stopped. ${failed.reason ?? "It ended with an error."}` };
+    return { state: "done", text: title ? `“${title}” had already finished.` : FINISHED };
+  }
   if (left()) return { state: "done", text: `I told ${title ? `“${title}”` : "it"} to stop, but it hasn't said that it has, so it may still be going.` };
   return { state: "done", text: title ? `Stopped “${title}”.` : STOPPED };
 }
@@ -205,6 +224,8 @@ function act(work: Work, { text, shows }: Asked, { thread, about, there, open: s
 function answer({ store, agents }: Core, { thread, from, old }: Extract<Did, { run: string }>, name: string): Heard | undefined {
   const run = store.get("run", name);
   if (!run) return { state: "done", text: GONE };
+  // It hasn't read everything he added yet, and that takes back what it asked before.
+  if (isActive(run) && !run.stopping && store.ordersFor(name).some(({ op }) => op === "message")) return undefined;
   const asked = store.all("request", { state: ["open"], thread }).find((request) => !old.includes(request.id) && (request.run ?? name) === name);
   if (asked) return asks(asked);
   if (run.stopping) return { state: "done", text: "It's stopping." };
