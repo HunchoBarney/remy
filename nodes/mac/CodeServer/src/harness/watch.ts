@@ -111,7 +111,7 @@ export class Watches {
           return this.ended(threadId);
         }
         // One can have failed while others still run.
-        watch.pending = pullRequest.checks.state === "pending" || pullRequest.checks.items.some(({ state }) => state === "pending");
+        watch.pending = pullRequest.checks.state === "pending" || pullRequest.checks.pending > 0;
         if (watch.pending || pullRequest.mergeable === "unknown") next = SOON_MS;
       }
     } catch (error) {

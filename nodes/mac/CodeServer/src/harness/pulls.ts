@@ -15,7 +15,7 @@ export interface PullRequest {
   readonly headCommit: string;
   readonly base: string;
   readonly mergeable: "yes" | "conflicts" | "blocked" | "unknown";
-  readonly checks: { readonly state: "none" | CheckState; readonly items: ReadonlyArray<{ readonly name: string; readonly state: CheckState; readonly url?: string }> };
+  readonly checks: { readonly state: "none" | CheckState; /** How many still run, of them all. */ readonly pending: number; readonly items: ReadonlyArray<{ readonly name: string; readonly state: CheckState; readonly url?: string }> };
   readonly review: "none" | "approved" | "changesRequested" | "pending";
   readonly unresolved: number;
   /** Moves on with anything new, such as a comment, that nothing else here shows. */
@@ -31,6 +31,12 @@ export interface Comment {
   readonly url: string;
   readonly resolved: boolean;
   readonly at: string;
+}
+
+/** A pull request by its address, which also names its repository. */
+export interface Seen {
+  readonly number: number;
+  readonly url: string;
 }
 
 type MergeMethod = "squash" | "merge" | "rebase";
@@ -57,8 +63,10 @@ interface PullNode {
   reviewRequests: { totalCount: number };
   updatedAt: string;
   reviewThreads: Threads;
-  commits: { nodes: Array<{ commit: { statusCheckRollup: { state: string; contexts: { nodes: ContextNode[] } } | null } }> };
+  commits: { nodes: Array<{ commit: { statusCheckRollup: { state: string; contexts: { nodes: ContextNode[]; checkRunCountsByState: Counts; statusContextCountsByState: Counts } } | null } }> };
 }
+
+type Counts = ReadonlyArray<{ state: string; count: number }> | null;
 
 type ContextNode =
   | { __typename: "CheckRun"; name: string; status: string; conclusion: string | null; detailsUrl: string | null }
@@ -90,7 +98,7 @@ const MAX_COMMENTS_BYTES = 768 * 1024;
 
 const PULL = `number url title state isDraft isCrossRepository headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision updatedAt
   reviewRequests { totalCount } reviewThreads(first: 100) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
-  commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename
+  commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { checkRunCountsByState { state count } statusContextCountsByState { state count } nodes { __typename
     ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } } } } } }`;
 const REPOSITORY = `query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) {
   defaultBranchRef { name } squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
@@ -108,6 +116,9 @@ const COMMENTS = `query($owner: String!, $name: String!, $number: Int!, $comment
 /** Tools keep notes for themselves in comments GitHub never shows. */
 const readable = (body: string) => body.replace(/<!--[\s\S]*?-->/g, "").trim();
 
+/** A review can have nothing to say itself, only its threads. */
+const says = ({ body }: CommentNode) => readable(body) !== "";
+
 const link = (url: string | null) => (url !== null && /^https?:\/\//.test(url) ? { url } : {});
 
 const checkOf = (node: ContextNode): PullRequest["checks"]["items"][number] => {
@@ -119,11 +130,14 @@ const checkOf = (node: ContextNode): PullRequest["checks"]["items"][number] => {
   return { name: node.name, state, ...link(node.detailsUrl) };
 };
 
+const RUNNING: ReadonlySet<string> = new Set(["IN_PROGRESS", "PENDING", "QUEUED", "WAITING", "EXPECTED"]);
+
 const REVIEW = { APPROVED: "approved", CHANGES_REQUESTED: "changesRequested", REVIEW_REQUIRED: "pending" } as const;
 
 export const pullRequestOf = (node: PullNode): PullRequest => {
   const rollup = node.commits.nodes[0]?.commit.statusCheckRollup;
   const items = (rollup?.contexts.nodes ?? []).map(checkOf);
+  const pending = [rollup?.contexts.checkRunCountsByState, rollup?.contexts.statusContextCountsByState].flatMap((counts) => counts ?? []).reduce((sum, { state, count }) => sum + (RUNNING.has(state) ? count : 0), 0);
   // GitHub's own sum also counts the checks beyond the first hundred.
   const whole: Record<string, CheckState> = { SUCCESS: "passing", PENDING: "pending", EXPECTED: "pending" };
   return {
@@ -136,7 +150,7 @@ export const pullRequestOf = (node: PullNode): PullRequest => {
     base: node.baseRefName,
     mergeable:
       node.mergeable === "CONFLICTING" ? "conflicts" : node.mergeable === "UNKNOWN" ? "unknown" : ["BLOCKED", "BEHIND", "DRAFT"].includes(node.mergeStateStatus) ? "blocked" : "yes",
-    checks: { state: rollup ? (whole[rollup.state] ?? "failing") : "none", items },
+    checks: { state: rollup ? (whole[rollup.state] ?? "failing") : "none", pending, items },
     review: node.reviewDecision ? REVIEW[node.reviewDecision] : node.reviewRequests.totalCount > 0 ? "pending" : "none",
     unresolved: node.reviewThreads.nodes.filter(({ isResolved }) => !isResolved).length,
     updatedAt: node.updatedAt,
@@ -234,6 +248,12 @@ export class GitHub {
     return { repository, pullRequest: node && pullRequestOf(await this.whole(node)) };
   }
 
+  /** One pull request by its number, or undefined when that isn't the one at `url`: the repository can be another by now. */
+  async at({ number, url }: Seen): Promise<PullRequest | undefined> {
+    const { node } = await this.numbered(number);
+    return node?.url === url ? pullRequestOf(await this.whole(node)) : undefined;
+  }
+
   private async numbered(number: number): Promise<{ repository: Omit<RepositoryNode, "pullRequests">; node: PullNode | undefined }> {
     const { pullRequest, ...repository } = await this.query<Omit<RepositoryNode, "pullRequests"> & { pullRequest: PullNode | null }>(BY_NUMBER, { number });
     return { repository, node: pullRequest ?? undefined };
@@ -283,7 +303,7 @@ export class GitHub {
       reviews: Page & { nodes: CommentNode[] };
       reviewThreads: Page & { nodes: Array<{ isResolved: boolean; path: string; line: number | null; comments: { nodes: CommentNode[] } }> };
     }
-    const said: CommentNode[] = [];
+    const [said, reviewed]: [CommentNode[], CommentNode[]] = [[], []];
     const threads: Conversation["reviewThreads"]["nodes"] = [];
     let before: Partial<Record<"comments" | "reviews" | "threads", string | null | undefined>> = {};
     for (let page = 0; page < MAX_PAGES; page++) {
@@ -292,11 +312,11 @@ export class GitHub {
       const { comments, reviews, reviewThreads } = pullRequest;
       // A list that has ended answers with its oldest part again.
       if (page === 0 || before.comments) said.push(...comments.nodes);
-      if (page === 0 || before.reviews) said.push(...reviews.nodes);
+      if (page === 0 || before.reviews) reviewed.push(...reviews.nodes);
       if (page === 0 || before.threads) threads.push(...reviewThreads.nodes);
       // The newest are enough of what stands alone, but an old thread can have a new reply.
-      const older = ({ pageInfo }: Page, enough = false) => (pageInfo.hasPreviousPage && !enough ? pageInfo.startCursor : undefined);
-      before = { comments: older(comments, said.length >= MAX_COMMENTS), reviews: older(reviews, said.length >= MAX_COMMENTS), threads: older(reviewThreads) };
+      const older = ({ pageInfo }: Page, have: readonly CommentNode[] = []) => (pageInfo.hasPreviousPage && have.filter(says).length < MAX_COMMENTS ? pageInfo.startCursor : undefined);
+      before = { comments: older(comments, said), reviews: older(reviews, reviewed), threads: older(reviewThreads) };
       if (!before.comments && !before.reviews && !before.threads) break;
     }
     const shown = (node: CommentNode, place: { path?: string; line?: number; resolved: boolean }): Comment => ({
@@ -308,7 +328,7 @@ export class GitHub {
       ...place,
     });
     const all = [
-      ...said.filter(({ body }) => readable(body) !== "").map((node) => shown(node, { resolved: false })),
+      ...[...said, ...reviewed].filter(says).map((node) => shown(node, { resolved: false })),
       ...threads.flatMap(({ isResolved, path, line, comments }) =>
         comments.nodes.map((node) => shown(node, { path, ...(line === null ? {} : { line }), resolved: isResolved })),
       ),
@@ -321,10 +341,10 @@ export class GitHub {
   }
 
   /** Merges only what the person said yes to: this pull request, into this branch, at this commit. */
-  async merge(branch: string, seen: { number: number; base: string; head: string }, method: MergeMethod | undefined): Promise<Record<string, unknown>> {
+  async merge(branch: string, seen: Seen & { base: string; head: string }, method: MergeMethod | undefined): Promise<Record<string, unknown>> {
     const moved = (): never => fail("stale", "The pull request has changed.", { reason: "headMoved", detail: "New commits arrived since you looked. Check them, then merge again." });
     const { repository, node } = await this.numbered(seen.number);
-    if (!node || node.isCrossRepository || node.headRefName !== branch) return refuse("noPullRequest", "This task has no such pull request.");
+    if (node?.url !== seen.url || node.isCrossRepository || node.headRefName !== branch) return refuse("noPullRequest", "This task has no such pull request.");
     const pullRequest = pullRequestOf(node);
     if (pullRequest.base !== seen.base) return fail("stale", "The pull request has changed.", { reason: "baseChanged", detail: `This pull request now goes to ${pullRequest.base}. Check it, then merge again.` });
     if (pullRequest.headCommit !== seen.head) return moved();
