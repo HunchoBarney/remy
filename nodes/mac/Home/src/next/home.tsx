@@ -26,7 +26,8 @@ export function HomeSide({ route }: { route: Route }) {
   const work = useWork()
   const place = useAreaPlace(route, "home")
   const { confirms, turns } = useRemyState()
-  const needs = work.requests.length + confirms.length
+  const { requests, waiting } = useNeeds()
+  const needs = requests.length + waiting + confirms.length
   const [query, setQuery] = useState("")
   const [finding, setFinding] = useState(false)
   const q = query.trim().toLowerCase()

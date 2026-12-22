@@ -74,6 +74,17 @@ it("shows a call's card in every conversation and in Needs you, one line on the 
   }
 })
 
+it("counts a call once in the sidebar while it needs his yes or an answer", async () => {
+  const app = await open(call())
+  await app.go({ area: "home", page: "needs" })
+  const counted = () => [...app.el.querySelectorAll("[role=navigation] button, nav button")].find((b) => b.textContent!.startsWith("Needs you"))!.textContent
+  expect(counted()).toBe("Needs you1")
+  await app.push(call({ state: "live", answered_at: AT }))
+  expect(counted()).toBe("Needs you")
+  await app.push(call({ state: "live", answered_at: AT, questions: [{ id: "q1", text: "Under what name?", expires_at: AT + 60_000 }] }))
+  expect(counted()).toBe("Needs you1")
+})
+
 it("hangs up from any page, and leaves the result to Remy's own words in the thread", async () => {
   const app = await open(call({ state: "live", answered_at: AT - 5_000 }))
   await app.go({ area: "bots" })
