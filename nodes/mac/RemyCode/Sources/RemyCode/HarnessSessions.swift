@@ -74,6 +74,8 @@ public actor HarnessSessions: CodeServing {
     private var early: [String: [HarnessEvent]] = [:]
     /// A new helper's tasks are still being read: news of a turn waits until its task is known.
     private var listing = false
+    /// A helper said what its tasks are since launch. Until then one may have messages waiting that nothing here knows of.
+    var listed = false
     var checks: [String: String] = [:]
     private var earlyChecks: [String: [HarnessEvent]] = [:]
     /// Conversations in memory, the one opened last at the end.
@@ -353,9 +355,10 @@ public actor HarnessSessions: CodeServing {
             }
         }
         guard fresh else { return }
-        let listed = Set(records.map(\.threadId))
+        listed = true
+        let there = Set(records.map(\.threadId))
         func gone(_ thread: String, in folder: String?) -> Bool {
-            guard !listed.contains(thread) else { return false }
+            guard !there.contains(thread) else { return false }
             guard all.more else { return true }
             return folder.flatMap { store.folder($0)?.projectId }.map { whole.contains($0) } ?? false
         }
@@ -363,7 +366,7 @@ public actor HarnessSessions: CodeServing {
             guard let thread = lives[id]?.thread else { settle(id, .crashed); continue }
             if gone(thread, in: position(id).map { snapshot.threads[$0].folderId }) {
                 settle(id, .crashed)
-            } else if !listed.contains(thread) {
+            } else if !there.contains(thread) {
                 // Nobody said what became of it. Its old turn means nothing to this helper, so Stop has to name the task.
                 lives[id]?.turn = nil
                 edit(id) { $0.restored = false }
@@ -371,7 +374,13 @@ public actor HarnessSessions: CodeServing {
         }
         // A task that ended before its agent began is gone at the helper. One made since this start keeps its words on screen.
         for task in store.tasks where gone(task.threadId, in: task.folderId) {
-            if let i = position(task.id), snapshot.threads[i].createdAt == nil { try? drop(task.id) }
+            guard let i = position(task.id), snapshot.threads[i].createdAt == nil else { continue }
+            // So does one with words that are only here, until he goes on or forgets it.
+            if let words = store.starts.first(where: { $0.taskId == task.id && $0.ended != nil && !$0.begins }) {
+                (snapshot.threads[i].title, snapshot.threads[i].createdAt) = (String(words.text.prefix(80)), words.at)
+            } else {
+                try? drop(task.id)
+            }
         }
         snapshot.threads.sort { ($0.createdAt ?? "") < ($1.createdAt ?? "") }
     }

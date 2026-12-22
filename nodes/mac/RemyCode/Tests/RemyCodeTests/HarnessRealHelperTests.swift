@@ -825,3 +825,74 @@ func whatWaitsBehindARealTaskHeStoppedBeforeItBeganStays(_ forgets: Bool) async 
     }
     #expect(await sessions.close())
 }
+
+/// What waits behind a task that never began, when he stops everything, takes it back or forgets the task, each on a launch
+/// that hasn't asked the helper anything yet or over the ones after it.
+@Test(.enabled(if: RealHelper.prepared != nil))
+func whatWaitsBehindARealTaskGoesWhenHeSaysSoAndHisWordsStay() async throws {
+    enum Ends: CaseIterable { case everythingCutOff, everythingStopped, takenBack, forgotten }
+    let trial = try await RealTrial(["--max-running", "1"])
+    var sessions = trial.sessions
+    func reopen(_ wake: Bool = true) async throws {
+        #expect(await sessions.close())
+        sessions = try trial.real.sessions(trial.account, ["--max-running", "1"])
+        guard wake else { return }
+        try await sessions.run(["type": "wake"])
+        try await Task.sleep(for: .seconds(1))
+    }
+    for (i, ends) in Ends.allCases.enumerated() {
+        let comment: Comment = "\(ends)", text = "Willow number \(i) please.", behind = "Willow answer \(i).", taken = trial.times("Run sleep 30")
+        func send(_ text: String) async throws -> String {
+            let known = Set(await sessions.snapshot.threads.map(\.id))
+            let state = try await sessions.run(["type": "send", "folderId": trial.folder, "text": text])
+            guard let new = state.threads.first(where: { !known.contains($0.id) }) else { throw CodeError.stale }
+            return new.id
+        }
+        func shows(_ id: String, _ words: [String]) async throws {
+            let task = await sessions.snapshot.thread(id)
+            #expect(task?.status == .interrupted && task?.queue == nil, comment)
+            try await sessions.run(["type": "open", "threadId": id])
+            #expect(await sessions.snapshot.thread(id)?.steps.filter { $0.kind == .user }.map(\.text) == words, comment)
+        }
+        let blocker = try await send(runsOn)
+        try await sessions.until(seconds: 60) { $0.thread(blocker)?.status == .running }
+        try await trial.reached("Run sleep 30", taken + 1)
+        let id = try await send(text)
+        try await sessions.run(["type": "message", "threadId": id, "text": behind, "delivery": "queue"])
+        if ends == .everythingStopped || ends == .takenBack {
+            try await sessions.run(["type": "stop", "threadId": id], turnId: await sessions.snapshot.thread(id)?.turnId)
+            try await sessions.run(["type": "stop", "threadId": blocker], turnId: await sessions.snapshot.thread(blocker)?.turnId)
+        }
+        switch ends {
+        case .everythingCutOff, .everythingStopped:
+            try await reopen(false)
+            #expect(await sessions.stopAll(), comment)
+            #expect(await sessions.snapshot.thread(id)?.queue == nil, comment)
+        case .takenBack:
+            let waiting = try #require(await sessions.snapshot.thread(id)?.queue?.first)
+            try await sessions.run(["type": "unqueue", "threadId": id, "turnId": waiting.turnId])
+        case .forgotten:
+            try await reopen(false)
+            try await sessions.run(["type": "stop", "threadId": id], turnId: await sessions.snapshot.thread(id)?.turnId)
+            for command in ["removeWorkspace", "forget"] { try await sessions.run(["type": command, "threadId": id]) }
+            #expect(await sessions.snapshot.thread(id) == nil, comment)
+        }
+        if ends != .forgotten {
+            for _ in 0..<2 {
+                try await reopen()
+                try await shows(id, [text])
+            }
+            try await sessions.run(["type": "message", "threadId": id, "text": "Go on \(i).", "delivery": "steer"])
+            try await sessions.until(seconds: 60) { $0.thread(id)?.error == "This task can’t go on. Start a new one." }
+            try await reopen()
+            try await shows(id, [text])
+            for command in ["removeWorkspace", "forget"] { try await sessions.run(["type": command, "threadId": id]) }
+        }
+        for _ in 0..<2 {
+            try await reopen()
+            #expect(await sessions.snapshot.threads.allSatisfy { $0.id != id && $0.title != text && $0.title != behind }, comment)
+        }
+        #expect(trial.times(text) == 0 && trial.times(behind) == 0, comment)
+    }
+    #expect(await sessions.close())
+}

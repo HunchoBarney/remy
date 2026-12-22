@@ -455,8 +455,9 @@ extension HarnessSessions {
     /// have run already, so the helper is asked how its task stands.
     func begin(_ start: HarnessStore.Start, again: Bool = false) {
         let id = start.taskId, helper = current
+        let before = store.starts.filter { $0.taskId == id && $0.ended != nil }
         // He went on, so what never got anywhere before is over.
-        store.drop { $0.taskId == id && $0.ended != nil }
+        func wentOn() { store.drop { start in before.contains { $0.commandId == start.commandId } } }
         edit(id) {
             $0.restored = false
             $0.turnId = UUID().uuidString
@@ -481,6 +482,7 @@ extension HarnessSessions {
                 }
                 if let thread = started.threadId { bind(id, to: thread) }
                 link(turn: started.turnId, to: id)
+                wentOn()
                 if !start.begins { answered(start) }
             } catch {
                 // A turn may have begun and said so before its reply was lost.
@@ -494,6 +496,7 @@ extension HarnessSessions {
                         error = await revoke([start.commandId]) && saved(id) ? Self.moved : CodeError.unconfirmed
                     }
                     settle(id, Self.outcome(error))
+                    lives[id]?.said.insert(contentsOf: before.map { HarnessStep(kind: .user, text: $0.text, at: $0.at) }, at: 0)
                     let gone = (error as? HelperError)?.code == "stale" ? "This task can’t go on. Start a new one." : nil
                     let detail = (error as? HelperError)?.detail ?? gone ?? (error as? CodeRefusal)?.message
                         ?? (error as? CodeError == .unconfirmed ? CodeError.unconfirmed.localizedDescription : nil)
@@ -502,8 +505,9 @@ extension HarnessSessions {
                     if again, !closed, let thread = thread(id) { end(start, thread.status, thread.error) }
                     if !again, !closed { answered(start) }
                     await noticeMissingFolder(error)
-                } else if !start.begins {
-                    answered(start)
+                } else {
+                    wentOn()
+                    if !start.begins { answered(start) }
                 }
             }
             // It may be a turn that another helper took and that is over.
@@ -661,8 +665,12 @@ extension HarnessSessions {
             guard await revoke(revoked(of: id)), saved(id) else { throw CodeError.unconfirmed }
         }
         if lives[id]?.thread == nil, try !task(id).status.active {
-            try drop(id)
-            return publish()
+            // One he stopped before the first list may still be with the helper, for what waits behind it.
+            if !listed, store.starts.contains(where: { $0.taskId == id && $0.ended == .interrupted }) { _ = try await engine() }
+            if lives[id]?.thread == nil {
+                try drop(id)
+                return publish()
+            }
         }
         let thread = try helperId(id)
         guard try await takeAway(thread, { try await $0.forget(threadId: thread) }, done: true, if: { $0 == nil }) else { throw CodeError.unavailable }

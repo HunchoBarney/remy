@@ -68,7 +68,9 @@ extension HarnessSessions {
         let back = withdraw()
         // One he sent just now may not even show as a task yet.
         store.revoke { $0.ended == nil }
-        if snapshot.threads.contains(where: \.restored) { _ = try? await engine() }
+        // Before the first list only the helper knows what waits behind his tasks, and it would go on with it.
+        let known = listed || !snapshot.threads.contains { $0.readOnly != true }
+        if !known { _ = try? await engine() }
         if current != nil { await attaching?.value }
         let tasks = Set(snapshot.threads.filter(busy).map { root($0.id) })
         let pressed = tasks.compactMap { press($0, number, everything: true) }
@@ -83,7 +85,7 @@ extension HarnessSessions {
         let over = await revoke(Set(store.revoked.keys))
         for id in back { _ = await takenBack(id) }
         publish()
-        return stopped && over && saved() && !snapshot.threads.contains { busy($0) || $0.restored }
+        return stopped && over && (known || listed) && saved() && !snapshot.threads.contains { busy($0) || $0.restored }
     }
 
     /// Whether a task that was only waiting to be sent again surely never is. If not, he sees that.
