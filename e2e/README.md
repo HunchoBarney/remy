@@ -58,6 +58,8 @@ The Brain runs with the variables in `brain/wrangler.toml`, plus sign-out and th
 
 With `startRig({ core: true })` or `REMY_RIG_CORE=on` the Brain's `CORE` is on and the Mac asks for `core.v1`. `rig.mac.ask({ type: "core.get", query: { op: "open" } })` sends a message as the page would and returns the frame that answers it (`docs/core-protocol.md`).
 
+With `core`, `rig.mac.runner = new Runner(rig.mac)` (`lib/runner.mjs`) makes the Mac a device that takes coding runs, before it connects.
+
 Code options (`editing`, `slowSeconds`, `idleExitSeconds`, `folder`...) and the words that steer its fake Codex are in `code/README.md`. The first run with `code` takes a few minutes to build it; without `code` nothing of it is built or started.
 
 A request the model has no script for gets an answer that says so, so a missing script never looks like a Remy bug.
