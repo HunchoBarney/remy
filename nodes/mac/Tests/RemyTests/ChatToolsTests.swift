@@ -204,7 +204,9 @@ struct ChatToolsTests {
         tools.consent.clear()
         let (link, _) = link(tools)
         token = asked()
+        link.handle(.object(["type": .string("confirm"), "id": .string("card")]))
         link.request(id: "next", text: "What's the weather?")
+        link.handle(.object(["type": .string("confirm.cleared"), "id": .string("card"), "outcome": .string("no")]))
         tools.consent.tapped(run: "tap")
         #expect(tools.confirm("Delete “Dentist”?", step: "delete_event|a", approval: token, run: "tap") != nil)
         tools.consent.clear()
@@ -237,17 +239,20 @@ struct ChatToolsTests {
         #expect(step("a", last) != nil, "its card is gone")
     }
 
-    @Test func aSpokenRequestLeavesTheWaitingCardForATap() {
+    /// A request can wait its turn, or be answered without touching the card: only the brain knows when the card goes.
+    @Test(arguments: [false, true])
+    func aRequestLeavesTheWaitingCardForATap(_ spoken: Bool) {
+        let speech: SpeechTrust? = spoken ? .final(quiet: true, confirmation: nil) : nil
         let tools = tools()
         let (link, wire) = link(tools)
         link.offerVoice = true
         connect(link, ["app-only.v1", ChatTools.capability, AppVoice.capability])
         let token = tools.confirm("Delete “Dentist”?", step: "delete_event|a", approval: nil, run: "r")?.consentToken
         link.handle(.object(["type": .string("confirm"), "id": .string("card")]))
-        link.request(id: "yes", text: "Yes, delete it", speech: .final(quiet: true, confirmation: nil))
-        #expect(tools.confirm("Delete “Dentist”?", step: "delete_event|a", approval: token, run: "yes") != nil, "a spoken yes never approves")
-        link.request(id: "next", text: "What's the weather?", speech: .final(quiet: true, confirmation: nil))
-        #expect(wire.frames.filter { $0["via"] as? String == "voice" }.count == 2)
+        link.request(id: "yes", text: "Yes, delete it", speech: speech)
+        #expect(tools.confirm("Delete “Dentist”?", step: "delete_event|a", approval: token, run: "yes") != nil, "a yes in words never approves")
+        link.request(id: "next", text: "What's the weather?", speech: speech)
+        #expect(wire.frames.filter { $0["via"] as? String == (spoken ? "voice" : "typed") }.count == 2)
         tools.consent.tapped(run: "tap")
         #expect(tools.confirm("Delete “Dentist”?", step: "delete_event|a", approval: token, run: "tap") == nil)
     }

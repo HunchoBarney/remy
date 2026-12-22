@@ -310,8 +310,6 @@ final class BrainLink {
                 frame["via"] = "voice"
                 frame["final"] = true
             }
-            // A spoken request can't answer a card, so it leaves the question behind the card waiting too.
-            if speech == nil { chatTools?.consent.heard(text, run: id) }
             return submit(id, frame)
         }
         Self.log.notice("request id=\(id, privacy: .public)")
