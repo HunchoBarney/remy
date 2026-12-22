@@ -51,7 +51,7 @@ export interface RemyState {
   mailMore: boolean
   /** What searching Gmail for `query` found: rows in the order to show, or null until it answers. */
   mailSearch: { query: string; rows: MailRow[] | null; failed?: true } | null
-  eventSearch: { query: string; rows: FoundEvent[] | null; failed?: true } | null
+  eventSearch: { query: string; rows: FoundEvent[] | null; accounts?: string[]; failed?: true } | null
   /** Search results he has opened, so their cards stay open while the search changes. */
   foundEvents: FoundEvent[]
   /** Mail he opened from a search, kept so its card can fill in while the search moves on. */
@@ -1892,7 +1892,7 @@ export class RemyClient {
       case "calendar.found":
         if (this.pending.get(message.id) !== "event-search" || !s.eventSearch) return
         this.pending.delete(message.id)
-        return this.set({ eventSearch: { query: s.eventSearch.query, rows: message.events, ...(message.failed ? { failed: true } : {}) } })
+        return this.set({ eventSearch: { query: s.eventSearch.query, rows: message.events, accounts: message.accounts, ...(message.failed ? { failed: true } : {}) } })
       case "catchup": {
         if (message.id) this.pending.delete(message.id)
         const { type: _type, id: _id, suggestion, ...found } = message

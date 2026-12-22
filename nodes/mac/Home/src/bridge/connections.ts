@@ -12,6 +12,11 @@ export function active(app?: ConnectedApp) {
   return app.accounts?.filter(a => a.status === "connected" && !a.removal).map(a => a.key) ?? [app.account ?? ""]
 }
 
+/** The Google Calendar accounts still signed in, or null until the inventory has been read. */
+export function calendarKeys({ apps, loaded, removing }: { apps: ConnectedApp[]; loaded: { apps?: boolean }; removing: string[] }) {
+  return loaded.apps ? active(apps.find(app => app.slug === "googlecalendar")).filter(key => !removing.includes(key)) : null
+}
+
 export function added(app: ConnectedApp, before?: ConnectedApp) {
   const previous = new Set(active(before))
   return active(app).find(key => !previous.has(key))

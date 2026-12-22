@@ -187,7 +187,7 @@ export type BrainIn =
   | { type: "features"; types: string[] }
   | { type: "feed.detail"; id?: string; item: FeedItem }
   | { type: "feed.found"; id: string; items: MailRow[]; failed?: true }
-  | { type: "calendar.found"; id: string; events: FoundEvent[]; failed?: true }
+  | { type: "calendar.found"; id: string; events: FoundEvent[]; accounts?: string[]; failed?: true }
   | ({ type: "catchup"; id?: string; suggestion: string } & Catchup)
   | ({ type: "errand"; id?: string; task: string } & Errand)
   | ({ type: "suggestions.settings"; id?: string } & ProactiveSettings)

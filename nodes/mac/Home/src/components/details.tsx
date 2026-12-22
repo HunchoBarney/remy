@@ -8,6 +8,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import type { CalEvent, Errand, FeedItem, Suggestion, Task, TaskRef } from "@/bridge/types"
 import { isNative } from "@/bridge/native"
 import { feedDetailTarget } from "@/bridge/client"
+import { calendarKeys } from "@/bridge/connections"
 import { clock as timeOf, dayLabel, taskDeadline, until } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { href } from "@/lib/calendar-adapt"
@@ -484,19 +485,25 @@ function ErrandAnswer({ found, started, className }: { found: Errand; started: b
   )
 }
 
-function EventDetail({ id, container, go, open }: { id: string; go: (view: View) => void } & CardProps) {
+function EventDetail({ id, searched, container, go, open }: { id: string; searched?: { account?: string }; go: (view: View) => void } & CardProps) {
   const client = useClient()
-  const { calendar, agenda, features, stale, foundEvents } = useRemyState()
-  const searched = foundEvents.find((e) => e.id === id)
-  const full = calendar?.events.find((e) => e.id === id) ?? client.contacts.meeting(id) ?? searched
+  const state = useRemyState()
+  const { calendar, agenda, features, stale, foundEvents } = state
+  const hit = foundEvents.find((e) => e.id === id)
+  const held = calendar?.events.find((e) => e.id === id) ?? client.contacts.meeting(id)
+  // Opened from a search, what it found is what he picked: an older copy held for today or People doesn't stand in for it.
+  const full = searched ? hit ?? held : held ?? hit
   const brief = agenda.find((a) => a.id === id)
   const e: CalEvent | undefined = full ?? (brief && { id, calendar: "", title: brief.title, start: brief.at, end: brief.end ?? brief.at, place: brief.place, link: brief.link })
-  if (!e) return null
+  const keys = calendarKeys(state)
+  const left = Boolean(searched?.account && keys && !keys.includes(searched.account))
+  useEffect(() => { if (left) close() }, [left])
+  if (!e || left) return null
   const cal = (calendar?.calendars ?? []).concat(client.contacts.snapshot().calendars).find((c) => c.id === e.calendar)
-    ?? (e === searched ? { name: searched.calendar_name, color: searched.color } : undefined)
+    ?? (e === hit ? { name: hit.calendar_name, color: hit.color } : undefined)
   const virtual = Boolean(e.link)
   const attendees = e.attendees ?? []
-  const pending = e !== searched && attendees.find((p) => p.you)?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:")
+  const pending = !searched && e !== hit && attendees.find((p) => p.you)?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:")
   const rsvp = (answer: "yes" | "no" | "maybe") => client.send({ type: "event.rsvp", event: e.id, answer }, `rsvp-${e.id}`)
   return (
     <DetailCard
@@ -578,5 +585,5 @@ export function DetailHost({ container, go }: { container: HTMLElement | null; g
   if (detail.kind === "suggestion") return item ? <SuggestionDetail key={detail.id} s={item as Suggestion} container={container} open={open} go={go} /> : null
   if (detail.kind === "plan") return <PlanSheet key="plan" paused={detail.id === "paused"} container={container} open={open} />
   if (detail.kind === "task") return item ? <TaskDetail key={detail.id} task={item as Task} container={container} open={open} go={go} /> : null
-  return <EventDetail key={detail.id} id={detail.id} container={container} go={go} open={open} />
+  return <EventDetail key={detail.id} id={detail.id} searched={detail.searched} container={container} go={go} open={open} />
 }

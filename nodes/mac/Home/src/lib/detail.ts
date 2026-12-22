@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react"
 
-/** caret: open the card's draft straight into editing, with the caret at this offset. A plan card's id is "change", or "paused" when the month's budget ran out. */
-export type Detail = { kind: "feed" | "suggestion" | "task" | "event" | "plan" | "tv" | "call"; id: string; caret?: number } | null
+/** caret: open the card's draft straight into editing, with the caret at this offset. A plan card's id is "change", or "paused" when the month's budget ran out.
+ * searched: ⌘K opened this event's card, so it only reads; `account` is the connection it came from, and it leaves with it. */
+export type Detail = { kind: "feed" | "suggestion" | "task" | "event" | "plan" | "tv" | "call"; id: string; caret?: number; searched?: { account?: string } } | null
 
 let current: Detail = null
 const listeners = new Set<() => void>()
