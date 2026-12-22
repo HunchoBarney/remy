@@ -19,8 +19,9 @@ const startOf = (card: TypedCard) => card.type === "bill" || card.type === "rene
 
 /** The day as it is where the thing happens, which is what its card says too. */
 const dayOf = (at: number, now: number, timeZone?: string) => {
-  const day = (ms: number) => new Date(ms).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone })
-  return day(at) === day(now) ? "Today" : day(at) === day(now + 86_400_000) ? "Tomorrow" : day(at)
+  const date = (ms: number) => Date.parse(new Date(ms).toLocaleDateString("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }))
+  const days = Math.round((date(at) - date(now)) / 86_400_000)
+  return days === 0 ? "Today" : days === 1 ? "Tomorrow" : new Date(at).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone })
 }
 
 /** One line for a card: what it is without its date, and the detail worth knowing before opening it. */
