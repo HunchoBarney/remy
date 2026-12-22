@@ -89,7 +89,11 @@ export const snapshotUncommitted = async (git: Git, root: string, commit: string
     await git.run(root, [...ignores, "add", "--all", "--sparse", "--", ".", ...submodules.map((path) => `:(exclude,literal)${path}`)], options);
     const tree = await git.line(root, ["write-tree"], options);
     await checkCommit();
-    return tree === (await git.line(root, ["rev-parse", `${commit}^{tree}`])) ? undefined : tree;
+    if (tree === (await git.line(root, ["rev-parse", `${commit}^{tree}`]))) return undefined;
+    const changes = zeroSplit((await git.run(root, ["diff-tree", "-r", "-z", "--raw", "--no-renames", commit, tree])).text);
+    const at = changes.findIndex((record, index) => index % 2 === 0 && record.startsWith(":160000 ") !== (record.split(" ")[1] === "160000"));
+    if (at >= 0) return refuse("uncommittedSubmodule", `You added, removed or replaced ${changes[at + 1]}, a repository inside this one. Commit that, or start the task without your uncommitted changes.`);
+    return tree;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -130,11 +134,6 @@ const fillSubmodules = async (git: Git, commonDir: string, path: string, signal?
 export const applyUncommitted = async (git: Git, path: string, tree: string, commonDir: string): Promise<string | undefined> => {
   const changes = zeroSplit((await git.run(path, ["diff-tree", "-r", "-z", "--raw", "--no-renames", "HEAD", tree])).text);
   const names = (wanted: (record: string) => boolean) => new Set(changes.flatMap((record, at) => (at % 2 === 0 && wanted(record) ? [changes[at + 1]!] : [])));
-  // Git leaves a submodule's folder where it is, also when files of its own come in its place.
-  for (const name of names((record) => /^:160000 (?!160000)/.test(record))) {
-    if (!(await emptyOrClean(git, join(path, name)))) throw new Error("someone already works in a submodule");
-    rmSync(join(path, name), { recursive: true, force: true });
-  }
   await git.run(path, ["read-tree", "-m", "-u", "HEAD", tree], { timeoutMs: 300_000 });
   // Git leaves out what is outside a sparse checkout, his changes there too.
   const show = async (which: ReadonlySet<string>) => {
@@ -144,7 +143,8 @@ export const applyUncommitted = async (git: Git, path: string, tree: string, com
   };
   const hidden = await show(names(() => true));
   if (hidden.length > 0) await git.run(path, ["checkout-index", "-z", "--stdin"], { input: hidden.join("\0"), timeoutMs: 300_000 });
-  const moved = names((record) => /^:\d+ 160000 /.test(record));
+  // Nor does it look inside a submodule.
+  const moved = names((record) => record.startsWith(":160000 "));
   const missing = moved.size > 0 ? await fillSubmodules(git, commonDir, path, undefined, moved) : [];
   const old = missing.filter((name) => existsSync(join(path, name, ".git")));
   const notes = [
@@ -153,12 +153,6 @@ export const applyUncommitted = async (git: Git, path: string, tree: string, com
   ].filter((note) => note !== undefined);
   await git.run(path, ["read-tree", "--reset", "HEAD"]);
   await show(names((record) => !record.startsWith(":000000 ")));
-  // Which folders are submodules, only the index says: one more would be taken for a repository the agent cloned there.
-  const kinds = changes.flatMap((record, at) => {
-    const [from, to, , commit] = record.split(" ");
-    return at % 2 === 0 && (from === ":160000") !== (to === "160000") ? [`${to === "160000" ? to : "0"} ${commit}\t${changes[at + 1]}`] : [];
-  });
-  if (kinds.length > 0) await git.run(path, ["update-index", "--replace", "-z", "--index-info"], { input: `${kinds.join("\0")}\0` });
   await git.run(path, ["update-index", "-q", "--refresh"], { allow: [1] });
   return notes.join(" ") || undefined;
 };
@@ -274,14 +268,6 @@ const staged = async (git: Git, path: string, trees: readonly string[]): Promise
   return [...different[0]!].some((name) => different.every((names) => names.has(name)));
 };
 
-/** Whether a submodule's folder holds nothing but its own commit's files. */
-const emptyOrClean = async (git: Git, folder: string): Promise<boolean> => {
-  if (!existsSync(folder) || readdirSync(folder).length === 0) return true;
-  if (!existsSync(join(folder, ".git"))) return false;
-  await git.guard(folder);
-  return (await git.run(folder, ["ls-files", "-z", "--modified", "--others"])).text === "" && !(await staged(git, folder, ["HEAD"]));
-};
-
 /** Whether a worktree holds nothing but what was put there: the commit's files and his copied changes. */
 const untouched = async (git: Git, input: Place & { commonDir: string; commit: string; copied?: string }): Promise<boolean> => {
   const { path, commit, copied } = input;
@@ -298,7 +284,11 @@ const untouched = async (git: Git, input: Place & { commonDir: string; commit: s
   if (deleted.some((name) => fromCopy === undefined || fromCopy.gone.has(name))) return false;
   if (await staged(git, path, copied === undefined ? [commit] : [commit, copied])) return false;
   for (const name of await git.submodules(path)) {
-    if (!(await emptyOrClean(git, join(path, name)))) return false;
+    const folder = join(path, name);
+    if (!existsSync(folder) || readdirSync(folder).length === 0) continue;
+    if (!existsSync(join(folder, ".git"))) return false;
+    await git.guard(folder);
+    if ((await git.run(folder, ["ls-files", "-z", "--modified", "--others"])).text !== "" || (await staged(git, folder, ["HEAD"]))) return false;
   }
   return true;
 };

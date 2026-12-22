@@ -111,32 +111,38 @@ test("in a sparse checkout his uncommitted work comes along, and what he left ou
   assert.equal(existsSync(plan.path), false);
 });
 
-test("a staged submodule commit that isn't there is said, and what someone wrote in one he took out stays", async () => {
-  for (const change of ["missing", "removed"]) {
+test("a staged submodule commit that isn't there is said", async () => {
+  const root = scratch();
+  const folder = await shapes["submodules checked out"](root);
+  git(folder, "update-index", "--cacheinfo", `160000,${"1".repeat(40)},vendor/library`);
+  const harness = makeHarness(root);
+  const { projectId } = await harness.handle("project.open", { path: folder });
+  const { plan, threadId, stages } = await startTask(harness, projectId, { workspace: { includeUncommitted: true } });
+  assert.match(stages.at(-1)[2], /vendor\/library stayed at the last committed version/);
+  assert.equal(readFileSync(join(plan.path, "vendor/library/README.md"), "utf8"), "hello\n");
+  await harness.abandon(threadId);
+  assert.equal(existsSync(plan.path), false);
+});
+
+test("a repository inside his that he added, removed or replaced doesn't come along", async () => {
+  const removed = (folder) => git(folder, "rm", "-q", "vendor/library");
+  for (const change of [
+    (folder, root) => git(folder, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", join(root, "library"), "vendor/another"),
+    (folder) => plainRepo(folder, "vendor/another"),
+    removed,
+    (folder) => (removed(folder), write(folder, { "vendor/library/own.txt": "his\n" }), git(folder, "add", ".")),
+    (folder) => (removed(folder), write(folder, { "vendor/library": "his\n" }), git(folder, "add", ".")),
+  ]) {
     const root = scratch();
     const folder = await shapes["submodules checked out"](root);
-    if (change === "missing") git(folder, "update-index", "--cacheinfo", `160000,${"1".repeat(40)},vendor/library`);
-    else git(folder, "rm", "-q", "vendor/library");
+    change(folder, root);
+    const before = fingerprint(folder);
     const harness = makeHarness(root);
     const { projectId } = await harness.handle("project.open", { path: folder });
-    const plan = await harness.plan({ projectId, includeUncommitted: true }, "Go", undefined);
-    harness.begin(plan, { threadId: "task", turnId: "turn", prompt: "Go", commandId: undefined, mode: "readOnly", model: "m", effort: undefined });
-    const stages = [];
-    const building = harness.build(plan, new AbortController().signal, (...stage) => {
-      stages.push(stage);
-      if (change === "removed" && stage[0] === "uncommitted" && stage[1] === "running") write(plan.path, { "vendor/library/theirs.txt": "kept\n" });
-    });
-    if (change === "missing") {
-      await building;
-      assert.match(stages.at(-1)[2], /vendor\/library stayed at the last committed version/);
-      assert.equal(readFileSync(join(plan.path, "vendor/library/README.md"), "utf8"), "hello\n");
-      await harness.abandon("task");
-      assert.equal(existsSync(plan.path), false);
-    } else {
-      await assert.rejects(building);
-      await harness.abandon("task");
-      assert.equal(readFileSync(join(plan.path, "vendor/library/theirs.txt"), "utf8"), "kept\n");
-    }
+    const refused = await refusal(startTask(harness, projectId, { workspace: { includeUncommitted: true } }));
+    assert.equal(refused.reason, "uncommittedSubmodule");
+    assert.match(refused.detail, /vendor\/(library|another)/);
+    assert.deepEqual(fingerprint(folder), before);
   }
 });
 
