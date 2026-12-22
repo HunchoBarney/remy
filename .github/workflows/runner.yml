@@ -63,3 +63,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP/codex.tar.gz" -C "$RUNNER_TEMP/codex"
           echo "CODEX_DIR=$RUNNER_TEMP/codex" >> "$GITHUB_ENV"
       - run: npm test
+      - name: The sandbox image, with the real Codex inside and stand-ins outside
+        if: runner.os == 'Linux'
+        run: |
+          docker build -q -t remy-runner -f sandbox/Dockerfile --build-context codex="$CODEX_DIR" .
+          REMY_IMAGE=remy-runner node --test test/sandbox.test.ts

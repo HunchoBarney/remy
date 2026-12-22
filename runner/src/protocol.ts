@@ -37,7 +37,7 @@ export interface RunSpec {
   prompt: string;
   /** A read run may not change the repository: nothing is committed or pushed. */
   access: "read" | "write";
-  /** Prepares a fresh worktree, such as an install. */
+  /** Prepares a fresh clone, such as an install. */
   setup?: string;
   /** Run at the same time once the agent finishes. */
   checks?: Check[];
@@ -63,7 +63,7 @@ export interface Commands {
   "run.read": { params: { runId: string; what: "diff" | "log"; name?: string }; result: { text: string; truncated: boolean } };
   /** Pushes a finished run's branch again, for one whose push failed. */
   "run.push": { params: { runId: string }; result: { pushed: boolean; reason?: string } };
-  /** Deletes the worktree, logs and journal. Refused while events are unread or work is unpushed, unless `discard`. */
+  /** Deletes the clone, logs and journal. Refused while events are unread or work is unpushed, unless `discard`. */
   "run.close": { params: { runId: string; discard?: boolean }; result: { closed: boolean; reason?: string } };
 }
 export type Method = keyof Commands;

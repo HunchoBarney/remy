@@ -16,6 +16,7 @@ node e2e/rig.mjs                                   # new person, nothing connect
 node e2e/rig.mjs --connected gmail,googlecalendar,linear,github,slack
 node e2e/rig.mjs --dir ~/somewhere                 # keep the state and come back to it
 node e2e/rig.mjs --core                            # with the Brain's CORE switched on
+node e2e/rig.mjs --next                            # with everything finished but still off: CORE, MAIL_VIEW, MAIL_JUDGE
 node e2e/rig.mjs --code                            # with the real Code engine; --code-signed-in, --code-editing, --folder ~/project
 cd e2e && npm test                                 # every journey outside Code
 cd e2e && npm run test:code                        # the journeys through Code; the first run builds its engine
@@ -70,7 +71,7 @@ rig.model.override = (body) => "Exact words"       // make the model say this
 
 The Brain runs with the variables in `brain/wrangler.toml`, plus sign-out and the invented keys. Turn on what is off there with `brainVars`: request receipts need `{ REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" }`.
 
-With `startRig({ core: true })` or `REMY_RIG_CORE=on` the Brain's `CORE` is on and the Mac asks for `core.v1`. `rig.mac.ask({ type: "core.get", query: { op: "open" } })` sends a message as the page would and returns the frame that answers it (`docs/core-protocol.md`).
+With `startRig({ core: true })` or `REMY_RIG_CORE=on` the Brain's `CORE` is on. `startRig({ next: true })` or `REMY_RIG_NEXT=on` also turns on the Mail view and mail judging, and passes `mail.*` to the Brain. `rig.mac.ask({ type: "core.get", query: { op: "open" } })` sends a message as the page would and returns the frame that answers it (`docs/core-protocol.md`).
 
 With `core`, `rig.mac.runner = new Runner(rig.mac)` (`lib/runner.mjs`) makes the Mac a device that takes coding runs, before it connects.
 
