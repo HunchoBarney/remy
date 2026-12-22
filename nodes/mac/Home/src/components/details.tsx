@@ -30,6 +30,7 @@ import { logoOf, PersonAvatar } from "./person"
 import { later } from "./later"
 import { SourceChips } from "./source-chips"
 import { SourceIcon } from "./source-icon"
+import { teachable, teachMail } from "./teach-mail"
 import { TVSetup } from "./tv-setup"
 
 const CallDetail = later(() => import("./call-detail").then((m) => m.CallDetail))
@@ -112,8 +113,9 @@ function SnoozeOptions({ snooze }: { snooze: (until: number) => void }) {
 function Thread({ item, container, open, caret }: { item: FeedItem; caret?: number } & CardProps) {
   const client = useClient()
   const detail = useDetail()
-  const { apps, errors, features, writing, replyEdits, unavailableFeedDetails, stale } = useRemyState()
+  const { apps, errors, features, writing, replyEdits, unavailableFeedDetails, stale, mail } = useRemyState()
   const app = apps.find((a) => a.slug === item.app)
+  const needed = mail?.some((row) => row.id === item.id && row.needed)
   const replyable = (item.kind === "reply" && (answerable(item) || !reviewMail(item) || replyEdits[item.id] !== undefined)) || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
   const replyExpected = item.reply_expected !== false
   const text = replyEdits[item.id] ?? (replyExpected ? item.draft : undefined) ?? ""
@@ -165,6 +167,13 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
           <More>
             <DropdownMenuItem onSelect={async () => { if (await act("done")) toast("Cleared from Inbox") }}>Mark done</DropdownMenuItem>
             <SnoozeOptions snooze={until => act("snooze", { until })} />
+            {features.includes("mail.teach") && teachable(item) && (
+              <>
+                <DropdownMenuSeparator />
+                {!needed && <DropdownMenuItem onSelect={() => { void teachMail(client, item, true); closeDetail(detail) }}>This needs me</DropdownMenuItem>}
+                <DropdownMenuItem onSelect={() => { void teachMail(client, item, false); closeDetail(detail) }}>Doesn't need me</DropdownMenuItem>
+              </>
+            )}
             {item.from && (
               <>
                 <DropdownMenuSeparator />
