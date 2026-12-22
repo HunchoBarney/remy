@@ -46,7 +46,7 @@ export default function NextPreview() {
     const work = new MockWork(state === "empty" ? "empty" : state === "offline" ? "offline" : "live", (about, text) => about.kind === "mail" ? actOnMail(about.id, text) : undefined)
     // One draft, wherever he sends it from.
     work.answered = (request) => { if (request.kind === "send" && mailOf("kitchen")?.draft) reply("kitchen", request.detail ?? "") }
-    onSent((id) => { if (id === "kitchen" && work.read().requests.some((r) => r.id === "r-mike")) void work.run({ type: "request.answer", request: "r-mike", answer: "yes" }) })
+    onSent((id) => { if (id === "kitchen" && work.read().requests.some((r) => r.id === "r-mike")) void work.run({ type: "request.answer", request: "r-mike", yes: true }) })
     return work
   })
   const [store] = useState(() => new WorkStore(source, (message) => toast.error(message)))

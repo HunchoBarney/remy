@@ -146,7 +146,7 @@ function Contents({ client, threadId }: { client: CodeClient; threadId: string }
   const reading = `${threadId}:pr`, commenting = `${threadId}:comments`, watching = `${threadId}:watch`
   const live = pr?.state === "open" || pr?.state === "draft"
   useRequest(client, reading, { type: "pullRequest", threadId }, { needed: connected && !!thread && !thread.readOnly, have: Boolean(pr) })
-  useRequest(client, commenting, { type: "comments", threadId }, { needed: connected && !!pr, have: Boolean(thread?.comments), about: String(pr?.unresolved) })
+  useRequest(client, commenting, { type: "comments", threadId }, { needed: connected && !!pr, have: Boolean(thread?.comments), about: `${pr?.url} ${pr?.updatedAt} ${pr?.unresolved}` })
   useRequest(client, watching, { type: "watch", threadId, autoFix: false }, { needed: connected && live && !thread?.watching, have: Boolean(thread?.watching) })
   if (!thread) return null
   const again = (key: string, type: "pullRequest" | "comments") => actions.error(key) && (

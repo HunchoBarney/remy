@@ -26,13 +26,16 @@ final class WebRTCLiveTransport: NSObject, LiveTransport, @unchecked Sendable {
     private var remote: LKRTCAudioTrack?
     private var voice: LiveVoiceOutput?
     private var microphone: LKRTCAudioTrack?
+    private let meter: LiveVoiceMeter?
     private var plays = true
     private var gathered: CheckedContinuation<Void, Never>?
     private var gatheringComplete = false
     private var finished = false
 
-    override init() {
+    /// `onVoice` gets the level of every buffer of Live's voice and when it arrived (systemUptime), on WebRTC's audio thread.
+    init(onVoice: (@Sendable (Float, TimeInterval) -> Void)? = nil) {
         (incoming, continuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
+        meter = onVoice.map(LiveVoiceMeter.init)
         super.init()
     }
 
@@ -164,6 +167,34 @@ protocol LiveVoiceOutput: AnyObject {
 
 extension LKRTCAudioTrack: LiveVoiceOutput {}
 
+/// Measures Live's voice as it arrives. It keeps no audio.
+private final class LiveVoiceMeter: NSObject, LKRTCAudioRenderer, @unchecked Sendable {
+    private let onVoice: @Sendable (Float, TimeInterval) -> Void
+
+    init(_ onVoice: @escaping @Sendable (Float, TimeInterval) -> Void) {
+        self.onVoice = onVoice
+    }
+
+    func render(pcmBuffer: AVAudioPCMBuffer) {
+        onVoice(pcmBuffer.level, ProcessInfo.processInfo.systemUptime)
+    }
+}
+
+extension AVAudioPCMBuffer {
+    /// The first channel's RMS, from 0 to 1.
+    var level: Float {
+        let count = Int(frameLength)
+        guard count > 0 else { return 0 }
+        var sum: Float = 0
+        if let samples = floatChannelData?[0] {
+            for index in 0..<count { let sample = samples[index * stride]; sum += sample * sample }
+        } else if let samples = int16ChannelData?[0] {
+            for index in 0..<count { let sample = Float(samples[index * stride]) / Float(Int16.max); sum += sample * sample }
+        }
+        return (sum / Float(count)).squareRoot()
+    }
+}
+
 extension WebRTCLiveTransport: LKRTCPeerConnectionDelegate, LKRTCDataChannelDelegate {
     func peerConnection(_ peer: LKRTCPeerConnection, didChange state: LKRTCIceGatheringState) {
         guard state == .complete else { return }
@@ -190,6 +221,7 @@ extension WebRTCLiveTransport: LKRTCPeerConnectionDelegate, LKRTCDataChannelDele
     func peerConnection(_ peer: LKRTCPeerConnection, didAdd receiver: LKRTCRtpReceiver, streams: [LKRTCMediaStream]) {
         guard let track = receiver.track as? LKRTCAudioTrack else { return }
         lock.withLock { remote = track }
+        if let meter { track.add(meter) }
         adopt(track)
     }
 

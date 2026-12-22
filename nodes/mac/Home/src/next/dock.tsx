@@ -2,17 +2,16 @@ import { useLayoutEffect, useRef, useState } from "react"
 import { ArrowUpRight, CircleDot, Mail, MessageCircle, SquarePen, X, type LucideIcon } from "lucide-react"
 import { RemyMark } from "@/components/remy-mark"
 import { Button } from "@/components/ui/button"
-import { TextShimmer } from "@/components/ui/text-shimmer"
 import type { About, Work } from "@/work/model"
 import { useEntries, useRun, useWork } from "@/work/store"
 import { Ask } from "./ask"
 import { agentOf, Face } from "./bits"
 import { areaInfo } from "./nav"
 import { threadPlace, usePlace, type Place, type Route } from "./route"
-import { Line } from "./thread"
+import { Line, Working } from "./thread"
 
-const icons: Record<About["kind"], LucideIcon> = { mail: Mail, thread: MessageCircle, issue: CircleDot, agent: MessageCircle, event: MessageCircle }
-const offers: Record<About["kind"] | "area", string[]> = {
+const icons: Record<About["kind"], LucideIcon> = { mail: Mail, thread: MessageCircle, issue: CircleDot, agent: MessageCircle, event: MessageCircle, area: MessageCircle }
+const offers: Record<About["kind"], string[]> = {
   mail: ["Draft a reply", "Put the date in my calendar", "Make it a to-do"],
   thread: ["Catch me up on this", "What’s left?"],
   issue: ["Split it up", "Start on it"],
@@ -39,7 +38,7 @@ function Talk({ thread, route }: { thread: string; route: Route }) {
   return (
     <div ref={log} role="log" aria-label="Remy" className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-2">
       {entries?.map((e, i) => <Line key={e.id} entry={e} route={route} lead={i === 0 || entries[i - 1].kind === "you"} />)}
-      {state?.state === "running" && <p className="pl-8"><TextShimmer as="span" duration={1.6} className="text-small">{state.step ?? "Thinking"}</TextShimmer></p>}
+      {(state?.state === "running" || state?.state === "queued") && <Working thread={state} lead={entries?.at(-1)?.kind === "you"} />}
     </div>
   )
 }
@@ -72,7 +71,7 @@ export function Dock({ route, about, close }: { route: Route; about?: About; clo
           {offers[about?.kind ?? "area"].map((o) => <Button key={o} size="sm" variant="ghost" className="h-auto min-h-7 max-w-full rounded-full py-1 text-left font-normal whitespace-normal" onClick={async () => { const a = await run({ type: "thread.start", text: o, agent: "remy", about }); if (a?.id) take(a.id) }}>{o}</Button>)}
         </div>
       )}
-      <div className="shrink-0 p-2.5 pt-1"><Ask key={key + (thread ?? "")} place={"dock:" + key} thread={thread} agent="remy" about={about ?? { kind: "event", id: place.area, label: areaInfo(place.area).label }} autoFocus placeholder={about ? "Ask or change this" : "Ask Remy"} onStarted={(t) => take(t.id)} /></div>
+      <div className="shrink-0 p-2.5 pt-1"><Ask key={key + (thread ?? "")} place={"dock:" + key} thread={thread} agent="remy" about={about ?? { kind: "area", id: place.area, label: areaInfo(place.area).label }} autoFocus placeholder={about ? "Ask or change this" : "Ask Remy"} onStarted={(t) => take(t.id)} /></div>
     </aside>
   )
 }

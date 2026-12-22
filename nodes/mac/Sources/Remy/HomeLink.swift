@@ -21,10 +21,12 @@ final class HomeLink {
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
         "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "event.rsvp", "run.review", "usage.get",
         "devices.link", "devices.list", "device.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry",
+        "phone.get", "phone.set", "phone.ring", "phone.call.shown", "phone.call.get", "phone.call.answer", "phone.call.stop", "phone.call.delete",
+        "phone.call.reply", "phone.request.answer",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
-    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get"]
+    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get", "phone.get"]
 
     let window: HomeWindow
     /// `card`: the waiting card he was looking at as he typed.
@@ -946,6 +948,13 @@ final class HomeLink {
             return false
         }
         return true
+    }
+
+    /// Stops what Remy and his bots are doing in every conversation, whichever device started it.
+    func stopSharedWork() {
+        guard features?.contains(BrainLink.coreCapability) == true else { return }
+        let id = "core-menu-" + UUID().uuidString
+        forward(["type": "core.change", "id": id, "key": id, "command": ["op": "run.stop", "all": true]]) {}
     }
 
     private func forwardRead(_ message: [String: Any]) {
