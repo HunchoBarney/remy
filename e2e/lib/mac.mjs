@@ -291,7 +291,7 @@ export class Mac {
         this.asked.set(id, { text, at: Date.now() })
         this.update(id, { title: text, state: "running", started_at: Date.now() })
         this.sent.set(id, Date.now())
-        this.submit(id, { type: "request", id, text, via: "typed", ...(message.receipt ? { receipt: true } : {}) })
+        this.submit(id, { type: "request", id, text, via: "typed", ...(message.receipt ? { receipt: true } : {}), card: message.card ?? null })
         if (!message.receipt) ok()
         return
       }
@@ -589,7 +589,7 @@ export class Mac {
     socket.on("unexpected-response", (_, reply) => { refused = reply.statusCode; socket.terminate() })
     socket.on("open", () => this.write({
       type: "hello", device: "mac", appOnly: true, runs: true, time_zone: this.timeZone, remote_requester: false, screen: false, tools: [], phone: false, tv: false, tv_paired: false, onboarded: true,
-      capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress", ...(this.core ? ["core.v1"] : [])],
+      capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress", "reply.partial.v1", ...(this.core ? ["core.v1"] : []), ...(this.runner ? ["runner.v1"] : [])],
     }))
     socket.on("message", (data) => {
       const message = JSON.parse(data)
@@ -638,7 +638,7 @@ export class Mac {
         for (const [id, held] of [...this.held]) { this.held.delete(id); this.submit(id, held) }
         if (message.types.includes("scan.connect")) this.write({ type: "scan.status", id: "scan-" + randomUUID() })
         return
-      default: return this.fromBrain(message)
+      default: return message.type.startsWith("runner.") ? this.runner?.hear(message) : this.fromBrain(message)
     }
   }
 

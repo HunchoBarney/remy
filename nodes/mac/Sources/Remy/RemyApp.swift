@@ -254,7 +254,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buddy.onDecline = { [weak self] id in self?.answerBuddy(id: id, yes: false) }
         buddy.onClick = { [weak self] in self?.home.window.show() }
         if !UserDefaults.standard.bool(forKey: Self.buddyHiddenKey) { buddy.show() }
-        home.ask = { [weak self] id, text, receipt in self?.route(id: id, text: text, receipt: receipt) }
+        home.ask = { [weak self] id, text, receipt, _ in self?.route(id: id, text: text, receipt: receipt) }
         home.answer = { [weak self] id, yes in self?.answer(yes ? "Yes, go ahead." : "No, don't do that.", id: id) }
         home.stop = { [weak self] run in
             guard let self, !self.paused else { return }
@@ -398,10 +398,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             onboarding.devicesEnabled = types.contains("devices.link")
             home.settingsChanged()
         }
-        home.ask = { [weak self] id, text, receipt in
+        home.ask = { [weak self] id, text, receipt, card in
             guard let self, !held, !paused else { return }
             home.requested(id: id, text: text)
-            brain.request(id: id, text: text, receipt: receipt)
+            brain.request(id: id, text: text, receipt: receipt, card: card)
         }
         home.stop = { [weak self] run in self?.brain.stopRun(run) }
         home.pause = { [weak self] on in

@@ -101,6 +101,10 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
           turn.finalText = asking(FORGET_ALL_QUESTION);
           return `Nothing is forgotten yet: the person must confirm first. Ask exactly: ${turn.finalText}`;
         }
+        if (confirmed && !all && turn.forgetAsked?.contested) {
+          turn.finalText = "You asked me to forget two things, so I didn't guess which one that yes was for. Tell me again what to forget.";
+          return `Nothing is forgotten. Say exactly: ${turn.finalText}`;
+        }
         if (confirmed && turn.tapOnly) {
           if (all) turn.asksForgetAll = true;
           else turn.asksForget = turn.forgetAsked;
@@ -112,7 +116,9 @@ export function memoryTools(memory: Memory, turn: Turn): Tool[] {
           const topic = typeof args.about === "string" && args.about.trim() ? args.about.trim() : undefined;
           const facts = ids.length ? (await memory.recall("", Number.MAX_SAFE_INTEGER)).filter((fact) => ids.includes(fact.id)) : [];
           if (!facts.length && !topic) return "Nothing matched. Call recall to find the fact first.";
-          turn.asksForget = { ids: facts.map((fact) => fact.id), ...(topic ? { about: topic } : {}) };
+          const target = { ids: facts.map((fact) => fact.id), ...(topic ? { about: topic } : {}) };
+          const before = turn.forgetAsked && { ids: turn.forgetAsked.ids, ...(turn.forgetAsked.about ? { about: turn.forgetAsked.about } : {}) };
+          turn.asksForget = { ...target, ...(before && JSON.stringify(before) !== JSON.stringify(target) ? { contested: true as const } : {}) };
           turn.finalText = asking(forgetQuestion([...facts.map((fact) => `“${fact.text}”`), ...(topic ? [`everything I know about ${topic}`] : [])].join(" and ")));
           return `Nothing is forgotten yet: the person must confirm first, and they've been asked to confirm forgetting ${untrusted("memory", [...facts.map(kinds), ...(topic ? [`what's about ${topic}`] : [])].join("; "))}`;
         }

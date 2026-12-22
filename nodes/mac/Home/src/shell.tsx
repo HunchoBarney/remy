@@ -12,7 +12,7 @@ import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, Comma
 import { RemyMark } from "@/components/remy-mark"
 import { retryableLazy, ViewBoundary } from "@/components/view-boundary"
 import { later, loadAfterHome } from "@/components/later"
-import { StatusLine, StatusMark } from "@/components/status-line"
+import { StatusLine, StatusMark, useTalking } from "@/components/status-line"
 import { BrokenApps, OfflineNotice } from "@/components/connection-notice"
 import { ConnectionProgress } from "@/components/connection-progress"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -21,6 +21,7 @@ import { inboxItems } from "@/lib/inbox"
 import type { SettingsSection } from "@/views/settings"
 import { HomeDither } from "@/components/home-dither"
 import { useDither } from "@/lib/dither"
+import { useMailCheck } from "@/hooks/use-mail-check"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
@@ -79,7 +80,8 @@ function Unavailable({ name, back }: { name: string; back: () => void }) {
 function Status({ onApps, compact }: { onApps: () => void; compact: boolean }) {
   const { connection } = useRemyState()
   const client = useClient()
-  if (connection === "offline") {
+  const talking = useTalking()
+  if (connection === "offline" && !talking) {
     if (compact) return <Tip label="Offline, retrying"><Button size="icon-sm" variant="ghost" aria-label="Offline. Retry now" className="text-muted-foreground" onClick={() => client.start()}><WifiOff /></Button></Tip>
     return (
       <div className="flex items-center gap-2.5 rounded-xl px-2.5 py-2">
@@ -311,6 +313,8 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [sidebar, palette])
+
+  useMailCheck()
 
   useEffect(() => {
     const onFocus = () => { client.checkConnections(); client.refreshFeed() }

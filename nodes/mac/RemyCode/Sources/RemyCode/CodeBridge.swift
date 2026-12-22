@@ -15,6 +15,7 @@ public struct CodeRequest: Decodable, Sendable {
         case forget(threadId: String)
         case openTerminal(threadId: String)
         case connect, disconnect
+        case harness(HarnessCommand)
 
         public var stops: Bool {
             switch self {
@@ -39,6 +40,7 @@ public struct CodeRequest: Decodable, Sendable {
             case .openTerminal: "openTerminal"
             case .connect: "connect"
             case .disconnect: "disconnect"
+            case .harness: "harness"
             }
         }
     }
@@ -46,6 +48,10 @@ public struct CodeRequest: Decodable, Sendable {
     public let command: Command
     public let revision: Int
     public let turnId: String?
+    /// The page's own word for the command.
+    let name: String
+    /// What a new task adds with the harness on.
+    let options: SendOptions?
 
     private enum Keys: CodingKey { case command, revision, turnId }
     private enum Fields: CodingKey { case type, folderId, mode, threadId, text, context, approvalId, allow }
@@ -60,7 +66,10 @@ public struct CodeRequest: Decodable, Sendable {
             guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CodeError.invalid }
             return value
         }
-        switch try required(.type) {
+        let type = try required(.type)
+        name = type
+        options = type == "send" ? try envelope.decode(SendOptions.self, forKey: .command) : nil
+        switch type {
         case "refresh": command = .refresh
         case "wake": command = .wake
         case "chooseFolder": command = .chooseFolder
@@ -86,7 +95,7 @@ public struct CodeRequest: Decodable, Sendable {
         case "openTerminal": command = .openTerminal(threadId: try required(.threadId))
         case "connect": command = .connect
         case "disconnect": command = .disconnect
-        default: throw CodeError.invalid
+        default: command = .harness(try envelope.decode(HarnessCommand.self, forKey: .command))
         }
     }
 }
