@@ -2488,7 +2488,7 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Where `install`'s model calls wait when there isn't room for them all, and who goes first. */
-  private inLine(install: string | undefined, rank: Rank) {
+  private inLine(install: string | undefined, rank: Rank | (() => Rank)) {
     const key = install ?? this.env.KEYS_TOKEN;
     const line = this.lines.get(key) ?? new ModelLine();
     this.lines.set(key, line);
@@ -4134,7 +4134,7 @@ export class Home extends DurableObject<Env> {
         const { home, install } = await this.coreSeat();
         const watched = () => [...this.coreWindows()].some(({ logs }) => logs.includes(run.thread));
         return keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: watched, progress: { handoff: false, steps: 0 } }), undefined,
-          { ...this.inLine(install, scheduled ? RANK.later : RANK.asked), ms: AGENT_CALL_MS, waiting, family: "core" });
+          { ...this.inLine(install, () => (watched() ? RANK.first : scheduled ? RANK.later : RANK.asked)), ms: AGENT_CALL_MS, waiting, family: "core" });
       },
       memory: async ({ text }) => {
         const facts = await this.memoryFor((await this.coreSeat()).home).context(text);
@@ -4258,7 +4258,10 @@ export class Home extends DurableObject<Env> {
       console.error(JSON.stringify({ event: "core_failed", type: message.type, error: error instanceof Error ? error.name : "error" }));
       reply = { type: "error", id: message.id, error: "Remy hit an error on its side, and nothing was changed. Try again.", code: "refused" };
     }
-    if (message.type === "core.watch" && reply.type === "core") ws.serializeAttachment({ ...attached(ws), coreLogs: message.logs });
+    if (message.type === "core.watch" && reply.type === "core") {
+      ws.serializeAttachment({ ...attached(ws), coreLogs: message.logs });
+      for (const line of this.lines.values()) line.look();
+    }
     const ms = Date.now() - started;
     if (ms > 100) console.warn(JSON.stringify({ event: "core_slow", type: message.type, ms }));
     ws.send(JSON.stringify(reply));
