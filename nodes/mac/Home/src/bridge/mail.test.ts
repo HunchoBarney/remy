@@ -199,6 +199,37 @@ describe("what Home has heard since a list was read", () => {
     expect(t.ids()).toEqual(["a"])
   })
 
+  const reply: MailCompose = { key: "reply-1", account: "work", to: ["ana@example.com"], subject: "Re: Subject a", text: "Yes", thread: "a" }
+  const sent = (state: MailOut["state"], at: number): MailOut => ({ key: "reply-1", account: "work", state, to: ["ana@example.com"], subject: "Re: Subject a", at, thread: "a" })
+
+  it("keeps an email that arrived after he pressed Send, however late the send is confirmed", async () => {
+    const t = setup(["work"])
+    t.desk.open({ label: "INBOX" }, "work", "reply")
+    t.page(t.last("mail.list").id, "work", [row("a", 1, { sort: asks })], 0)
+    await flush()
+    void t.desk.sendMail(reply)
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [sent("sending", NOW)] })
+    await flush()
+    t.say({ type: "mail.outbox", items: [sent("sent", NOW + 90_000)] })
+    expect(t.ids()).toEqual([])
+    t.desk.refresh()
+    t.page(t.last("mail.list").id, "work", [row("a", 1, { sort: asks, at: NOW + 30_000, messages: ["a-1", "a-2"] })], 0)
+    await flush()
+    expect(t.ids()).toEqual(["a"])
+  })
+
+  it("leaves it to Gmail's list when it never saw when he pressed Send", async () => {
+    const t = setup(["work"])
+    t.desk.open({ label: "INBOX" }, "work", "reply")
+    t.page(t.last("mail.list").id, "work", [row("a", 1, { sort: asks })], 0)
+    await flush()
+    void t.desk.loadOutbox()
+    t.say({ type: "mail.outbox", id: t.last("mail.outbox").id, items: [sent("sent", NOW)] })
+    await flush()
+    expect(t.desk.snapshot().outbox).toMatchObject([{ key: "reply-1", state: "sent" }])
+    expect(t.ids()).toEqual(["a"])
+  })
+
   it("doesn't count mail Home has judged to want nothing, or speak for a newer message", async () => {
     const t = await listed([row("a", 1, { sort: asks }), row("b", 2, { sort: asks, messages: ["b-1", "b-2"] })])
     t.sync({ mail: [told("a", { reply_expected: false }), told("b", { answered: true })] })

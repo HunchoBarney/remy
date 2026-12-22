@@ -2151,6 +2151,7 @@ export class RemyClient {
         }
         return this.set({
           feed,
+          ...(message.accepted && { suggestions: s.suggestions.filter(({ id }) => id !== "calendar.rsvp:" + message.accepted && id !== "calendar.connect:" + message.accepted) }),
           mail,
           mailMore: message.mail ? message.mail_more === true : s.mailMore,
           updates,

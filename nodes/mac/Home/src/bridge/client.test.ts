@@ -253,6 +253,14 @@ describe("RemyClient", () => {
     expect(client.state.writing["suggestion-invite"]).toBe(false)
   })
 
+  it("drops the offer to answer an invite he accepted, before offers are sent again", () => {
+    const { client, push } = harness()
+    const offer = (id: string) => ({ id, kind: "nudge", title: "All hands", at: 1 })
+    push({ type: "suggestions", suggestions: ["calendar.rsvp:event-1", "calendar.connect:event-1", "calendar.rsvp:event-2"].map(offer) })
+    push({ type: "feed", accepted: "event-1" })
+    expect(client.state.suggestions.map(({ id }) => id)).toEqual(["calendar.rsvp:event-2"])
+  })
+
   it("clears a composer draft only after a matching acceptance, never on a rejected local turn", async () => {
     const { client, push, outbound } = harness()
     client.setComposerDraft("Saved draft")

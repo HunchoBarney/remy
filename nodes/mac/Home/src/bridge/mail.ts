@@ -674,7 +674,7 @@ export class MailDesk {
   private wrote(row: MailRow) {
     const last = this.threads.get(mailKey(row))?.thread?.messages.filter((message) => message.draft === undefined).at(-1)
     return Boolean(last?.from.you && last.at >= row.at)
-      || this.state.outbox.some((out) => out.thread === row.id && out.account === row.account && out.at >= row.at && (out.state === "held" || out.state === "sending" || out.state === "sent"))
+      || this.state.outbox.some((out) => out.thread === row.id && out.account === row.account && (out.state === "held" || out.state === "sending" || out.state === "sent") && (out.state === "sent" ? this.pressed.get(out.key) ?? 0 : out.at) >= row.at)
   }
 
   private project(row: MailRow) {
@@ -1120,6 +1120,7 @@ export class MailDesk {
     for (const item of mine) {
       this.local.delete(item.key)
       const was = this.state.outbox.find((out) => out.key === item.key)
+      if (item.state === "held" || item.state === "sending") this.pressed.set(item.key, item.at)
       if (was) this.tell(was, item)
       if (item.state === "sent" && was?.state !== "sent" && item.thread && this.threads.has(mailKey({ account: item.account, id: item.thread }))) void this.thread(item.account, item.thread, true)
     }
@@ -1129,6 +1130,8 @@ export class MailDesk {
 
   private told = new Set<string>()
   private sentFrom = new Map<string, Composer>()
+  /** When he pressed Send, by message. A sent one's `at` is when it was confirmed. */
+  private pressed = new Map<string, number>()
 
   /** Says how a message he sent is getting on, wherever he is in Home by then. */
   private tell(was: MailOut | undefined, out: MailOut) {
@@ -1144,6 +1147,7 @@ export class MailDesk {
   }
 
   private hold(out: MailOut) {
+    if (out.state === "held") this.pressed.set(out.key, out.at)
     this.tell(this.state.outbox.find((one) => one.key === out.key), out)
     this.local.set(out.key, out)
     this.set({ outbox: [out, ...this.state.outbox.filter((one) => one.key !== out.key)] })
