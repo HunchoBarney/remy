@@ -9,6 +9,7 @@ export const RUNNER = "runner.v1";
 export const MAX_DEPTH = 3;
 const MAX_REPORTS = 200;
 const FETCH_MS = 15_000;
+const ASKED = "Waiting for your OK.";
 
 const key = z.string().regex(/^[\w.-]{1,36}$/);
 const name = z.string().min(1).max(80);
@@ -67,6 +68,7 @@ export interface Devices {
 }
 interface Hub {
   store: CoreStore;
+  work: Work;
   devices: Devices;
   agents?: Agents;
   change<T>(run: (work: Work) => T): Changed & { value: T };
@@ -343,14 +345,19 @@ export class Runners {
         const runner = store.get("runner", run.runner!);
         const taken = busy.get(run.runner!) ?? 0;
         const agent = store.need("agent", run.agent);
-        const wait = threads.has(run.thread) ? "Waiting for the work before it in this thread." : agent.paused ? `${agent.name} is paused.` : !runner ? "Waiting for a device to run it."
+        const start = this.hub.work.start(run);
+        const wait = threads.has(run.thread) ? "Waiting for the work before it in this thread." : agent.paused ? `${agent.name} is paused.` : start !== "yes" ? ASKED : !runner ? "Waiting for a device to run it."
           : !runner.online ? `Waiting for ${runner.name} to come online.` : taken >= runner.parallel ? `Waiting for other work on ${runner.name} to finish.` : undefined;
         threads.add(run.thread);
         if (!wait) busy.set(run.runner!, taken + 1);
-        return { run, wait };
-      }).filter(({ run, wait }) => !wait || wait !== run.reason);
+        return { run, wait, ask: wait === ASKED && start === "ask" };
+      }).filter(({ run, wait, ask }) => !wait || ask || wait !== run.reason);
       if (plans.length) this.hub.change((work) => {
-        for (const { run, wait } of plans) if (wait) store.set("run", run, { reason: wait }); else work.dispatch(run);
+        for (const { run, wait, ask } of plans) {
+          if (!wait) { work.dropStart(run); work.dispatch(run); continue; }
+          if (ask) work.askToStart(run);
+          store.set("run", run, { reason: wait });
+        }
       });
     }
     for (const [runner, last] of this.sent) {

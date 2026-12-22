@@ -57,6 +57,9 @@ const agent = z.strictObject({
   runner: id.optional(),
   schedule: z.strictObject({ minute: z.number().int().min(0).max(1439), days: z.array(z.number().int().min(0).max(6)).min(1).max(7).optional(), time_zone: line(80).refine((zone) => { try { return Boolean(new Intl.DateTimeFormat("en-US", { timeZone: zone })); } catch { return false; } }) }).optional(),
   ask_first: on.optional(),
+  ask_always: on.optional(),
+  read_only: on.optional(),
+  glance: on.optional(),
 });
 const project = z.strictObject({
   name: line(80),
