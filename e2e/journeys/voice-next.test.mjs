@@ -163,4 +163,27 @@ test("what he says while the connection is down goes to the conversation he is l
   rig.mac.talk("standby")
 })
 
+test("coming back to where he was while the connection is down counts too", async () => {
+  const there = aim(), words = (await his(there)).length
+  await area("Calendar")
+  await until("the page never said he moved", () => aim() === null)
+  const before = (await threads()).map(({ id }) => id)
+  rig.mac.talk("listening")
+  await pill().waitFor()
+  rig.mac.setOnline(false)
+  await until("the connection never dropped", () => !rig.mac.features)
+  await area("Home")
+  await until("the page never said he moved", () => aim() === there)
+  const answer = rig.mac.speak("What's on my calendar tomorrow?")
+  await new Promise((done) => setTimeout(done, 500))
+  await area("Calendar")
+  await until("the page never said he came back", () => aim() === null)
+  rig.mac.setOnline(true)
+  await answer
+  await rig.mac.speak("Find the parking permit email")
+  assert.equal((await his(there)).length, words + 1)
+  assert.equal((await since(before)).length, 1)
+  rig.mac.talk("standby")
+})
+
 test("nothing in the page broke", () => assert.deepEqual(me.errors, []))

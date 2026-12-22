@@ -480,6 +480,12 @@ it("tells the brain where his words go, and nothing until a window says so", asy
   await h.connect()
   await settle()
   expect(talks().slice(before)).toEqual([id, id])
+  h.drop()
+  h.source.talk(null)
+  h.source.talk(id)
+  await h.connect()
+  await settle()
+  expect(talks().slice(before + 2), "back where he was, though the Mac may have sent the other").toEqual([null, id, id])
 })
 
 it("shows a code for a computer, keeps it while it is good, and makes another once a computer used it", async () => {
