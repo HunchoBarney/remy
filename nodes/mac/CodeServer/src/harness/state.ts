@@ -46,14 +46,16 @@ export interface Task {
   readonly watching?: { readonly autoFix: boolean; readonly pullRequest?: Seen };
   /** Messages the engine doesn't have yet, in order. One a turn has begun with is `turnId`'s, and first. */
   readonly queue?: readonly Queued[];
-  /** Messages for a turn that already ran, until that turn ends. One the agent hadn't read when Remy or T3 ended still has to run. */
-  readonly joining?: readonly Joining[];
+  /** Messages given to the engine, until the turn they are for has ended. One its agent never got still has to run. */
+  readonly sent?: readonly Sent[];
 }
 
-export interface Joining {
-  readonly commandId: string;
+export interface Sent {
+  /** What T3 calls it. */
+  readonly messageId: string;
   readonly turnId: string;
   readonly text: string;
+  readonly commandId?: string;
   /** He stopped it, so it never runs. */
   readonly over?: true;
 }
@@ -153,10 +155,13 @@ export class State {
     return this.saved.tasks[threadId];
   }
 
-  /** With `said`, also the answers to the person's messages, in the same write: neither is ever there without the other. */
+  /**
+   * With `said`, also the answers to the person's messages, in the same write: neither is ever there without the other.
+   * The first answer to a message stays.
+   */
   saveTask(task: Task, ...said: ReadonlyArray<{ readonly commandId: string | undefined; readonly turnId: string }>) {
     this.saved.tasks[task.threadId] = task;
-    for (const { commandId, turnId } of said) if (commandId !== undefined) this.remember(commandId, { turnId, threadId: task.threadId });
+    for (const { commandId, turnId } of said) if (commandId !== undefined && this.command(commandId) === undefined) this.remember(commandId, { turnId, threadId: task.threadId });
     this.write();
   }
 

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { Programs } from "./programs.ts";
 import { firstOnPath } from "./tools.ts";
@@ -253,6 +253,12 @@ export const claimOf = (entry: string): string | undefined => {
   } catch {
     return undefined;
   }
+};
+
+/** Whether nothing was ever put in a linked worktree, not even the note whose it is. Git leaves it so until the first checkout. */
+export const isBare = (place: { path: string; commonDir: string }): boolean => {
+  const entry = entryOf(place);
+  return entry !== undefined && claimOf(entry) === undefined && !existsSync(join(entry, "index")) && readdirSync(place.path).length === 1;
 };
 
 /** Says in Git's own notes about a new worktree which task it was made for. They go with it when it is moved or removed. */
