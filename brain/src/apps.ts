@@ -197,7 +197,7 @@ function connectorSlug(value: unknown): string | null {
   return typeof value === "string" && /^(?!(?:acct|ca|ac|lk|trs)_)[a-z][a-z0-9_-]{0,63}$/.test(value) ? value : null;
 }
 
-type ConnectedRow = { id?: string; user_id?: string; toolkit?: { slug?: string }; auth_config?: { id?: string; auth_scheme?: string; is_composio_managed?: boolean; is_disabled?: boolean }; status?: string; status_reason?: string | null; is_disabled?: boolean; updated_at?: unknown; state?: { val?: { displayName?: unknown } } };
+type ConnectedRow = { id?: string; user_id?: string; toolkit?: { slug?: string }; auth_config?: { id?: string; auth_scheme?: string; is_composio_managed?: boolean; is_disabled?: boolean }; status?: string; status_reason?: string | null; is_disabled?: boolean; created_at?: unknown; updated_at?: unknown; state?: { val?: { displayName?: unknown } } };
 
 const API = "https://backend.composio.dev/api/v3.1";
 /** Pages of 100 connected accounts read before the list counts as unreadable: a partial list would show a working app as lost. */
@@ -949,6 +949,25 @@ export class ComposioApps implements Apps {
     const worked = new Set([...before.filter((id) => listed.has(id)), ...working.filter((id): id is string => typeof id === "string" && !!id)]);
     if (worked.size !== before.length || before.some((id) => !worked.has(id))) await store.put([...worked]).catch(() => {});
     return worked;
+  }
+
+  /** After "Add another account": of two sign-ins to one address, deletes the newer, and only once a direct read says the older still works. Any doubt keeps both. Returns the address. */
+  async dropRepeat(slug: string, id: string): Promise<string | undefined> {
+    const rows = await this.accountRows(undefined, "removal");
+    const address = (row: ConnectedRow) => accountLabel(row.state?.val?.displayName)?.toLowerCase();
+    const made = (row: ConnectedRow) => Date.parse(String(row.created_at));
+    const added = rows.find((row) => row.id === id && this.activeRow(row, slug));
+    const email = added && address(added);
+    if (!added || !email?.includes("@")) return;
+    const older = rows.find((row) => this.activeRow(row, slug) && address(row) === email && made(row) < made(added))?.id;
+    if (!older) return;
+    const reply = await this.request("GET", `/connected_accounts/${encodeURIComponent(older)}`);
+    const now = reply.ok ? await reply.json() as ConnectedRow : undefined;
+    if (now?.id !== older || !this.activeRow(now, slug) || this.suspended(older)) return;
+    await this.deleteConnection({ id, toolkit: { slug } }, connectorRemoval("home.apps.repeat"));
+    await this.dropAccountSession({ app: slug, id });
+    await this.store.put(undefined);
+    return accountLabel(added.state!.val!.displayName);
   }
 
   /** Deletes every Composio account this home has for `slug`. */

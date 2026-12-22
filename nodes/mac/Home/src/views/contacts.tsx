@@ -3,15 +3,13 @@ import { BookUser, RotateCw, Search, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ContactList, type ListItem } from "@/components/contact-list"
 import { ContactPage } from "@/components/contact-person"
-import { useDirectory } from "@/components/contact-search"
+import { useContactReads, useDirectory } from "@/components/contact-search"
 import { ContactSidebar, groupsOf, inScope, ScopeMenu, type Scope } from "@/components/contact-sidebar"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
 import { Skeleton } from "@/components/ui/skeleton"
-import { sourcesOf } from "@/bridge/contact-sources"
 import { mark } from "@/bridge/contacts"
 import { openContactsSettings } from "@/lib/call"
 import { clock as currentTime } from "@/lib/clock"
-import { mailFinder } from "@/lib/contact-mail"
 import { findContacts, fold, type Contact } from "@/lib/contacts"
 import { letterOf, peopleIn, type People } from "@/lib/person"
 import { dayLabel } from "@/lib/format"
@@ -104,12 +102,11 @@ const Rows = ({ count }: { count: number }) => (
 )
 
 function Directory({ focusId, more }: { focusId?: string; more?: (person: Contact) => ReactNode }) {
-  const client = useClient()
   const data = useDirectory()
   const { contacts, pinned: marks, status, work, mac, photos } = data
   const people = peopleIn(data.people)
   const { place } = contacts
-  const { apps, settings, connection, paused, errors, loaded, features } = useRemyState()
+  const { apps, connection, paused, errors, loaded } = useRemyState()
   const box = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
 
@@ -166,8 +163,7 @@ function Directory({ focusId, more }: { focusId?: string; more?: (person: Contac
   }
   const openPage = () => box.current?.querySelector<HTMLElement>("[aria-label='Contact details']")?.focus()
 
-  const macAllowed = settings?.contacts
-  useEffect(() => { contacts.openMac(macAllowed) }, [contacts, macAllowed])
+  useContactReads(true)
   useEffect(() => {
     if (status !== "denied") return
     const again = () => contacts.readMac(false)
@@ -175,12 +171,6 @@ function Directory({ focusId, more }: { focusId?: string; more?: (person: Contac
     return () => window.removeEventListener("focus", again)
   }, [contacts, status])
   const online = connection === "online"
-  const calendars = apps.some(app => (app.slug === "googlecalendar" || app.slug === "outlook") && app.status === "connected")
-  useEffect(() => { if (online && calendars) sourcesOf(contacts).loadMeetings() }, [contacts, online, calendars])
-  useEffect(() => {
-    const find = mailFinder(client)
-    if (find) sourcesOf(contacts).loadSent(find)
-  }, [client, contacts, online, apps, features])
 
   useLayoutEffect(() => {
     const slash = (e: globalThis.KeyboardEvent) => {

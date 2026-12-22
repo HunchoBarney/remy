@@ -5,6 +5,7 @@ import { issues } from "@/bridge/connections"
 import { ReviewCard, RunCard, Section } from "@/components/cards"
 import { HomeMail } from "@/components/home-mail"
 import { ComingUp, dated } from "@/components/coming-up"
+import { CalendarOffer } from "@/components/calendar-offer"
 import { ConnectApps, FeedRow, NeedsYou } from "@/components/needs-you"
 import { PressRow } from "@/components/press-row"
 import { later } from "@/components/later"
@@ -105,6 +106,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, dec
         <StaleLine parts={["feed"]} />
         <Fresh parts={["feed"]}><NeedsYou stream decisions={hasPhone ? <><PhoneCards />{decisions ?? asks}</> : decisions ?? asks} decided={decided} limit={limit} onMore={setAllNeeds} onSeeAll={() => go("inbox")} seeAll={own ? "See all" : undefined} /></Fresh>
         {finished}
+        <div className="px-3 empty:hidden"><CalendarOffer home /></div>
         <Fresh parts={["feed"]}><HomeMail needs={allNeeds ? Infinity : limit} /></Fresh>
         {coming}
         {needsConnect && !needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}

@@ -17,7 +17,7 @@ export interface PersonalApp {
   row?: ReactNode
 }
 
-function Tile({ app, onConnect, disabled }: { app: CatalogApp; onConnect: () => void; disabled: boolean }) {
+function Tile({ app, onConnect, onAdd, disabled }: { app: CatalogApp; onConnect: () => void; onAdd?: () => void; disabled: boolean }) {
   const connected = app.status === "connected"
   const expired = app.status !== undefined && !connected
   return (
@@ -28,7 +28,10 @@ function Tile({ app, onConnect, disabled }: { app: CatalogApp; onConnect: () => 
         <p className="line-clamp-2 text-[11.5px] leading-[15px] text-muted-foreground">{app.description}</p>
       </div>
       {connected ? (
-        <span className="flex shrink-0 items-center gap-1 pt-0.5 text-[11.5px] text-muted-foreground"><Check className="size-3.5 text-lime-600 dark:text-lime-400" /> Connected</span>
+        <div className="flex shrink-0 flex-col items-end gap-1.5">
+          <span className="flex items-center gap-1 pt-0.5 text-[11.5px] text-muted-foreground"><Check className="size-3.5 text-lime-600 dark:text-lime-400" /> Connected</span>
+          {onAdd && <Button size="xs" variant="outline" disabled={disabled} className="rounded-full px-2.5 active:scale-[0.97]" onClick={onAdd}>Add another account</Button>}
+        </div>
       ) : (
         <Button size="xs" variant="outline" disabled={disabled} className="shrink-0 rounded-full px-2.5 active:scale-[0.97]" onClick={onConnect}>{expired ? "Reconnect" : app.auth === "none" ? "Add" : "Connect"}</Button>
       )}
@@ -38,7 +41,7 @@ function Tile({ app, onConnect, disabled }: { app: CatalogApp; onConnect: () => 
 
 export function AppBrowser({ open, onOpenChange, personal }: { open: boolean; onOpenChange: (open: boolean) => void; personal?: PersonalApp }) {
   const client = useClient()
-  const { catalog, connection, errors, apps: inventory, connectingApps, loaded } = useRemyState()
+  const { catalog, connection, errors, apps: inventory, connectingApps, loaded, features } = useRemyState()
   const [query, setQuery] = useState("")
   const [category, setCategory] = useState("")
   const more = useRef<HTMLDivElement>(null)
@@ -91,7 +94,8 @@ export function AppBrowser({ open, onOpenChange, personal }: { open: boolean; on
               const status = loaded.apps ? inventory.find(item => item.slug === a.slug)?.status : a.status
               const phase = connectingApps[a.slug]?.phase
               return <div key={a.slug}>
-                <Tile app={{ ...a, status: phase && phase !== "reading" ? undefined : status }} disabled={connection !== "online" || phase === "opening" || phase === "browser"} onConnect={() => client.send({ type: "apps.connect", slug: a.slug }, `connect-${a.slug}`)} />
+                <Tile app={{ ...a, status: phase && phase !== "reading" && !connectingApps[a.slug]?.add ? undefined : status }} disabled={connection !== "online" || phase === "opening" || phase === "browser"} onConnect={() => client.send({ type: "apps.connect", slug: a.slug }, `connect-${a.slug}`)}
+                  onAdd={features.includes("core.v1") && (a.slug === "gmail" || a.slug === "googlecalendar") ? () => client.connectApp(a.slug, true) : undefined} />
                 <InlineError message={errors[`connect-${a.slug}`]} onDismiss={() => client.clearError(`connect-${a.slug}`)} />
               </div>
             })}

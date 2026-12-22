@@ -175,7 +175,7 @@ const providers = [["googlecalendar", "Google Calendar"], ["outlook", "Outlook"]
 /** Which calendars show, and adding one: a small menu instead of a permanent list. */
 export function CalendarFilter() {
   const client = useClient()
-  const { calendar, calendarGrid, apps } = useRemyState()
+  const { calendar, calendarGrid, apps, features } = useRemyState()
   const calendars = (calendarGrid ?? calendar)?.calendars ?? []
   const accounts = [...new Set(calendars.map((c) => c.account ?? c.name))]
   const connected = new Set([...apps.map((a) => a.slug), ...calendars.map((c) => c.source)])
@@ -201,6 +201,14 @@ export function CalendarFilter() {
             ))}
           </div>
         ))}
+        {features.includes("core.v1") && apps.some((a) => a.slug === "googlecalendar" && a.status === "connected") && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => client.connectApp("googlecalendar", true)} className="gap-2">
+              <SourceIcon source="googlecalendar" mac="Calendar" className="size-3.5" /> Add another Google Calendar
+            </DropdownMenuItem>
+          </>
+        )}
         {missing.length > 0 && (
           <>
             <DropdownMenuSeparator />
