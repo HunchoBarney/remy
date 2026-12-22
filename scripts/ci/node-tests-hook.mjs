@@ -30,8 +30,8 @@ for (const [start, stop] of [["setTimeout", "clearTimeout"], ["setInterval", "cl
  */
 const requests = new WeakMap()
 globalThis.Request = new Proxy(Request, {
-  construct(target, args) {
-    const request = new target(...args), signal = args[1]?.signal
+  construct(target, args, made) {
+    const request = Reflect.construct(target, args, made), signal = args[1]?.signal
     if (signal) requests.set(signal, [...requests.get(signal) ?? [], request])
     return request
   },

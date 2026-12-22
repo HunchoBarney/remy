@@ -24,7 +24,7 @@ hash is the same as on the base, the check isn't affected. If a run already pass
 repeated: on your machine for as long as the checkout exists, and on GitHub for 30 days, on any branch. So a pull request that
 passed isn't tested again on main, and a second push repeats only what it touched.
 
-On GitHub the proof is a `ci.yml` run of a branch in this repository, started by a person, whose job for that check
+On GitHub the proof is a `ci.yml` run of main, or of a branch in this repository that a person pushed, whose job for that check
 succeeded and recorded that hash. Forks and Dependabot can't provide it. A failed rerun takes it back.
 
 This is only safe while `inputs` lists everything a check reads. `check.test.mjs` fails when code imports a file
@@ -39,6 +39,8 @@ main and in batches rather than on each pull request.
 On GitHub, `plan` picks the checks, each runs as its own job, and `checks` passes only if they all did. Require `checks`
 and nothing else.
 
+On main, a newer commit takes the place of one still waiting, whose run then shows as cancelled: it was never tested on its own.
+
 ## Adding or speeding up a check
 
 | Field | Meaning |
@@ -46,6 +48,7 @@ and nothing else.
 | `inputs` | Files and folders (ending in `/`) it reads. `!` leaves one out. |
 | `cwd`, `node`, `python` | Where it runs and what CI installs first |
 | `install` | Runs only when the package files, their settings or Node changed |
+| `uses` | Other checks whose packages it needs installed too |
 | `steps` | A list of steps. Commands inside one step run side by side. |
 | `cores` | How much of the machine it uses, so checks don't starve each other |
 | `inPlan` | Quick enough that CI runs it while planning, without a runner of its own |
@@ -70,3 +73,21 @@ yours, add the test to `quarantine.json`:
 A quarantined test still runs and is reported, but can't fail the check. The entry stops working after `until`, at
 most 14 days on, so the test has to be fixed, and a check with a quarantined test is never reused. For Swift, leave out
 `file`; `test` is a pattern `swift test --filter` accepts.
+
+## Landing several pull requests at once
+
+```sh
+scripts/land --dry-run 512 515 518   # what would go in, and why something wouldn't
+scripts/land 512 515 518             # build the batch and open its pull request
+```
+
+This merges each one's exact head, in the order given, into a new `land/…` branch from main and opens a pull request for
+it. CI checks the combination once, including the Mac checks, so ten changes to the Mac app need one Mac run instead of
+ten. One that conflicts, fails CI, is a draft or doesn't go into main is left out and named.
+
+Land the batch with **Create a merge commit**. GitHub then marks each one merged, and main reuses the batch's results.
+Squashing it would leave them all open. If the batch fails though each one passed alone, two of them don't work
+together: make two smaller batches to find which.
+
+This is what a merge queue does, by hand. GitHub's own queue needs the repository to belong to an organization,
+and `ci.yml` would then also have to run on `merge_group`.
