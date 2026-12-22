@@ -886,7 +886,7 @@ test("a yes already on its way can't act once the bot is deleted", async (t) => 
 test("Run now is one run however often he presses, asks what a scheduled one would, and Remy and a paused bot have none", async (t) => {
   let release = () => {};
   const it = lab(t, () => new Promise<Item>((resolve) => { release = () => resolve(say("Done.")); }));
-  await it.open();
+  const ws = await it.open();
   const daily = (await it.change({ op: "agent.create", agent: { name: "Daily", instructions: "Plan." } })).made;
   const first = (await it.change({ op: "agent.run", agent: daily })).made;
   await it.until(() => it.asks.length === 1);
@@ -895,6 +895,8 @@ test("Run now is one run however often he presses, asks what a scheduled one wou
   assert.match(it.asks[0].all, /He pressed Run now/);
   release();
   await it.ended(first);
+  await it.home.webSocketMessage(ws, JSON.stringify({ type: "did.get", id: "did" }));
+  assert.deepEqual(ws.sent.find((message) => message.id === "did").items.map((row: any) => [row.text, row.why]), [["Daily finished its run", "You started it."]]);
   const careful = (await it.change({ op: "agent.create", agent: { name: "Careful", instructions: "Clean.", ask_first: true } })).made;
   const asked = (await it.change({ op: "agent.run", agent: careful })).made;
   assert.equal((await it.change({ op: "agent.run", agent: careful })).made, asked);
