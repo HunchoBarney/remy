@@ -343,6 +343,8 @@ export class Mac {
       case "account.sign_out": return void this.signOut(id, fail, ok)
       case "travel.get": return this.send({ type: "travel", id, event: message.event, unavailable: "location" })
       case "contacts.mac": return this.send({ type: "contacts.mac", id, status: "denied" })
+      case "contacts.photo": return this.send({ type, id })
+      case "contacts.messages": return this.send({ type, id, messages: [] })
       case "apps.disconnect": return fail("Choose one account in Settings to remove.")
       case "update.check": return fail("This copy of Remy can't check for updates.")
       case "undo": return fail("Remy can't undo that yet.")

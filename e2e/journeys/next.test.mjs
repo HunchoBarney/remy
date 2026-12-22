@@ -96,6 +96,28 @@ test("Mail has Inbox's place in the sidebar, and he reads and answers an email t
   } finally { await me.close() }
 })
 
+test("someone who wrote to him has a page in Contacts with their mail, and Email there writes to them in Mail", async () => {
+  const me = await person(rig)
+  try {
+    await me.sees("Design review", 20_000)
+    await me.go("Contacts")
+    await me.page.getByRole("option", { name: /^Marcus Bell/ }).first().click()
+    const page = me.page.getByRole("region", { name: "Contact details" })
+    await page.getByRole("heading", { name: "Marcus Bell" }).waitFor()
+    await page.getByRole("region", { name: "Mail", exact: true }).getByRole("button", { name: /Intro call this week\?/ }).click()
+    await me.page.getByRole("article", { name: /^Marcus Bell/ }).getByText(/Happy to send an invite/).waitFor()
+    assert.equal(await me.page.locator("[data-shell]").getAttribute("data-shell"), "mail")
+    await me.go("Contacts")
+    await page.getByRole("heading", { name: "Marcus Bell" }).waitFor()
+    await page.getByRole("button", { name: "Email", exact: true }).click()
+    const card = me.page.getByRole("dialog")
+    await card.getByTitle("marcus@northwindlabs.io", { exact: true }).waitFor()
+    assert.equal(await card.getByRole("button", { name: /^Remove / }).count(), 1)
+    assert.equal(await me.page.locator("[data-shell]").getAttribute("data-shell"), "mail")
+    assert.deepEqual(me.errors, [])
+  } finally { await me.close() }
+})
+
 test("switched off, Home opens clean, refuses politely, and still answers", async () => {
   assert.ok((await change({ op: "issue.create", issue: { title: "Kept while switched off" } })).made)
   rig.model.thinks = 5_000
