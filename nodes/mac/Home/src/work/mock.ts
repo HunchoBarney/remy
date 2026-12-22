@@ -73,7 +73,7 @@ function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
       { id: "remy", name: "Remy", face: -1, kind: "lead", role: "Runs everything with you", instructions: "" },
       { id: "patch", name: "Patch", face: 3, kind: "code", role: "Fixes and ships in remy", project: "remy", runner: "MacBook Pro", instructions: "Take issues labelled bug, one branch each. Run the tests before you open a pull request. Ask before merging." },
       { id: "juno", name: "Juno", face: 0, kind: "mail", role: "Reads your mail, drafts what deserves a reply", schedule: every(8 * 60), instructions: "Draft replies in my voice for people I know. Never answer newsletters or cold sales. Tell me about money, travel and anything due." },
-      { id: "atlas", name: "Atlas", face: 1, kind: "plan", role: "Keeps your day possible", schedule: every(7 * 60 + 30), instructions: "Look at my calendar, to-dos and mail. Plan the day, flag clashes, and tell me when to leave." },
+      { id: "atlas", name: "Atlas", face: 1, kind: "plan", role: "Keeps your day possible", sees: "titles", asks: "scheduled", schedule: every(7 * 60 + 30), instructions: "Look at my calendar, to-dos and mail. Plan the day, flag clashes, and tell me when to leave." },
       { id: "scout", name: "Scout", face: 2, kind: "research", role: "Finds things out, calls if it has to", instructions: "Check at least two sources. Give me the answer first, then the links." },
       { id: "pixel", name: "Pixel", face: 5, kind: "code", role: "Looks after the website", project: "site", schedule: every(18 * 60, weekdays), runner: "MacBook Pro", paused: true, instructions: "Keep remy-site fast and its links working. Open small pull requests." },
     ],

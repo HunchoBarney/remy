@@ -20,6 +20,12 @@ export interface Agent {
   schedule?: Schedule
   runner?: string
   paused?: boolean
+  /** Which of its runs wait for his yes before they start. */
+  asks?: "always" | "scheduled"
+  /** It may look but change nothing, whatever its accounts allow. */
+  read_only?: boolean
+  /** How much of his to-dos and events it sees, if it sees them at all. */
+  sees?: "all" | "titles"
 }
 export interface Check { name: string; state: "pass" | "fail" | "running"; detail?: string }
 export interface Pull {
