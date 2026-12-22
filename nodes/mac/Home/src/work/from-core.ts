@@ -126,7 +126,7 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
     if (result) results.set(result.id, result)
   }
   const diffs = [...results.values()].filter((r) => r.kind === "diff" && r.stats)
-  const statsOf = (result: Result) => result.stats ?? newest(diffs.filter((r) => r.run === result.run))?.stats ?? newest(diffs)?.stats
+  const statsOf = (result: Result) => result.stats ?? newest(diffs.filter((r) => r.run === result.run))?.stats
   for (const { log, seq, at, run, body } of events) {
     const id = log + ":" + seq
     const by = from.get("run", run)?.agent ?? agentName
@@ -159,7 +159,10 @@ export function entries(events: CoreEvent[], agentName: string, from: Lookup, li
       }
       case "result": {
         const result = from.get("result", body.result)
-        if (result && result.kind !== "diff") out.push({ id, at, kind: "made", title: result.title, text: result.summary, url: result.url, ...(result.kind === "pull_request" && { pull: pull(result), stats: statsOf(result) }) })
+        if (result && result.kind !== "diff") {
+          const stats = result.kind === "pull_request" ? statsOf(result) : undefined
+          out.push({ id, at, kind: "made", title: result.title, text: result.summary, url: result.url, ...(result.kind === "pull_request" && { pull: pull(result), ...(stats && { stats }) }) })
+        }
         break
       }
       case "run":

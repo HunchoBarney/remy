@@ -669,6 +669,22 @@ it("shows a pull request and how much changed from what the run made", async () 
   }))
 })
 
+it("does not borrow diff stats from another run in the same conversation", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Ship it")
+  const run = h.runOf(id).id
+  h.core.change(() => {
+    h.core.store.add("result", { id: "res_other_diff", thread: id, run: "other-run", kind: "diff", title: "Changes", stats: { files: 9, added: 90, removed: 9 } })
+    h.core.store.add("result", { id: "res_pr", thread: id, run, kind: "pull_request", title: "No diff here", url: "https://github.com/acme/notes-api/pull/13", pull_request: { state: "open" } })
+    h.core.store.append(id, { type: "result", result: "res_other_diff" }, "other-run")
+    h.core.store.append(id, { type: "result", result: "res_pr" }, run)
+  })
+  h.source.open(id)
+  await vi.waitFor(() => expect(h.source.entries(id)?.find((entry) => entry.kind === "made")).toMatchObject({ title: "No diff here", pull: { number: 13 } }))
+  expect(h.source.entries(id)?.find((entry) => entry.kind === "made")).not.toHaveProperty("stats")
+})
+
 it("marks a conversation unread only when something came while he wasn't looking", async () => {
   const h = await open()
   await h.connect()

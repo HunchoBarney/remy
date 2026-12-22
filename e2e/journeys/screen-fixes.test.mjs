@@ -57,7 +57,7 @@ test("snoozing from a card gives a toast with Undo, and Undo brings the row back
   await me.page.getByRole("menuitem", { name: "Snooze until tomorrow" }).click()
   await me.page.getByText("Snoozed until tomorrow 9 AM").last().waitFor()
   await me.page.getByRole("button", { name: "Undo" }).first().waitFor()
-  assert.equal(await me.page.getByRole("dialog").count(), 0)
+  await me.page.getByRole("dialog").waitFor({ state: "detached", timeout: 5_000 })
   await card().waitFor({ state: "detached" })
   await me.page.getByRole("button", { name: "Undo" }).first().click()
   await card().waitFor()
