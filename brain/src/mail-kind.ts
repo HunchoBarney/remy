@@ -91,7 +91,8 @@ function company(name: string, domain: string): boolean {
   return compact.length > 1 && labels.some((label) => label.replace(/[^a-z0-9]/g, "") === compact);
 }
 
-function personLike(mail: MailEnvelope): boolean {
+/** Whether a person, not a company's system or a list, wrote it. */
+export function personLike(mail: MailEnvelope): boolean {
   const address = (mail.from.handle ?? "").toLowerCase();
   const [local = "", domain = ""] = address.split("@");
   const labels = new Set(mail.labels ?? []);

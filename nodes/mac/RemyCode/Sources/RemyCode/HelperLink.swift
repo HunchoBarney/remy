@@ -7,6 +7,7 @@ import Foundation
 public actor HelperLink {
     public typealias Spawn = @Sendable () throws -> CodeHelper
     private let spawn: Spawn
+    private let log: CodeLog
     private var current: CodeHelper?
     private var starting: Task<(CodeHelper, HelperHello), Error>?
     /// The helper the start spawned, kept if its hello fails until its exit is confirmed.
@@ -17,7 +18,8 @@ public actor HelperLink {
     /// The sign-in state of whichever helper is current.
     public nonisolated let authUpdates: AsyncStream<HelperAuth>
 
-    public init(spawn: @escaping Spawn) {
+    public init(log: @escaping CodeLog = systemCodeLog, spawn: @escaping Spawn) {
+        self.log = log
         self.spawn = spawn
         (authUpdates, authSink) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
@@ -28,10 +30,14 @@ public actor HelperLink {
         if let current, await current.isOpen { return current }
         if let starting { return try await starting.value.0 }
         let old = current
-        let task = Task { [spawn] in
+        let task = Task { [spawn, log] in
             if let old, !(await old.ended()) { throw HelperFailure.transport }
             guard !self.sealed else { throw HelperFailure.transport }
-            let helper = try spawn()
+            let helper: CodeHelper
+            do { helper = try spawn() } catch {
+                log(.helperFailed(reason: "spawn"))
+                throw error
+            }
             self.spawned = helper
             return (helper, try await helper.start())
         }

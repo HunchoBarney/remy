@@ -15,7 +15,7 @@ import { HomeStream } from "./home-stream"
 delete (Element.prototype as Partial<Element>).animate
 
 vi.mock("./settings", () => ({ SettingsView: () => null }))
-vi.mock("./home-slots", () => ({ CodeHome: undefined, BotWork: undefined }))
+vi.mock("./home-slots", () => ({ CodeHome: undefined, BotWork: undefined, BotApprovals: undefined }))
 vi.mock("@/lib/dither", () => ({ useDither: () => false }))
 vi.mock("@/components/details", () => ({ DetailHost: () => null }))
 
@@ -249,4 +249,13 @@ it("lists each email once, also after Needs you is opened up", () => {
   expect(ids()).toEqual(feed.map(({ id }) => id))
   act(() => root.unmount())
   el.remove()
+})
+
+it("says what was asked in Slack and where, never by an id", () => {
+  const mention = { id: "slack:C1:1", app: "slack", kind: "mention" as const, from: { name: "Nina" }, title: "#offsite", snippet: "@you do we have a headcount yet?", at, draft: "Twelve." }
+  const el = show({ feed: [mention, { ...mention, id: "slack:D1:1", title: "Direct message", snippet: "Got a minute?" }] })
+  expect(el.textContent).toContain("Ninain #offsite")
+  expect(el.textContent).toContain("@you do we have a headcount yet?")
+  expect(el.textContent).toContain("NinaDirect message")
+  expect(el.textContent).toContain("Got a minute?")
 })

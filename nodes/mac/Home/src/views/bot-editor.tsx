@@ -8,30 +8,16 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { useClient, useRemyState } from "@/state"
 import type { Bot, BotAccess, BotDraft } from "@/bridge/types"
+import { access, grants, HostedNotice, sources } from "./bot-access"
 import { botAvatar } from "./bots-home"
 import { BLANK, BotTemplatePicker, fromTemplate } from "./bot-template-picker"
 import { BOT_TEMPLATES } from "../../../../../brain/src/bot-templates"
 
-const grants = { tasks: "Open Remy tasks · titles and due dates", calendar: "Remy calendar · titles and times through tomorrow" }
 const levels = { off: "Off", ask: "Ask each run", allow: "Allow" }
-const access = Object.keys(grants) as (keyof typeof grants)[]
-const sources = (bot: BotDraft, level: BotAccess) => access.filter(key => bot[key] === level).map(key => grants[key]).join("; ")
 const MORNING = 8 * 60
 export const clock = (minutes: number) => new Date(2000, 0, 1, Math.floor(minutes / 60), minutes % 60).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
 const field = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`
 export const routine = (bot: BotDraft) => bot.trigger !== "daily" ? "On demand" : bot.time === undefined ? "Daily, when you open Bots" : `Daily at ${clock(bot.time)}`
-
-function HostedNotice() {
-  return <p className="text-small text-muted-foreground">Runs send instructions, requests and selected data to hosted AI and count toward your plan. Remy stores instructions and run history (requests and results) in the cloud.</p>
-}
-
-export function BotAccessSummary({ bot }: { bot: Bot }) {
-  return <div className="space-y-1 text-small">
-    <p>Allowed · {sources(bot, "allow") || "No sources"}</p>
-    <p>Ask each run · {[bot.confirmRun && "Start", sources(bot, "ask")].filter(Boolean).join("; ") || "None"}</p>
-    <HostedNotice />
-  </div>
-}
 
 export function BotEditor({ existing, close }: { existing?: Bot; close: (id?: string) => void }) {
   const client = useClient()

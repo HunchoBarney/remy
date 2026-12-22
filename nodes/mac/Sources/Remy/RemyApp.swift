@@ -254,7 +254,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buddy.onDecline = { [weak self] id in self?.answerBuddy(id: id, yes: false) }
         buddy.onClick = { [weak self] in self?.home.window.show() }
         if !UserDefaults.standard.bool(forKey: Self.buddyHiddenKey) { buddy.show() }
-        home.ask = { [weak self] id, text, receipt in self?.route(id: id, text: text, receipt: receipt) }
+        home.ask = { [weak self] id, text, receipt, _ in self?.route(id: id, text: text, receipt: receipt) }
         home.answer = { [weak self] id, yes in self?.answer(yes ? "Yes, go ahead." : "No, don't do that.", id: id) }
         home.stop = { [weak self] run in
             guard let self, !self.paused else { return }
@@ -398,10 +398,10 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             onboarding.devicesEnabled = types.contains("devices.link")
             home.settingsChanged()
         }
-        home.ask = { [weak self] id, text, receipt in
+        home.ask = { [weak self] id, text, receipt, card in
             guard let self, !held, !paused else { return }
             home.requested(id: id, text: text)
-            brain.request(id: id, text: text, receipt: receipt)
+            brain.request(id: id, text: text, receipt: receipt, card: card)
         }
         home.stop = { [weak self] run in self?.brain.stopRun(run) }
         home.pause = { [weak self] on in
@@ -824,7 +824,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(listenItem)
         pauseItem.target = self
         menu.addItem(pauseItem)
-        let stop = NSMenuItem(title: "Stop what Remy is doing", action: #selector(stopRun), keyEquivalent: "")
+        let stop = NSMenuItem(title: "Stop what Remy is doing", action: #selector(stopEverything), keyEquivalent: "")
         stop.target = self
         menu.addItem(stop)
         menu.addItem(recalibrateItem)
@@ -1031,7 +1031,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task { await offerAlerts.refreshPermission() }
     }
 
-    @objc private func stopRun() {
+    /// Coding tasks too, which run on while Remy is paused.
+    @objc private func stopEverything() {
+        stopRun()
+        Task { await home.window.stopCode() }
+    }
+
+    private func stopRun() {
         localSpeech.stop()
         guard !paused else { return }
         messages.stop()
@@ -1279,7 +1285,7 @@ extension RemyApp: NSMenuItemValidation {
         case #selector(checkForUpdates): return updates.canCheckForUpdates
         case #selector(approveBuddyFromMenu(_:)), #selector(declineBuddyFromMenu(_:)), #selector(stopBuddyFromMenu(_:)):
             return !paused && !held && brain.connected && buddyConfirmation.current != nil
-        case #selector(stopRun): return !paused
+        case #selector(stopEverything): return !paused || home.window.codeHost.working
         default: break
         }
         return true

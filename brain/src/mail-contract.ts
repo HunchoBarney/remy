@@ -115,6 +115,8 @@ export interface MailCompose {
   files?: MailUpload[];
   /** The Gmail draft it was saved as, deleted once it's sent. */
   draft?: string;
+  /** Sends the files that draft already has in Gmail, as they are there. Not together with `files`, which would replace them. */
+  draft_files?: true;
 }
 /** held: Undo works until `due`. unsure: Gmail never answered, so it may have sent; sending again is his call. */
 export type MailOutState = "held" | "sending" | "sent" | "failed" | "unsure";

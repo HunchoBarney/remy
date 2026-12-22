@@ -81,12 +81,34 @@ test("the 14-day mail read follows cursors after empty pages and reports a repea
     if (!args.page_token) return { messages: [], nextPageToken: "second" };
     return { messages: [message("flight", "Flight confirmed", 9, "no-reply@airline.test")], next_page_token: "second" };
   }, NOW);
-  assert.equal(found.partial, true);
+  assert.deepEqual([found.partial, found.capped], [true, false]);
   assert.equal(found.pages, 3);
   assert.equal(found.requests, 3);
   assert.equal(found.cutoff, NOW - 14 * DAY);
   assert.deepEqual(found.messages.map((row) => row.messageId), ["flight"]);
   assert.deepEqual(calls.filter(([, token]) => token).map(([, token]) => token), ["second"]);
+});
+
+test("a scan that stops at its limit knows about every email since the last one it got to, and one that failed doesn't claim to", async () => {
+  const mailbox = (count: number, fail: (page: number, query: string) => boolean = () => false) => async (_tool: string, args: Record<string, unknown>) => {
+    const query = String(args.query);
+    const from = Number(args.page_token ?? 0);
+    if (fail(from / 50, query)) throw new Error("Gmail is down");
+    if (!query.startsWith(`after:${(NOW - 14 * DAY) / 1000} `)) return { resultSizeEstimate: 0 };
+    const rows = Array.from({ length: Math.min(50, count - from) }, (_, n) => message("m" + (from + n), "Note", (from + n) * 14 / count, "lee@example.test"));
+    return { messages: rows, ...(count > from + 50 ? { nextPageToken: String(from + 50) } : {}) };
+  };
+  const whole = await scanHomeMail(mailbox(120), NOW);
+  assert.deepEqual([whole.partial, whole.since], [false, whole.cutoff]);
+  const huge = await scanHomeMail(mailbox(4_000), NOW);
+  assert.deepEqual([huge.partial, huge.read], [true, 2_000]);
+  assert.equal(huge.since, NOW - 1_950 * 14 * DAY / 4_000);
+  const failed = await scanHomeMail(mailbox(4_000, (page) => page === 2), NOW);
+  assert.deepEqual([failed.partial, failed.since], [true, undefined]);
+  const older = await scanHomeMail(mailbox(120, (_, query) => query.includes("subject:invitation")), NOW);
+  assert.deepEqual([older.partial, older.since], [true, undefined]);
+  assert.equal((await scanHomeMail(mailbox(4_000), NOW, { recentOnly: true })).since, undefined);
+  assert.equal((await scanHomeMail(mailbox(4_000, (page) => page === 0), NOW)).since, undefined);
 });
 
 test("a busy mailbox's first scan reads the whole window in stretches at once, misses nothing and reports as it goes", async () => {
@@ -117,7 +139,7 @@ test("a busy mailbox's first scan reads the whole window in stretches at once, m
   assert.deepEqual([uneven.read, uneven.partial], [430, false]);
   requests = 0;
   const huge = await scanHomeMail(run(Array.from({ length: 4_000 }, (_, n) => message("h" + n, "Note", n * 14 / 4_000, "lee@example.test"))), NOW, { recentOnly: true });
-  assert.equal(huge.partial, true);
+  assert.deepEqual([huge.partial, huge.capped], [true, true], "more than one scan reads is not a failure");
   assert.ok(huge.read >= 1_900 && requests <= 41, `${huge.read} read in ${requests} requests`);
   requests = 0;
   const quiet = await scanHomeMail(run(all.slice(0, 20)), NOW, { recentOnly: true });
