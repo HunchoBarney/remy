@@ -3,6 +3,7 @@ import { MAIL_CAPABILITY, openMail, SEND_HOLD_MS, showMail } from "@/lib/mail"
 import { composeOf, composerOf, FILES_MAX, filesOf, forwardSubject, lastWritten, newKey, replyPeople, replySubject, uploading, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailAccount, MailAnswer, MailChange, MailCompose, MailFile, MailFileIn, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailUpload, MailView } from "@/lib/mail"
 import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, mailKey, matters, newestFirst, rowOf } from "@/lib/mail-rows"
+import { important, unanswered } from "@/lib/mail-needs"
 import { mailMatcher } from "@/lib/mail-search"
 import type { RemyState } from "./client"
 import type { Inbound } from "./types"
@@ -106,6 +107,7 @@ interface Pending { account?: string; read: boolean; wait(ms?: number): void; ta
 interface Step { rows: MailRow[]; changes: MailChange[] }
 
 const INBOX: MailView = { label: "INBOX" }
+const DRAFTS: MailView = { label: "DRAFT" }
 const LISTS = 12
 const THREADS = 60
 const SECOND = 1_000
@@ -125,8 +127,8 @@ const none: MailList = { view: INBOX, rows: [], loading: false, waiting: [], err
 const initial: MailState = { on: false, online: false, accounts: null, list: none, search: "", selected: new Set(), outbox: [], composers: {}, revision: 0 }
 
 const kinds: Record<Sorted, (row: MailRow) => boolean> = {
-  reply: (row) => row.sort?.reply === "yes",
-  matters: (row) => row.sort?.matters === true,
+  reply: unanswered,
+  matters: important,
   people: (row) => row.sort?.kind === "person",
   plans: (row) => ["travel", "event", "appointment", "invite"].includes(row.sort?.kind ?? ""),
   bills: (row) => ["bill", "renewal"].includes(row.sort?.kind ?? ""),
@@ -629,7 +631,14 @@ export class MailDesk {
       else if (enters(list.view, change, before) && (!list.account || list.account === before.account) && before.at >= cut) rows.set(key, this.project(this.known.get(key) ?? before))
     }
     const all = [...rows.values()]
-    return (sorted ? all.filter(kinds[sorted]) : all).sort(newestFirst)
+    return (sorted ? all.filter((row) => kinds[sorted](row) && (sorted !== "reply" || !this.wrote(row))) : all).sort(newestFirst)
+  }
+
+  /** He has written since the newest message this row knows of, from here, before Gmail's own list says so. */
+  private wrote(row: MailRow) {
+    const last = this.threads.get(mailKey(row))?.thread?.messages.filter((message) => message.draft === undefined).at(-1)
+    return Boolean(last?.from.you && last.at >= row.at)
+      || this.state.outbox.some((out) => out.thread === row.id && out.account === row.account && out.at >= row.at && (out.state === "held" || out.state === "sending" || out.state === "sent"))
   }
 
   private project(row: MailRow) {
@@ -666,10 +675,32 @@ export class MailDesk {
     return list ? this.rowsOf(list) : []
   }
 
+  /** The inbox without what he has answered from here. */
+  waiting() { return this.inbox().filter((row) => !this.wrote(row)) }
+
   /** How much of the inbox each part of Remy's sorting holds. */
   sorting() {
-    const rows = this.inbox()
-    return (Object.keys(kinds) as Sorted[]).map((id) => ({ id, count: rows.filter(kinds[id]).length })).filter((entry) => entry.count)
+    const rows = this.inbox(), waiting = this.waiting()
+    return (Object.keys(kinds) as Sorted[]).map((id) => ({ id, count: (id === "reply" ? waiting : rows).filter(kinds[id]).length })).filter((entry) => entry.count)
+  }
+
+  /** The drafts waiting in Gmail, as far as they've been read; `more` when there are others. */
+  drafts(): { rows: MailRow[]; more: boolean } {
+    const list = this.lists.get(listKey(DRAFTS, this.state.mailbox))
+    return { rows: list ? this.rowsOf(list) : [], more: [...list?.boxes.values() ?? []].some((box) => box.next !== undefined) }
+  }
+
+  /** Reads the drafts for the folder's count and the page beside the list, once the inbox itself is here. */
+  readDrafts(fresh = false) {
+    if (!this.state.on || !this.state.online || !this.lists.get(listKey(INBOX, this.state.mailbox))?.boxes.size) return
+    const held = this.lists.get(listKey(DRAFTS, this.state.mailbox))
+    if (held && fresh) held.asked = 0
+    if (!held || fresh) this.ensure(DRAFTS, this.state.mailbox)
+  }
+
+  /** The conversation Home knows this message is in. */
+  holding(account: string | undefined, message: string) {
+    return [...this.known.values()].find((row) => (!account || row.account === account) && row.messages.includes(message))
   }
 
   private show(change: Partial<MailState> = {}) {
@@ -1383,6 +1414,7 @@ export class MailDesk {
       if (!now?.shut) return
       if (draft !== undefined) {
         if (composer.thread) void this.thread(composer.account, composer.thread, true)
+        this.readDrafts(true)
         return this.composer(key, null)
       }
       this.composer(key, { touched: true })

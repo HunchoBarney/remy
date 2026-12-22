@@ -7,12 +7,15 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { clock } from "@/lib/clock"
+import { morphId, openDetail } from "@/lib/detail"
 import type { MailEventDraft, MailHandOff, MailHelp, MailMessage, MailOut, MailRow, MailTaskDraft, MailThread } from "@/lib/mail"
 import { lastWritten, replyPeople } from "@/lib/mail-compose"
 import { mailText } from "@/lib/mail-html"
+import { conversationOf, mailInbox } from "@/lib/mail-inbox"
 import { inLabel, mailKey } from "@/lib/mail-rows"
 import { labelColor, leaf, mailboxColor, nameOf } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
+import { useRemyState } from "@/state"
 import { Act } from "./act"
 import { change, putAway, star, step, unread } from "./actions"
 import { openInGmail } from "./open-link"
@@ -80,6 +83,8 @@ function Remy({ thread, onIssue, onGive }: { thread: MailThread } & MailHandOff)
       if (live.current) setBusy(undefined)
     }
   }
+  const home = useRemyState()
+  const offers = mailInbox(home).offers.filter((offer) => { const row = conversationOf(desk, offer); return row && mailKey(row) === key })
   const work = { account: thread.account, thread: thread.id, title: thread.subject }
   const draft = () => { const reply = desk.replyIn(thread)?.key ?? desk.answer(thread, "reply"); if (reply) void desk.draftReply(reply) }
   const Press = ({ kind, icon, children }: { kind: Asked; icon: React.ReactNode; children: string }) => <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" disabled={busy !== undefined} aria-busy={busy === kind} onClick={() => void ask(kind)}>{busy === kind ? <Spinner /> : icon}{children}</Button>
@@ -91,6 +96,7 @@ function Remy({ thread, onIssue, onGive }: { thread: MailThread } & MailHandOff)
         {last && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={draft}><PenLine />Draft reply</Button>}
         <Press kind="event" icon={<CalendarPlus />}>Event</Press>
         <Press kind="task" icon={<ListPlus />}>To-do</Press>
+        {offers.map((offer) => <Button key={offer.id} data-morph={morphId({ kind: "suggestion", id: offer.id })} size="xs" variant="pill" className="ml-1 rounded-full" title={offer.title} onClick={() => openDetail({ kind: "suggestion", id: offer.id })}>{offer.mail_actions?.[0]?.label ?? offer.offer?.label ?? offer.title}</Button>)}
         {onIssue && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => onIssue(work)}><CircleDot />Make issue</Button>}
         {onGive && <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={() => onGive(work)}><UserRoundPlus />Give to…</Button>}
       </div>

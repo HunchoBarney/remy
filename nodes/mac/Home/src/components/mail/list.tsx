@@ -8,13 +8,16 @@ import { Spinner } from "@/components/ui/spinner"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import type { MailDesk, MailList } from "@/bridge/mail"
 import { clock } from "@/lib/clock"
+import { morphId, openDetail } from "@/lib/detail"
 import type { MailAccount, MailRow } from "@/lib/mail"
+import { mailInbox } from "@/lib/mail-inbox"
 import { inLabel, mailKey } from "@/lib/mail-rows"
 import { evidence, FOLDERS, group, labelColor, leaf, mailboxColor, SORTED, when, who } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
-import { useClient } from "@/state"
+import { useClient, useRemyState } from "@/state"
 import { Act } from "./act"
 import { change, dragging, pick, putAway, star, targets, unread } from "./actions"
+import { FoldersBar } from "./folders-bar"
 import { useDesk, useMail } from "./use-mail"
 
 const ROW = 70, HEADING = 30, OVERSCAN = 420
@@ -188,6 +191,19 @@ function Notes({ list }: { list: MailList }) {
   ))
 }
 
+/** Remy's offer to clear out promotions, over the promotions themselves. */
+function CleanUp() {
+  const { cleanup } = mailInbox(useRemyState())
+  if (!cleanup) return null
+  const detail = { kind: "suggestion", id: cleanup.id } as const
+  return (
+    <div className="flex items-center gap-2 pr-1.5 pl-3">
+      <span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{cleanup.title}</span>
+      <Button data-morph={morphId(detail)} size="xs" variant="pill" className="shrink-0 rounded-full" onClick={() => openDetail(detail)}>{cleanup.offer?.label ?? "Clean up"}</Button>
+    </div>
+  )
+}
+
 function Blank({ list }: { list: MailList }) {
   const desk = useDesk()
   const online = useMail((state) => state.online)
@@ -202,7 +218,7 @@ function Blank({ list }: { list: MailList }) {
     </div>
   )
   const folder = FOLDERS.find(([id]) => id === (list.view.label ?? ""))?.[1] ?? "this label"
-  const text = !online ? "Offline" : list.error ?? (list.errors.length ? "" : list.view.query ? "Nothing found" : list.sorted ? "Nothing in " + SORTED[list.sorted] : "Nothing in " + folder)
+  const text = !online ? "Offline" : list.error ?? (list.errors.length ? "" : list.view.query ? "Nothing found" : list.sorted === "reply" ? "Nothing to answer" : list.sorted ? "Nothing in " + SORTED[list.sorted] : "Nothing in " + folder)
   if (!text) return null
   return (
     <div role="status" className="flex flex-col items-center gap-2 px-6 pt-[18vh] text-center text-muted-foreground">
@@ -291,8 +307,10 @@ export function ConversationList({ onLabel }: { onLabel: () => void }) {
 
   return (
     <section aria-label="Conversations" className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5">
+      <FoldersBar />
       <div className="shrink-0 px-1.5">{selected.size ? <Bulk onLabel={onLabel} /> : <SearchField />}</div>
       <Notes list={list} />
+      {list.sorted === "promotions" && <CleanUp />}
       <div ref={scroller} data-mail-list onScroll={scrolled} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4 [overflow-anchor:none]">
         {lines.length ? (
           <div role="list" className="relative" style={{ height }}>

@@ -2,9 +2,9 @@ import { clock } from "@/lib/clock"
 import { MAIL_CAPABILITY, MAIL_PAGE_SIZE } from "@/lib/mail"
 import type { MailAccount, MailAddress, MailChange, MailCompose, MailEventDraft, MailFile, MailFileOut, MailHelp, MailMessage, MailOut, MailPage, MailRequest, MailRow, MailSort } from "@/lib/mail"
 import { mailMatcher } from "@/lib/mail-search"
-import type { Bridge, ConnectedApp, Inbound } from "./types"
+import type { Bridge, ConnectedApp, FeedItem, Inbound, Suggestion } from "./types"
 
-export const deskScenes = [["busy", "Two mailboxes"], ["slow", "Personal is slow"], ["failing", "Personal fails"], ["revoked", "Personal signed out"], ["one", "One mailbox"], ["long", "3,000 conversations"], ["empty", "Empty inbox"], ["none", "No Gmail"], ["refuses", "Gmail refuses changes"], ["off", "Not offered"]] as const
+export const deskScenes = [["busy", "Two mailboxes"], ["judged", "Judged by Remy"], ["slow", "Personal is slow"], ["failing", "Personal fails"], ["revoked", "Personal signed out"], ["one", "One mailbox"], ["long", "3,000 conversations"], ["empty", "Empty inbox"], ["none", "No Gmail"], ["refuses", "Gmail refuses changes"], ["off", "Not offered"]] as const
 export type DeskScene = (typeof deskScenes)[number][0]
 
 export const WORK = "a".repeat(64)
@@ -140,6 +140,14 @@ const senders: [string, string, MailSort["kind"], string[], string[]][] = [
   ["Calendar", "calendar@northwind.example", "event", ["Reminder: all hands", "Updated: design critique"], ["Tomorrow at 10:00.", "Now at 2:30 in Room 3."]],
 ]
 
+/** What the brain says with its model off: it can't tell what wants an answer, only what a person wrote and he hasn't answered. */
+function byRules(sort: MailSort, answered: boolean): MailSort {
+  const { kind, due } = sort
+  if (["promotion", "newsletter", "outreach", "notification"].includes(kind)) return { kind, matters: false, reply: "no" }
+  if (answered) return { kind, matters: false, reply: "no" }
+  return kind === "person" || sort.reply !== "no" ? { kind, matters: true } : { kind, matters: true, reply: "no", ...(due !== undefined && { due }) }
+}
+
 function mailboxes(scene: DeskScene) {
   const now = clock()
   const mails: Mail[] = []
@@ -149,7 +157,7 @@ function mailboxes(scene: DeskScene) {
       const you = from.email === kay[draft.account].email
       const last = i === draft.messages.length - 1
       mails.push({
-        id: draft.id + "-" + (i + 1), thread: draft.id, account: draft.account, subject: draft.subject, sort: draft.sort, to: [], cc: [], files: [], at: now - ago,
+        id: draft.id + "-" + (i + 1), thread: draft.id, account: draft.account, subject: draft.subject, sort: draft.sort && scene !== "judged" ? byRules(draft.sort, draft.messages.at(-1)!.from === undefined || draft.sort.matters === false) : draft.sort, to: [], cc: [], files: [], at: now - ago,
         snippet: (message.text ?? message.html?.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>|<title[\s\S]*?<\/title>|<[^>]+>/g, " ").replace(/&\w+;/g, " ") ?? "").replace(/\s+/g, " ").trim().slice(0, 160),
         ...message, from: { ...from, ...(you && { you: true as const }) },
         labels: message.labels ?? [you ? "SENT" : "INBOX", ...(unread && last && !you ? ["UNREAD"] : []), ...(["t-lease"].includes(draft.id) ? ["STARRED"] : []), ...(draft.labels ?? [])],
@@ -163,7 +171,7 @@ function mailboxes(scene: DeskScene) {
     const [name, email, kind, subjects, texts] = senders[(i * 5 + (account === HOME ? 3 : 0)) % senders.length]
     if (account === HOME && kind === "person") continue
     const ago = 10 * HOUR + i * (scene === "long" ? 37 : 170) * MIN + (account === HOME ? 41 * MIN : 0)
-    add({ id: account[0] + "-" + i, account, subject: subjects[i % subjects.length], sort: { kind, reply: "no" }, labels: i % 11 === 4 ? [account === WORK ? "Label_4" : "Label_4"] : [],
+    add({ id: account[0] + "-" + i, account, subject: subjects[i % subjects.length], sort: { kind, reply: "no", ...(kind === "person" && i % 5 > 0 && { matters: false }) }, labels: i % 11 === 4 ? [account === WORK ? "Label_4" : "Label_4"] : [],
       messages: [{ from: { name, email }, to: [kay[account]], ago, text: texts[i % texts.length] + "\n\n" + name, ...(i % 9 === 2 && { files: [{ id: "f" + i, name: "Summary " + i + ".pdf", mime: "application/pdf", size: 120_000 + i * 900 }] }) }] })
   }
   for (const [i, subject] of ["You have won", "Cheap watches", "Final notice"].entries()) mails.push({ id: "spam-" + i, thread: "spam-" + i, account: HOME, subject, from: { name: "Prize Desk", email: "win@spam.example.net" }, to: [kay[HOME]], cc: [], files: [], at: now - (i + 1) * 9 * HOUR, snippet: "Claim it today.", text: "Claim it today.", labels: ["SPAM", "UNREAD"] })
@@ -306,6 +314,11 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
       later({ type: "mail.attached", id: message.id, key: "requests/gmail/" + message.id }, 1_400)])
   }
 
+  /** What Remy's own reading of the mail adds: something to do with a message, and somebody who owes him an answer. */
+  const offers = (): Suggestion[] => connected.includes(HOME) ? [{ id: "gmail.next:gmail:" + HOME + ":t-flight-1", connection_key: HOME, kind: "offer", at: clock(), title: "Your flight to Vancouver", detail: "9:10 am, seat 14A",
+    mail_actions: [{ kind: "calendar", label: "Add to calendar" }, { kind: "check_in_reminder", label: "Remind me to check in" }], source: [{ from: { name: "Harbor Air" }, app: "gmail", at: clock() - 2 * DAY, text: "Booking HA4Q2" }] }] : []
+  const owed = (): FeedItem => ({ id: "gmail:" + WORK + ":t-owed-1", connection_key: WORK, app: "gmail", kind: "waiting", from: { name: alex.name, handle: alex.email }, title: "Contract for the January work", snippet: "Could you send the signed copy when you have it?", at: clock() - 4 * DAY })
+
   function answer(message: MailRequest) {
     const { id } = message
     const error = (text: string, ms = 300) => later({ type: "error", id, error: text }, ms)
@@ -389,6 +402,9 @@ export function withMailDesk(bridge: Bridge, scene: DeskScene = "busy", quick = 
       emit = listener
       return bridge.subscribe((message) => {
         if (message.type === "features" && scene !== "off") return listener({ ...message, types: [...message.types, MAIL_CAPABILITY] })
+        if (message.type === "suggestions" && !connected.length) return listener(message)
+        if (message.type === "suggestions") return listener({ ...message, suggestions: [...message.suggestions, ...offers()] })
+        if (message.type === "feed" && message.items && connected.includes(WORK)) return listener({ ...message, items: [...message.items, owed()] })
         if (message.type === "apps" && message.apps) return listener({ ...message, apps: gmail(message.apps) })
         listener(message)
       })
