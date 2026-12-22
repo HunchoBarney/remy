@@ -83,8 +83,8 @@ function WaitingOn({ go, link }: { go: Navigate; link: boolean }) {
   )
 }
 
-/** `decisions` and `working` are the caller's own rows, in place of the ones Code and Bots bring. `coming`: whether Coming up belongs here, or the caller shows it elsewhere. */
-export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, decided, working, coming = true }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; decisions?: ReactNode; decided?: number; working?: ReactNode; coming?: boolean }) {
+/** `decisions` and `working` are the caller's own rows, in place of the ones Code and Bots bring. `coming` takes the place of Coming up; null when the caller shows it elsewhere. */
+export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, decided, working, coming = <Fresh parts={["suggestions"]}><ComingUp /></Fresh> }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; decisions?: ReactNode; decided?: number; working?: ReactNode; coming?: ReactNode }) {
   const client = useClient()
   const { runs, features, writing, errors } = useRemyState()
   const { on: hasPhone } = usePhone()
@@ -105,7 +105,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, dec
         <StaleLine parts={["feed"]} />
         <Fresh parts={["feed"]}><NeedsYou stream decisions={hasPhone ? <><PhoneCards />{decisions ?? asks}</> : decisions ?? asks} decided={decided} limit={limit} onMore={setAllNeeds} onSeeAll={() => go("inbox")} seeAll={own ? "See all" : undefined} /></Fresh>
         <Fresh parts={["feed"]}><HomeMail needs={allNeeds ? Infinity : limit} /></Fresh>
-        {coming && <Fresh parts={["suggestions"]}><ComingUp /></Fresh>}
+        {coming}
         {needsConnect && !needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
         {(live.length > 0 || (own ? working : CodeHome || BotWork)) && (
           <Section title="Working on" className="day-optional" action={own ? undefined : live.length > 1
