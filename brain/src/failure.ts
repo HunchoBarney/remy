@@ -55,6 +55,7 @@ const UNSENT: Record<string, string> = {
   [REMY_REFUSED]: `That didn't go through: ${REMY_FAULT} Try again later.`,
   "Remote approval expired before the step was sent.": "That approval expired before it ran, so nothing was sent. Ask again to redo it.",
   "Stopped before the step was sent.": "Stopped before it ran, so nothing was sent.",
+  "That invite is already being answered.": "Another answer to that invite was already on its way, so this one wasn't sent.",
   "Cloud apps aren't available.": "Remy couldn't reach your connected apps, so nothing was sent. Try again in a minute.",
 };
 

@@ -8,6 +8,9 @@ export const reviewMail = (item: FeedItem) => item.kind === "reply" && (item.app
 export const answerable = (item: FeedItem | MailRow) => item.kind === "reply" && item.app === "gmail"
   && (!("mail_kind" in item) || (item.can_reply === true && !item.answered))
 
+/** An invite leaves on the press, and comes back only if its answer didn't go. */
+const answering = (item: FeedItem, { writing }: RemyState) => item.kind === "invite" && Boolean(writing[`feed-${item.id}`])
+
 export function inboxItems(state: RemyState) {
   const suggestions = state.proactive?.on === false ? [] : state.suggestions.filter((s) =>
     s.mail_actions !== undefined || s.kind === "brief" || s.rule?.id === "gmail.cleanup" || s.source?.length)
@@ -19,7 +22,7 @@ export function inboxItems(state: RemyState) {
       for (const source of s.card?.sources ?? []) covered.add(source)
     }
   }
-  const feed = state.feed.filter((item) => !reviewMail(item) || state.replyEdits[item.id] !== undefined || !covered.has(item.id))
+  const feed = state.feed.filter((item) => !answering(item, state) && (!reviewMail(item) || state.replyEdits[item.id] !== undefined || !covered.has(item.id)))
   const count = feed.length + state.confirms.length + suggestions.filter((s) => s.kind !== "brief").length
   return { feed, suggestions, count }
 }

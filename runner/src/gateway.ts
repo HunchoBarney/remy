@@ -49,6 +49,8 @@ export class Gateway {
   readonly server: Server;
   private readonly options: GatewayOptions;
   private readonly grants = new Map<string, Grant>();
+  /** Runs whose token GitHub turned down where the request could not be sent again. */
+  private readonly turnedDown = new Set<string>();
 
   constructor(options: GatewayOptions) {
     this.options = options;
@@ -110,16 +112,18 @@ export class Gateway {
     const basic = ({ token }: Grant) => `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
     // GitHub can end a token early. The first request of every fetch and push finds out, and has no body to send again.
     await forward(request, response, target, basic(grant), head, async () => {
+      if (action !== "info/refs") this.turnedDown.add(runId);
       const next = action === "info/refs" ? await this.grant(runId, writes, true) : "";
       return typeof next === "string" ? undefined : basic(next);
     });
   }
 
   /** The run's grant, or why it has none. A push always asks again, so a run the Brain has ended can't write. */
-  private async grant(runId: string, writes: boolean, refused = false): Promise<Grant | string> {
+  private async grant(runId: string, writes: boolean, refused = this.turnedDown.has(runId)): Promise<Grant | string> {
     const known = this.grants.get(runId);
     if (!writes && !refused && known && known.expiresAt - Date.now() > REFRESH_MS) return known;
     const grant = await this.options.grant(runId, refused);
+    this.turnedDown.delete(runId);
     if (typeof grant !== "string") this.grants.set(runId, grant);
     else this.grants.delete(runId);
     return grant;

@@ -20,6 +20,12 @@ export class Brain extends EventEmitter {
   readonly joined: { name: string; kind: string; runner: string }[] = [];
   /** How many more answers to a join break off halfway. */
   broken = 0;
+  /** What a join is answered instead, once for each. */
+  readonly garbled: string[] = [];
+  /** Closes each connection instead of taking its hello, as the real one does when a message wasn't taken. */
+  busy = false;
+  /** Welcomes it first, and closes at the next message. */
+  picky = false;
   private readonly secrets = new Map<string, string>();
   grant: (runId: string, refused: boolean) => Promise<Grant | string> = async () => "Remy isn't running that.";
   private readonly waiting = new Map<string, { frame: string; settle: (reply: Extract<Up, { type: "reply" }>) => void }>();
@@ -78,6 +84,8 @@ export class Brain extends EventEmitter {
         response.write('{"runner":', () => response.destroy());
         return;
       }
+      const wrong = this.garbled.shift();
+      if (wrong !== undefined) return void response.writeHead(201).end(wrong);
       return say(201, { runner });
     }
     if (request.url !== "/v1/runner/git") return say(404, {});
@@ -93,6 +101,9 @@ export class Brain extends EventEmitter {
 
   /** Cuts every connection without a goodbye, as a lost network does. */
   cut(): void { for (const ws of this.sockets) ws.terminate(); }
+
+  /** What a second copy of the runner does to the first. */
+  replace(): void { for (const ws of this.sockets) ws.close(4000, "replaced"); }
 
   /** Goes away: connections drop and new ones are refused until `listen`. */
   async down(): Promise<void> {
@@ -143,8 +154,10 @@ export class Brain extends EventEmitter {
       const text = raw.toString();
       if (text === "ping") return ws.send("pong");
       const message = JSON.parse(text) as Up;
+      if (this.picky && message.type !== "hello") return ws.close(1013, "not taken");
       if (message.type === "hello") {
         this.hellos.push(message);
+        if (this.busy) return ws.close(1013, "busy");
         ws.send(JSON.stringify({ type: "welcome", protocol: 1, seen: Object.fromEntries(message.runs.map(({ runId }) => [runId, this.of(runId).length])) }));
         for (const { frame } of this.waiting.values()) ws.send(frame);
       } else if (message.type === "event") {
