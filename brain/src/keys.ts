@@ -266,10 +266,11 @@ async function whole(reply: Response, words: (text: string) => void): Promise<Re
  *
  * A call jarvis-keys has no room for waits in `line`, in the order of its `rank`, for as long as it takes or until it is
  * stopped. `dispatch` is called just before each time the call is sent, `again` after the first, and throwing keeps it
- * from being sent. `waiting` hears when that wait begins and ends, and `ms` limits the call itself, not the wait. A waiting call
- * holds none of the budget: each time its turn comes the budget is asked again, and says what the call runs on.
+ * from being sent. `queued` hears each time it goes in line and leaves it, `waiting` only when that takes long enough to
+ * tell him, and `ms` limits the call itself, not the wait. A waiting call holds none of the budget: each time its turn
+ * comes the budget is asked again, and says what the call runs on.
  */
-export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { line?: ModelLine; rank?: Rank; ms?: number; waiting?: (on: boolean) => void; retry?: boolean; family?: string; dispatch?: (again: boolean) => void; settled?: () => void; words?: (text: string) => void }): OpenAI {
+export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { line?: ModelLine; rank?: Rank; ms?: number; waiting?: (on: boolean) => void; queued?: (on: boolean) => void; retry?: boolean; family?: string; dispatch?: (again: boolean) => void; settled?: () => void; words?: (text: string) => void }): OpenAI {
   const send = keysFetch(env);
   const line = options?.line ?? new ModelLine();
   let cacheCalls = 0;
@@ -300,12 +301,14 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
     }
     const enter = async (): Promise<Leave> => {
       let said = false;
+      options?.queued?.(true);
       const timer = setTimeout(() => { said = true; options?.waiting?.(true); }, WAIT_SAID_MS);
       try {
         return await line.enter(queued.turn, init?.signal);
       } finally {
         clearTimeout(timer);
         if (said) options?.waiting?.(false);
+        options?.queued?.(false);
       }
     };
     /** The call is over without running: what a run waits to hear, once it was told the call was sent. */

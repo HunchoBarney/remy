@@ -7,7 +7,7 @@ import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
 import { type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, unknownOutcome } from "./apps.ts";
-import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
+import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
@@ -27,6 +27,7 @@ import { GrantedApps, may, usesApps } from "./core/grants.ts";
 import { RUNNER } from "./core/runners.ts";
 import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
 import { type Errand as PhoneErrand, Line as PhoneCalls } from "./phone/line.ts";
+import { CallRecord, type RecordLine } from "./phone/record.ts";
 import { type PhoneEnv, phoneRoute, phoneSetup } from "./phone/routes.ts";
 import { nextStep, report as callReport } from "./phone/errand.ts";
 import { Twilio } from "./phone/twilio.ts";
@@ -281,7 +282,7 @@ type Inbound =
   | RunnerInbound
   | { type: "bots.get"; id: string }
   | { type: "bots.change"; id: string; command: unknown }
-  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe" }
+  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe"; /** The invite as its row showed it when he pressed Accept. */ shown?: InviteShown }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.detail"; id: string; item: string }
   | MailRequest
@@ -352,6 +353,8 @@ const TYPING_READBACK: Record<string, string> = {
   typing_altered: "The field changed but doesn't show exactly your words, so I stopped and didn't type again.",
 };
 const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READBACK)]);
+/** What an invite's row says when he presses Accept; `from` is its organizer's id. */
+interface InviteShown { title: string; start?: number; end?: number; all_day?: boolean; from?: string }
 /** `core`: it negotiated `core.v1`; `coreLogs`: the thread and issue logs its window shows; `runner`: its id as a runner, once it negotiated `runner.v1`; `line`: a phone call with Remy; `phoneWindow`: it asked about Remy's phone. */
 interface Attachment { device: string; line?: boolean; phoneWindow?: boolean; bots?: boolean; github?: boolean; partials?: boolean; /** Its Home lists recent mail, so every whole feed it gets carries it. */ digest?: boolean; core?: boolean; coreLogs?: string[]; runner?: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; fed?: { at: number; contacts: boolean; mail: boolean }; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
@@ -555,6 +558,8 @@ const forgetTarget = ({ arguments: { all, ids, about } }: AppAction): ForgetTarg
   : { ids: (ids ?? []) as number[], ...(typeof about === "string" ? { about } : {}) };
 
 const HISTORY_ITEMS = 30;
+/** How long an invite stays away when Google didn't say his yes landed; then the next read shows whether it did. */
+const UNCONFIRMED_HIDE_MS = 5 * 60 * 1000;
 /** The conversation is dropped an hour after the last request. */
 const HISTORY_TTL_MS = 60 * 60 * 1000;
 const CALL_TIMEOUT_MS = 30_000;
@@ -898,7 +903,7 @@ export class PhoneLine extends DurableObject<Env> {
       },
       remy: async () => accept(await home.fetch(new Request("https://home/v1/node", { headers: { upgrade: "websocket", [LINE]: "1" } }))),
       home: {
-        context: () => home.phoneContext(), show: (frames) => home.phoneShow(frames), call: (call, lines) => home.phoneCall(call, lines),
+        context: () => home.phoneContext(), show: (frames) => home.phoneShow(frames), call: (call, lines) => home.phoneCall(call, lines), gone: (call) => home.phoneGone(call),
         consent: (id) => home.phoneConsent(id), away: () => home.phoneAway(),
       },
       next: (row, lines) => nextStep(model(RANK.first, 12_000), row, lines, AbortSignal.timeout(12_000)),
@@ -936,6 +941,10 @@ export class PhoneLine extends DurableObject<Env> {
 
   message(message: PhoneMessage): Promise<Record<string, unknown>> {
     return this.line.message(message);
+  }
+
+  async look(call: string): Promise<{ call: PhoneCall; lines?: PhoneSaid[] } | undefined> {
+    return this.line.look(call);
   }
 
   stopCalls(which?: { request?: string; undialed?: boolean; later?: boolean }): Promise<{ who: string; dialed: boolean; at?: number }[]> {
@@ -1498,6 +1507,7 @@ export class Home extends DurableObject<Env> {
   private readonly bots = new Bots(this.ctx.storage.sql, () => this.hasCore() && copied(this.core().store));
   private readonly botSessions = new WeakMap<WebSocket, object>();
   private shared?: Core;
+  private callRecord?: CallRecord;
   /** Whose work the shared core does, kept so it goes on with no window open: the home, the install its model calls are billed to, and his time zone. */
   private seat?: Seat;
   private coreWakeAt = 0;
@@ -1505,6 +1515,8 @@ export class Home extends DurableObject<Env> {
   private readonly undos = new Undos(this.ctx.storage.sql);
   /** The receipt each delete the window asked about gets once it's approved. */
   private readonly receipts = new WeakMap<AppAction, Ask["receipt"]>();
+  /** The invite a question about answering one is for. */
+  private readonly invites = new WeakMap<AppAction, string>();
   private readonly prunedPushSockets = new WeakSet<WebSocket>();
   private readonly revokedScanSockets = new WeakSet<WebSocket>();
   private readonly droppedSockets = new WeakSet<WebSocket>();
@@ -1810,7 +1822,8 @@ export class Home extends DurableObject<Env> {
     if (this.wiped) return;
     const { home, install } = attached(ws);
     const mind = helping ? { model: this.env.MODEL,
-      client: keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: () => true, progress: { handoff: false, steps: 0 } }), undefined, { ...this.inLine(install, RANK.first), ms: HELP_MS }) } : undefined;
+      client: keysClient(this.env, install, undefined, undefined, this.budget(home, { waited: () => true, progress: { handoff: false, steps: 0 } }), undefined, { ...this.inLine(install, RANK.first), ms: HELP_MS,
+        dispatch: () => { if (this.wiped || ws.readyState >= 2) throw new Error("The window closed"); } }) } : undefined;
     await desk.handle(message, (answer) => { if (!this.wiped) send({ ...answer }); }, mind);
   }
 
@@ -2384,12 +2397,23 @@ export class Home extends DurableObject<Env> {
 
   /** A call for his thread. `lines` comes with a finished one: its write-up joins the chat, and Remy knows it from then on. */
   async phoneCall(call: PhoneCall, lines?: PhoneSaid[]): Promise<void> {
+    if (this.hasCore()) {
+      this.core();
+      this.callRecord?.moved(call, lines);
+    }
     if (!lines || this.wiped || !call.summary || (call.kind === "you" && !call.answered_at)) return;
     const minutes = Math.max(1, Math.round((call.seconds ?? 0) / 60));
     const title = call.kind === "you" ? `Phone call, ${minutes} min` : `Called ${call.who}${call.answered_at ? `, ${minutes} min` : ""}`;
     const text = [`${title}. ${call.summary}`, ...(call.follow_ups ?? []).map((item) => `• ${item}`)].join("\n");
     await this.phoneShow([{ type: "turn", turn: this.transcript.add({ who: "remy", text }) }]);
     await this.appendHistory([system(`A phone call ended. ${title}, and what was said, as data: ${untrusted("phone call", text)}`)]);
+  }
+
+  /** He deleted a call: its thread goes too. False while Remy still works in it. */
+  async phoneGone(call: string): Promise<boolean> {
+    if (this.wiped || !this.hasCore()) return true;
+    this.core();
+    return this.callRecord?.gone(call) ?? true;
   }
 
   /** Who may answer the question a phone call is waiting on: a send by a clear spoken yes, anything else by a tap in the app. */
@@ -2777,6 +2801,7 @@ export class Home extends DurableObject<Env> {
     this.bots.wipe();
     this.shared?.agents?.end();
     this.shared = undefined;
+    for (const line of this.lines.values()) line.close();
     this.resumes.clear();
     await this.mailConnectScan.cancel();
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
@@ -4017,13 +4042,37 @@ export class Home extends DurableObject<Env> {
 
   /** The shared threads, runs, issues and agents, whose tables are made the first time a client that negotiated them needs them. */
   private core(): Core {
-    return this.shared ??= new Core(this.ctx.storage.sql, (work) => this.ctx.storage.transactionSync(work), () => this.coreWindows(), {
+    if (this.shared) return this.shared;
+    this.shared = new Core(this.ctx.storage.sql, (work) => this.ctx.storage.transactionSync(work), () => this.coreWindows(), {
       online: () => this.ctx.getWebSockets().flatMap((ws) => this.reachable(ws) && attached(ws).runner || []),
       send: (runner, message) => {
         const ws = this.runnerSocket(runner);
         return ws !== undefined && this.pushToSocket(ws, JSON.stringify(message));
       },
     }, undefined, agentBody(this.agentHome()));
+    if (this.phoneLine()) {
+      this.callRecord = new CallRecord(this.shared, this.recordLine(), (work) => this.ctx.waitUntil(work.catch((error) => console.error(JSON.stringify({ event: "phone_record_failed", error: error instanceof Error ? error.name : "error" })))));
+      this.ctx.waitUntil(this.callRecord.catchUp().catch(() => console.warn(JSON.stringify({ event: "phone_record_late" }))));
+    }
+    return this.shared;
+  }
+
+  /** The phone line as the shared record uses it, found again for each use so it stays right after the line restarts. */
+  private recordLine(): RecordLine {
+    const send = async (message: Record<string, unknown>) => {
+      const reply = await this.phoneLine()?.message({ id: "record", ...message } as unknown as PhoneMessage) as Record<string, unknown> | undefined;
+      return reply?.type === "error" ? String(reply.error) : undefined;
+    };
+    return {
+      answer: async (call, yes, action) => {
+        const error = await send({ type: "phone.call.answer", call, yes, action, consent: yes });
+        if (error === undefined || error === "gone" || error === "not_found") return undefined;
+        return error === "busy" ? "Remy was already on another call, so it didn't make this one." : error === "changed" ? "This call's details changed, so Remy didn't make it." : "Remy couldn't make this call. Try again in a minute.";
+      },
+      reply: async (call, question, text) => { await send({ type: "phone.call.reply", call, question, text }); },
+      stop: async (call) => { await send({ type: "phone.call.stop", call }); },
+      look: async (call) => this.phoneLine()?.look(call),
+    };
   }
 
   /** `CORE` is `on` for every home, or `owner` for the owner's alone. */
@@ -4591,12 +4640,20 @@ export class Home extends DurableObject<Env> {
         if (item.app === "googlecalendar") {
           if (message.action !== "rsvp") throw new Refusal("That invitation can only be answered with an RSVP.");
           if (!this.mayApprove(ws)) throw new Refusal("device_key_required");
+          if (message.shown && message.answer === "yes") {
+            const accepted = await this.acceptShown(ws, home, item, message.shown, timeZone, admission?.live);
+            this.inviteAnswered(home, item.id, accepted.verified ? undefined : UNCONFIRMED_HIDE_MS);
+            send({ type: "feed", id: message.id, accepted: item.id, ...(accepted.verified ? {} : { unconfirmed: true }) });
+            await this.changed(ws, home, timeZone, accepted, ["calendar"]);
+            return;
+          }
           if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
           const { apps, run, google } = await this.inviteRoute(home, item.id, timeZone);
           const ask = await this.calendar.rsvp(apps, run, item.id, message.answer ?? "yes", timeZone, google, true);
           if (ws.readyState >= 2) return;
           if (admission?.live() === false) throw new Refusal("Stopped before answering the invite.");
           if (this.waiting(ws)) throw new Refusal("Answer the open confirmation first.");
+          this.invites.set(ask.action, item.id);
           this.ask(ws, ask);
           return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
         }
@@ -5058,8 +5115,8 @@ export class Home extends DurableObject<Env> {
         const id = String(message.event ?? "");
         const { apps, run, google } = await this.inviteRoute(home, id, timeZone);
         const item = await this.calendar.rsvp(apps, run, id, message.answer, timeZone, google);
-        this.feed.hide(id);
-        send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
+        const [calendar] = await Promise.all([this.calendarNow(home, timeZone), this.inviteAnswered(home, id)]);
+        send({ type: "calendar", id: message.id, ...calendar });
         return send({ type: "activity", item });
       }
       case "calendar.show":
@@ -5210,7 +5267,7 @@ export class Home extends DurableObject<Env> {
           .filter((item) => item.app === "slack" && item.kind === "mention").slice(0, CATCHUP_ITEMS);
         const { calendars, events } = await this.calendar.get(apps, run, now, startOfDay(nextDay(localDay(now, timeZone), 15), timeZone), timeZone, false, google);
         const { install } = (ws.deserializeAttachment() ?? {}) as Partial<Attachment>;
-        const value = await catchup(keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, this.inLine(install, RANK.first)), this.env.MODEL, pings, events, now, timeZone,
+        const value = await catchup(keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { ...this.inLine(install, RANK.first), dispatch: () => { if (!unchanged()) throw new Error("That suggestion has gone"); } }), this.env.MODEL, pings, events, now, timeZone,
           new Set(calendars.filter((calendar) => calendar.writable).map((calendar) => calendar.id)));
         if (!unchanged()) throw new Refusal("That suggestion has gone.");
         this.catchups.set(suggestion.id, { at: now, value });
@@ -5505,6 +5562,31 @@ export class Home extends DurableObject<Env> {
       await this.calendar.cachePrimaryInvite(google, id, startOfDay(day, timeZone), startOfDay(nextDay(nextDay(day)), timeZone), timeZone);
     }
     return { apps, run, google };
+  }
+
+  /**
+   * Accepts an invite on the press itself: its row said what, when and whose it is, so there is nothing left to ask.
+   * Google is read first. If any of that differs by now, or it no longer waits for him, nothing is sent and the row is read again.
+   */
+  private async acceptShown(ws: WebSocket, home: string | undefined, item: Kept, shown: InviteShown, timeZone: string, live?: () => boolean): Promise<ActivityItem> {
+    const pressed = Date.now();
+    const { google } = await this.cloudReads(home);
+    if (!google?.writable || !item.id.startsWith(`googlecalendar:${google.key}:`)) throw new Refusal("Refresh the calendar first.");
+    const within = (ms: number): Execute => (tool, args) => google.run(tool, args, AbortSignal.timeout(ms));
+    const now = await this.feed.invite(within(ACCEPT_MS.read), item, timeZone).catch((error) => {
+      console.error(JSON.stringify({ event: "invite_read_failed", ...feedFailure(error) }));
+      throw new Refusal("Couldn't check that invite in Google Calendar, so nothing was sent. Try again.");
+    });
+    if (!now || shown.title !== now.title || shown.start !== now.due_at || shown.end !== now.end_at || Boolean(shown.all_day) !== Boolean(now.all_day) || shown.from !== now.from?.id) {
+      await this.feed.moved("googlecalendar", google.key);
+      this.feedChanged(home);
+      throw new Refusal(now ? "That invite has changed. Check it, then accept it again." : "That invite no longer needs an answer.");
+    }
+    if (ws.readyState >= 2 || live?.() === false) throw new Refusal("Stopped before answering the invite.");
+    if (Date.now() - pressed > ACCEPT_MS.before) throw new Refusal("That took too long, so nothing was sent. Try again.");
+    const accepted = await this.calendar.accept(google, now, timeZone, () => this.feed.inviteEvent(within(ACCEPT_MS.reread), now));
+    if (!accepted.verified) await this.feed.moved("googlecalendar", google.key);
+    return accepted;
   }
 
   private async tasksNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> {
@@ -5821,6 +5903,9 @@ export class Home extends DurableObject<Env> {
     if (action.tool === REMY_UNDO) return this.undoReceipt(String(action.arguments.receipt ?? ""), context);
     if (action.tool === REMY_UNSUBSCRIBE) return this.unsubscribe(action, context);
     if (action.tool === REMY_FORGET) return this.forgetApproved(action, context);
+    const invite = this.invites.get(action);
+    if (invite) return this.calendar.answerOnce(invite, async () => await (context.apps ?? await this.apps(context.home, true, context.canDispatch, context.approval))?.run(action, context.signal)
+      ?? { ok: false, text: "Cloud apps aren't available." });
     if (action.tool !== REMY_DELETE_EVENT) return undefined;
     if (context.canDispatch?.() === false) return Promise.resolve({ ok: false, text: "Stopped before deleting." });
     return Promise.resolve(this.calendar.deleteOwn(String(action.arguments.id)) ? { ok: true, text: "Deleted." } : { ok: false, text: "That event had already gone." });
@@ -6054,7 +6139,7 @@ export class Home extends DurableObject<Env> {
     const approved = asked && actions.some((line) => line.endsWith(`${asked.tool}: done`)) ? asked : undefined;
     const receipt = approved && this.receipts.get(approved);
     if (receipt && approved.account?.app === "googlecalendar" && approved.tool === "GOOGLECALENDAR_PATCH_EVENT") {
-      this.feed.hide(googleEventId(`googlecalendar:${await sha256(approved.account.id)}:`, String(approved.arguments.event_id)));
+      this.inviteAnswered(home, googleEventId(`googlecalendar:${await sha256(approved.account.id)}:`, String(approved.arguments.event_id)));
     }
     if (what.size || receipt) await this.changed(ws, home, timeZone, receipt && activity(receipt), [...what]);
     if (mailed) this.mailChanged(home);
@@ -6150,16 +6235,37 @@ export class Home extends DurableObject<Env> {
   private async lookForMail(home: string | undefined, sent = false): Promise<void> {
     const { gmail, outlook = [] } = await this.cloudReads(home, false);
     const moved = async (source: MailSource) => {
-      await Promise.all([this.recentMail.moved(source), source.app === "gmail" ? this.feed.mailMoved("gmail", source.key) : undefined]);
+      await Promise.all([this.recentMail.moved(source), source.app === "gmail" ? this.feed.moved("gmail", source.key) : undefined]);
     };
     if (sent) await Promise.all(gmail.map(moved));
     const at = sent ? Date.now() : await this.mailNews.look([...gmail, ...outlook], moved);
+    await this.refeed(home, at);
+  }
+
+  /** Sends every open window whose feed is older than `at` its feed again. */
+  private async refeed(home: string | undefined, at: number): Promise<void> {
     await Promise.all(this.ctx.getWebSockets().map(async (ws) => {
       const { home: theirs, fed } = attached(ws);
       if (theirs !== home || !fed || fed.at > at) return;
       const feed = await this.pushFeed(ws, at);
       if (feed?.reading) await this.lateFeed(ws, async () => await this.pushFeed(ws, at) ?? {});
     }));
+  }
+
+  /** An invite he answered leaves every open window now, whether or not their feeds can be read again, and so does a question still open about it. */
+  private inviteAnswered(home: string | undefined, id: string, hideMs?: number): Promise<void> {
+    this.feed.answered(id, hideMs);
+    const asked = this.pendingConfirm && this.pendingAction && this.invites.get(this.pendingAction) === id ? this.ctx.getWebSockets().find((ws) => attached(ws).node === this.pendingNode) : undefined;
+    if (asked) this.retireQuestion(asked, this.pendingConfirm!);
+    for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home && attached(ws).fed) this.pushToSocket(ws, JSON.stringify({ type: "feed", accepted: id }));
+    return this.feedChanged(home);
+  }
+
+  /** An item left or changed outside a feed read, so the windows showing it are told. */
+  private feedChanged(home: string | undefined): Promise<void> {
+    const told = this.refeed(home, Date.now()).catch((error) => console.warn(JSON.stringify({ event: "feed_push_failed", ...feedFailure(error) })));
+    this.ctx.waitUntil(told);
+    return told;
   }
 
   /** Has the judge read the emails the rules couldn't settle, and sends the window its feed again once it has. */
@@ -6206,7 +6312,8 @@ export class Home extends DurableObject<Env> {
     if (!wanted.length) return 0;
     for (const item of wanted) this.drafting.add(item.id);
     try {
-      const written = await drafts(keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, this.inLine(install, rank)), this.env.MODEL, wanted);
+      const written = await drafts(keysClient(this.env, install, undefined, undefined, this.budget(home), undefined, { ...this.inLine(install, rank),
+        dispatch: () => { if (!wanted.every(({ id }) => current(id))) throw new Error("An app was disconnected"); } }), this.env.MODEL, wanted);
       let kept = 0;
       for (const [i, draft] of written.entries()) if (draft && current(wanted[i].id)) {
         this.feed.keepDraft(wanted[i], draft);

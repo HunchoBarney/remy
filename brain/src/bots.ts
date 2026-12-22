@@ -34,9 +34,11 @@ const commands = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("resolve"), thread: z.string().min(1).max(512) }),
 ]);
 
-/** What a run's model call tells its bot. `waiting` hears when it has to wait for a place, and when it gets one. */
-export interface BotUsage { dispatch(again: boolean): void; settled(): void; waiting(on: boolean): void }
+/** What a run's model call tells its bot. `queued` hears each time it goes in line for a place, and when it leaves it. */
+export interface BotUsage { dispatch(again: boolean): void; settled(): void; queued(on: boolean): void }
 interface State extends BotSnapshot { visits: Record<string, string>; waitingNodes: Record<string, string>; waitingConnections: Record<string, string> }
+/** `queued`: its model call is in line for a place, so stopping it costs nothing. */
+interface Job { run: BotRun; abort: AbortController; slot: number; node: string; conn?: string; queued?: boolean }
 interface Context {
   node: string;
   conn?: string;
@@ -69,7 +71,7 @@ const changed = () => new Refusal("That bot changed. Refresh and check its setti
 export class Bots {
   private state: State;
   /** Every run whose model call hasn't settled. A stopped one stays here only so its usage is still recorded; it holds no slot. */
-  private jobs = new Map<string, { run: BotRun; abort: AbortController; slot: number; node: string; conn?: string }>();
+  private jobs = new Map<string, Job>();
   private wiped = false;
 
   /** `moved`: whether the core runs these bots' schedules now. They stay here for when it's switched off. */
@@ -175,7 +177,8 @@ export class Bots {
   }
 
   private stop(run: BotRun) {
-    if (run.usage !== "pending") this.jobs.get(run.id)?.abort.abort();
+    const job = this.jobs.get(run.id);
+    if (run.usage !== "pending" || job?.queued) job?.abort.abort();
     delete this.state.waitingNodes[run.id];
     delete this.state.waitingConnections[run.id];
     run.state = "stopped";
@@ -291,7 +294,8 @@ export class Bots {
     const abort = new AbortController();
     delete this.state.waitingNodes[run.id];
     delete this.state.waitingConnections[run.id];
-    this.jobs.set(run.id, { run, slot, node: ctx.node, conn: ctx.conn, abort });
+    const job: Job = { run, slot, node: ctx.node, conn: ctx.conn, abort };
+    this.jobs.set(run.id, job);
     run.state = "running";
     this.save();
     ctx.wait((async () => {
@@ -313,9 +317,12 @@ export class Bots {
             run.usage = "pending";
             this.save();
           },
-          waiting: (on) => {
+          queued: (on) => {
+            job.queued = on;
             clearTimeout(timer);
-            if (!on && live()) timer = setTimeout(late, RUN_MS);
+            // Stopped while its last call was out, which jarvis-keys then turned away: there is nothing left to wait for.
+            if (on && !live()) abort.abort();
+            else if (!on && live()) timer = setTimeout(late, RUN_MS);
           },
           settled: () => {
             if (!run.usage || this.wiped || !this.state.history.includes(run)) return;

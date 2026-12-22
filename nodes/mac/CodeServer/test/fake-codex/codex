@@ -13,6 +13,13 @@ if (args.includes("--version")) {
   process.stdout.write("codex-cli 0.159.0\n");
   process.exit(0);
 }
+// Runs the command as it is: the sandbox itself is Codex's, and only its settings are checked here.
+if (args[0] === "sandbox") {
+  const [file, ...rest] = args.slice(args.indexOf("--") + 1);
+  if (process.env.FAKE_CODEX_LOG === undefined) process.stderr.write(`sandbox ${JSON.stringify(args.slice(1, args.indexOf("--")).filter((arg) => arg !== "-c"))}\n`);
+  const { status } = spawnSync(file, rest, { stdio: "inherit" });
+  process.exit(status ?? 1);
+}
 if (args[0] !== "app-server" || args.includes("--help")) {
   process.stdout.write("Usage: codex app-server [OPTIONS]\n");
   process.exit(0);
@@ -25,6 +32,7 @@ const RECORDED_CWD = "/home/replay-user/t3code/packages/effect-codex-app-server"
 const fixtures = process.env.FAKE_CODEX_FIXTURES ?? "";
 const scenarios = (process.env.FAKE_CODEX_SCENARIOS ?? "").split(",").filter(Boolean);
 const log = process.env.FAKE_CODEX_LOG;
+const DELTA_MS = Number(process.env.FAKE_CODEX_DELTA_MS ?? 0);
 const trace = (direction, frame) => {
   if (log) appendFileSync(log, `${JSON.stringify({ pid: process.pid, direction, frame })}\n`);
 };
@@ -104,6 +112,8 @@ const play = async (thread, requestId) => {
       }
       continue;
     }
+    // Recordings keep no times; a real answer takes a while to write.
+    if (DELTA_MS > 0 && frame.method === "item/agentMessage/delta") await new Promise((done) => setTimeout(done, DELTA_MS));
     send(frame);
   }
 };

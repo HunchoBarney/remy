@@ -159,3 +159,18 @@ test("a model that fails, or answers nonsense, is a short message that doesn't b
   assert.equal((await help("explode")).error, "Mail can't do that yet");
   assert.equal((await help("summary", { thread: "gone" })).error, "That conversation is gone");
 });
+
+test("removing the mailbox ends what Remy is making from it, also while that waits for its turn", async (t) => {
+  const { mine, desk } = setup(t, {});
+  mine.add({ id: "a1", thread: "a", from: "Priya <priya@acme.example>", text: "Can you send the deck?" });
+  let signal: AbortSignal | undefined;
+  const client = { responses: { create: (_: unknown, options: { signal: AbortSignal }) => new Promise((_, reject) => { signal = options.signal; signal.addEventListener("abort", () => reject(signal!.reason)); }) } };
+  let answer: any;
+  const making = desk.handle({ type: "mail.help", id: "1", account: work, thread: "a", kind: "summary" } as MailRequest, (said) => { answer = said; }, { client: client as never, model: "test" });
+  while (!signal) await new Promise((resolve) => setImmediate(resolve));
+  await desk.removed("another mailbox");
+  assert.equal(signal.aborted, false);
+  await desk.removed(work);
+  await making;
+  assert.deepEqual([signal.aborted, answer.type, answer.error], [true, "error", "That mailbox isn't connected"]);
+});
