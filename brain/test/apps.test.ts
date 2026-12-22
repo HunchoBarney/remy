@@ -442,6 +442,17 @@ test("a send stops for consent with the action kept, and never runs before a yes
   assert.equal(calls.some((c) => c.path.endsWith("/execute")), false);
 });
 
+test("an app that refuses outright is still named in what the answer did, without his account's id", async () => {
+  for (const [error, how] of [["No connected account found for user acct_1 for toolkit gmail", "not connected"], ["Something else broke for acct_1", "no answer"]]) {
+    const { apps } = fakeComposio();
+    apps.run = async () => { throw new Error(error); };
+    const turn = new Turn(node([]), "find the permit email");
+    const said = await (appsTool(apps, turn, async () => "") as any).invoke({}, JSON.stringify({ action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: {} }));
+    assert.match(said, /^Failed: /);
+    assert.deepEqual(turn.actions, [`Gmail GMAIL_FETCH_EMAILS: failed (${how})`]);
+  }
+});
+
 test("connect opens the sign-in page on the Mac and that is the answer", async () => {
   const sent: string[] = [];
   const turn = new Turn(node(sent), "connect my gmail");

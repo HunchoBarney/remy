@@ -6275,6 +6275,39 @@ test("signing out with no connection open sends nothing he had approved and star
   });
 });
 
+test("a request waiting its turn keeps its place over a dropped connection, and never starts once its Mac is signed out", async (t) => {
+  for (const [how, end] of [["reconnected", undefined], ["signed out", "installSignedOut"], ["away past the cap", "alone"]] as const) await t.test(how, async (t) => {
+    const { frame, drain, held, mac, ask, id, drop, access, env, models, said } = plainMac(t);
+    env.RUN_LIMITS = '{"standard":1,"plus":1,"pro":1}';
+    access().tier = async () => "standard";
+    const ws = await mac();
+    await ask(ws);
+    await frame(ws, "request", { id: "second", text: "Read my notes", via: "typed" });
+    for (let i = 0; i < 50 && ws.last("status")?.state !== "queued"; i++) await new Promise((done) => setTimeout(done, 5));
+    assert.deepEqual([ws.last("status")!.id, ws.last("status")!.state], ["second", "queued"]);
+    if (end === "alone") access().alone = 5;
+    drop(ws);
+    if (end) {
+      if (end === "installSignedOut") await access().installSignedOut(ws.attachment.node);
+      await drain();
+      assert.equal(models(), 1);
+      assert.ok(!said().some((text: string) => /I stopped/.test(text)), said().join());
+      assert.equal(access().runs.size, 0);
+      return;
+    }
+    const back = await mac();
+    for (const waiting of [id, "second"]) {
+      await frame(back, "request.resume", { id: waiting });
+      assert.deepEqual(back.last("request.resumed"), { type: "request.resumed", id: waiting, state: "running" });
+    }
+    assert.equal(models(), 1);
+    held.resolve("Lunch with Jordan at noon.");
+    await drain();
+    assert.deepEqual(back.sent.filter((message) => message.type === "reply").map((message) => message.id), [id, "second"]);
+    assert.equal(models(), 2);
+  });
+});
+
 test("a request answered without the model still answers after its connection dropped", async (t) => {
   const { frame, drain, mac, drop, access, said } = plainMac(t);
   const ws = await mac();
