@@ -89,7 +89,7 @@ function Status({ onApps, compact }: { onApps: () => void; compact: boolean }) {
   const client = useClient()
   const talking = useTalking()
   if (connection === "offline" && !talking) {
-    if (compact) return <Tip label="Offline, retrying"><Button size="icon-sm" variant="ghost" aria-label="Offline. Retry now" className="text-muted-foreground" onClick={() => client.start()}><WifiOff /></Button></Tip>
+    if (compact) return <Tip label="Offline, retrying"><Button size="icon-sm" variant="ghost" aria-label="Offline. Retry now" className="text-muted-foreground" onClick={() => client.reconnect()}><WifiOff /></Button></Tip>
     return (
       <div className="flex items-center gap-2.5 rounded-xl px-2.5 py-2">
         <span className="grid size-5 place-items-center text-muted-foreground"><WifiOff className="size-3.5" /></span>
@@ -97,7 +97,7 @@ function Status({ onApps, compact }: { onApps: () => void; compact: boolean }) {
           <p className="text-[12px] font-medium">Offline</p>
           <p className="text-[11px] text-muted-foreground">Retrying…</p>
         </div>
-        <Button size="icon-xs" variant="ghost" aria-label="Retry now" onClick={() => client.start()}><RotateCw /></Button>
+        <Button size="icon-xs" variant="ghost" aria-label="Retry now" onClick={() => client.reconnect()}><RotateCw /></Button>
       </div>
     )
   }

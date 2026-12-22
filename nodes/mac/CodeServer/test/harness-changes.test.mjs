@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -457,4 +457,76 @@ test("one token request serves everyone waiting, and silence ends it", async () 
   const again = tokens.get(remote);
   tokens.give({ host: "github.com", repository: "a/b", token: "new\nline" });
   await assert.rejects(again, { code: "authRequired" });
+});
+
+test("a task never works in another folder that took its folder's place", async () => {
+  const run = await setUp();
+  const his = fingerprint(run.folder);
+  renameSync(run.path, `${run.path}-moved`);
+  for (const put of [() => symlinkSync(run.folder, run.path), () => symlinkSync(`${run.path}-moved`, run.path), () => git(run.root, "clone", "-q", run.folder, run.path)]) {
+    put();
+    write(run.folder, { "his.txt": "his\n" });
+    for (const method of ["changes.status", "changes.commit"]) assert.equal((await run.refuses(method, { message: "x" })).reason, "workspaceMissing");
+    assert.throws(() => run.harness.folder(run.harness.task("task")), { code: "stale" });
+    assert.equal((await run.call("workspace.remove", { discard: true })).removed, false);
+    assert.equal((await run.refuses("workspace.restore")).reason, "folderInTheWay");
+    rmSync(join(run.folder, "his.txt"));
+    rmSync(run.path, { recursive: true, force: true });
+  }
+  assert.deepEqual(fingerprint(run.folder), his);
+  renameSync(`${run.path}-moved`, run.path);
+  assert.equal((await run.call("changes.status")).uncommitted, 0);
+
+  // Another worktree of the same repository is his own, even at the task's path and under its name in Git's notes.
+  const mine = join(run.root, "his-other");
+  git(run.folder, "worktree", "add", "-q", "-b", "mine", mine);
+  write(mine, { "draft.txt": "his draft\n" });
+  git(run.folder, "worktree", "move", run.path, `${run.path}-moved`);
+  git(run.folder, "worktree", "move", mine, run.path);
+  assert.equal((await run.refuses("changes.status")).reason, "workspaceMissing");
+  assert.equal((await run.call("workspace.remove", { discard: true })).removed, false);
+  assert.equal(readFileSync(join(run.path, "draft.txt"), "utf8"), "his draft\n");
+  git(run.folder, "worktree", "remove", "--force", run.path);
+  git(run.folder, "worktree", "move", `${run.path}-moved`, run.path);
+  assert.equal((await run.call("changes.status")).uncommitted, 0);
+  git(run.folder, "worktree", "remove", "--force", run.path);
+  git(run.folder, "worktree", "add", "-q", run.path, run.plan.branch);
+  assert.equal((await run.refuses("changes.status")).reason, "workspaceMissing");
+  git(run.folder, "worktree", "move", run.path, mine);
+
+  // Put there while the missing folder's task is being removed.
+  const { git: used } = run.harness;
+  const { ask } = used;
+  used.ask = async (...args) => {
+    const answer = await ask.apply(used, args);
+    if (existsSync(mine)) {
+      write(mine, { "draft.txt": "his draft\n" });
+      git(run.folder, "worktree", "move", mine, run.path);
+    }
+    return answer;
+  };
+  assert.equal((await run.call("workspace.remove", {})).removed, false);
+  used.ask = ask;
+  assert.equal(readFileSync(join(run.path, "draft.txt"), "utf8"), "his draft\n");
+  git(run.folder, "worktree", "remove", "--force", run.path);
+
+  // His own at the same path, on a disk that is away.
+  git(run.folder, "worktree", "add", "-q", "--detach", run.path);
+  write(run.path, { "draft.txt": "his draft\n" });
+  git(run.path, "add", "draft.txt");
+  renameSync(run.path, `${run.path}-away`);
+  assert.equal((await run.refuses("workspace.restore")).reason, "folderInTheWay");
+  await run.call("workspace.remove", {});
+  renameSync(`${run.path}-away`, run.path);
+  assert.equal(git(run.path, "show", ":draft.txt"), "his draft");
+  git(run.folder, "worktree", "remove", "--force", run.path);
+
+  assert.equal((await run.call("workspace.restore")).path, run.path);
+  git(run.folder, "worktree", "lock", run.path);
+  renameSync(run.path, `${run.path}-away`);
+  assert.equal((await run.refuses("workspace.restore")).reason, "folderInTheWay");
+  git(run.folder, "worktree", "unlock", run.path);
+  rmSync(`${run.path}-away`, { recursive: true });
+  assert.equal((await run.call("workspace.restore")).path, run.path);
+  assert.equal((await run.call("changes.status")).uncommitted, 0);
 });

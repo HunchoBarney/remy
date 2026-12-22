@@ -45,6 +45,17 @@ test("starting again on the same folder finds the accounts and what was sent", a
   assert.deepEqual(me.errors, [])
 })
 
+test("apps whose items are on screen say they were checked", async () => {
+  await stop()
+  rig = await startRig({ connected: ["gmail", "googlecalendar", "slack", "github", "linear"] })
+  me = await person(rig)
+  await me.sees("Design review", 20_000)
+  await me.sees("5 accounts healthy", 20_000)
+  await me.click("5 accounts healthy")
+  await me.sees("Manage apps")
+  assert.doesNotMatch(await me.text(), /Not checked/)
+})
+
 test("an event about to start keeps its guests inside its card", async () => {
   await stop()
   rig = await startRig({ connected: ["googlecalendar"] })

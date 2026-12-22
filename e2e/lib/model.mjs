@@ -131,6 +131,16 @@ export function makeModel({ file, thinks = 900 } = {}) {
       const found = last.data?.messages ?? []
       return say(found.length ? "Four people are waiting for you:\n" + found.slice(0, 4).map((mail) => "- " + mail.sender.split(" <")[0] + ": " + mail.subject).join("\n") : String(last.raw).slice(0, 300))
     }
+    if (has("to_dos") && /^(what('s| is) (left )?on|tick off|mark) /.test(said) && /to-?do|list|done|tick/.test(said)) {
+      if (step === 0) return call("to_dos", { action: "list" })
+      const todos = results[0].raw.split("\n").flatMap((line) => { try { return [JSON.parse(line)] } catch { return [] } })
+      const words = /^(?:tick off|mark) (.+?)(?: (?:as )?done)?$/.exec(said)?.[1]
+      const found = words && todos.find((one) => one.title.toLowerCase().includes(words))
+      if (found && step === 1) return call("to_dos", { action: "done", id: found.id })
+      if (found) return say(last.raw)
+      const open = todos.filter((one) => !one.done)
+      return say(open.length ? open.map((one) => "- " + one.title).join("\n") : "Nothing left on your list.")
+    }
     if (/remind me|to-?do|add .*(task|list)/.test(said)) {
       if (step === 0) return call("add_task", { title: asked.replace(/^.*?(remind me to|add|put)\s+/i, "").replace(/\s+(to|on) my.*$/i, "").replace(/^./, (c) => c.toUpperCase()), final: true })
       return say(String(last.data).slice(0, 300))

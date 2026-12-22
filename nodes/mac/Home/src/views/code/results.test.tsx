@@ -225,7 +225,7 @@ it("merges after one confirm that names the pull request and its commit", async 
   expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Merge #128 into main?")
   expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("91c2ade")
   await act(async () => { [...document.querySelectorAll<HTMLElement>("[role=alertdialog] button")].find(b => b.textContent === "Merge")!.click() })
-  expect(v.asked()).toEqual([{ type: "merge", threadId: "cart", expectedHead: pullRequest.headCommit }])
+  expect(v.asked()).toEqual([{ type: "merge", threadId: "cart", number: 128, url: pullRequest.url, base: "main", expectedHead: pullRequest.headCommit }])
 })
 
 it("won't merge a commit that arrived while the confirm was open", async () => {
@@ -234,6 +234,36 @@ it("won't merge a commit that arrived while the confirm was open", async () => {
   const yes = [...document.querySelectorAll<HTMLButtonElement>("[role=alertdialog] button")].find(b => b.textContent === "Merge")!
   await act(async () => { v.change({ pullRequest: pr({ headCommit: "f".repeat(40) }) }); yes.click() })
   expect(v.asked()).toEqual([])
+})
+
+it.each([["base", { base: "release" }], ["number", { number: 129 }], ["address", { url: "https://github.com/example/shop/pull/128" }]])("won't merge when the pull request's %s changed while the confirm was open", async (_, patch) => {
+  mount("NextStepBar", { changes: pushed, pullRequest: pr() })
+  await v.click("Merge")
+  const yes = [...document.querySelectorAll<HTMLButtonElement>("[role=alertdialog] button")].find(b => b.textContent === "Merge")!
+  await act(async () => { v.change({ pullRequest: pr(patch) }); yes.click() })
+  expect(v.asked()).toEqual([])
+  expect(v.text()).toContain("The pull request changed while this was open.")
+})
+
+it("shows where a pull request goes now when GitHub had moved it, and asks again for that", async () => {
+  mount("PullRequest", { changes: pushed, comments: [], watching: { autoFix: false }, pullRequest: pr() })
+  const reason = "This pull request now goes to release. Check it, then merge again."
+  v.on("merge", ({ base }) => {
+    if (base === "release") return
+    v.change({ pullRequest: pr({ base: "release" }) })
+    throw new Error(reason)
+  })
+  const confirm = () => act(async () => { [...document.querySelectorAll<HTMLElement>("[role=alertdialog] button")].find(b => b.textContent === "Merge")!.click() })
+  await v.click("Merge")
+  await confirm()
+  expect(v.text()).toContain(reason)
+  expect(v.text()).toContain("into release")
+  expect(v.asked()).toHaveLength(1)
+  await v.click("Merge")
+  expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Merge #128 into release?")
+  await confirm()
+  expect(v.asked().at(-1)).toEqual({ type: "merge", threadId: "cart", number: 128, url: pullRequest.url, base: "release", expectedHead: pullRequest.headCommit })
+  expect(v.text()).not.toContain(reason)
 })
 
 it("says a merge wasn't confirmed when the Mac drops mid-way, and doesn't repeat it", async () => {
@@ -257,6 +287,51 @@ it("connects GitHub first, and says when it can't", async () => {
   expect(v.text()).toContain("Finish connecting in your browser.")
   await act(async () => v.push({ github: { state: "unavailable", detail: "Remy’s GitHub sign-in isn’t set up yet." } }))
   expect(v.text()).toContain("isn’t set up yet")
+})
+
+it("offers “I removed it on GitHub” only beside a sign-out GitHub never confirmed", async () => {
+  const detail = "GitHub didn’t confirm that Remy signed out."
+  mount("PullRequest", { changes: committed }, { github: { state: "signedOut", detail } })
+  expect(v.find("I removed it on GitHub")).toBeUndefined()
+  await act(async () => v.push({ github: { state: "signedOut", detail, unconfirmed: true, unconfirmedId: "first" } }))
+  expect(v.text()).toContain(detail)
+  v.on("gitHubRemoved", () => { throw new Error("Remy couldn’t reach GitHub. Try again.") })
+  await v.click("I removed it on GitHub")
+  expect(v.asked()).toEqual([{ type: "gitHubRemoved", unconfirmedId: "first" }])
+  expect(v.text()).toContain("Remy couldn’t reach GitHub. Try again.")
+  v.on("gitHubRemoved", () => v.push({ github: { state: "signedOut" } }))
+  await v.click("I removed it on GitHub")
+  expect(v.find("I removed it on GitHub")).toBeUndefined()
+  expect(v.text()).not.toContain("Remy couldn’t reach GitHub")
+})
+
+it("names the sign-out warning he saw, when another has taken its place", async () => {
+  const warn = (unconfirmedId: string) => ({ github: { state: "signedOut" as const, unconfirmed: true, unconfirmedId } })
+  mount("PullRequest", { changes: committed }, warn("first"))
+  const first = v.button("I removed it on GitHub")
+  await act(async () => v.push(warn("second")))
+  await act(async () => first.click())
+  expect(v.asked()).toEqual([])
+  await v.click("I removed it on GitHub")
+  expect(v.asked()).toEqual([{ type: "gitHubRemoved", unconfirmedId: "second" }])
+})
+
+it("shows that warning over a pull request it already has", () => {
+  mount("PullRequest", { changes: pushed, comments: [], pullRequest: pr() }, { github: { state: "signedOut", unconfirmed: true, unconfirmedId: "first" } })
+  expect(v.text()).toContain("GitHub hasn’t confirmed the sign-out.")
+  expect(v.button("I removed it on GitHub").disabled).toBe(false)
+  expect(v.text()).toContain(pullRequest.title)
+})
+
+it("says why not every test ran beside a pass of only what changed", async () => {
+  const why = "Only the tests that import the 2 files this task changed."
+  mount("Tests", { tests: { runId: "r", state: "passed", ms: 4200, scopeUsed: "affected", why } })
+  expect(v.el.querySelector("[role=status]")?.textContent).toBe(`Tests passed · 4.2 s · What changed · ${why}`)
+  v.unmount()
+  mount("NextStepBar", { changes: pushed, tests: { runId: "r", state: "passed", scopeUsed: "affected", why } })
+  expect(v.find("Tests passed · What changed")).toBeDefined()
+  await act(async () => v.change({ tests: { runId: "r", state: "passed", scopeUsed: "all" } }))
+  expect(v.find("Tests passed")).toBeDefined()
 })
 
 it("runs what changed or everything, shows output as it comes, and stops", async () => {
