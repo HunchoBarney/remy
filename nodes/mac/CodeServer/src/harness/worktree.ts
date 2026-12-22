@@ -68,10 +68,12 @@ const namedSubmodules = async (git: Git, cwd: string, from: readonly string[]): 
 
 /** A repository inside his that he added, removed or replaced since `commit`, of which Git copies only a part or nothing. */
 const changedRepository = async (git: Git, root: string, commit: string, changed: readonly string[]): Promise<string | undefined> => {
+  const names = join(root, ".gitmodules");
   const [index, tree, now, before] = await Promise.all([
     git.run(root, ["ls-files", "--stage", "-t", "-z"]).then(({ text }) => zeroSplit(text)),
     git.run(root, ["ls-tree", "-r", "-z", commit]).then(({ text }) => zeroSplit(text)),
-    namedSubmodules(git, root, ["--file", join(root, ".gitmodules")]),
+    // A sparse checkout may leave the file out.
+    namedSubmodules(git, root, existsSync(names) ? ["--file", names] : ["--blob", ":.gitmodules"]),
     namedSubmodules(git, root, ["--blob", `${commit}:.gitmodules`]),
   ]);
   const paths = (entries: readonly string[], start: string) => entries.filter((entry) => entry.startsWith(start)).map((entry) => entry.slice(entry.indexOf("\t") + 1));
