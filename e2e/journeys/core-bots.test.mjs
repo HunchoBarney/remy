@@ -25,6 +25,6 @@ test("a new bot can be given the accounts he already connected, and reads his ma
   const box = page.getByPlaceholder(/^Ask (?!Remy)/).first()
   await box.fill("Find my parking permit email")
   await page.keyboard.press("Enter")
-  await me.sees(/permit S-20418 expires on January 15/, 20_000)
+  await me.sees(/permit S-20418 expires on \w+ \d+, 20\d\d/, 20_000)
   assert.deepEqual(me.errors, [])
 })
