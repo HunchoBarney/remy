@@ -3,6 +3,7 @@ import { clock } from "@/lib/clock"
 import { stepWords } from "@/lib/tool-words"
 import type { BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
+import { PHONE_FEATURE, PhoneLine } from "./phone"
 import { toast } from "sonner"
 import type { SourceCheck, TaughtSender } from "./types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
@@ -223,6 +224,7 @@ function billingUrl(action: BillingAction, url: string): boolean {
 
 export class RemyClient {
   readonly contacts = new ContactDirectory((message) => this.send(message))
+  readonly phone = new PhoneLine((message) => this.send(message), () => this.key)
   state: RemyState = initial
   private listeners = new Set<() => void>()
   private pending = new Map<string, string>()
@@ -400,6 +402,7 @@ export class RemyClient {
     this.todayRead = undefined
     this.resetConnections()
     this.contacts.clear()
+    this.phone.clear()
     this.mailboxes.clear()
     this.waitingRevision = -1
     this.cancelReads("load-feed")
@@ -530,6 +533,10 @@ export class RemyClient {
     this.historyUpdates = new Set()
     if (this.state.loadingHistory) this.set({ loadingHistory: false })
     this.send({ type: "history.get", limit: 20 }, "load-history")
+  }
+
+  private loadPhone() {
+    if (this.state.connection === "online" && this.state.features.includes(PHONE_FEATURE)) this.phone.load()
   }
 
   loadMemory() {
@@ -841,6 +848,7 @@ export class RemyClient {
     this.cancelSignIns()
     clearTimeout(this.connectTimer)
     this.contacts.clear()
+    this.phone.clear()
     this.unsubscribe()
     clearTimeout(this.connectionTimer)
   }
@@ -1410,6 +1418,7 @@ export class RemyClient {
   }
 
   private receive(message: Inbound) {
+    if (this.phone.receive(message)) return
     if ("id" in message && (message.id?.startsWith("devices-list-") || message.id?.startsWith("device-link-")) && !this.pending.has(message.id)) return
     const filtered = withoutRemoved(message, this.removed, message.type === "calendar" && !this.state.apps.some(a => a.slug === "gmail" && a.status === "connected"))
     if (!filtered) return
@@ -1538,6 +1547,7 @@ export class RemyClient {
         this.loadMemory()
         this.loadApps()
         this.loadDevices()
+        this.loadPhone()
         this.refreshCalendar()
         this.refreshTasks()
         this.refreshSuggestions()
@@ -1571,6 +1581,7 @@ export class RemyClient {
             this.scanStatus()
             this.refreshTasks()
             this.refreshCalendar()
+            this.loadPhone()
             this.send({ type: "weather.get" })
           }
           return
@@ -1582,6 +1593,7 @@ export class RemyClient {
           this.pending.delete(id)
         }
         this.cancelReads("load-devices", "device-link")
+        this.phone.disconnected()
         this.billingPending.clear()
         for (const [slug, attempt] of Object.entries(s.connectingApps)) {
           if (attempt.phase === "opening") errors[`connect-${slug}`] = "Remy lost its connection before the sign-in page opened. Try again once it's back."
@@ -1743,6 +1755,7 @@ export class RemyClient {
       case "features": {
         const scans = !s.features.includes("scan.connect")
         this.set({ features: list(message.types, s.features) })
+        if (!s.features.includes(PHONE_FEATURE)) this.loadPhone()
         if (this.state.features.includes("billing.test")) this.loadUsage()
         if (scans) this.scanStatus()
         return
