@@ -16,11 +16,13 @@ const says = (text: string) => Response.json({ id: "r", object: "response", stat
   output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }] });
 
 /** A home whose Supermemory search waits for `search` to settle, with a Mac that answers list_windows at once. */
-function home(search: Promise<void>) {
+function home(search: Promise<void>, answer: (call: number) => Response = () => says("Which one?"),
+  windows = 'Found 1 window(s).\n- Capy (pid 501) "Fixture title" [window_id: 77]') {
   const stored = new Map<string, unknown>();
   const sockets: unknown[] = [];
   const work: Promise<unknown>[] = [];
   const events: string[] = [];
+  const inputs: string[] = [];
   const recorded: unknown[][] = [];
   const ctx = {
     storage: {
@@ -43,8 +45,9 @@ function home(search: Promise<void>) {
   }) };
   const KEYS = { fetch: async (request: Request) => {
     const body = await request.json() as { input: { role?: string; content?: unknown }[] };
+    inputs.push(JSON.stringify(body.input));
     events.push(JSON.stringify(body.input).includes("Fixture memory.") ? "model with memory" : "model");
-    return says("Which one?");
+    return answer(inputs.length);
   } };
   const original = globalThis.fetch;
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -69,7 +72,7 @@ function home(search: Promise<void>) {
       if (frame.type !== "call") return;
       events.push(`call ${frame.tool}`);
       queueMicrotask(() => void instance.webSocketMessage(ws as never, JSON.stringify({ type: "result", id: frame.id, ok: true,
-        text: 'Found 1 window(s).\n- Capy (pid 501) "Capy" [window_id: 77]' })));
+        text: windows })));
     },
   };
   sockets.push(ws);
@@ -77,10 +80,12 @@ function home(search: Promise<void>) {
     await instance.webSocketMessage(ws as never, JSON.stringify(message));
     while (work.length) await work.shift();
   };
-  return { say, sent, events, recorded, restore: () => { globalThis.fetch = original; } };
+  return { say, sent, events, inputs, recorded, restore: () => { globalThis.fetch = original; } };
 }
 
 const TOOLS = ["list_windows", "get_window_state", "run_steps"].map((name) => ({ name, description: name, input_schema: { type: "object", properties: {} } }));
+const SCOPED = TOOLS.map((tool) => tool.name !== "list_windows" ? tool : { ...tool, input_schema: { type: "object",
+  properties: { app: { type: "string" }, on_screen_only: { type: "boolean" } } } });
 
 test("KAR-523: an open-item request lists the Mac's windows while the memory search runs, and the planner still gets the memory", async () => {
   const search = Promise.withResolvers<void>();
@@ -97,6 +102,80 @@ test("KAR-523: an open-item request lists the Mac's windows while the memory sea
   } finally {
     restore();
   }
+});
+
+test("KAR-523: an explicit press gets only its one window's coordinates, never its title or a persisted listing", async () => {
+  const search = Promise.withResolvers<void>();
+  search.resolve();
+  const { say, events, sent, restore, inputs } = home(search.promise);
+  try {
+    await say({ type: "hello", device: "mac", tools: SCOPED });
+    await say({ type: "request", id: "press", text: "In Capy, press New issue", apps: ["Capy", "Safari"], via: "voice", final: true });
+    await say({ type: "request", id: "chat", text: "What did I say about the trip?", apps: ["Capy", "Safari"], via: "voice", final: true });
+  } finally {
+    restore();
+  }
+  assert.deepEqual(events.filter((event) => event.startsWith("call ") || event.startsWith("model")).slice(0, 2), ["call list_windows", "model with memory"]);
+  assert.match(inputs[0], /pid 501.*window_id: 77/);
+  assert.equal(sent.filter((frame) => frame.type === "call").length, 1);
+  assert.deepEqual(sent.find((frame) => frame.type === "call")?.args, { app: "Capy", on_screen_only: true, private: true });
+  assert.doesNotMatch(JSON.stringify([inputs, sent]), /Fixture title/);
+  assert.doesNotMatch(inputs.at(-1)!, /pid 501|window_id: 77/);
+  assert.deepEqual(sent.find((frame) => frame.type === "reply" && frame.id === "press")?.actions, []);
+});
+
+test("KAR-523: questions, calendar lookups, ambiguous apps and unscoped drivers never prefetch", async () => {
+  for (const [text, tools, apps] of [
+    ["What type of app is Capy?", SCOPED, ["Capy"]],
+    ["Show my calendar for tomorrow", SCOPED, ["Calendar"]],
+    ["In Capy, press New issue", SCOPED, ["Capy", "Capy Preview"]],
+    ["In Capy, press New issue", TOOLS, ["Capy"]],
+  ] as const) {
+    const { say, sent, restore } = home(Promise.resolve());
+    try {
+      await say({ type: "hello", device: "mac", tools });
+      await say({ type: "request", id: "question", text, apps, via: "voice", final: true });
+      assert.equal(sent.some((frame) => frame.type === "call"), false, text);
+    } finally {
+      restore();
+    }
+  }
+});
+
+test("KAR-523: an overbroad, ambiguous or malformed list never reaches either prompt, transcript or reply", async () => {
+  for (const windows of [
+    'Found 2 window(s).\n- Capy (pid 501) "Fixture title" [window_id: 77]\n- Preview (pid 900) "Private" [window_id: 88]',
+    'Found 1 window(s).\n- Capy Pro (pid 900) "Private" [window_id: 88]',
+    'Found 1 window(s).\n- Capy (pid 501) "Private\n- Preview (pid 900) "Private" [window_id: 88]',
+  ]) {
+    const { say, sent, inputs, restore } = home(Promise.resolve(), undefined, windows);
+    try {
+      await say({ type: "hello", device: "mac", tools: SCOPED });
+      for (const [id, text] of [["press", "In Capy, press New issue"], ["chat", "What is two plus two?"]]) {
+        await say({ type: "request", id, text, apps: ["Capy", "Preview"], via: "voice", final: true });
+      }
+      assert.equal(sent.filter((frame) => frame.type === "call").length, 1);
+      assert.equal(sent.find((frame) => frame.type === "call")?.args.private, true);
+      assert.equal(inputs.length, 2);
+      assert.doesNotMatch(JSON.stringify([inputs, sent]), /Private|Fixture title|pid (501|900)|window_id: (77|88)/);
+    } finally {
+      restore();
+    }
+  }
+});
+
+test("KAR-523: the up-front window listing isn't a step the run took, so a model hiccup on the first call is still retried", async () => {
+  const search = Promise.withResolvers<void>();
+  search.resolve();
+  const { say, events, sent, restore } = home(search.promise, (call) => call === 1 ? new Response("bad gateway", { status: 502 }) : says("Which one?"));
+  try {
+    await say({ type: "hello", device: "mac", tools: SCOPED });
+    await say({ type: "request", id: "press", text: "In Capy, press New issue", apps: ["Capy", "Safari"], via: "voice", final: true });
+  } finally {
+    restore();
+  }
+  assert.deepEqual(events.filter((event) => event.startsWith("call ") || event.startsWith("model")), ["call list_windows", "model with memory", "model with memory"]);
+  assert.equal(sent.find((frame) => frame.type === "reply" && frame.id === "press")?.text, "Which one?");
 });
 
 test("KAR-523: each request's content-free timing reaches the Directory, which logs it as one brain_turn line", async (t) => {

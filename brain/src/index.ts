@@ -5,7 +5,7 @@ import { BotFollowups, type Followup } from "./bot-followups.ts";
 import type { ContactWork } from "./contacts.ts";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, type Tool, user } from "@openai/agents";
-import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
+import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn, windowHint } from "./agent.ts";
 import { type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, unknownOutcome } from "./apps.ts";
 import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
@@ -15,6 +15,7 @@ import { type Judged, judgeMail, MailJudge } from "./mail-judge.ts";
 import { triage } from "./triage.ts";
 import { type OpenMail, type RecentMail, RecentMails } from "./recent-mail.ts";
 import { MailNews } from "./mail-news.ts";
+import { MailTaught } from "./mail-taught.ts";
 import { ACCOUNT, type InstallAdmin, OWNER, route, sha256, SIGN_IN_TIMEOUT } from "./homes.ts";
 import { untrusted } from "./untrusted.ts";
 import { type Catchup, catchup } from "./catchup.ts";
@@ -291,13 +292,13 @@ type Inbound =
   | RunnerInbound
   | { type: "bots.get"; id: string }
   | { type: "bots.change"; id: string; command: unknown }
-  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe"; /** The invite as its row showed it when he pressed Accept. */ shown?: InviteShown }
+  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute" | "teach"; until?: number; answer?: "yes" | "no" | "maybe"; /** For teach: whether this email needs him; null takes his answer back. */ needs?: boolean | null; /** The invite as its row showed it when he pressed Accept. */ shown?: InviteShown }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.detail"; id: string; item: string }
   | MailRequest
   | { type: "feed.send"; id: string; replies: { item: string; text: string }[] }
   | { type: "feed.mutes"; id: string }
-  | { type: "feed.unmute"; id: string; app: string; sender: string }
+  | { type: "feed.unmute"; id: string; app: string; sender: string; /** The mailbox to forget what he taught about this sender in, instead of a mute. */ taught?: string }
   | { type: "quick.pin"; id: string; text: string; pinned: boolean }
   | { type: "quick.remove"; id: string; text: string }
   | { type: "usage.get"; id: string }
@@ -712,7 +713,7 @@ const windowTask = (task: WindowTask | undefined): (ErrandTask & { key: string; 
 /** How far back a second Send on an email he already answered looks for the same words before sending them again. */
 const REPLY_AGAIN_MS = 60 * 60 * 1000;
 /** Window messages beyond the shipped set that this brain handles, pushed once after `ready` so the window shows only buttons that work. */
-const FEATURES = ["feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember"];
+const FEATURES = ["feed.detail", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "task.help", "activity.undo", "memory.remember"];
 /** A home whose node hasn't connected for this long gets no more proactive checks until it does. */
 const CHECKS_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** How soon the alarm looks again at a daily bot whose time has passed but that couldn't start: a full slot, or already working. */
@@ -757,6 +758,13 @@ const PARTIAL_MS = 100;
 const RATES = { window: { burst: 60, perMinute: 60 }, core: { burst: 240, perMinute: 600 }, runner: { burst: 2000, perMinute: 6000 }, request: { burst: 10, perMinute: 12 }, mail: { burst: 120, perMinute: 240 } };
 /** Every home's runners share this one (src/runner-gate.ts). */
 const everyRunner = (env: Env) => env.RUNNER_GATE?.get(env.RUNNER_GATE.idFromName("runners"));
+/** What he types in PowerShell on a PC, and the script it gets: the runner's setup from GitHub, told which Brain his code is for and leaving his window as it was. */
+function pcSetup(env: Env): { command: string; script: string } | undefined {
+  if (!env.BRAIN_URL || !URL.canParse(env.BRAIN_URL)) return undefined;
+  const { origin, protocol } = new URL(env.BRAIN_URL);
+  if (protocol !== "https:" && protocol !== "http:") return undefined;
+  return { command: `irm ${origin}/pc | iex`, script: `& {\n  $was = $env:REMY_BRAIN\n  try {\n    $env:REMY_BRAIN = '${origin}'\n    irm https://raw.githubusercontent.com/HunchoBarney/remy/main/runner/pc/get.ps1 | iex\n  } finally { $env:REMY_BRAIN = $was }\n}\n` };
+}
 const runnerGate = (env: Env) => (env.RUNNERS === "on" && env.CORE === "on" ? everyRunner(env) : undefined);
 /** What a node hears when it sends faster than RATES. */
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
@@ -816,6 +824,11 @@ export default {
     const url = new URL(request.url);
     const { pathname } = url;
     if (pathname === "/") return new Response("Remy brain\n");
+    if (pathname === "/pc" && runnerGate(env)) {
+      if (request.method !== "GET" && request.method !== "HEAD") return new Response("GET only\n", { status: 405, headers: { allow: "GET, HEAD" } });
+      const setup = pcSetup(env);
+      if (setup) return new Response(setup.script, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+    }
     if (env.GITHUB_APP === "on" && pathname.startsWith("/v1/github/")) return gitHubRoute(request, () => env.HOME.get(env.HOME.idFromName(OWNER)));
     if (pathname === "/v1/apps/connected") {
       const name = url.searchParams.get("home") ?? "";
@@ -1532,6 +1545,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private readonly mailJudge = new MailJudge(this.ctx.storage.sql);
   private readonly recentMail = new RecentMails(this.ctx.storage.sql, (work) => this.ctx.waitUntil(work), this.feed.whole, (id) => this.env.MAIL_JUDGE === "on" ? this.mailJudge.get(id) : undefined);
   private readonly mailNews = new MailNews(this.ctx.storage.sql);
+  private readonly mailTaught = new MailTaught(this.ctx.storage.sql);
   private readonly mail = new MailActions(this.ctx.storage.sql);
   private mailDesk?: { home: string; desk: MailDesk };
   private updateGeneration = 0;
@@ -1887,7 +1901,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     this.tasks.invalidate(slug, true);
     this.suggestions.removeConnection(slug, hash, key);
     if (slug === "slack" || slug === "googlecalendar" || slug === "outlook") this.catchups.clear();
-    if (slug === "gmail" || slug === "outlook") for (const kept of [this.mail, this.mailJudge]) kept.removeConnection(`${slug}:${hash}:`);
+    if (slug === "gmail" || slug === "outlook") for (const kept of [this.mail, this.mailJudge, this.mailTaught]) kept.removeConnection(`${slug}:${hash}:`);
     if (slug === "gmail") {
       this.writtenTo.forget(hash);
       this.writtenToReads.delete(hash);
@@ -4724,7 +4738,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (apps && disconnectAudit) await apps.disconnect(String(message.slug ?? ""), disconnectAudit);
           if (message.slug === "gmail" || message.slug === "outlook") {
             this.suggestions.removeConnection(message.slug);
-            for (const kept of [this.mail, this.mailJudge]) kept.removeConnection(`${message.slug}:`);
+            for (const kept of [this.mail, this.mailJudge, this.mailTaught]) kept.removeConnection(`${message.slug}:`);
           }
           if (message.slug === "googlecalendar") this.suggestions.clearCalendarConnect();
           this.feed.disconnect(String(message.slug ?? ""));
@@ -4799,9 +4813,22 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           }
           return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
         }
+        if (message.action === "teach") {
+          const listed = item ?? this.feed.listed(String(message.item ?? ""));
+          if (!listed || (listed.app !== "gmail" && listed.app !== "outlook")) throw new Refusal("That email has gone; refresh the feed.");
+          if (message.needs === null) {
+            const until = this.mailTaught.undo(listed.id);
+            if (until !== undefined && until > Date.now()) this.feed.hide(listed.id, until);
+          } else if (typeof message.needs !== "boolean") throw new Refusal("Say whether that email needs you.");
+          const account = listed.gmailAccount ?? listed.outlookAccount;
+          const connection_key = listed.connection_key ?? (account && await connectionKey(listed.app, account));
+          const taught = message.needs === null ? undefined : this.mailTaught.teach({ ...listed, connection_key }, message.needs, message.needs ? this.feed.unhide(listed.id) : undefined);
+          return send({ type: "feed", id: message.id, ...(await feedForWindow()), ...(taught ? { taught } : {}) });
+        }
         if (message.action === "mute") {
           if (!item) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
           if (!this.feed.mute(item)) return send({ type: "error", id: message.id, error: "This one can't be muted." });
+          this.mailTaught.forget(item.app, item.from?.id ?? "");
           return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
         }
         if (message.action !== "reply" && message.action !== "rsvp") return send({ type: "error", id: message.id, error: "Unknown action." });
@@ -4968,10 +4995,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         return send({ type: "feed", id: message.id, ...(await feedForWindow().catch(() => ({}))), sent, ...(failed.length ? { failed } : {}) });
       }
       case "feed.mutes":
-        return send({ type: "feed.mutes", id: message.id, senders: this.feed.mutes() });
+        return send({ type: "feed.mutes", id: message.id, senders: this.feed.mutes(), taught: this.mailTaught.senders() });
       case "feed.unmute":
-        this.feed.unmute(String(message.app ?? ""), String(message.sender ?? ""));
-        send({ type: "feed.mutes", id: message.id, senders: this.feed.mutes() });
+        if (message.taught) this.mailTaught.forget(String(message.taught), String(message.sender ?? ""));
+        else this.feed.unmute(String(message.app ?? ""), String(message.sender ?? ""));
+        send({ type: "feed.mutes", id: message.id, senders: this.feed.mutes(), taught: this.mailTaught.senders() });
         return send({ type: "feed", id: message.id, ...(await feedForWindow()) });
       case "quick.pin":
         this.quick.pin(String(message.text ?? ""), message.pinned === true);
@@ -5542,9 +5570,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         return this.pushDevices();
       }
       case "runners.invite": {
-        const gate = runnerGate(this.env);
-        if (!gate || !home || !(await this.admitted(ws, true))) return send({ type: "error", id: message.id, error: "unavailable" });
-        return send({ type: "runners.invite", id: message.id, ...(await gate.invite(home)) });
+        const gate = runnerGate(this.env), setup = pcSetup(this.env);
+        if (!gate || !setup || !home || !(await this.admitted(ws, true))) return send({ type: "error", id: message.id, error: "unavailable" });
+        const invited = await gate.invite(home);
+        return send({ type: "runners.invite", id: message.id, ...invited, ...("code" in invited && { command: setup.command }) });
       }
       case "runners.remove": {
         const gate = runnerGate(this.env);
@@ -6382,7 +6411,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   /** `judged` is null where the caller lays the mail judgment over the items itself. */
   private withMailReply(item: FeedItem, judged: boolean | null = this.recentMail.expects(item.id)): FeedItem {
     if ((item.app !== "gmail" && item.app !== "outlook") || item.kind !== "reply") return item;
-    if (this.feed.mailAnswered(item.id)) return { ...item, reply_expected: false, draft: undefined };
+    if (this.feed.mailAnswered(item.id) || this.mailTaught.says(item.id) === false) return { ...item, reply_expected: false, draft: undefined };
     if (item.reply_expected === false) return { ...item, draft: undefined };
     let reply_expected = judged;
     try { reply_expected ??= this.mail.get(item.id, item.at)?.reply_expected ?? null; }
@@ -6394,13 +6423,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private withJudgment(items: FeedItem[], rows: RecentMail[]): FeedItem[] {
     const judged = new Map(rows.map((row) => [row.id, row]));
     const soon = Date.now() + 2 * 86_400_000;
-    const asks = ({ mail_kind: _kind, matters: _matters, act: _act, unread: _unread, answered: _answered, ...row }: RecentMail): FeedItem => ({ ...row, draft: this.feed.draft(row), rank: row.due_at !== undefined && row.due_at <= soon ? -2 : -1 });
+    const asks = ({ mail_kind: _kind, matters: _matters, act: _act, unread: _unread, answered: _answered, needed: _needed, asks: _asks, clipped: _clipped, ...row }: RecentMail): FeedItem => ({ ...row, draft: this.feed.draft(row), rank: row.due_at !== undefined && row.due_at <= soon ? -2 : -1 });
     const have = new Set(items.map(({ id }) => id));
     return [...items.map((item) => {
       const row = item.kind === "reply" ? judged.get(item.id) : undefined;
-      if (!row || row.reply_expected === null) return item;
+      if (!row || (row.reply_expected === null && !row.needed)) return item;
+      if (row.needed && row.reply_expected !== true) return { ...item, reply_expected: null, why: row.why, rank: -1 };
       return row.reply_expected ? { ...asks(row), ...item, reply_expected: true, why: row.why, ...(row.ask ? { ask: row.ask } : {}), due_at: item.due_at ?? row.due_at, rank: asks(row).rank } : { ...item, reply_expected: false, draft: undefined };
-    }), ...rows.filter((row) => row.reply_expected && row.matters && !row.answered && !have.has(row.id) && row.at > Date.now() - 14 * 86_400_000).map(asks)];
+    }), ...rows.filter((row) => (row.reply_expected || row.needed) && row.matters && !row.answered && !have.has(row.id) && (row.needed === "said" || row.at > Date.now() - 14 * 86_400_000)).map(asks)];
   }
 
   /** The item behind an id he answers from: a card, or any email in his list that a person wrote. */
@@ -6558,6 +6588,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const muted = new Set(this.feed.mutes().map(({ app, id }) => `${app}:${id}`));
       for (const row of mail.rows) if (this.feed.hidden(row.id) || muted.has(`${row.app}:${row.from?.id}`)) row.matters = false;
         else if (shown.has(row.id) && !row.answered && row.reply_expected !== false) row.matters = true;
+      this.mailTaught.apply(mail.rows.filter((row) => !this.feed.hidden(row.id)));
       for (const row of mail.rows) {
         const draft = row.can_reply && !row.answered ? this.feed.draft(row) : undefined;
         if (draft) row.draft = draft;
@@ -8416,6 +8447,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const listing = turn.openItem && !turn.openItem.app && !lane && !mailScope && link.tools.some((tool) => tool.name === "list_windows")
       ? turn.call("list_windows", {}, "Looking for the requested item") : undefined;
     listing?.catch(() => {});
+    const hint = !turn.openItem && !view && !lane && !mailScope && !remoteCloud && !picked && !replay && !approvedCleanup
+      && !chosenRecipient && !turn.pending && !passportPrivate && !windowNote(text) ? windowHint(turn).catch(() => "") : "";
     const away = await Promise.all((picked && !view ? [picked] : []).map(async (device) => {
       const socket = this.ctx.getWebSockets().find((other) => attached(other).conn === device.conn)!;
       const other = await this.link(socket, id, started, attached(socket).runs ? tag : undefined, ws);
@@ -8638,7 +8671,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       if (mailScope?.app === "outlook") turn.outlookSource = await this.outlookMessageFor(attachment.home, mailScope, turn.abort.signal, canDispatch);
       const notes = [
         facts ? untrusted("memory", facts) : "", turn.location ? locationNote(turn.location) : "", weather ? weatherNote(weather, weatherZone) : "",
-        ...(link.appOnly ? [] : [apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messaging, windowNote(text), gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : ""]), tapOnly ? VOICE_NOTE : "", task ?? "",
+        ...(link.appOnly ? [] : [apps.length ? `Open apps on the Mac: ${apps.join(", ")}.` : "", messaging, windowNote(text), await hint, gazeNote(text, lookingAt), deviceNote(text, me, elsewhere, away.some((node) => node.remoteYes === true)), aside ? asideNote(aside) : ""]), tapOnly ? VOICE_NOTE : "", task ?? "",
         learning ? "" : "The person turned memory learning off: call remember only when they ask you to remember something.",
         clock(new Date(), timeZone),
       ].filter(Boolean).join("\n\n");
@@ -9086,7 +9119,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
 /** Every card's id is a crypto.randomUUID(); an answer naming anything else was never about a card. */
 const CARD_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-const CARD_GONE = "That card had already gone when you pressed it, so this press did nothing. If you still want it, ask me again.";
+const CARD_GONE = "That card had already gone, so this press did nothing. Check whether it went through before asking me again.";
 /** What a run says when its device's connection ended it: he didn't stop it, so it never says he did. */
 const leftReply = (kind?: Kind) => `Your ${KIND[kind ?? "mac"].label} lost its connection to Remy, so I didn't finish that. Check what already happened before asking again.`;
 

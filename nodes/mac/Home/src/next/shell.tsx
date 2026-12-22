@@ -4,7 +4,7 @@ import { ChevronLeft, ChevronRight, PanelLeft } from "lucide-react"
 import { toast } from "sonner"
 import { ConnectionProgress } from "@/components/connection-progress"
 import { LiveCalls } from "@/components/live-calls"
-import { BrokenApps, OfflineNotice } from "@/components/connection-notice"
+import { OfflineNotice } from "@/components/connection-notice"
 import { DetailHost } from "@/components/details"
 import { FeedbackDialog } from "@/components/feedback"
 import { HomeDither } from "@/components/home-dither"
@@ -16,7 +16,6 @@ import { useMediaQuery } from "@/hooks/use-media-query"
 import { useDither } from "@/lib/dither"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
-import type { View } from "@/shell"
 import { Inbox as TodayInbox } from "@/views/inbox"
 import { useRun, useStore, useWork } from "@/work/store"
 import { useAlerts } from "./alerts"
@@ -26,7 +25,6 @@ import { Bar } from "./bar"
 import { CodeOverview, Pulls } from "./code/overview"
 import { Issues } from "./code/issues"
 import { CodeSide, useProject } from "./code/side"
-import { Connections } from "./connections"
 import { Dock, onScreen } from "./dock"
 import { codeClient } from "@/bridge/code"
 import { HomeArea, HomeSide, placeFor } from "./home"
@@ -44,7 +42,7 @@ const CalendarView = retryableLazy<object>(() => import("@/views/calendar").then
 const People = retryableLazy<{ route: Route }>(() => import("./person").then((m) => ({ default: m.People })))
 const NotesView = retryableLazy<{ openCode?: () => void; target?: { tab?: "notes"; id: string; query?: string } }>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
 const Devices = retryableLazy<{ route: Route }>(() => import("./device").then((m) => ({ default: m.Devices })))
-const SettingsView = retryableLazy<{ go?: (view: View) => void; apps?: ReactNode }>(() => import("@/views/settings").then((m) => ({ default: m.SettingsView })))
+const Settings = retryableLazy<{ route: Route }>(() => import("./settings").then((m) => ({ default: m.Settings })))
 
 /** What the mail area brings: its sidebar, its view, what it has open, and its search. */
 export interface MailSlot { Side: ComponentType; Main: ComponentType<{ active: () => boolean }>; useOpen: () => { id: string; label: string } | undefined; find: (query: string, go: () => void) => Found[]; useUnread: () => number }
@@ -169,7 +167,7 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
       case "contacts": return <People route={route} />
       case "notes": return <NotesArea route={route} />
       case "devices": return <Devices route={route} />
-      case "settings": return <div className="h-full overflow-y-auto"><SettingsView apps={<Connections />} go={(v) => route.go(placeFor(v))} /></div>
+      case "settings": return <div className="h-full overflow-y-auto"><Settings route={route} /></div>
     }
   }
   const spring = reduce ? { duration: 0 } : { type: "spring" as const, duration: 0.32, bounce: 0 }
@@ -188,7 +186,6 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
       <OfflineNotice />
       <ConnectionProgress />
       {!showsCalls(place) && <LiveCalls view={place.page ?? place.area} />}
-      {(place.area === "home" || place.area === "mail") && <BrokenApps />}
       <div className="flex min-h-0 flex-1">
         <Rail route={route} unread={{ mail: unread, home: confirms.length + work.requests.filter((r) => !work.threads.find((t) => t.id === r.thread)?.project).length, code: work.requests.filter((r) => work.threads.find((t) => t.id === r.thread)?.project).length }} />
         {hasSide && narrow && peek && <button aria-label="Close sidebar" className="absolute inset-0 z-10 bg-black/15" onClick={() => setPeek(false)} />}
