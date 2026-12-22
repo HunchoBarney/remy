@@ -119,12 +119,18 @@ function useWide() {
   return { ref, wide }
 }
 
-/** Something shown in one of two places that keeps its state when it moves: `place` goes where it should be now. */
+/** Something shown in one of two places that keeps its state and the focus when it moves: `place` goes where it should be now. */
 function useMovable(children: ReactNode) {
   const [{ host, ref }] = useState(() => {
     const host = document.createElement("div")
     host.className = "contents"
-    return { host, ref: (el: HTMLDivElement | null) => { el?.append(host) } }
+    let focused: HTMLElement | undefined
+    return { host, ref: (el: HTMLDivElement | null) => {
+      if (!el) { focused = host.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined; return }
+      el.append(host)
+      focused?.focus({ preventScroll: true })
+      focused = undefined
+    } }
   })
   return { place: <div ref={ref} className="contents" />, portal: createPortal(children, host) }
 }

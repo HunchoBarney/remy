@@ -171,12 +171,14 @@ it("keeps the card he opened and what he unticked when Coming up moves to the ot
   const box = () => coming().querySelector<HTMLElement>('[role="checkbox"]')!
   expect(box().getAttribute("aria-checked")).toBe("true")
   act(() => box().click())
+  box().focus()
   for (const [room, inside] of [[1079, "[data-home]"], [1080, "aside"]] as const) {
     width.mockReturnValue(room)
     act(() => { for (const run of [...resized]) run() })
     expect(coming().closest(inside)).not.toBeNull()
     expect(coming().querySelector("button[aria-expanded]")!.getAttribute("aria-expanded")).toBe("true")
     expect(box().getAttribute("aria-checked")).toBe("false")
+    expect(document.activeElement).toBe(box())
   }
   width.mockRestore()
   vi.unstubAllGlobals()
