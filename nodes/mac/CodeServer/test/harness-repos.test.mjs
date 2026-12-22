@@ -124,6 +124,19 @@ test("a staged submodule commit that isn't there is said", async () => {
   assert.equal(existsSync(plan.path), false);
 });
 
+test("a submodule he didn't touch refuses nothing, also when a sparse checkout leaves out what names it", async () => {
+  const root = scratch();
+  const folder = await shapes["submodules checked out"](root);
+  git(folder, "sparse-checkout", "set", "--no-cone", "/src/");
+  assert.equal(existsSync(join(folder, ".gitmodules")), false);
+  write(folder, { "src/a.txt": "mine\n" });
+  const harness = makeHarness(root);
+  const { projectId } = await harness.handle("project.open", { path: folder });
+  const { plan } = await startTask(harness, projectId, { workspace: { includeUncommitted: true } });
+  assert.equal(readFileSync(join(plan.path, "src/a.txt"), "utf8"), "mine\n");
+  assert.equal(git(plan.path, "status", "--porcelain"), " M src/a.txt");
+});
+
 test("a repository inside his that he added, removed or replaced doesn't come along", async () => {
   const removed = (folder) => git(folder, "rm", "-q", "vendor/library");
   for (const change of [
