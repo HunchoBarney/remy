@@ -91,18 +91,31 @@ describe("Activity from the brain's record", () => {
     expect(lines()).toEqual(["Row c", "Row a"])
   })
 
-  it("keeps older rows after a reconnect only when nothing between is missing", () => {
-    const { say, asked, answer, press, lines } = mount(<Activity />)
-    const reconnect = () => { say({ type: "connection", state: "offline" }); say({ type: "connection", state: "online" }) }
-    answer([did("b", 5), did("a", 9)])
-    reconnect()
+  it("reads older rows again after a reconnect, since what they said may have gone meanwhile", () => {
+    const { el, say, asked, answer, press, lines } = mount(<Activity />)
     answer([did("c", 3), did("b", 5)], true)
-    expect(lines()).toEqual(["Row c", "Row b", "Row a"])
-    reconnect()
-    answer([did("f", 1), did("e", 2)], true)
-    expect(lines()).toEqual(["Row f", "Row e"])
     press("Show earlier")
-    expect(asked().at(-1)).toMatchObject({ before: NOW - 2 })
+    answer([did("a", 9, { text: "Sent your reply to Dana Wu", about: "Kitchen quote" })])
+    say({ type: "connection", state: "offline" })
+    say({ type: "connection", state: "online" })
+    answer([did("c", 3), did("b", 5)], true)
+    expect(el.textContent).not.toMatch(/Dana|Kitchen/)
+    expect(lines()).toEqual(["Row c", "Row b"])
+    press("Show earlier")
+    expect(asked().at(-1)).toMatchObject({ before: NOW - 5 })
+    answer([did("a", 9, { text: "Sent a reply" })])
+    expect(lines()).toEqual(["Row c", "Row b", "Sent a reply"])
+  })
+
+  it("skips no row when one he hasn't reached yet changes", () => {
+    const { say, asked, answer, press, lines } = mount(<Activity />)
+    answer([did("d", 3), did("c", 5)], true)
+    say({ type: "did", items: [did("a", 20), did("c", 5, { text: "Row c changed" })] })
+    expect(lines()).toEqual(["Row d", "Row c changed"])
+    press("Show earlier")
+    expect(asked().at(-1)).toMatchObject({ before: NOW - 5 })
+    answer([did("b", 9), did("a", 20)])
+    expect(lines()).toEqual(["Row d", "Row c changed", "Row b", "Row a"])
   })
 
   it("keeps the reason until he opens the row", () => {

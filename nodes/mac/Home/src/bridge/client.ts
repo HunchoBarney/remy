@@ -1320,7 +1320,10 @@ export class RemyClient {
     this.send({ type: "did.get", ...(earlier ? { before: this.state.did?.items.at(-1)?.at } : {}) }, target)
   }
 
-  /** A page replaces what it covers, so a row the brain dropped goes; a push adds to it. Older rows stay only when the page reaches them, so none between is missed. */
+  /**
+   * The newest page replaces everything: rows he had read further back may have changed or gone since, so he pages to them again.
+   * A push adds to what is shown. One for a row further back than that waits for its page, or the pages between would be skipped.
+   */
   private receiveDid(message: Extract<Inbound, { type: "did" }>) {
     const { did } = this.state
     const target = message.id && this.pending.get(message.id)
@@ -1329,12 +1332,12 @@ export class RemyClient {
     const fresh = new Set([...items.map(({ id }) => id), ...message.gone ?? []])
     const kept = (did?.items ?? []).filter(({ id }) => !fresh.has(id))
     const byTime = (rows: Did[]) => rows.sort((a, b) => b.at - a.at)
-    if (!message.id) return did ? this.set({ did: { ...did, items: byTime([...items, ...kept]) } }) : undefined
+    if (!message.id) {
+      const from = did?.more ? did.items.at(-1)?.at ?? Infinity : 0
+      return did ? this.set({ did: { ...did, items: byTime([...items.filter(({ at }) => at >= from), ...kept]) } }) : undefined
+    }
     if (target === "earlier-did") return this.set({ did: { items: byTime([...kept, ...items]), more: message.more === true } })
-    if (target !== "load-did") return
-    const last = items.at(-1)
-    const older = message.more && did?.items.some(({ id }) => id === last?.id) ? kept.filter(({ at }) => at < last!.at) : []
-    this.set({ did: { items: byTime([...items, ...older]), more: older.length ? did!.more : message.more === true } })
+    if (target === "load-did") this.set({ did: { items: byTime(items), more: message.more === true } })
   }
 
   /** One of `run`'s changes was undone from Activity: the run card keeps an Undo only for the changes still left. */

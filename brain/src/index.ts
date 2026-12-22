@@ -1607,6 +1607,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private coreWakeAt = 0;
   private readonly followups = new BotFollowups(this.ctx.storage.sql);
   private readonly undos = new Undos(this.ctx.storage.sql);
+  /** When he asked for each change a window sent, and whether how it ended is recorded: what fails after that isn't about the change. */
+  private readonly pressed = new WeakMap<object, { began: number; ended?: true }>();
   /** What Remy and its bots did, kept for good (src/did.ts). */
   private readonly record = new rows.DidLog(this.ctx.storage.sql, {
     undo: (id) => this.undos.way(id, (action, made) => action.tool === REMY_DELETE_TASK ? this.tasks.unchanged(String(action.arguments.id), made) : this.calendar.unchanged(action, made)),
@@ -1912,8 +1914,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       let apps: Promise<ComposioApps | undefined> | undefined;
       this.mailDesk = { home, desk: new MailDesk({
         storage: this.ctx.storage, sql: this.ctx.storage.sql, apps: () => apps ??= this.apps(home).catch((error) => { apps = undefined; throw error; }),
-        push: (items) => {
-          for (const item of items) this.did(rows.mailed(item));
+        push: (items, ended) => {
+          if (ended) this.did(rows.mailed(ended));
           const frame = JSON.stringify({ type: "mail.outbox", items });
           if (!this.wiped) for (const socket of this.ctx.getWebSockets()) if (attached(socket).home === home) this.pushToSocket(socket, frame);
         },
@@ -4263,10 +4265,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           ws.send(JSON.stringify({ type: "error", id: message.id, error: TOO_FAST }));
           break;
         }
+        const pressed: { began: number; ended?: true } = { began: Date.now() };
+        this.pressed.set(message, pressed);
         const handled = this.window(ws, message, ingress, inventoryRequest).catch((error) => {
           const checks = error instanceof ReadFailure ? error.checks : undefined;
           if (error instanceof ReadFailure) error = error.cause;
-          if (!(error instanceof Refusal) || /^Couldn't confirm/.test(error.message)) this.did(rows.notWritten(message.type === "feed.act" && message.action === "rsvp" && message.shown ? { type: "event.rsvp", id: message.id, event: message.item } : message as { type: string; id: string }, error instanceof Refusal || unknownOutcome(error)));
+          if (!pressed.ended && (!(error instanceof Refusal) || /^Couldn't confirm/.test(error.message))) this.did(rows.notWritten(message.type === "feed.act" && message.action === "rsvp" && message.shown ? { type: "event.rsvp", id: message.id, event: message.item } : message as { type: string; id: string }, error instanceof Refusal || unknownOutcome(error)), { began: pressed.began });
           const status = (error as { status?: unknown } | null | undefined)?.status;
           const detail = error instanceof ComposioError ? (message.type === "apps.disconnect" || message.type === "apps.remove" ? error.summary : error.logged)
             : error instanceof Error ? error.name : "error";
@@ -4418,8 +4422,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           ...this.plansFor(agent), timeZone,
           cloud: async (calendar) => agent.connections === "all" ? (calendar ? this.cloudReads(home, true, undefined, turn.abort.signal) : this.cloud(home, undefined, turn.abort.signal))
             : apps ? { apps: (await apps.connected()).map(({ slug }) => slug), run: (tool, args) => apps.execute(tool, args, turn.abort.signal) } : { apps: [] },
-          changed: (item, what) => {
-            this.did(rows.planned(what, item, this.undos.peek(item.id)), by);
+          changed: (item, what, thing) => {
+            this.did(rows.planned(what, item, this.undos.peek(item.id), thing), by);
             for (const ws of this.ctx.getWebSockets()) if (this.reachable(ws)) this.ctx.waitUntil(this.changed(ws, home, timeZone, item, [what]));
           },
           failed: (...failure) => this.did(rows.notPlanned(...failure), by),
@@ -5094,8 +5098,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (message.shown && message.answer === "yes") {
             const accepted = await this.acceptShown(ws, home, item, message.shown, timeZone, admission?.live);
             const answer = { type: "event.rsvp", id: message.id, event: item.id };
-            if (accepted.verified) this.didWrite(answer, accepted);
-            else this.did(rows.notWritten(answer, true), { id: accepted.id, about: rows.plain(item.title) });
+            this.didChange(message, accepted.verified ? rows.written(answer, accepted, this.undos.peek(accepted.id)) : { ...rows.notWritten(answer, true)!, id: accepted.id, about: rows.plain(item.title) });
             this.inviteAnswered(home, item.id, accepted.verified ? undefined : UNCONFIRMED_HIDE_MS);
             send({ type: "feed", id: message.id, accepted: item.id, ...(accepted.verified ? {} : { unconfirmed: true }) });
             await this.changed(ws, home, timeZone, accepted, ["calendar"]);
@@ -5185,6 +5188,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const batch = Array.isArray(message.replies) ? message.replies : [];
         if (batch.length > DRAFTS_AT_ONCE) throw new Refusal(`Send up to ${DRAFTS_AT_ONCE} replies at a time.`);
         if (!batch.length) throw new Refusal("Choose a reply to send.");
+        const began = Date.now();
         const apps = await this.apps(home);
         if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
         const replies = batch
@@ -5209,7 +5213,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             this.feed.sure(item.id);
             this.feed.hide(item.id);
             sent.push(item.id);
-            if (!recorded) this.did(rows.replied(`${message.id}:${item.id}`, item, "done", proof.proof?.url));
+            if (recorded && attached(ws).did) return;
+            if (!recorded) this.did(rows.replied(`${message.id}:${item.id}`, item, "done", proof.proof?.url), { began });
             const quoted = text.replace(/\s+/g, " ");
             this.activity(ws, {
               id: `${message.id}:${item.id}`, at: Date.now(), app: item.app, undoable: false, afterYes: true,
@@ -5245,14 +5250,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               if (!proof) {
                 console.error(JSON.stringify({ event: "feed_send_unsure", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
                 failed.push({ item: item.id, error: `${name} didn't say whether it sent. Check ${name} before sending again.`, maybe_sent: true });
-                this.did(rows.replied(`${message.id}:${item.id}`, item, "unconfirmed"));
+                this.did(rows.replied(`${message.id}:${item.id}`, item, "unconfirmed"), { began });
                 continue;
               }
             }
             answered(proof, reply.text);
           } catch (error) {
             console.error(JSON.stringify({ event: "feed_send_failed", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
-            this.did(rows.replied(`${message.id}:${item.id}`, item, "failed"));
+            this.did(rows.replied(`${message.id}:${item.id}`, item, "failed"), { began });
             failed.push({ item: item.id, error: `That didn't send: ${error instanceof ComposioError ? error.refusedRemy ? REMY_FAULT : "the app refused it." : error instanceof Error ? error.message : "the app refused it."}` });
           } finally {
             const release = () => this.sending.delete(item.id);
@@ -5429,6 +5434,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const localWrite = cloud ? undefined : this.trackLocal(node, this.pendingRun?.id, conn);
         const approval = this.pendingSend(ws);
         const asker = this.pendingRun?.id;
+        const by = { why: rows.YES, began: Date.now() };
         if (this.outlives(ws)) ws = this.outliving(ws);
         if (approval) this.tappedSends.add(approval);
         const approved = this.pendingRun;
@@ -5453,7 +5459,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
                 if (asker) this.undos.noted(asker, item);
                 this.activity(ws, asker && item.undoable ? { ...item, run: asker } : item);
               },
-              did: (entry) => this.did(entry, { why: rows.YES }) }) ?? apps?.run(action, stop?.signal);
+              did: (entry) => this.did(entry, by) }) ?? apps?.run(action, stop?.signal);
           const result: { ok: boolean; text: string; data?: unknown; unsure?: boolean } = isCleanup(action) && ran ? await archiveResult(ran) : ran ? await settle(ran)
             : { ok: false, text: expired ? "Remote approval expired before the step was sent." : stopped ? "Stopped before the step was sent." : "Cloud apps aren't available." };
           if (receiptRun && !result.unsure) this.receiptDone(receiptRun, result.ok ? "done" : "error");
@@ -5466,7 +5472,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         });
         const app = apps && !this.receipted(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
         if (app) this.activity(ws, { id: message.id, at: Date.now(), ...receipt(action, app, result) });
-        if (!this.receipted(action)) await this.didAct(message.id, action, app, result, { why: rows.YES });
+        if (!this.receipted(action)) await this.didAct(message.id, action, app, result, by);
         const unsure = result.unsure === true;
         const name = app?.name ?? "The app";
         const detail = unsure ? approval?.unconfirmed : approval?.partial ?? (approval?.withdrawn && !approval.dispatched ? "Stopped before the step was sent." : undefined);
@@ -6110,7 +6116,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** A change to his calendar or to-dos that went through; one that was already there added nothing. */
   private didWrite(message: { type: string; id: string }, item: ActivityItem): void {
-    if (!item.existing) this.recorded((record) => record.record(rows.written(message, item, this.undos.peek(item.id))));
+    this.didChange(message, item.existing ? undefined : rows.written(message, item, this.undos.peek(item.id)));
+  }
+
+  /** How the change `message` asked for ended. */
+  private didChange(message: object, entry: rows.Entry | undefined): void {
+    const pressed = this.pressed.get(message);
+    if (pressed) pressed.ended = true;
+    this.did(entry, { began: pressed?.began });
   }
 
   /** A change the window didn't ask for: its receipt, then the brain's half of the calendar or the tasks, without an id. */
@@ -8780,7 +8793,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       ({ title, details, action }) => turn.ask(`${title}${details.length ? ` (${details.map(({ label, value }) => `${label}: ${value}`).join("; ")})` : ""}. Should I go ahead?`, action!, "Remy"), () => this.openChats.changing(id)) : [];
     const goalText = replay?.mac?.request ?? text;
     const quietly = () => !!mailScope || passportPrivate || turn.private || !this.transcript.get(said.id);
-    const by = () => ({ turn: quietly() ? undefined : said.id, why: affirmative(goalText) ? rows.YES : rows.ASKED });
+    const by = () => ({ began: started, turn: quietly() ? undefined : said.id, why: affirmative(goalText) ? rows.YES : rows.ASKED });
     let steps = 0;
     turn.acted = (action, app, result, did = crypto.randomUUID()) => this.ctx.waitUntil(this.didAct(did, action, app, result, by()));
     turn.stepped = (tool, args, result) => {
@@ -9001,9 +9014,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         turn.abort.signal.throwIfAborted();
         return calendar ? this.cloudReads(attachment.home, true, canDispatch, work?.abort.signal) : this.cloud(attachment.home, canDispatch, work?.abort.signal);
       },
-      changed: (item: ActivityItem, what: "calendar" | "tasks") => {
+      changed: (item: ActivityItem, what: "calendar" | "tasks", thing: rows.Planned) => {
         noted(item);
-        this.did(rows.planned(what, item, this.undos.peek(item.id)), by());
+        this.did(rows.planned(what, item, this.undos.peek(item.id), thing), by());
         this.ctx.waitUntil(this.changed(ws, attachment.home, timeZone, item, [what]));
       },
       failed: (...failure: Parameters<typeof rows.notPlanned>) => this.did(rows.notPlanned(...failure), by()),

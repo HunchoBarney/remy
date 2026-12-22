@@ -6,8 +6,8 @@ import { test, type TestContext } from "node:test";
 import { ComposioError } from "../src/apps.ts";
 import { activity, Refusal } from "../src/calendar.ts";
 import { Core } from "../src/core/core.ts";
-import { acted, botRan, called, connected, coreEnded, type Did, DID_DAYS, DID_ROWS, DidLog, drafted, mailed, notPlanned, onDevice, plain, planned, ranFor, removed, replied, told } from "../src/did.ts";
-import { planReads } from "../src/tools/plans.ts";
+import { acted, botRan, called, connected, coreEnded, type Did, DID_DAYS, DID_ROWS, DidLog, drafted, mailed, notPlanned, notWritten, onDevice, plain, planned, ranFor, removed, replied, told, written } from "../src/did.ts";
+import { planReads, planTools } from "../src/tools/plans.ts";
 import { fakeComposio, type FakeAccount } from "./fake-composio.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -92,9 +92,11 @@ test("the same reply pressed again finds the one that went, and is one row", asy
   });
   const { start, composio } = home(t, [box]);
   const window = start().open();
+  await window.did();
   await window.say({ type: "feed.get", id: "feed", mail: true });
   for (const id of ["one", "two"]) assert.deepEqual((await window.say({ type: "feed.send", id, replies: [{ item: ITEM, text: "Yes" }] })).sent, [ITEM]);
   assert.equal(composio.calls.filter(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD").length, 1);
+  assert.deepEqual(window.sent.filter(({ type }) => type === "activity").map(({ item }) => item.id), [`one:${ITEM}`]);
   assert.deepEqual((await window.did()).map(({ id, text }) => [id, text]), [[`one:${ITEM}`, "Sent your reply to Dana Wu"]]);
 });
 
@@ -121,6 +123,55 @@ test("a reply the app refused says so, one it never answered says that, and a la
   assert.deepEqual((await press("three")).sent, [ITEM]);
   assert.deepEqual((await window.did()).map(({ text, state }) => [text, state]), [["Sent your reply to Dana Wu", "done"]]);
   assert.deepEqual(window.sent.filter((message) => message.type === "did" && message.gone).flatMap((message) => message.gone), [`one:${ITEM}`, `two:${ITEM}`]);
+});
+
+test("a reply Gmail confirms after its account was removed says nothing of whom or what it answered", async (t) => {
+  let confirm = () => {};
+  const { start, composio } = home(t, [mailbox({ id: "m9", threadId: "t1", labelIds: ["SENT"] })]);
+  let reached = () => {};
+  const waiting = new Promise<void>((resolve) => { reached = resolve; });
+  const send = composio.send;
+  t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) => {
+    if (String(init?.body).includes("GMAIL_REPLY_TO_THREAD")) { reached(); await new Promise<void>((resolve) => { confirm = resolve; }); }
+    return send(url, init);
+  }) as typeof fetch);
+  const { instance, open } = start();
+  const window = open();
+  await window.say({ type: "feed.get", id: "feed" });
+  const sent = window.say({ type: "feed.send", id: "send", replies: [{ item: ITEM, text: "Yes" }] });
+  await waiting;
+  await instance.connectionRemoved("gmail", "box");
+  confirm();
+  await sent;
+  assert.deepEqual((await window.did()).map(({ text, state }) => [text, state]), [["Sent a reply", "done"], ["Removed Gmail", "done"]]);
+  assert.doesNotMatch(JSON.stringify(instance.record.sql.exec("SELECT * FROM did").toArray()), /Dana|Kitchen|https:/);
+});
+
+test("a change that went through is one row, even when what is read after it fails", async (t) => {
+  const { instance, open } = home(t, []).start();
+  const window = open();
+  const start = Date.now() + DAY;
+  const broken = async () => { throw new ComposioError(500, "/tools/execute", "down"); };
+  instance.tasksNow = broken;
+  instance.calendarNow = broken;
+  assert.equal((await window.say({ type: "tasks.create", id: "task", task: { list: "remy", title: "Buy stamps" } })).type, "error");
+  assert.equal((await window.say({ type: "calendar.create", id: "event", event: { calendar: "remy", title: "Dentist", start, end: start + HOUR } })).type, "error");
+  assert.deepEqual((await window.did()).map(({ text, state }) => [text.slice(0, 12), state]), [["Added “Denti", "done"], ["Added “Buy s", "done"]]);
+});
+
+test("an old email that failed isn't a new row when another one is queued", async (t) => {
+  const { instance, open } = home(t, [mailbox({})], { MAIL_VIEW: "on" }).start();
+  const { outbox } = instance.deskOf("owner");
+  const mail = (key: string) => ({ key, account: "box", to: ["dana@example.test"], subject: `Subject ${key}`, text: "private words" });
+  outbox.hold(mail("old"), 30_000);
+  clearTimeout(outbox.timers.get("old"));
+  outbox.set("old", "failed", "refused");
+  const window = open();
+  assert.deepEqual((await window.did()).map(({ id, state }) => [id, state]), [["mail:old", "failed"]]);
+  instance.record.sql.exec("DELETE FROM did");
+  outbox.hold(mail("new"), 30_000);
+  assert.deepEqual(await window.did(), []);
+  outbox.undo("new");
 });
 
 test("an event he adds can be undone from the record, and then says it was", async (t) => {
@@ -255,6 +306,39 @@ test("old rows go by age and by count", () => {
   assert.equal(count, DID_ROWS);
 });
 
+test("windows hear which rows went for their age or their number", () => {
+  const { record, pushed, tick } = log();
+  record.record({ id: "old", text: "Added a to-do" });
+  tick((DID_DAYS + 1) * DAY);
+  record.prune();
+  assert.deepEqual(pushed.at(-1), { items: [], gone: ["old"] });
+  for (let i = 0; i <= DID_ROWS; i++) { tick(1); record.record({ id: String(i), text: "Added a to-do" }); }
+  assert.deepEqual([pushed.at(-1)!.items.map(({ id }) => id), pushed.at(-1)!.gone], [[String(DID_ROWS)], ["0"]]);
+});
+
+test("nothing in the table can be read for an account that was removed, and nothing that ends later brings it back", () => {
+  const db = memorySql();
+  let now = 1_000 * DAY;
+  const record = new DidLog(db, { now: () => now });
+  const task = { list: "todoist:l", title: "SyntheticTitle" };
+  const message = { type: "tasks.create", id: "a", task };
+  record.record(written(message, { ...activity({ app: "todoist", text: 'Added "SyntheticTitle" to your tasks', undoable: false }) }));
+  record.record(notWritten({ ...message, id: "b", task: { ...task, list: "todoist:other" } }, false)!);
+  const began = now;
+  now += 1;
+  record.forgetAccount("todoist");
+  const table = () => JSON.stringify(db.exec("SELECT * FROM did").toArray());
+  assert.doesNotMatch(table(), /SyntheticTitle/);
+  record.record({ ...notWritten({ ...message, id: "c" }, false)!, began });
+  assert.doesNotMatch(table(), /SyntheticTitle/);
+  now += 1;
+  record.record({ ...notWritten({ ...message, id: "d" }, false)!, began: now });
+  assert.match(table(), /SyntheticTitle/);
+  record.forgetAccount("gmail", "h", "k");
+  record.account(connected("gmail", "k", "h", "me@example.test"));
+  assert.match(table(), /me@example\.test/);
+});
+
 test("removing an account takes its names, titles and links out, and leaves the other account's", () => {
   const { record, tick, rows } = log();
   const item = (account: string) => ({ id: `gmail:${hash(account)}:m1`, app: "gmail", kind: "reply", from: { name: "Dana Wu" }, title: "Kitchen quote", url: "https://mail.google.com/x", at: 1 });
@@ -302,7 +386,7 @@ test("ticking off or changing a to-do is a row by how it ended, and one that the
   const task = { id: `todoist:${hash("box")}:t1`, list: "todoist:l", title: "Buy stamps", notes: "private words" };
   const [toDos] = planReads({
     calendar: {}, tasks: { get: async () => ({ lists: [], tasks: [task] }), complete: written('Checked off "Buy stamps"'), update: written('Updated "Buy stamps"') }, timeZone: "UTC",
-    cloud: async () => ({ apps: [] }), changed: (item: any, what: any) => record.record(planned(what, item)!), failed: (...failure: Parameters<typeof notPlanned>) => record.record(notPlanned(...failure)!),
+    cloud: async () => ({ apps: [] }), changed: (item: any, what: any, thing: any) => record.record(planned(what, item, undefined, thing)!), failed: (...failure: Parameters<typeof notPlanned>) => record.record(notPlanned(...failure)!),
   } as never, { abort: new AbortController(), actions: [] } as never) as any[];
   const use = async (action: string) => { await toDos.invoke(undefined, JSON.stringify({ action, id: task.id })); return rows().map((row) => [row.text, row.state, row.app]); };
   fail = new Refusal("That task isn't in that list.");
@@ -313,6 +397,70 @@ test("ticking off or changing a to-do is a row by how it ended, and one that the
   fail = undefined;
   assert.deepEqual(await use("done"), [["Checked off “Buy stamps”", "done", "todoist"], ["Couldn't update “Buy stamps”", "failed", "todoist"]]);
   assert.doesNotMatch(JSON.stringify(rows()), /private/);
+});
+
+test("an add the app refused in Chat keeps which app and account it was for, so removing that takes its title", async () => {
+  const { record, rows } = log();
+  const refuse = async () => { throw new ComposioError(400, "/tools/execute", "private words"); };
+  const calendar = `googlecalendar:${hash("cal")}:primary`;
+  let target = async () => "todoist:l";
+  const [addEvent, addTask] = planTools({
+    calendar: { target: async () => calendar, create: refuse }, tasks: { target: () => target(), create: refuse }, timeZone: "UTC", cloud: async () => ({ apps: [] }),
+    changed: () => {}, failed: (...failure: Parameters<typeof notPlanned>) => record.record(notPlanned(...failure)!),
+  } as never, { abort: new AbortController(), actions: [], node: {} } as never) as any[];
+  await addTask.invoke(undefined, JSON.stringify({ title: "SyntheticTitle" }));
+  await addEvent.invoke(undefined, JSON.stringify({ title: "SyntheticEvent", start: "2026-12-24T10:00:00Z" }));
+  assert.deepEqual(rows().map(({ text, app }) => [text, app]).sort(), [["Couldn't add “SyntheticEvent”", "googlecalendar"], ["Couldn't add “SyntheticTitle”", "todoist"]]);
+  record.forgetAccount("googlecalendar", hash("another"));
+  assert.match(JSON.stringify(rows()), /SyntheticEvent/);
+  record.forgetAccount("todoist");
+  record.forgetAccount("googlecalendar", hash("cal"));
+  assert.doesNotMatch(JSON.stringify(rows()), /Synthetic/);
+  target = refuse;
+  await addTask.invoke(undefined, JSON.stringify({ title: "SyntheticTitle" }));
+  assert.deepEqual([rows().length, rows().some(({ text }) => text === "Couldn't add a to-do")], [3, true]);
+  assert.doesNotMatch(JSON.stringify(rows()), /Synthetic/);
+});
+
+test("only the same thing done again replaces a try that failed", () => {
+  const { record, tick, rows } = log();
+  const add = (id: string, list: string, more: object = {}) => ({ type: "tasks.create", id, task: { list, title: "Call Sam", ...more } });
+  const did = (message: ReturnType<typeof add>, app: string) => { tick(1); record.record(written(message, activity({ app, text: 'Added "Call Sam" to your tasks', undoable: false }))); };
+  record.record(notWritten(add("a", "todoist:work"), false)!);
+  did(add("b", "todoist:home"), "todoist");
+  did(add("c", "asana:work"), "asana");
+  const event = (id: string, account: string) => ({ type: "calendar.update", id, event: { id: `googlecalendar:${hash(account)}:p:e1`, calendar: `googlecalendar:${hash(account)}:p`, title: "Call Sam" } });
+  record.record(notWritten(event("d", "one"), false)!);
+  tick(1);
+  record.record(written(event("e", "two"), activity({ app: "googlecalendar", text: 'Updated "Call Sam"', undoable: false })));
+  assert.deepEqual(rows().filter(({ state }) => state === "failed").map(({ id }) => id).sort(), ["write:a", "write:d"]);
+  did(add("f", "todoist:work"), "todoist");
+  assert.deepEqual(rows().filter(({ state }) => state === "failed").map(({ id }) => id), ["write:d"]);
+});
+
+test("a failed action's answer leaves no id or link in its row, and one that worked only what that app makes", () => {
+  const slack = { tool: "SLACK_SEND_MESSAGE", arguments: { channel: "C1", markdown_text: "SyntheticBody" } };
+  const app = (slug: string) => ({ slug, name: slug });
+  const marked = { id: "SyntheticBody", identifier: "SyntheticBody", threadId: "SyntheticBody", url: "https://example.test/?message=SyntheticBody" };
+  const refused = { successful: false, data: marked };
+  for (const result of [{ ok: false, data: refused }, { ok: false, unsure: true, data: refused }, { ok: true, data: marked }]) {
+    assert.doesNotMatch(JSON.stringify(acted("1", slack, app("slack"), result)), /SyntheticBody/);
+    for (const [tool, host] of [["LINEAR_CREATE_LINEAR_ISSUE", "linear.app/acme/issue"], ["GITHUB_CREATE_AN_ISSUE", "github.com/o/r/issues"], ["GOOGLECALENDAR_CREATE_EVENT", "www.google.com/calendar/event?eid="], ["TODOIST_CREATE_TASK", "app.todoist.com/app/task"],
+      ["NOTION_CREATE_NOTION_PAGE", "www.notion.so"], ["GOOGLEDOCS_CREATE_DOCUMENT", "docs.google.com/document/d"], ["GOOGLETASKS_INSERT_TASK", "tasks.google.com/task"], ["GMAIL_SEND_EMAIL", "mail.google.com/mail/u/0/#all"]]) {
+      const data = { ...marked, url: `https://${host}/SyntheticBody` };
+      assert.doesNotMatch(JSON.stringify(acted("1", { tool, arguments: {} }, app(tool.split("_")[0].toLowerCase()), { ...result, data })), /SyntheticBody/, tool);
+    }
+  }
+  const made = (tool: string, data: object, ok = true) => { const { item } = acted("1", { tool, arguments: {} }, app(tool.split("_")[0].toLowerCase()), { ok, data })!; return [item?.id, item?.url]; };
+  const hex = "0123456789abcdef0123456789abcdef";
+  assert.deepEqual(made("LINEAR_CREATE_LINEAR_ISSUE", { issue: { identifier: "ENG-7", url: "https://linear.app/acme/issue/ENG-7/words-of-the-title" } }), ["linear:ENG-7", "https://linear.app/acme/issue/ENG-7"]);
+  assert.deepEqual(made("LINEAR_CREATE_LINEAR_ISSUE", { issue: { identifier: "ENG-7", url: "https://linear.app/acme/issue/ENG-7" } }, false), [undefined, undefined]);
+  assert.deepEqual(made("GITHUB_CREATE_AN_ISSUE", { id: 12, html_url: "https://github.com/o/r/issues/7#issuecomment-9" }), ["github:12", "https://github.com/o/r/issues/7#issuecomment-9"]);
+  assert.deepEqual(made("GOOGLECALENDAR_CREATE_EVENT", { id: "0a1b2c3d4e5f6g7h8i9j0k1l2m", htmlLink: "https://www.google.com/calendar/event?eid=MGExYjJjM2Q0ZTVmNmc3aDhp" }), ["googlecalendar:0a1b2c3d4e5f6g7h8i9j0k1l2m", "https://www.google.com/calendar/event?eid=MGExYjJjM2Q0ZTVmNmc3aDhp"]);
+  assert.deepEqual(made("NOTION_CREATE_NOTION_PAGE", { url: `https://www.notion.so/Words-of-the-title-${hex}` }), [undefined, `https://www.notion.so/${hex}`]);
+  assert.deepEqual(made("SLACK_SEND_MESSAGE", { message: { permalink: "https://acme.slack.com/archives/C0123ABCD/p1766000000000100?thread_ts=1.2&cid=C0123ABCD" } }), [undefined, "https://acme.slack.com/archives/C0123ABCD/p1766000000000100"]);
+  assert.deepEqual(made("TODOIST_CREATE_TASK", { id: "6X7rM8997g3RQmvh", url: "https://app.todoist.com/app/task/buy-stamps-6X7rM8997g3RQmvh" }), ["todoist:6X7rM8997g3RQmvh", "https://app.todoist.com/app/task/6X7rM8997g3RQmvh"]);
+  assert.equal(made("GMAIL_SEND_EMAIL", { threadId: "19b4f0c2d3e4a5b6" })[1], "https://mail.google.com/mail/u/0/#all/19b4f0c2d3e4a5b6");
 });
 
 test("no line carries a message, a code or an amount", () => {

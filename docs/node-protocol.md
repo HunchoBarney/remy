@@ -163,7 +163,7 @@ An app-only Mac (`appOnly: true`) types only, unless both sides agree on speech.
 `activity {item}` is a receipt for the windows open right now. The record is what the home keeps: one row for each thing Remy or a bot did, for 90 days or 2,000 rows (brain/src/did.ts). A brain that has it lists `did.get` in `features.types`; with one that doesn't, a client shows `activity`.
 
 - `did.get {id, before?, agent?}` answers `did {id, items, more}`, newest first, 50 at a time. `before` is the `at` of the last row the client has. Rows of one moment always arrive on one page, so none is skipped. `agent` keeps one agent's rows.
-- After its first `did.get`, a socket is pushed `did {items, gone?}` with no `id` whenever rows are added or change. `items` replace rows with the same `id`, and `gone` names rows to drop, such as a failed try that a later one made good.
+- After its first `did.get`, a socket is pushed `did {items, gone?}` with no `id` whenever rows are added or change. `items` replace rows with the same `id`, and `gone` names rows to drop: a failed try that a later one made good, or rows past the limit. A changed row may be further back than the client has read. It then waits for that page, so that `before` stays the last row read. After a reconnect the client starts again from the newest page, since older rows may have lost their names meanwhile.
 - A row is `{id, at, agent, name?, text, app?, about?, item?, why?, state, undo?, run?, undone?, thread?, turn?}`:
   - `id` is the same as the row's `activity` receipt when it has one, so a client that shows both shows it once.
   - `agent` is `remy` or a bot's id, and `name` is the bot's name when it did this.
@@ -174,7 +174,7 @@ An app-only Mac (`appOnly: true`) types only, unless both sides agree on speech.
   - `thread` is the conversation it happened in, for work in the shared core (docs/core-protocol.md).
   - `turn` is the `id` of his chat turn that asked for it (`history`), so a client can open the request there. It goes when he deletes the turn.
 
-The home writes a row where it learns how something ended, never where it was only asked for. A row says who, what kind of thing and how it ended, never a message's words, a code, an amount or a credential. A title comes only from the tools and arguments listed in did.ts as holding one, so any other app or tool has none, and an app's own error is never quoted. An email's subject may be its `about`. His request is never in a row, not even in part. Removing an account takes the names, titles and links out of its rows, and deleting a chat turn or a thread takes out the link to it.
+The home writes a row where it learns how something ended, never where it was only asked for. A row says who, what kind of thing and how it ended, never a message's words, a code, an amount or a credential. A title comes only from the tools and arguments listed in did.ts as holding one, so any other app or tool has none, and an app's own error is never quoted. An email's subject may be its `about`. His request is never in a row, not even in part. Removing an account takes the names, titles and links out of its rows, and out of whatever was still under way and ends later. Deleting a chat turn or a thread takes out the link to it.
 
 ## Consent
 
