@@ -1389,7 +1389,9 @@ export class Adapter {
     const stopped = await Promise.all(
       (await harness.revoke(commandIds)).flatMap((had) => [had, ...harness.carried(had.turnId)]).map(async ({ threadId, turnId }) => {
         const over = await this.stopCarried(harness, threadId, turnId);
-        if (over && !this.activeByThread.has(threadId)) await harness.abandon(threadId);
+        const task = harness.task(threadId);
+        // Only a task whose own first message went. One that still waits to begin stays, whatever was taken back behind it.
+        if (over && task && !this.activeByThread.has(threadId) && harness.queued(threadId, task.turnId) === undefined) await harness.abandon(threadId);
         return over;
       }),
     );

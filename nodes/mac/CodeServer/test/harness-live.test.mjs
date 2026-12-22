@@ -165,6 +165,27 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     assert.deepEqual(inputs(run), [RUNS_ON, "Go on."]);
   });
 
+  test("a message revoked behind a task that still waits leaves the task, also when it is revoked again", async () => {
+    const run = scratch();
+    const one = ["--max-running", "1"];
+    let helper = await start(run, one);
+    await helper.task(RUNS_ON);
+    await reached(run, RUNS_ON);
+    const { turnId, threadId } = await helper.task("Second.", { commandId: "second" });
+    await helper.event("turn.queued", (event) => event.turnId === turnId, 60_000);
+    for (const commandId of ["taken", "back"]) await helper.ok("turn.message", { threadId, text: commandId, delivery: "queue", commandId }, 60_000);
+    assert.deepEqual(await helper.ok("turn.revoke", { commandIds: ["taken"] }, 60_000), { stopped: true });
+    await crash(helper);
+
+    helper = await start(run, one);
+    assert.deepEqual(await helper.ok("turn.revoke", { commandIds: ["taken", "back"] }, 60_000), { stopped: true });
+    const { status, queue } = await helper.thread(threadId);
+    assert.deepEqual([status, queue], ["queued", [{ turnId, text: "Second." }]]);
+    assert.equal(await helper.ended(turnId), "completed");
+    await sleep(1_000);
+    assert.deepEqual(inputs(run), [RUNS_ON, "Second."]);
+  });
+
   test("a message the agent hadn't read when Remy was closed is shown once while it waits for a place", async () => {
     const run = scratch();
     let helper = await start(run);
