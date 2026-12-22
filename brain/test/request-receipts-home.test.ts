@@ -10907,6 +10907,12 @@ for (const [body, reminder] of [["I got an email from Ada", "get milk"], ["Hi", 
 }
 
 const cutOff = (f: { access(): any }) => f.access().transcript.page({ limit: 20 }).turns.filter((turn: any) => turn.who === "remy" && /^I (restarted|lost)/.test(turn.text)).map(({ text, again }: any) => ({ text, again }));
+/** Restarts the Brain, and ends what the old one still ran once the test is over, which a real restart does by itself. */
+const kill = (t: TestContext, f: { access(): any; restart(): void }) => {
+  const old = f.access();
+  f.restart();
+  t.after(() => { for (const run of old.runs.values()) run.turn.abort.abort(); });
+};
 const questionOf = (f: { access(): any }, text: string) => f.access().transcript.page({ limit: 20 }).turns.find((turn: any) => turn.who === "you" && turn.text === text)?.id;
 
 test("a question the Brain was answering when it restarted is said to be cut off, once, with receipts on", async (t) => {
@@ -10914,7 +10920,7 @@ test("a question the Brain was answering when it restarted is said to be cut off
   const ws = await f.mac();
   const run = await f.ask(ws);
   ws.readyState = 3;
-  f.restart();
+  kill(t, f);
   const back = await f.mac();
   await f.frame(back, "request.status", { request: f.request });
   assert.deepEqual(back.sent.slice(-3).map((message) => message.type), ["request.receipt", "turn", "reply"]);
@@ -10924,7 +10930,7 @@ test("a question the Brain was answering when it restarted is said to be cut off
   const told = [{ text, again: questionOf(f, "Plan tomorrow") }];
   assert.ok(told[0].again);
   assert.deepEqual(cutOff(f), told);
-  f.restart();
+  kill(t, f);
   assert.deepEqual(cutOff(f), told);
   await f.frame(back, "stop");
 });
@@ -10934,7 +10940,7 @@ test("without receipts a restart says the same, and a Mac still on 0.2.0 finds i
   const ws = await f.mac();
   await f.ask(ws);
   ws.readyState = 3;
-  f.restart();
+  kill(t, f);
   const back = await f.mac();
   await f.frame(back, "history.get", { id: "h", limit: 20 });
   const { turns } = back.last("history")!;
@@ -10954,7 +10960,7 @@ test("a restart says a question still waiting its turn was cut off too", async (
   while (!questionOf(f, "Second question")) await new Promise((done) => setTimeout(done, 1));
   assert.ok([...f.access().runs.values()].some((run: any) => run.queued), "one waits");
   ws.readyState = 3;
-  f.restart();
+  kill(t, f);
   assert.deepEqual(cutOff(f), ["First question", "Second question"].map((text) => ({ text: `I restarted before I could answer “${text}”.`, again: questionOf(f, text) })));
 });
 
@@ -10966,7 +10972,7 @@ test("a restart says nothing about a question he stopped, had answered or delete
     if (how === "stopped") await f.frame(ws, "stop");
     if (how === "answered") { f.held.resolve("Lunch at noon."); await f.drain(); }
     if (how === "deleted") await f.frame(ws, "history.delete", { id: "d", turns: [questionOf(f, "Plan tomorrow")] });
-    f.restart();
+    kill(t, f);
     assert.deepEqual(cutOff(f), [], how);
   }
 });
@@ -10974,24 +10980,26 @@ test("a restart says nothing about a question he stopped, had answered or delete
 test("a card lost by a restart, or while the Brain slept, is said to be neither approved nor sent, and its question can be asked again", async (t) => {
   const f = await mailFixture(t);
   const card = await f.ask();
-  f.restart();
+  kill(t, f);
   assert.deepEqual(cutOff(f), [{ text: "I lost the card for “Email Ada”. It wasn’t approved, so nothing on it was sent or changed.", again: questionOf(f, "Email Ada") }]);
   assert.deepEqual(f.ws.sent.slice(-2).map(({ type, id, outcome, turn }) => [type, id ?? turn.who, outcome]), [["confirm.cleared", card, "expired"], ["turn", "remy", undefined]], "a Mac still connected sees it at once");
   await f.frame(f.ws, "confirm.answer", { id: card, source: "tap", yes: true });
   await f.drain();
   assert.deepEqual(f.sent, []);
   assert.equal(f.ws.last("confirm.cleared")!.outcome, "expired");
+  assert.equal(f.ws.sent.filter(({ type, turn }) => type === "turn" && turn.who === "remy").length, 2, "his press doesn't say it again");
 });
 
 for (const how of ["a tap", "a yes"]) test(`a send a restart cut off after ${how} may already have gone through, and says so`, async (t) => {
-  const dispatched = Promise.withResolvers<void>();
-  const f = await mailFixture(t, () => { dispatched.resolve(); return new Promise(() => {}); });
+  const dispatched = Promise.withResolvers<void>(), killed = Promise.withResolvers<void>();
+  t.after(() => killed.resolve());
+  const f = await mailFixture(t, () => { dispatched.resolve(); return killed.promise; });
   const card = await f.ask();
   if (how === "a tap") void f.frame(f.ws, "confirm.answer", { id: card, source: "tap", yes: true });
   else void f.frame(f.ws, "request", { id: "yes", text: "Yes", via: "typed" });
   await dispatched.promise;
   assert.deepEqual(f.sent, ["Ada@example.test"]);
-  f.restart();
+  kill(t, f);
   assert.deepEqual(cutOff(f), [{ text: "I restarted while I was working on “Email Ada”. A change may already have gone through, so check before asking again.", again: questionOf(f, "Email Ada") }]);
 });
 
@@ -11001,7 +11009,37 @@ test("a card he declined or that ran leaves nothing for a restart to say", async
     await f.frame(f.ws, "confirm.answer", { id: await f.ask(), source: "tap", yes });
     await f.drain();
     assert.equal(f.sent.length, yes ? 1 : 0);
-    f.restart();
+    kill(t, f);
     assert.deepEqual(cutOff(f), []);
   }
+});
+
+test("pressing yes on a card that is gone says so in the chat, and Not now stays quiet", async (t) => {
+  for (const yes of [true, false]) {
+    const { ws, frame, ask, drain, sent, access } = await mailFixture(t);
+    const card = await ask();
+    access().clearConfirm();
+    await frame(ws, "confirm.answer", { id: card, source: "tap", yes });
+    await drain();
+    assert.equal(ws.last("confirm.cleared")!.outcome, "expired");
+    const gone = "That card had already gone when you pressed it, so this press did nothing. If you still want it, ask me again.";
+    assert.equal(ws.last("turn")!.turn.text === gone, yes);
+    assert.equal(access().transcript.page({ limit: 20 }).turns.some((turn: any) => turn.text === gone), yes);
+    assert.deepEqual(sent, []);
+  }
+});
+
+test("a timer keeps the home awake until its card is answered or runs out", async (t) => {
+  for (const how of ["approved", "declined", "typed over"]) await t.test(how, async (t) => {
+    const { ws, frame, ask, say, drain, access } = await mailFixture(t);
+    assert.equal(access().cardAwake, undefined);
+    const card = await ask();
+    const awake = access().cardAwake;
+    assert.ok(awake._idleTimeout > 299_000 && awake._idleTimeout <= 300_000, `${awake._idleTimeout} ms`);
+    if (how === "typed over") await say("next", "What's new?");
+    else await frame(ws, "confirm.answer", { id: card, source: "tap", yes: how === "approved" });
+    await drain();
+    assert.equal(access().cardAwake, undefined);
+    assert.equal(awake._destroyed, true);
+  });
 });

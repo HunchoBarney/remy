@@ -1484,6 +1484,10 @@ export class Home extends DurableObject<Env> {
     recipient?: string[]; requestedTo?: string; display?: string; mailbox?: string; continued?: boolean; following?: StopAction["following"]; draftRecipient?: string[]; group?: ReturnType<typeof intendedGroup>;
     stopAction?: StopAction; send?: SendApproval; possibleRecipients?: string[][]; editSpan?: StopAction["editSpan"];
     mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope; outlookSource?: string } };
+  /** Runs for as long as a card waits. Cloudflare drops an idle home from memory, and the card with it, unless a timer is pending. */
+  private cardAwake?: ReturnType<typeof setTimeout>;
+  /** Cards he has been told were lost, so pressing one doesn't say it again. */
+  private readonly lostCards = new Set<string>();
   private pendingRecipient?: RecipientQuestion;
   private readonly clarifications = new WeakMap<WebSocket, ClarificationPrompt>();
   /** Handles already said on a socket: a new question never reuses one, so a late reply can't name it. */
@@ -4869,9 +4873,11 @@ export class Home extends DurableObject<Env> {
         }
         if (hold) return this.remoteAnswer(ws, message, hold);
         const decline = withdrawal?.send;
-        const expired = () => send(this.waiting(ws) && this.pendingConfirm?.id !== message.id
-          ? { type: "error", id: message.id, error: "confirmation_changed" }
-          : { type: "confirm.cleared", id: message.id, outcome: "expired" });
+        const expired = () => {
+          if (this.waiting(ws) && this.pendingConfirm?.id !== message.id) return send({ type: "error", id: message.id, error: "confirmation_changed" });
+          send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
+          if (message.yes === true && !this.wiped && !this.lostCards.has(message.id)) send({ type: "turn", turn: this.transcript.add({ who: "remy", text: CARD_GONE }) });
+        };
         if (decline) {
           const admitted = decline.receipt ? await this.receiptAdmission(ws) : await this.admitted(ws, true);
           if (!admitted || this.wiped || attached(ws).node !== decline.node || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws)) return;
@@ -5840,6 +5846,7 @@ export class Home extends DurableObject<Env> {
       if (state !== "changing") this.receiptDone(run, "error");
       const frames = [{ type: "turn", turn: answer }, { type: "reply", id: run, text, state: "error", ms: 0, actions: [] }].map((frame) => JSON.stringify(frame));
       this.unheard.set(`${node}:${run}`, { node, at: now, turns: [asked.id, answer.id], asks: false, frames });
+      if (card) this.lostCards.add(card);
       for (const ws of this.ctx.getWebSockets()) if (attached(ws).node === node && !(ws.readyState >= 2)) {
         if (card) ws.send(JSON.stringify({ type: "confirm.cleared", id: card, outcome: "expired" }));
         ws.send(frames[0]);
@@ -5863,6 +5870,15 @@ export class Home extends DurableObject<Env> {
     if (this.pendingRun) this.openChats.end(this.pendingRun.id, "card");
     this.pending = this.pendingToken = this.pendingAction = this.pendingRun = this.pendingConfirm = undefined;
     this.pendingContested = false;
+    this.stayAwake();
+  }
+
+  /** Keeps the home in memory until the waiting card is answered or runs out; called whenever that card changes. */
+  private stayAwake(): void {
+    clearTimeout(this.cardAwake);
+    this.cardAwake = this.pendingConfirm && setTimeout(() => {}, this.pendingConfirm.at + CONFIRM_TTL_MS - Date.now());
+    // Does nothing on Cloudflare; under Node it lets a test end with a card still up.
+    this.cardAwake?.unref();
   }
 
   private trackLocal(node?: string, run?: string, conn?: string) {
@@ -5941,6 +5957,7 @@ export class Home extends DurableObject<Env> {
     this.pendingAction = ask.action;
     this.receipts.set(ask.action, ask.receipt);
     this.pendingConfirm = confirm;
+    this.stayAwake();
     this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, app: ask.app, kind: ask.kind ?? "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS };
     ws.send(JSON.stringify(this.pendingConfirm.sent));
   }
@@ -8138,6 +8155,7 @@ export class Home extends DurableObject<Env> {
       else if (outcome === "expired" || this.pendingConfirm.cloud) this.pending = this.pendingToken = this.pendingAction = undefined;
       this.pendingConfirm = undefined;
       if (this.pendingRun) this.openChats.end(this.pendingRun.id, "card");
+      this.stayAwake();
       ws.send(JSON.stringify({ type: "confirm.cleared", id: answered, outcome }));
     }
     const deletions = this.deletions;
@@ -8864,6 +8882,7 @@ export class Home extends DurableObject<Env> {
       const runTag = this.pendingRun = { ...tag, id, budget: progress, asked: question };
       this.pendingConfirm = confirm;
       openChat("card", confirm.id);
+      this.stayAwake();
       const tool = this.pendingAction?.tool ?? "";
       const nodeTool = tool === REMY_MAC ? String(this.pendingAction?.arguments.tool ?? "").toUpperCase() : tool;
       if (!confirm.cloud && attachment.registered === "ios") this.ctx.waitUntil(this.notify({ ...attachment, node: this.pendingNode }, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
@@ -8928,6 +8947,7 @@ export class Home extends DurableObject<Env> {
 }
 
 /** What a run says when its device's connection ended it: he didn't stop it, so it never says he did. */
+const CARD_GONE = "That card had already gone when you pressed it, so this press did nothing. If you still want it, ask me again.";
 const leftReply = (kind?: Kind) => `Your ${KIND[kind ?? "mac"].label} lost its connection to Remy, so I didn't finish that. Check what already happened before asking again.`;
 
 /**
