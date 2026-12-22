@@ -1,4 +1,5 @@
 import AppKit
+import CoreLocation
 import EventKit
 
 /// The Mac's half of Home's Calendar and Tasks: the person's calendars and
@@ -69,12 +70,23 @@ final class HomeEventKit {
                 if event.isAllDay { item["all_day"] = true }
                 let location = event.location?.trimmingCharacters(in: .whitespaces) ?? ""
                 if let link = Self.meetingLink(in: [event.url?.absoluteString, location, event.notes]) { item["link"] = link }
-                if !location.isEmpty, !location.contains("://") { item["place"] = location }
+                if !location.isEmpty, !location.contains("://") {
+                    item["place"] = location
+                    if let pin = Self.pin(of: event.structuredLocation, in: location) { item["pin"] = pin }
+                }
                 if let notes = event.notes?.nilIfEmpty { item["notes"] = notes }
                 events.append(item)
             }
         }
         return ["calendars": sources, "events": events]
+    }
+
+    /// Where Calendar puts the event's place, unless the point was left behind by an older one.
+    static func pin(of place: EKStructuredLocation?, in location: String) -> [String: Double]? {
+        guard let place, let point = place.geoLocation?.coordinate,
+              let title = place.title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty, location.contains(title),
+              CLLocationCoordinate2DIsValid(point), point.latitude != 0 || point.longitude != 0 else { return nil }
+        return ["lat": point.latitude, "lon": point.longitude]
     }
 
     func show(calendar: String, shown: Bool) {

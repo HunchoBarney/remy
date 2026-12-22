@@ -515,6 +515,20 @@ test("Remy reads his lists and calendars together, ticks off and changes to-dos,
   assert.match(await use(look, { action: "delete", id: own.id, from: "2026-11-27" }), /His own/);
 });
 
+test("an Outlook event carries its calendar's own point for the place, and only a real one", async () => {
+  const at = (id: string, coordinates?: unknown) => ({ id, subject: id, start: { dateTime: "2026-11-26T10:00:00" }, end: { dateTime: "2026-11-26T11:00:00" }, location: { displayName: "Coit Tower", coordinates } });
+  const fake = composio({
+    OUTLOOK_LIST_CALENDARS: { value: [{ id: "cal1", name: "Calendar", canEdit: true, isDefaultCalendar: true }] },
+    OUTLOOK_GET_CALENDAR_VIEW: { value: [
+      at("pinned", { latitude: 37.802374, longitude: -122.405818 }), at("typed"), at("empty", {}), at("zero", { latitude: 0, longitude: 0 }),
+      at("half", { latitude: 37.8 }), at("words", { latitude: "37.8", longitude: "-122.4" }), at("outside", { latitude: 137, longitude: -122.4 }),
+    ] },
+  }, ["outlook"]);
+  const { events } = await new Calendar(memorySql(), () => NOW).get(["outlook"], fake.run, NOW, NOW + 7 * DAY, PACIFIC);
+  assert.equal(events.length, 7);
+  assert.deepEqual(events.filter((event) => event.pin).map((event) => [event.title, event.place, event.pin]), [["pinned", "Coit Tower", { lat: 37.802374, lon: -122.405818 }]]);
+});
+
 test("Outlook gets wall-clock times, a change keeps its full body and never reaches an event with guests, and a Mac calendar can't be hidden here", async () => {
   const fake = composio({
     OUTLOOK_LIST_CALENDARS: { value: [{ id: "cal1", name: "Calendar", canEdit: true, isDefaultCalendar: true }] },
