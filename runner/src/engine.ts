@@ -11,8 +11,12 @@ export interface EngineRun {
   as?: Identity;
   /** Aborted by a stop, the time limit or the runner closing. The engine has ended everything it started when `run` settles. */
   signal: AbortSignal;
-  /** What an earlier attempt saved, after the runner restarted mid-run. */
+  /** The conversation to go on in: an earlier run's in the same workspace, or this run's own when it is tried `again`. */
   session?: string;
+  /** The runner restarted during this run, and the engine had already begun it. */
+  again: boolean;
+  /** What the person added before the restart. */
+  said: string[];
   saveSession(session: string): void;
   emit(kind: Extract<EventKind, "text" | "step" | "usage">, data: Record<string, unknown>): void;
   /** Puts one question to the person and waits. A stop rejects it. */
