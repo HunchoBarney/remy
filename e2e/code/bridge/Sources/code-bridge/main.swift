@@ -10,10 +10,38 @@ final class Output: @unchecked Sendable {
         line.append(10)
         lock.withLock { try? FileHandle.standardOutput.write(contentsOf: line) }
     }
+}
 
-    func send(_ snapshot: CodeSnapshot, _ rest: [String: Any] = [:]) {
-        guard let data = try? JSONEncoder().encode(snapshot), let body = try? JSONSerialization.jsonObject(with: data) else { return }
-        send(rest.merging(["snapshot": body]) { $1 })
+/// What CodeHost sends the open document: each state once, and with the harness only what changed since the last.
+actor Page {
+    private let output: Output
+    private var sent: (any CodePayload)?
+
+    init(_ output: Output) { self.output = output }
+
+    private func body(_ state: any CodePayload, since old: (any CodePayload)?) -> ([String: Any], Int)? {
+        guard let data = try? state.payload(since: old),
+              let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        return (body, data.count)
+    }
+
+    func documentChanged() { sent = nil }
+
+    /// Sends one update and says how long to wait before the next, or nothing when a reply already carried it.
+    func push(_ update: any CodePayload) -> Int? {
+        guard !(update is HarnessSnapshot) || update.revision > (sent?.revision ?? -1), let (value, size) = body(update, since: sent) else { return nil }
+        sent = update
+        output.send([value["since"] == nil ? "snapshot" : "update": value])
+        return max(40, size / 1000)
+    }
+
+    func reply(_ id: Int, _ state: any CodePayload, rejection: String?, to command: CodeRequest.Command) {
+        let whole = if case .refresh = command { true } else { false }
+        let read = if case .wake = command { false } else { true }
+        let latest = if state is HarnessSnapshot, let sent, sent.revision > state.revision { sent } else { state }
+        guard let (value, _) = body(latest, since: whole ? nil : sent) else { return output.send(["id": id, "error": "Closed"]) }
+        if read { sent = latest }
+        output.send(["id": id, "snapshot": value].merging(rejection.map { ["rejection": $0] } ?? [:]) { $1 })
     }
 }
 
@@ -51,15 +79,21 @@ func stop(_ message: String) -> Never {
 
 guard let directory = option("--directory"), let account = option("--account").flatMap(UUID.init(uuidString:)),
       let helper = option("--helper")
-else { stop("usage: code-bridge --directory <dir> --account <uuid> --helper <executable> [--editing]") }
+else { stop("usage: code-bridge --directory <dir> --account <uuid> --helper <executable> [--editing] [--worktrees <dir> --user-home <dir> [--github-token <token>]]") }
 
 let output = Output()
 let asks = Asks()
-let sessions: CodeSessions
+let page = Page(output)
+let folder = { (path: String) in URL(fileURLWithPath: path, isDirectory: true) }
+let sessions: any CodeServing
 do {
     sessions = try Wiring(
-        directory: URL(fileURLWithPath: directory, isDirectory: true), account: account,
-        helper: URL(fileURLWithPath: helper), editing: CommandLine.arguments.contains("--editing")
+        directory: folder(directory), account: account,
+        helper: URL(fileURLWithPath: helper), editing: CommandLine.arguments.contains("--editing"),
+        harness: option("--worktrees").flatMap { worktrees in
+            option("--user-home").map { HarnessPlace(worktrees: folder(worktrees), userHome: folder($0)) }
+        },
+        github: option("--github-token").map { RigGitHub(token: $0) }
     ).open(
         pick: { (await asks.ask(["kind": "pick"], on: output)["path"] as? String).map { URL(fileURLWithPath: $0, isDirectory: true) } },
         confirm: { await asks.ask(["kind": "confirm", "detail": $0], on: output)["allow"] as? Bool ?? false },
@@ -69,10 +103,22 @@ do {
 
 output.send(["ready": true])
 
-Task {
-    for await update in sessions.updates {
-        output.send(update)
-        try? await Task.sleep(for: .milliseconds(40))
+func pump(_ sessions: some CodeServing) {
+    Task {
+        for await update in sessions.updates {
+            if let wait = await page.push(update) { try? await Task.sleep(for: .milliseconds(wait)) }
+        }
+    }
+}
+pump(sessions)
+
+if let harness = sessions as? HarnessSessions {
+    Task {
+        for await _ in harness.terminalSignals {
+            guard let data = try? JSONEncoder().encode(await harness.drainTerminals()), let values = try? JSONSerialization.jsonObject(with: data) else { continue }
+            output.send(["terminals": values])
+            try? await Task.sleep(for: .milliseconds(16))
+        }
     }
 }
 
@@ -80,10 +126,13 @@ Task {
 @Sendable func perform(_ id: Int, _ request: Data) async {
     guard request.count <= 320_000, let request = try? JSONDecoder().decode(CodeRequest.self, from: request)
     else { return output.send(["id": id, "error": "Unavailable"]) }
-    do { output.send(try await sessions.perform(request), ["id": id]) } catch {
-        let rejection = (error as? TerminalRefusal)?.message ?? (error as? FolderRefusal)?.message ?? (error as? CodeError ?? .unavailable).localizedDescription
-        output.send(await sessions.snapshot, ["id": id, "rejection": rejection])
+    var rejection: String?
+    let state: any CodePayload
+    do { state = try await sessions.perform(request) } catch {
+        rejection = CodeRefusal.message(for: error)
+        state = await sessions.snapshot
     }
+    await page.reply(id, state, rejection: rejection, to: request.command)
 }
 
 func close() async -> Never {
@@ -104,6 +153,7 @@ let lines = AsyncStream<String> { sink in
 for await line in lines {
     guard let message = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
     if message["op"] as? String == "close" { await close() }
+    if message["op"] as? String == "document" { await page.documentChanged() }
     if let id = message["answer"] as? Int {
         var answer: [String: any Sendable] = [:]
         answer["path"] = message["path"] as? String

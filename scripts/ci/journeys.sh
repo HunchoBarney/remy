@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs every journey in e2e/ except code.test.mjs, which first builds the Code engine, six at a time, each with its own Remy, and prints each one's output in one piece.
+# Runs every journey in e2e/ except the Code ones, which first build the Code engine, six at a time, each with its own Remy, and prints each one's output in one piece.
 set -euo pipefail
 cd "$(dirname "$0")/../../e2e"
 # This checks the code in this checkout as it ships, whatever the rig was last told to do by hand.
@@ -15,7 +15,7 @@ export REMY_RIG_NO_BUILD=1
 # --test-force-exit: a journey that breaks before it can close its window would otherwise hold the machine until CI gives up.
 # The slowest first, so none of them starts when the others are nearly done.
 slow=(waiting-card chat phone next limits voice voice-receipts mail shell fresh owner-limits phone-app)
-{ printf 'journeys/%s.test.mjs\n' "${slow[@]}"; ls journeys/*.test.mjs; } | awk '!seen[$0]++' | grep -vxF journeys/code.test.mjs | xargs -P 6 -I{} bash -c '
+{ printf 'journeys/%s.test.mjs\n' "${slow[@]}"; ls journeys/*.test.mjs; } | awk '!seen[$0]++' | grep -v '^journeys/code' | xargs -P 6 -I{} bash -c '
   name=$(basename "$1" .test.mjs)
   export REMY_RIG_CACHE_LOCAL="$PWD/.cache/journeys/$name"
   mkdir -p "$REMY_RIG_CACHE_LOCAL"
