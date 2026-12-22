@@ -188,6 +188,8 @@ it("starts the bot he gives an issue to, and leaves the issue alone when the bot
   const bot = (await h.store.run({ type: "agent.create", agent: { name: "Patch", face: 3, kind: "code", role: "", instructions: "Fix bugs", project, connections: {} } }))!.id!
   expect(h.read().agents.find((a) => a.id === bot)).toMatchObject({ kind: "code", face: 3, role: "Codes in remy" })
   const issue = (await h.store.run({ type: "issue.create", title: "Fix reconnect", patch: { project, body: "Back off after each drop." } }))!.id!
+  h.core.change(() => h.core.store.add("runner", { id: "dev_mac", name: "MacBook", kind: "mac", engines: ["codex"], parallel: 4, online: true }))
+  await vi.waitFor(() => expect(h.read().coders).toHaveLength(1))
   await h.store.run({ type: "agent.update", agent: bot, patch: { paused: true } })
   await h.store.run({ type: "issue.update", issue, patch: { assignee: bot, state: "doing" } })
   expect(h.error).toHaveBeenCalledWith("Patch is paused. Resume it first.")
@@ -209,6 +211,21 @@ it("starts a task on the computer he picked", async () => {
   h.core.change(() => { for (const id of ["dev_mac", "dev_pc"]) h.core.store.add("runner", { id, name: id, kind: "mac", engines: ["codex"], parallel: 4, online: true }) })
   await vi.waitFor(() => expect(h.read().coders.map((c) => c.id).sort()).toEqual(["dev_mac", "dev_pc"]))
   for (const runner of ["dev_mac", "dev_pc"]) expect(h.runOf(await h.start("Fix it", { runner })).runner).toBe(runner)
+})
+
+it("starts an issue on the same computer a message would, and not at all while none can code", async () => {
+  const h = await open()
+  await h.connect()
+  const project = h.core.change((work) => work.createProject({ name: "remy", repos: [{ repo: "HunchoBarney/remy" }] })).value.id
+  const issue = (await h.store.run({ type: "issue.create", title: "Fix reconnect", patch: { project } }))!.id!
+  const press = { type: "issue.update", issue, patch: { assignee: "remy", state: "doing" } } as const
+  expect(await h.store.run(press)).toBeUndefined()
+  expect(h.error).toHaveBeenLastCalledWith("None of your computers is set up for coding yet.")
+  expect(h.core.store.all("thread")).toEqual([])
+  expect(h.read().issues.find((i) => i.id === issue)).toMatchObject({ state: "todo" })
+  h.core.change(() => { for (const id of ["dev_mac", "rnr_away"]) h.core.store.add("runner", { id, name: id, kind: "pc", engines: ["codex"], parallel: 4, online: id === "dev_mac" }) })
+  await vi.waitFor(() => expect(h.read().coders).toHaveLength(2))
+  expect(h.runOf((await h.store.run(press))!.id!).runner).toBe("dev_mac")
 })
 
 it("gives a bot an issue's words as the issue, never as his", async () => {

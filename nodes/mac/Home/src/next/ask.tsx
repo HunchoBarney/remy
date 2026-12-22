@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { homeCache } from "@/lib/home-cache"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
-import { coderFor } from "@/work/from-core"
+import { coderFor, codes as isCoding, NO_CODER } from "@/work/from-core"
 import { closed, type About, type Agent, type Thread, type Work } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { agentChoices, agentOf, Face, IssueGlyph, Pick } from "./bits"
@@ -53,7 +53,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const project = work.projects.find((p) => p.id === draft.project) ?? (draft.project === undefined ? work.projects.find((p) => p.id === (agentOf(work, draft.agent ?? given)?.project ?? home)) : undefined)
   const agent = agentOf(work, draft.agent ?? given) ?? taker(work, project?.id)
   const issue = work.issues.find((i) => i.id === draft.issue)
-  const codes = !thread && !about && (project?.repo || project?.folders?.length) && (agent?.kind === "lead" || agent?.kind === "code")
+  const codes = !thread && !about && isCoding(project, agent)
   const coder = codes ? work.coders.find((c) => c.id === draft.runner) ?? coderFor(work.coders, project, agent) : undefined
   const edit = (patch: Partial<Kept>) => setDraft((d) => ({ ...d, key: undefined, ...patch }))
 
@@ -144,7 +144,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
             )}
             {codes && !coder && !work.loading && (
               <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground">
-                None of your computers is set up for coding yet.
+                {NO_CODER}
                 {onAddDevice && <Button variant="outline" size="xs" className="rounded-full font-normal text-foreground" onClick={onAddDevice}>Add a device</Button>}
               </span>
             )}

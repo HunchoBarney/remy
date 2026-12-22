@@ -1,6 +1,5 @@
 import { useState } from "react"
 import { MotionConfig } from "motion/react"
-import { toast } from "sonner"
 import { MockBrain } from "@/bridge/mock"
 import { withBotFixtures } from "@/bridge/mock-bots"
 import { withContactFixtures } from "@/bridge/mock-contacts"
@@ -12,6 +11,7 @@ import { codeClient } from "@/bridge/code"
 import { CodeHere } from "@/next/code/here"
 import { codeHere } from "./code-here"
 import { Route, type Place } from "@/next/route"
+import { sayRefused } from "@/next/alerts"
 import { NextShell, type MailSlot } from "@/next/shell"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
@@ -53,13 +53,13 @@ export default function NextPreview() {
     onSent((id) => { if (id === "kitchen" && work.read().requests.some((r) => r.id === "r-mike")) void work.run({ type: "request.answer", request: "r-mike", yes: true }) })
     return work
   })
-  const [store] = useState(() => new WorkStore(source, (message) => toast.error(message)))
   const [route] = useState(() => {
     const [area, page, id] = location.hash.replace(/^#\/?/, "").split("/").map((p) => decodeURIComponent(p) || undefined)
     const route = new Route(area ? { area, page: page === "-" ? undefined : page, id } as Place : undefined)
     route.subscribe(() => { const p = route.read(); history.replaceState(null, "", "#/" + [p.area, p.page ?? (p.id && "-"), p.id].filter(Boolean).map((x) => encodeURIComponent(x!)).join("/")) })
     return route
   })
+  const [store] = useState(() => new WorkStore(source, sayRefused(() => route)))
   const client = useClientFor(() => {
     const mock = new MockBrain()
     mock.setMode(state === "empty" ? "empty" : state === "offline" ? "offline" : "live")

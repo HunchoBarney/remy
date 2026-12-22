@@ -2,13 +2,17 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { toast } from "sonner"
 import { RemyClient } from "@/bridge/client"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
+import { NO_CODER } from "@/work/from-core"
 import { MockWork } from "@/work/mock"
 import type { Work } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
+import { sayRefused } from "./alerts"
 import { Ask } from "./ask"
+import { addDevice, Route } from "./route"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let root: Root | undefined
@@ -66,6 +70,17 @@ it("says when no computer can code and offers to add one, instead of starting", 
   expect(run).not.toHaveBeenCalled()
   await press("Add a device")
   expect(add).toHaveBeenCalled()
+})
+
+it("offers Add a device when an issue can't start for the same reason", () => {
+  const said = vi.spyOn(toast, "error").mockReturnValue(1), route = new Route()
+  sayRefused(() => route)("Patch is paused. Resume it first.")
+  expect(said).toHaveBeenLastCalledWith("Patch is paused. Resume it first.", undefined)
+  sayRefused(() => route)(NO_CODER)
+  const { action } = said.mock.lastCall![1] as { action: { label: string; onClick: () => void } }
+  expect(action.label).toBe("Add a device")
+  action.onClick()
+  expect(route.read()).toEqual(addDevice)
 })
 
 it("is a new press when he picks another computer after one that got no answer", async () => {

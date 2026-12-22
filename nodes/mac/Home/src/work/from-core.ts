@@ -22,6 +22,10 @@ export const computers = (runners: Runner[]): Computer[] => runners.filter((r) =
   .map((r) => ({ id: r.id, name: r.name, kind: r.kind === "cloud" ? "cloud" : "pc", online: r.online, engines: r.engines, parallel: r.parallel, seen_at: r.seen_at, added_at: r.created_at }))
 export const coders = (runners: Runner[]): Coder[] => runners.flatMap((r) => (r.kind !== "brain" && r.engines.length ? [{ id: r.id, name: r.name, kind: r.kind, online: r.online, at: r.created_at }] : []))
   .sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1)).map(({ at: _, ...coder }) => coder)
+/** Whether work given to this bot in this project is coding, and so needs a computer of his. */
+export const codes = (project?: Project, agent?: Agent) => Boolean(project?.repo || project?.folders?.length) && (agent?.kind === "lead" || agent?.kind === "code")
+/** Said when coding work has no computer to run on. Wherever it shows, Add a device is beside it. */
+export const NO_CODER = "None of your computers is set up for coding yet."
 /** Where coding work goes until he picks: the bot's own computer, else one that has the project, else one that's online. After the bot's own, this is the order of `device()` in the brain, so Chat picks the same one. */
 export function coderFor(coders: Coder[], project?: Project, agent?: Agent): Coder | undefined {
   const has = (c: Coder) => Number(project?.folders?.some((f) => f.runner === c.id) ?? false)

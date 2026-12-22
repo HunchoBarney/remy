@@ -313,8 +313,12 @@ export class CoreSource implements WorkSource {
     const left = { ...patch }
     // Giving it to a bot starts the bot, and the brain says who has it and that it is in progress once the work begins. If it can't start, the issue stays as it was.
     if (assignee && assignee !== "me" && (assignee !== now || patch.state === "doing") && open && !busy && !blocked) {
+      const at = copy.get("project", issue.project), who = copy.get("agent", assignee)
+      const project = at && from.project(at), agent = who && from.agent(who, copy)
+      const runner = from.codes(project, agent) ? from.coderFor(from.coders(copy.all("runner")), project, agent)?.id : undefined
+      if (from.codes(project, agent) && !runner) throw new Refused(from.NO_CODER)
       // The issue's own words can be someone else's, so they reach the bot as the issue and never as what he said.
-      started = (await this.change({ op: "thread.create", agent: assignee, issue: id, text: "Work on this issue." }).catch((error) => {
+      started = (await this.change({ op: "thread.create", agent: assignee, issue: id, runner, text: "Work on this issue." }).catch((error) => {
         const there = copy.all("thread").find((t) => t.issue === id && t.active && t.agent === assignee)
         if (error instanceof Refused && error.code === "conflict" && there) return { made: there.id }
         throw error

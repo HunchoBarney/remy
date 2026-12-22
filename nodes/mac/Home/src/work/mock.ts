@@ -1,6 +1,6 @@
 import { clock } from "@/lib/clock"
 import { every, weekdays } from "@/lib/schedule"
-import { coderFor } from "./from-core"
+import { coderFor, codes, NO_CODER } from "./from-core"
 import { live, type About, type Answer, type Command, type Computer, type Entry, type Issue, type NewAgent, type Request, type Thread, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
@@ -361,10 +361,12 @@ export class MockWork implements WorkSource {
       }
       case "issue.update": {
         const before = this.work.issues.find((i) => i.id === command.issue)!
-        this.set({ issues: this.work.issues.map((i) => (i === before ? { ...i, ...command.patch } : i)) })
         const { assignee } = command.patch
         const busy = this.work.threads.some((t) => (t.issue === before.id || before.threads.includes(t.id)) && live(t.state))
-        if (assignee && assignee !== "me" && (assignee !== before.assignee || command.patch.state === "doing") && before.state !== "done" && !busy) {
+        const starts = assignee && assignee !== "me" && (assignee !== before.assignee || command.patch.state === "doing") && before.state !== "done" && !busy
+        if (starts && !this.work.coders.length && codes(this.work.projects.find((p) => p.id === before.project), this.work.agents.find((a) => a.id === assignee))) throw new Error(NO_CODER)
+        this.set({ issues: this.work.issues.map((i) => (i === before ? { ...i, ...command.patch } : i)) })
+        if (starts) {
           const { id } = await this.run({ type: "thread.start", text: "Work on this issue.", agent: assignee, project: before.project, issue: before.id })
           return { id }
         }
