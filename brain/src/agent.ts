@@ -63,9 +63,10 @@ export interface NodeTool {
 
 export type Status =
   | { state: "thinking" }
+  | { state: "queued"; step: string }
   | { state: "acting"; device: string; app?: string; step: string };
 
-/** A status as it goes to the node: which request it belongs to, when that began, why it looks stuck, and, on a node running several at once, the run's label and cursor colour slot. */
+/** A status as it goes to the node: which request it belongs to, when that began, why it looks stuck, and, on a node running several at once, the run's label and, once it has started, its cursor colour slot. */
 export type RunStatus = Status & { id: string; started_at: number; device_id?: string; label?: string; slot?: number; stuck?: string };
 
 /** The brain's side of one connected device. */

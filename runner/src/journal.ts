@@ -11,6 +11,10 @@ interface Saved {
   attempts: number;
   /** The engine's own id for the conversation, to carry on after a restart. */
   session?: string;
+  /** What the person added while it ran, by command key. A restart may lose what the engine didn't get to. */
+  said?: { key: string; text: string }[];
+  /** The engine's summary, once it is done. What is left is to check and deliver the work. */
+  summary?: string;
   /** What the work branched from, and what of it is committed and pushed. */
   from?: string;
   commit?: string;

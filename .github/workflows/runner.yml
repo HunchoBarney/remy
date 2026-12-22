@@ -62,6 +62,12 @@ jobs:
           mkdir "$RUNNER_TEMP/codex"
           tar -xzf "$RUNNER_TEMP/codex.tar.gz" -C "$RUNNER_TEMP/codex"
           echo "CODEX_DIR=$RUNNER_TEMP/codex" >> "$GITHUB_ENV"
+      - name: The Brain's packages, for its real core (test/core.test.ts)
+        working-directory: brain
+        run: |
+          printf 'COREPACK_HOME=%s/corepack\nnpm_config_store_dir=%s/pnpm-store\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          export COREPACK_HOME="$RUNNER_TEMP/corepack" npm_config_store_dir="$RUNNER_TEMP/pnpm-store"
+          corepack pnpm install --frozen-lockfile
       - run: npm test
       - name: The sandbox image, with the real Codex inside and stand-ins outside
         if: runner.os == 'Linux'
