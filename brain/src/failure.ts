@@ -1,4 +1,4 @@
-import { ComposioError } from "./apps.ts";
+import { ComposioError, REMY_REFUSED } from "./apps.ts";
 import { Refusal } from "./calendar.ts";
 import { limitReply, transient } from "./keys.ts";
 
@@ -18,6 +18,20 @@ const DOING: Record<string, string> = {
 /** Requests that may change something in an app, where asking again could do it twice. */
 const WRITES = new Set(["feed.send", "feed.act", "confirm.answer", "memory.remember", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"]);
 
+/** Why nothing works when Composio refuses Remy's own key, so nobody is sent to reconnect an account that is fine. */
+export const REMY_FAULT = "the service that links Remy to your apps turned Remy away. That's a problem on Remy's side, not with your account, so there's nothing to reconnect.";
+
+/** Why the service behind his apps failed, for the Mac's own connection log: never the app, the account or the error's text. Undefined for any other failure. */
+export function failureCode(error: unknown): string | undefined {
+  if (error instanceof ComposioError) {
+    if (error.refusedRemy) return "app_service_refused_remy";
+    if (error.status === 401 || error.status === 403) return "app_signed_out";
+    if (error.status === 429) return "app_limited";
+    return error.status >= 500 || error.status === 408 ? "app_service_no_answer" : "app_refused";
+  }
+  return transient(error) ? "no_answer" : undefined;
+}
+
 /** The one sentence Home shows when a request failed without a Refusal of its own: what failed, why, and what to do, never the error's own text. */
 export function windowFailure(type: string, error: unknown): string {
   if (error instanceof Refusal) return error.message;
@@ -26,6 +40,7 @@ export function windowFailure(type: string, error: unknown): string {
   const doing = DOING[type] ?? DOING[type.split(".")[0]] ?? "do that";
   const again = WRITES.has(type) ? "Check whether it went through before trying again." : "Try again in a minute.";
   if (error instanceof ComposioError) {
+    if (error.refusedRemy) return `Couldn't ${doing}: ${REMY_FAULT} ${WRITES.has(type) ? again : "Try again later, and send feedback from Settings if it keeps happening."}`;
     if (error.status === 401 || error.status === 403) return `Couldn't ${doing}: an app signed Remy out. Reconnect it at the top of Home.`;
     if (error.status === 429) return `Couldn't ${doing}: your apps are limiting requests right now. ${again}`;
     if (error.status >= 500 || error.status === 408) return `Couldn't ${doing}: Remy's app service didn't answer. ${again}`;
@@ -37,6 +52,7 @@ export function windowFailure(type: string, error: unknown): string {
 
 /** Remy's own words for an action it never sent, kept as they are. */
 const UNSENT: Record<string, string> = {
+  [REMY_REFUSED]: `That didn't go through: ${REMY_FAULT} Try again later.`,
   "Remote approval expired before the step was sent.": "That approval expired before it ran, so nothing was sent. Ask again to redo it.",
   "Stopped before the step was sent.": "Stopped before it ran, so nothing was sent.",
   "Cloud apps aren't available.": "Remy couldn't reach your connected apps, so nothing was sent. Try again in a minute.",
