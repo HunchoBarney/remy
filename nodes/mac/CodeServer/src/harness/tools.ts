@@ -21,6 +21,10 @@ const executable = (path: string) => {
   }
 };
 
+/** The program a `PATH` finds first, as a shell looks for it. */
+export const firstOnPath = (name: string, path = ""): string | undefined =>
+  path.split(delimiter).filter(Boolean).map((folder) => join(folder, name)).find(executable);
+
 const numbers = (version: string) => version.replace(/^v/, "").split(/[.+-]/).map((part) => Number.parseInt(part, 10) || 0);
 
 const newest = (folder: string, prefix = ""): string | undefined => {
