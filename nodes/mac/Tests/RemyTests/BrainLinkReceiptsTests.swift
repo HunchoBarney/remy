@@ -397,6 +397,53 @@ struct BrainLinkReceiptsTests {
         #expect(!wire.types.contains("request"))
     }
 
+    @Test func aStopUnderAReceiptOutlastsTheWaitForItsOutcome() throws {
+        let timer = Timer()
+        let (link, wire) = link(receipts: true, timer: timer)
+        ask(link, "a", "send the report")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        link.disconnect(message: "lost", reconnecting: true)
+        link.stopRun("a")
+        _ = timer.fire(after: link.reconcileFor)
+        #expect(wire.replies.map(\.text) == ["Remy is offline, so it hasn’t stopped this yet. It will as soon as it reconnects. Check what happened then."])
+        wire.frames.removeAll()
+        open(link, receipts: true)
+        #expect(wire.types == ["request.stop"])
+        #expect(wire.last("request.stop")?["request"] as? String == request)
+        link.disconnect(message: "lost", reconnecting: true)
+        wire.frames.removeAll()
+        open(link, receipts: true)
+        #expect(wire.types.isEmpty)
+    }
+
+    /// The wait can end while the Stop is on its way out, and a connection can come back without receipts.
+    @Test func aStopUnderAReceiptIsOwedUntilItWentOut() throws {
+        let timer = Timer()
+        let (link, wire) = link(receipts: true, timer: timer)
+        ask(link, "a", "send the report")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        link.disconnect(message: "lost", reconnecting: true)
+        link.stopRun("a")
+        var tried: [String] = []
+        link.carry = { frame, _ in tried.append(frame["type"] as? String ?? "") }
+        open(link, receipts: true)
+        #expect(tried == ["request.stop"])
+        _ = timer.fire(after: link.reconcileFor)
+        link.disconnect(message: "lost", reconnecting: true)
+        link.carry = nil
+        wire.frames.removeAll()
+        open(link, receipts: false)
+        #expect(wire.types.isEmpty)
+        link.disconnect(message: "lost", reconnecting: true)
+        open(link, receipts: true)
+        #expect(wire.types == ["request.stop"])
+        #expect(wire.last("request.stop")?["request"] as? String == request)
+    }
+
     @Test func aHeldApprovalKeepsItsReceiptForAStopAfterAReconnect() throws {
         let (link, wire) = link(receipts: true)
         ask(link, "a", "send the report")
