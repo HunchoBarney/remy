@@ -6289,16 +6289,63 @@ test("a request answered without the model still answers after its connection dr
   assert.equal(said().length, 1);
 });
 
-test("a late Stop everything from a replaced connection leaves the new connection's request alone", async (t) => {
-  const { frame, drain, held, mac, ask, id, drop } = plainMac(t);
+test("a request answered without the model stays unanswered once he stops it or the Mac is signed out or removed", async (t) => {
+  const ends: Record<string, (f: ReturnType<typeof plainMac>, node: string) => Promise<unknown>> = {
+    "Stop on it": async (f) => f.frame(await f.mac(), "stop", { run: "held" }),
+    "Stop everything": async (f) => f.frame(await f.mac(), "stop"),
+    "signed out": (f, node) => f.access().installSignedOut(node),
+    "removed": async (f, node) => {
+      f.access().directory().deviceRemove = async () => "removed";
+      await f.frame(await f.mac("mac-8"), "device.remove", { id: "remove", device: node });
+    },
+  };
+  const asks: Record<string, [string, (home: any, wait: () => Promise<any>) => void]> = {
+    "a briefing": ["What should I know?", (home, wait) => { home.mailConnectScan.status = wait; }],
+    "his passport country": ["Remember my passport country is Canada", (home, wait) => { home.facts.recall = async () => { await wait(); return []; }; }],
+  };
+  for (const [what, [text, hold]] of Object.entries(asks)) for (const [how, end] of Object.entries(ends)) await t.test(`${what}, ${how}`, async (t) => {
+    const f = plainMac(t);
+    const ws = await f.mac();
+    const looking = Promise.withResolvers<void>(), release = Promise.withResolvers<undefined>();
+    let kept = 0;
+    f.access().facts.remember = async () => { kept++; };
+    hold(f.access(), () => { looking.resolve(); return release.promise; });
+    await f.frame(ws, "request", { id: "held", text, via: "typed" });
+    await looking.promise;
+    f.drop(ws);
+    await end(f, ws.attachment.node as string);
+    release.resolve(undefined);
+    await f.drain();
+    assert.deepEqual([f.said(), f.access().unheard.size, kept], [[], 0, 0]);
+  });
+});
+
+test("a late Stop everything from a replaced connection leaves the new connection's request alone, even once that one dropped too", async (t) => {
+  for (const dropped of [false, true]) await t.test(dropped ? "dropped" : "open", async (t) => {
+    const { frame, drain, held, mac, ask, drop, said } = plainMac(t);
+    const ws = await mac();
+    drop(ws);
+    const back = await mac();
+    await ask(back);
+    if (dropped) drop(back);
+    await frame(ws, "stop");
+    held.resolve("Lunch with Jordan at noon.");
+    await drain();
+    assert.deepEqual(said(), ["Lunch with Jordan at noon."]);
+  });
+});
+
+test("Stop everything from the newest connection still counts when that connection closed right after", async (t) => {
+  const { frame, drain, held, mac, ask, drop, said } = plainMac(t);
   const ws = await mac();
+  await ask(ws);
   drop(ws);
   const back = await mac();
-  await ask(back);
-  await frame(ws, "stop");
+  drop(back);
+  await frame(back, "stop");
   held.resolve("Lunch with Jordan at noon.");
   await drain();
-  assert.deepEqual([back.last("reply")!.id, back.last("reply")!.text], [id, "Lunch with Jordan at noon."]);
+  assert.deepEqual(said(), ["Okay, I stopped."]);
 });
 
 test("another device's answers never push out one this Mac missed", async (t) => {
