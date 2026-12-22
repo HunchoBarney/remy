@@ -103,6 +103,8 @@ test("small talk Live answered is in the chat after a restart, beside what he ty
   await me.sees("Ready when you are.")
   await rig.restart()
   await me.reopen()
+  // The page that was open while Remy was away may have asked it for something.
+  me.errors.splice(0, me.errors.length, ...me.errors.filter((error) => !error.includes("ERR_CONNECTION_REFUSED")))
   await me.go("Chat")
   await me.sees("Ready when you are.")
   await me.sees("Find the parking permit email")

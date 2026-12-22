@@ -146,6 +146,27 @@ test("a busy mailbox's first scan reads the whole window in stretches at once, m
   assert.deepEqual([quiet.read, quiet.partial, requests], [20, false, 1]);
 });
 
+test("a first scan of more mail than it can read still reads the last days whole, even when they come in slowest", async () => {
+  const all = Array.from({ length: 2_240 }, (_, n) => message("m" + n, "Note " + n, n * 14 / 2_240, "lee@example.test"));
+  let requests = 0;
+  const run = (rows: typeof all, slow: number) => async (_tool: string, args: Record<string, unknown>) => {
+    requests++;
+    const [, after, before] = /^after:(\d+) before:(\d+) /.exec(String(args.query))!.map(Number);
+    await new Promise((resolve) => setTimeout(resolve, before * 1000 > NOW ? slow : 1));
+    const found = rows.filter((row) => Date.parse(row.messageTimestamp) / 1000 >= after && Date.parse(row.messageTimestamp) / 1000 < before);
+    const from = Number(args.page_token ?? 0);
+    return { messages: found.slice(from, from + 50), ...(found.length > from + 50 ? { nextPageToken: String(from + 50) } : {}), resultSizeEstimate: found.length };
+  };
+  const busy = await scanHomeMail(run(all, 10), NOW, { recentOnly: true });
+  const read = new Set(busy.messages.map(({ messageId }) => messageId));
+  assert.deepEqual(all.slice(0, 440).filter(({ messageId }) => !read.has(messageId)), []);
+  assert.deepEqual([busy.partial, busy.capped], [true, true]);
+  assert.ok(requests <= 41, `${requests} requests`);
+  requests = 0;
+  const away = await scanHomeMail(run(all.filter((_, n) => n < 60 || n > 450), 1), NOW, { recentOnly: true });
+  assert.ok(away.read >= 1_800 && requests <= 41, `${away.read} read in ${requests} requests: a quiet last few days leave their pages to older mail`);
+});
+
 test("the connect window preserves older evidence without opening the hosted path during overlap", async () => {
   const feed = new Feed(memorySql(), () => {}, () => NOW);
   const older = message("future", "Hotel booking", 20, "no-reply@hotel.test");

@@ -63,6 +63,7 @@ await startRig({ talk: true })                     // the talk button; press it,
 await rig.mac.speak("What's on tomorrow?")         // what he says out loud, and what would be read back
 rig.mac.setOnline(false)                           // Wi-Fi off, then true
 await rig.restart(); await me.reopen()             // quit and open again, same state
+Object.assign(rig.services.signedIn, { mailbox: "quiet", email: "sam@riverastudio.dev" }) // whose Gmail the next sign-in is: "quiet", "newsletters", "busy", or undefined for the usual
 await rig.cloud.crash()                            // the Brain and jarvis-keys die where they stand and start again on what they had stored
 await me.click("Connect Gmail"); await me.signInPage("allow")
 await startRig({ code: { signedIn: true } })       // the real Code engine; true alone starts signed out of ChatGPT
