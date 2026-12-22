@@ -5,7 +5,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as ServerConfig from "../config.ts";
-import { resolveLocalOrigin } from "../startupAccess.ts";
 import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { resolveSelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
@@ -30,6 +29,8 @@ const managedCodexLaunchArgs = (command: string, args: ReadonlyArray<string>) =>
     "features.multi_agent_v2=false",
     // Catalog models declaring multi_agent_version still get agent tools without this.
     "agents.enabled=false",
+    // Codex updates plugins with a Git it looks for outside PATH, so Remy's can't stand in for it.
+    "features.plugins=false",
   ]
     .map((value) => `-c ${JSON.stringify(value)}`)
     .join(" ");
@@ -48,13 +49,8 @@ export const makeCodexManagedRuntime = Effect.fn("makeCodexManagedRuntime")(func
   const environmentIdentity = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const environmentId = yield* environmentIdentity.getEnvironmentId;
   const invocation = yield* resolveSelfInvocation();
-  const auth = yield* makeCodexChatGptAuth({
-    instanceId: options.instanceId,
-    defaultReturnUrl: new URL(
-      "/welcome",
-      config.devUrl ?? resolveLocalOrigin(config.host, config.port),
-    ).toString(),
-  });
+  // Remy serves no web app to return to, so the sign-in page itself says to go back to Remy.
+  const auth = yield* makeCodexChatGptAuth({ instanceId: options.instanceId });
   const homeLayout = yield* resolveManagedCodexHomeLayout(
     config.stateDir,
     options.instanceId,

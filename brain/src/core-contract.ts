@@ -334,6 +334,8 @@ export type RunnerCommand = { command: string; run: string } & (
       /** Copy his uncommitted changes into a new workspace. The runner refuses when `base` isn't what he has checked out. */
       include_uncommitted?: true;
       issue?: string; parent?: string;
+      /** The issue in full, for the engine to read before `text`. He never wrote it as part of his message, so don't show it as his words. */
+      context?: string;
     }
   | { op: "message"; text: string }
   | { op: "answer"; request: string; yes: boolean }

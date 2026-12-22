@@ -284,12 +284,23 @@ export const plantRepository = (parent, path, name) => {
   write(root, { "src/a.txt": "changed\n" });
 };
 
+/** Lets a test's `api` answer what isn't Git, as `[status, body]`. Only the right token gets in. */
+const answerApi = async (server, request, response) => {
+  const parts = [];
+  for await (const part of request) parts.push(part);
+  const body = parts.length > 0 ? JSON.parse(Buffer.concat(parts).toString()) : undefined;
+  const [status, answer] = request.headers.authorization === `Bearer ${server.token}` ? await server.api(request.method, request.url.slice("/api".length), body) : [401, { message: "Bad credentials" }];
+  response.writeHead(status, { "content-type": "application/json" });
+  response.end(JSON.stringify(answer));
+};
+
 /** GitHub's Git address, played by Git's own web server: only the token it is given gets in. */
 export const gitServer = async (parent, bare, token) => {
   const backend = join(git(parent, "--exec-path"), "git-http-backend");
   const server = { token, seen: [], refuse: undefined };
   const http = createHttpServer((request, response) => {
     const { authorization } = request.headers;
+    if (server.api && request.url.startsWith("/api/")) return void answerApi(server, request, response);
     server.seen.push(authorization);
     const password = Buffer.from(authorization?.replace(/^Basic /, "") ?? "", "base64").toString().split(":")[1];
     if (password !== server.token) {

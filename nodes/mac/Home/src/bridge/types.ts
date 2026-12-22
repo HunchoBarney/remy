@@ -12,7 +12,7 @@ export type Connection = "online" | "connecting" | "offline"
 export interface TurnAction { tool?: string; app?: string; summary: string; device_id?: string }
 /** A web page a fact came from. Mail facts send only url; the brain adds the site it names and when it read the page. */
 export interface Source { url: string; site?: string; checked_at?: number }
-export interface Turn { id: string; conversation: string; at: number; who: "you" | "remy"; via?: Via; text: string; actions?: TurnAction[]; sources?: Source[] }
+export interface Turn { id: string; conversation: string; at: number; who: "you" | "remy"; via?: Via; text: string; /** The same answer with its bold, links and headings, when `text` had to leave them out. */ markdown?: string; actions?: TurnAction[]; sources?: Source[] }
 export type ConnectError = "no_managed_auth" | "no_auth" | "unknown" | "ambiguous" | "unavailable"
 export type AppStatus = "connected" | "needs_auth" | "error"
 export interface ConnectionAccount { key: string; account?: string; status: AppStatus; stopped_at?: number; /** A removal was sent but its result is unknown; Remy isn't reading this account until it is settled. */ removal?: "unconfirmed" }
@@ -48,14 +48,14 @@ export interface Related { kind: "thread" | "event" | "task" | "pr"; app: string
 export interface Draft { app: string; to: Person[]; subject?: string; text: string }
 export type FeedKind = "reply" | "mention" | "review" | "assigned" | "due" | "invite" | "waiting" | "promised"
 /** One conversation in his inbox, whether or not it needs him. */
-export interface MailRow extends FeedItem { mail_kind: string; matters: boolean; unread?: true; answered?: true }
-export interface FeedItem { connection_key?: string; id: string; app: string; kind: FeedKind; from?: Person & { id?: string }; title: string; snippet?: string; at: number; due_at?: number; url?: string; why?: string; ask?: string; draft?: string; reply_expected?: boolean | null; maybe_sent?: boolean; sent_at?: number; rank?: number; chip?: string; bundle?: boolean; thread?: Message[]; files?: FileRef[]; history?: Related[] }
+export interface MailRow extends FeedItem { mail_kind: string; matters: boolean; unread?: true; answered?: true; can_reply?: true }
+export interface FeedItem { connection_key?: string; id: string; app: string; kind: FeedKind; from?: Person & { id?: string }; title: string; snippet?: string; at: number; due_at?: number; /** For an invite: when it ends, whether it takes whole days (midnight UTC), and his own event at the same time. */ end_at?: number; all_day?: boolean; clash?: string; url?: string; why?: string; ask?: string; draft?: string; reply_expected?: boolean | null; maybe_sent?: boolean; sent_at?: number; rank?: number; chip?: string; bundle?: boolean; thread?: Message[]; files?: FileRef[]; history?: Related[] }
 export interface Place { city: string; region?: string; country: string; lat: number; lon: number; tz?: string; source?: "mac" | "ip" | "set" }
 export interface Fact { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned"; fromNote?: boolean }
 /** breakdown: a bulk change's biggest groups with their counts, such as a Gmail cleanup's senders. */
 export interface Confirm { id: string; prompt: string; app?: string; kind: ConfirmKind; expires_at: number; breakdown?: { label: string; count: number }[] }
 /** label is the word voice uses for a run ("stop the desk one"); slot (0–7) is its cursor colour on the Mac, an index into agentColors. */
-export interface Run { id: string; title: string; label?: string; slot?: number; app: string; device: string; device_id?: string; step?: string; state: RunState; progress?: number; started_at?: number; stuck?: string; frame?: string; stage?: { n: number; of: number }; changes?: { app: string; text: string; activity?: string }[]; undoRetryable?: boolean }
+export interface Run { id: string; title: string; label?: string; slot?: number; app: string; device: string; device_id?: string; step?: string; /** The steps before this one, oldest first. Kept by Home; the Mac sends only the current step. */ steps?: string[]; /** The answer as far as it is written, in Markdown. It may end in the middle of a mark, or start over. */ partial?: string; state: RunState; progress?: number; started_at?: number; stuck?: string; frame?: string; stage?: { n: number; of: number }; changes?: { app: string; text: string; activity?: string }[]; undoRetryable?: boolean }
 export interface AgendaItem { id: string; at: number; end?: number; title: string; kind: "event" | "reminder"; calendar?: string; place?: string; link?: string }
 export interface ActivityItem { id: string; at: number; app: string; text: string; undoable: boolean; run?: string; undone?: boolean; afterYes?: boolean; proof?: { label: string; url: string }; verified?: boolean }
 export type SuggestionKind = "nudge" | "follow_up" | "offer" | "brief"
@@ -114,7 +114,7 @@ export type SettingKey = "login" | "crash_reports" | "floating" | "menu_events" 
 export interface OfferAlertSettings { notify: boolean; speak: boolean; quiet_nights: boolean; permission: "on" | "off" | "ask"; focus_readable: boolean }
 /** login is "approval" while macOS still waits for the person's OK in Login Items, and "unavailable" when this copy can't be added. */
 /** The epoch names the Home this Mac is signed in to now; a card write carries the one its yes was given in. */
-export interface Settings { epoch?: string; account_key?: string; notes_session?: string; appOnly?: boolean; hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean; alerts?: OfferAlertSettings; /** Email was skipped in first run: Home leads with Connect your email until it's connected. */ connect_email?: boolean }
+export interface Settings { epoch?: string; account_key?: string; notes_session?: string; appOnly?: boolean; /** The app-only window can talk: the Mac and the brain both take speech. */ talk?: boolean; hotkey: string; apps: AppPermission[]; wake?: { on: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean; alerts?: OfferAlertSettings; /** Email was skipped in first run: Home leads with Connect your email until it's connected. */ connect_email?: boolean }
 export type PlanId = "trial" | "standard" | "pro" | "max"
 export type BillingPlan = "remy" | "pro" | "max"
 export type BillingAction = "checkout" | "portal" | "site"
@@ -131,6 +131,20 @@ export interface BillingStatus {
 /** A paid home's month so far, in cents, from the brain. percent is the budget's share; live (Live voice, in seconds) and a trial's ends_at (ms) arrive with later brain changes. */
 export interface PlanUsage { plan: PlanId; month: string; budget: { cents: number; limit: number }; today: { cents: number; guard: number }; speed: { cents: number; allowance: number }; tasks: number; percent: number; live?: { seconds: number; limit: number }; ends_at?: number; payment_due?: true }
 
+export type PhoneCallState = "asking" | "starting" | "dialing" | "live" | "done" | "failed" | "cancelled"
+export type PhoneOutcome = "answered" | "no_answer" | "busy" | "voicemail" | "dropped" | "refused" | "wrong_pin" | "limit" | "declined"
+/** Something the other side asked while the call is live, open until expires_at. */
+export interface PhoneQuestion { id: string; text: string; expires_at: number; answer?: string }
+/** One phone call of Remy's. find_out and may_share are what it may ask and tell them; action stands for the call as shown, echoed with his yes; starts_at is when a "starting" one dials by itself, set once a window says it shows the call (phone.call.shown). */
+export interface PhoneCall { id: string; direction: "in" | "out"; kind: "you" | "business" | "contact"; who: string; number: string; purpose?: string; find_out?: string; may_share?: string; source_url?: string; action?: string; warning?: string; consent?: "needed" | "given"; state: PhoneCallState; starts_at?: number; at: number; answered_at?: number; ended_at?: number; seconds?: number; outcome?: PhoneOutcome; summary?: string; follow_ups?: string[]; questions?: PhoneQuestion[]; timing?: { answer_ms?: number; stop_ms?: number; reconnects?: number } }
+export interface PhoneLineTurn { who: "remy" | "you" | "them" | "note"; text: string; at: number }
+export interface PhoneCallDetail extends PhoneCall { transcript: PhoneLineTurn[] }
+/** Something Remy asked for during a phone call that needs a tap here. */
+export interface PhoneRequest { id: string; call: string; prompt: string; app?: string; kind: ConfirmKind; expires_at: number }
+/** Remy's own phone number and how it may be used. The PIN itself is never sent to Home. */
+export interface Phone { number: string; owner_number?: string; owner_name?: string; callback_number?: string; pin_set: boolean; quiet: { from: string; to: string }; call_me: boolean; other_phones: boolean; calls_for_you: boolean; day_minutes: number; used_minutes: number; locked_until?: number; calls: PhoneCall[]; requests: PhoneRequest[] }
+export interface PhoneChanges { owner_number?: string; owner_name?: string; callback_number?: string; pin?: string; quiet?: Phone["quiet"]; call_me?: boolean; other_phones?: boolean; calls_for_you?: boolean; day_minutes?: number; unlock?: true }
+
 /** The brain's connection scan after Gmail or Google Calendar connects (KAR-432); `id` only on a scan.status reply. */
 export interface ScanFrame { connection_key?: string; scan: string; source: "gmail" | "googlecalendar" | "outlook"; state: "running" | "partial" | "done" | "failed"; read: number; found: number; window_days: number; started_at: number; connected_at: number; deadline_at: number; first_offer_at?: number; retry?: true; found_by?: Record<string, number> }
 
@@ -144,6 +158,7 @@ export type BrainIn =
   | ({ type: "confirm" } & Confirm)
   | { type: "confirm.cleared"; id: string; outcome: "yes" | "no" | "expired" }
   | ({ type: "run" } & Run)
+  | { type: "reply.partial"; id: string; text: string }
   | { type: "error"; checks?: SourceCheck[]; id: string; error: string }
   | { type: "history.deleted"; id?: string; turns: string[] }
   | { type: "apps"; id?: string; apps: ConnectedApp[]; removed?: { slug: string; key: string }; removals?: { slug: string; key: string }[] }
@@ -152,7 +167,7 @@ export type BrainIn =
   | { type: "device.state"; states: DeviceState[] }
   | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }
   | { type: "apps.connect"; id: string; connection_key?: string; url?: string; error?: ConnectError; name?: string }
-  | { type: "feed"; checks?: SourceCheck[]; id?: string; items?: FeedItem[]; mail?: MailRow[]; contacts?: ContactWork[]; waitingOn?: WaitingOn[]; botRevision?: number; updates?: string[]; no_reply?: string[]; updates_for?: string; updates_reset?: true; updates_discarded?: true; partial?: string[]; reading?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
+  | { type: "feed"; checks?: SourceCheck[]; id?: string; /** The invite he just answered, which leaves. */ accepted?: string; /** Google hasn't said that yes landed. */ unconfirmed?: true; items?: FeedItem[]; mail?: MailRow[]; contacts?: ContactWork[]; waitingOn?: WaitingOn[]; botRevision?: number; updates?: string[]; no_reply?: string[]; updates_for?: string; updates_reset?: true; updates_discarded?: true; partial?: string[]; reading?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
   | { type: "run.reviewed"; id: string; run: string; undone: string[]; remaining: string[]; retryable: boolean }
   | ({ type: "place" } & Place)
   | ({ type: "weather"; id?: string } & Weather)
@@ -168,6 +183,8 @@ export type BrainIn =
   | { type: "usage.notice" | "usage.paused"; usage: PlanUsage; live?: PlanUsage["live"]; resets_at: number }
   | { type: "billing.url"; id: string; action: BillingAction; url: string }
   | { type: "undone"; id: string; undone: string[]; failed: string[] }
+  | { type: "phone"; id?: string; phone: Phone }
+  | { type: "phone.call"; id?: string; call: PhoneCall | PhoneCallDetail }
 
 export type NodeIn =
   | { type: "contacts.mac"; id: string; status: "ready"; entries: MacContact[] }
@@ -176,7 +193,7 @@ export type NodeIn =
   | { type: "connection"; state: Connection; /** When the Mac next tries Remy's servers, in ms, while it can't reach them. */ retry_at?: number }
   /** The Mac signed out or changed account: the saved Home goes, with everything from it on screen. */
   | { type: "snapshot.clear" }
-  | { type: "voice"; state: VoiceState; level?: number; partial?: string }
+  | { type: "voice"; state: VoiceState; level?: number; partial?: string; error?: string }
   | { type: "agenda"; items: AgendaItem[] }
   | { type: "activity"; items: ActivityItem[] }
   | { type: "activity"; item: ActivityItem }
@@ -199,7 +216,8 @@ export type Inbound = BrainIn | NodeIn
 export type BrainOut =
   | { type: "bots.get"; id: string }
   | { type: "bots.change"; id: string; command: BotCommand }
-  | { type: "request"; id: string; text: string; via: Via; receipt?: true }
+  /** `card`: the one waiting card he was looking at as he typed, which is all a typed yes can approve. */
+  | { type: "request"; id: string; text: string; via: Via; receipt?: true; card?: string }
   | { type: "history.get"; id: string; before?: string; limit?: number; conversation?: string }
   | { type: "history.delete"; id: string; turns?: string[]; conversation?: string }
   | { type: "apps.list"; id: string; removal_history?: true }
@@ -210,8 +228,8 @@ export type BrainOut =
   | { type: "apps.connect"; id: string; slug: string }
   | { type: "apps.remove"; id: string; slug: string; key: string }
   | { type: "apps.disconnect"; id: string; slug: string }
-  | { type: "feed.get"; id: string; kinds?: FeedKind[]; retry?: true; contacts?: true; mail?: true }
-  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe" }
+  | { type: "feed.get"; id: string; kinds?: FeedKind[]; retry?: true; contacts?: true; check?: true; mail?: true }
+  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe"; /** The invite as its row showed it; without it, Remy asks before accepting. */ shown?: { title: string; start?: number; end?: number; all_day?: boolean; from?: string } }
   | { type: "feed.send"; id: string; replies: { item: string; text: string }[] }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.mutes"; id: string }
@@ -248,14 +266,27 @@ export type BrainOut =
   | { type: "stop"; id: string; run?: string }
   | { type: "usage.get"; id: string }
   | { type: "billing.open"; id: string; action: BillingAction; plan?: BillingPlan; interval?: "month" | "year" }
+  | { type: "phone.get"; id: string }
+  | { type: "phone.set"; id: string; changes: PhoneChanges }
+  | { type: "phone.ring"; id: string }
+  | { type: "phone.call.shown"; id: string; call: string }
+  | { type: "phone.call.get"; id: string; call: string }
+  | { type: "phone.call.answer"; id: string; call: string; yes: boolean; action?: string; consent?: true }
+  | { type: "phone.call.stop"; id: string; call: string }
+  | { type: "phone.call.delete"; id: string; call: string }
+  | { type: "phone.call.reply"; id: string; call: string; question: string; text: string }
+  | { type: "phone.request.answer"; id: string; request: string; yes: boolean }
 
 export type NodeOut =
   | { type: "memory.remember"; id: string; text: string; session: string }
   | { type: "contacts.mac"; id: string; requestAccess: boolean }
   | { type: "hello"; id: string }
+  /** Try again while Remy's servers are out of reach: the Mac connects now instead of waiting. */
+  | { type: "reconnect"; id: string }
   | { type: "undo"; id: string; activity?: string; activities?: string[] }
   | { type: "reminder.complete"; id: string; reminder: string }
   | { type: "voice.start"; id: string }
+  | { type: "voice.stop"; id: string }
   | { type: "quick.pin"; id: string; text: string; pinned: boolean }
   | { type: "quick.remove"; id: string; text: string }
   | { type: "pause"; id: string; on: boolean }

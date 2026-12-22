@@ -21,19 +21,25 @@ final class HomeLink {
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
         "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "event.rsvp", "run.review", "usage.get",
         "devices.link", "devices.list", "device.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry",
+        "phone.get", "phone.set", "phone.ring", "phone.call.shown", "phone.call.get", "phone.call.answer", "phone.call.stop", "phone.call.delete",
+        "phone.call.reply", "phone.request.answer",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
-    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get"]
+    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get", "phone.get"]
 
     let window: HomeWindow
-    var ask: ((_ id: String, _ text: String, _ receipt: Bool) -> Void)?
+    /// `card`: the waiting card he was looking at as he typed.
+    var ask: ((_ id: String, _ text: String, _ receipt: Bool, _ card: String?) -> Void)?
     /// Answers the brain's question under the given request id, which Home
     /// marks as its own so the reply is never spoken.
     var answer: ((_ id: String, _ yes: Bool) -> Void)?
     /// Stops one agent run by its id, or every run when nil.
     var stop: ((String?) -> Void)?
     var listen: (() -> String?)?
+    /// The app window's talk button (`AppVoice`), nil unless this Mac offers it: whether it shows, and pressing it on or off.
+    var talk: (available: () -> Bool, press: (_ on: Bool) async -> String?)?
+    private var talking = AppVoice.Shown()
     var permissionsChanged: (() -> Void)?
     var pause: ((Bool) -> Void)?
     /// Listen for "Hey Remy" on this Mac, and its switch.
@@ -71,7 +77,7 @@ final class HomeLink {
     private enum TypedRequest { case home, mailOffer }
     private var typed: [String: TypedRequest] = [:]
     private var asked: [String: (text: String, at: Int, noHistory: Bool)] = [:]
-    private var sessionChat: [(conversation: String, turns: [[String: Any]])] = []
+    private(set) var sessionChat: [(conversation: String, turns: [[String: Any]])] = []
     /// The brain's open question, and the run it holds up.
     private var question: (id: String, run: String, title: String)?
     private var confirmations: [String: [String: Any]] = [:]
@@ -270,6 +276,18 @@ final class HomeLink {
         window.send(["type": "voice", "state": voice])
     }
 
+    /// The talk button's conversation: its phase, what he's saying as he says it, and why it ended if it failed.
+    func show(_ talk: AppVoice.Shown) {
+        talking = talk
+        sendTalk()
+    }
+
+    private func sendTalk() {
+        var message: [String: Any] = ["type": "voice", "state": talking.phase.rawValue, "partial": talking.partial]
+        if let error = talking.error { message["error"] = error }
+        window.send(message)
+    }
+
     /// A request on its way to the brain or the Mac's own lane, spoken or typed.
     func requested(id: String, text: String) {
         let at = asked[id]?.at ?? now
@@ -341,7 +359,7 @@ final class HomeLink {
     }
 
     func replyWithoutHistory(id: String) {
-        if isTyped(id) { asked[id]?.noHistory = true }
+        if isTyped(id) || brain.appOnly { asked[id]?.noHistory = true }
     }
 
     func replied(id: String, text: String, state: String, onMac: Bool = false) {
@@ -349,10 +367,11 @@ final class HomeLink {
         let request = asked.removeValue(forKey: id)
         let ended = state == "error" ? "failed" : state == "confirm" ? "waiting" : "done"
         if runs[id] != nil { update(run: id, ["state": ended, "stuck": NSNull()]) }
-        if wasTyped, let request, onMac || request.noHistory {
+        /// He may have stopped talking since, so what went wrong with something he said is in the chat too.
+        if let request, wasTyped ? onMac || request.noHistory : request.noHistory && state == "error" {
             let conversation = "mac-local-" + id
             let turns = [
-                turn(id: id, who: "you", text: request.text, at: request.at, via: "typed", conversation: conversation),
+                turn(id: id, who: "you", text: request.text, at: request.at, via: wasTyped ? "typed" : "voice", conversation: conversation),
                 turn(id: id + ".remy", who: "remy", text: text, at: now, conversation: conversation),
             ]
             if sessionChat.count == 100 {
@@ -422,7 +441,22 @@ final class HomeLink {
                 }
                 retiredConfirmations[id] = expiry.intValue
                 allowed = true
-            case "voice.start", "wake.settings", "eyes.settings", "eyes.calibrate": allowed = false
+            case "voice.start", "voice.stop":
+                guard let talk, type == "voice.stop" || talk.available() else {
+                    allowed = false
+                    break
+                }
+                let page = window.page
+                Task {
+                    guard type == "voice.stop" || window.page == page else { return }
+                    if let reason = await talk.press(type == "voice.start") {
+                        window.send(["type": "error", "id": id, "error": reason])
+                    } else {
+                        ok(id)
+                    }
+                }
+                return
+            case "wake.settings", "eyes.settings", "eyes.calibrate": allowed = false
             case "settings.set": allowed = ["login", "crash_reports"].contains(message["key"] as? String ?? "")
             case "permission.request": allowed = ["Calendar", "Reminders"].contains(message["app"] as? String ?? "")
             default: allowed = true
@@ -495,6 +529,9 @@ final class HomeLink {
         case "hello":
             showingContacts = false
             hello()
+        case "reconnect":
+            brain.reconnect(.asked)
+            if brain.connected { window.send(connection(true)) }
         case "pause":
             pause?(message["on"] as? Bool ?? !paused)
             ok(id)
@@ -576,7 +613,7 @@ final class HomeLink {
             }
             let receipt = message["receipt"] as? Bool == true
             typed[id] = .home
-            ask?(id, text, receipt)
+            ask?(id, text, receipt, message["card"] as? String)
             if !receipt { ok(id) }
         case "confirm.answer":
             let yes = message["yes"] as? Bool ?? false
@@ -666,12 +703,13 @@ final class HomeLink {
     private func hello() {
         window.send(connection(brain.connected))
         if let features { window.send(["type": "features", "types": features]) }
-        window.send(["type": "voice", "state": voiceState])
+        if talk == nil { window.send(["type": "voice", "state": voiceState]) }
         window.send(["type": "paused", "paused": paused])
         eventKitRevision += 1
         eventKitAccess = (eventKit.calendarAllowed, eventKit.remindersAllowed)
         watchEventKit()
         window.send(["type": "settings", "settings": settings()])
+        if talk != nil { sendTalk() }
         window.send(["type": "activity", "items": activity])
         if let place { window.send(place) }
         made.forEach(window.send)
@@ -803,6 +841,7 @@ final class HomeLink {
             settings.merge(native.fields) { $1 }
         }
         if brain.appOnly { settings["alerts"] = nil }
+        if talk?.available() == true { settings["talk"] = true }
         return settings
     }
 
@@ -904,6 +943,13 @@ final class HomeLink {
             return false
         }
         return true
+    }
+
+    /// Stops what Remy and his bots are doing in every conversation, whichever device started it.
+    func stopSharedWork() {
+        guard features?.contains(BrainLink.coreCapability) == true else { return }
+        let id = "core-menu-" + UUID().uuidString
+        forward(["type": "core.change", "id": id, "key": id, "command": ["op": "run.stop", "all": true]]) {}
     }
 
     private func forwardRead(_ message: [String: Any]) {

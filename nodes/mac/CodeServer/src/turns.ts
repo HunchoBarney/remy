@@ -5,7 +5,6 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import { truncateUtf8 } from "./jsonl.ts";
 import { MAX_OUTPUT_BYTES, type ApprovalKind, type TurnOutcome } from "./protocol.ts";
 
 export type Emit = (event: string, params: Record<string, unknown>) => void;
@@ -36,18 +35,41 @@ export interface Approval {
   readonly kind: ApprovalKind;
   resolved: boolean;
   answered: boolean;
+  /** Ids of a question's parts, each of which takes its own answer. */
+  readonly questionIds: readonly string[];
 }
 
 interface Details {
+  readonly questionIds?: readonly string[];
+  readonly questions?: readonly Question[];
   readonly command?: string;
   readonly changes?: string;
   readonly reason?: string;
+}
+
+interface Question {
+  readonly id: string;
+  readonly header: string;
+  readonly question: string;
+  readonly options: ReadonlyArray<{ readonly label: string; readonly description: string }>;
+  readonly multiple: boolean;
+  readonly freeText: boolean;
 }
 
 const step = (text: string) => {
   const line = text.replaceAll("**", "").split("\n").find((part) => part.trim())?.trim() ?? "";
   return line.length > STEP_CHARS ? `${line.slice(0, STEP_CHARS - 1)}…` : line;
 };
+
+const questionsOf = ({ questions }: Extract<OrchestrationV2TurnItem, { type: "user_input_request" }>): Question[] =>
+  questions.map(({ id, header, question, options, multiSelect, allowCustomAnswer }) => ({
+    id,
+    header,
+    question,
+    options: options.map(({ label, description }) => ({ label, description })),
+    multiple: multiSelect === true,
+    freeText: allowCustomAnswer !== false,
+  }));
 
 /** The command an approval asks about, without the trailing cwd line T3 appends to its prompt. */
 const commandOf = (prompt: string) => prompt.replace(/\ncwd [^\n]*$/, "");
@@ -83,7 +105,6 @@ export class Turn {
   readonly messageId: string;
   readonly cwd: string;
   runId: OrchestrationV2Run["id"] | undefined;
-  ordinal: number | undefined;
   outcome: TurnOutcome | undefined;
   readonly approvals = new Map<string, Approval>();
   readonly finished: Promise<TurnOutcome>;
@@ -92,22 +113,28 @@ export class Turn {
   preparing: { readonly abort: AbortController; readonly settled: Promise<void> } | undefined;
   /** Set once Swift's Stop is accepted: no answer for this turn reaches T3 after that. */
   stopRequested = false;
+  /** The engine has been given its message, or is about to be. */
+  sent = false;
+  /** Resolves once Codex works on it and takes more messages, or it ended. */
+  readonly begun: Promise<void>;
+  /** Whether it is a harness task's, whose person can answer questions and follow each step. */
+  readonly harness: boolean;
+  /** It is in line for a place to run. */
+  waiting = false;
 
   private readonly emit: Emit;
-  private readonly onComplete: (turn: Turn) => Promise<void>;
   private readonly nextApprovalId: () => string;
   private readonly readOnly: boolean;
   private readonly decline: (requestId: OrchestrationV2RuntimeRequest["id"]) => void;
+  private resolveBegun!: () => void;
   private resolveFinished!: (outcome: TurnOutcome) => void;
   private readonly byRequest = new Map<string, Approval>();
   private readonly details = new Map<string, Details>();
-  private readonly spoken = new Map<string, number>();
+  private readonly spoken = new Map<string, { readonly id: string; readonly text: string }>();
   private readonly stepped = new Set<string>();
   private readonly outputs = new Set<string>();
+  private attemptId: OrchestrationV2Run["activeAttemptId"] | undefined;
   private failure: OrchestrationV2TurnItem | undefined;
-  private completing = false;
-  private checkpointSeen = false;
-  private checkpointWaiter: (() => void) | undefined;
 
   constructor(input: {
     turnId: string;
@@ -116,9 +143,9 @@ export class Turn {
     cwd: string;
     emit: Emit;
     nextApprovalId: () => string;
-    onComplete: (turn: Turn) => Promise<void>;
     /** Read-only never asks: an approval request is declined here, and Swift never sees it. */
     readOnly: boolean;
+    harness: boolean;
     decline: (requestId: OrchestrationV2RuntimeRequest["id"]) => void;
   }) {
     this.turnId = input.turnId;
@@ -127,10 +154,11 @@ export class Turn {
     this.cwd = input.cwd;
     this.emit = input.emit;
     this.nextApprovalId = input.nextApprovalId;
-    this.onComplete = input.onComplete;
     this.readOnly = input.readOnly;
+    this.harness = input.harness;
     this.decline = input.decline;
     this.finished = new Promise((resolve) => (this.resolveFinished = resolve));
+    this.begun = new Promise((resolve) => (this.resolveBegun = resolve));
   }
 
   get running() {
@@ -146,6 +174,11 @@ export class Turn {
     this.send(event, params);
   }
 
+  wait(position: number, why?: "memory" | "limit") {
+    this.waiting = position > 0;
+    this.send("turn.queued", { position, ...(why === undefined ? {} : { why }) });
+  }
+
   private send(event: string, params: Record<string, unknown>) {
     if (this.outcome !== undefined) return;
     this.emit(event, { turnId: this.turnId, ...params });
@@ -157,27 +190,8 @@ export class Turn {
     this.send("turn.finished", { outcome });
     this.outcome = outcome;
     for (const approval of this.approvals.values()) approval.resolved = true;
-    this.checkpointWaiter?.();
+    this.resolveBegun();
     this.resolveFinished(outcome);
-  }
-
-  /** Resolves when T3 has captured this run's checkpoint, or after `ms`. */
-  checkpoint(ms: number): Promise<void> {
-    if (this.checkpointSeen) return Promise.resolve();
-    return new Promise((resolve) => {
-      const timer = setTimeout(done, ms);
-      function done() {
-        clearTimeout(timer);
-        resolve();
-      }
-      this.checkpointWaiter = done;
-    });
-  }
-
-  emitDiff(diff: string) {
-    if (!diff) return;
-    const cut = truncateUtf8(diff, 512 * 1024);
-    this.send("turn.diff", cut === diff ? { diff } : { diff: cut, truncated: true });
   }
 
   /** A snapshot is the projection as T3 has it now; replay what concerns this run. */
@@ -190,7 +204,7 @@ export class Turn {
     const requestIds = new Set(items.flatMap((item) => ("requestId" in item ? [item.requestId] : [])));
     for (const request of projection.runtimeRequests) if (requestIds.has(request.id)) this.onRequest(request);
     for (const message of projection.messages) if (message.runId === run.id) this.onMessage(message);
-    if (projection.checkpoints.some((checkpoint) => checkpoint.runId === run.id)) this.markCheckpoint();
+    if (this.harness) for (const turn of projection.providerTurns) this.onProviderTurn(turn);
     this.onRun(run);
   }
 
@@ -202,6 +216,9 @@ export class Turn {
           this.onRun(event.payload);
         }
         return;
+      case "provider-turn.updated":
+        this.onProviderTurn(event.payload);
+        return;
       case "message.updated":
         if (this.mine(event.payload.runId)) this.onMessage(event.payload);
         return;
@@ -210,9 +227,6 @@ export class Turn {
         return;
       case "runtime-request.updated":
         if (this.mine(event.runId) || this.details.has(event.payload.id)) this.onRequest(event.payload);
-        return;
-      case "checkpoint.captured":
-        if (this.mine(event.payload.runId)) this.markCheckpoint();
         return;
       default:
         return;
@@ -225,39 +239,47 @@ export class Turn {
 
   private adoptRun(run: OrchestrationV2Run) {
     this.runId ??= run.id;
-    this.ordinal = run.ordinal;
+    this.attemptId = run.activeAttemptId;
   }
 
-  private markCheckpoint() {
-    this.checkpointSeen = true;
-    this.checkpointWaiter?.();
+  private onProviderTurn({ runAttemptId, status }: OrchestrationV2ThreadProjection["providerTurns"][number]) {
+    if (status === "running" && runAttemptId !== null && runAttemptId === this.attemptId) this.resolveBegun();
   }
 
   private onRun(run: OrchestrationV2Run) {
-    if (!TERMINAL.has(run.status) || this.completing || this.outcome !== undefined) return;
-    const outcome = outcomeOf(run, this.failure);
-    if (outcome !== "completed") return this.finish(outcome);
-    this.completing = true;
-    void this.onComplete(this).finally(() => this.finish("completed"));
+    if (TERMINAL.has(run.status)) this.finish(outcomeOf(run, this.failure));
   }
 
   private onMessage(message: Message) {
-    if (message.role !== "assistant") return;
-    const sent = this.spoken.get(message.id) ?? 0;
-    if (message.text.length <= sent) return;
-    this.spoken.set(message.id, message.text.length);
-    this.send("turn.delta", { text: message.text.slice(sent) });
+    if (message.role === "assistant") this.speak(message.id, undefined, message.text, !message.streaming);
+  }
+
+  /**
+   * Passes on what a message has beyond what was already passed on. A finished one can differ from
+   * what was streamed, and one that Codex wrote anew ends empty: then its whole text goes again.
+   */
+  private speak(messageId: string, itemId: string | undefined, text: string, whole: boolean) {
+    const said = this.spoken.get(messageId) ?? { id: itemId ?? messageId, text: "" };
+    if (text === said.text) return;
+    if (text.startsWith(said.text)) this.send("turn.delta", { id: said.id, text: text.slice(said.text.length) });
+    else if (whole) this.send("turn.correction", { id: said.id, text });
+    else return;
+    this.spoken.set(messageId, { id: said.id, text });
   }
 
   private stepOnce(key: string, text: string) {
     const label = step(text);
     if (!label || this.stepped.has(key)) return;
     this.stepped.add(key);
-    this.send("turn.step", { text: label });
+    this.send("turn.step", { ...(this.harness ? { id: key } : {}), text: label });
   }
 
   private onTurnItem(item: OrchestrationV2TurnItem) {
     switch (item.type) {
+      case "assistant_message":
+        // While Codex still writes, only this has the text; the message comes once it is whole.
+        if (item.textOmitted !== true) this.speak(item.messageId, item.id, item.text, !item.streaming);
+        return;
       case "reasoning":
         if (item.status === "completed") this.stepOnce(item.id, item.text);
         return;
@@ -267,7 +289,11 @@ export class Turn {
         if (item.status !== "running" && item.output && !this.outputs.has(item.id)) {
           this.outputs.add(item.id);
           const tail = item.output.length > MAX_OUTPUT_BYTES ? item.output.slice(-MAX_OUTPUT_BYTES) : item.output;
-          this.send("turn.output", tail === item.output ? { text: tail } : { text: tail, truncated: true });
+          this.send("turn.output", {
+            ...(this.harness ? { id: `${item.id}:output` } : {}),
+            text: tail,
+            ...(tail === item.output ? {} : { truncated: true }),
+          });
         }
         return;
       case "file_change":
@@ -286,6 +312,8 @@ export class Turn {
       case "user_input_request":
         this.details.set(item.requestId, {
           reason: item.questions.map((question) => question.question).join("\n"),
+          questionIds: item.questions.map(({ id }) => id),
+          ...(this.harness ? { questions: questionsOf(item) } : {}),
         });
         return;
       case "error":
@@ -312,6 +340,7 @@ export class Turn {
       kind: KINDS[request.kind] ?? "other",
       resolved: false,
       answered: false,
+      questionIds: this.details.get(request.id)?.questionIds ?? [],
     };
     this.byRequest.set(request.id, approval);
     if (this.readOnly && approval.kind !== "question") {
@@ -329,6 +358,7 @@ export class Turn {
       changes: details.changes ?? null,
       cwd: this.cwd,
       reason: details.reason ?? null,
+      ...(details.questions ? { questions: details.questions } : {}),
     });
   }
 }

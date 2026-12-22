@@ -164,12 +164,12 @@ the slot within about 30 s and bills to the last usage report it saved.
 Watch for `phone_live_lost`, and for `phone_start_failed`: that session was
 requested but never confirmed, so nothing was charged here for it.
 
-Deploying this adds the `PHONE_CALLS` binding and migration `v3`, which
-creates the `PhoneLive` class. The migration applies on the first deploy
-even while `PHONE_LIVE` is `off`, and Cloudflare won't roll back to a
-version from before it, so go back by turning `PHONE_LIVE` off or deploying
-older code forward with `PhoneLive` kept. The `billing-test` environment
-has no such binding, so the route is always 404 there.
+`wrangler.toml` leaves out the `PHONE_CALLS` binding and the migration that
+creates `PhoneLive`, so an ordinary deploy can still be rolled back and the
+route is a 404. `brain/scripts/phone-setup.mjs` adds both when the phone is
+switched on. Once that is deployed, Cloudflare won't roll back to a version
+from before it: turn `PHONE_LIVE` off or deploy forward instead. The
+`billing-test` environment never gets the binding.
 
 ## Brain admin interface (KAR-213)
 
@@ -394,12 +394,12 @@ Variables (defaults in [src/config.ts](src/config.ts)):
 | `REGISTRATIONS_PER_DEVICE_PER_DAY` / `NEW_DEVICES_PER_ACCOUNT_PER_DAY` / `REGISTRATIONS_PER_DAY` | 10 / 5 / 500 | Registrations per Mac, new Macs signed in at registration per account, and registrations in all |
 | `LIVE_SESSION_CENTS` | 8 | Charged per GPT-Live session (an estimate: a 0.8-minute conversation plus the 90 s Standby tail, until metering replaces it) |
 | `RESPONSES_RESERVE_CENTS` | 5 | The minimum Responses hold before applying the service-tier multiplier. The estimate includes input at cache-write rates, capped output tokens and, if offered, web search fees and follow-up passes up to the forwarded `max_tool_calls`. It then settles to reported `usage`. See [Responses reserve](#responses-reserve) |
-| `RESPONSES_IN_FLIGHT_PER_INSTALL` / `RESPONSES_IN_FLIGHT_GLOBAL` | 4 / 64 | Responses calls running at once per install (`too_many_in_flight`) and across the service (`service_busy`). A call whose settlement never arrives frees its slot after 10 minutes and keeps its reserve charged |
+| `RESPONSES_IN_FLIGHT_PER_INSTALL` / `RESPONSES_IN_FLIGHT_GLOBAL` | 4 / 64 | Responses calls running at once per install (`too_many_in_flight`) and across the service (`service_busy`). A call whose settlement never arrives frees its slot after 10 minutes and keeps its reserve charged. Every `/v1/responses` answer names the install's limits in `X-Remy-Places` and `X-Remy-Per-Minute`, so the Brain keeps calls waiting instead of sending more than fit |
 | `WEB_SEARCH_CALL_CENTS` | 1 | Charged per `web_search_call` in a Responses reply, on top of its tokens (OpenAI's $10 per 1,000 searches) |
 | `RESPONSES_CENTS_PER_MTOK` | `{"gpt-6.1-terra":{"input":100,"cachedInput":5,"output":500},"gpt-6.2-sol":{"input":200,"cachedInput":10,"output":1000},"gpt-6-luna":{"input":10,"cachedInput":1,"output":50}}` | Cents per million tokens per model, charged from each response's `usage`: uncached input, `input_tokens_details.cached_tokens` at `cachedInput`, cache writes at 1.25× `input` for 30 minutes and 2.5× for 12 hours (`cache_write_tokens_details.ttl_30m_tokens` / `ttl_12h_tokens`; `cache_write_tokens` OpenAI doesn't split takes the lifetime the request asked for), and output. A model named here replaces its default and the others keep theirs; every model in `RESPONSES_MODELS` needs a price |
 | `JEV_CALL_CENTS` | 0.5 | Charged per Jev call |
 | `LIVE_MODEL` | `gpt-live-1.1` | The only GPT-Live model a session uses |
-| `PHONE_LIVE` | `off` | `on` serves phone calls at `GET /v1/live/phone`; anything else answers 404 |
+| `PHONE_LIVE` | unset | `on`, set as a secret by `brain/scripts/phone-setup.mjs`, serves phone calls at `GET /v1/live/phone`; anything else answers 404 |
 | `MAX_LIVE_BYTES` | 262144 | Largest Live session request (offer, instructions and history), and largest `phone.start` |
 | `RESPONSES_MODELS` / `JEV_MODELS` | `gpt-6.1-terra,gpt-6.2-sol,gpt-6-luna` / `jev-latest,jev-1.14.0` | Allowed models, comma-separated |
 | `MAX_OUTPUT_TOKENS` | 4000 | Cap on Responses output |

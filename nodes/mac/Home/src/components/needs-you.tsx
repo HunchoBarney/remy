@@ -1,4 +1,4 @@
-import { type MouseEvent, type ReactNode, useEffect, useState } from "react"
+import { lazy, type MouseEvent, type ReactNode, Suspense, useEffect, useState } from "react"
 import { tinykeys } from "tinykeys"
 import { AnimatePresence, motion } from "motion/react"
 import { ChevronRight, CloudOff, Mail, Paperclip } from "lucide-react"
@@ -6,10 +6,7 @@ import { toast } from "sonner"
 import { Rolling } from "@/components/number"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Textarea } from "@/components/ui/textarea"
 import { TextShimmer } from "@/components/ui/text-shimmer"
-import { Switch } from "@/components/ui/switch"
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import type { ConnectedApp, FeedItem, Settings } from "@/bridge/types"
@@ -17,6 +14,7 @@ import { DRAFT_BATCH, type RemyState } from "@/bridge/client"
 import { ago } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { inboxItems, reviewMail } from "@/lib/inbox"
+import { acceptInvite, inviteWhen } from "@/lib/invite"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
 import { AppLogo } from "./app-logo"
@@ -56,12 +54,13 @@ function when(item: FeedItem) {
   if (item.chip) return item.chip
   return item.due_at ? dueLabel(item.due_at) : ago(item.at, clock())
 }
+const inviteTime = (item: FeedItem) => item.kind === "invite" ? inviteWhen(item) : undefined
 const urgent = (item: FeedItem) => Boolean(item.due_at && item.due_at - clock() < 24 * 3_600_000)
 
 function act(client: ReturnType<typeof useClient>, item: FeedItem, main: NonNullable<(typeof primary)[FeedItem["kind"]]>) {
   if (main.action === "reply") return openDetail({ kind: "feed", id: item.id })
   if (main.action === "open") return client.send({ type: "open", target: item.url ?? item.app })
-  client.send({ type: "feed.act", item: item.id, action: "rsvp", answer: "yes" }, `feed-${item.id}`)
+  void acceptInvite(client, item)
 }
 
 /** One line per item: who, what, and the evidence for its rank. */
@@ -74,9 +73,9 @@ function Line({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
       {item.from ? <PersonAvatar person={item.from} app={item.app} size="sm" /> : <span className="grid size-6 shrink-0 place-items-center"><AppLogo src={app?.logo ?? logoOf(item.app)} name={name} className="size-4" /></span>}
       <p className="flex min-w-0 flex-1 items-baseline gap-2 text-body">
         <span className="max-w-[40%] shrink-0 truncate font-medium">{item.from?.name ?? name}</span>
-        <span className="truncate text-muted-foreground">{item.title}</span>
+        <span className={cn("text-muted-foreground", item.kind === "invite" ? "wrap-anywhere" : "truncate")}>{item.title}</span>
       </p>
-      <span className={cn("shrink-0 text-small tabular", urgent(item) || item.kind === "waiting" ? "text-coral" : "text-faint")}>{when(item)}</span>
+      <span className={cn("shrink-0 text-small tabular", urgent(item) || item.kind === "waiting" ? "text-coral" : "text-faint")}>{inviteTime(item) ?? when(item)}</span>
       {(main || asksForAToDo(item)) && (
         <RowActions className="-my-1 w-0 overflow-hidden opacity-0 transition-opacity duration-150 group-hover:w-auto group-hover:opacity-100 group-focus-within:w-auto group-focus-within:opacity-100">
           {asksForAToDo(item) && <AddToDo item={item} look="icon" />}
@@ -113,19 +112,22 @@ export function FeedRow({ item, app, stream }: { item: FeedItem; app?: Connected
   const target = `feed-${item.id}`
   const main = mainAction(item)
   const name = app?.name ?? item.app
+  const said = item.app === "slack" && item.kind === "mention" && /^#|^Direct message$/.test(item.title) ? item.snippet : undefined
+  const handle = item.from?.handle ?? ""
+  const where = reviewMail(item) ? "For review" : said ? item.title.replace(/^#/, "in #") : /^#|^DM$/.test(handle) ? `in ${handle}` : verb[item.kind]
   return (
     <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }}>
       {item.from ? <PersonAvatar person={item.from} app={item.app} className="mt-0.5" /> : <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full bg-muted"><AppLogo src={app?.logo} name={name} className="size-4" /></span>}
       <div className="min-w-0 flex-1">
         <p className="flex items-baseline gap-1.5 text-small text-muted-foreground">
           {item.from && <span className="truncate font-medium text-foreground">{item.from.name}</span>}
-          <span className="shrink-0">{reviewMail(item) ? "For review" : item.from?.handle ? `in ${item.from.handle}` : verb[item.kind]}</span>
+          <span className="shrink-0">{where}</span>
           <span className="text-faint">·</span>
           <span className={cn("shrink-0 tabular", urgent(item) && "text-coral")}>{when(item)}</span>
         </p>
-        <p className="mt-0.5 truncate text-body font-medium">{item.title}</p>
-        {draft ? <p className="truncate text-small text-muted-foreground"><span className="font-medium">↳ Draft</span> {draft}</p> :
-          (item.ask ?? item.snippet) && <p className="truncate text-small text-muted-foreground">{item.ask ?? item.snippet}</p>}
+        <p className={cn("mt-0.5 text-body font-medium", item.kind === "invite" ? "wrap-anywhere" : "truncate")}>{said ?? item.title}</p>
+        {inviteTime(item) ? <p className="text-small text-muted-foreground tabular">{inviteTime(item)}{item.clash && <span className="text-coral"> · Overlaps {item.clash}</span>}</p> : draft ? <p className="truncate text-small text-muted-foreground"><span className="font-medium">↳ Draft</span> {draft}</p> :
+          !said && (item.ask ?? item.snippet) && <p className="truncate text-small text-muted-foreground">{item.ask ?? item.snippet}</p>}
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
       </div>
       {(main || asksForAToDo(item)) && (
@@ -234,8 +236,8 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
         <span className="min-w-0 flex-1 truncate text-small font-medium">{item.from?.name ?? name}</span>
         <span className={cn("shrink-0 text-small tabular", urgent(item) ? "text-coral" : "text-faint")}>{when(item)}</span>
       </div>
-      <p className="mt-2 line-clamp-1 w-full text-body font-medium">{item.title}</p>
-      {item.snippet && <p className="mt-0.5 line-clamp-1 w-full text-small text-muted-foreground">{item.snippet}</p>}
+      <p className={cn("mt-2 w-full text-body font-medium", item.kind === "invite" ? "wrap-anywhere" : "line-clamp-1")}>{item.title}</p>
+      {inviteTime(item) ? <p className="mt-0.5 w-full text-small text-muted-foreground tabular">{inviteTime(item)}{item.clash && <span className="text-coral"> · Overlaps {item.clash}</span>}</p> : item.snippet && <p className="mt-0.5 line-clamp-1 w-full text-small text-muted-foreground">{item.snippet}</p>}
       <div className="mt-auto flex w-full items-center gap-2 pt-2">
         {file && <span className="flex min-w-0 items-center gap-1.5 rounded-md bg-muted px-1.5 py-0.5 text-meta text-muted-foreground"><Paperclip className="size-3 shrink-0" /><span className="truncate">{file.name}</span></span>}
         {(main || asksForAToDo(item)) && (
@@ -249,49 +251,7 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   )
 }
 
-function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => void }) {
-  const client = useClient()
-  const { errors, writing, replyEdits } = useRemyState()
-  const [skip, setSkip] = useState<Record<string, boolean>>({})
-  const drafting = writing["bulk-draft"]
-  const sending = writing["bulk-send"]
-  const chosen = items.filter((i) => !skip[i.id] && !i.maybe_sent)
-  const draftText = (i: FeedItem) => replyEdits[i.id] ?? i.draft ?? ""
-  const ready = chosen.every((i) => draftText(i).trim())
-  const send = async () => {
-    const result = await client.sendReplies(chosen.map((i) => ({ item: i.id, text: draftText(i).trim() })), "bulk-send")
-    if (result && chosen.every((i) => result.sent?.includes(i.id))) onClose()
-  }
-  return (
-    <Dialog open onOpenChange={(open) => { if (!open && !sending) onClose() }}>
-      <DialogContent aria-describedby={undefined} className="max-h-[80vh] overflow-y-auto sm:max-w-[520px]">
-        <DialogHeader>
-          <DialogTitle>Review drafts</DialogTitle>
-        </DialogHeader>
-        <ul className="space-y-3">
-          {items.map((i) => {
-            const mayHaveSent = i.maybe_sent
-            return (
-            <li key={i.id} className={cn("rounded-xl border p-3 transition-opacity duration-150", skip[i.id] && "opacity-50")}>
-              <div className="flex items-center gap-2 text-[12px]">
-                <span className="min-w-0 flex-1 truncate"><span className="font-medium">{i.from?.name ?? i.app}</span> <span className="text-muted-foreground">· {i.title}</span></span>
-                <label className="flex shrink-0 items-center gap-1.5 text-muted-foreground"><Switch size="sm" disabled={sending || mayHaveSent} checked={!skip[i.id] && !mayHaveSent} onCheckedChange={(on) => setSkip({ ...skip, [i.id]: !on })} aria-label={`Send the reply to ${i.from?.name ?? i.app}`} /> Send</label>
-              </div>
-              {drafting && replyEdits[i.id] === undefined && !i.draft ? <Skeleton className="mt-2 h-16 rounded-md" /> : <Textarea value={draftText(i)} disabled={skip[i.id] || sending || mayHaveSent} onChange={(e) => client.setReplyDraft(i.id, e.target.value)} className="mt-2 min-h-16 text-[13px]" aria-label={`Reply to ${i.from?.name ?? i.app}`} placeholder="Write a reply" />}
-              {mayHaveSent && <p className="mt-2 text-small text-muted-foreground">Check the app before sending again.</p>}
-            </li>
-            )
-          })}
-        </ul>
-        <InlineError message={errors["bulk-send"] ?? errors["bulk-draft"]} />
-        <DialogFooter>
-          <Button variant="ghost" className="rounded-full" disabled={sending} onClick={onClose}>Cancel</Button>
-          <Button className="rounded-full active:scale-[0.97]" disabled={!chosen.length || !ready || sending || drafting} onClick={send}>{sending ? "Sending…" : `Send ${chosen.length} ${chosen.length === 1 ? "reply" : "replies"}`}</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
+const Drafts = lazy(() => import("./drafts"))
 
 /** J and K move, R replies, E marks done, H snoozes until tomorrow. Typing, dialogs and menus keep their keys. */
 function useTriageKeys(on: boolean) {
@@ -505,13 +465,13 @@ function ActionQueue({ title = "Needs you", limit = 5, onMore, onSeeAll, onConne
         )}
       </div>
       <InlineError message={errors.drafts} onDismiss={() => client.clearError("drafts")} />
-      {review && <Drafts items={review.flatMap((id) => feed.filter((row) => row.id === id && draftable(row)))} onClose={() => setReview(null)} />}
+      {review && <Suspense><Drafts items={review.flatMap((id) => feed.filter((row) => row.id === id && draftable(row)))} onClose={() => setReview(null)} /></Suspense>}
     </Section>
   )
 }
 
 const popular = ["gmail", "googlecalendar", "slack", "notion", "linear", "github"]
-const names: Record<string, string> = { gmail: "Gmail", googlecalendar: "Google Calendar", slack: "Slack", notion: "Notion", linear: "Linear", github: "GitHub" }
+export const names: Record<string, string> = { gmail: "Gmail", googlecalendar: "Google Calendar", slack: "Slack", notion: "Notion", linear: "Linear", github: "GitHub" }
 
 /** The mail apps Remy can read for what needs you. Outlook stays Coming soon until it's verified. */
 const mail = ["gmail", "outlook"]

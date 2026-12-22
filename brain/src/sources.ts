@@ -8,7 +8,7 @@ import type { AgentInputItem } from "@openai/agents";
  */
 export interface Source { url: string; site: string; checked_at: number }
 
-/** Asks hosted web search for every page it read; jarvis-keys refuses it until remy#262 is deployed, so it's sent only with WEB_SEARCH_SOURCES=on. */
+/** Asks hosted web search for every page it read; sent only with WEB_SEARCH_SOURCES=on, as in wrangler.toml. */
 export const SEARCH_SOURCES_INCLUDE = "web_search_call.action.sources";
 /** With the include, at most this many searches in one model response (remy#262 allows 1 to 3). */
 export const MAX_SEARCHES = 3;

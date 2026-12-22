@@ -94,6 +94,8 @@ describe("Next up", () => {
     expect(withWhom([{ name: "Priya Raman" }])).toBe("Priya")
     expect(withWhom([{ name: "Priya Raman" }, { name: "Sam Lee" }])).toBe("Priya and Sam")
     expect(withWhom([{ name: "Priya Raman" }, { name: "Sam Lee" }, { name: "Alex" }, { name: "Lena Park" }])).toBe("Priya, Sam and 2 others")
+    expect(withWhom([{ name: "maya@studio.test" }, { name: "priya.shah@studio.test" }, { name: "j2@studio.test" }])).toBe("Maya, Priya and 1 other")
+    expect(withWhom([{ name: "j2@studio.test" }])).toBe("j2@studio.test")
   })
 
   it("drops a leave-by once the event moves or becomes a call", () => {

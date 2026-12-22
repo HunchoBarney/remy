@@ -34,19 +34,24 @@ const commands = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("resolve"), thread: z.string().min(1).max(512) }),
 ]);
 
+/** What a run's model call tells its bot. `queued` hears each time it goes in line for a place, and when it leaves it. */
+export interface BotUsage { dispatch(again: boolean): void; settled(): void; queued(on: boolean): void }
 interface State extends BotSnapshot { visits: Record<string, string>; waitingNodes: Record<string, string>; waitingConnections: Record<string, string> }
+/** `queued`: its model call is in line for a place, so stopping it costs nothing. */
+interface Job { run: BotRun; abort: AbortController; slot: number; node: string; conn?: string; queued?: boolean }
 interface Context {
   node: string;
   conn?: string;
-  live?: () => boolean;
   zone: string;
   taken: number[];
   limit: number;
-  answer: (bot: Bot, request: string, signal: AbortSignal, usage: { dispatch(): void; settled(): void }) => Promise<string>;
+  answer: (bot: Bot, request: string, signal: AbortSignal, usage: BotUsage) => Promise<string>;
   wait: (work: Promise<void>) => void;
   resolve: (thread: string) => void;
   track: (item: string) => void;
 }
+/** How long a run may take, not counting its wait for a place. */
+const RUN_MS = 90_000;
 const active = (r: BotRun) => r.state === "running" || r.state === "waiting";
 const wallClock = (at: number, zone: string) => {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
@@ -65,7 +70,8 @@ const changed = () => new Refusal("That bot changed. Refresh and check its setti
 
 export class Bots {
   private state: State;
-  private jobs = new Map<string, { abort: AbortController; slot: number; node: string; conn?: string }>();
+  /** Every run whose model call hasn't settled. A stopped one stays here only so its usage is still recorded; it holds no slot. */
+  private jobs = new Map<string, Job>();
   private wiped = false;
 
   constructor(private sql: Sql) {
@@ -95,12 +101,14 @@ export class Bots {
     this.sql.exec("INSERT OR REPLACE INTO bot_work (id,data) VALUES (1,?)", JSON.stringify(this.state));
   }
 
-  snapshot(): BotSnapshot {
-    const { bots, history, revision, tracking } = this.state;
-    return { bots, history, revision, tracking };
+  /** With `node`, a run waiting for a yes that only another Mac can give says so. */
+  snapshot(node?: string): BotSnapshot {
+    const { bots, history, revision, tracking, waitingNodes } = this.state;
+    const elsewhere = (run: BotRun) => node !== undefined && waitingNodes[run.id] !== undefined && waitingNodes[run.id] !== node;
+    return { bots, history: history.some(elsewhere) ? history.map((run) => elsewhere(run) ? { ...run, elsewhere: true as const } : run) : history, revision, tracking };
   }
 
-  get slots() { return [...this.jobs.values()].map((j) => j.slot); }
+  get slots() { return [...this.jobs.values()].filter((j) => j.run.state === "running").map((j) => j.slot); }
 
   private busy(bot: Bot) {
     return this.state.history.find((r) => r.bot === bot.id && (active(r) || this.jobs.has(r.id)));
@@ -143,12 +151,25 @@ export class Bots {
       if (!active(run)) continue;
       const owner = this.jobs.get(run.id)?.node ?? this.state.waitingNodes[run.id];
       const origin = this.jobs.get(run.id)?.conn ?? this.state.waitingConnections[run.id];
-      if ((node === undefined || owner === node) && (conn === undefined || origin === conn)) this.stop(run);
+      if ((node === undefined || owner === node) && (conn === undefined || origin === undefined || origin === conn)) this.stop(run);
     }
   }
 
+  /**
+   * Connections went away without a Stop. Runs waiting for approval keep waiting and running ones finish into history;
+   * both now belong to their Mac alone, so its next connection can approve them, and its Stop everything reaches them.
+   */
+  release(gone: (conn: string) => boolean) {
+    for (const job of this.jobs.values()) if (job.conn !== undefined && gone(job.conn)) job.conn = undefined;
+    const waiting = Object.keys(this.state.waitingConnections).filter((run) => gone(this.state.waitingConnections[run]));
+    if (!waiting.length) return;
+    for (const run of waiting) delete this.state.waitingConnections[run];
+    this.save();
+  }
+
   private stop(run: BotRun) {
-    if (run.usage !== "pending") this.jobs.get(run.id)?.abort.abort();
+    const job = this.jobs.get(run.id);
+    if (run.usage !== "pending" || job?.queued) job?.abort.abort();
     delete this.state.waitingNodes[run.id];
     delete this.state.waitingConnections[run.id];
     run.state = "stopped";
@@ -207,7 +228,7 @@ export class Bots {
         const run = history.find((r) => r.id === cmd.run && active(r));
         if (!run) throw new Refusal("That run has ended.");
         if (cmd.op === "stop") return this.stop(run);
-        if (this.state.waitingNodes[run.id] !== ctx.node || this.state.waitingConnections[run.id] !== ctx.conn) throw changed();
+        if (this.state.waitingNodes[run.id] !== ctx.node || (this.state.waitingConnections[run.id] ?? ctx.conn) !== ctx.conn) throw changed();
         const bot = bots.find((b) => b.id === run.bot);
         if (!bot || bot.paused || run.state !== "waiting") throw changed();
         return this.start(bot, run, ctx);
@@ -233,7 +254,7 @@ export class Bots {
     const today = localDay(now, ctx.zone);
     for (const bot of this.due(now, ctx.zone, scheduled)) {
       const ask = bot.confirmRun || bot.tasks === "ask" || bot.calendar === "ask";
-      if (!ask && ctx.taken.length + this.jobs.size >= ctx.limit) continue;
+      if (!ask && ctx.taken.length + this.slots.length >= ctx.limit) continue;
       this.state.visits[bot.id] = today;
       this.queue(bot, ctx);
     }
@@ -242,7 +263,7 @@ export class Bots {
   private queue(bot: Bot, ctx: Context, request = bot.instructions) {
     const run: BotRun = { id: crypto.randomUUID(), bot: bot.id, request, at: Date.now(), state: "waiting" };
     const ask = bot.confirmRun || bot.tasks === "ask" || bot.calendar === "ask";
-    if (!ask && ctx.taken.length + this.jobs.size >= ctx.limit) throw new Refusal("All agents are busy. Stop one to run this bot.");
+    if (!ask && ctx.taken.length + this.slots.length >= ctx.limit) throw new Refusal("All agents are busy. Stop one to run this bot.");
     const history = this.state.history;
     history.unshift(run);
     if (history.length > 40) {
@@ -264,24 +285,35 @@ export class Bots {
     const abort = new AbortController();
     delete this.state.waitingNodes[run.id];
     delete this.state.waitingConnections[run.id];
-    this.jobs.set(run.id, { slot, node: ctx.node, conn: ctx.conn, abort });
+    const job: Job = { run, slot, node: ctx.node, conn: ctx.conn, abort };
+    this.jobs.set(run.id, job);
     run.state = "running";
     this.save();
     ctx.wait((async () => {
       let timer: ReturnType<typeof setTimeout>;
+      let late: () => void;
       const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
+        late = () => {
           abort.abort();
           reject(new Error("Bot timed out"));
-        }, 90_000);
+        };
+        timer = setTimeout(late, RUN_MS);
       });
-      const live = () => !this.wiped && !abort.signal.aborted && run.state === "running" && ctx.live?.() !== false;
+      const live = () => !this.wiped && !abort.signal.aborted && run.state === "running";
       try {
         const reply = ctx.answer(bot, run.request, abort.signal, {
-          dispatch: () => {
-            if (!live() || run.usage) throw changed();
+          dispatch: (again) => {
+            if (!live() || (run.usage && !again)) throw changed();
+            if (again) return;
             run.usage = "pending";
             this.save();
+          },
+          queued: (on) => {
+            job.queued = on;
+            clearTimeout(timer);
+            // Stopped while its last call was out, which jarvis-keys then turned away: there is nothing left to wait for.
+            if (on && !live()) abort.abort();
+            else if (!on && live()) timer = setTimeout(late, RUN_MS);
           },
           settled: () => {
             if (!run.usage || this.wiped || !this.state.history.includes(run)) return;

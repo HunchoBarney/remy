@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import { ComposioError } from "./apps.ts";
+import { type Leave, ModelLine, RANK, type Rank, type Turn } from "./line.ts";
 import { type CacheCall, cacheDiagnosis, cacheOptions, GUIDE_AB_MODEL, markGuide } from "./prompt-cache.ts";
 
 /** The fields jarvis-keys accepts on /v1/responses; anything else the SDK adds is dropped. */
@@ -82,6 +83,7 @@ export function transient(error: unknown): boolean {
 /** The one sentence a failed run ends on: what failed and what to do, never the error's own text. */
 export function failedReply(error: unknown, acted: boolean): string {
   if (acted) return "I stopped partway because of an error, so ask me to finish and I'll check what's already done first.";
+  if (error instanceof ComposioError && error.refusedRemy) return "The service that links me to your apps turned me away. That's a problem on my side, not with your account, so there's nothing to reconnect. Try again later.";
   if (error instanceof ComposioError && (error.status === 401 || error.status === 403)) return "One of your apps signed Remy out, so reconnect it at the top of Home and ask again.";
   if (error instanceof ComposioError && transient(error)) return "Your connected apps didn't answer, so try again in a minute.";
   if (transient(error)) return "My AI model didn't answer, so try again in a moment.";
@@ -203,14 +205,84 @@ const modelLabel = (value: unknown) => typeof value === "string" && /^gpt-[\w.-]
 const tiers = new Set(["default", "auto", "standard", "fast", "priority", "ultrafast", "flex", "scale"]);
 const tierLabel = (value: unknown) => typeof value === "string" && tiers.has(value) ? value : undefined;
 
+/** A call from when it is asked for until it is answered, however often it goes back in line. `outstanding`: sent for a run that counts its usage (`settled`), and not known to be over. */
+interface Queued { turn: Turn; dispatched: boolean; outstanding: boolean; ordinal: number }
+
+/** False once this jarvis-keys refused to stream, until the Brain restarts: an older one takes whole answers only. */
+let streams = true;
+
+/** When a call that jarvis-keys had no room for is sent again, for the limits that pass by themselves. It didn't run, so sending it again is always safe. */
+const FULL: Record<string, (retryAfter: number) => number> = {
+  too_many_in_flight: () => 400,
+  service_busy: (retryAfter) => retryAfter * 1000,
+  rate_limited: (retryAfter) => retryAfter * 1000,
+};
+/** How long a call may take once it is sent, unless its client says. Waiting for a place doesn't count. */
+const CALL_MS = 10 * 60_000;
+/** A call that waits longer than this for a place says so. */
+const WAIT_SAID_MS = 1_000;
+/** The SDK's own limit would count the wait too, so it is set to the longest a timer takes. */
+const NO_LIMIT_MS = 2 ** 31 - 1;
+
+/** Waits, or stops as soon as `signal` does. */
+const pause = (ms: number, signal?: AbortSignal | null) => new Promise<void>((resolve, reject) => {
+  const stop = () => { clearTimeout(timer); reject(signal!.reason); };
+  const timer = setTimeout(() => { signal?.removeEventListener("abort", stop); resolve(); }, ms);
+  if (signal?.aborted) stop();
+  else signal?.addEventListener("abort", stop, { once: true });
+});
+
+/** Reads a streamed answer to its end, telling `words` the whole message so far each time it grows, and returns it as if it had come whole. */
+async function whole(reply: Response, words: (text: string) => void): Promise<Response> {
+  const reader = reply.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let left = "", said = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    left += value ?? "";
+    const events = left.split(/\r?\n\r?\n/);
+    left = done ? "" : events.pop()!;
+    const before = said;
+    for (const event of events) {
+      const data = event.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("");
+      if (!data || data === "[DONE]") continue;
+      const { type, delta, item, response } = JSON.parse(data) as { type: string; delta?: string; item?: { type?: string }; response?: unknown };
+      if (type === "response.output_text.delta") said += delta ?? "";
+      else if (type === "response.output_item.added" && item?.type === "message") said = "";
+      else if (/^response\.(completed|incomplete|failed)$/.test(type)) {
+        if (said !== before) words(said);
+        void reader.cancel().catch(() => {});
+        return Response.json(response, { headers: reply.headers.has("x-request-id") ? { "x-request-id": reply.headers.get("x-request-id")! } : {} });
+      }
+    }
+    if (said !== before) words(said);
+    if (done) throw new TypeError("The answer was cut off.");
+  }
+}
+
 /**
  * An OpenAI client whose every call goes through jarvis-keys, billed to `install` (a Mac's install token) or the
  * brain's own. Its calls run on `tier` (or the model and tier the budget picks), unless a call asks for another tier.
+ * `words` hears each answer's text as it is written; the call itself still returns the whole answer.
+ *
+ * A call jarvis-keys has no room for waits in `line`, in the order of its `rank`, for as long as it takes or until it is
+ * stopped. `dispatch` is called just before each time the call is sent, `again` after the first, and throwing keeps it
+ * from being sent. `queued` hears each time it goes in line and leaves it, `waiting` only when that takes long enough to
+ * tell him, and `ms` limits the call itself, not the wait. A waiting call holds none of the budget: each time its turn
+ * comes the budget is asked again, and says what the call runs on.
  */
-export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { retry?: boolean; family?: string; dispatch?: () => void; settled?: () => void }): OpenAI {
+export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { line?: ModelLine; rank?: Rank; ms?: number; waiting?: (on: boolean) => void; queued?: (on: boolean) => void; retry?: boolean; family?: string; dispatch?: (again: boolean) => void; settled?: () => void; words?: (text: string) => void }): OpenAI {
   const send = keysFetch(env);
+  const line = options?.line ?? new ModelLine();
   let cacheCalls = 0;
   const shaped: typeof fetch = async (input, init) => {
+    const queued: Queued = { turn: line.turn(options?.rank ?? RANK.asked), dispatched: false, outstanding: false, ordinal: 0 };
+    for (;;) {
+      const reply = await once(queued, input, init);
+      if (reply) return reply;
+    }
+  };
+  /** Sends the call when its turn comes. No reply means it goes back in line. */
+  const once = async (queued: Queued, input: Parameters<typeof fetch>[0], init: Parameters<typeof fetch>[1]): Promise<Response | undefined> => {
     let body = init?.body;
     let model = "";
     let hold = HOLD_FLOOR_CENTS;
@@ -227,9 +299,28 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
       parsed.max_output_tokens = Math.min(Number(parsed.max_output_tokens) || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS);
       hold = holdCents(parsed);
     }
+    const enter = async (): Promise<Leave> => {
+      let said = false;
+      options?.queued?.(true);
+      const timer = setTimeout(() => { said = true; options?.waiting?.(true); }, WAIT_SAID_MS);
+      try {
+        return await line.enter(queued.turn, init?.signal);
+      } finally {
+        clearTimeout(timer);
+        if (said) options?.waiting?.(false);
+        options?.queued?.(false);
+      }
+    };
+    /** The call is over without running: what a run waits to hear, once it was told the call was sent. */
+    const over = () => { if (queued.dispatched && !queued.outstanding) options?.settled?.(); };
+    const leave = await enter().catch((error) => { over(); throw error; });
     const checkedAt = Date.now();
-    const admitted = await budget?.check(hold);
-    if (admitted && "refused" in admitted) return refusal(admitted.refused);
+    const admitted = await Promise.resolve(budget?.check(hold)).catch((error) => { leave(0); over(); throw error; });
+    if (admitted && "refused" in admitted) {
+      leave(0);
+      over();
+      return refusal(admitted.refused);
+    }
     if (admitted) hold = admitted.held;
     const heldAt = admitted?.heldAt ?? checkedAt;
     const light = admitted?.model;
@@ -239,33 +330,54 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
       const chosen = light ? undefined : admitted ? admitted.tier : tier;
       if (chosen && (asked === undefined || asked === chosen)) {
         parsed.service_tier = chosen;
-        if (stats) stats.tiered++;
+        if (stats && !queued.dispatched) stats.tiered++;
       } else parsed.service_tier = "default";
       if (cache?.arm && cache.family === "agent" && model === GUIDE_AB_MODEL && markGuide(parsed, cache.arm)) trial = cache.arm;
     }
     const observed = cache && parsed && cacheModel.test(model) ? cache : undefined;
-    const ordinal = observed ? ++cacheCalls : 0;
+    if (observed) queued.ordinal ||= ++cacheCalls;
     const before = Date.now();
     let baseline = observed?.prior(before);
     let comparisonRejected = false;
     if (parsed) {
+      if (options?.words && streams) parsed.stream = true;
       if (baseline) parsed.prompt_cache_options = { ...cacheOptions(parsed), comparison_response_id: baseline.id };
       body = JSON.stringify(parsed);
     }
     const started = Date.now();
-    if (stats) {
+    if (stats && !queued.dispatched) {
       stats.calls++;
       if (options?.family) (stats.families ??= {})[options.family] = (stats.families[options.family] ?? 0) + 1;
     }
     let cost = 0;
     let premium = 0;
-    let outstanding = false;
+    let again = false;
+    const call = new AbortController();
+    const stop = () => call.abort(init!.signal!.reason);
+    init?.signal?.addEventListener("abort", stop, { once: true });
+    let late: ReturnType<typeof setTimeout> | undefined;
     try {
       for (let attempt = 0; ;) {
-        const request = new Request(input as RequestInfo, { ...init, body });
-        options?.dispatch?.();
-        outstanding = !!options?.dispatch;
-        const reply = await send(request);
+        init?.signal?.throwIfAborted();
+        clearTimeout(late);
+        late = setTimeout(() => call.abort(new DOMException("The model call timed out.", "TimeoutError")), options?.ms ?? CALL_MS);
+        const request = new Request(input as RequestInfo, { ...init, body, signal: call.signal });
+        options?.dispatch?.(queued.dispatched);
+        queued.dispatched = true;
+        queued.outstanding = !!options?.settled;
+        let reply = await send(request);
+        if (reply.ok) line.learn(reply.headers);
+        if (parsed?.stream && reply.status === 400) {
+          const refused = await reply.clone().json().catch(() => null) as { error?: { code?: string } } | null;
+          if (refused?.error?.code === "field_not_allowed") {
+            streams = false;
+            delete parsed.stream;
+            body = JSON.stringify(parsed);
+            await reply.body?.cancel();
+            continue;
+          }
+        }
+        if (options?.words && reply.ok && reply.headers.get("content-type")?.startsWith("text/event-stream")) reply = await whole(reply, options.words);
         if (baseline && parsed && reply.status === 400) {
           const refused = await reply.clone().json().catch(() => null) as { error?: { code?: string } } | null;
           if (refused?.error?.code === "comparison_not_owned") {
@@ -281,6 +393,16 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
           }
         }
         const wait = Number(reply.headers.get("retry-after")) || 2;
+        const refused = reply.status === 429 || reply.status === 503
+          ? (await reply.clone().json().catch(() => null) as { error?: { code?: string } } | null)?.error?.code : undefined;
+        if (refused && Object.hasOwn(FULL, refused)) {
+          queued.outstanding = false;
+          again = true;
+          await reply.body?.cancel();
+          line.learn(reply.headers, true);
+          leave(FULL[refused](wait));
+          return undefined;
+        }
         if (options?.retry === false || attempt >= 2 || (reply.status !== 429 && reply.status !== 503) || wait > 10) {
           const ms = Date.now() - started;
           if (stats) {
@@ -294,16 +416,16 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
             cost = replyCents(model, json);
             premium = json?.service_tier && json.service_tier !== "default" ? cost - replyCents(model, { ...json, service_tier: "default" }) : 0;
           }
-          if (outstanding) {
+          if (queued.outstanding) {
             const usage = (json as { usage?: { input_tokens?: number; output_tokens?: number } } | null)?.usage;
             if ((reply.status >= 400 && reply.status < 500 && reply.status !== 408)
-                || (Number.isFinite(usage?.input_tokens) && Number.isFinite(usage?.output_tokens))) outstanding = false;
+                || (Number.isFinite(usage?.input_tokens) && Number.isFinite(usage?.output_tokens))) queued.outstanding = false;
           }
           if (stats && json) stats.usage.push({ ...callTokens(json), ms, ...(json.service_tier && json.service_tier !== "default" ? { tier: json.service_tier } : {}) });
           if (observed && json) {
             observed.remember(json, Date.now());
             console.log(JSON.stringify({
-              event: "prompt_cache_call", family: observed.family, ordinal, trial, requested_model: modelLabel(model), served_model: modelLabel(json.model),
+              event: "prompt_cache_call", family: observed.family, ordinal: queued.ordinal, trial, requested_model: modelLabel(model), served_model: modelLabel(json.model),
               requested_tier: tierLabel(parsed?.service_tier) ?? "default", served_tier: tierLabel(json.service_tier), ms,
               ...callTokens(json), cents: replyCents(model, json),
               ...(baseline ? { comparison_age_ms: Math.max(0, before - baseline.at) } : {}),
@@ -316,18 +438,22 @@ export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats
           await reply.body?.cancel();
           return refusal(stopped);
         }
-        await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+        clearTimeout(late);
+        await pause(wait * 1000, init?.signal);
         attempt++;
       }
     } finally {
-      if (!outstanding) {
+      clearTimeout(late);
+      init?.signal?.removeEventListener("abort", stop);
+      leave();
+      if (again || !queued.outstanding) {
         const charged = budget?.charge(cost, hold, heldAt, premium);
-        if (options?.settled) {
+        if (options?.settled && !again) {
           await charged;
           options.settled();
         }
       }
     }
   };
-  return new OpenAI({ apiKey: install, baseURL: `${env.KEYS_URL}/v1`, fetch: shaped, maxRetries: 0 });
+  return new OpenAI({ apiKey: install, baseURL: `${env.KEYS_URL}/v1`, fetch: shaped, maxRetries: 0, timeout: NO_LIMIT_MS });
 }

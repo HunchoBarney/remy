@@ -44,6 +44,12 @@ public actor CodeSessions {
     private var forgetting: Set<String> = []
     /// Threads whose copy is being verified and presented in the terminal: not forgotten or resumed meanwhile.
     private var opening: Set<String> = []
+    /// The sign-in page is open in the browser, from this Code surface.
+    private var signingIn = false
+    private let signedInSink: AsyncStream<Void>.Continuation
+    /// Yields when a sign-in started here connects.
+    public nonisolated let signedIn: AsyncStream<Void>
+    private let log: CodeLog
     private let confirm: Confirm
     private let pick: PickFolder
     private let changes: AsyncStream<CodeSnapshot>.Continuation
@@ -118,7 +124,7 @@ public actor CodeSessions {
         signOut: @escaping @Sendable () async throws -> HelperAuth = { throw CodeError.unavailable },
         open: @escaping @Sendable (URL) async -> Void = { _ in },
         auth: AsyncStream<HelperAuth>? = nil, codexAccount: String? = nil,
-        wake: (@Sendable () async -> HelperAuth?)? = nil
+        wake: (@Sendable () async -> HelperAuth?)? = nil, log: @escaping CodeLog = systemCodeLog
     ) throws {
         let store = try SessionStore(directory: directory, account: account)
         self.store = store
@@ -137,6 +143,8 @@ public actor CodeSessions {
         startsOnDemand = wake != nil
         self.pick = pick
         self.confirm = confirm
+        self.log = log
+        (signedIn, signedInSink) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         (updates, changes) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         let modes: [Permission] = editingEnabled ? [.ask, .edit] : [.ask]
         snapshot = CodeSnapshot(
@@ -157,9 +165,14 @@ public actor CodeSessions {
     private func follow(_ auth: HelperAuth) {
         let account = auth.state == .connected ? auth.account : nil
         guard !closed, snapshot.codex != auth.engine || snapshot.codexAccount != account else { return }
+        if snapshot.codex != auth.engine { log(.signIn(auth.state)) }
         snapshot.codex = auth.engine
         snapshot.codexAccount = account
         publish()
+        if auth.state == .connected, signingIn {
+            signingIn = false
+            signedInSink.yield()
+        }
     }
 
     private func publish() {
@@ -171,10 +184,23 @@ public actor CodeSessions {
 
     @discardableResult
     public func perform(_ request: CodeRequest) async throws -> CodeSnapshot {
+        do { return try await run(request) } catch {
+            log(.refused(command: request.command.name, reason: CodeEvent.reason(error)))
+            throw error
+        }
+    }
+
+    /// Why a folder or a copy was refused, or that a stop or close interrupted the check.
+    private static func folderError(_ error: Error) -> Error {
+        if error is CancellationError { return CodeError.cancelled }
+        return error is FolderRefusal ? error : CodeError.folder
+    }
+
+    private func run(_ request: CodeRequest) async throws -> CodeSnapshot {
         guard !closed else { throw CodeError.unavailable }
         if kept {
             switch request.command {
-            case .refresh, .stop: break
+            case .refresh, .stop, .stopAll: break
             default: throw CodeError.unavailable
             }
         }
@@ -200,6 +226,9 @@ public actor CodeSessions {
             guard turns[id]?.id == request.turnId, request.turnId != nil else { throw CodeError.stale }
             guard await stop(id) else { throw CodeError.unconfirmed }
             return snapshot
+        case .stopAll:
+            guard await stopAll() else { throw CodeError.unconfirmed }
+            return snapshot
         case .answer(let id, let approvalId, let allow):
             try await answer(id, turnId: request.turnId, approvalId: approvalId, allow: allow)
             return snapshot
@@ -215,7 +244,7 @@ public actor CodeSessions {
             defer { inspecting = nil }
             let folder: ProjectFolder
             do { folder = try await inspection.value }
-            catch { throw CodeError.folder }
+            catch { throw Self.folderError(error) }
             guard !closed, !inspection.isCancelled else { throw CodeError.cancelled }
             try store.add(folder)
             snapshot.folders = store.folders
@@ -231,7 +260,7 @@ public actor CodeSessions {
                 guard await confirm("Allow edits and local commands in working copies of \(project.folder.root.path)?"),
                       !closed, request.revision == snapshot.revision else { throw CodeError.cancelled }
             }
-            do { try project.folder.verify() } catch { throw CodeError.folder }
+            do { try project.folder.verify() } catch { throw Self.folderError(error) }
             try store.setMode(mode, for: id)
             if let i = snapshot.folders.firstIndex(where: { $0.id == id }) { snapshot.folders[i].mode = mode }
         case .send(let folder, let id, let text, let context):
@@ -247,7 +276,7 @@ public actor CodeSessions {
             defer { reviews[id] = nil }
             let patch: String
             do { patch = try await review.value }
-            catch { throw CodeError.folder }
+            catch { throw Self.folderError(error) }
             guard !closed, !review.isCancelled, let i = position(id), !snapshot.threads[i].status.active,
                   snapshot.threads[i].turnId == session.turnId else { throw CodeError.stale }
             snapshot.threads[i].diff = patch
@@ -278,8 +307,16 @@ public actor CodeSessions {
             authChanging = true
             defer { authChanging = false }
             let page: URL
-            do { page = try await signIn() } catch { throw CodeError.unavailable }
+            do { page = try await signIn() } catch {
+                // He finished in the browser before pressing Connect again, so there is no page to open.
+                if snapshot.codex != .signedOut || error as? HelperError == HelperError(code: "stale") { return snapshot }
+                log(.signInFailed(reason: CodeEvent.reason(error)))
+                throw CodeError.unavailable
+            }
             guard !closed else { throw CodeError.stale }
+            guard snapshot.codex == .signedOut else { return snapshot }
+            signingIn = true
+            log(.signInOpened)
             await open(page)
             return snapshot
         case .disconnect:
@@ -405,7 +442,9 @@ public actor CodeSessions {
                 guard !closed, turns[sessionId]?.id == turnId, let index = position(sessionId),
                       snapshot.threads[index].status != .stopping else { return }
                 handle(.finished(.failed), for: sessionId)
-                snapshot.threads[index].error = (error as? CodeError ?? .folder).localizedDescription
+                let reason = error is CodeError ? error : Self.folderError(error)
+                log(.refused(command: "send", reason: CodeEvent.reason(reason)))
+                snapshot.threads[index].error = reason.localizedDescription
                 publish()
             }
         }
@@ -426,6 +465,7 @@ public actor CodeSessions {
             session?.providerId = key
             save = true
         case .finished(let outcome):
+            log(.taskEnded(outcome))
             if outcome == .authenticationRequired { snapshot.codex = .signedOut }
             if outcome == .limitReached { snapshot.codex = .limit }
             if outcome == .unsupported { snapshot.codex = .unavailable }
@@ -533,6 +573,7 @@ public actor CodeSessions {
             return false
         }
         changes.finish()
+        signedInSink.finish()
         return true
     }
 }
