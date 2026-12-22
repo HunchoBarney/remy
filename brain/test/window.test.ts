@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import { mock, test, type TestContext } from "node:test";
 import { REMY_MAC } from "../src/agent.ts";
-import { ComposioApps } from "../src/apps.ts";
+import { ComposioApps, connectionKey } from "../src/apps.ts";
 import type { OutlookGrantRequest } from "../src/outlook-grants.ts";
 import { holdCents, keysClient, limitReply, type ModelStats, replyCents } from "../src/keys.ts";
 import { ModelLine } from "../src/line.ts";
@@ -4285,7 +4285,7 @@ test("Home connections: scoped browser returns distinguish verified, failed and 
 });
 
 test("Home connections: Add another account never leaves a second copy of an address, and says so or that it failed", async (t) => {
-  const { say, sent, instance, stored } = home({ COMPOSIO_API_KEY: "fixture", BRAIN_URL: "https://brain.test" });
+  const { say, sent, instance, stored } = home({ COMPOSIO_API_KEY: "fixture", BRAIN_URL: "https://brain.test", CORE: "on" });
   stored.set("appsKey", "fixture-key");
   stored.set("homeName", "owner");
   let rows = [connectionFixture("ca_had")];
@@ -4315,10 +4315,13 @@ test("Home connections: Add another account never leaves a second copy of an add
     return { page: await reply.text(), notice: sent.find((frame: any) => frame.signin)?.signin };
   };
 
+  const forgot: number[] = [];
+  (instance as any).homeMailDesk = async () => ({ forget: async () => { forgot.push(deleted.length); } });
   const repeat = await signIn("ca_again", { address: "Same@example.test" });
   assert.deepEqual(deleted, ["ca_again"]);
+  assert.equal(forgot.at(-1), 1, "Mail forgets its routes once the new account is gone");
   assert.match(repeat.page, /already connected/i);
-  assert.deepEqual(repeat.notice, { slug: "gmail", result: "repeat", account: "Same@example.test" });
+  assert.deepEqual(repeat.notice, { slug: "gmail", result: "repeat", account: "Same@example.test", key: await connectionKey("gmail", "ca_again") });
 
   for (const [id, options] of [["ca_other", { address: "other@example.test" }], ["ca_reconnect", { add: false }], ["ca_fresh", { had: "EXPIRED" }]] as const) {
     const kept = await signIn(id, options);
@@ -4329,7 +4332,38 @@ test("Home connections: Add another account never leaves a second copy of an add
   const failed = await signIn("ca_denied", { status: "failed" });
   assert.deepEqual(deleted, []);
   assert.match(failed.page, /sign-in failed/i);
-  assert.deepEqual(failed.notice, { slug: "gmail", result: "failed" });
+  assert.deepEqual(failed.notice, { slug: "gmail", result: "failed", key: await connectionKey("gmail", "ca_denied") });
+
+  const start = async (id: string, address: string) => {
+    next = { id, address, had: "ACTIVE" };
+    await say({ type: "apps.connect", id: "link-" + id, slug: "gmail", add: true });
+    rows.push({ ...connectionFixture(id), state: { val: { displayName: address } } });
+  };
+  const back = async (id: string) => (await worker.fetch(new Request(`https://brain.test/v1/apps/connected?home=owner&key=fixture-key&app=gmail&status=success&connected_account_id=${id}`),
+    { HOME: { idFromName: () => "owner", get: () => instance } } as never)).text();
+  for (const [address, ids, gone] of [["new@example.test", ["ca_a", "ca_b"], 1], ["same@example.test", ["ca_c", "ca_d"], 2]] as const) {
+    rows = [connectionFixture("ca_had")];
+    rows[0].state = { val: { displayName: "same@example.test" } };
+    deleted.length = 0;
+    for (const id of ids) await start(id, address);
+    await Promise.all(ids.map(back));
+    assert.equal(deleted.length, gone, "two adds at once of " + address);
+    assert.equal(rows.length, 3 - gone);
+  }
+
+  rows = [rows[0]];
+  deleted.length = 0;
+  await start("ca_e", "same@example.test");
+  const [, replayed] = await Promise.all([back("ca_e"), back("ca_e")]);
+  assert.deepEqual(deleted, ["ca_e"]);
+  assert.doesNotMatch(replayed, /verified/i);
+
+  (instance as any).env.CORE = "off";
+  for (const [id, options] of [["ca_off", { address: "same@example.test" }], ["ca_off_denied", { status: "failed" }]] as const) {
+    const off = await signIn(id, options);
+    assert.deepEqual(deleted, [], id);
+    assert.equal(off.notice, undefined, "today's app hears no more than before: " + id);
+  }
 });
 
 test("Home disconnect logs neither client text nor provider errors while reloading apps", async (t) => {

@@ -162,6 +162,20 @@ describe("from sign-in to first read", () => {
     expect(toast.getToasts()).toContainEqual(expect.objectContaining({ title: said }))
   })
 
+  it("keeps a sign-in of its own going when another one ends", () => {
+    const { client, push, list, last } = harness()
+    push({ type: "features", types: ["core.v1"] })
+    list([{ ...gmail, accounts: [personal] }])
+    act(() => client.connectApp("gmail", true))
+    push({ type: "apps", apps: [{ ...gmail, accounts: [personal] }], signin: { slug: "gmail", result: "failed", key: "another" } })
+    expect(client.state.connectingApps.gmail?.phase).toBe("opening")
+    push({ type: "apps.connect", id: last("apps.connect").id, url: "https://example.test/connect", connection_key: work.key })
+    push({ type: "apps", apps: [{ ...gmail, accounts: [personal] }], signin: { slug: "gmail", result: "failed", key: "another" } })
+    expect(client.state.connectingApps.gmail?.phase).toBe("browser")
+    push({ type: "apps", apps: [{ ...gmail, accounts: [personal] }], signin: { slug: "gmail", result: "failed", key: work.key } })
+    expect(client.state.connectingApps.gmail).toBeUndefined()
+  })
+
   it("offers no other account in today's app, and says nothing when a sign-in there fails", () => {
     const { client, push, list, last } = harness(<AppBrowser open onOpenChange={() => {}} />)
     const said = toast.getToasts().length

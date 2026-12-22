@@ -766,14 +766,14 @@ const CONNECT_SCAN_EXPIRY = 10 * 60_000;
 type GoogleConnectSource = Exclude<ConnectScanSource, "outlook">;
 type ConnectCallback = { attempt: string; account: string | null; status: string | null };
 type ConnectResult = "verified" | "failed" | "repeat" | undefined;
-type SignIn = { slug: string; result: "failed" | "repeat"; account?: string };
+type SignIn = { slug: string; result: "failed" | "repeat"; account?: string; key?: string };
 type ConnectBinding = { account: string; started: number; node: string; conn: string };
 type ConnectAttempt = ConnectBinding & { nonce: string };
 type ConnectOwner = ConnectBinding & { generation: string; connection_key?: string };
 const googleConnectSource = (app: string | undefined): app is GoogleConnectSource => app === "gmail" || app === "googlecalendar";
 const connectPending = (source: GoogleConnectSource) => "connectPending:" + source;
-/** The account an "Add another account" sign-in is for. */
-const connectAdd = (source: GoogleConnectSource) => "connectAdd:" + source;
+/** Marks an account an "Add another account" sign-in made. One key each: several can be on their way at once. */
+const connectAdd = (source: GoogleConnectSource, account: string) => `connectAdd:${source}:${account}`;
 const connectOwner = (source: GoogleConnectSource) => "connectOwner:" + source;
 const OUTLOOK_CONNECT_EXPIRY = 10 * 60_000;
 const OUTLOOK_ENROLLED = "outlookMailNamespaceTouched";
@@ -1832,6 +1832,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (gone) this.ctx.waitUntil(gone.catch((error) => console.error(JSON.stringify({ event: "github_mac_gone_failed", error: error instanceof Error ? error.name : "error" }))));
   }
 
+  /** Repeat sign-ins are settled one at a time, so two of an address never delete each other and a replay waits its turn. */
+  private repeats: Promise<unknown> = Promise.resolve();
+
   /** A sign-in finished in the browser: push the fresh app list to the Home window. */
   async appsConnected(key: string, app?: string, callback?: ConnectCallback): Promise<ConnectResult> {
     const began = Date.now();
@@ -1839,9 +1842,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (this.wiped || !key || key !== (await this.ctx.storage.get<string>("appsKey"))) return;
     if (app === undefined || app === "gmail") await (await this.homeMailDesk())?.forget();
     if (app && googleConnectSource(app) && callback) {
-      const repeat = await this.repeatedAccount(app, callback);
+      const settled = this.repeats.then(() => this.repeatedAccount(app, callback));
+      this.repeats = settled.catch(() => {});
+      const repeat = await settled;
       if (repeat) return "repeat";
-      if (callback.status === "failed") await this.pushApps(await this.ctx.storage.get<string>("homeName"), { slug: app, result: "failed" }).catch(() => {});
+      if (callback.status === "failed" && this.coreOn) {
+        const key = callback.account ? await connectionKey(app, callback.account) : undefined;
+        await this.pushApps(await this.ctx.storage.get<string>("homeName"), { slug: app, result: "failed", key }).catch(() => {});
+      }
     }
     if (callback?.attempt) {
       if (app === "outlook" && this.outlookMailEnabled()) return this.outlookConnected(callback);
@@ -1884,14 +1892,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** Whether this callback added an account already connected. If so it is gone again, and every window is told. */
   private async repeatedAccount(source: GoogleConnectSource, callback: ConnectCallback): Promise<boolean> {
-    if (!callback.account || callback.account !== await this.ctx.storage.get<string>(connectAdd(source))) return false;
-    await this.ctx.storage.delete(connectAdd(source));
+    if (!callback.account || !await this.ctx.storage.delete(connectAdd(source, callback.account))) return false;
     if (callback.status !== "success") return false;
     const home = await this.ctx.storage.get<string>("homeName");
     const account = await (await this.apps(home, false))?.dropRepeat(source, callback.account).catch(() => undefined);
     if (!account) return false;
     if ((await this.ctx.storage.get<ConnectAttempt>(connectPending(source)))?.account === callback.account) await this.ctx.storage.delete(connectPending(source));
-    await this.pushApps(home, { slug: source, result: "repeat", account }).catch(() => {});
+    if (source === "gmail") await (await this.homeMailDesk())?.forget();
+    await this.pushApps(home, { slug: source, result: "repeat", account, key: await connectionKey(source, callback.account) }).catch(() => {});
     return true;
   }
 
@@ -5072,8 +5080,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           }
           await this.ctx.storage.put(connectPending(slug), { ...attempt, account: connection.account } satisfies ConnectAttempt);
         }
-        if (message.add === true && googleConnectSource(slug) && !("refused" in connection) && connection.account) {
-          await this.ctx.storage.put(connectAdd(slug), connection.account);
+        if (message.add === true && this.coreOn && googleConnectSource(slug) && !("refused" in connection) && connection.account) {
+          await this.ctx.storage.put(connectAdd(slug, connection.account), true);
         }
         return send("refused" in connection
           ? { type: "apps.connect", id: message.id, error: connection.reason, ...(connection.name ? { name: connection.name } : {}) }

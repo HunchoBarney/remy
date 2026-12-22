@@ -627,9 +627,10 @@ export class RemyClient {
     this.send({ type: "apps.connect", slug, ...(add && { add }) }, "connect-" + slug)
   }
 
-  private signInEnded({ slug, result, account }: SignIn) {
+  private signInEnded({ slug, result, account, key }: SignIn) {
     if (!this.state.features.includes("core.v1")) return
-    this.attempt(slug)
+    // Another window's sign-in, or one he has since replaced, says nothing about the one waiting here.
+    if (!key || this.state.connectingApps[slug]?.key === key) this.attempt(slug)
     toast(result === "repeat" ? `${account} is already connected. Nothing changed.` : `Couldn’t sign in to ${slug === "gmail" ? "Gmail" : "Google Calendar"}. Nothing changed.`)
   }
 

@@ -16,7 +16,7 @@ export interface TurnAction { tool?: string; app?: string; summary: string; devi
 export interface Source { url: string; site?: string; checked_at?: number }
 export interface Turn { id: string; conversation: string; at: number; who: "you" | "remy"; via?: Via; text: string; /** The same answer with its bold, links and headings, when `text` had to leave them out. */ markdown?: string; actions?: TurnAction[]; sources?: Source[]; /** The turn whose question went unanswered, when he can ask it again as it was. */ again?: string }
 /** A browser sign-in that added nothing: it failed, or `account` was already connected. */
-export type SignIn = { slug: string; result: "failed" | "repeat"; account?: string }
+export type SignIn = { slug: string; result: "failed" | "repeat"; account?: string; key?: string }
 export type ConnectError = "no_managed_auth" | "no_auth" | "unknown" | "ambiguous" | "unavailable"
 export type AppStatus = "connected" | "needs_auth" | "error"
 export interface ConnectionAccount { key: string; account?: string; status: AppStatus; stopped_at?: number; /** A removal was sent but its result is unknown; Remy isn't reading this account until it is settled. */ removal?: "unconfirmed" }
