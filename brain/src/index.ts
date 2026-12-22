@@ -1599,6 +1599,10 @@ export class Home extends DurableObject<Env> {
         },
         wake: () => { this.ctx.waitUntil(this.schedule()); },
         timeZone: () => this.ctx.storage.get<string>("timeZone"),
+        judged: async (account) => {
+          const mailbox = `gmail:${await sha256(account)}:`;
+          return (id) => this.env.MAIL_JUDGE === "on" ? this.mailJudge.get(mailbox + id) : undefined;
+        },
       }) };
     }
     return this.mailDesk.desk;

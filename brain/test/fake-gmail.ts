@@ -52,6 +52,9 @@ export class FakeMailbox {
 
   private matches(one: FakeMessage, query: string): boolean {
     return query.split(/\s+/).filter(Boolean).every((term) => {
+      if (term.startsWith("-")) return !this.matches(one, term.slice(1));
+      const days = /^newer_than:(\d+)d$/.exec(term);
+      if (days) return one.at >= Date.now() - Number(days[1]) * 86_400_000;
       const [, field, value] = /^(from|to|subject|in|is):(.+)$/.exec(term) ?? [];
       if (field === "from") return one.from.toLowerCase().includes(value.toLowerCase());
       if (field === "to") return (one.to ?? "").toLowerCase().includes(value.toLowerCase());
