@@ -6,7 +6,13 @@ import { Git, GitError, absolute, real, zeroSplit } from "./git.ts";
 import type { Setup, SavedSetup } from "./setup.ts";
 import { suggestSetup } from "./setup.ts";
 
-export interface Remote {
+export interface Remote extends RemoteAddress {
+  /** Where to push, and whether that takes a GitHub token. Neither leaves the helper. */
+  readonly pushUrl: string;
+  readonly usesToken: boolean;
+}
+
+export interface RemoteAddress {
   readonly name: string;
   readonly host: string;
   readonly owner: string;
@@ -22,7 +28,7 @@ export interface ProjectInfo {
   readonly branch?: string;
   readonly head: string;
   readonly defaultBranch?: string;
-  readonly remote?: Remote;
+  readonly remote?: RemoteAddress;
   readonly linkedWorktree: boolean;
   readonly dirty: { readonly staged: number; readonly unstaged: number; readonly untracked: number };
   readonly submodules: number;
@@ -43,16 +49,38 @@ export const refuse = (reason: string, detail: string, extra: Record<string, unk
 /** One id per repository, whichever of its worktrees was chosen: its shared Git folder. */
 export const projectIdOf = (commonDir: string) => `repo-${createHash("sha256").update(commonDir).digest("hex").slice(0, 32)}`;
 
-const HOOKS = ["pre-commit", "prepare-commit-msg", "commit-msg", "post-checkout", "post-commit", "pre-push"];
+export const HOOKS = ["pre-commit", "prepare-commit-msg", "commit-msg", "post-checkout", "post-commit", "pre-push"];
 
-export const parseRemote = (name: string, url: string): Remote | undefined => {
-  const match =
-    /^(?:https?|ssh|git):\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+?)\/([^/]+?)(?:\.git)?\/?$/.exec(url) ??
-    /^(?:[^@/\s]+@)?([^/:\s]+):(?!\/\/)(.+?)\/([^/]+?)(?:\.git)?\/?$/.exec(url);
+const LOOPBACK = /^(?:127\.0\.0\.1|localhost)(?::\d+)?$/;
+
+/** Reads a remote's address without any password in it. Undefined when it names no owner and repository. */
+export const parseRemote = (name: string, url: string): RemoteAddress | undefined => {
+  const web = /^(https?):\/\/(?:[^@/]+@)?([^/]+)\/(.+?)\/([^/]+?)(?:\.git)?\/?$/.exec(url);
+  const ssh =
+    /^(ssh|git):\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+?)\/([^/]+?)(?:\.git)?\/?$/.exec(url) ??
+    /^()(?:[^@/\s]+@)?([^/:\s]+):(?!\/\/)\/?(.+?)\/([^/]+?)(?:\.git)?\/?$/.exec(url);
+  const match = web ?? ssh;
   if (!match) return undefined;
-  // A URL can carry a password; only the plain address leaves here.
-  const [, host, owner, repo] = match as unknown as [string, string, string, string];
-  return { name, host: host.toLowerCase(), owner: owner.replace(/^\/+/, ""), repo, url: `https://${host.toLowerCase()}/${owner.replace(/^\/+/, "")}/${repo}` };
+  const [, scheme, named, owner, repo] = match as unknown as [string, string, string, string, string];
+  // People with two accounts name an SSH host like github.com-work in their SSH settings.
+  const host = (ssh ? named.replace(/^github\.com[-_].*$/i, "github.com") : named).toLowerCase();
+  return { name, host, owner, repo, url: `${scheme === "http" && LOOPBACK.test(host) ? "http" : "https"}://${host}/${owner}/${repo}` };
+};
+
+/** The remote a task's branch goes to: `origin`, or the only other one. */
+export const pushRemote = async (git: Git, root: string): Promise<Remote | undefined> => {
+  const names = (await git.line(root, ["remote"])).split("\n").filter(Boolean);
+  const name = names.includes("origin") ? "origin" : names[0];
+  if (name === undefined) return undefined;
+  const url = await git.line(root, ["config", "--get", `remote.${name}.url`]);
+  if (/^(?:\/|\.\.?\/|file:\/\/)/.test(url)) {
+    return { name, host: "", owner: "", repo: basename(url), url, pushUrl: url.startsWith(".") ? absolute(root, url) : url, usesToken: false };
+  }
+  const address = parseRemote(name, url);
+  if (address && (address.host === "github.com" || address.host.endsWith(".ghe.com") || LOOPBACK.test(address.host))) {
+    return { ...address, pushUrl: `${address.url}.git`, usesToken: true };
+  }
+  return refuse("unsupportedHost", "Remy can only push to GitHub. Push this branch from Terminal.");
 };
 
 /** Repositories directly inside a folder that isn't one, so the app can offer them. */

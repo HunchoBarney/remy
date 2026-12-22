@@ -795,7 +795,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(listenItem)
         pauseItem.target = self
         menu.addItem(pauseItem)
-        let stop = NSMenuItem(title: "Stop what Remy is doing", action: #selector(stopRun), keyEquivalent: "")
+        let stop = NSMenuItem(title: "Stop what Remy is doing", action: #selector(stopEverything), keyEquivalent: "")
         stop.target = self
         menu.addItem(stop)
         menu.addItem(recalibrateItem)
@@ -999,7 +999,13 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task { await offerAlerts.refreshPermission() }
     }
 
-    @objc private func stopRun() {
+    /// Coding tasks too, which run on while Remy is paused.
+    @objc private func stopEverything() {
+        stopRun()
+        Task { await home.window.stopCode() }
+    }
+
+    private func stopRun() {
         localSpeech.stop()
         guard !paused else { return }
         messages.stop()
@@ -1247,7 +1253,7 @@ extension RemyApp: NSMenuItemValidation {
         case #selector(checkForUpdates): return updates.canCheckForUpdates
         case #selector(approveBuddyFromMenu(_:)), #selector(declineBuddyFromMenu(_:)), #selector(stopBuddyFromMenu(_:)):
             return !paused && !held && brain.connected && buddyConfirmation.current != nil
-        case #selector(stopRun): return !paused
+        case #selector(stopEverything): return !paused || home.window.codeHost.working
         default: break
         }
         return true

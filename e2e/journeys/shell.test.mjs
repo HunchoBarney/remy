@@ -56,6 +56,21 @@ test("apps whose items are on screen say they were checked", async () => {
   assert.doesNotMatch(await me.text(), /Not checked/)
 })
 
+test("an event about to start keeps its guests inside its card", async () => {
+  await stop()
+  rig = await startRig({ connected: ["googlecalendar"] })
+  const review = rig.services.world.events.find(({ summary }) => summary === "Design review")
+  review.start = Date.now() + 12 * 60_000
+  review.end = review.start + 3_600_000
+  me = await person(rig)
+  await me.sees(/Maya, Priya and 2 others/, 20_000)
+  assert.deepEqual(await me.page.evaluate(() => {
+    const card = document.querySelector(".day-next [data-press-row]")
+    const edge = card.getBoundingClientRect().right
+    return [...card.querySelectorAll("*")].filter((part) => part.getBoundingClientRect().right > edge).map((part) => part.textContent)
+  }), [])
+})
+
 for (const [how, brainVars] of [["as shipped", {}], ["with request receipts on", { REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" }]]) test("Stop ends a request at once, " + how, async () => {
   await stop()
   rig = await startRig({ connected: ["googlecalendar"], brainVars })

@@ -27,7 +27,7 @@ An error here may add `reason` (a stable word the app can phrase) and `detail` (
 
 `turn.start` takes more fields:
 
-- `workspace {projectId, base:String?, startFromOrigin:Bool?, includeUncommitted:Bool?}` starts a task in its own worktree and branch of the person's repository. `cwd` is then left out. `base` defaults to the checked-out commit. `includeUncommitted` copies staged, unstaged and untracked (not ignored) changes in; the person's own folder, index and stash are only read. What his own Git ignores stays behind too, and `uncommittedFiltered` refuses a change to a file that needs a program tasks don't run. The branch is `remy/<title>-<4 letters>`.
+- `workspace {projectId, base:String?, startFromOrigin:Bool?, includeUncommitted:Bool?}` starts a task in its own worktree and branch of the person's repository. `cwd` is then left out. `base` defaults to the checked-out commit. `startFromOrigin` first brings that one branch of the remote up to date (`origin/<base>`, or the default branch); when the remote can't be reached the task starts from the last fetched copy and `turn.setup` says so in `detail`. With `includeUncommitted` nothing is fetched. `includeUncommitted` copies staged, unstaged and untracked (not ignored) changes in; the person's own folder, index and stash are only read. What his own Git ignores stays behind too, and `uncommittedFiltered` refuses a change to a file that needs a program tasks don't run. The branch is `remy/<title>-<4 letters>`.
 - With `workspace` the reply is `{turnId, threadId}`.
 - A follow-up sends `threadId` without `cwd`; the helper knows its folder.
 - `title:String?`, `model:String?`, `effort:String?`, `commandId:String?`. An unknown model or effort replies `invalid`.
@@ -56,10 +56,10 @@ Requests:
 
 - `changes.status {threadId}` → `{branch, base, head, ahead:Int, pushed:Bool, uncommitted:Int, files:[{path, oldPath:String?, status:"added"|"modified"|"deleted"|"renamed", additions:Int?, deletions:Int?, binary:Bool}], more:Bool}`: everything the task changed since its base.
 - `changes.diff {threadId, path?, offset?}` → `{diff, next:Int?}`. A large diff comes in parts of at most 512 KiB, never refused.
-- `changes.commit {threadId, message, paths:[String]?, commandId}` → `{commit, files:Int, skippedHooks:[String]}`. The project's Git hooks are files the agent can edit, so they never run outside the sandbox.
-- `changes.push {threadId, commandId}` → `{branch, commit}`. Only the task's own branch, never forced.
+- `changes.commit {threadId, message, paths:[String]?, commandId}` → `{commit, files:Int, skippedHooks:[String]}`. Refusals: `noIdentity`, `nothingToCommit`, `conflicts`, `filtered` (a file needs a program tasks don't run). The project's Git hooks are files the agent can edit, so they never run outside the sandbox.
+- `changes.push {threadId, commandId}` → `{branch, commit}`. Only the task's own branch, never forced. Refusals: `noRemote`, `nothingToPush`, `diverged`, `unsupportedHost` (only GitHub, or a remote on this computer), `lfsPush` (the task changed Git LFS files), `workflowPermission`, `protectedBranch`, `secretFound`, `pushRefused`, `github` (`authRequired`) and `offline` (`unavailable`).
 - `workspace.remove {threadId, discard:Bool?}` → `{removed:Bool, branchDeleted:Bool, kept:{reason:"uncommitted"|"unmerged"|"running", detail}?}`. Without `discard`, anything not committed and reachable from another branch or a remote is kept. The branch is deleted only when its commits are reachable elsewhere, even with `discard`.
-- `workspace.restore {threadId}` → `{path, branch}` puts back a worktree whose folder is gone, from its branch.
+- `workspace.restore {threadId}` → `{path, branch, detail:String?}` puts back a worktree whose folder is gone, from its branch. Refusals: `folderInTheWay`, `branchInUse`, `branchGone`, `notFound`.
 
 - Event `changes.updated {threadId, files, additions, deletions}` after a turn, commit or restore, so a list can show each task's size without asking.
 

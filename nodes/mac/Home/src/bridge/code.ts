@@ -32,6 +32,7 @@ export type CodeCommand =
   | { type: "mode"; folderId: string; mode: Permission }
   | { type: "send"; folderId: string; threadId?: string; text: string; context?: string }
   | { type: "stop"; threadId: string }
+  | { type: "stopAll" }
   | { type: "answer"; threadId: string; approvalId: string; allow: boolean }
   | { type: "refresh" }
   | { type: "wake" }
@@ -167,7 +168,7 @@ export class LocalCode implements CodeClient {
     const thread = "threadId" in command ? threads.find(t => t.id === command.threadId) : undefined
     const turnId = thread?.turnId
     const canStop = command.type === "stop" && thread && turnId && ["starting", "running", "waiting", "stopping"].includes(thread.status)
-    if (command.type !== "refresh" && !canStop && this.state.offline) throw new Error("Refresh Code first.")
+    if (command.type !== "refresh" && command.type !== "stopAll" && !canStop && this.state.offline) throw new Error("Refresh Code first.")
     let timer: ReturnType<typeof setTimeout> | undefined
     let result: Awaited<ReturnType<Post>>
     try {

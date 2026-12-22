@@ -25,19 +25,22 @@ const INJECTED = `(() => {
     remy: { postMessage(message) { const body = JSON.parse(JSON.stringify(message)); queue = queue.then(() => post("remy", body)).catch(() => {}) } },
     remyNotes: { postMessage: (message) => post("notes", message) },
   }
-  if (__CODE__) handlers.remyCode = { postMessage: (message) => post("code", message).then((reply) => { if (reply.refused) throw new Error(reply.refused); return reply }) }
+  const remyCode = { postMessage: (message) => post("code", message).then((reply) => { if (reply.refused) throw new Error(reply.refused); return reply }) }
+  if (__CODE__) handlers.remyCode = remyCode
   window.webkit = { messageHandlers: handlers }
   const events = new EventSource("/native/events?page=" + page)
   const early = []
   const deliver = (message) => window.remy ? window.remy.receive(message) : early.push(message)
   events.addEventListener("remy", (event) => { while (window.remy && early.length) window.remy.receive(early.shift()); deliver(JSON.parse(event.data)) })
   events.addEventListener("code", (event) => window.dispatchEvent(new CustomEvent("remy:code", { detail: JSON.parse(event.data) })))
-  events.addEventListener("code-ready", () => window.dispatchEvent(new Event("remy:code-ready")))
+  events.addEventListener("code-ready", () => { handlers.remyCode = remyCode; window.dispatchEvent(new Event("remy:code-ready")) })
+  events.addEventListener("code-gone", () => { delete handlers.remyCode })
+  events.addEventListener("reload", () => location.reload())
 })()`
 
 export class Mac {
-  constructor({ core = false, dir, home, brain, keys, WebSocket, open = () => {}, code, local = {}, version = { version: "0.2.0", build: "14" }, timeZone = "America/Los_Angeles", port = 0, log = () => {} }) {
-    Object.assign(this, { core, dir, home, brainURL: brain, keysCall: keys, WebSocket, onOpen: open, codeFactory: code, version, timeZone, port, log })
+  constructor({ core = false, dir, home, brain, keys, WebSocket, open = () => {}, code, panel = {}, local = {}, version = { version: "0.2.0", build: "14" }, timeZone = "America/Los_Angeles", port = 0, log = () => {} }) {
+    Object.assign(this, { core, dir, home, brainURL: brain, keysCall: keys, WebSocket, onOpen: open, codeFactory: code, panel, version, timeZone, port, log })
     mkdirSync(dir, { recursive: true })
     this.file = join(dir, "mac.json")
     this.saved = existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : { hidden: [], permissions: {}, receipts: {}, local: { calendars: [], events: [], lists: [], tasks: [], ...local } }
@@ -104,15 +107,35 @@ export class Mac {
     this.port = this.server.address().port
     this.url = "http://127.0.0.1:" + this.port + "/index.html"
     await this.lookUpAccount()
-    if (this.codeFactory && this.codeAccount) await this.startCode()
+    await this.startCode()
     this.running = true
     this.loop = this.link()
     return this
   }
 
-  async startCode() {
-    this.code = await this.codeFactory({ dir: join(this.dir, "code"), account: this.codeAccount, onSnapshot: (snapshot) => this.emit("code", snapshot), log: this.log })
+  startCode() {
+    if (!this.codeFactory || !this.codeAccount) return
+    return this.codeStarting ??= this.openCode(this.codeAccount)
+  }
+
+  async openCode(account) {
+    this.code = await this.codeFactory({
+      dir: join(this.dir, "code"), account, onSnapshot: (snapshot) => this.emit("code", snapshot),
+      pickFolder: () => (typeof this.panel.folder === "function" ? this.panel.folder() : this.panel.folder) ?? null,
+      confirm: (detail) => { this.panel.asked?.push(detail); return typeof this.panel.allow === "function" ? this.panel.allow(detail) : this.panel.allow === true },
+      log: (entry) => this.log("code " + JSON.stringify(entry).slice(0, 400)),
+    })
+    if (this.codeSeen && this.codeSeen !== account) this.emit("reload", {})
+    this.codeSeen = account
     this.emit("code-ready", {})
+  }
+
+  async stopCode() {
+    await this.codeStarting
+    const code = this.code
+    this.code = this.codeStarting = undefined
+    this.emit("code-gone", {})
+    if (code) this.codeClosed = await code.close()
   }
 
   async stop() {
@@ -122,7 +145,7 @@ export class Mac {
     for (const page of this.pages.values()) page.end()
     this.server?.closeAllConnections()
     await new Promise((done) => this.server ? this.server.close(done) : done())
-    await this.code?.close()
+    await this.stopCode()
     await this.loop
   }
 
@@ -156,7 +179,7 @@ export class Mac {
       const id = url.searchParams.get("page")
       this.pages.set(id, response)
       request.on("close", () => this.pages.delete(id))
-      if (this.code) this.emit("code-ready", {})
+      if (this.code) response.write("event: code-ready\ndata: {}\n\n")
       return
     }
     if (url.pathname.startsWith("/native/")) {
@@ -170,7 +193,7 @@ export class Mac {
         this.pageFrames.push({ at: Date.now(), to: "mac", message })
         this.receive(message)
       } else if (channel === "notes") reply = this.notes(message)
-      else if (channel === "code") reply = this.code ? await this.code.perform(message) : { refused: "Unavailable" }
+      else if (channel === "code") reply = this.code ? await this.code.perform(message).catch(() => ({ refused: "Unavailable" })) : { refused: "Unavailable" }
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(reply))
       return
     }
@@ -178,7 +201,7 @@ export class Mac {
     if (!path.startsWith(this.home) || !existsSync(path) || !statSync(path).isFile()) return void response.writeHead(404).end()
     let bytes = readFileSync(path)
     if (url.pathname === "/index.html") {
-      const script = INJECTED.replace("__HOME_KEY__", JSON.stringify(this.saved.homeKey ?? null)).replace("__CODE__", String(Boolean(this.codeFactory)))
+      const script = INJECTED.replace("__HOME_KEY__", JSON.stringify(this.saved.homeKey ?? null)).replace("__CODE__", String(Boolean(this.code)))
       bytes = bytes.toString().replace("<head>", "<head><script>" + script + "</script>")
     }
     response.writeHead(200, { "content-type": TYPES[extname(path)] ?? "application/octet-stream", "cache-control": "no-store" }).end(bytes)
@@ -224,7 +247,7 @@ export class Mac {
     for (const { turns } of this.sessionChat) for (const turn of turns) this.send({ type: "turn", turn })
     for (const run of this.runs.values()) this.send({ ...run, type: "run" })
     this.agenda()
-    this.lookUpAccount().then(() => this.send({ type: "settings", settings: this.settings() }))
+    this.lookUpAccount().then(() => { this.startCode()?.catch((error) => this.log("code " + error.message)); this.send({ type: "settings", settings: this.settings() }) })
   }
 
   connection() { return this.connected ? { type: "connection", state: "online" } : { type: "connection", state: "connecting", ...(this.retryAt ? { retry_at: this.retryAt } : {}) } }
@@ -310,8 +333,9 @@ export class Mac {
   }
 
   async signOut(id, fail, ok) {
+    await this.stopCode()
     const reply = await this.brainCall("/v1/account/sign-out", { method: "POST", headers: await this.proof("sign_out") })
-    if (reply?.status !== 200) return fail("Couldn't sign out. Check your connection and try again.")
+    if (reply?.status !== 200) { this.startCode(); return fail("Couldn't sign out. Check your connection and try again.") }
     ok()
     const { key, local } = this.saved
     this.saved = { key, local, hidden: [], permissions: this.saved.permissions, receipts: {} }
