@@ -86,7 +86,7 @@ export class Mac {
 
   reset() {
     Object.assign(this, { connected: false, features: undefined, place: undefined, runs: new Map(), activity: [], confirms: new Map(), typed: new Map(), asked: new Map(), sessionChat: [],
-      sent: new Map(), receipts: new Map(), localOf: new Map(), reviewable: [], held: new Map(), epoch: randomUUID(), account: undefined, retryAt: undefined })
+      sent: new Map(), receipts: new Map(), localOf: new Map(), missing: new Map(), reviewable: [], held: new Map(), epoch: randomUUID(), account: undefined, retryAt: undefined })
   }
 
   async token() {
@@ -497,6 +497,7 @@ export class Mac {
   settle(id, text, state = "error") {
     if (!this.sent.delete(id)) return
     this.held.delete(id)
+    this.missing.delete(id)
     this.forget(id)
     if (this.asked.has(id)) this.asked.get(id).noHistory = true
     this.replied(id, text, state)
@@ -546,6 +547,18 @@ export class Mac {
     setTimeout(() => this.receipts.get(id) === receipt && receipt.lost && this.settle(id, this.uncertain(receipt)), 60_000).unref()
   }
 
+  miss(id) {
+    if (this.missing.has(id)) return
+    const missed = { stopping: false }
+    this.missing.set(id, missed)
+    setTimeout(() => this.missing.get(id) === missed && this.giveUp(id, missed), 60_000).unref()
+  }
+
+  giveUp(id, missed) {
+    this.settle(id, missed.stopping ? "Remy stopped anything more from happening, but a step may already have gone out. Check what happened."
+      : "Remy lost its connection before it could confirm the result. Check what happened before trying again.")
+  }
+
   uncertain(receipt) {
     if (!receipt.sent) return receipt.dropped ? "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment." : "Remy couldn’t take that request just now, so it wasn’t sent. Try again in a moment."
     return receipt.dropped ? "Remy lost its connection before it could confirm the result. Check what happened before trying again." : "Remy couldn’t confirm whether that request ran. Check what happened before trying again."
@@ -555,7 +568,7 @@ export class Mac {
     for (const id of run ? [run] : [...new Set([...this.sent.keys(), ...this.receipts.keys()])]) {
       if (this.held.delete(id)) { this.settle(id, "Okay, I stopped.", "done"); if (run) return; continue }
       const receipt = this.receipts.get(id)
-      if (!receipt) continue
+      if (!receipt) { if (this.missing.has(id)) this.missing.get(id).stopping = true; continue }
       receipt.stopping = true
       if (this.connected) this.write({ type: "request.stop", request: receipt.request })
       else if (!receipt.lost) this.lose(id)
@@ -621,7 +634,7 @@ export class Mac {
       if (this.sent.has(id) || (receipt.run && receipt.stopping)) this.lose(id)
       else if (!receipt.run) this.forget(id)
     }
-    for (const id of [...this.sent.keys()]) if (!this.receipts.has(id) && !this.held.has(id)) this.settle(id, "Remy lost its connection before it could confirm the result. Check what happened before trying again.")
+    for (const id of [...this.sent.keys()]) if (!this.receipts.has(id) && !this.held.has(id)) this.miss(id)
     if (was) for (const id of this.confirms.keys()) this.send({ type: "confirm.cleared", id, outcome: "expired" })
     this.confirms.clear()
   }
@@ -669,17 +682,29 @@ export class Mac {
           this.forget(message.id)
         }
         this.sent.delete(message.id)
+        this.missing.delete(message.id)
         if (message.history === false && this.asked.has(message.id)) this.asked.get(message.id).noHistory = true
         return this.replied(message.id, message.text ?? "", message.state ?? "done")
       }
-      case "ended": this.sent.delete(message.id); this.forget(message.id); if (this.runs.has(message.id)) this.update(message.id, { state: "stopped", step: "Replaced", stuck: null }); return
+      case "ended": this.sent.delete(message.id); this.missing.delete(message.id); this.forget(message.id); if (this.runs.has(message.id)) this.update(message.id, { state: "stopped", step: "Replaced", stuck: null }); return
       case "run.stopped": return
       case "request.receipt": return this.receipt(message)
+      case "request.resumed": {
+        const missed = this.missing.get(message.id)
+        if (missed && message.state !== "running") this.giveUp(message.id, missed)
+        else if (missed && !missed.stopping) this.missing.delete(message.id)
+        return
+      }
       case "features":
         this.features = message.types
         this.fromBrain(message)
         this.send({ type: "settings", settings: this.settings() })
         for (const [, receipt] of this.receipts) if (receipt.lost) this.write({ type: receipt.stopping ? "request.stop" : "request.status", request: receipt.request })
+        for (const [id, missed] of [...this.missing]) {
+          if (!message.types.includes("request.resume.v1")) { this.giveUp(id, missed); continue }
+          if (missed.stopping) this.write({ type: "stop", run: id })
+          this.write({ type: "request.resume", id })
+        }
         for (const [id, held] of [...this.held]) { this.held.delete(id); this.submit(id, held) }
         if (message.types.includes("scan.connect")) this.write({ type: "scan.status", id: "scan-" + randomUUID() })
         return

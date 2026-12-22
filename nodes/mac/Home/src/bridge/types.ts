@@ -268,6 +268,8 @@ export type NodeOut =
   /** The Mac builds the link itself from `how` and a checked number or email, so nothing else can be opened with it. */
   | { type: "contacts.open"; id: string; how: ContactLink; to?: string }
   | { type: "hello"; id: string }
+  /** Try again while Remy's servers are out of reach: the Mac connects now instead of waiting. */
+  | { type: "reconnect"; id: string }
   | { type: "undo"; id: string; activity?: string; activities?: string[] }
   | { type: "reminder.complete"; id: string; reminder: string }
   | { type: "voice.start"; id: string }
