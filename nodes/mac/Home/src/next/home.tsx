@@ -1,4 +1,4 @@
-import { ArrowRight, AudioLines, BellDot, History, ListTodo, Search, SquarePen, Sun } from "lucide-react"
+import { AudioLines, BellDot, History, ListTodo, Search, SquarePen, Sun } from "lucide-react"
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import { Button } from "@/components/ui/button"
@@ -20,7 +20,7 @@ import { Ask } from "./ask"
 import { Issues, matching } from "./code/issues"
 import { agentOf, Dot, Face, Since } from "./bits"
 import { useNeeds } from "./calls"
-import { DidRow, DidView } from "./did"
+import { DidView, Done } from "./did"
 import { RequestCard } from "./request"
 import { addDevice, threadPlace, useAreaPlace, type Place, type Route } from "./route"
 import { Older, Side, SideGroup, SideItem, ThreadTree } from "./side"
@@ -145,7 +145,7 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const running = work.threads.filter((t) => t.state === "running")
   return (
     <div ref={ref} data-wide={wide || undefined} className="home-wide"><div>
-      <div className="@container/view min-w-0"><Home coming={wide ? null : coming.place} preview={preview} go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
+      <div className="@container/view min-w-0"><Home coming={wide ? null : coming.place} done={wide ? null : <Done route={route} narrow />} preview={preview} go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
         decided={requests.length + waiting}
         decisions={requests.length ? <div className="space-y-2 pb-1">{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
         working={running.length ? running.map((t) => (
@@ -157,11 +157,7 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
         )) : null} /></div>
       {wide && <aside aria-label="Coming up and Remy’s work" className="flex min-h-0 flex-col gap-5 overflow-y-auto pt-1 pr-4 pb-6">
         {coming.place}
-        <section aria-label="What Remy did" className="pl-1">
-          <h3 className="mb-1 flex items-center justify-between pl-2 text-small font-semibold">What Remy did <Button size="xs" variant="ghost" className="font-normal text-muted-foreground" onClick={() => route.go({ area: "home", page: "did" })}>All <ArrowRight /></Button></h3>
-          {work.did.slice(0, 8).map((d) => <DidRow key={d.id} did={d} route={route} />)}
-          {!work.did.length && <p className="px-2 text-body text-muted-foreground">Nothing yet</p>}
-        </section>
+        <Done route={route} />
       </aside>}
     </div>{coming.portal}</div>
   )
