@@ -14,7 +14,7 @@ const home = {
 
 export const checks = {
   brain: {
-    inputs: ["brain/"],
+    inputs: ["brain/", "jarvis-keys/wrangler.toml"],
     cwd: "brain", node: NODE, install: pnpm, cores: 4,
     steps: [
       ["corepack pnpm typecheck", {
