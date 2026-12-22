@@ -55,11 +55,16 @@ public struct HelperHello: Sendable, Equatable {
     public let version: String
     public let upstream: String
     public let auth: HelperAuth
+    public var features: Set<String> = []
 }
 
 /// A helper refusal, by the contract's error code.
 public struct HelperError: Error, Sendable, Equatable {
     public let code: String
+    /// The harness adds a stable word and one plain sentence (HARNESS.md).
+    public var reason: String?
+    public var detail: String?
+    var repositories: [String]?
 }
 
 /// Remy's side of the Code server helper (nodes/mac/CodeServer/CONTRACT.md,
@@ -93,15 +98,21 @@ public actor CodeHelper {
     private var greeted = false
     private var shuttingDown = false
     var shutdownLimit: Duration = .seconds(30)
+    /// The helper offers the coding harness (HARNESS.md).
+    private(set) var harness = false
+    /// With the harness on, every turn event goes here instead of to a turn's sink.
+    private var harnessSink: AsyncStream<HarnessEvent>.Continuation?
 
-    /// Spawns `remy-code-server --base-dir <dir> --allowed-root <path>...`.
-    public init(executable: URL, baseDirectory: URL, allowedRoots: [URL], log: @escaping CodeLog = systemCodeLog) throws {
+    /// Spawns `remy-code-server --base-dir <dir> --allowed-root <path>...`,
+    /// adding `--worktrees` and `--user-home` only for the coding harness.
+    public init(executable: URL, baseDirectory: URL, allowedRoots: [URL], harness: HarnessPlace? = nil,
+                log: @escaping CodeLog = systemCodeLog) throws {
         let base = try CanonicalPath.resolve(baseDirectory)
         let roots = try allowedRoots.map { try CanonicalPath.resolve($0) }
         guard !roots.isEmpty, FileManager.default.isExecutableFile(atPath: executable.path) else { throw HelperFailure.transport }
         let process = try HelperProcess(
             executable: executable,
-            arguments: ["--base-dir", base.path] + roots.flatMap { ["--allowed-root", $0.path] },
+            arguments: try Self.arguments(base: base, roots: roots, harness: harness),
             environment: ["HOME": base.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"],
             directory: base
         )
@@ -110,6 +121,10 @@ public actor CodeHelper {
             throw HelperFailure.transport
         }
         self.init(channel: process, log: log)
+    }
+
+    static func arguments(base: URL, roots: [URL], harness: HarnessPlace?) throws -> [String] {
+        try ["--base-dir", base.path] + roots.flatMap { ["--allowed-root", $0.path] } + (harness?.arguments() ?? [])
     }
 
     init(channel: any HelperChannel, callLimit: Duration = .seconds(60), log: @escaping CodeLog = systemCodeLog) {
@@ -138,7 +153,10 @@ public actor CodeHelper {
         if self.auth == nil { self.auth = auth }
         greeted = true
         log(.helperStarted(version: version, signIn: auth.state, after: .now - began))
-        return HelperHello(version: version, upstream: upstream, auth: auth)
+        var features: Set<String> = []
+        if case .array(let names) = reply["features"] { features = Set(names.compactMap(\.string)) }
+        harness = features.contains("harness")
+        return HelperHello(version: version, upstream: upstream, auth: auth, features: features)
     }
 
     /// A runner for one turn, for `CodeSessions`.
@@ -260,6 +278,13 @@ public actor CodeHelper {
 
     // MARK: the link
 
+    /// Every harness event from now on, ending when the link does. Call before the first harness request.
+    func harnessEvents() -> AsyncStream<HarnessEvent> {
+        let (events, sink) = AsyncStream<HarnessEvent>.makeStream()
+        if failed { sink.finish() } else { harnessSink = sink }
+        return events
+    }
+
     private func listen() {
         guard reader == nil else { return }
         let lines = channel.lines
@@ -274,7 +299,7 @@ public actor CodeHelper {
         }
     }
 
-    private func call(_ method: String, _ params: [String: Any], limit: Duration? = nil) async throws -> JSON {
+    func call(_ method: String, _ params: [String: Any], limit: Duration? = nil) async throws -> JSON {
         guard !failed, !idling else { throw HelperError(code: "unavailable") }
         guard replies.count < Self.inFlightLimit else { throw HelperError(code: "busy") }
         nextId += 1
@@ -305,8 +330,9 @@ public actor CodeHelper {
         if let id = message["id"]?.int {
             guard let continuation = replies.removeValue(forKey: id) else { return true }
             if let error = message["error"] {
-                continuation.resume(throwing: HelperError(code: error["code"]?.string ?? "unavailable"))
+                continuation.resume(throwing: HelperError(error))
             } else {
+                if let harnessSink, let event = HarnessEvent(reply: message["result"] ?? .null) { harnessSink.yield(event) }
                 continuation.resume(returning: message["result"] ?? .null)
             }
             return true
@@ -322,6 +348,11 @@ public actor CodeHelper {
                 self.auth = auth
                 authSink.yield(auth)
             }
+            return true
+        }
+        if let harnessSink {
+            guard let event = HarnessEvent(name, params) else { return name != "turn.approval" }
+            harnessSink.yield(event)
             return true
         }
         guard name.hasPrefix("turn."), let turn = params["turnId"]?.string else { return true }
@@ -346,7 +377,7 @@ public actor CodeHelper {
         }
     }
 
-    private static func event(_ name: String, _ params: JSON) -> CodexEvent? {
+    static func event(_ name: String, _ params: JSON) -> CodexEvent? {
         switch name {
         case "turn.thread": return params["threadId"]?.string.map(CodexEvent.thread)
         case "turn.delta": return params["text"]?.string.map(CodexEvent.delta)
@@ -393,6 +424,7 @@ public actor CodeHelper {
         }
         sinks.removeAll()
         early.removeAll()
+        harnessSink?.finish()
         if !(clean && gone) {
             auth = HelperAuth(state: .unavailable)
             authSink.yield(HelperAuth(state: .unavailable))
