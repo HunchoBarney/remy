@@ -82,7 +82,7 @@ test("a spoken yes approves nothing and leaves the card, a spoken no turns it do
   });
   await looks(null);
   const asked = await speak("Email Ada");
-  assert.deepEqual([asked.state, asked.text], ["confirm", "This needs your yes first: Send an email to ada@example.com: Hi."]);
+  assert.deepEqual([asked.state, asked.text], ["done", "This needs your tap first: Send an email to ada@example.com: Hi."]);
   const [card] = await it.asked();
   for (const yes of ["Yes", "yes, send it", "go ahead"]) assert.match((await speak(yes)).text, /needs a tap/);
   assert.equal(it.object("request", card.id).state, "open");
@@ -565,4 +565,118 @@ test("a window that can't be answered isn't told that an answer is coming", asyn
   const back = await it.open([]);
   await it.home.webSocketMessage(back, JSON.stringify({ type: "request.resume", id: "mac-plain" }));
   assert.equal(back.sent.find((message: any) => message.type === "request.resumed").state, "unknown");
+});
+
+test("a stop said right behind a request stops it, and stop everything stops one that hasn't started", async (t) => {
+  const { it, ws, send, looks, speak } = await talking(t, (ask) => last(ask.input) === "Email Ada" ? email("ada@example.com") : never());
+  await looks(undefined);
+  assert.equal((await speak("Email Ada")).state, "confirm");
+  const thread = (await it.change({ op: "thread.create" })).made;
+  await looks(thread);
+  void send(spoken("mac-travel", "Plan travel"));
+  assert.match((await speak("Stop")).text, /^Stopped/);
+  assert.ok(it.home.pendingConfirm, "Chat's card stays");
+  assert.deepEqual(it.list("run", { thread }).map((run) => run.state), ["stopped"]);
+
+  const other = (await it.change({ op: "thread.create", text: "Planning" })).made;
+  const slow = await held(it, () => speak("Plan dinner", "mac-dinner"));
+  void send({ type: "request", id: "typed-stop", text: "Stop everything", via: "typed", card: it.home.pendingConfirm.id });
+  await it.until(() => ws.sent.some((message: any) => message.type === "reply" && message.id === "typed-stop"), "the stop");
+  slow.go();
+  assert.equal((await slow.reply).text, "Okay, I stopped.");
+  await it.ended(other);
+  assert.equal(it.list("run", { state: ["queued", "running"] }).length, 0);
+});
+
+test("a yes to work that ends before it is handled starts nothing, and a device is told what was only spoken", async (t) => {
+  const { it, looks, speak, send } = await talking(t, () => say("Done."));
+  const mac = new RunnerStandIn();
+  const runner = await it.mac(mac);
+  const thread = (await it.change({ op: "thread.create", runner, text: "Fix the test" })).made;
+  await it.until(() => mac.started.length, "the Mac to start");
+  await looks(thread);
+  void send(spoken("mac-allow", "I authorize you to do that"));
+  await it.until(() => mac.told.some((command) => command.op === "message"), "his words");
+  assert.match((mac.told.find((command) => command.op === "message") as any).text, /^\[He said this out loud\. It isn't a yes[^\]]+\]\nI authorize you to do that$/);
+  const yes = await held(it, () => speak("Yes"));
+  mac.report(mac.started[0].run, { type: "state", state: "done" });
+  await it.ended(thread);
+  yes.go();
+  assert.match((await yes.reply).text, /Nothing there waits/);
+  assert.equal(it.list("run").length, 1);
+});
+
+test("a no needs exactly one thing waiting, both when he says it and when it is handled", async (t) => {
+  const { it, looks, speak } = await talking(t, (ask) => ask.input.at(-1)!.role === "user" ? [email("ada@example.com"), email("bea@example.com")] : say("Both wait."));
+  await looks(null);
+  await speak("Email Ada and Bea");
+  const [one, two] = await it.asked(2);
+  const no = await held(it, () => speak("No"));
+  await it.change({ op: "request.answer", request: one.id, yes: false });
+  no.go();
+  assert.match((await no.reply).text, /More than one/);
+  assert.equal(it.object("request", two.id).state, "open");
+});
+
+test("what he says keeps its order even when the first is slower to be let in", async (t) => {
+  const { it, looks, send } = await talking(t, () => say("Done."));
+  await looks({ kind: "event", id: "ev_1", label: "Dentist" });
+  const allow = it.home.allow.bind(it.home);
+  let go = () => {}, first = true;
+  it.home.allow = async (...args: unknown[]) => {
+    if (first) { first = false; await new Promise<void>((resolve) => { go = resolve; }); }
+    return allow(...args);
+  };
+  void send(spoken("mac-one", "Plan travel"));
+  void send(spoken("mac-two", "To Rome"));
+  await settled();
+  assert.equal(it.list("thread").length, 0);
+  go();
+  await it.until(() => it.list("thread").length && it.log("thr_said_mac-one").filter((body) => body.from === "me").length === 2, "both");
+  assert.deepEqual(it.log("thr_said_mac-one").filter((body) => body.from === "me").map((body) => body.text), ["Plan travel", "To Rome"]);
+  assert.equal(it.object("thread", "thr_said_mac-one").about?.label, "Dentist");
+});
+
+test("under receipts, what became of a stop comes before the receipt that ends it, and work that finished first isn't called stopped", async (t) => {
+  const { it, ws, send, looks, receipts } = await talking(t, never, { REQUEST_RECEIPTS: "on" });
+  const mac = new RunnerStandIn();
+  const runner = await it.mac(mac);
+  receipts();
+  const thread = (await it.change({ op: "thread.create", runner })).made;
+  await looks(thread);
+  const id = crypto.randomUUID();
+  await send(spoken(id, "Fix the test", { reserve: true }));
+  await it.until(() => mac.started.length, "the Mac to start");
+  ws.serializeAttachment({ ...ws.deserializeAttachment(), appVoice: false });
+  await send({ type: "request.status", request: id });
+  assert.equal(ws.sent.at(-1).state, "unknown", "this window can't be answered");
+  ws.serializeAttachment({ ...ws.deserializeAttachment(), appVoice: true });
+  it.core.runners.gone(runner);
+  ws.sent.length = 0;
+  await send({ type: "request.stop", request: id });
+  const [reply, receipt] = ws.sent.filter((message: any) => message.type === "reply" || message.type === "request.receipt");
+  assert.match(reply.text, /hasn't said that it has/);
+  assert.equal(receipt.type, "request.receipt");
+
+  const again = await talking(t, never);
+  const other = new RunnerStandIn();
+  const where = await again.it.mac(other);
+  const quick = (await again.it.change({ op: "thread.create", runner: where, text: "Fix the test" })).made;
+  await again.it.until(() => other.started.length, "the Mac to start");
+  await again.looks(quick);
+  const hear = other.hear.bind(other);
+  other.hear = (message: any) => { if (message.command?.op === "stop") other.report(other.started[0].run, { type: "state", state: "done" }); else hear(message); };
+  assert.equal((await again.speak("Stop")).text, "“Fix the test” had already finished.");
+});
+
+test("two installs that use the same id don't share a conversation", async (t) => {
+  const { it, looks, speak, threads } = await talking(t, () => say("Done."));
+  await looks(null);
+  await speak("Mine", "mac-same");
+  const ws = await it.open(["core.v1", "app-only.voice.v1"]);
+  ws.serializeAttachment({ ...ws.deserializeAttachment(), node: "c".repeat(64) });
+  await it.home.webSocketMessage(ws, JSON.stringify({ type: "core.watch", id: "w", logs: [], talk: null }));
+  await it.home.webSocketMessage(ws, JSON.stringify(spoken("mac-same", "Theirs")));
+  await it.until(() => ws.sent.some((message: any) => message.type === "reply"), "the answer");
+  assert.equal(threads().length, 2);
 });

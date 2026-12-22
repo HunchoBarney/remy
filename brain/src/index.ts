@@ -388,7 +388,11 @@ interface Attachment { appTools?: string[] }
 /** `node`: the install that asked, by its token's SHA-256, so an iPhone or an app-only Mac stops or signs out its own run from a newer socket; `alone`: what stops such a run once its install has had no socket open for ALONE_MS; `left`: its connection ended it, not him. */
 /** `from`: the connection that asked; `on`: the other devices' connections it has called; `asking`: one of them holds a call while it asks the person for a yes. */
 /** A spoken request on its way to `thread`, or whose answer from there is still to come. `run` is the name its reply carries, once it was let in. */
-interface Hearing { key: string; said: string; thread: string; abort: AbortController; node: string; conn?: string; run?: string }
+interface Hearing { key: string; said: string; thread: string; abort: AbortController; node: string; conn?: string; run?: string;
+  /** Set until its words reach the thread. `turn` comes once what he said before has, and `next` lets go what he says after. */
+  waits: boolean; turn: Promise<void>; next(): void;
+  /** Once it has been answered. */
+  told?: Promise<unknown> }
 interface ReceiptWork { abort: AbortController; conn?: string; node?: string; close?: () => void }
 /** Who the shared core works for while no window is open. */
 interface Seat { home: string; install?: string; timeZone: string }
@@ -1574,8 +1578,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private readonly botSessions = new WeakMap<WebSocket, object>();
   private shared?: Core;
   private readonly hearing = new Map<string, Hearing>();
-  /** The last spoken request to reach its thread, so the next goes after it. */
-  private heard: Promise<unknown> = Promise.resolve();
+  /** Once everything he has said so far has reached its thread. */
+  private heard = Promise.resolve();
   /** The core's runs whose words are read to him. */
   private readonly aloud = new Set<string>();
   private callRecord?: CallRecord;
@@ -3512,10 +3516,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (message.type === "request.stop") {
       const run = this.requestReceipts.stopRequest(install, generation, request);
       if (run) this.cancelReceipt(run);
+      // His Mac takes the receipt as the last word on it, so what became of a spoken request goes first.
+      if (run) await [...this.hearing.values()].find((heard) => heard.run === run && !heard.waits)?.told;
     }
     const reserved = message.type === "request.reserve" ? this.requestReceipts.reserve(install, generation, request) : undefined;
     const status = reserved?.state === "reserved" ? reserved
-      : this.requestReceipts.status(install, generation, request, (run) => this.receiptLive(run));
+      : this.requestReceipts.status(install, generation, request, (run) => this.receiptLive(run) && (this.speaks(ws) || ![...this.hearing.values()].some((heard) => heard.run === run)));
     if (message.type === "request.reserve" && status.state === "reserved") this.ctx.waitUntil(this.schedule());
     if (message.type === "request.result_ack" && status.run && message.run === status.run) this.unheard.delete(`${install}:${status.run}`);
     if (message.type === "request.status" && this.retell(ws, install, request, status)) return;
@@ -3554,6 +3560,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     // In the order they arrive, before anything waits: what he says goes where the window last said, not where it says next.
     const watch = message.type === "core.watch" && this.usesCore(ws) ? watches(message) : undefined;
     if (watch) this.talksTo(ws, watch);
+    // What he said before "stop everything" and hasn't started yet doesn't start.
+    if (message.type === "request" && typeof message.text === "string" && stopsEverything(message.text) && (message.via === "typed" || message.final === true) && this.usesCore(ws)) {
+      for (const heard of this.hearing.values()) if (heard.waits) heard.abort.abort();
+    }
     const ingress: RequestContext = {
       heard: message.type === "request" && message.via === "voice" && node && !this.wiped && typeof message.id === "string" && isRequestId(message.id) && typeof message.text === "string" && message.text.trim() && this.speaks(ws)
         ? this.hear(ws, message.id, message.text) : undefined,
@@ -3588,7 +3598,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const handled = this.handleMessage(ws, message, ingress);
       return ingress.admission || ingress.withdrawal || ingress.heard ? handled.finally(() => {
         if (!ingress.started) {
-          if (ingress.heard && ingress.heard.run === undefined) this.hearing.delete(ingress.heard.key);
+          if (ingress.heard && ingress.heard.run === undefined) {
+            this.hearing.delete(ingress.heard.key);
+            ingress.heard.next();
+          }
           ingress.admission?.finish();
           ingress.withdrawal?.release?.();
         }
@@ -3987,7 +4000,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           heard.run = id;
           this.hearing.set(heard.key, heard);
           if (ingress.admission?.live() === false) heard.abort.abort();
-          this.ctx.waitUntil(this.hears(ws, id, message.text, heard, start).finally(() => {
+          this.ctx.waitUntil(heard.told = this.hears(ws, id, message.text, heard, start).finally(() => {
             this.hearing.delete(heard.key);
             ingress.admission?.finish();
             if (work) this.finishReceiptWork(id, work);
@@ -4339,11 +4352,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const known = this.hearing.get(key);
     if (known) return Object.assign(known, { conn });
     const to = (talk ?? this.ctx.storage.kv.get<{ to?: Talk }>(`talk:${node}`))?.to;
-    const taken = takes(this.core(), node, said, text, to, (thread) => [...this.hearing.values()].some((other) => other.node === node && other.thread === thread));
+    const taken = takes(this.core(), node, said, text, to, (thread) => [...this.hearing.values()].some((other) => other.waits && other.thread === thread));
     if (!taken) return undefined;
     // What he says next goes there too, until the window says otherwise.
     if (taken.first && taken.thread !== to) this.talksTo(ws, { to: taken.thread });
-    const heard = { key, said, thread: taken.thread, abort: new AbortController(), node, conn };
+    const heard: Hearing = { key, said, thread: taken.thread, abort: new AbortController(), node, conn, waits: true, turn: this.heard, next: () => {} };
+    this.heard = new Promise((resolve) => { heard.next = resolve; });
     this.hearing.set(key, heard);
     return heard;
   }
@@ -4356,25 +4370,31 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** Puts what he said into its conversation, one after another as he said them, and answers so it can be read to him. */
-  private async hears(ws: WebSocket, id: string, text: string, { said: key, node, abort }: Hearing, start: Promise<unknown>): Promise<void> {
-    const started = Date.now();
+  private async hears(ws: WebSocket, id: string, text: string, hearing: Hearing, start: Promise<unknown>): Promise<void> {
+    const started = Date.now(), { said: key, node, abort } = hearing;
     let heard: Heard | undefined;
     try {
-      const ready = this.heard.then(() => start).then(() => this.takeSeat(ws));
-      this.heard = ready.catch(() => {});
-      await ready;
+      await hearing.turn;
+      await start;
+      await this.takeSeat(ws);
       if (this.wiped) return;
+      hearing.waits = false;
       if (!this.receiptOpen(id) || !this.receiptDispatch(id)) abort.abort();
-      heard = passportNumberInput(text) ? { state: "done", text: PASSPORT_WITHHELD } : await said(this.core(), {
+      const answer = passportNumberInput(text) ? { state: "done", text: PASSPORT_WITHHELD } as const : said(this.core(), {
         id: key, text, node, aloud: this.aloud, stop: abort.signal, gone: () => this.wiped,
         shows: (thread) => {
           const to = this.reach(ws) ?? ws;
           to.serializeAttachment({ ...attached(to), coreLogs: [...(attached(to).coreLogs ?? []).filter((log) => log !== thread), thread].slice(-8) });
         },
       });
+      hearing.next();
+      heard = await answer;
     } catch (error) {
       console.error(JSON.stringify({ event: "said_failed", error: error instanceof Error ? error.name : "error" }));
       heard = { state: "error", text: "Remy hit an error on its side. Look in the conversation before you ask again." };
+    } finally {
+      hearing.waits = false;
+      hearing.next();
     }
     if (!heard || this.wiped) return;
     this.receiptDone(id, abort.signal.aborted ? "stopped" : heard.state === "error" ? "error" : "done");
