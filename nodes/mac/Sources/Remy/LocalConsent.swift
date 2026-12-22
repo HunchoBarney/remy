@@ -143,6 +143,27 @@ final class LocalConsent {
     /// The person tapped Approve on this Mac; request `run` carries the yes.
     func tapped(run: String) { approve(run: run, tap: true) }
 
+    /// Asks for app-only Chat (ChatTools), where each card has its own question: a new token every time, unless the step
+    /// came back with this very question's `token`.
+    func askForCard(_ question: String, step: String, by run: String?, token: String?) -> String {
+        let now = now()
+        open = open.filter { now - $0.value.asked < Self.questionLifetime }
+        if let token, let ask = open[token], ask.question == question, ask.step == step, ask.tier == .tap {
+            open[token]?.asked = now
+            return token
+        }
+        drop(token)
+        let new = UUID().uuidString
+        open[new] = Ask(question: question, step: step, asked: now, by: run, tier: .tap, quiet: false)
+        return new
+    }
+
+    /// The person tapped Approve on the card for question `token`, whatever else is open; request `run` carries the yes.
+    func tapped(run: String, on token: String) {
+        guard let ask = open[token], now() - ask.asked < Self.questionLifetime else { return }
+        open[token]?.yes = (run, now())
+    }
+
     /// Whether `token` releases `step` for `run`: the question it was minted
     /// for, and a yes this Mac saw for that run, still fresh. A match spends it.
     func approves(_ token: String?, question: String, step: String, run: String?, tier: Tier = .spoken) -> Bool {

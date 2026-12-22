@@ -11,6 +11,7 @@ import type { Memory } from "./memory.ts";
 import type { MailScope } from "./mail-actions.ts";
 import { confirmedPlayback, findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
 import { MEMORY_GUIDE, memoryTools } from "./tools/memory.ts";
+import { appsOf, appToolsGuide } from "./app-tools.ts";
 import { CHAT_WORK_GUIDE } from "./tools/work.ts";
 import { ERRAND_GUIDE, WEB_SEARCH_GUIDE, webSearch } from "./tools/web-search.ts";
 import { calendarTool } from "./tools/calendar.ts";
@@ -82,6 +83,8 @@ export interface NodeLink {
   prefix?: string;
   tools: NodeTool[];
   appOnly?: boolean;
+  /** The only tools an app-only Mac runs for typed Chat (src/app-tools.ts); empty or unset for none. */
+  appTools?: readonly string[];
   /** Whether the node can take screenshots (Screen Recording is allowed). */
   screen: boolean;
   windowLayout?: boolean;
@@ -315,7 +318,7 @@ export class Turn {
 
   async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node, final = false, draftForSend?: boolean): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
-    if (this.node.appOnly || node.appOnly) return { ok: false, error: "Device control is unavailable in app-only mode." };
+    if ((this.node.appOnly || node.appOnly) && !(node === this.node && node.appTools?.includes(tool))) return { ok: false, error: "Device control is unavailable in app-only mode." };
     if (this.mailScope?.app === "outlook" && (!this.outlookSource?.stillLinked() || this.canDispatch?.() === false || tool === "new_event")) {
       return { ok: false, error: "That Outlook action is no longer available. Nothing was changed." };
     }
@@ -384,7 +387,7 @@ export class Turn {
     if (result.consent) {
       this.consent = result.consent;
       this.consentToken = result.consent_token;
-      this.consentTier = result.consent_tier;
+      this.consentTier = this.node.appOnly ? "tap" : result.consent_tier;
       this.consentAction = macAction(tool, args, step, final || !!heldPress);
       if (heldPress) this.consentAction.arguments.heldPress = heldPress;
       if (tool === "messages_send") this.consentApp = "Messages";
@@ -879,6 +882,9 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   ];
   const appOnly = turn.node.appOnly;
   const mac = !appOnly && (turn.node.kind ?? "mac") === "mac";
+  /** In app-only mode, the few Mac tools typed Chat may use, when this Mac offered them. */
+  const appApps = appOnly && turn.node.appTools?.length ? turn.node.appTools : undefined;
+  const reaches = new Set(appApps ? appsOf(appApps) : mac ? ["Calendar", "Reminders", "Mail", "Messages"] : []);
   const deviceTool = (node: NodeLink, t: NodeTool, name: string) => tool({
     name,
     description: node === turn.node ? t.description.slice(0, 1000) : `On the ${node.label ?? node.device}: ${plain(t.description, DEVICE_TOOL_DESCRIPTION)}`,
@@ -907,9 +913,10 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const core = [
     ...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")),
     webSearch(timeZone, turn.location), ...memoryTools(memory, turn),
-    ...(mac ? [shortcutTool(direct), calendarTool(direct, turn), remindersTool(direct, turn)] : []),
-    ...(plans ? [...planTools(plans, turn, mac ? direct : undefined), ...(mac ? [] : planReads(plans, turn))] : []),
-    ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []),
+    ...(mac ? [shortcutTool(direct)] : []),
+    ...(reaches.has("Calendar") ? [calendarTool(direct, turn, appApps)] : []), ...(reaches.has("Reminders") ? [remindersTool(direct, turn, appApps)] : []),
+    ...(plans ? [...planTools(plans, turn, mac || appApps?.includes("new_event") ? direct : undefined), ...(mac ? [] : planReads(plans, turn))] : []),
+    ...(reaches.has("Mail") ? [mailTool(direct, turn, appApps)] : []), ...(reaches.has("Messages") ? [messagesTool(direct, appApps)] : []),
     ...(apps ? [appsTool(apps, turn, appOnly ? undefined : direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []),
     ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...work, ...(turn.calls ? callTools(turn.calls, turn) : []),
     ...(phone ? [phone] : []), ...(tv ? [tv] : []), ...(screens ? [screens] : []),
@@ -948,8 +955,9 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     instructions: mail
       ? `You are Remy. ${mailRead} Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. His press of the action's button is his yes for that one change: make it with the tool and don't ask him again. Be brief.\n\n` + UNTRUSTED_GUIDE
       : appOnly ? [
-        "You are Remy in the app's Chat. Use only the available tools. You cannot see or control devices or open apps or links. For an unconnected account, direct the person to Settings. For public facts use web_search, name the source and keep private details out of searches.",
+        `You are Remy in the app's Chat. Use only the available tools. ${appApps ? "You cannot see or control the screen, or open apps or links." : "You cannot see or control devices or open apps or links."} For an unconnected account, direct the person to Settings. For public facts use web_search, name the source and keep private details out of searches.`,
         "Read before changing anything. Resolve ambiguous recipients and targets with the person first. Only make changes they explicitly requested. Use confirm_pending for a clear yes to a pending action. Never bypass approval, retry an uncertain change or report an unverified result as done. Never handle passwords, sign in or out, change account or privacy settings, or answer permission prompts.",
+        appApps ? appToolsGuide(appApps) : "",
         UNTRUSTED_GUIDE, MEMORY_GUIDE, cleanup ? INBOX_GUIDE : "", work.length ? CHAT_WORK_GUIDE : "", turn.calls ? CALLS_GUIDE : "",
       ].filter(Boolean).join("\n\n")
       : [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", work.length ? CHAT_WORK_GUIDE : "", turn.calls ? CALLS_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),

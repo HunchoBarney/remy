@@ -172,7 +172,7 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
   return [
     tool({
       name: "add_event",
-      description: turn.node.appOnly
+      description: turn.node.appOnly && !mac
         ? "Put an event on the person's connected Google or Outlook calendar, or else Remy's own calendar. It never invites or notifies anyone."
         : "Put an event on the person's calendar: their connected Google or Outlook calendar, or else the Mac's Calendar (Remy's own calendar on a device without one). Use it for \"put X on my calendar\" unless they name the Mac's Calendar app or an iCloud calendar (then use calendar's add). It never invites or notifies anyone, and an event already there isn't added twice.",
       parameters: {
