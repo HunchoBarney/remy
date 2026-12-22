@@ -284,6 +284,11 @@ export function loadConfig(env: Record<string, unknown>): Config {
         perInstall: number("RESPONSES_IN_FLIGHT_PER_INSTALL", 4),
         global: number("RESPONSES_IN_FLIGHT_GLOBAL", 64),
       },
+      owner: {
+        ...(text("OWNER_RESPONSES_PER_MINUTE") ? { responsesPerMinute: number("OWNER_RESPONSES_PER_MINUTE", 0) } : {}),
+        ...(text("OWNER_RESPONSES_IN_FLIGHT") ? { inFlight: number("OWNER_RESPONSES_IN_FLIGHT", 0) } : {}),
+        ...(text("OWNER_MONTHLY_CENTS") ? { monthlyCents: number("OWNER_MONTHLY_CENTS", 0) } : {}),
+      },
       installDailyCents: number("INSTALL_DAILY_CENTS", 100),
       memberCaps,
       globalDailyCents,
