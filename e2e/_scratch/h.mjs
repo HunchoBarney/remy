@@ -1,0 +1,46 @@
+import { person } from "../lib/person.mjs"
+import { startRig } from "../rig.mjs"
+const rig = await startRig({ connected: ["gmail"], next: true, keysVars: { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" } })
+const settle = (ms) => new Promise((r) => setTimeout(r, ms))
+try {
+  const me = await person(rig, { width: 1440, height: 900 })
+  await me.sees("Design review", 30_000).catch(()=>{})
+  await me.sees("Priya Shah", 30_000)
+  await settle(5000)
+  const text = async () => (await me.page.getByRole("main").innerText()).replace(/\n+/g, " | ")
+  console.log(await text())
+  console.log("buttons", JSON.stringify((await me.page.getByRole("button").allInnerTexts()).filter(t => /calendar|connect/i.test(t))))
+  let button = me.page.getByRole("button", { name: /Connect Google Calendar|^Google Calendar$|Connect calendar/i }).first()
+  if (!await button.count()) { await me.go("Settings"); await settle(1000); console.log("settings", (await text()).slice(0,1500)); await me.page.getByRole("button", { name: /Apps|Connections/ }).first().click().catch(()=>{}); await settle(1000); console.log("apps", (await text()).slice(0,1500)); button = me.page.getByRole("button", { name: /Connect Google Calendar|Google Calendar|^Connect$/i }).first() }
+  await me.page.getByRole("button", { name: /Add an app/ }).click(); await settle(3000)
+  const row = me.page.getByRole("dialog").locator("li, div").filter({ hasText: "Google Calendar for Remy" }).filter({ has: me.page.getByRole("button", { name: /^Connect/ }) }).last()
+  await row.getByRole("button", { name: /^Connect/ }).click({ timeout: 4000 }); await settle(1500)
+  await me.shot("picked")
+  for (let i = 0; i < 80 && !rig.opened.length; i++) await settle(100)
+  await me.signInPage("allow")
+  await settle(3000)
+  for (let i = 0; i < 3 && await me.page.getByRole("dialog").count(); i++) { await me.page.keyboard.press("Escape"); await settle(500) }
+  await me.go("Home"); await settle(20000)
+  console.log("AFTER", await text())
+  await me.shot("after-connect")
+  const nav = () => me.page.evaluate(() => document.querySelector('nav[aria-label=Areas] button[aria-label=Mail]')?.getAttribute("aria-description"))
+  console.log("badge", await nav())
+  // accept an invite from Home
+  await me.page.getByRole("button", { name: "See all" }).click(); await settle(1500)
+  await me.shot("see-all")
+  await me.page.getByRole("button", { name: /^Accept/ }).first().click(); await settle(12000)
+  await me.page.keyboard.press("Escape")
+  await me.go("Home"); await settle(2000)
+  console.log("ACCEPTED", (await text()).replace(/.*\| Needs you/, "Needs you").slice(0, 900))
+  console.log("ready", (await text()).match(/\| Ready \|.{0,200}/)?.[0])
+  console.log("sugg-allhands", JSON.stringify((await rig.mac.ask({ type: "suggestions.get" })).suggestions.filter(x => /All hands/.test(x.title)).map(x => x.title)))
+  await me.shot("accepted")
+  // the same with Remy
+  console.log("remy")
+  await me.go("Chat")
+  const said = await me.ask("Accept the invite to Vendor demo").catch(e => ({ text: e.message.split("\n")[0] }))
+  console.log("REMY", said.text?.slice(0, 500))
+  await settle(3000)
+  console.log("CHAT", (await text()).slice(-500))
+  await me.close()
+} finally { await rig.stop() }
