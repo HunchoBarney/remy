@@ -166,8 +166,8 @@ export class RecentMails {
     return reading;
   }
 
-  /** The same emails with their whole text where only a preview was read, for the judge and never kept; one that can't be read keeps its preview. */
-  async whole(open: readonly OpenMail[]): Promise<TriageMail[]> {
+  /** The same emails with their whole text where only a preview was read, for the judge and never kept; undefined where it couldn't be read, so nobody judges a preview for good. */
+  async whole(open: readonly OpenMail[]): Promise<(TriageMail | undefined)[]> {
     const found = new Map<string, string>();
     const boxes = new Map<string, string[]>();
     for (const { id, cut } of open) {
@@ -177,16 +177,16 @@ export class RecentMails {
     }
     await Promise.all([...boxes].map(([key, ids]) => {
       const source = this.sources.get(key);
-      return source && this.mail.read(source, ids, (id, body) => found.set(id, wholeWords(body)), AbortSignal.timeout(WHOLE_MS));
+      return source && this.mail.read(source, ids, (id, one) => { if (one) found.set(id, wholeWords(one.body)); }, AbortSignal.timeout(WHOLE_MS));
     }));
-    return open.map(({ id, mail }) => ({ ...mail, text: found.get(id) || mail.text }));
+    return open.map(({ id, mail, cut }) => !cut ? mail : found.has(id) ? { ...mail, text: found.get(id) || mail.text } : undefined);
   }
 
   /** Whether a listed email deserves an answer, as Home shows it; null when it isn't listed or nobody can say yet. */
   expects(id: string): boolean | null {
     const [app, key] = id.split(":");
     const row = this.saved(app + ":" + key + VERSION)?.value.rows.find((one) => one.id === id);
-    const reply = row && settle(row.first, row.first.sure ? undefined : this.judged(id), row.at).reply;
+    const reply = row && settle(row.first, row.first.sure ? undefined : this.judged(id)).reply;
     return !reply || reply === "maybe" ? null : reply === "yes";
   }
 
@@ -225,7 +225,7 @@ export class RecentMails {
         const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, first, text, cut, known, labels, ...row } = saved;
         const judged = first.sure ? undefined : this.judged(row.id);
         if (!first.sure && !judged) open.push({ id: row.id, mail: { from: row.from!, subject: row.title, text: text ?? "", labels, known, at: row.at }, ...(cut ? { cut } : {}) });
-        const { matters, reply, act, why, due } = settle(first, judged, row.at);
+        const { matters, reply, act, why, due } = settle(first, judged);
         rows.push({ ...row, matters, reply_expected: reply === "maybe" ? null : reply === "yes", act, why, ...(judged ? { ask: why } : {}), ...(due === undefined ? {} : { due_at: endOfDay(due, timeZone) }) });
       }
     }

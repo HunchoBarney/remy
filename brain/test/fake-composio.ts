@@ -1,5 +1,5 @@
 /** One message in a stand-in Gmail account, as a person would describe it. */
-export interface FakeMail {
+export interface FakeMail { /** Asking for it whole answers without it. */ whole?: false;
   id: string; thread?: string; from: string; to?: string; subject: string; text: string; at: number;
   labels: string[]; headers?: { name: string; value: string }[];
 }
@@ -68,7 +68,7 @@ export function fakeComposio(accounts: FakeAccount[], user = "owner") {
       return { messages: found.slice(from, next).map((mail) => shape(mail, args.verbose !== false)), resultSizeEstimate: found.length, ...(next < found.length ? { nextPageToken: String(next) } : {}) };
     }
     const mail = all.find((one) => one.id === args.message_id);
-    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && mail) return { ...shape(mail), payload: { headers: [{ name: "From", value: mail.from }, ...mail.headers ?? []] } };
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID" && mail) return mail.whole === false && args.format === "full" ? {} : { ...shape(mail), payload: { headers: [{ name: "From", value: mail.from }, ...mail.headers ?? []] } };
     if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return { messages: all.filter((one) => (one.thread ?? one.id) === args.thread_id).map((mail) => shape(mail)) };
     return {};
   };

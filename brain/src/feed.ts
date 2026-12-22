@@ -123,6 +123,8 @@ const DETAILED: Partial<Record<MailKind, number>> = { travel: 0, event: 0, appoi
 const WHOLE_PER_SCAN = 40;
 const WHOLE_MS = 10_000;
 export const HOME_MAIL_REFRESH_MS = 30 * 60 * 1000;
+/** How soon the next mail check comes when emails are still to be read whole. */
+export const WHOLE_NEXT_MS = 2 * 60 * 1000;
 const feedKey = (app: string, key?: string) => `items:${app}${app === "gmail" ? ":v3" : ""}${key ? ":" + key : ""}`;
 const mailScanKey = (key: string) => `gmail:home-scan:v1:${key}`;
 export const googleEventId = (scope: string, event: string, calendar?: string) =>
@@ -977,13 +979,14 @@ export class Feed {
     };
   }
 
-  /** Reads the facts out of scanned emails whose dates and amounts sit past Gmail's preview. The text itself isn't kept. */
-  async readFacts(sources: readonly MailSource[], timeZone: string, signal?: AbortSignal): Promise<void> {
-    await Promise.all(sources.map((source) => {
+  /** Reads the facts out of scanned emails whose dates and amounts sit past Gmail's preview. The text itself isn't kept. True when more are left to read soon. */
+  async readFacts(sources: readonly MailSource[], timeZone: string, signal?: AbortSignal): Promise<boolean> {
+    const left = await Promise.all(sources.map((source) => {
       const wanted = this.newMail([source]).filter((item) => !item.body && item.kind && item.kind in DETAILED)
         .sort((a, b) => DETAILED[a.kind!]! - DETAILED[b.kind!]! || b.at - a.at);
       return this.facts.read(source, wanted, timeZone, WHOLE_PER_SCAN, AbortSignal.any([AbortSignal.timeout(WHOLE_MS), ...(signal ? [signal] : [])]));
     }));
+    return left.some(Boolean);
   }
 
   async scanMail(sources: readonly MailSource[], deadline?: AbortSignal, recentOnly = false,

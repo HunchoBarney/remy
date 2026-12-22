@@ -25,7 +25,26 @@ export const JUDGE_INSTRUCTIONS = "You sort one person's email the way a careful
   + "due: the date or time they must act by, copied exactly from the email, or null.";
 
 const answer = z.object({ n: z.number().int().nonnegative(), matters: z.boolean(), reply: z.enum(["yes", "no", "maybe"]), act: z.enum(MAIL_ACTS), why: z.string(), due: z.string().nullable() });
-export type Judged = Omit<z.infer<typeof answer>, "n"> & { /** What the rules make of the whole email, when the list had only its preview. */ said?: Triage };
+export type Answer = Omit<z.infer<typeof answer>, "n">;
+/** What is kept of an answer: decisions, a day the email prints, and the model's own few words. Never the email's. */
+export interface Judged extends Pick<Answer, "matters" | "reply" | "act"> { why?: string; /** The printed day he must act by, at midnight UTC. */ day?: number; /** What the rules make of the whole email, when the list had only its preview. */ said?: Triage }
+
+const COPIED = 4;
+const wordsOf = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+/** Whether a reason repeats a run of the email's own words, or a number only the email could have given. */
+function copies(why: string, mail: TriageMail): boolean {
+  const said = wordsOf(why), text = " " + wordsOf(mail.text).join(" ") + " ", subject = " " + wordsOf(mail.subject).join(" ") + " ";
+  const runs = said.length < COPIED ? [] : said.slice(COPIED - 1).map((_, n) => " " + said.slice(n, n + COPIED).join(" ") + " ");
+  return /\d{4}/.test(why) || runs.some((run) => text.includes(run) && !subject.includes(run));
+}
+
+/** What may be kept of the model's answer about one email. */
+export function keepable({ matters, reply, act, why, due }: Answer, mail: TriageMail): Judged {
+  const printed = due ? printedDays(mailBody(mail.text), mail.at) : [];
+  const day = printed.length ? printedDays(due!, mail.at).find((one) => printed.includes(one)) : undefined;
+  const line = why.replace(/\s+/g, " ").trim().slice(0, 90);
+  return { matters, reply, act, ...(line && !copies(line, mail) ? { why: line } : {}), ...(day === undefined ? {} : { day }) };
+}
 
 const plain = (text: string) => text.replace(/\S+@\S+/g, "[address]").replace(/https?:\/\/\S+/g, "[link]");
 
@@ -51,7 +70,7 @@ export async function judgeMail(client: OpenAI, mails: readonly TriageMail[], to
     const read = answer.safeParse(entry);
     if (!read.success || read.data.n >= mails.length) continue;
     const { n, ...judged } = read.data;
-    found.set(n, found.has(n) ? undefined : judged);
+    found.set(n, found.has(n) ? undefined : keepable(judged, mails[n]));
   }
   return mails.map((_, n) => found.get(n));
 }
@@ -105,7 +124,7 @@ export class MailJudge {
 }
 
 /** The rules and the judge together. What the words settle stays settled, and a sender's own "no reply needed" is never overruled. The judge picks which printed day he must act by, and can't make one up. */
-export function settle(seen: Triage, judged: Judged | undefined, at: number): Triage {
+export function settle(seen: Triage, judged: Judged | undefined): Triage {
   if (seen.sure || !judged) return seen;
   if (judged.said?.sure) return judged.said;
   const { due: _due, days: read = seen.days, told = seen.told } = judged.said ?? {};
@@ -113,6 +132,5 @@ export function settle(seen: Triage, judged: Judged | undefined, at: number): Tr
   const reply = first.told ? "no" : judged.reply;
   const act = reply === "yes" ? "draft" : judged.act === "draft" ? "none" : judged.act;
   const { due: _, days, ...rest } = first;
-  const due = judged.due && days ? printedDays(judged.due, at).find((day) => days.includes(day)) : undefined;
-  return { ...rest, matters: judged.matters || reply === "yes", reply, act, why: judged.why.replace(/\s+/g, " ").trim().slice(0, 90) || first.why, ...(due === undefined ? {} : { due }) };
+  return { ...rest, matters: judged.matters || reply === "yes", reply, act, why: judged.why || first.why, ...(judged.day !== undefined && days?.includes(judged.day) ? { due: judged.day } : {}) };
 }

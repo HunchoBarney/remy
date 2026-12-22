@@ -42,7 +42,7 @@ export const MAIL_SCAN_MS = 35_000;
 export const OUTLOOK_MAIL_CAPABILITY = "mail.outlook.v1";
 
 /** The message's own words, without the quoted thread below them, line breaks kept. */
-export const mailWritten = (text: unknown) => String(text ?? "").split(/\r?\n\s*(?:On [^\n]{1,200}wrote:|-{2,}\s*Original Message|>)/)[0].trim();
+export const mailWritten = (text: unknown) => String(text ?? "").split(/\r?\n[^\S\n]*(?:On [^\n]{1,200}wrote:|On (?=[^\n]*\d)[^\n]{1,200}\n[^\n]{0,200}wrote:|-{2,}\s*Original Message|>)/)[0].trim();
 /** The same, capped for local readers. */
 export const mailBody = (text: unknown) => mailWritten(text).slice(0, 8000);
 export const ownMail = (text: unknown) => mailBody(text).slice(0, 2000);
