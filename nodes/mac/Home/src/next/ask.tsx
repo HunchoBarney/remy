@@ -83,6 +83,11 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
     if (wanted === place) { wanted = undefined; atEnd(box) }
     return () => { if (boxes.get(place) === box) boxes.delete(place) }
   }, [place])
+  // An early press lasts only while its box stays on screen. After that it is words for him to send.
+  useEffect(() => () => {
+    const now = kept.get(place)
+    if (now.pressed) kept.set(place, { ...now, pressed: undefined })
+  }, [kept, place])
   useLayoutEffect(() => {
     const el = area.current
     if (!el) return

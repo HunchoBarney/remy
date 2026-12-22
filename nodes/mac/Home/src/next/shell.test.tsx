@@ -164,6 +164,65 @@ it("brings back the words of a new chat when the panel is opened again", async (
   expect(beside().value).toBe("am I free on Friday?")
 }, 30_000)
 
+/** The app before his chats have arrived, and what it sends once they do. */
+async function opening() {
+  const app = await open()
+  const { threads } = app.source.read()
+  const run = vi.spyOn(app.source, "run")
+  await act(async () => app.source["set"]({ loading: true, threads: [] }))
+  const ready = async () => { await act(async () => app.source["set"]({ loading: false, threads })); await app.pass(500) }
+  const enter = async (box: HTMLTextAreaElement) => { await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })) }) }
+  const sent = () => run.mock.calls.map(([command]) => command)
+  return { ...app, ready, enter, sent }
+}
+
+it("keeps Ask Remy pressed from Home while opening on Home's box, and sends the early Enter once", async () => {
+  const { el, route, button, ready, enter, sent } = await opening()
+  const box = el.querySelector<HTMLTextAreaElement>("main textarea")!
+  await type(box, "what is due this week")
+  await enter(box)
+  await act(async () => button(/Ask Remy$/).click())
+  expect(route.read()).toEqual({ area: "home" })
+  expect(el.querySelector('aside[aria-label="Remy"]')).toBeNull()
+  expect(document.activeElement).toBe(box)
+  expect(sent()).toEqual([])
+  await ready()
+  expect(sent()).toEqual([expect.objectContaining({ type: "thread.start", text: "what is due this week" })])
+}, 30_000)
+
+it("waits for him to send an early Enter once he has left its box", async () => {
+  const { el, pass, press, ready, enter, sent } = await opening()
+  const home = () => el.querySelector<HTMLTextAreaElement>('main textarea[aria-label="Ask Remy"]')!
+  await type(home(), "what is due this week")
+  await enter(home())
+  await press("3")
+  await pass(500)
+  await ready()
+  await press("1")
+  await pass(500)
+  expect(home().value).toBe("what is due this week")
+  expect(sent()).toEqual([])
+  await enter(home())
+  expect(sent()).toEqual([expect.objectContaining({ type: "thread.start", text: "what is due this week" })])
+}, 30_000)
+
+it("doesn't send an early Enter from a panel he closed", async () => {
+  const { el, route, pass, press, ready, enter, sent } = await opening()
+  const beside = () => el.querySelector<HTMLTextAreaElement>('aside[aria-label="Remy"] textarea')!
+  await act(async () => route.go({ area: "calendar" }))
+  await press("j")
+  await pass(500)
+  await type(beside(), "am I free on Friday?")
+  await enter(beside())
+  await press("j")
+  await pass(500)
+  await ready()
+  await press("j")
+  await pass(500)
+  expect(beside().value).toBe("am I free on Friday?")
+  expect(sent()).toEqual([])
+}, 30_000)
+
 it("keeps his words when sending fails", async () => {
   const { el, source, route, errors, pass } = await open()
   source.failing = true

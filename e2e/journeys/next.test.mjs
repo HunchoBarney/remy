@@ -177,6 +177,10 @@ test("Home's box and Ask Remy are one conversation, and Enter pressed while Remy
     from = rig.mac.pageFrames.length
     await box.press("Enter")
     await box.press("Enter")
+    // Ask Remy meanwhile leaves him in Home's box.
+    await askRemy()
+    assert.equal(await me.page.getByRole("complementary", { name: "Remy" }).count(), 0)
+    assert.ok(await box.evaluate((el) => el === document.activeElement))
     await settle(500)
     assert.equal(changes(from, "Is anything due this week?").length, 0)
     rig.mac.send = send
@@ -184,6 +188,25 @@ test("Home's box and Ask Remy are one conversation, and Enter pressed while Remy
     await until(() => changes(from, "Is anything due this week?").length)
     await settle(1_000)
     assert.equal(changes(from, "Is anything due this week?").length, 1)
+
+    // Left before it is ready, the words wait for him to send them.
+    late.length = 0
+    rig.mac.send = (message) => message.type === "core" ? late.push(message) : send.call(rig.mac, message)
+    await me.reopen()
+    const again = me.page.getByRole("main").getByRole("textbox").first()
+    await again.fill("What did I miss?")
+    from = rig.mac.pageFrames.length
+    await again.press("Enter")
+    await me.go("Calendar")
+    rig.mac.send = send
+    for (const message of late) send.call(rig.mac, message)
+    await settle(2_000)
+    await me.go("Home")
+    await settle(1_000)
+    assert.equal(await again.inputValue(), "What did I miss?")
+    assert.equal(changes(from, "What did I miss?").length, 0)
+    await again.press("Enter")
+    await until(() => changes(from, "What did I miss?").length)
     assert.deepEqual(me.errors, [])
   } finally { rig.mac.send = send; await me.close() }
 })
