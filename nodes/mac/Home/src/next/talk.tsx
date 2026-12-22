@@ -1,10 +1,13 @@
-import { useEffect } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { Mic, X } from "lucide-react"
 import { toast } from "sonner"
 import { useTalking } from "@/components/status-line"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
+import type { About } from "@/work/model"
+import { useStore, useWork } from "@/work/store"
+import { threadPlace, usePlace, type Route } from "./route"
 
 const doing = { listening: "Listening", thinking: "Thinking", speaking: "Speaking" }
 /** The end of what he is saying, since the newest words are the ones to check. */
@@ -24,8 +27,65 @@ export function TalkButton() {
   )
 }
 
+/** The Dock while it is open: its conversation, what it is about, and how it takes a new one. */
+interface Beside { thread?: string; about?: About; take(thread: string): void }
+let beside: Beside | undefined
+const listeners = new Set<() => void>()
+const put = (next?: Beside) => { beside = next; listeners.forEach((l) => l()) }
+const listen = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
+
+/** Tells speech what the Dock shows, for as long as it is open. */
+export function useBeside(thread: string | undefined, about: About | undefined, take: (thread: string) => void) {
+  const latest = useRef(take)
+  useEffect(() => { latest.current = take })
+  const key = JSON.stringify([thread, about])
+  useEffect(() => { const [thread, about] = JSON.parse(key) as [string | null, About | null]; put({ thread: thread ?? undefined, about: about ?? undefined, take: (id) => latest.current(id) }) }, [key])
+  useEffect(() => () => put(), [])
+}
+
+const SAID = "thr_said_"
+/** Older than this, a conversation that only just loaded isn't the one he is starting. */
+const JUST_NOW = 2 * 60_000
+
+/**
+ * What he says goes to the conversation in front of him: the Dock's while it is open, else the page's, else a new one,
+ * which then opens. "Hey Remy" with the window closed starts a new one too, since he isn't looking at the last.
+ */
+function useSpeech(route: Route) {
+  const { source } = useStore()
+  const { threads, loading } = useWork()
+  const { appOnly, settings } = useRemyState()
+  const talking = useTalking()
+  const place = usePlace(route)
+  const dock = useSyncExternalStore(listen, () => beside, () => beside)
+  const [away, setAway] = useState(() => document.hidden)
+  useEffect(() => {
+    const look = () => { if (!document.hidden) setAway(false); else if (!talking) setAway(true) }
+    look()
+    document.addEventListener("visibilitychange", look)
+    return () => document.removeEventListener("visibilitychange", look)
+  }, [talking])
+
+  const speaks = Boolean(appOnly && settings?.talk)
+  const to = JSON.stringify(away ? null : dock ? dock.thread ?? dock.about ?? null : place.page === "chat" && place.id ? place.id : null)
+  useEffect(() => { if (speaks) source.talk?.(JSON.parse(to)) }, [source, speaks, to])
+
+  const known = useRef<Set<string>>(undefined)
+  useEffect(() => {
+    if (loading) return
+    const said = threads.filter((thread) => thread.id.startsWith(SAID))
+    const started = known.current && talking ? said.find((thread) => !known.current!.has(thread.id) && thread.at > Date.now() - JUST_NOW) : undefined
+    known.current = new Set([...(known.current ?? []), ...said.map((thread) => thread.id)])
+    if (!started) return
+    setAway(false)
+    if (dock && !away) dock.take(started.id)
+    else route.go(threadPlace(started))
+  }, [threads, loading, talking, dock, away, route])
+}
+
 /** The open microphone, first in the bar on every area: what it is doing, his words as he says them, and the way to close it. */
-export function OpenMicrophone() {
+export function OpenMicrophone({ route }: { route: Route }) {
+  useSpeech(route)
   const client = useClient()
   const { voice, errors } = useRemyState()
   const talking = useTalking()

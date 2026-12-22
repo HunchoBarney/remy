@@ -4,7 +4,7 @@ import type { About, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Issue, R
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
 import * as from from "./from-core"
-import { emptyWork, type Answer, type Command, type Entry, type IssuePatch, type Work, type Workspace } from "./model"
+import { emptyWork, type About as Open, type Answer, type Command, type Entry, type IssuePatch, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 export const CORE = "core.v1"
@@ -58,6 +58,7 @@ export class CoreSource implements WorkSource {
   private home: number
   private timers = new Map<"live" | "retry", ReturnType<typeof setTimeout>>()
   private seen: Seen
+  private to?: string | About | null
 
   constructor(private bridge: Bridge, private client: Pick<RemyClient, "state" | "subscribe" | "undo" | "completeTask">) {
     this.home = client.state.homeGeneration
@@ -323,6 +324,7 @@ export class CoreSource implements WorkSource {
       this.seen.begin(this.copy.all("thread").map((t) => t.last_at))
       this.changed()
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
+      if (this.to !== undefined && !this.shown.size) void this.watch()
       for (const log of this.shown.keys()) void this.load(log)
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 })])
     } catch {
@@ -338,7 +340,14 @@ export class CoreSource implements WorkSource {
   }
 
   private async watch() {
-    await this.ask({ type: "core.watch", logs: [...this.shown.keys()].slice(-MAX_LOGS) }).catch(() => undefined)
+    await this.ask({ type: "core.watch", logs: [...this.shown.keys()].slice(-MAX_LOGS), talk: this.to }).catch(() => undefined)
+  }
+
+  talk = (to: string | Open | null) => {
+    const next = to && typeof to === "object" && to.kind === "area" ? null : to as string | About | null
+    if (JSON.stringify(next) === JSON.stringify(this.to)) return
+    this.to = next
+    if (this.loaded) void this.watch()
   }
 
   /** Shows one log: watched first, so nothing falls between the read and the next event. */
