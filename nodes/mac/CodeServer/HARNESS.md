@@ -6,7 +6,7 @@ What Code needs to be a full coding agent: tasks in their own worktree and branc
 
 ## Harness (feature `harness`)
 
-Off unless Swift starts the helper with `--worktrees <dir>`. `hello` then adds `features:["harness"]` to its result; without it every method here replies `unsupported` and the added `turn.start` fields reply `invalid`. Swift also passes `--user-home <dir>`, the person's real home, which the helper reads only to find tools and Git's name, email and LFS setup. It never reads `~/.codex`, `~/.claude`, the values in a shell profile, or any credential there.
+Off unless Swift starts the helper with `--worktrees <dir>`. `hello` then adds `features:["harness"]` to its result; without it every method here replies `unsupported` and the added `turn.start` fields reply `invalid`. Swift also passes `--user-home <dir>`, the person's real home, which the helper reads only to find tools and Git's name, email, ignore rules and LFS setup. It never reads `~/.codex`, `~/.claude`, the values in a shell profile, or any credential there.
 
 Ids: `threadId` is T3's thread id, `projectId` the helper's stable id for a repository. `commandId` is a string Swift makes once per person action. Repeating one never does the action twice; it returns the first reply, also after the helper restarted, so when the link breaks before a reply Swift repeats the call once with the same id. Only successes are remembered: an `error` means nothing happened, and a new try uses a new id.
 
@@ -16,6 +16,7 @@ An error here may add `reason` (a stable word the app can phrase) and `detail` (
 
 - `project.open {path}` → `Project`. Swift sends a path the person chose in the Mac's own picker, and again for each saved project after every helper start. Nothing in the folder changes. Until a project is open, its path is refused.
   - `Project = {projectId, root, name, branch:String?, head:String?, defaultBranch:String?, remote:{host,owner,name,url}?, linkedWorktree:Bool, dirty:{staged:Int, unstaged:Int, untracked:Int}, submodules:Int, lfs:"none"|"ready"|"missingTool", hooks:[String], setup:Setup, warnings:[{reason, detail}]}`
+  - Warnings: `lfsMissing`, `filters` (the project's settings send some files through a program other than Git LFS; tasks see those files as Git stores them), `unfinishedMerge`.
   - A folder inside a repository opens that repository's root. Linked worktrees, detached HEAD, submodules, LFS, hooks, symlinks, sparse checkouts, partial clones, SHA-256 and any setting VS Code or gh writes are accepted.
   - Refusals (`invalid`): `notFound`, `notFolder`, `noPermission`, `notRepository` (with `repositories:[path]` when it holds some), `noCommits`, `bareRepository`, `unreadableRepository`, `gitMissing`.
 - `project.branches {projectId, query?}` → `{branches:[{name, remote:Bool, current:Bool, default:Bool}]}`, at most 200.
@@ -26,7 +27,7 @@ An error here may add `reason` (a stable word the app can phrase) and `detail` (
 
 `turn.start` takes more fields:
 
-- `workspace {projectId, base:String?, startFromOrigin:Bool?, includeUncommitted:Bool?}` starts a task in its own worktree and branch of the person's repository. `cwd` is then left out. `base` defaults to the checked-out commit. `includeUncommitted` copies staged, unstaged and untracked (not ignored) changes in; the person's own folder, index and stash are only read. The branch is `remy/<title>-<4 letters>`.
+- `workspace {projectId, base:String?, startFromOrigin:Bool?, includeUncommitted:Bool?}` starts a task in its own worktree and branch of the person's repository. `cwd` is then left out. `base` defaults to the checked-out commit. `startFromOrigin` first brings that one branch of the remote up to date (`origin/<base>`, or the default branch); when the remote can't be reached the task starts from the last fetched copy and `turn.setup` says so in `detail`. With `includeUncommitted` nothing is fetched. `includeUncommitted` copies staged, unstaged and untracked (not ignored) changes in; the person's own folder, index and stash are only read. What his own Git ignores stays behind too, and `uncommittedFiltered` refuses a change to a file that needs a program tasks don't run. The branch is `remy/<title>-<4 letters>`.
 - With `workspace` the reply is `{turnId, threadId}`.
 - A follow-up sends `threadId` without `cwd`; the helper knows its folder.
 - `title:String?`, `model:String?`, `effort:String?`, `commandId:String?`. An unknown model or effort replies `invalid`.
@@ -34,6 +35,7 @@ An error here may add `reason` (a stable word the app can phrase) and `detail` (
 
 More turn events, each with `turnId`:
 
+- No `turn.diff`: T3 and Codex run no Git of their own in a task's folder. What a task changed comes from Changes below.
 - `turn.workspace {threadId, path, branch, base, baseCommit}` once the worktree exists.
 - `turn.setup {stage:"worktree"|"uncommitted"|"install", status:"running"|"done"|"skipped"|"failed", detail:String?}`. A failed install doesn't stop the task: the agent is told.
 - `turn.approval` with `kind:"question"` adds `questions:[{id, header, question, options:[{label, description}], multiple:Bool, freeText:Bool}]`.
@@ -54,10 +56,10 @@ Requests:
 
 - `changes.status {threadId}` → `{branch, base, head, ahead:Int, pushed:Bool, uncommitted:Int, files:[{path, oldPath:String?, status:"added"|"modified"|"deleted"|"renamed", additions:Int?, deletions:Int?, binary:Bool}], more:Bool}`: everything the task changed since its base.
 - `changes.diff {threadId, path?, offset?}` → `{diff, next:Int?}`. A large diff comes in parts of at most 512 KiB, never refused.
-- `changes.commit {threadId, message, paths:[String]?, commandId}` → `{commit, files:Int, skippedHooks:[String]}`. The project's Git hooks are files the agent can edit, so they never run outside the sandbox.
-- `changes.push {threadId, commandId}` → `{branch, commit}`. Only the task's own branch, never forced.
+- `changes.commit {threadId, message, paths:[String]?, commandId}` → `{commit, files:Int, skippedHooks:[String]}`. Refusals: `noIdentity`, `nothingToCommit`, `conflicts`, `filtered` (a file needs a program tasks don't run). The project's Git hooks are files the agent can edit, so they never run outside the sandbox.
+- `changes.push {threadId, commandId}` → `{branch, commit}`. Only the task's own branch, never forced. Refusals: `noRemote`, `nothingToPush`, `diverged`, `unsupportedHost` (only GitHub, or a remote on this computer), `lfsPush` (the task changed Git LFS files), `workflowPermission`, `protectedBranch`, `secretFound`, `pushRefused`, `github` (`authRequired`) and `offline` (`unavailable`).
 - `workspace.remove {threadId, discard:Bool?}` → `{removed:Bool, branchDeleted:Bool, kept:{reason:"uncommitted"|"unmerged"|"running", detail}?}`. Without `discard`, anything not committed and reachable from another branch or a remote is kept. The branch is deleted only when its commits are reachable elsewhere, even with `discard`.
-- `workspace.restore {threadId}` → `{path, branch}` puts back a worktree whose folder is gone, from its branch.
+- `workspace.restore {threadId}` → `{path, branch, detail:String?}` puts back a worktree whose folder is gone, from its branch. Refusals: `folderInTheWay`, `branchInUse`, `branchGone`, `notFound`.
 
 - Event `changes.updated {threadId, files, additions, deletions}` after a turn, commit or restore, so a list can show each task's size without asking.
 

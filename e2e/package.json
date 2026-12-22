@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "start": "node rig.mjs",
-    "test": "node --test --test-concurrency=1 --test-timeout=240000 journeys/*.test.mjs"
+    "test": "node --test --test-concurrency=1 --test-timeout=240000 $(ls journeys/*.test.mjs | grep -v code.test)",
+    "test:code": "node --test --test-concurrency=1 --test-timeout=240000 journeys/code.test.mjs"
   },
   "engines": { "node": ">=24" }
 }

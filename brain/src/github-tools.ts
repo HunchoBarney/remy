@@ -144,6 +144,7 @@ export class GitHubTools {
 }
 
 const ACCOUNT = "github-app";
+const OTHER_ACCOUNT = "The account this action was prepared for is no longer available.";
 export const gitHubKey = () => connectionKey("github", ACCOUNT);
 
 /** GitHub's one row in Settings while the App is the home's GitHub. */
@@ -216,10 +217,15 @@ export function withGitHub(apps: ComposioApps, github: GitHubApp, guard?: GitHub
         return missing.length ? `Not connected yet: ${missing.join(", ")}. Use connect first.` : "";
       }).trimEnd();
     },
-    execute: async (...args: Parameters<ComposioApps["execute"]>) => ours(args[0]) ? tools.execute(args[0], args[1], args[2]) : execute.apply(apps, args),
+    execute: async (...args: Parameters<ComposioApps["execute"]>) => {
+      if (!ours(args[0])) return execute.apply(apps, args);
+      const account = args[3];
+      if (account && (typeof account === "string" ? account : account.id) !== ACCOUNT) throw new GitHubRefusal(OTHER_ACCOUNT);
+      return tools.execute(args[0], args[1], args[2]);
+    },
     run: async (...args: Parameters<ComposioApps["run"]>) => {
       if (!ours(args[0].tool)) return run.apply(apps, args);
-      if (args[0].account && args[0].account.id !== ACCOUNT) return { ok: false, text: "The account this action was prepared for is no longer available." };
+      if (args[0].account && args[0].account.id !== ACCOUNT) return { ok: false, text: OTHER_ACCOUNT };
       return tools.run(args[0], args[1]);
     },
   });

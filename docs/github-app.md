@@ -44,7 +44,8 @@ Checked against GitHub's "Permissions required for GitHub Apps" (REST API versio
 | Workflows | write | none | only to push changes to `.github/workflows` |
 
 The last column is what the Mac gets by default. It gets `actions: write` or `workflows: write` only for a request that
-says it needs them. No administration, secrets, webhooks, members or organization permission is asked for.
+says it needs them. The page he sees before creating the app says this in plain words.
+No administration, secrets, webhooks, members or organization permission is asked for.
 
 Events: `pull_request`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread`,
 `issue_comment`, `check_run`, `status`. GitHub always sends `installation`, `installation_repositories` and
@@ -121,9 +122,11 @@ seconds. Keep the token in memory only.
 
 Remy keeps the action names it already uses (`GITHUB_LIST_PULL_REQUESTS` and so on), and every change still asks first as it
 does today. A change that was stopped, or whose yes was withdrawn or already used, is checked for right before the request
-leaves, and isn't sent. `GitHubTools` takes a grant that names the agent, its repositories, and `read` or `write`. No bot has a GitHub
-grant yet, so bots can't reach GitHub until one is added to their settings. An action the App doesn't cover, or an argument
-it can't pass on, is refused in words instead of being dropped.
+leaves, and isn't sent. `GitHubTools` takes a grant that names the agent, its repositories, and `read` or `write`. Bots on the
+shared record (`core.v1`) reach GitHub through the grant in their own settings: this account or not, and read or write. A
+bot that was given the old GitHub account by name has to be given this one. Their settings can't choose repositories yet.
+
+An action the App doesn't cover, or an argument it can't pass on, is refused in words instead of being dropped.
 
 ## Moving from Composio, and back
 

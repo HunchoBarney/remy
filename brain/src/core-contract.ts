@@ -12,7 +12,8 @@ export interface Project extends Row {
   name: string;
   /** What its issue keys start with, such as REMY in REMY-12. */
   prefix: string;
-  repos: { repo: string; default_branch?: string }[];
+  /** `setup` and `checks` are commands a runner runs in each new copy: `setup` before the work, `checks` to know that it is right. */
+  repos: { repo: string; default_branch?: string; setup?: string; checks?: { name: string; command: string }[] }[];
   /** Where it lives on each runner. `folder` is that runner's own id for the folder, never a path. */
   folders: { runner: string; folder: string; name: string; repo?: string }[];
   archived?: true;
@@ -21,6 +22,7 @@ export interface Project extends Row {
 export type ToolGroup = "web" | "memory" | "mail" | "calendar" | "tasks" | "apps" | "issues" | "agents" | "code" | "app";
 /** One connected account an agent may use; `key` is its `connection_key` in `apps`, and without it every account of that app. */
 export interface ConnectionGrant { app: string; key?: string; access: "read" | "write" }
+/** `minute` after midnight in `time_zone`, every day or on `days` (0 is Sunday). */
 export interface Schedule { minute: number; days?: number[]; time_zone: string }
 
 /** Remy (`remy`) and every bot. A coding bot is an agent with a project. */
@@ -51,6 +53,8 @@ export interface Thread extends Row {
   issue?: string;
   /** The thread whose run started this one. */
   parent?: string;
+  /** What he had open when he started it, so "this" means that. */
+  about?: About;
   workspace?: Workspace;
   /** Where its runs execute, over its agent's own. */
   runner?: string;
@@ -73,6 +77,9 @@ export interface Thread extends Row {
   pinned?: true;
   archived?: true;
 }
+
+/** `id` is the item's own, as its view knows it: a mail conversation's with `account`, its mailbox's connection key. `label` is its title. */
+export interface About { kind: "mail" | "event" | "thread" | "issue" | "agent"; id: string; label: string; account?: string }
 
 /** A thread's own copy of a repo on a runner. Files, diffs and terminal output stay there and are fetched when viewed. */
 export interface Workspace { runner: string; id: string; repo?: string; branch?: string; base?: string }
@@ -113,6 +120,8 @@ export type Assignee = "me" | { agent: string };
 export type IssueLink =
   | { kind: "thread" | "run"; id: string }
   | ({ kind: "pull_request"; url: string; title?: string } & PullRequest)
+  /** An email conversation; `account` is its mailbox's connection key, as in `ConnectionGrant`. */
+  | { kind: "mail"; account: string; thread: string; title?: string }
   | { kind: "url"; url: string; title?: string };
 
 /** `head` is the commit `checks` are about, and the only one a yes to merge covers. */
@@ -150,6 +159,8 @@ export interface Request extends Row {
   title: string;
   /** The exact scope of a yes: who, what, how much. */
   details: { label: string; value: string }[];
+  /** The word on an approval's yes, such as Send or Merge. */
+  yes?: string;
   /** At least one when it is a question. */
   questions?: Question[];
   state: RequestState;
@@ -217,8 +228,8 @@ export type CoreQuery =
   | { op: "open" }
   /** What changed after `revision`, the last one from `open`, `sync` or `core.changed`; `reset` in the answer means it is too old, so open again. */
   | { op: "sync"; revision: number }
-  /** Newest first. A `project` of "" is work with no project. */
-  | { op: "list"; kind: CoreKind; state?: string[]; project?: string; agent?: string; thread?: string; parent?: string; issue?: string; ready?: true; archived?: true; text?: string; cursor?: string; limit?: number }
+  /** Newest first. A `project` of "" is work with no project. `about` is the id of what threads are about. */
+  | { op: "list"; kind: CoreKind; state?: string[]; project?: string; agent?: string; thread?: string; parent?: string; issue?: string; ready?: true; archived?: true; about?: string; text?: string; cursor?: string; limit?: number }
   /** One object with what belongs to it: a thread's runs, open requests, results and last events; an issue's body, blockers, children and events. */
   | { op: "read"; kind: CoreKind; id: string }
   /** A log's events, newest last: the last page, the page before `before`, or what came after `after`. */
@@ -227,12 +238,26 @@ export type CoreQuery =
 export type AgentDraft = Pick<Agent, "name" | "instructions"> & Partial<Pick<Agent, "avatar" | "tools" | "connections" | "model" | "effort" | "project" | "runner" | "schedule" | "ask_first">>;
 export type ProjectDraft = Pick<Project, "name"> & Partial<Pick<Project, "prefix" | "repos" | "folders">>;
 export type IssueDraft = Pick<Issue, "title"> & { body?: string } & Partial<Pick<Issue, "state" | "priority" | "labels" | "assignee" | "project" | "parent" | "blocked_by" | "links" | "due">>;
+/**
+ * An issue as another app has it. `parent` and `blocked_by` are that app's ids of issues already here or earlier in the
+ * same import. `key` keeps its name, such as REMY-12, unless another issue has it.
+ */
+export type ImportedIssue = Omit<IssueDraft, "parent" | "blocked_by"> & {
+  source: { app: string; id: string; url?: string };
+  key?: string;
+  parent?: string;
+  blocked_by?: string[];
+  created_at?: number;
+  updated_at?: number;
+  closed_at?: number;
+  comments?: { from: "me" | "agent" | "other"; name?: string; text: string; at: number }[];
+};
 /** A field set to null is cleared and one left out is kept. `expect` is the revision he saw: a newer one refuses the change. */
 type Patch<T> = { [K in keyof T]?: T[K] | null };
 
 export type CoreCommand =
   /** With `text`, its first message, which starts a run. */
-  | { op: "thread.create"; title?: string; agent?: string; project?: string; issue?: string; runner?: string; text?: string; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
+  | { op: "thread.create"; title?: string; about?: About; agent?: string; project?: string; issue?: string; runner?: string; text?: string; base?: string; include_uncommitted?: true; read_only?: true; model?: string; effort?: Effort }
   | { op: "thread.update"; thread: string; expect?: number; set: Patch<{ title: string; agent: string; project: string; issue: string; runner: string; base: string; read_only: true; model: string; effort: Effort; pinned: true; archived: true }> }
   | { op: "thread.delete"; thread: string }
   /** Goes to the run in progress when there is one, and starts a run otherwise. With `queue` it always starts one, after what is going. */
@@ -243,6 +268,8 @@ export type CoreCommand =
   | { op: "issue.create"; issue: IssueDraft }
   | { op: "issue.update"; issue: string; expect?: number; set: Patch<IssueDraft> }
   | { op: "issue.comment"; issue: string; text: string }
+  /** All or none. One that is already here from the same `source` is left as it is, so an import can always be sent again. */
+  | { op: "issue.import"; issues: ImportedIssue[] }
   | { op: "issue.delete"; issue: string }
   | { op: "request.answer"; request: string; yes: boolean }
   | { op: "request.answer"; request: string; answers: Record<string, string[]> }
@@ -269,6 +296,8 @@ export type CoreOutbound =
   | { type: "core"; id: string; revision: number; changes?: CoreChange[]; events?: CoreEvent[]; reset?: true; cursor?: string; more?: boolean;
       /** What a change made or touched: its object's id. */
       made?: string;
+      /** Each imported issue in the order sent: its key here, and whether this import made it. */
+      imported?: { issue: string; new: boolean }[];
       body?: string;
       text?: string;
       next?: number;
@@ -289,6 +318,8 @@ export type RunnerFeature = "runner.v1";
 
 /** What the brain asks for. `command` names it once: a runner that already did it accepts it again and does nothing. */
 export type RunnerCommand = { command: string; run: string } & (
+  /** The thread was deleted. Remove its copy, unless something in it is only there. `run` was its last one on this runner. */
+  | { op: "close"; thread: string; workspace: Workspace }
   | {
       op: "start"; thread: string; title: string; text: string;
       agent: { id: string; name: string; instructions: string };
@@ -317,7 +348,7 @@ export type RunnerReport =
   /** With `from`, what he typed on the device itself to a run that is going. */
   | { type: "message"; text: string; from?: "me" }
   | { type: "step"; key: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number }
-  | { type: "request"; key: string; kind: "approval" | "question"; title: string; details?: Request["details"]; questions?: Question[]; expires_at?: number }
+  | { type: "request"; key: string; kind: "approval" | "question"; title: string; details?: Request["details"]; yes?: string; questions?: Question[]; expires_at?: number }
   /** Nobody can answer that any more: the runner restarted, or the step went away. A new try asks under a new key. */
   | { type: "request.closed"; key: string }
   | { type: "result"; key: string; result: Pick<Result, "kind" | "title"> & Partial<Pick<Result, "summary" | "url" | "stats" | "pull_request" | "full">> }

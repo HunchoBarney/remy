@@ -14,8 +14,9 @@ export function runnerHome(Home: any, env: object = {}, name = HOME) {
   const ws = { readyState: 1, close() {}, deserializeAttachment: () => structuredClone(attachment), serializeAttachment: (next: any) => { attachment = structuredClone(next); }, send: (text: string) => sent.push(JSON.parse(text)) };
   const gate = {
     send: async (_: string, message: RunnerOutbound) => { if (up) heard.push(message); return up; },
-    invite: async () => ({ code: "AAAA-BBBB-CCCC", expires: 1 }), remove: async () => true, clear: async () => {},
+    invite: async () => ({ code: "AAAA-BBBB-CCCC", expires: 1 }), remove: async () => {}, clear: async (name: string) => void cleared.push(name),
   };
+  const cleared: string[] = [];
   const ctx = {
     getWebSockets: () => [ws], waitUntil: (p: Promise<unknown>) => work.push(p.catch(() => {})),
     storage: {
@@ -27,9 +28,16 @@ export function runnerHome(Home: any, env: object = {}, name = HOME) {
   const all = { CORE: "on", RUNNERS: "on", RUNNER_GATE: { idFromName: String, get: () => gate }, DIRECTORY: { idFromName: String, get: () => ({ milestone: async () => {}, homeInstalls: async () => [] }) }, ...env };
   const make = () => new Home(ctx, all);
   const it = {
-    home: make(), heard, sent, sql,
+    home: make(), heard, sent, sql, cleared,
     restart() { it.home = make(); },
     link(on: boolean) { up = on; },
+    /** Its runner does one thing in a thread, and is told to start it. */
+    async busy(): Promise<string> {
+      await it.home.runnerAdded(RUNNER, "His PC", "pc");
+      await it.hello();
+      it.core().change((work: any) => work.createThread({ id: "thr_1", title: "Fix it", runner: RUNNER }));
+      return it.core().change((work: any) => work.startRun("thr_1", { text: "Fix it", runner: RUNNER })).value.id;
+    },
     set keyed(on: boolean) { attachment = { ...attachment, keyed: on }; },
     async settle() { while (work.length) await work.shift(); },
     core: () => it.home.core(),

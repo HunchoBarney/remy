@@ -26,6 +26,12 @@ const MIGRATIONS: string[][] = [[
   "CREATE TABLE core_commands (n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, runner TEXT NOT NULL, run TEXT NOT NULL, op TEXT NOT NULL, data TEXT NOT NULL)",
   "CREATE INDEX core_commands_run ON core_commands (run)",
   "CREATE TABLE core_reports (run TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID",
+], [
+  "CREATE TABLE core_agent_runs (run TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID",
+  "CREATE TABLE core_agent_items (run TEXT NOT NULL, n INTEGER NOT NULL, item TEXT NOT NULL, PRIMARY KEY (run, n)) WITHOUT ROWID",
+  "CREATE TABLE core_agent_calls (run TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (run, id))",
+], [
+  "CREATE INDEX core_objects_source ON core_objects (json_extract(data, '$.source.id'), json_extract(data, '$.source.app')) WHERE json_extract(data, '$.source.id') IS NOT NULL",
 ]];
 
 const KEY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -36,7 +42,7 @@ export const MAX_PAGE = 200;
 
 export interface Filter {
   state?: readonly string[]; project?: string; agent?: string; thread?: string; parent?: string; issue?: string;
-  ready?: boolean; archived?: boolean; text?: string; cursor?: string; limit?: number;
+  ready?: boolean; archived?: boolean; about?: string; text?: string; cursor?: string; limit?: number;
 }
 /** `ordered`: a device has a new command to hear. */
 export interface Changed { revision: number; changes: CoreChange[]; events: CoreEvent[]; ordered: boolean }
@@ -59,7 +65,7 @@ export class CoreStore {
   private added = 0;
   private batch?: { revision: number; now: number; touched: Map<string, CoreChange>; events: CoreEvent[]; ordered: boolean };
 
-  constructor(private readonly sql: Sql, private readonly transaction: <T>(work: () => T) => T, readonly clock: () => number = Date.now) {
+  constructor(readonly sql: Sql, private readonly transaction: <T>(work: () => T) => T, readonly clock: () => number = Date.now) {
     transaction(() => {
       sql.exec("CREATE TABLE IF NOT EXISTS core_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)");
       const from = this.meta("schema") ?? 0;
@@ -109,6 +115,17 @@ export class CoreStore {
     return found;
   }
 
+  /** The issue imported from `app`'s `source`, unless it was deleted here. */
+  importedFrom(app: string, source: string): CoreObjects["issue"] | undefined {
+    const [row] = this.sql.exec("SELECT data FROM core_objects WHERE json_extract(data, '$.source.id') = ? AND json_extract(data, '$.source.app') = ? AND kind = 'issue'", source, app).toArray();
+    return row && JSON.parse(String(row.data));
+  }
+
+  /** Gives an imported object the times it has where it came from. */
+  dated<K extends CoreKind>(kind: K, object: CoreObjects[K], times: Partial<Pick<CoreObjects[K], "created_at" | "updated_at">>): CoreObjects[K] {
+    return this.write(kind, { ...object, ...times });
+  }
+
   /** No two get the same `created_at`, so what was asked for first is always first in line. */
   add<K extends CoreKind>(kind: K, object: New<K>): CoreObjects[K] {
     this.added = Math.max(this.now, this.added + 1);
@@ -152,6 +169,10 @@ export class CoreStore {
       where.push(value === "" ? `${key} IS NULL` : `${key} = ?`);
       if (value !== "") bound.push(value);
     }
+    if (filter.about !== undefined) {
+      where.push("json_extract(data, '$.about.id') = ?");
+      bound.push(filter.about);
+    }
     if (filter.ready) where.push("json_extract(data, '$.ready') = 1");
     if (filter.archived !== undefined) where.push(`json_extract(data, '$.archived') IS ${filter.archived ? "NOT " : ""}NULL`);
     if (filter.text) {
@@ -192,8 +213,8 @@ export class CoreStore {
     return Number(this.sql.exec("SELECT max(seq) AS top FROM core_events WHERE log = ?", log).toArray()[0]?.top ?? 0);
   }
 
-  append(log: string, body: EventBody, run?: string): CoreEvent {
-    const { now, events } = this.open;
+  append(log: string, body: EventBody, run?: string, now = this.now): CoreEvent {
+    const { events } = this.open;
     const event: CoreEvent = { log, seq: this.head(log) + 1, at: now, ...(run ? { run } : {}), body };
     this.sql.exec("INSERT INTO core_events (log, seq, at, run, body) VALUES (?, ?, ?, ?, ?)", log, event.seq, now, run ?? null, JSON.stringify(body));
     events.push(event);
@@ -241,6 +262,16 @@ export class CoreStore {
     const next = used ?? (this.meta(`issue:${prefix}`) ?? 0) + 1;
     if (next > (this.meta(`issue:${prefix}`) ?? 0)) this.setMeta(`issue:${prefix}`, next);
     return next;
+  }
+
+  /** When `agent`'s schedule last came due and was dealt with. */
+  fired(agent: string, since: number): number {
+    return this.meta(`fired:${agent}`) ?? since;
+  }
+
+  setFired(agent: string, at: number): void {
+    void this.open;
+    this.setMeta(`fired:${agent}`, at);
   }
 
   /** The answer a press already got. */
