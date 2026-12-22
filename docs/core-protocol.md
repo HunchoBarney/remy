@@ -99,7 +99,8 @@ What a runner must do:
 
 What the brain does:
 
-- Starts one run at a time in a thread and at most `parallel` on a device, oldest first. A waiting run's `reason` says what for. Runs the device began count, but the device decides when those go: it may hold a helper back and say why in `reason`.
+- Puts each folder in `runner.hello` into a project the first time that device lists it: the project with the same `repo`, else a new one with the folder's name. One he takes out of a project isn't put back. A folder is in one project at a time, and a project has 50 at most. A `start` names a folder of the project that the device lists now.
+- Starts one run at a time in a thread and at most `parallel` on a device, oldest first. A run in `needs_you` gives up its place, so more than `parallel` can be going once he answers: the device decides which goes on first. A waiting run's `reason` says what for. Runs the device began count, but the device decides when those go: it may hold a helper back and say why in `reason`.
 - A paused agent's queued runs wait until he resumes it.
 - What he says in a thread goes to the run at work there, never to one still waiting.
 - While a device is away, its runs keep their last state and get `lost: true`.
@@ -115,7 +116,7 @@ What the brain does:
 
 A PC or a cloud machine that isn't one of his signed-in devices gets a sign-in of its own (`brain/src/runner-gate.ts`). It opens `/v1/runner` and nothing else. Only `runner.*` messages pass, in both directions, so it can't read his chat, mail or any other part of his home. Off until `RUNNERS` is `on` as well as `CORE`.
 
-1. **Code.** A device that proved its key, and was told `runners` in `features`, sends `runners.invite {id}` and gets `{type: "runners.invite", id, code, expires}`. The code is `XXXX-XXXX-XXXX`, works once and lasts ten minutes, and a new one replaces it. He may make ten an hour. Errors: `rate_limited`, `too_many` (20 computers).
+1. **Code.** A device that proved its key, and was told `runners` in `features`, sends `runners.invite {id}` and gets `{type: "runners.invite", id, code, expires, command}`. `command` is what he types in PowerShell on a Windows PC: it runs `/pc` on the Brain, which says which Brain the code is for and runs `runner/pc/get.ps1` from GitHub's main branch. An error comes without one. The code is `XXXX-XXXX-XXXX`, works once and lasts ten minutes, and a new one replaces it. He may make ten an hour. Errors: `rate_limited`, `too_many` (20 computers).
 2. **Join.** The computer makes a secret of 32 random bytes and sends `POST /v1/runner/join {code, name, kind: "pc" | "cloud", key}`, where `key` is the SHA-256 of the secret in base64url, as lowercase hex. It gets `201 {runner}`. Asking again with the same code and key gets the same answer. Errors: `404 unknown_code`, `410 used_up`, `429 rate_limited`, `400 invalid`.
 3. **Connect.** A WebSocket to `/v1/runner` with `Authorization: Bearer <runner>.<secret>`, then `runner.hello`. The text `ping` is answered `pong`. It closes with 4000 when a newer connection took its place, 4001 when he removed the computer, and 1013 when a message wasn't taken: connect again and send what wasn't acknowledged. A sign-in that was removed gets 401. The same request without a WebSocket gets 426 while the sign-in is good, so a computer can tell the two apart.
 4. **Remove.** `runners.remove {id, runner}` gets `{type: "ok", id}`. It cuts the computer off at once and fails its runs.
