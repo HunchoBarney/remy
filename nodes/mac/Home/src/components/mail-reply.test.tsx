@@ -82,3 +82,24 @@ it("looks for mail every 45 seconds while the window is on screen, never while i
   shown(true)
   expect(looks()).toHaveLength(3)
 })
+
+it("looks every 15 minutes once he hasn't touched the window for three, and at once when he comes back to it", () => {
+  const { sent } = mount([card])
+  const looks = () => sent.filter((m) => m.type === "feed.get" && m.check).length
+  const pass = (minutes: number) => act(() => { vi.advanceTimersByTime(minutes * 60_000) })
+  const touch = () => act(() => { window.dispatchEvent(new Event("pointermove")) })
+  for (let n = 0; n < 6; n++) { touch(); pass(1) }
+  const used = looks()
+  expect(used).toBe(8)
+  pass(3)
+  const idle = looks()
+  pass(60)
+  expect(looks() - idle).toBeLessThanOrEqual(4)
+  const before = looks()
+  pass(5)
+  touch()
+  touch()
+  expect(looks()).toBe(before + 1)
+  pass(1.5)
+  expect(looks()).toBe(before + 3)
+})

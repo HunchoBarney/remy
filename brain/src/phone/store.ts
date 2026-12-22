@@ -60,6 +60,10 @@ export interface Inner {
   verified?: boolean;
   /** Until when a window may say it shows this call, or Remy may have told him about it on the phone. */
   see_by?: number;
+  /** He asked for it on a call with Remy, so Remy has to tell him about it there. */
+  spoken?: boolean;
+  /** Times Remy couldn't work out how the call ended. */
+  unread?: number;
   /** He deleted it while Remy was still finding out how it ended, so it goes once that is known. */
   gone?: boolean;
   /** One use, for the next audio connection of this call. */
@@ -167,6 +171,11 @@ export class PhoneStore {
     this.sql.exec("INSERT OR IGNORE INTO phone_asked (key, call, at) VALUES (?, ?, ?)", key, call, now);
   }
 
+  /** The call a request had set for later is being made now. */
+  bind(key: string, call: string): void {
+    this.sql.exec("UPDATE phone_asked SET call = ? WHERE key = ?", call, key);
+  }
+
   recent(limit = 30): Row[] {
     return this.sql.exec("SELECT json FROM phone_calls ORDER BY at DESC, rowid DESC").toArray().map((row) => JSON.parse(String(row.json)) as Row).filter((row) => !row.inner.gone).slice(0, limit);
   }
@@ -200,10 +209,10 @@ export class PhoneStore {
     this.sql.exec("INSERT INTO phone_rings (at, brief, key) VALUES (?, ?, ?)", at, brief, key ?? null);
   }
   /** Takes the calls to him that are due. One more than ten minutes late is dropped: the moment has passed. */
-  rings(now: number): string[] {
-    const due = this.sql.exec("SELECT at, brief FROM phone_rings WHERE at <= ? ORDER BY at", now).toArray();
+  rings(now: number): { brief: string; key?: string }[] {
+    const due = this.sql.exec("SELECT at, brief, key FROM phone_rings WHERE at <= ? ORDER BY at", now).toArray();
     this.sql.exec("DELETE FROM phone_rings WHERE at <= ?", now);
-    return due.filter((row) => Number(row.at) > now - 10 * 60_000).map((row) => String(row.brief));
+    return due.filter((row) => Number(row.at) > now - 10 * 60_000).map((row) => ({ brief: String(row.brief), ...(row.key ? { key: String(row.key) } : {}) }));
   }
   /** Drops the calls to him that were set for later: all of them, or the one a request set. */
   dropRings(key?: string): number[] {

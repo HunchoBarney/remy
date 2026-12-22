@@ -49,12 +49,12 @@ flowchart LR
 
 ## Calls for him
 
-His request for one call to one business is the yes for that call. The number, the purpose and what Remy may ask and tell show in the app for 8 seconds, with Cancel, before it dials. The 8 seconds start when a window says it shows the call. If none does, or his words don't clearly ask for a call now, it waits for his tap. On a phone call with Remy, Remy tells him instead, and the call dials about 14 seconds after Remy has said who it calls and why. If the call drops before that, it waits for his tap. One request makes at most one call.
+His request for one call to one business is the yes for that call. The number, the purpose and what Remy may ask and tell show in the app for 8 seconds, with Cancel, before it dials. The 8 seconds start when a window says it shows the call. If none does, or his words don't clearly ask for a call now, it waits for his tap. On a phone call with Remy, Remy tells him instead, and the 8 seconds start once Remy has said who it calls and why. If it doesn't, or the call drops before he has heard it, it waits for his tap. One request makes at most one call.
 
 - The line itself says first: "Hi, I'm Remy, an AI assistant calling for (name). This call is being transcribed. I'm calling to (purpose). Is it okay to continue?" It ends with his callback number.
 - The voice on such a call has no connection to his Home, so nothing said to it can reach his accounts. It can press menu keys, ask him a question in the app, or finish.
 - If they say no, what they said is deleted and Remy never calls that number again. Until Remy has worked out how a call ended, it doesn't call that number again either, even if he deletes the call.
-- Cell phones, toll-free numbers, numbers with no source page and anything about him that he didn't say in the request wait for his tap. A person also needs his word that they agreed to calls from his AI assistant.
+- Cell phones, toll-free numbers, numbers with no source page, a name that isn't the one he said, and anything about him that he didn't say in the request wait for his tap. A person also needs his word that they agreed to calls from his AI assistant.
 - Never: emergency and other three-digit lines, premium numbers, numbers outside the 50 states and DC, lists of places, selling, or voicemail messages.
 - Limits: 9 to 8 where the number is, one at a time, 10 minutes each, 10 a day, and 2 a day or 3 a month to the same number (1 a day to a cell phone or a person). They are checked again right before dialing.
 - To stop one: Cancel or Hang up on the card, Stop on the request, or "stop", "hang up" or "stop everything" in Chat. "Cancel the call" also drops a call to him that was set for later.

@@ -25,9 +25,9 @@ const NOTED = /\b(?:remind|reminder|to-?do|tasks?|calendar|schedule|draft|write|
 /** "Call them tomorrow", but not "call them and ask for a table tomorrow". */
 const LATER = /^(?:(?!(?:and|to|about|for|ask|see)\b)\S+\s+){1,5}?(?:tomorrow|tonight|later|next\s|on\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day|in\s+(?:an?|\d+)\s|at\s+\d|when\b|after\b|once\b)/i;
 /** Where the name of who to call ends: "the bakery on Main | and ask for a table". */
-const TARGET_END = /[.!?;:,]|\b(?:and|to|about|for|ask|see|if|whether|then|so|because|please|now|right)\b/i;
+const TARGET_END = /[.!?;:,]|\band\s+(?:ask|see|find|check|tell|book|get|order|make|reserve|say|have|let|request|confirm|cancel|change|move|report)\b|\b(?:to|about|for|ask|see|if|whether|then|so|because|please|now)\b/i;
 /** Words that point at a place without saying which. */
-const PLAIN = new Set("this that these those the them him her it a an any my our your one near nearest closest here there by around me up on in at of from place places store shop restaurant business company office number again back".split(" "));
+const PLAIN = new Set("this that these those the them him her it a an any my our your one near nearest closest here there by around me up on in at of from place places store shop restaurant business company office number again back street st avenue ave road rd inc llc and".split(" "));
 const wordsOf = (text: string): string[] => text.toLowerCase().replace(/['’]s\b/g, "").replace(/['’]/g, "").match(/[\p{L}\p{N}]+/gu) ?? [];
 
 /** What he wrote himself, without links and quotes. */
@@ -42,21 +42,27 @@ export function asksForCall(request: string, who: string): boolean {
   const found = REFUSED.test(said) ? null : COMMAND.exec(said);
   if (!found || NOTED.test(said.slice(0, found.index)) || LATER.test((found[1] ?? found[2]).trim())) return false;
   const target = (found[1] ?? found[2]).trim();
-  return wordsOf(target.split(TARGET_END)[0]).filter((word) => !PLAIN.has(word)).every((word) => wordsOf(who).includes(word));
+  const names = (value: string) => wordsOf(value).filter((word) => !PLAIN.has(word));
+  const named = names(target.split(TARGET_END)[0]);
+  // Both ways, so half a name doesn't fit another place. What follows a comma in `who` is only the branch.
+  return !named.length || (named.every((word) => wordsOf(who).includes(word)) && names(who.split(",")[0]).every((word) => wordsOf(said).includes(word)));
 }
 
 /** Whether everything Remy may tell them is in what he said. */
 const GLUE = new Set("a an the is of and for to in on at it he him his that name".split(" "));
 const hisWords = (share: string, request: string) => wordsOf(share).every((word) => GLUE.has(word) || wordsOf(request).includes(word));
+/** Whether what Remy will say and ask holds a number or something private that he didn't mention. */
+const PRIVATE = /\b(?:pin|passwords?|passcodes?|codes?|ssn|social security|cards?|accounts?|address|birthday|birth|born|diagnos\w*|medical|insurance|salary)\b|\d+/gi;
+const saysMore = (words: string, request: string) => (words.match(PRIVATE) ?? []).some((found) => !(request.match(PRIVATE) ?? []).some((said) => said.toLowerCase() === found.toLowerCase()));
 
 const CALL_ME = String.raw`(?:(?:call|ring|phone)(?:ing)?\s+me|giv(?:e|ing)\s+me\s+a\s+(?:call|ring))\b`;
+/** "Call me at five", "when the game ends call me": what may come before it, and what may follow. */
+const ASKED = new RegExp(String.raw`^\s*(?:(?:please|remy|hey|ok(?:ay)?|just|also|(?:can|could|will|would) you|i(?:['’]d| would)? (?:want|need|like) you to|(?:make sure|remember|don['’]?t forget) to)\s+)*(?:(?:at|in|on|tomorrow|tonight|when|once|after|before|later|as soon as|if|every)\b(?!.*\b(?:to|will|did|do|does|should|would|tell|ask)\b.*\b(?:call|ring|phone|give)).*?\b)?${CALL_ME}(?=\s*(?:$|(?:at|in|on|when|if|once|after|before|as|by|around|every|tomorrow|tonight|now|right|later|back|again|about|with|to|so|for|please|this|next|asap)\b))`, "i");
 const NOT_ME = new RegExp(String.raw`(?:n['’]?t|\b(?:not|never|stop|without|no need))\b(?!\s+forget)[^.!?;]{0,40}\b${CALL_ME}`, "i");
-/** Someone else's words or a question about a call, not a request for one. */
-const NOT_ASKED = /^\s*(?:did|does|do|who|why|how|has|have|is|was|were|should|what|where|tell|ask|reply|text|e-?mail|write|draft|say|send|message)\b/i;
 /** Whether he asks Remy to call him. */
 export function asksToBeCalled(request: string): boolean {
   const said = own(request);
-  return !NOT_ME.test(said) && said.split(/[.!?;,]|\b(?:and|then)\b/i).some((part) => new RegExp(`\\b${CALL_ME}`, "i").test(part) && !NOT_ASKED.test(part));
+  return !NOT_ME.test(said) && said.split(/[.!?;,]|\b(?:and|then)\b/i).some((part) => ASKED.test(part));
 }
 const field = (description: string) => ({ type: "string" as const, description });
 
@@ -68,7 +74,7 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
       parameters: {
         type: "object",
         properties: {
-          who: field("The business or person, as he'd recognise it, with the branch when there are several."),
+          who: field("The business or person, as he'd recognise it, with a comma and the branch when there are several."),
           kind: { type: "string", enum: ["business", "person"] },
           number: field("Their phone number."),
           source_url: field("The page the number is on. Empty only when he gave it himself."),
@@ -82,7 +88,7 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
       execute: async (args: any) => {
         const { kind, ...errand } = args as Record<string, string>;
         if (turn.canDispatch?.() === false) return "Stopped before calling.";
-        const asked = asksForCall(turn.request, errand.who ?? "") && hisWords(errand.may_share ?? "", turn.request);
+        const asked = asksForCall(turn.request, errand.who ?? "") && hisWords(errand.may_share ?? "", turn.request) && !saysMore(`${errand.purpose} ${errand.find_out}`, turn.request);
         const result = await calls.propose({ ...errand, kind: kind === "person" ? "contact" : "business", asked } as Errand);
         if ("refused" in result) return `Not calling: ${result.refused}`;
         const { call } = result;

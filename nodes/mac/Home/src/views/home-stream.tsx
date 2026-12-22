@@ -15,7 +15,7 @@ import { usePhone } from "@/hooks/use-phone"
 import { ago } from "@/lib/format"
 import { agentColors, useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
-import { BotWork, CodeHome, type CodeSlot } from "./home-slots"
+import { BotApprovals, BotWork, CodeHome, type CodeSlot } from "./home-slots"
 
 const PhoneCards = later(() => import("@/components/phone-cards").then((m) => m.PhoneCards))
 
@@ -89,8 +89,8 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, wor
   const done = features.includes("run.review") ? runs.filter(r => r.state === "done" && r.changes?.length) : []
   const own = working !== undefined
   const slot = (section: CodeSlot["section"]) => CodeHome && !own ? <Suspense><CodeHome section={section} openCode={() => go("code")} /></Suspense> : null
-  const asks = decisions ?? slot("decisions")
   const ready = done.length || (CodeHome && !own) ? <>{slot("ready")}{done.map(run => <ReviewCard key={run.id} run={run} />)}</> : null
+  const asks = (BotApprovals || CodeHome) && !own ? <>{BotApprovals && <Suspense><BotApprovals openBots={() => go("bots")} /></Suspense>}{slot("decisions")}</> : null
   return (
     <>
       <div className="day-decisions">
@@ -99,7 +99,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, wor
         <StaleLine parts={["apps"]} />
         {needsEmail && <Fresh parts={["apps"]}><ConnectApps email /></Fresh>}
         <StaleLine parts={["feed"]} />
-        <Fresh parts={["feed"]}><NeedsYou stream decisions={hasPhone ? <><PhoneCards />{asks}</> : asks} limit={limit} onMore={setAllNeeds} onSeeAll={() => go("inbox")} /></Fresh>
+        <Fresh parts={["feed"]}><NeedsYou stream decisions={hasPhone ? <><PhoneCards />{decisions ?? asks}</> : decisions ?? asks} limit={limit} onMore={setAllNeeds} onSeeAll={() => go("inbox")} /></Fresh>
         <Fresh parts={["feed"]}><HomeMail needs={allNeeds ? Infinity : limit} /></Fresh>
         {needsConnect && !needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
         {(live.length > 0 || (own ? working : CodeHome || BotWork)) && (

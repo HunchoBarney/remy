@@ -85,7 +85,8 @@ export async function check({ base, token, number, send = fetch }) {
   if (reply.status === 404) return { problems: ["The deployed Brain doesn't have the phone's storage or isn't switched on. Deploy it from this folder, then run this again."] };
   if (reply.status === 403) return { problems: ["The deployed Brain has a different Auth Token. Run this script again and paste the current one."] };
   if (!reply.ok) return { problems: [`The Brain answered ${reply.status}. Look at its logs.`] };
-  const found = await reply.json();
+  const found = await reply.json().catch(() => undefined);
+  if (!found) return { problems: ["The Brain's answer couldn't be read. Look at its logs."] };
   return { found, problems: [
     ...(number && found.number !== number ? [`The Brain has ${shown(found.number)}, not ${shown(number)}. Run this script again.`] : []),
     ...(found.voice === "ready" ? [] : [/refused with 404/.test(found.voice) ? "jarvis-keys doesn't have the phone's storage or isn't switched on. Deploy it from this folder, then run this script again."
@@ -151,7 +152,7 @@ export async function setUp({ ask, say, base, send = fetch, put = secret, list =
     const off = await turnOff(put).then(() => true, () => false);
     throw new Error(`${error.message} ${off ? "The phone is off." : "Remy couldn't switch the phone off either: run this script with `off`."} Run this again when that's fixed.`);
   }
-  const result = await finish({ base, token, number, send, say, wait });
+  const result = await finish({ base, token, number, send, say, wait }).catch((error) => ({ problems: [error.message] }));
   if (result.problems.length) say(await turnOff(put).then(() => "The phone is off. Run this again when that's fixed.", () => "Remy couldn't switch the phone off: run this script with `off`."));
   return result;
 }
