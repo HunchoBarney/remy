@@ -7,6 +7,7 @@ import type { Inbound, Outbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { Shell } from "@/shell"
 import { RemyProvider } from "@/state"
+import "@/views/contacts"
 
 vi.mock("@/views/settings", () => ({ SettingsView: () => null }))
 vi.mock("@/views/home", () => ({ Home: () => null }))
