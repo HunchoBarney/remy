@@ -217,11 +217,10 @@ test("his own last word is only waited on when it asks for something or nobody w
 test("a person who asked isn't pushed out by newer bills, and with room for all of them the bills stay", async (t) => {
   const bill = (n: number) => mail("bill" + n, `City ${n} Power <office@city${n}.test>`, `Your bill ${n} is ready: $${n + 10}.00`, "Amount due soon.", (n + 1) * HOUR);
   const listed = async (bills: number, people: number) => {
-    const { say, settle, feeds } = await window(t, [{ app: "gmail", id: "ca_mail", mail: [...Array.from({ length: bills }, (_, n) => bill(n)),
+    const { inside } = await window(t, [{ app: "gmail", id: "ca_mail", mail: [...Array.from({ length: bills }, (_, n) => bill(n)),
       ...Array.from({ length: people }, (_, n) => mail("ask" + n, `Priya ${n} <priya${n}@studio.test>`, `Question ${n}`, "Can you confirm the date?", (40 + n) * HOUR))] }]);
-    await say({ type: "feed.get", id: "plain" });
-    await settle();
-    return feeds().at(-1).items.filter(({ kind }: any) => kind === "reply").map(({ title }: any) => title) as string[];
+    const { run, gmail } = await inside.cloudReads("owner", false);
+    return (await inside.feed.get(["gmail"], run, undefined, "UTC", true, undefined, gmail)).items.map(({ title }: any) => title) as string[];
   };
   const crowded = await listed(24, 1);
   assert.deepEqual([crowded.length, crowded.includes("Question 0")], [20, true]);
