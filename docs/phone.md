@@ -49,7 +49,7 @@ flowchart LR
 
 ## Calls for him
 
-His request for one call to one business is the yes for that call. The number, the purpose and what Remy may ask and tell show in the app for 8 seconds, with Cancel, before it dials. The 8 seconds start when a window says it shows the call. If none does, or his words don't clearly ask for a call now, it waits for his tap. On a phone call with Remy, Remy tells him instead, and the 8 seconds start once Remy has said who it calls and why. If it doesn't, or the call drops before he has heard it, it waits for his tap. One request makes at most one call.
+His request for one call to one business is the yes for that call. The number, the purpose and what Remy may ask and tell show in the app for 8 seconds, with Cancel, before it dials. The 8 seconds start when a window says it shows the call. If none does, or his words don't clearly ask for a call now, it waits for his tap. So does a call he asks for out loud in the app, where only a tap approves anything. On a phone call with Remy, Remy tells him instead, and the 8 seconds start once Remy has said who it calls and why. If it doesn't, or the call drops before he has heard it, it waits for his tap. One request makes at most one call.
 
 - The line itself says first: "Hi, I'm Remy, an AI assistant calling for (name). This call is being transcribed. I'm calling to (purpose). Is it okay to continue?" It ends with his callback number.
 - The voice on such a call has no connection to his Home, so nothing said to it can reach his accounts. It can press menu keys, ask him a question in the app, or finish.

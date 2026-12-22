@@ -25,7 +25,27 @@ export const JUDGE_INSTRUCTIONS = "You sort one person's email the way a careful
   + "due: the date or time they must act by, copied exactly from the email, or null.";
 
 const answer = z.object({ n: z.number().int().nonnegative(), matters: z.boolean(), reply: z.enum(["yes", "no", "maybe"]), act: z.enum(MAIL_ACTS), why: z.string(), due: z.string().nullable() });
-export type Judged = Omit<z.infer<typeof answer>, "n">;
+export type Answer = Omit<z.infer<typeof answer>, "n">;
+/** What is kept of an answer: decisions, a day the email prints, and the model's own few words. Never the email's. */
+export interface Judged extends Pick<Answer, "matters" | "reply" | "act"> { why?: string; /** The printed day he must act by, at midnight UTC. */ day?: number; /** What the rules make of the whole email, when the list had only its preview. */ said?: Triage }
+
+const COPIED = 4;
+const wordsOf = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+/** Whether a reason repeats a run of words from any email the model was given with this one, or a long number. */
+function copies(why: string, mail: TriageMail, asked: readonly TriageMail[]): boolean {
+  const said = wordsOf(why), subject = " " + wordsOf(mail.subject).join(" ") + " ";
+  const runs = said.length < COPIED ? [] : said.slice(COPIED - 1).map((_, n) => " " + said.slice(n, n + COPIED).join(" ") + " ");
+  const own = runs.filter((run) => !subject.includes(run));
+  return /\p{Nd}{4}/u.test(why) || own.length > 0 && asked.some(({ text }) => { const words = " " + wordsOf(text).join(" ") + " "; return own.some((run) => words.includes(run)); });
+}
+
+/** What may be kept of the model's answer about one email, asked together with `asked`. */
+export function keepable({ matters, reply, act, why, due }: Answer, mail: TriageMail, asked: readonly TriageMail[] = [mail]): Judged {
+  const printed = due ? printedDays(mailBody(mail.text), mail.at) : [];
+  const day = printed.length ? printedDays(due!, mail.at).find((one) => printed.includes(one)) : undefined;
+  const line = why.replace(/\s+/g, " ").trim().slice(0, 90);
+  return { matters, reply, act, ...(line && !copies(line, mail, asked) ? { why: line } : {}), ...(day === undefined ? {} : { day }) };
+}
 
 const plain = (text: string) => text.replace(/\S+@\S+/g, "[address]").replace(/https?:\/\/\S+/g, "[link]");
 
@@ -51,7 +71,7 @@ export async function judgeMail(client: OpenAI, mails: readonly TriageMail[], to
     const read = answer.safeParse(entry);
     if (!read.success || read.data.n >= mails.length) continue;
     const { n, ...judged } = read.data;
-    found.set(n, found.has(n) ? undefined : judged);
+    found.set(n, found.has(n) ? undefined : keepable(judged, mails[n], mails));
   }
   return mails.map((_, n) => found.get(n));
 }
@@ -78,11 +98,11 @@ export class MailJudge {
   }
 
   /** Judges the newest open emails; true if any got an answer. A batch that fails is left for the next pass, and counts toward the day since the model may have been paid. */
-  check(open: readonly { id: string; mail: TriageMail }[], judge: (mails: TriageMail[]) => Promise<(Judged | undefined)[]>): Promise<boolean> {
+  check<T extends { id: string }>(open: readonly T[], judge: (batch: T[]) => Promise<(Judged | undefined)[]>): Promise<boolean> {
     return this.working ??= this.pass(open, judge).finally(() => { this.working = undefined; });
   }
 
-  private async pass(open: readonly { id: string; mail: TriageMail }[], judge: (mails: TriageMail[]) => Promise<(Judged | undefined)[]>): Promise<boolean> {
+  private async pass<T extends { id: string }>(open: readonly T[], judge: (batch: T[]) => Promise<(Judged | undefined)[]>): Promise<boolean> {
     const now = this.now(), revision = this.revision;
     this.sql.exec("DELETE FROM mail_judged WHERE at < ?", now - KEEP_MS);
     this.sql.exec("DELETE FROM mail_asked WHERE at <= ?", now - DAY_MS);
@@ -92,7 +112,7 @@ export class MailJudge {
     for (const { id } of wanted) this.sql.exec("INSERT INTO mail_asked (id, at) VALUES (?, ?)", id, now);
     const batches = Array.from({ length: Math.ceil(wanted.length / JUDGE_BATCH) }, (_, n) => wanted.slice(n * JUDGE_BATCH, (n + 1) * JUDGE_BATCH));
     const found = await Promise.all(batches.map(async (batch) => {
-      const answers = await judge(batch.map(({ mail }) => mail)).catch((error) => {
+      const answers = await judge(batch).catch((error) => {
         console.warn(JSON.stringify({ event: "mail_judge_failed", mails: batch.length, error: error instanceof Error ? error.name : "error" }));
         return [] as (Judged | undefined)[];
       });
@@ -105,11 +125,13 @@ export class MailJudge {
 }
 
 /** The rules and the judge together. What the words settle stays settled, and a sender's own "no reply needed" is never overruled. The judge picks which printed day he must act by, and can't make one up. */
-export function settle(first: Triage, judged: Judged | undefined, at: number): Triage {
-  if (first.sure || !judged) return first;
+export function settle(seen: Triage, judged: Judged | undefined): Triage {
+  if (seen.sure || !judged) return seen;
+  if (judged.said?.sure) return judged.said;
+  const { due: _due, days: read = seen.days, told = seen.told } = judged.said ?? {};
+  const first: Triage = { ...seen, ...(read ? { days: read } : {}), ...(told ? { told } : {}) };
   const reply = first.told ? "no" : judged.reply;
   const act = reply === "yes" ? "draft" : judged.act === "draft" ? "none" : judged.act;
   const { due: _, days, ...rest } = first;
-  const due = judged.due && days ? printedDays(judged.due, at).find((day) => days.includes(day)) : undefined;
-  return { ...rest, matters: judged.matters || reply === "yes", reply, act, why: judged.why.replace(/\s+/g, " ").trim().slice(0, 90) || first.why, ...(due === undefined ? {} : { due }) };
+  return { ...rest, matters: judged.matters || reply === "yes", reply, act, why: judged.why || first.why, ...(judged.day !== undefined && days?.includes(judged.day) ? { due: judged.day } : {}) };
 }

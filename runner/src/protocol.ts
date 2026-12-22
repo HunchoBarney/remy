@@ -35,9 +35,15 @@ export interface RunSpec {
   branch: string;
   engine: string;
   prompt: string;
+  /** How the agent should work, apart from this task. */
+  instructions?: string;
+  model?: string;
+  effort?: "low" | "medium" | "high";
+  /** The first run whose worktree and conversation this one goes on in. Without it, both are new. */
+  workspace?: string;
   /** A read run may not change the repository: nothing is committed or pushed. */
   access: "read" | "write";
-  /** Prepares a fresh worktree, such as an install. */
+  /** Prepares a fresh clone, such as an install. */
   setup?: string;
   /** Run at the same time once the agent finishes. */
   checks?: Check[];
@@ -60,11 +66,14 @@ export interface Commands {
   "run.stop": { params: { runId: string }; result: { stopped: boolean; unconfirmed: string[] } };
   "run.say": { params: { runId: string; text: string }; result: { accepted: boolean } };
   "run.answer": { params: { runId: string; requestId: string; allow: boolean }; result: { accepted: boolean } };
-  "run.read": { params: { runId: string; what: "diff" | "log"; name?: string }; result: { text: string; truncated: boolean } };
+  "run.read": { params: { runId: string; what: "diff" | "log"; name?: string; offset?: number }; result: { text: string; truncated: boolean } };
   /** Pushes a finished run's branch again, for one whose push failed. */
   "run.push": { params: { runId: string }; result: { pushed: boolean; reason?: string } };
-  /** Deletes the worktree, logs and journal. Refused while events are unread or work is unpushed, unless `discard`. */
-  "run.close": { params: { runId: string; discard?: boolean }; result: { closed: boolean; reason?: string } };
+  /**
+   * Deletes the clone, logs and journal. Refused while events are unread or work is unpushed, unless `discard`. With
+   * `place`, every run that shares the clone goes too, once none is at work and nothing in it is only there.
+   */
+  "run.close": { params: { runId: string; discard?: boolean; place?: boolean }; result: { closed: boolean; reason?: string } };
 }
 export type Method = keyof Commands;
 
@@ -72,13 +81,18 @@ export type Command = { [M in Method]: { type: "command"; key: string; method: M
 export type ErrorCode = "invalid" | "unknown" | "refused" | "failed";
 
 export type Down =
-  /** Answers hello with the last event the Brain has stored for each run, so the runner sends only what is missing. */
-  | { type: "welcome"; protocol: number; seen: Record<string, number> }
+  /**
+   * Answers hello with the last event the Brain has stored for each run, so the runner sends only what is missing. The
+   * answers to `commands` go before any of it: a run's end mustn't arrive before the news that it took his message.
+   */
+  | { type: "welcome"; protocol: number; seen: Record<string, number>; commands?: Command[] }
   | { type: "seen"; runId: string; seq: number }
+  /** Say hello again. */
+  | { type: "again" }
   | Command;
 
 export type Up =
-  | { type: "hello"; protocol: number; runner: RunnerInfo; runs: { runId: string; state: RunState; seq: number }[] }
+  | { type: "hello"; protocol: number; runner: RunnerInfo; runs: { runId: string; state: RunState; seq: number; seen: number }[] }
   | { type: "event"; event: RunEvent }
   | { type: "reply"; key: string; result: unknown }
   | { type: "reply"; key: string; error: { code: ErrorCode; message: string } };
@@ -114,6 +128,8 @@ export function checkSpec(input: unknown): RunSpec {
     typeof value === "string" && value.length > 0 && value.length <= max ? value : bad(what);
   const checks = spec.checks ?? [];
   if (!Array.isArray(checks) || checks.length > 32) bad("checks");
+  // A check's result and log are found by its name.
+  if (new Set((checks as { name?: unknown }[]).map((check) => check?.name)).size < (checks as unknown[]).length) throw new RunnerError("invalid", "Two checks have the same name.");
   const minutes = spec.minutes ?? 240;
   if (typeof minutes !== "number" || !(minutes > 0 && minutes <= 24 * 60)) bad("minutes");
   const repo = text(spec.repo, "repo", 200);
@@ -129,6 +145,10 @@ export function checkSpec(input: unknown): RunSpec {
     branch: spec.branch as string,
     engine: text(spec.engine, "engine", 64),
     prompt: text(spec.prompt, "prompt", 200_000),
+    ...(spec.instructions !== undefined && { instructions: text(spec.instructions, "instructions", 100_000) }),
+    ...(spec.model !== undefined && { model: text(spec.model, "model", 100) }),
+    ...(spec.effort !== undefined && { effort: ["low", "medium", "high"].includes(spec.effort as string) ? (spec.effort as RunSpec["effort"]) : bad("effort") }),
+    ...(spec.workspace !== undefined && { workspace: checkRunId(spec.workspace) }),
     access: spec.access as RunSpec["access"],
     ...(spec.setup !== undefined && { setup: text(spec.setup, "setup", 4_000) }),
     checks: (checks as Record<string, unknown>[]).map((check) => {

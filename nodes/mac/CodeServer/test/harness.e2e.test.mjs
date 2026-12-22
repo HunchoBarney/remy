@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { codexFrames, makeScratch, removeScratch, sleep, startHelper } from "./harness.mjs";
+import { assertEngineGit, codexFrames, makeScratch, removeScratch, sleep, startHelper } from "./harness.mjs";
 import { fingerprint, git, installPrograms, plainRepo, plantRepository, write } from "./repos.mjs";
 
 const APPROVAL = "[replay:tool_call_read_only_on_request] Create .codex-probe-write-action.txt.";
@@ -45,6 +45,9 @@ describe("without --worktrees the harness is off", { timeout: 120_000 }, () => {
     }
     const refused = await helper.request("turn.start", { cwd: run.workspace, prompt: "x", mode: "readOnly", workspace: { projectId: "x" } });
     assert.equal(refused.error.code, "invalid");
+    for (const added of [{ title: "x" }, { commandId: "x" }, { model: "x" }, { effort: "x" }]) {
+      assert.equal((await helper.request("turn.start", { cwd: run.workspace, prompt: "x", mode: "readOnly", ...added })).error?.code, "invalid", Object.keys(added)[0]);
+    }
     assert.equal(existsSync(join(run.base, "harness")), false);
     assert.equal(existsSync(run.worktrees), false);
   });
@@ -160,6 +163,7 @@ describe("tasks in worktrees of a real repository", { timeout: 300_000 }, () => 
     assert.equal(threadId, first);
     assert.equal((await answerProbe(helper, turnId)).params.outcome, "completed");
     assert.equal((await helper.ok("thread.read", { threadId: first })).items.filter(({ kind }) => kind === "user").length, 2);
+    assert.ok(assertEngineGit(run, join(run.base, "harness", "bin")).includes("thread/resume"));
   });
 
   test("a finished task is committed once, cleaned up, restored, and goes on", async () => {
@@ -231,7 +235,7 @@ describe("what a repository's settings and a long conversation can do", { timeou
     assert.equal(existsSync(ran), true, "a plain Git runs the agent's");
   });
 
-  test("the engine finds a Git that stays out of task folders, and the agent finds the person's", async () => {
+  test("the engine finds a Git that opens no repository, and the agent finds the person's", async () => {
     const run = scratch();
     const helper = await start(run, true, { FAKE_CODEX_SCENARIOS: "simple" });
     const { projectId } = await helper.ok("project.open", { path: run.repo });
@@ -251,16 +255,17 @@ describe("what a repository's settings and a long conversation can do", { timeou
       [run.root, ["-C", join(path, "not there yet"), "status"]],
       [run.root, [`--git-dir=${join(path, ".git")}`, "status"]],
       [run.root, ["status"], { GIT_DIR: join(path, ".git") }],
+      [run.root, ["--git-dir", join(path, ".git").toUpperCase(), "--version"]],
+      [run.root, ["status"], { GIT_DIR: "link/.git" }],
+      [run.repo, ["rev-parse", "HEAD"]],
+      [run.root, ["-C", run.repo, "log", "-1", "--format=%s"]],
     ]) {
       const { status, stderr } = answer(cwd, args, env);
       assert.equal(status, 128, args.join(" "));
       assert.match(stderr, /^fatal: not a git repository/);
     }
-    assert.equal(answer(run.repo, ["rev-parse", "HEAD"]).stdout.trim(), git(run.repo, "rev-parse", "HEAD"));
-    assert.equal(answer(run.root, ["-C", run.repo, "log", "-1", "--format=%s", "-C"]).status, 0, "only arguments before the command choose a folder");
-    const [begun] = codexFrames(run).filter(({ direction, frame }) => direction === "in" && frame.method === "thread/start");
-    const agents = begun.frame.params.config["shell_environment_policy.set.PATH"].split(delimiter);
-    assert.ok(agents.length > 0 && !agents.includes(join(run.base, "harness", "bin")));
+    assert.match(answer(run.repo, ["--version"]).stdout, /^git version /);
+    assert.ok(assertEngineGit(run, join(run.base, "harness", "bin")).includes("thread/start"));
   });
 
   test("the start of a long conversation can still be read", async () => {

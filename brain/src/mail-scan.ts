@@ -1,4 +1,5 @@
 import { scanAll, type ScanRead } from "./bulk.ts";
+import { time } from "./feed.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
 import { MAIL_HISTORY_DAYS, MAIL_RETRY_MS, MAIL_SCAN_MS, MAIL_WINDOW_DAYS } from "./mail-source.ts";
 
@@ -17,6 +18,8 @@ type GmailPage = { messages?: unknown; resultSizeEstimate?: number; result_size_
 export interface MailScan {
   messages: GmailRow[];
   cutoff: number;
+  /** Every email after this time was read, his replies too, however many there were before; unset when part of the read failed or it may have gaps. */
+  since?: number;
   olderRepliesVerified: boolean;
   read: number;
   pages: number;
@@ -110,7 +113,10 @@ export async function scanHomeMail(run: ScanRead, now: number,
     if (["SPAM", "TRASH", "DRAFT"].some((label) => labels.has(label))) continue;
     unique.set(key, message);
   }
-  return { messages: [...unique.values()], cutoff, olderRepliesVerified: olderSent?.partial === false && !recent.partial,
+  const failed = [recent, older, olderSent].some((one) => one?.partial && !one.capped);
+  const since = failed ? undefined : !recent.partial ? cutoff
+    : !options.recentOnly && recent.items.length ? Math.max(cutoff, ...recent.items.slice(-PAGE).map((message) => time(message.messageTimestamp, 0))) : undefined;
+  return { messages: [...unique.values()], cutoff, ...(since ? { since } : {}), olderRepliesVerified: olderSent?.partial === false && !recent.partial,
     read: recent.scanned + (older?.scanned ?? 0) + (olderSent?.scanned ?? 0),
     pages: recent.pages + (older?.pages ?? 0) + (olderSent?.pages ?? 0), requests,
     partial: recent.partial || (older?.partial ?? false) || (olderSent?.partial ?? false),
