@@ -43,6 +43,8 @@ new_sqlite_classes = ["Home"]
 tag = "v2"
 new_sqlite_classes = ["Directory"]
 
+# Remy's phone has no storage here until scripts/phone-setup.mjs adds it (docs/phone.md): Cloudflare can't roll back past a migration.
+
 [[services]]
 binding = "KEYS"
 service = "jarvis-keys"
@@ -86,6 +88,8 @@ BETA_HOME_DAILY_CENTS = "200"
 BETA_DAILY_CENTS = "2500"
 # Where the browser lands after connecting an app (/v1/apps/connected), so the Home window updates.
 BRAIN_URL = "https://remy-brain.gokayakusa.workers.dev"
+# Remy's phone number is off. scripts/phone-setup.mjs turns it on by setting PHONE, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN,
+# TWILIO_NUMBER and PHONE_SECRET as secrets. Don't add PHONE here: deploying a var deletes the secret of the same name.
 # "on" makes a web search return the pages it read, and lets him open one as a source. It has been on in production since 2026-11-30, set by a
 # `--var` on each deploy; a deploy without it would have turned sources off.
 WEB_SEARCH_SOURCES = "on"
