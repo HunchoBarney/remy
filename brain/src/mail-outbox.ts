@@ -3,8 +3,8 @@ import { type MailCompose, type MailOut, SEND_HOLD_MAX_MS, SEND_HOLD_MS } from "
 import { FRAME_BYTES, jsonBytes } from "./mail-read.ts";
 import type { Sql } from "./memory.ts";
 
-/** A message that couldn't go out near the time he pressed Send isn't sent hours later without him. */
-export const LATE_MS = 10 * 60_000;
+/** A message that couldn't go out within this long of when it was due isn't sent later without him. */
+export const LATE_MS = 3 * 60_000;
 /** How long a sent message stays in the list, without its words, for Home to catch up, and how long its key alone is remembered. */
 const SHOWN_MS = 10 * 60_000;
 const REMEMBERED_MS = 24 * 60 * 60_000;

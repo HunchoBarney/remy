@@ -14,8 +14,8 @@ export interface EngineRun {
   emit(kind: Extract<EventKind, "text" | "step" | "usage">, data: Record<string, unknown>): void;
   /** Puts one question to the person and waits. A stop rejects it. */
   ask(question: { title: string; detail?: string }): Promise<boolean>;
-  /** Calls `heard` with each message the person adds while the run works. */
-  onSay(heard: (text: string) => void): void;
+  /** Calls `heard` with each message the person adds while the run works. Undefined takes no more, and says so to whoever sends one. */
+  onSay(heard: ((text: string) => void) | undefined): void;
 }
 
 export interface Engine {
