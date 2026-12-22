@@ -74,7 +74,7 @@ it("keeps what isn't email one press from Home, and brings Mail forward to write
   const { el, route, press, until } = await open()
   await until(() => expect(folders()).toBeNull())
   await press("Open Inbox")
-  expect(route.read()).toEqual({ area: "home", page: "inbox" })
+  expect(route.read()).toEqual({ area: "home", page: "needs" })
   expect(el.textContent).toContain("Today’s Inbox")
   await act(async () => openCompose({ to: "ana@example.com" }))
   expect(route.read()).toEqual({ area: "mail" })
@@ -99,7 +99,7 @@ it("finds a person from the search over everything, and opens their page", async
 
 it("shows today's Inbox there until the brain offers Mail", async () => {
   const { el, route, press } = await open(false)
-  await press("Open Inbox")
+  await press("Mail")
   expect(route.read()).toEqual({ area: "mail" })
   expect(el.textContent).toContain("Today’s Inbox")
   expect(folders()).toBeNull()

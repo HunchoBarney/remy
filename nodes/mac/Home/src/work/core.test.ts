@@ -79,9 +79,11 @@ async function home() {
     return reply
   }
   const hold = () => { held = [] }
+  /** What is held so far, to deliver later than what follows it. */
+  const take = () => held!.splice(0)
   const release = () => { const late = held; held = undefined; late?.forEach((deliver) => deliver()) }
   const runOf = (thread: string) => core.store.all("run", { thread }).at(0)!
-  return { core, mac, client, source, store, error, stop, push, connect, drop, start, elsewhere, hold, release, before: (then: typeof before) => { before = then }, runOf, read: store.read }
+  return { core, mac, client, source, store, error, stop, push, connect, drop, start, elsewhere, hold, take, release, before: (then: typeof before) => { before = then }, runOf, read: store.read }
 }
 /** Longer than the core holds changes to send them together. */
 const settle = () => new Promise((done) => setTimeout(done, 70))
@@ -443,6 +445,23 @@ it("asks a new connection for nothing until that connection says it has the core
   h.push({ type: "features", types: ["bots.v1"] })
   await settle()
   expect(h.mac.sent).toEqual([])
+})
+
+it("loads at once when he asks again, though the first answer never came", async () => {
+  const h = await open()
+  h.hold()
+  await h.connect()
+  expect(h.read().loading).toBe(true)
+  const first = h.take()
+  h.source.reload()
+  h.release()
+  await settle()
+  await h.start("Fix the build")
+  expect(h.read()).toMatchObject({ threads: [{ title: "Fix the build" }] })
+  first.forEach((deliver) => deliver())
+  await settle()
+  h.push({ type: "usage", usage: null })
+  expect(h.read().threads).toHaveLength(1)
 })
 
 it("shows one comment for one press, and who wrote those from another app", async () => {
