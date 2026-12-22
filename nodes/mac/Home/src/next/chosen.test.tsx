@@ -60,7 +60,7 @@ it("still asks for a yes to what today's Remy is waiting on, and goes where the 
   await online(["core.v1"])
   await vi.waitFor(() => expect(el.querySelector("[aria-label='Search'],header")).toBeTruthy(), 5000)
   await push({ type: "confirm", id: "c1", kind: "send", action: "Send an email to Dana", expires_at: Date.now() + 60_000 })
-  expect(el.querySelector("[aria-label='1 need you']")).toBeTruthy()
+  expect(el.querySelector("[aria-label='1 to answer']")).toBeTruthy()
   await act(async () => { window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "activity", revision: 7 } })) })
   expect(posted.filter((m) => m.type === "view.rendered").at(-1)).toEqual({ type: "view.rendered", view: "activity", revision: 7 })
 })

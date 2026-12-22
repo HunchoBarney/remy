@@ -3,7 +3,8 @@ import { fileURLToPath } from "node:url";
 import { Adapter } from "./adapter.ts";
 import { parseArgs, type Options } from "./args.ts";
 import { Diagnostics } from "./diagnostics.ts";
-import { LineSplitter } from "./jsonl.ts";
+import { LineSplitter, type Line } from "./jsonl.ts";
+import { own } from "./owner.ts";
 
 const USAGE =
   "usage: remy-code-server --base-dir <dir> --allowed-root <path> [--allowed-root <path> ...] [--server-entry <path>] [--idle-exit-seconds <n>] [--worktrees <dir>] [--user-home <dir>] [--max-running <n>]";
@@ -25,29 +26,36 @@ export const main = (argv: readonly string[]) => {
     process.stdin.pause();
     setImmediate(() => process.stdout.write("", () => process.exit(code)));
   };
-  const adapter = new Adapter({
-    options,
-    diagnostics,
-    write: (line) => process.stdout.write(line),
-    exit,
-  });
-  const stop = () => void adapter.endOfInput();
+  let adapter: Adapter | undefined;
+  const early: Line[] = [];
+  const receive = (line: Line) => void (adapter ? adapter.receive(line) : early.push(line));
+  const stop = () => void (adapter ? adapter.endOfInput() : exit(0));
+  const start = () => {
+    if (exiting) return;
+    adapter = new Adapter({ options, diagnostics, write: (line) => process.stdout.write(line), exit });
+    for (const line of early.splice(0)) adapter.receive(line);
+  };
   process.stdout.on("error", stop);
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, stop);
-  process.on("exit", () => adapter.abandon());
+  process.on("exit", () => adapter?.abandon());
   process.on("uncaughtException", (error) => {
     diagnostics.log(`fatal: ${error.name}`);
-    adapter.abandon();
+    adapter?.abandon();
     process.exit(1);
   });
 
   const splitter = new LineSplitter();
   process.stdin.on("data", (chunk: Buffer) => {
-    for (const line of splitter.push(chunk)) adapter.receive(line);
+    for (const line of splitter.push(chunk)) receive(line);
   });
   process.stdin.on("end", () => {
-    for (const line of splitter.finish()) adapter.receive(line);
+    for (const line of splitter.finish()) receive(line);
     stop();
+  });
+  if (options.worktrees === undefined) return start();
+  void own(options.baseDir, () => diagnostics.log("waiting for an earlier helper to end")).then((lock) => {
+    process.once("exit", () => lock.close());
+    start();
   });
 };
 

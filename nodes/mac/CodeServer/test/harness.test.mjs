@@ -149,3 +149,20 @@ test("a message taken back while its turn waits for an earlier helper's command 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("his Stop forgets the message at once, also while it is on its way to the engine", async () => {
+  const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-stop-"));
+  try {
+    const adapter = new harness.Adapter({
+      options: { baseDir: join(root, "base"), worktrees: join(root, "worktrees"), allowedRoots: [root], serverEntry: "unused", idleExitSeconds: 0 },
+      diagnostics: { log: () => {}, redact: () => {} }, write: () => {}, exit: () => {},
+    });
+    adapter.harness.state.saveTask({ threadId: "task", projectId: "p", root, commonDir: root, path: root, branch: "b", base: "main", baseCommit: "0", title: "t", createdAt: "0", updatedAt: "0", turnId: "now", firstTurnId: "now", mode: "readOnly", model: "m", launched: true, queue: [{ turnId: "now", text: "now" }, { turnId: "next", text: "next" }] });
+    adapter.turns.set("now", { turnId: "now", threadId: "task", sent: true, preparing: {} });
+    adapter.stopTurn = () => new Promise(() => {});
+    void adapter.turnStop({ turnId: "now" });
+    assert.deepEqual(adapter.harness.task("task").queue.map(({ turnId }) => turnId), ["next"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

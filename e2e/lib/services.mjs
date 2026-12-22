@@ -6,7 +6,7 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 const html = (body) => "<!doctype html><meta charset=utf-8><title>Sign in</title><body style='font:16px system-ui;max-width:420px;margin:80px auto;line-height:1.5'>" + body
 
 /** `file`: where the accounts and everything in them are kept, so a rig started again on the same folder finds them as they were left. */
-export async function makeServices({ model, file, now = Date.now(), mailbox, log = () => {} }) {
+export async function makeServices({ model, phone, file, now = Date.now(), mailbox, log = () => {} }) {
   const kept = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined
   now = kept?.now ?? now
   const { world, CATALOG } = await makeWorld(now, mailbox)
@@ -261,9 +261,14 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
       if (fault.status) return Response.json({ error: { message: fault.message ?? "The rig broke this on purpose" } }, { status: fault.status })
     }
     let status = 200, reply
+    if (phone && url.pathname === "/v1/live/sessions" && request.headers.get("upgrade")) {
+      log("live socket")
+      return phone.liveSocket(url)
+    }
     if (url.hostname === "backend.composio.dev") { [status, reply] = await composio(request.method, url.pathname.replace("/api/v3.1", ""), url.searchParams, body); changed() }
     else if (url.hostname === "api.openai.com" && url.pathname === "/v1/responses") [status, reply] = await model.respond(body, state)
     else if (url.hostname === "api.met.no") reply = forecast(url)
+    else if (phone && url.hostname.endsWith(".twilio.com")) [status, reply] = await phone.twilio.api(request, text)
     else { status = 503; reply = { error: { message: "The rig has no stand-in for " + url.hostname } } }
     log(request.method + " " + target + " " + status + " " + (Date.now() - started) + "ms")
     if (body?.stream && url.hostname === "api.openai.com" && status === 200) return new Response(written(JSON.parse(persona(JSON.stringify(reply)))), { headers: { "content-type": "text/event-stream" } })
