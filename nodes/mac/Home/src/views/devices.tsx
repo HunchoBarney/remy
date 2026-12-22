@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from "react"
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { Minus, Pause, Play, Plus, SkipBack, SkipForward, Square, Volume1, Volume2, VolumeX } from "lucide-react"
 import { Slider } from "radix-ui"
@@ -11,7 +11,7 @@ import { CuaCursor } from "@/components/cua-cursor"
 import { InlineError } from "@/components/inline-error"
 import { DeviceShape } from "@/components/device-shape"
 import { ShimmerText } from "@/vendor/boardui/agent-log"
-import type { DeviceAction, DeviceLinkError, DeviceState, Run, TvSettings } from "@/bridge/types"
+import type { Device, DeviceAction, DeviceLinkError, DeviceState, Run, TvSettings } from "@/bridge/types"
 import { acts, kindOf, useDevices, type DeviceKind, type Seen } from "@/lib/devices"
 import { morphId, openDetail } from "@/lib/detail"
 import { ago, clock as timeOf } from "@/lib/format"
@@ -218,7 +218,7 @@ function TvActions({ tv }: { tv: TvSettings }) {
   )
 }
 
-function Detail({ e }: { e: Entry }) {
+function Detail({ e, more }: { e: Entry; more?: ReactNode }) {
   const { deviceStates, settings, errors } = useRemyState()
   const client = useClient()
   const state = deviceStates[e.id]
@@ -238,6 +238,7 @@ function Detail({ e }: { e: Entry }) {
       <InlineError message={errors.devices} onDismiss={() => client.clearError("devices")} />
       <Playing e={e} />
       {e.runs.length > 0 && <Group title="Working on">{e.runs.map((r) => <RunLine key={r.id} run={r} />)}</Group>}
+      {more}
       <Recent e={e} />
       {e.s && !e.s.d.this && e.s.known && <Remove s={e.s} />}
     </div>
@@ -282,7 +283,7 @@ function tvEntry(tv: TvSettings, state: DeviceState | undefined, offline: boolea
 }
 
 /** Devices: every device in the home on the left, with what it's doing; the chosen one on the right with its controls, its agents and what Remy did there. */
-export function DevicesView() {
+export function DevicesView({ more }: { more?: (device: Device) => ReactNode }) {
   const seen = useDevices()
   const client = useClient()
   const { settings, deviceStates, features, connection, errors } = useRemyState()
@@ -318,7 +319,7 @@ export function DevicesView() {
           {!seen && !current && !adding ? <div className="space-y-3 pt-3"><Skeleton className="h-[140px] w-[260px] max-w-full rounded-[12px]" /><Skeleton className="h-24 rounded-[14px]" /></div> : (
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.div key={adding ? "add" : current?.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.1 } }} transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }} style={{ willChange: "transform" } as CSSProperties}>
-                {adding ? <AddPanel onDone={() => setAdding(false)} /> : current && <Detail e={current} />}
+                {adding ? <AddPanel onDone={() => setAdding(false)} /> : current && <Detail e={current} more={current.s && more?.(current.s.d)} />}
               </motion.div>
             </AnimatePresence>
           )}
