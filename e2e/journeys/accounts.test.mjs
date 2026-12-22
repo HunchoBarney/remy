@@ -20,6 +20,7 @@ const signIn = async (name, answer = "allow", email = "sam@riverastudio.dev") =>
   const opened = rig.opened.length
   await button(name).click()
   for (let i = 0; i < 80 && rig.opened.length === opened; i++) await settle(100)
+  assert.ok(rig.opened.length > opened, "no new sign-in page opened")
   Object.assign(rig.services.signedIn, { email, mailbox: email === "sam@riverastudio.dev" ? undefined : "quiet" })
   return me.signInPage(answer)
 }
@@ -48,8 +49,8 @@ test("Calendar with no calendar offers it, and after Gmail alone Home offers it 
 })
 
 test("⌘K finds people before People has been opened", async () => {
-  await me.reopen()
-  await me.sees("Needs you", 20_000)
+  // No reload here: this journey is already close to the 60 window requests a minute the Brain allows.
+  await me.go("Home")
   await me.page.keyboard.press("Meta+k")
   await me.page.keyboard.type("Priya")
   const people = me.page.getByRole("group", { name: "People" })
