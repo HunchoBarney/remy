@@ -66,9 +66,9 @@ export function asksToBeCalled(request: string): boolean {
   const said = own(request);
   return !NOT_ME.test(said) && said.split(/[.!?;,]|\b(?:and|then)\b/i).some((part) => ASKED.test(part));
 }
-const NO_CALL = /\bhang\s+up\b|^\s*never\s?mind\b|\b(?:stop|cancel|drop|end|forget|skip|never\s?mind|no need|not|(?:don|won|shouldn)['’]?t(?!\s+forget))\b[^.!?;]{0,60}\b(?:call(?:s|ing)?|ring(?:ing)?|phon(?:e|ing))\b/i;
+const NO_CALL = /\bhang\s+up\b|^\s*never\s?mind\b|\b(?:stop|cancel|drop|end|forget|skip|never\s?mind|no need|not|(?:don|won|shouldn)['’]?t)\b[^.!?;]{0,60}\b(?:call(?:s|ing)?|ring(?:ing)?|phon(?:e|ing))\b/i;
 /** Whether he asks Remy to stop calling. */
-export const asksToStopCalls = (request: string): boolean => NO_CALL.test(own(request));
+export const asksToStopCalls = (request: string): boolean => NO_CALL.test(own(request).replace(/\b(?:don['’]?t|do\s+not)\s+forget\b/gi, " "));
 const field = (description: string) => ({ type: "string" as const, description });
 
 export function callTools(calls: Calls, turn: Turn): Tool[] {
