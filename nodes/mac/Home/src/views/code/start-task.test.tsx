@@ -114,6 +114,16 @@ it("falls back when a remembered model or effort is gone", () => {
   expect(pickModel([], undefined, undefined)).toBeUndefined()
 })
 
+it("doesn't remove a project while a task's tests or commit still run", async () => {
+  mount({ folders: [store, notes], threads: [{ ...task, folderId: "notes", tests: { runId: "r", state: "running" } }] })
+  await v.click("Project: Store")
+  expect(v.button("Remove Notes").disabled).toBe(true)
+  await act(async () => v.change({ tests: { runId: "r", state: "passed" }, busy: "commit" }))
+  expect(v.button("Remove Notes").disabled).toBe(true)
+  await act(async () => v.change({ busy: undefined }))
+  expect(v.button("Remove Notes").disabled).toBe(false)
+})
+
 it("finds a project by name or path and removes one, but not while it works", async () => {
   mount({ folders: [store, notes], threads: [{ ...task, folderId: "notes", status: "running" }] })
   await v.click("Project: Store")

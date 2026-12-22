@@ -11,13 +11,18 @@ export interface Item {
   readonly truncated?: true;
 }
 
+const NOTE = /^<remy_note>\n[\s\S]*?\n<\/remy_note>\n\n/;
+
+/** Puts something the agent should know ahead of the person's words. It is never shown as his. */
+export const withNote = (note: string | undefined, text: string) => (note === undefined ? text : `<remy_note>\n${note.replaceAll("</remy_note", "< /remy_note")}\n</remy_note>\n\n${text}`);
+
 const ITEM_CHARS = 16 * 1024;
 const PAGE_CHARS = 256 * 1024;
 
 const shown = (item: OrchestrationV2TurnItem): ReadonlyArray<readonly [Kind, string]> => {
   switch (item.type) {
     case "user_message":
-      return [["user", item.text]];
+      return [["user", item.text.replace(NOTE, "")]];
     case "assistant_message":
       return [["assistant", item.text]];
     case "command_execution":

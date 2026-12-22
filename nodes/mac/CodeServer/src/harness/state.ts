@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { TurnMode, TurnOutcome } from "../protocol.ts";
+import type { Seen } from "./pulls.ts";
 import type { SavedSetup } from "./setup.ts";
 
 export interface Task {
@@ -29,10 +30,14 @@ export interface Task {
   readonly effort?: string;
   readonly outcome?: TurnOutcome;
   readonly lfs?: boolean;
+  /** Its folder still needs the project's packages. */
+  readonly installs?: boolean;
   /** His uncommitted work that was put into its folder, as a tree. */
   readonly copied?: string;
   /** Where its branch was when its folder was removed. */
   readonly tip?: string;
+  /** Its pull request is being watched. */
+  readonly watching?: { readonly autoFix: boolean; readonly pullRequest?: Seen };
   /** Messages the engine doesn't have yet, in order. One a turn has begun with is `turnId`'s, and first. */
   readonly queue?: readonly Queued[];
 }
@@ -52,6 +57,14 @@ export interface Child {
   readonly updatedAt: string;
 }
 
+/** One run of a task's tests. */
+export interface Check {
+  readonly runId: string;
+  readonly threadId: string;
+  /** How it ended, as it was told. */
+  readonly ended?: Record<string, unknown>;
+}
+
 interface Command {
   readonly at: number;
   readonly result: Record<string, unknown>;
@@ -63,6 +76,8 @@ interface Saved {
   tasks: Record<string, Task>;
   commands: Record<string, Command>;
   children?: Record<string, Child>;
+  /** By run, oldest first. */
+  checks?: Record<string, Check>;
 }
 
 const KEPT_COMMANDS = 1_000;
@@ -125,6 +140,7 @@ export class State {
     const task = this.saved.tasks[threadId];
     if (receipt && task?.commandId !== undefined) this.saved.commands[task.commandId] = { at: Date.now(), result: { turnId: task.firstTurnId, threadId } };
     delete this.saved.tasks[threadId];
+    for (const { runId } of this.checks) if (this.saved.checks![runId]!.threadId === threadId) delete this.saved.checks![runId];
     for (const [id, child] of Object.entries(this.saved.children ?? {})) if (child.taskId === threadId) delete this.saved.children![id];
     if (!receipt && task?.commandId !== undefined) delete this.saved.commands[task.commandId];
     this.write();
@@ -140,6 +156,18 @@ export class State {
 
   saveChild(threadId: string, child: Child) {
     (this.saved.children ??= {})[threadId] = child;
+    this.write();
+  }
+
+  get checks(): Check[] {
+    return Object.values(this.saved.checks ?? {});
+  }
+
+  saveCheck(check: Check) {
+    const checks = (this.saved.checks ??= {});
+    checks[check.runId] = check;
+    // As many as there are commands that can be repeated.
+    for (const runId of Object.keys(checks).slice(0, -KEPT_COMMANDS)) delete checks[runId];
     this.write();
   }
 
