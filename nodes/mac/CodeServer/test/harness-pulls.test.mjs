@@ -18,7 +18,7 @@ const onHub = async () => {
   // Lists as GitHub gives them: a hundred forward or some backward from a cursor, which here is a position.
   const threads = (all, after = 0) => ({ nodes: all.slice(after, after + 100), pageInfo: { hasNextPage: all.length > after + 100, endCursor: after + 100 } });
   const last = (all, count, before = all.length) => ({ nodes: all.slice(Math.max(0, before - count), before), pageInfo: { hasPreviousPage: before > count, startCursor: Math.max(0, before - count) } });
-  const node = ({ unresolved, ...pull }) => ({ url: `http://github.test/${pull.number}`, isDraft: false, isCrossRepository: false, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null, reviewRequests: { totalCount: 0 }, reviewThreads: threads([]), commits: { nodes: [{ commit: { statusCheckRollup: pull.checks ?? null } }] }, ...pull, ...(unresolved === undefined ? {} : { reviewThreads: threads(unresolved) }) });
+  const node = ({ unresolved, ...pull }) => ({ url: `http://github.test/${pull.number}`, isDraft: false, isCrossRepository: false, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null, reviewRequests: { totalCount: 0 }, updatedAt: "2026-01-01T00:00:00Z", reviewThreads: threads([]), commits: { nodes: [{ commit: { statusCheckRollup: pull.checks ?? null } }] }, ...pull, ...(unresolved === undefined ? {} : { reviewThreads: threads(unresolved) }) });
   run.server.api = async (method, path, body) => {
     if (path === "/graphql") {
       hub.reads++;
@@ -104,7 +104,7 @@ test("a pull request reads with its checks, review and comments", async () => {
   });
   const { pullRequest } = await run.call("pr.get");
   assert.deepEqual(pullRequest, {
-    number: 1, url: "http://github.test/1", title: "Fix it", state: "open", head: run.plan.branch, headCommit: head, base: "main", mergeable: "blocked", review: "changesRequested", unresolved: 1,
+    number: 1, url: "http://github.test/1", title: "Fix it", state: "open", head: run.plan.branch, headCommit: head, base: "main", mergeable: "blocked", review: "changesRequested", unresolved: 1, updatedAt: "2026-01-01T00:00:00Z",
     checks: { state: "failing", items: [{ name: "test", state: "failing", url: "https://ci.test/1" }, { name: "lint", state: "passing" }, { name: "build", state: "pending" }, { name: "deploy", state: "passing" }] },
   });
 
@@ -194,9 +194,14 @@ test("a watched pull request is told about when it changes, goes on after a rest
   assert.equal(run.updates().length, 1, "nothing changed, so nothing is said");
 
   const mine = run.hub.pulls[0];
-  mine.checks = { state: "PENDING", contexts: { nodes: [] } };
+  mine.updatedAt = "2026-01-02T00:00:00Z";
   await hint({ number: 1 });
-  await until(() => run.updates().length === 2, "the pending checks");
+  await until(() => run.updates().length === 2, "a new comment");
+  assert.equal(run.harness.watches.busy, false);
+  const check = (name, status, conclusion) => ({ __typename: "CheckRun", name, status, conclusion, detailsUrl: null });
+  mine.checks = { state: "FAILURE", contexts: { nodes: [check("lint", "COMPLETED", "FAILURE"), check("tests", "IN_PROGRESS", null)] } };
+  await hint({ number: 1 });
+  await until(() => run.updates().length === 3, "one check that failed and one that still runs");
   assert.equal(run.harness.watches.busy, true, "the helper stays up while checks run");
   run.harness.watches.close();
 
