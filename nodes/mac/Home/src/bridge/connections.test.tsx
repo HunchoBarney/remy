@@ -640,6 +640,22 @@ describe("verified removal", () => {
     expect(brief(harness().client)).toEqual(["Personal"])
   })
 
+  it("takes a lost mailbox's mail out of a search, even one only the search had shown", () => {
+    const { client, push, list, last } = harness()
+    list([{ ...gmail, accounts: [personal] }])
+    push({ type: "connection", state: "online" })
+    push({ type: "features", types: ["feed.find"] })
+    const items = [work, personal].map(({ key, account }) => ({ id: `gmail:${key}:1`, app: "gmail", kind: "reply", connection_key: key, title: account, at: Date.now(), mail_kind: "person", matters: true }))
+    client.searchMail("contract")
+    push({ type: "feed.found", id: last("feed.find").id, items })
+    expect(client.state.mailSearch?.rows?.map(row => row.title)).toEqual(["Work", "Personal"])
+    client.keepFound(client.state.mailSearch!.rows![0])
+    client.loadApps()
+    list([{ ...gmail, accounts: [personal] }])
+    expect(client.state.mailSearch?.rows?.map(row => row.title) ?? []).not.toContain("Work")
+    expect(client.state.foundMail).toEqual([])
+  })
+
   it("doesn't bring back a lost mailbox's mail from the saved Home when only the Mail list had any", () => {
     const { push, list } = harness()
     list([both])

@@ -326,6 +326,25 @@ test("an Outlook mailbox whose sign-in ended leaves every window the same way, a
   assert.deepEqual([told(), reading(`outlook:${key}:one`)], [before + 1, false]);
 });
 
+test("a mailbox that could never be looked at leaves every window too when its sign-in ends", async (t) => {
+  const { inside, say, settle } = await window(t, []);
+  let valid = true;
+  inside.outlookMailEnabled = () => true;
+  inside.outlookLinks.list = () => [{ id: "link" }];
+  inside.outlookReader = async () => ({ run: async () => { throw new Error("no answer"); }, allowed: () => true, verify: async () => valid });
+  await say({ type: "feed.get", id: "first" });
+  await inside.lookForMail("owner");
+  await settle();
+  const [{ key }] = await inside.outlookSources("owner");
+  const looks = () => inside.ctx.storage.sql.exec("SELECT key FROM feed_cache WHERE key LIKE 'outlook:%:look:v1'").toArray().length;
+  const reading = inside.feed.current();
+  assert.equal(looks(), 1);
+  valid = false;
+  await inside.outlookSources("owner");
+  await settle();
+  assert.deepEqual([reading(`outlook:${key}:one`), looks()], [false, 0]);
+});
+
 /** Home after a whole scan of this mailbox, listed again. */
 const scanned = async (t: TestContext, accounts: FakeAccount[], change: (home: Awaited<ReturnType<typeof digest>>) => unknown = () => {}) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
@@ -1006,6 +1025,15 @@ test("searching finds mail of any age in every Gmail, and what it finds opens an
   await say({ type: "feed.get", id: "gone", mail: true });
   await settle();
   assert.equal(inside.feed.item(id), undefined);
+});
+
+test("a search that finds a question but not his answer to it still knows he answered", async (t) => {
+  const box = [ask(), { ...mail("sent", "me@example.test", "Re: Start", "Friday is fine.", HOUR, ["SENT"]), thread: "ask", to: "priya@studio.test" }];
+  const { say, settle, sent } = await digest(t, [{ app: "gmail", id: "ca_mail", mail: box }]);
+  box[0].labels = [];
+  await say({ type: "feed.find", id: "find", query: "confirm" });
+  await settle();
+  assert.deepEqual(sent.findLast((frame) => frame.type === "feed.found").items.map((row: any) => [row.title, row.answered]), [["Contract question", true]]);
 });
 
 test("a search leaves out drafts, and what it found stays openable for a day after a search last found it", async (t) => {
