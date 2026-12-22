@@ -164,7 +164,8 @@ test("one message goes to the tasks he picks in Create, once each, and he sees w
   const { made } = await change({ op: "thread.send", thread: lead, text: "Run the launch", queue: true })
   assert.equal(made, lead)
   runner.started.length = 0
-  for (const run of (await get({ op: "read", kind: "thread", id: lead })).changes.filter(({ kind, object }) => kind === "run" && object.stopping)) runner.report(run.object.id, { type: "state", state: "stopped" })
+  // What the last journey stopped still takes up the Mac.
+  for (const [id, { active }] of runner.runs) if (active && (await get({ op: "read", kind: "run", id })).changes.find(({ object }) => object.id === id).object.stopping) runner.report(id, { type: "state", state: "stopped" })
   const parent = await until("the launch never started", () => runner.started.find((one) => one.text === "Run the launch"))
   for (const { title, run, thread } of work) {
     const begun = { type: "runner.begin", run, thread, parent: parent.run, title }
