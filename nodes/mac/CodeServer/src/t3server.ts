@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
@@ -64,7 +64,7 @@ export const t3Environment = (parent: NodeJS.ProcessEnv, codexBin?: string): Nod
 export const bundledCodex = (execPath: string): string | undefined => {
   try {
     const bin = join(dirname(realpathSync(execPath)), "codex", "bin");
-    return statSync(join(bin, "codex")).isFile() ? bin : undefined;
+    return firstOnPath("codex", bin) ? bin : undefined;
   } catch {
     return undefined;
   }
@@ -129,6 +129,8 @@ export class T3Server {
     const { file, args } = command(options.serverEntry);
     const codex = bundledCodex(process.execPath);
     if (codex) await warmCodex(codex);
+    // Without its own Codex the shipped helper starts nothing: T3 would run any other one it finds.
+    else if (options.serverEntry === undefined) throw new Error("the bundled Codex is missing");
     const child = spawn(
       file,
       [
