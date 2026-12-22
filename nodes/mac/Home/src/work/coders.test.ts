@@ -4,7 +4,7 @@ import { coderFor, coders } from "./from-core"
 import type { Agent, Project } from "./model"
 
 const runner = (id: string, created_at: number, more: Partial<Runner> = {}): Runner => ({ id, name: id, kind: "pc", engines: ["codex"], parallel: 1, online: true, revision: 1, created_at, updated_at: created_at, ...more })
-const project = (...on: string[]): Project => ({ id: "p", name: "p", key: "P", repos: [], branch: "main", folders: on.map((id) => ({ runner: id, name: "~/p" })) })
+const project = (...on: string[]): Project => ({ id: "p", name: "p", key: "P", repos: [], branch: "main", folders: on.map((id) => ({ runner: id, name: "p" })) })
 const pick = (list: Runner[], ...more: [Project?, Agent?]) => coderFor(coders(list), ...more)?.id
 
 it("lists every computer that can code, his own included, the newest first", () => {
