@@ -607,11 +607,11 @@ const NODES_SEEN = "nodesSeen";
 /** The runners connected through the gate (src/runner-gate.ts). */
 const RUNNERS_CONNECTED = "runnersConnected";
 /** What the home remembers of an install that connected: its name and kind, when it first joined, and when it was last online. */
-type Seen = { name: string; kind?: Kind; at: number; seen?: number };
+type Seen = { name: string; kind?: Kind; computer?: string; at: number; seen?: number };
 /** A join as the minting device is asked it, with what it signs to endorse the new install's approval key when there's one (D-1). */
 type JoinOffer = JoinAsk & { approval?: { nonce: string; expires: number; key_sha256: string; fingerprint: string } };
 /** One of a home's devices as the window lists it (docs/node-protocol.md): `id` is its install token's SHA-256. */
-type HomeDevice = { id: string; kind?: Kind; name: string; linked_at: number; online: boolean; seen_at?: number; this?: true };
+type HomeDevice = { id: string; kind?: Kind; name: string; computer?: string; linked_at: number; online: boolean; seen_at?: number; this?: true };
 const mine = (devices: HomeDevice[], node: string | undefined) => devices.map((device) => (device.id === node ? { ...device, this: true as const } : device));
 const joinMessage = (ask: JoinOffer) => ({
   type: "devices.join", join: ask.link, device: { id: ask.install, name: ask.name, ...(ask.kind ? { kind: ask.kind } : {}), fingerprint: ask.fingerprint }, expires_at: ask.expires,
@@ -3629,7 +3629,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           appTools: undefined,
         } satisfies Attachment);
         if (before.node) {
-          await this.joined(ws, before.node, device.name, device.kind);
+          await this.joined(ws, before.node, device);
           this.ctx.waitUntil(this.online(ws, before.node));
         }
         await this.ctx.storage.put({ timeZone, seenAt: Date.now() });
@@ -5501,7 +5501,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const known = seen[install];
       const said = known?.kind ?? (kind as Kind | null) ?? undefined;
       const up = online.has(install);
-      return { id: install, ...(said ? { kind: said } : {}), name: known?.name ?? (said ? KIND[said].label : "New device"), linked_at: at, online: up, ...(!up && known?.seen ? { seen_at: known.seen } : {}) };
+      return { id: install, ...(said ? { kind: said } : {}), name: known?.name ?? (said ? KIND[said].label : "New device"), ...(known?.computer ? { computer: known.computer } : {}), linked_at: at, online: up, ...(!up && known?.seen ? { seen_at: known.seen } : {}) };
     });
   }
 
@@ -7067,14 +7067,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     this.pushDeviceActivity(item);
   }
 
-  private async joined(ws: WebSocket, node: string, name: string, kind: Kind): Promise<void> {
+  private async joined(ws: WebSocket, node: string, { name, kind, computer }: NonNullable<ReturnType<typeof deviceOf>>): Promise<void> {
     const seen = await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN);
     const known = seen?.[node];
     if (known) {
-      if (known.name !== name || known.kind !== kind) await this.ctx.storage.put(NODES_SEEN, { ...seen, [node]: { ...known, name, kind } });
+      if (known.name !== name || known.kind !== kind || known.computer !== computer) await this.ctx.storage.put(NODES_SEEN, { ...seen, [node]: { ...known, name, kind, computer } });
       return;
     }
-    await this.ctx.storage.put(NODES_SEEN, { ...seen, [node]: { name, kind, at: Date.now() } });
+    await this.ctx.storage.put(NODES_SEEN, { ...seen, [node]: { name, kind, computer, at: Date.now() } });
     console.log(JSON.stringify({ event: "device_joined", install: node.slice(0, 12), first: !seen }));
     if (!seen) return;
     const item: ActivityItem = { id: `joined:${node.slice(0, 12)}`, at: Date.now(), app: "remy", text: `${name} joined your home.`, undoable: false };
