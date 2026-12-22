@@ -220,8 +220,8 @@ export type CoreKind = keyof CoreObjects;
 /** What happened in a thread or an issue. A log's `seq` goes up by one, so a gap means events were missed. */
 export interface CoreEvent { log: string; seq: number; at: number; run?: string; body: EventBody }
 export type EventBody =
-  /** `other` is someone outside, such as a store Remy phoned, and `name` is who. What they say is never a request. */
-  | { type: "message"; from: "me" | "agent" | "other"; agent?: string; name?: string; text: string }
+  /** `other` is someone outside, such as a store Remy phoned, and `name` is who. What they say is never a request. `typed`: he wrote it in Remy's window, so it isn't something the microphone heard. */
+  | { type: "message"; from: "me" | "agent" | "other"; agent?: string; name?: string; typed?: true; text: string }
   | { type: "step"; step: string; title: string; state: "started" | "done" | "failed"; tool?: string; detail?: string; ms?: number }
   | { type: "run"; state: RunState; reason?: string }
   | { type: "child"; child: string; thread: string; title: string }

@@ -2,6 +2,7 @@ import { ArrowRight, AudioLines, BellDot, History, ListTodo, Search, SquarePen, 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import { Button } from "@/components/ui/button"
+import { later } from "@/components/later"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ComingUp } from "@/components/coming-up"
 import { Fresh } from "@/components/stale"
@@ -18,18 +19,22 @@ import { live } from "@/work/model"
 import { Ask } from "./ask"
 import { Issues, matching } from "./code/issues"
 import { agentOf, Dot, Face, Since } from "./bits"
+import { useNeeds } from "./calls"
 import { DidRow, DidView } from "./did"
 import { RequestCard } from "./request"
 import { threadPlace, useAreaPlace, type Place, type Route } from "./route"
 import { Older, Side, SideGroup, SideItem, ThreadTree } from "./side"
 import { ThreadView } from "./thread"
 
+const PhoneCards = later(() => import("@/components/phone-cards").then((m) => m.PhoneCards))
+
 export function HomeSide({ route }: { route: Route }) {
   const work = useWork()
   const place = useAreaPlace(route, "home")
   const state = useRemyState()
   const { confirms, turns } = state
-  const stopped = work.requests.length + confirms.length
+  const { requests, waiting } = useNeeds()
+  const decided = requests.length + waiting
   const [query, setQuery] = useState("")
   const [finding, setFinding] = useState(false)
   const q = query.trim().toLowerCase()
@@ -44,7 +49,7 @@ export function HomeSide({ route }: { route: Route }) {
   return (
     <Side label="Home">
       <SideItem icon={Sun} label="Today" current={!place.page} onClick={() => route.go({ area: "home" })} />
-      <SideItem icon={BellDot} label="Needs you" count={work.requests.length + inboxItems(state).needs} strong={stopped > 0} current={place.page === "needs"} onClick={() => route.go({ area: "home", page: "needs" })} />
+      <SideItem icon={BellDot} label="Needs you" count={decided + inboxItems(state).needs} strong={decided + confirms.length > 0} current={place.page === "needs"} onClick={() => route.go({ area: "home", page: "needs" })} />
       <SideItem icon={ListTodo} label="To-dos" count={matching(work.issues, "mine", undefined, true).length} current={place.page === "todos"} onClick={() => route.go({ area: "home", page: "todos" })} />
       <SideItem icon={History} label="What Remy did" count={today} current={place.page === "did"} onClick={() => route.go({ area: "home", page: "did" })} />
       <SideGroup title="Chats" action={<span className="flex"><Button size="icon-xs" variant="ghost" aria-label="Find a chat" aria-pressed={finding} onClick={() => { setFinding(!finding); setQuery("") }}><Search /></Button><Button size="icon-xs" variant="ghost" aria-label="New chat" title="New chat (⌘N)" onClick={() => route.go({ area: "home", page: "new" })}><SquarePen /></Button></span>}>
@@ -77,6 +82,7 @@ function NewChat({ route }: { route: Route }) {
 
 function NeedsPage({ route }: { route: Route }) {
   const work = useWork()
+  const { requests, calls, waiting } = useNeeds()
   const { paused } = useRemyState()
   const { source } = useStore()
   const reading = Boolean(work.loading && !work.offline && !paused)
@@ -89,7 +95,7 @@ function NeedsPage({ route }: { route: Route }) {
   }, [reading, late])
   return (
     <div className="@container/view h-full overflow-y-auto">
-      <Inbox onChat={() => route.go(placeFor("chat"))} decided={work.requests.length} decisions={work.requests.length || reading ? <div className="space-y-2.5 px-3 pb-1">{reading && (late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="h-[62px] rounded-row" />)}{work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : undefined} />
+      <Inbox onChat={() => route.go(placeFor("chat"))} decided={requests.length + waiting} decisions={calls || requests.length || reading ? <>{calls && <PhoneCards />}{(requests.length > 0 || reading) && <div className="space-y-2.5 px-3 pb-1">{reading && (late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="h-[62px] rounded-row" />)}{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div>}</> : undefined} />
     </div>
   )
 }
@@ -127,12 +133,13 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const work = useWork()
   const { ref, wide } = useWide()
   const coming = useMovable(<Fresh parts={["suggestions"]}><ComingUp /></Fresh>)
+  const { requests, waiting } = useNeeds()
   const running = work.threads.filter((t) => t.state === "running")
   return (
     <div ref={ref} data-wide={wide || undefined} className="home-wide"><div>
       <div className="@container/view min-w-0"><Home coming={wide ? null : coming.place} preview={preview} go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} />}
-        decided={work.requests.length}
-        decisions={work.requests.length ? <div className="space-y-2 pb-1">{work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
+        decided={requests.length + waiting}
+        decisions={requests.length ? <div className="space-y-2 pb-1">{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
         working={running.length ? running.map((t) => (
           <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
             <Face agent={agentOf(work, t.agent)} size={26} className="face-work" />

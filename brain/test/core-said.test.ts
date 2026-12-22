@@ -166,6 +166,19 @@ test("a window that doesn't say where his words go keeps talking to Chat", async
   assert.ok(ws.sent.some((message: any) => message.type === "turn"));
 });
 
+test("words about calls go to the conversation while Remy has no phone, and leave Chat's work alone", async (t) => {
+  const { it, looks, speak } = await talking(t, (ask) => last(ask.input) === "Research bikes" ? new Promise<Item>(() => {}) : say(`Heard: ${last(ask.input)}`));
+  const thread = (await it.change({ op: "thread.create", text: "Plan my trip" })).made;
+  await it.ended(thread);
+  await looks(undefined);
+  void it.home.webSocketMessage(it.home.ctx.getWebSockets()[0], JSON.stringify({ type: "request", id: "bikes", text: "Research bikes", via: "typed" }));
+  await it.until(() => it.home.runs.has("bikes"), "Chat's work");
+  await looks(thread);
+  for (const text of ["No need to call Bob", "No, don't call me", "Hang up"]) assert.equal((await speak(text)).text, `Heard: ${text}`);
+  assert.ok(it.home.runs.has("bikes"));
+  await it.home.webSocketMessage(it.home.ctx.getWebSockets()[0], JSON.stringify({ type: "stop", run: "bikes" }));
+});
+
 test("what he said before a dropped window came back still goes where he was looking", async (t) => {
   const { it, looks, threads } = await talking(t, (ask) => say(`Heard: ${last(ask.input)}`));
   const thread = (await it.change({ op: "thread.create", text: "Plan my trip" })).made;

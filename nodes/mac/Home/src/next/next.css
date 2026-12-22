@@ -10,7 +10,7 @@
 
 /* A conversation, and the workspace beside it when the thread has one. */
 .talk { container: talk / inline-size; }
-.talk-grid { display: grid; height: 100%; min-height: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.talk-grid { display: grid; flex: 1; min-height: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .talk-grid[data-pane] { grid-template-columns: minmax(320px, 1fr) minmax(320px, 46%); }
 @container talk (width < 720px) {
   .talk-grid[data-pane] { grid-template-columns: minmax(0, 1fr); }

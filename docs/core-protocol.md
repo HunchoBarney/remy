@@ -155,7 +155,7 @@ Runs with `runner: "brain"` are Remy and the bots (`brain/src/core/agents.ts`). 
 
 ## Phone calls
 
-A call Remy makes for him (docs/phone.md) is a thread named `thr_call_` and the call's id, with one run on the Brain (`brain/src/phone/record.ts`). A call that needs his yes, and anything the other side asks him, are requests. What the other side said arrives as `other` messages when the call ends, with a `call` result. The phone line stays in charge of the call: an answer or a stop anywhere in the app is passed to it, and the run ends when the call has. What he writes in the thread during a call is taken up by Remy after it.
+A call Remy makes for him (docs/phone.md) is a thread named `thr_call_` and the call's id, with one run on the Brain (`brain/src/phone/record.ts`). When a run asked for the call, that is its parent, which waits for it as for a helper and gets the result. A call that needs his yes, and anything the other side asks him, are requests. What the other side said arrives as `other` messages when the call ends, with a `call` result. Until then no agent can read what they ask him, because they may still say no, and then nothing they said is kept. The phone line stays in charge of the call: an answer or a stop anywhere in the app is passed to it, and the run ends when the call has. What he writes in the thread during a call is taken up by Remy after it.
 
 ## Work that starts other work
 

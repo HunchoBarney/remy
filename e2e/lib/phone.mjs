@@ -302,6 +302,9 @@ export function storeModel(rig, steps, place = {}) {
     const last = items.findLastIndex((item) => item.role === "user")
     const said = JSON.stringify(items[last] ?? "")
     if (!tools.includes("call_for_him") || !/Call (?:Cole Hardware|Mission Tools)/.test(said)) return
+    // In a thread, what came of the call reaches Remy as its helper's report, and he passes it on.
+    const report = items.slice(last + 1).findLast((item) => item.role === "developer" && /^Your helper on "Call /.test(item.content))
+    if (report) return /<untrusted_data[^>]*>\n([\s\S]*?)\n<\/untrusted_data>/.exec(report.content)?.[1] ?? "The call didn't happen."
     const result = items.slice(last + 1).find((item) => item.type === "function_call_output")
     return result ? `Calling ${place.who ?? "Cole Hardware"} now, and I'll report back here.`
       : { tool: "call_for_him", args: { who: "Cole Hardware, 4th Street", kind: "business", number: "(415) 736-2150", source_url: "https://www.colehardware.example/locations", purpose: "ask if you have a DeWalt 20V charger in stock", find_out: "In stock? Price? Can they hold one?", may_share: "", ...place } }

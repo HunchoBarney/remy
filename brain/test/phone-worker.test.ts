@@ -5,7 +5,7 @@ import type { Turn } from "../src/agent.ts";
 import type { Calls } from "../src/tools/calls.ts";
 import { memorySql } from "./sqlite.ts";
 import { PhoneStore } from "../src/phone/store.ts";
-import { stopsCalls } from "../src/runs.ts";
+import { callStop } from "../src/runs.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}";
 registerHooks({
@@ -13,7 +13,7 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true } : next(specifier, context),
 });
 const { default: worker, Home, PhoneLine } = await import("../src/index.ts");
-const { asksForCall, asksToBeCalled, callTools } = await import("../src/tools/calls.ts");
+const { asksForCall, asksForResult, asksToBeCalled, calledAs, callTools, leadsToCall } = await import("../src/tools/calls.ts");
 
 const ENV = { PHONE: "on", TWILIO_ACCOUNT_SID: "AC" + "1".repeat(32), TWILIO_AUTH_TOKEN: "2".repeat(32), TWILIO_NUMBER: "+14155550100", PHONE_SECRET: "s".repeat(40), BRAIN_URL: "https://brain.test" };
 
@@ -112,10 +112,10 @@ test("what Remy may tell them needs his tap unless he said it himself", async ()
 });
 
 test("what counts as asking to stop a call", () => {
-  for (const text of ["Hang up", "hang up on them", "Stop the call", "Cancel that phone call.", "end the call to Juniper Room", "stop calling them", "Don't call them", "no, don't call the store", "Stop everything", "Remy, cancel all calls"]) assert.ok(stopsCalls(text), text);
-  for (const text of ["Cancel the call with Dana tomorrow", "Stop", "never mind", "Call them back", "Don't call me after nine", "stop the timer", "When is the call?", "Cancel my meetings"]) assert.ok(!stopsCalls(text), text);
-  for (const text of ["Stop", "stop it", "Never mind", "cancel that"]) assert.ok(stopsCalls(text, true), text);
-  for (const text of ["stop the timer", "Never mind the weather"]) assert.ok(!stopsCalls(text, true), text);
+  for (const text of ["Hang up", "hang up on them", "Stop the call", "Cancel that phone call.", "end the call to Juniper Room", "stop calling them", "Don't call them", "no, don't call the store", "Stop everything", "Remy, cancel all calls"]) assert.ok(callStop(text), text);
+  for (const text of ["Cancel the call with Dana tomorrow", "Stop", "never mind", "Call them back", "Don't call me after nine", "stop the timer", "When is the call?", "Cancel my meetings"]) assert.ok(!callStop(text), text);
+  for (const text of ["Stop", "stop it", "Never mind", "cancel that"]) assert.ok(callStop(text, true), text);
+  for (const text of ["stop the timer", "Never mind the weather"]) assert.ok(!callStop(text, true), text);
 });
 
 test("Stop in Chat stops the call too: while Remy is still answering, and long after", async (t) => {
@@ -150,6 +150,64 @@ test("Stop in Chat stops the call too: while Remy is still answering, and long a
   await reply("halt");
   await it.until(() => going.size === 0);
   assert.deepEqual(stopped, ["c1", "c2", "c3", "c4", "c5"]);
+});
+
+test("words about calls in Chat never stop other work, nor the answer whose call is going", async (t) => {
+  const { lab, last, say, use } = await import("./agent-lab.ts");
+  const it = lab(t, (ask) => ask.input.at(-1)!.type === "function_call_output" || /bikes|Call Dana/.test(last(ask.input)) ? new Promise(() => {})
+    : /^Call Main/.test(last(ask.input)) ? use("call_for_him", { who: "Main Street Hardware", kind: "business", number: "415 736 2150", source_url: "https://hardware.test", purpose: "ask", find_out: "", may_share: "" }) : say("Okay."));
+  const ws = await it.open();
+  let going = 0;
+  const never: string[] = [];
+  (it.home as any).phoneLine = () => ({
+    outcome: async (blocked: string[]) => ({ never: blocked.length > 0 }),
+    propose: async () => { going++; return { call: { id: "c1", state: "starting", who: "Main Street Hardware", number: "+14157362150", purpose: "ask" } }; },
+    message: async () => ({}),
+    stopCalls: async ({ who, mine, request, never: blocked = [] }: { who?: string; mine?: boolean; request?: string; never?: string[] }) => { never.push(...blocked); if (!going || who || mine || (request && request !== "call")) return []; going = 0; return [{ who: "Main Street Hardware", dialed: true }]; },
+  });
+  let n = 0;
+  const ask = (text: string, id = `a${++n}`) => { void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id, text, via: "typed" })); return id; };
+  it.home.allow = async () => true;
+  const answered = async (text: string) => { const id = ask(text); await it.until(() => ws.sent.some((message: any) => message.type === "reply" && message.id === id && message.state === "done"), text); };
+  ask("Call Main Street Hardware and ask for a charger", "call");
+  await it.until(() => going === 1, "the call");
+  ask("Call Dana about lunch", "dana");
+  await it.until(() => it.home.runs.size === 2, "the next one");
+  await answered("Don't call Dana");
+  assert.deepEqual([going, never, it.home.runs.size], [1, ["dana"], 2], "a call Remy hasn't placed yet never is, and the rest of the work goes on");
+  await it.home.webSocketMessage(ws, JSON.stringify({ type: "stop", run: "dana" }));
+  await it.until(() => it.home.runs.size === 1, "room for the next one");
+  ask("Research bikes and write about conference calls", "bikes");
+  await it.until(() => it.home.runs.size === 2, "both");
+  for (const text of ["Stop everything?", "Cancel all calls?", "Cancel all calls. Actually, continue as planned.", "Stop calling me Bob.", "Cancel the call to Main Street Hardware?", "Stop calling Bob", "Stop calling me", "No, don't call Dana"]) {
+    await answered(text);
+    assert.deepEqual([going, [...it.home.runs.keys()].sort()], [1, ["bikes", "call"]], text);
+  }
+  await answered("Hang up");
+  assert.equal(going, 0);
+  for (const run of ["bikes", "call"]) await it.home.webSocketMessage(ws, JSON.stringify({ type: "stop", run }));
+});
+
+test("which unplaced call a stop reaches", () => {
+  for (const [request, stop, covers] of [
+    ["Call Dana about lunch", { who: "Dana" }, true], ["Can you call the hardware store and ask for a charger", { who: "the hardware store" }, true], ["Call the store", {}, true], ["Call me at five", { mine: true, later: true }, true],
+    ["Call Main Street Hardware and see if they have a charger for Dana", { who: "Dana" }, false], ["Call this project Dana and write a short brief", { who: "Dana" }, false], ["Call the store", { who: "Dana" }, false],
+    ["Call Mom", { who: "Mom's office" }, false], ["Call Dana", { who: "Dana's shop" }, false], ["Call Mario's and book a table", { who: "Mario's restaurant" }, true], ["Call Main Street Hardware", { who: "Main Avenue Hardware" }, false], ["Call Main Street Hardware", { who: "the Main St Hardware store" }, true],
+    ["Research bikes", {}, false], ["Write about conference calls", {}, false], ["Call Dana", { mine: true, later: true }, false], ["Call me at five", {}, false],
+  ] as const) assert.equal(leadsToCall(request, stop), covers, `${request} ${JSON.stringify(stop)}`);
+});
+
+test("only a plain word to call him with the result lets Remy ring him with it again", () => {
+  for (const text of ["OK, call me with the result", "Actually, call me back with what they say.", "Can you call me with their answer please"]) assert.equal(asksForResult(text), true, text);
+  for (const text of ["Call me tomorrow morning instead", "Call me at 5 pm instead", "Call me if they have one", "Call me", "Call me with the result tomorrow", "Call me \"tomorrow morning\" with the result", "Call me with the result “only if they have one”", "At 5 pm, call me with the result", "If they have one, call me with the result", "Call the store and if they have one then call me with the result", "Tonight call the store, then call me with the result", "Call the store now, wait 30 minutes, then call me with the result", "Call the store and ask about chargers. Give me an hour, then call me with their answer.", "Call the store and ask about chargers, then call me with the result",
+    "Don't call me with the result", "Call me with the result?", "Dana wrote \"call me with the result\"", "Ask Dana to call me with the result", "Email Bob and call me with the result"]) assert.equal(asksForResult(text), false, text);
+});
+
+test("a call keeps what he called them only when those are his own words", () => {
+  for (const [wrote, said, called] of [
+    [["Call mom and ask what time dinner is"], "mom", "mom"], [["Call Mom", "It's about dinner"], "mom", "mom"], [["Call the hardware store"], "the hardware store", "the hardware store"],
+    [["Call mom"], "Linda", undefined], [["Call mom"], "", undefined], [["Call mom"], undefined, undefined], [["Find a florist and call them"], "them", undefined], [["Call the store \"Dana\" likes"], "Dana", undefined],
+  ] as const) assert.equal(calledAs([...wrote], said), called, `${wrote.join(" / ")}: ${said}`);
 });
 
 test("only a device that may approve things, and only finished words, can have Remy place a call", async (t) => {
