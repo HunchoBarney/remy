@@ -42,6 +42,16 @@ test("a change to how checks run runs every check", () => {
   assert.deepEqual(after({ "scripts/ci/check.mjs": "2" }), Object.keys(checks).sort())
 })
 
+test("a change to the list of checks repeats only the checks it changed", () => {
+  const listed = { ...base, "scripts/ci/checks.mjs": "1" }, edited = { ...base, "scripts/ci/checks.mjs": "2" }
+  assert.deepEqual(affected(tree(listed), tree(edited)).sort(), Object.keys(checks).sort())
+  assert.equal(inputHash(checks.brain, tree(listed)), inputHash(checks.brain, tree(edited)))
+  assert.notEqual(inputHash(checks.brain, tree(base)), inputHash({ ...checks.brain, steps: [["true"]] }, tree(base)))
+  const pnpm = checks.brain.install
+  const before = inputHash(checks.journeys, tree(base))
+  try { checks.brain.install = { run: "other" }; assert.notEqual(inputHash(checks.journeys, tree(base)), before) } finally { checks.brain.install = pnpm }
+})
+
 test("a file's build time comes from its content alone, in whole seconds and in the past", () => {
   const times = Array.from({ length: 2000 }, (_, i) => contentTime(`let x = ${i}`))
   assert.equal(contentTime(Buffer.from("let x = 7")), times[7])
