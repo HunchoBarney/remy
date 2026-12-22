@@ -51,8 +51,11 @@ export interface NewRun { agent?: string; title?: string; text?: string; parent?
   begun?: string;
   /** What he chose on the device where he started it. */
   access?: Run["access"];
-  /** He already asked for this, so it waits while its agent is paused instead of being refused. */
-  owed?: true }
+  /** He already asked for this, so it waits while its agent is paused instead of being refused: the commands that never reached the run he said it to. */
+  owed?: string[] }
+
+/** The run that took what `command` told a run that ended or refused it first. */
+export const tookBy = (store: CoreStore, command: string): string | undefined => store.answered(`took:${command}`)?.answer;
 
 type Order = RunnerCommand extends infer C ? C extends unknown ? Omit<C, "command" | "run"> : never : never;
 
@@ -144,6 +147,7 @@ export class Work {
       parent, root: above?.root ?? run, depth: above ? above.depth + 1 : 0, issue: issue ?? thread.issue,
     });
     store.setBody(run, text);
+    for (const command of owed ?? []) store.keep(`took:${command}`, "run", run);
     store.append(name, { type: "run", state: "queued" }, run);
     if (above) store.append(above.thread, { type: "child", child: run, thread: name, title: started.title }, above.id);
     this.refresh(name);
@@ -178,12 +182,15 @@ export class Work {
     });
   }
 
-  /** What he adds to a run that is going. One nothing has started takes it with the rest of its text. */
-  steer(run: Run, text: string): void {
+  /** What he adds to a run that is going, and the command that takes it there. One nothing has started takes it with the rest of its text. */
+  steer(run: Run, text: string): string | undefined {
     if (run.state === "queued" && !run.sent) this.store.setBody(run.id, [this.store.body(run.id), text].filter(Boolean).join("\n\n"));
     // A phone call takes no messages, so Remy goes on with it when the call ends.
-    else if (!run.sent && run.runner) this.store.order(run.runner, { command: crypto.randomUUID(), run: run.id, op: "message", text });
-    else this.order(run, { op: "message", text });
+    else if (!run.sent && run.runner) {
+      const command = crypto.randomUUID();
+      this.store.order(run.runner, { command, run: run.id, op: "message", text });
+      return command;
+    } else return this.order(run, { op: "message", text });
   }
 
   /** Says no to something a device asked that he was never shown. */
@@ -192,10 +199,11 @@ export class Work {
   }
 
   /** Asks whoever runs `run` to do something. The Brain's own runs take it from storage the same way (agents.ts). */
-  private order(run: Run, order: Order): void {
-    if (run.sent && run.runner) {
-      this.store.order(run.runner, { command: crypto.randomUUID(), run: run.id, ...order } as RunnerCommand);
-    }
+  private order(run: Run, order: Order): string | undefined {
+    if (!run.sent || !run.runner) return undefined;
+    const command = crypto.randomUUID();
+    this.store.order(run.runner, { command, run: run.id, ...order } as RunnerCommand);
+    return command;
   }
 
   /** Moves a run on. Undefined when it already ended or can't go there, so a late or repeated report changes nothing. */
@@ -211,9 +219,9 @@ export class Work {
     store.append(run.thread, { type: "run", state, ...(reason ? { reason } : {}) }, name);
     if (ended) {
       this.closeRequests(name);
-      const late = store.ordersFor(name).flatMap((command) => (command.op === "message" ? [command.text] : []));
+      const late = store.ordersFor(name).flatMap((command) => (command.op === "message" ? [command] : []));
       store.dropOrders(name);
-      if (late.length && state !== "stopped") this.startRun(run.thread, { agent: run.agent, text: late.join("\n\n"), runner: run.runner, owed: true });
+      if (late.length && state !== "stopped") this.startRun(run.thread, { agent: run.agent, text: late.map(({ text }) => text).join("\n\n"), runner: run.runner, owed: late.map(({ command }) => command) });
     }
     if (state === "running" && run.issue) this.taken(run.issue, run.agent);
     this.refresh(run.thread, state);

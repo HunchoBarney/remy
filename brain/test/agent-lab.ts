@@ -64,7 +64,7 @@ export function lab(t: { after(run: () => void): void }, answer: (ask: Ask) => I
     const ask = { ...body, all: words(body.input) };
     asks.push(ask);
     waiting.add(request);
-    const reply = await Promise.race([answer(ask), new Promise<never>((_, reject) => request.signal.addEventListener("abort", () => reject(request.signal.reason)))]).finally(() => waiting.delete(request));
+    const reply = await Promise.race([answer(ask), new Promise<never>((_, reject) => { const stop = () => reject(request.signal.reason); request.signal.aborted ? stop() : request.signal.addEventListener("abort", stop); })]).finally(() => waiting.delete(request));
     if (reply instanceof Response) return reply;
     return Response.json({ id: "r", object: "response", status: "completed", output: [reply].flat(), usage: { input_tokens: 100, output_tokens: 10, input_tokens_details: { cached_tokens: 50 } } });
   };
@@ -74,6 +74,7 @@ export function lab(t: { after(run: () => void): void }, answer: (ask: Ask) => I
     storage: {
       sql, setAlarm: async (at: number) => void alarms.push(at), getAlarm: async () => alarms.at(-1) ?? null, delete: async (key: string) => stored.delete(key), get: async (key: string) => stored.get(key),
       transactionSync: <T>(run: () => T): T => { db.exec("BEGIN"); try { const value = run(); db.exec("COMMIT"); return value; } catch (error) { db.exec("ROLLBACK"); throw error; } },
+      kv: { get: (key: string) => structuredClone(stored.get(key)), put: (key: string, value: unknown) => void stored.set(key, structuredClone(value)) },
       put: async (key: string | object, value?: unknown) => { typeof key === "string" ? stored.set(key, value) : Object.entries(key).forEach(([k, v]) => stored.set(k, v)); },
     },
   } as never, { CORE: "on", MODEL: "gpt-6.2-sol", KEYS: { fetch: keys }, KEYS_URL: "https://keys.test", KEYS_TOKEN: "t", COMPOSIO_API_KEY: "c", DIRECTORY: { idFromName: String, get: () => directory }, ...env } as never);
