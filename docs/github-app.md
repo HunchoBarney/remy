@@ -71,14 +71,22 @@ again.
 **Tokens.** `POST /applications/{client_id}/token/scoped` makes a token for one repository with the permissions above. It
 acts as him, so commits and pull requests are his. Installation tokens aren't used. A Mac may ask 120 times an hour, 30 of
 them for a new token. Each ask is noted with the install's first 12 characters, the repository and the outcome, never the
-token. When a Mac signs out or is removed, its tokens are revoked.
+token. When a Mac signs out or is removed, on a device or from the dashboard and connected or not, its tokens are revoked. If
+the brain can't read them just then, they are kept for that, never handed out again, and tried every 5 minutes until they
+expire.
 
 **Webhooks.** The signature is checked before anything is read. A delivery counts once, by its id and by its signature,
 because the signature doesn't cover the id. An event only says that something changed: the Mac reads the pull request
 again, the feed reads reviews again, and access is checked with GitHub again.
 
-**Disconnect.** Remy stops at once, then revokes the whole authorization at GitHub. If GitHub doesn't confirm, the home
-keeps trying.
+**Disconnect.** Remy stops at once, then revokes the whole authorization at GitHub.
+
+**When GitHub doesn't confirm.** A revocation is finished when GitHub answers 204, or when the token no longer works there.
+GitHub also refuses with 422 when it's asked too often and with 401 when the app's secret was changed, so after any other
+answer the brain asks `GET /user` with the token: only a 401 there means it's gone. Until then the home keeps trying, at
+least every 6 hours, and `detail` says GitHub hasn't confirmed it. He can end it himself in GitHub's settings under
+Applications, Authorized GitHub Apps. If the app's secret was changed, the brain stops 8 hours after the access expired,
+when nothing made from that sign-in can still work.
 
 **Storage.** What GitHub hands over is sealed with AES-256-GCM under `GITHUB_APP_KEY` in the owner's home. State names,
 the login and expiry times are readable. Links, states and browser cookies are kept only as hashes.

@@ -12,7 +12,7 @@ registerHooks({
     : next(specifier, context),
 });
 const index = await import("../src/index.ts");
-const { Home } = index;
+const { Directory, Home } = index;
 const { GrantedApps } = await import("../src/core/grants.ts");
 const worker = index.default;
 
@@ -180,6 +180,33 @@ test("a token reaches the Mac that asked, and nothing else", async () => {
   await f.home.installSignedOut(MAC);
   await f.settle();
   assert.equal(f.hub.tokens.has(reply.token), false, "signing the Mac out ends its token");
+});
+
+test("removing a Mac on the dashboard ends its token while it's offline, and isn't done until the home has heard", async () => {
+  for (const PC_SIGN_IN of ["off", "on"]) {
+    const f = setup();
+    const mac = f.connect(), second = f.connect({ node: OTHER });
+    await f.say(mac, hello);
+    await f.say(second, hello);
+    await signIn(f, second);
+    const { token } = await f.say(mac, { type: "github.token", repository: "octo-owner/first" });
+    mac.closed.push(1006);
+    let up = false;
+    const directory = new Directory({ storage: { sql: memorySql(), getAlarm: async () => null, setAlarm: async () => {} }, waitUntil: () => {} } as never, {
+      PC_SIGN_IN, KEYS_ADMIN: { revoke: async () => ({ ok: true, revoked: true }) },
+      HOME: { idFromName: String, get: () => { if (!up) throw new Error("unreachable"); return rpcStub(f.home); } },
+    } as never) as any;
+    directory.accounts.bind(MAC, "owner");
+    const remove = async () => (await directory.admin(new Request(`${BASE}/admin/installs/${MAC}/revoke`, { method: "POST" }), "binding")).status;
+    assert.equal(await remove(), 502, PC_SIGN_IN);
+    assert.equal(directory.accounts.home(MAC), "owner", "it's still there to remove");
+    up = true;
+    if (PC_SIGN_IN === "on") await directory.alarm();
+    else assert.equal(await remove(), 200);
+    await f.settle();
+    assert.equal(directory.accounts.home(MAC), null);
+    assert.equal(f.hub.tokens.has(token), false, PC_SIGN_IN);
+  }
 });
 
 test("a signed webhook hints his Mac and rereads reviews; an unsigned one does nothing", async () => {

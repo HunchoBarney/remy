@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { unknownOutcome } from "../src/apps.ts";
-import { GitHubApp, type GitHubChange, type GitHubStatus, TOKEN_LIMITS } from "../src/github.ts";
+import { DETAILS, GitHubApp, type GitHubChange, type GitHubStatus, TOKEN_LIMITS } from "../src/github.ts";
 import { APP_EVENTS, APP_PERMISSIONS, CODING_PERMISSIONS, GitHubError } from "../src/github-api.ts";
 import { GitHubTools } from "../src/github-tools.ts";
 import type { Sql } from "../src/memory.ts";
@@ -304,6 +304,65 @@ test("a new sign-in waits for an unconfirmed sign-out, which would end it too", 
   assert.equal((await f.github.asHim("GET", "/user")).status, 200);
 });
 
+test("a revocation GitHub refuses isn't a sign-out: it stays owed, he's told, and it's tried until it lands", async () => {
+  for (const status of [401, 422]) {
+    const f = setup();
+    await f.connect();
+    f.hub.fault = failing(/\/grant$/, { status });
+    assert.match((await f.github.disconnect()).detail!, /hasn't confirmed/, String(status));
+    assert.equal(f.hub.refreshes.size, 1);
+    assert.equal(f.github.audit().some(({ what, outcome }) => what === "revoke_grant" && outcome === "ok"), false);
+    for (let tries = 0; tries < 60; tries++) {
+      f.hub.now = f.make().nextSweep()!;
+      await f.make().sweep();
+    }
+    assert.match(f.make().status().detail!, /hasn't confirmed/, "still owed, and still said, after a restart");
+    f.hub.fault = () => undefined;
+    f.hub.now = f.github.nextSweep()!;
+    await f.github.sweep();
+    assert.equal(f.hub.refreshes.size, 0);
+    assert.equal(f.github.nextSweep(), undefined);
+    assert.equal(f.statuses.at(-1)!.detail, DETAILS.signed_out, "his Mac hears it ended");
+  }
+});
+
+test("a Mac's token GitHub refuses to revoke is tried again", async () => {
+  for (const status of [401, 422]) {
+    const f = setup();
+    await f.connect();
+    const { token } = await f.token();
+    f.hub.fault = failing(/\/token$/, { status });
+    await f.github.macGone("a".repeat(64));
+    assert.ok(f.hub.tokens.has(token));
+    f.hub.fault = () => undefined;
+    f.hub.now = f.github.nextSweep()!;
+    await f.make().sweep();
+    assert.equal(f.hub.tokens.has(token), false, String(status));
+    assert.equal(f.github.nextSweep(), undefined);
+  }
+});
+
+test("disconnecting after he deleted the app is done at once; with only its secret changed, it's owed until nothing can still work", async () => {
+  const f = setup();
+  await f.connect();
+  f.hub.app = undefined;
+  f.hub.revokeAll();
+  assert.equal((await f.github.disconnect()).detail, DETAILS.signed_out);
+  assert.equal(f.github.nextSweep(), undefined);
+
+  const g = setup();
+  await g.connect();
+  g.hub.app!.client_secret = "changed-by-him";
+  assert.equal((await g.token()).error, "needs_app");
+  const started = g.hub.now;
+  assert.match((await g.github.disconnect()).detail!, /hasn't confirmed/);
+  while (g.github.nextSweep() !== undefined) {
+    g.hub.now = g.github.nextSweep()!;
+    await g.github.sweep();
+  }
+  assert.ok(g.hub.now - started >= 16 * HOUR && g.hub.now - started < 30 * HOUR);
+});
+
 // Installations
 
 test("suspended, uninstalled and pending installs each have their own state", async () => {
@@ -408,6 +467,29 @@ test("permissions he hasn't accepted yet are named, not guessed around", async (
   f.hub.now += 6 * MINUTE;
   assert.equal((await f.token("octo-owner/first", { needs: ["workflows"] })).error, "needs_permission");
   assert.ok((await f.token()).token);
+});
+
+test("a Mac that left while the server's key was missing loses its token once the key is back", async () => {
+  const f = setup();
+  await f.connect();
+  const { token } = await f.token();
+  const other = await f.token("octo-owner/first", {}, { node: "c".repeat(64), live: () => true });
+  const locked = setup({ key: "", sql: f.sql, hub: f.hub });
+  await locked.github.macGone("a".repeat(64));
+  assert.ok(f.hub.tokens.has(token));
+  assert.ok(locked.github.nextSweep()! > f.hub.now);
+  assert.ok(locked.scheduled > 0, "the home's alarm will try again");
+  assert.notEqual((await f.token()).token, token, "it's never handed out again");
+  f.hub.now = f.github.nextSweep()!;
+  await f.make().sweep();
+  assert.equal(f.hub.tokens.has(token), false);
+  assert.ok(f.hub.tokens.has(other.token));
+  assert.equal(f.github.nextSweep(), undefined);
+
+  await locked.github.macGone("c".repeat(64));
+  f.hub.now += 8 * HOUR;
+  await locked.github.sweep();
+  assert.equal(locked.github.nextSweep(), undefined, "one that expired needs nothing more");
 });
 
 test("a Mac that left while its token was being made never gets it, and the token is revoked", async () => {
