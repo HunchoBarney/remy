@@ -21,10 +21,12 @@ const close = () => { act(() => root?.unmount()); document.body.innerHTML = ""; 
 afterEach(close)
 
 let push: (...messages: object[]) => Promise<void>
+let send = vi.fn()
 async function open(page: string | undefined, work: MockWork, ...messages: object[]) {
   let receive: (message: Inbound) => void = () => {}
   push = (...messages) => act(async () => { for (const message of messages) receive(message as Inbound) })
-  const client = new RemyClient({ send: vi.fn(), subscribe: (l) => { receive = l; return () => {} } })
+  send = vi.fn()
+  const client = new RemyClient({ send, subscribe: (l) => { receive = l; return () => {} } })
   client.start()
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
@@ -63,6 +65,29 @@ it("counts what waits on him the same in the sidebar, on Home and on the Needs y
     close()
   }
 })
+
+it("counts a call that needs his yes once everywhere, and shows its card above the requests", async () => {
+  const feed = { type: "feed", items: [mail(1), mail(3, { kind: "waiting" })] }, at = Date.now()
+  const call = { id: "c1", direction: "out", kind: "business", who: "Juniper Room", number: "+14155550142", purpose: "ask for a table", action: "a1", state: "asking", at }
+  const work = new MockWork("live"), read = work.read()
+  work.read = ((now) => () => now)({ ...read, requests: [...read.requests, { id: "call_c1_a1", agent: "remy", kind: "call" as const, title: "Call Juniper Room?", yes: "Call", at, thread: "thr_call_c1" }] })
+  await import("@/components/phone-cards")
+  for (const page of [undefined, "needs"]) {
+    const el = await open(page, work, gmail, feed, { type: "features", types: ["phone.v1"] })
+    const { id } = send.mock.calls.map(([m]) => m).find((m) => m.type === "phone.get")
+    await push({ type: "phone", id, phone: { number: "+14155550100", pin_set: true, quiet: { from: "22:00", to: "08:00" }, call_me: true, other_phones: false, calls_for_you: true, day_minutes: 60, used_minutes: 12, calls: [call], requests: [] } })
+    const main = el.querySelector("main")!, total = read.requests.length + 2
+    expect([...el.querySelectorAll("[role=navigation] button")].find((b) => b.textContent!.startsWith("Needs you"))!.textContent).toBe("Needs you" + total)
+    expect(main.textContent).toContain(page ? `For you ${total}` : `${total} total`)
+    const shown = () => main.querySelectorAll("[role=group][aria-label='Phone call: Juniper Room']")
+    await vi.waitFor(async () => { await act(async () => {}); expect(shown().length).toBeGreaterThan(0) })
+    const cards = shown()
+    expect(cards).toHaveLength(1)
+    expect(main.querySelector("article[aria-label='Call Juniper Room?']")).toBeNull()
+    expect(cards[0].compareDocumentPosition(main.querySelector("article")!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    close()
+  }
+}, 30_000)
 
 it("keeps the total and the way to the page on Home when only request cards wait", async () => {
   const el = await open(undefined, source, gmail, { type: "feed", items: [] })

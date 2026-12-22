@@ -3,6 +3,7 @@ import { motion, useReducedMotionConfig } from "motion/react"
 import { ChevronLeft, ChevronRight, PanelLeft } from "lucide-react"
 import { toast } from "sonner"
 import { ConnectionProgress } from "@/components/connection-progress"
+import { LiveCalls } from "@/components/live-calls"
 import { OfflineNotice } from "@/components/connection-notice"
 import { DetailHost } from "@/components/details"
 import { FeedbackDialog } from "@/components/feedback"
@@ -34,7 +35,7 @@ import { areaInfo, areas, arrange, keptChoice, layoutChoice } from "./nav"
 import { useNativeViews } from "./native"
 import { Palette } from "./palette"
 import { Rail } from "./rail"
-import { Route, useAreaPlace, usePlace, type Area } from "./route"
+import { Route, useAreaPlace, usePlace, type Area, type Place } from "./route"
 import { unstopped } from "./stop"
 import { ThreadView } from "./thread"
 import "./next.css"
@@ -48,6 +49,9 @@ const Settings = retryableLazy<{ route: Route }>(() => import("./settings").then
 
 /** What the mail area brings: its sidebar, its view, what it has open, and how many wait for him. Until it is on, the area is today's Inbox. */
 export interface MailSlot { Side: ComponentType; Main: ComponentType<{ active: () => boolean; folders: boolean }>; useOn: () => boolean; useOpen: () => Omit<About, "kind"> | undefined; useWaiting: () => number }
+
+/** Home, Needs you and every conversation show a call's own card, so the line under the bar is for the rest. */
+const showsCalls = ({ area, page }: Place) => page === "chat" || (area === "home" && (!page || page === "needs" || page === "earlier"))
 
 const SIDE = 236
 const sideChoice = keptChoice<boolean>("remy.side", true, (v): v is boolean => typeof v === "boolean")
@@ -197,6 +201,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       </header>
       <OfflineNotice />
       <ConnectionProgress />
+      {!showsCalls(place) && <LiveCalls view={place.page ?? place.area} />}
       <div className="flex min-h-0 flex-1">
         <Rail route={route} unread={{ mail: waiting, home: confirms.length + work.requests.filter((r) => !work.threads.find((t) => t.id === r.thread)?.project).length, code: work.requests.filter((r) => work.threads.find((t) => t.id === r.thread)?.project).length }} />
         {hasSide && narrow && peek && <button aria-label="Close sidebar" className="absolute inset-0 z-10 bg-black/15" onClick={() => setPeek(false)} />}

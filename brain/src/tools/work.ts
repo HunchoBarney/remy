@@ -9,6 +9,7 @@ import { may } from "../core/grants.ts";
 import { MAX_DEPTH } from "../core/runners.ts";
 import { CoreError } from "../core/store.ts";
 import { BRAIN_RUNNER, isActive, REMY_AGENT, speaker } from "../core/work.ts";
+import { isCallQuestion } from "../phone/record.ts";
 import { untrusted } from "../untrusted.ts";
 
 /** An action on Remy's own record that waits for his yes; its arguments are the CoreCommand. */
@@ -127,6 +128,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
 
   const brief = (kind: CoreKind, object: any): Record<string, unknown> => {
     const { revision: _, created_at: __, updated_at: ___, body_at: ____, avatar: _____, ...rest } = object;
+    if (kind === "request" && isCallQuestion(rest.id)) return { ...rest, questions: undefined, answers: undefined };
     return kind === "thread" ? { ...rest, workspace: undefined } : kind === "agent" && !all && rest.id !== agent.id ? { ...rest, instructions: undefined } : rest;
   };
   const look = guarded(({ kind, id, text, state, ready, project }) => {
