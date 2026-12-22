@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { type Case, judgeCases, mailOf, score } from "../evals/triage.ts";
-import { judgeInput, MailJudge, settle } from "../src/mail-judge.ts";
+import { judgeInput, keepable, MailJudge, settle } from "../src/mail-judge.ts";
 import { triage } from "../src/triage.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -22,7 +22,7 @@ test("the rules settle only what they get right, with Gmail's headers or without
 
 test("the score asks the judge about exactly what the rules leave open, and counts only answers that came back", async () => {
   let asked = 0;
-  const judged = await judgeCases(cases, async (mails) => { asked += mails.length; assert.ok(mails.length <= 8); return mails.map((_, n) => n ? { matters: true, reply: "no", act: "none", why: "x", due: null } : undefined); });
+  const judged = await judgeCases(cases, async (mails) => { asked += mails.length; assert.ok(mails.length <= 8); return mails.map((_, n) => n ? { matters: true, reply: "no", act: "none", why: "x" } : undefined); });
   assert.equal(asked, cases.length - score(cases).count.settled_by_rules);
   assert.equal(Object.keys(judged).length, asked - Math.ceil(asked / 8));
 });
@@ -91,18 +91,18 @@ test("a bank's fraud check, an exposed key and a trial about to charge him show 
 });
 
 test("the judge can't overrule what is settled, or draft a reply it says isn't wanted", () => {
-  const says = { matters: true, reply: "yes" as const, act: "draft" as const, why: "Wants an answer", due: null };
-  assert.equal(settle(triage(mail("Re: deck", "Can you?", { answered: true })), says, AT).reply, "no");
-  assert.equal(settle(triage(mail("Keys rotated", "No reply needed. Old ones are dead.")), says, AT).reply, "no");
+  const says = { matters: true, reply: "yes" as const, act: "draft" as const, why: "Wants an answer" };
+  assert.equal(settle(triage(mail("Re: deck", "Can you?", { answered: true })), says).reply, "no");
+  assert.equal(settle(triage(mail("Keys rotated", "No reply needed. Old ones are dead.")), says).reply, "no");
   const party = triage(mail("Invitation: Team dinner", "Dinner is at 7. No reply needed."));
-  assert.deepEqual([party.kind, settle(party, says, AT).reply, settle(party, says, AT).act], ["invite", "no", "none"]);
-  assert.equal(settle(triage(mail("Hi", "Photos are up.")), { ...says, reply: "no" }, AT).act, "none");
-  assert.deepEqual(triage(mail("Hi", "Photos are up.")), settle(triage(mail("Hi", "Photos are up.")), undefined, AT));
+  assert.deepEqual([party.kind, settle(party, says).reply, settle(party, says).act], ["invite", "no", "none"]);
+  assert.equal(settle(triage(mail("Hi", "Photos are up.")), { ...says, reply: "no" }).act, "none");
+  assert.deepEqual(triage(mail("Hi", "Photos are up.")), settle(triage(mail("Hi", "Photos are up.")), undefined));
 });
 
 test("the deadline is the printed day the judge names, never another one or one it made up", () => {
-  const first = triage(mail("Offsite", "The offsite is on December 22. Please choose a room by December 28."));
-  const due = (said: string | null) => settle(first, { matters: true, reply: "no", act: "reminder", why: "Choose a room", due: said }, AT).due;
+  const offsite = mail("Offsite", "The offsite is on December 22. Please choose a room by December 28.");
+  const due = (said: string | null) => settle(triage(offsite), keepable({ matters: true, reply: "no", act: "reminder", why: "Choose a room", due: said }, offsite)).due;
   assert.deepEqual(["by December 28", "December 22", "December 30", "soon", null].map(due), [Date.UTC(2026, 11, 28), Date.UTC(2026, 11, 22), undefined, undefined, undefined]);
 });
 
@@ -132,7 +132,7 @@ test("each email is judged once, a failed batch is tried again, and a day has a 
   let now = Date.now(), calls = 0;
   const judge = new MailJudge(memorySql(), () => now);
   const open = Array.from({ length: 300 }, (_, n) => ({ id: "gmail:k:" + n, mail: mail("m" + n, "hello") }));
-  const answer = async (mails: unknown[]) => { calls++; return mails.map(() => ({ matters: false, reply: "no" as const, act: "none" as const, why: "Nothing", due: null })); };
+  const answer = async (mails: unknown[]) => { calls++; return mails.map(() => ({ matters: false, reply: "no" as const, act: "none" as const, why: "Nothing" })); };
   assert.equal(await judge.check(open, async () => { throw new Error("down"); }), false);
   assert.equal(await judge.check(open, answer), true);
   assert.deepEqual([calls, judge.get("gmail:k:0")?.why, judge.get("gmail:k:24")], [3, "Nothing", undefined]);
