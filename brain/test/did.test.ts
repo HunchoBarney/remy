@@ -5,9 +5,11 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { type AccountRoute, ComposioError } from "../src/apps.ts";
 import { activity, Refusal } from "../src/calendar.ts";
+import { apply } from "../src/core/commands.ts";
 import { Core } from "../src/core/core.ts";
-import { acted, botRan, called, connected, coreEnded, type Did, DID_DAYS, DID_ROWS, DidLog, drafted, mailed, notPlanned, notWritten, onDevice, plain, planned, ranFor, removed, replied, told, written } from "../src/did.ts";
+import { acted, botMade, botRan, called, connected, coreChanged, type Did, DID_DAYS, DID_ROWS, DidLog, drafted, mailed, notPlanned, notWritten, onDevice, plain, planned, ranFor, removed, replied, told, written } from "../src/did.ts";
 import { planReads, planTools } from "../src/tools/plans.ts";
+import { actOnCore } from "../src/tools/work.ts";
 import { fakeComposio, type FakeAccount } from "./fake-composio.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -701,7 +703,7 @@ test("with the core on, a bot's run and Remy's work on an issue are rows once th
   const sql = { exec: (query: string, ...bindings: any[]) => { const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[]; return { toArray: () => rows }; } };
   const core = new Core(sql, (work) => work(), () => [], { online: () => [], send: () => false });
   const { record, rows } = log();
-  core.heard = (changed) => { for (const entry of coreEnded(changed, core.store)) record.record(entry); };
+  core.heard = (changed) => { for (const entry of coreChanged(changed, core.store)) record.record(entry); };
   const run = (draft: object, title: string, state: "done" | "failed" | "stopped", reason?: string) => {
     const { value } = core.change((work) => work.startRun(work.createThread({ title, ...draft }).id, {}));
     core.change((work) => { work.moveRun(value.id, "running"); });
@@ -722,4 +724,76 @@ test("with the core on, a bot's run and Remy's work on an issue are rows once th
     ["remy", undefined, "Didn't finish “Login loop”", "failed", "Something went wrong while it was working.", issue],
   ].sort());
   assert.deepEqual(rows().find(({ state }) => state === "done")!.item, { kind: "pull_request", title: "Fix the login loop", url: "https://github.com/o/r/pull/7" });
+});
+
+const shared = () => {
+  const db = new DatabaseSync(":memory:");
+  const sql = { exec: (query: string, ...bindings: any[]) => { const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[]; return { toArray: () => rows }; } };
+  const core = new Core(sql, (work) => work(), () => [], { online: () => [], send: () => false });
+  const kept = log();
+  core.heard = (changed) => { for (const entry of coreChanged(changed, core.store)) kept.record.record(entry); };
+  const project = core.change((work) => work.createProject({ name: "Atlas", prefix: "ATL" })).value.id;
+  /** A run of a thread he started with ZEBRA words, running unless it is left queued. */
+  const start = (draft: object = {}, queued = false) => {
+    const { value } = core.change((work) => work.startRun(work.createThread({ title: "Please ZEBRA", ...draft }).id, { text: "Please ZEBRA" }));
+    if (!queued) core.change((work) => { work.moveRun(value.id, "running"); });
+    return value;
+  };
+  const end = (run: { id: string }, state: "done" | "failed" | "stopped") => core.change((work) => { work.moveRun(run.id, state, { reason: "ZEBRA" }); });
+  const pull = (run: { id: string; thread: string }) => core.change((work) => { work.store.add("result", { id: `${run.id}:pr`, kind: "pull_request", title: "ZEBRA title", summary: "ZEBRA summary", url: "https://github.com/o/r/pull/7", run: run.id, thread: run.thread }); });
+  const said = () => kept.rows().map(({ text }) => text).sort();
+  return { ...kept, core, project, start, end, pull, said };
+};
+
+test("with the core on, coding work that failed or was stopped is a row, and what never began isn't", () => {
+  const { rows, project, start, end, said } = shared();
+  end(start({ project }), "failed");
+  end(start({ project }), "stopped");
+  end(start({ project }, true), "stopped");
+  end(start(), "stopped");
+  end(start(), "done");
+  assert.deepEqual(said(), ["Didn't finish what you asked", "Stopped work in Atlas"]);
+  assert.equal(rows().find(({ text }) => text.startsWith("Stopped"))!.state, "done");
+  assert.doesNotMatch(JSON.stringify(rows()), /ZEBRA/);
+});
+
+test("with the core on, a pull request shows when it's opened, and how its run ends takes that line's place", () => {
+  const { rows, tick, core, project, start, end, pull } = shared();
+  const run = start({ project });
+  tick(1_000);
+  pull(run);
+  assert.deepEqual(rows().map(({ text, item }) => [text, item]), [["Opened a pull request in Atlas", { kind: "pull_request", url: "https://github.com/o/r/pull/7" }]]);
+  assert.doesNotMatch(JSON.stringify(rows()), /ZEBRA/);
+  end(run, "done");
+  assert.deepEqual(rows().map(({ id, text, at }) => [id, text, at]), [[`core:${run.id}`, "Finished what you asked", core.store.get("run", run.id)!.ended_at]]);
+  core.change((work) => { work.store.set("result", work.store.need("result", `${run.id}:pr`), { title: "Renamed" }); });
+  assert.deepEqual(rows().map(({ text }) => text), ["Finished what you asked"]);
+
+  const stopped = start({ project });
+  pull(stopped);
+  end(stopped, "stopped");
+  const row = rows().find(({ id }) => id === `core:${stopped.id}`)!;
+  assert.equal(row.text, "Stopped work in Atlas");
+  assert.doesNotMatch(JSON.stringify(row), /ZEBRA/);
+});
+
+test("with the core on, an issue ready for him says so", () => {
+  const { rows, core, start, end } = shared();
+  const issue = core.change((work) => work.createIssue({ title: "Login loop" })).value.id;
+  end(start({ issue }), "done");
+  assert.deepEqual(rows().map(({ text, item }) => [text, item]), [["Finished “Login loop”, ready for you", { kind: "issue", id: issue }]]);
+  assert.doesNotMatch(JSON.stringify(rows()), /ZEBRA/);
+});
+
+test("with the core on, a bot Remy sets up is a row, and one he makes or brings over himself isn't", () => {
+  const { rows, record, core } = shared();
+  core.made = (by, bot, run) => record.record(botMade(by, bot, run, core.store));
+  core.change((work) => apply(work, { op: "agent.create", agent: { name: "Mine", instructions: "ZEBRA" } }));
+  core.change((work) => { work.createAgent({ name: "Old", instructions: "ZEBRA" }, "old-1"); });
+  assert.deepEqual(rows(), []);
+  const remy = core.store.need("agent", "remy");
+  assert.equal(actOnCore(core, { agent: remy, readOnly: false }, { op: "agent.create", agent: { name: "Coder", instructions: "ZEBRA" } }).ok, true);
+  const bot = core.store.all("agent").find(({ name }) => name === "Coder")!;
+  assert.deepEqual(rows().map(({ text, item, agent, why }) => [text, item, agent, why]), [["Set up the bot Coder", { kind: "agent", id: bot.id, title: "Coder" }, "remy", "You asked Remy to."]]);
+  assert.doesNotMatch(JSON.stringify(rows()), /ZEBRA/);
 });

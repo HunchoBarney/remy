@@ -4415,9 +4415,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       },
     }, undefined, agentBody(this.agentHome()), (work) => { if (copied(this.ctx.storage.sql)) this.oldBots(work); });
     core.heard = (changed) => {
-      for (const entry of rows.coreEnded(changed, core.store)) this.did(entry);
+      for (const entry of rows.coreChanged(changed, core.store)) this.did(entry);
       for (const change of changed.changes) if (change.kind === "thread" && "gone" in change) this.recorded((record) => record.forgetThread(change.gone));
     };
+    core.made = (by, bot, run) => this.did(rows.botMade(by, bot, run, core.store));
     core.listeners.add({ waiting: () => this.tellWaiting() });
     // What came due while it was made was asked before that.
     this.tellWaiting();
