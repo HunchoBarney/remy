@@ -16,15 +16,18 @@ export type ErrorCode =
 
 export class ProtocolError extends Error {
   readonly code: ErrorCode;
+  /** More about a harness refusal, such as its `reason`. */
+  readonly extra: Readonly<Record<string, unknown>>;
 
-  constructor(code: ErrorCode, message: string) {
+  constructor(code: ErrorCode, message: string, extra: Readonly<Record<string, unknown>> = {}) {
     super(message);
     this.code = code;
+    this.extra = extra;
   }
 }
 
-export const fail = (code: ErrorCode, message: string): never => {
-  throw new ProtocolError(code, message);
+export const fail = (code: ErrorCode, message: string, extra?: Readonly<Record<string, unknown>>): never => {
+  throw new ProtocolError(code, message, extra);
 };
 
 export interface Request {
