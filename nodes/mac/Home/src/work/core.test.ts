@@ -305,6 +305,31 @@ it("asks him again when someone else changed the same account first", async () =
   expect(h.read().connections[0].allowed[agent]).toBeUndefined()
 })
 
+it("adds and removes a project's repositories, keeping the rest and what another device changed", async () => {
+  const h = await open()
+  await h.connect()
+  const first = { repo: "him/app", default_branch: "trunk", setup: "pnpm i", checks: [{ name: "Tests", command: "pnpm test" }] }
+  const project = h.core.change((work) => work.createProject({ name: "App", repos: [first] })).value.id
+  const repos = () => h.core.store.need("project", project).repos
+  const shown = () => h.read().projects.find((p) => p.id === project)
+  await vi.waitFor(() => expect(shown()).toMatchObject({ repo: "him/app", repos: [{ repo: "him/app" }] }))
+  await h.store.run({ type: "project.repo", project, repo: "him/site" })
+  expect(repos()).toMatchObject([first, { repo: "him/site" }])
+  expect(shown()!.repos).toEqual([{ repo: "him/app" }, { repo: "him/site" }])
+
+  h.hold()
+  const late = h.store.run({ type: "project.repo", project, repo: "him/docs" })
+  h.elsewhere({ op: "project.update", project, set: { repos: [{ ...first, setup: "npm i" }, { repo: "him/phone" }] } })
+  h.release()
+  expect(await late).toEqual({})
+  expect(repos()).toMatchObject([{ ...first, setup: "npm i" }, { repo: "him/phone" }, { repo: "him/docs" }])
+
+  await h.store.run({ type: "project.repo", project, repo: "Him/Phone", remove: true })
+  expect(repos()).toMatchObject([{ ...first, setup: "npm i" }, { repo: "him/docs" }])
+  expect(repos()).toHaveLength(2)
+  expect(h.error).not.toHaveBeenCalled()
+})
+
 it("tells Remy what was on screen, apart from his words", async () => {
   const h = await open()
   await h.connect()

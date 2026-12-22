@@ -116,7 +116,7 @@ export interface Issue {
   /** `name` is what another app called whoever wrote it. */
   comments?: { id: string; by?: string; name?: string; at: number; text: string }[]
 }
-export interface Project { id: string; name: string; key: string; repo?: string; path?: string; branch: string; /** Where it is on each computer that has it. */ folders?: { runner: string; name: string }[] }
+export interface Project { id: string; name: string; key: string; /** The first of `repos`, where a task starts. */ repo?: string; repos: { repo: string }[]; path?: string; branch: string; /** Where it is on each computer that has it. */ folders?: { runner: string; name: string }[] }
 /** A computer that only does coding work. His own devices aren't among these. */
 export interface Computer {
   id: string
@@ -173,6 +173,11 @@ export interface Work {
 export const emptyWork: Work = { agents: [], threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [] }
 
 export type IssuePatch = Partial<Pick<Issue, "title" | "body" | "state" | "priority" | "labels" | "assignee" | "project" | "due" | "parent">>
+/** GitHub's names ignore case, and one already there keeps its place and its settings. */
+export const withRepo = <R extends { repo: string }>(repos: R[], repo: string, remove = false): (R | { repo: string })[] => {
+  const same = (r: R) => r.repo.toLowerCase() === repo.toLowerCase()
+  return remove ? repos.filter((r) => !same(r)) : repos.some(same) ? repos : [...repos, { repo }]
+}
 export type NewAgent = Omit<Agent, "id"> & { connections: Record<string, Access> }
 /** What was on screen when he asked, so "this" means something. */
 export interface About { kind: "mail" | "thread" | "issue" | "agent" | "event" | "area"; id: string; label: string; account?: string }
@@ -189,6 +194,8 @@ export type Command =
   | { type: "agent.create"; agent: NewAgent }
   | { type: "agent.update"; agent: string; patch: Partial<Omit<Agent, "id">> }
   | { type: "connection.allow"; connection: string; agent: string; access?: Access }
+  /** Adds a repository to a project as owner/name, or removes it. */
+  | { type: "project.repo"; project: string; repo: string; remove?: boolean }
   | { type: "did.undo"; did: string }
   | { type: "computer.remove"; computer: string }
 /** What a command came back with. `unconfirmed` names anything Stop couldn't confirm. */

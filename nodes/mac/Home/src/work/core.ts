@@ -4,7 +4,7 @@ import type { About, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Issue, R
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
 import * as from from "./from-core"
-import { emptyWork, type Answer, type Command, type Entry, type Invite, type IssuePatch, type Work, type Workspace } from "./model"
+import { emptyWork, withRepo, type Answer, type Command, type Entry, type Invite, type IssuePatch, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 export const CORE = "core.v1"
@@ -266,6 +266,17 @@ export class CoreSource implements WorkSource {
         }
         // The list is replaced whole, so a change made meanwhile is read before this one is added to it. One to this same account is his to look at again.
         await allow().catch((error) => { if (error instanceof Refused && error.code === "conflict" && access() === before) return allow(); throw error })
+        return {}
+      }
+      case "project.repo": {
+        const save = async () => {
+          const project = copy.get("project", command.project)
+          if (!project) throw new Refused("That project is gone.")
+          const repos = withRepo(project.repos, command.repo, command.remove)
+          if (repos.length !== project.repos.length) await this.change({ op: "project.update", project: project.id, expect: project.revision, set: { repos } })
+        }
+        // The list is replaced whole, so a change made meanwhile is read before this one is made to it.
+        await save().catch((error) => { if (error instanceof Refused && error.code === "conflict") return save(); throw error })
         return {}
       }
       case "computer.remove": await this.ask({ type: "runners.remove", runner: command.computer }); return {}

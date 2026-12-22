@@ -1,7 +1,7 @@
 import { clock } from "@/lib/clock"
 import { every, weekdays } from "@/lib/schedule"
 import { coderFor, codes, NO_CODER } from "./from-core"
-import { live, type About, type Answer, type Command, type Computer, type Entry, type Issue, type NewAgent, type Request, type Thread, type Work, type Workspace } from "./model"
+import { live, withRepo, type About, type Answer, type Command, type Computer, type Entry, type Issue, type NewAgent, type Request, type Thread, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR
@@ -73,9 +73,9 @@ function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
       { id: "dev_mac", name: "MacBook Pro", kind: "mac", online: true },
     ],
     projects: [
-      { id: "remy", name: "remy", key: "REM", repo: "HunchoBarney/remy", path: "~/Code/Remy", folders: [{ runner: "dev_mac", name: "~/Code/Remy" }, { runner: "dev_pc", name: "C:\\Code\\remy" }], branch: "main" },
-      { id: "site", name: "remy-site", key: "SITE", repo: "HunchoBarney/remy-site", path: "~/Code/remy-site", folders: [{ runner: "dev_mac", name: "~/Code/remy-site" }], branch: "main" },
-      { id: "gaze", name: "gaze-voice", key: "GAZE", repo: "HunchoBarney/gaze-voice", path: "~/Code/gaze-voice", folders: [{ runner: "dev_mac", name: "~/Code/gaze-voice" }], branch: "main" },
+      { id: "remy", name: "remy", key: "REM", repo: "HunchoBarney/remy", repos: [{ repo: "HunchoBarney/remy" }, { repo: "HunchoBarney/remy-skills" }], path: "~/Code/Remy", folders: [{ runner: "dev_mac", name: "~/Code/Remy" }, { runner: "dev_pc", name: "C:\\Code\\remy" }], branch: "main" },
+      { id: "site", name: "remy-site", key: "SITE", repo: "HunchoBarney/remy-site", repos: [{ repo: "HunchoBarney/remy-site" }], path: "~/Code/remy-site", folders: [{ runner: "dev_mac", name: "~/Code/remy-site" }], branch: "main" },
+      { id: "gaze", name: "gaze-voice", key: "GAZE", repo: "HunchoBarney/gaze-voice", repos: [{ repo: "HunchoBarney/gaze-voice" }], path: "~/Code/gaze-voice", folders: [{ runner: "dev_mac", name: "~/Code/gaze-voice" }], branch: "main" },
     ],
     agents: [
       { id: "remy", name: "Remy", face: -1, kind: "lead", role: "Runs everything with you", instructions: "" },
@@ -392,6 +392,13 @@ export class MockWork implements WorkSource {
           if (c.id !== command.connection) return c
           const { [command.agent]: _, ...rest } = c.allowed
           return { ...c, allowed: command.access ? { ...rest, [command.agent]: command.access } : rest }
+        }) })
+        return {}
+      case "project.repo":
+        this.set({ projects: this.work.projects.map((p) => {
+          if (p.id !== command.project) return p
+          const repos = withRepo(p.repos, command.repo, command.remove)
+          return { ...p, repos, repo: repos[0]?.repo }
         }) })
         return {}
       case "computer.remove": this.set({ computers: this.work.computers.filter((c) => c.id !== command.computer), coders: this.work.coders.filter((c) => c.id !== command.computer) }); return {}

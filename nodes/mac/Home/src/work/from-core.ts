@@ -13,7 +13,7 @@ export const coreState = Object.fromEntries(Object.entries(states).map(([core, s
 export const corePriority: IssuePriority[] = ["none", "low", "medium", "high", "urgent"]
 export const active = (run: Run) => run.state === "queued" || run.state === "running" || run.state === "needs_you"
 
-export const project = (p: CoreProject): Project => ({ id: p.id, name: p.name, key: p.prefix, repo: p.repos[0]?.repo, path: p.folders[0]?.name, folders: p.folders, branch: p.repos[0]?.default_branch ?? "main" })
+export const project = (p: CoreProject): Project => ({ id: p.id, name: p.name, key: p.prefix, repo: p.repos[0]?.repo, repos: p.repos.map(({ repo }) => ({ repo })), path: p.folders[0]?.name, folders: p.folders, branch: p.repos[0]?.default_branch ?? "main" })
 
 /** The start of the id of a computer that signed in for work alone. Every other one is a device of his, or the brain. */
 const ADDED = "rnr_"
