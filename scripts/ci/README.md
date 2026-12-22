@@ -48,6 +48,7 @@ On main, a newer commit takes the place of one still waiting, whose run then sho
 | `inputs` | Files and folders (ending in `/`) it reads. `!` leaves one out. |
 | `cwd`, `node`, `python` | Where it runs and what CI installs first |
 | `install` | Runs only when the package files, their settings or Node changed |
+| `uses` | Other checks whose packages it needs installed too |
 | `steps` | A list of steps. Commands inside one step run side by side. |
 | `cores` | How much of the machine it uses, so checks don't starve each other |
 | `inPlan` | Quick enough that CI runs it while planning, without a runner of its own |
