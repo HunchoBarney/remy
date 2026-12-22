@@ -37,10 +37,11 @@ async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Part
   const button = (name: string) => [...document.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent!.trim()).startsWith(name))
   const press = (name: string) => act(async () => button(name)!.click())
   /** Focus goes back to the button a moment after its list closes, which would close the next one. */
-  const choose = (name: string) => act(async () => {
-    [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].find((o) => o.textContent!.startsWith(name))!.click()
-    await new Promise((done) => setTimeout(done, 10))
-  })
+  const choose = async (name: string) => {
+    const opener = document.querySelector("button[aria-expanded=true]")
+    await act(async () => [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].find((o) => o.textContent!.startsWith(name))!.click())
+    await act(() => vi.waitFor(() => expect(document.activeElement).toBe(opener)))
+  }
   const type = (text: string) => act(async () => {
     const area = el.querySelector("textarea")!
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text)

@@ -110,6 +110,7 @@ test("what was done while the window was away is on top when he is back", async 
   await home()
   await look(true)
   assert.equal(await since.count(), 0)
+  await did().getByText("Drafted a reply to Dana Wu").waitFor()
   const fix = await task("Fix the sidebar ZEBRA")
   await look(false)
   report(fix.run, state("done"))
