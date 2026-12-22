@@ -6,16 +6,26 @@ public struct ProjectFolder: Sendable, Codable, Equatable {
     private let identity: RepositoryIdentity
 
     public static func pick(_ chosen: URL) throws -> ProjectFolder {
-        let root = try CanonicalPath.resolve(chosen)
-        let identity = try RepositoryIdentity(root)
-        try Git.validate(root, workspace: false)
-        let branch = try Git.branch(in: root)
-        _ = try Git.head(in: root)
-        return ProjectFolder(root: root, branch: branch, identity: identity)
+        do {
+            let root = try CanonicalPath.resolve(chosen)
+            let identity = try RepositoryIdentity(root)
+            try Git.validate(root, workspace: false)
+            let branch = try Git.branch(in: root)
+            _ = try Git.head(in: root)
+            return ProjectFolder(root: root, branch: branch, identity: identity)
+        } catch { throw FolderRefusal.choosing(chosen, error) }
     }
 
+    var name: String { root.lastPathComponent }
+
     public func verify() throws {
-        guard try Self.pick(root) == self else { throw WorkspaceError.changed }
+        let now: ProjectFolder
+        do { now = try Self.pick(root) } catch let refusal as FolderRefusal where refusal.reason == .detachedHead {
+            throw FolderRefusal.moved(name, from: branch, to: nil)
+        }
+        guard now != self else { return }
+        throw now.branch != branch && now.identity == identity
+            ? FolderRefusal.moved(name, from: branch, to: now.branch) : FolderRefusal.replaced(name)
     }
 
     fileprivate func contains(_ directory: URL) throws -> Bool {
@@ -32,8 +42,12 @@ public struct Workspace: Sendable, Codable, Equatable {
 
     public static func create(for folder: ProjectFolder, in chosen: URL) throws -> Workspace {
         try folder.verify()
+        do { return try copy(folder, in: chosen) } catch { throw FolderRefusal.copying(folder.name, error) }
+    }
+
+    private static func copy(_ folder: ProjectFolder, in chosen: URL) throws -> Workspace {
         let directory = try CanonicalPath.resolve(chosen)
-        guard try !folder.contains(directory) else { throw WorkspaceError.unsafePath }
+        guard try !folder.contains(directory) else { throw FolderProblem.path }
         let baseline = try Git.head(in: folder.root)
         let id = UUID().uuidString
         let root = directory.appending(path: id, directoryHint: .isDirectory)
@@ -49,7 +63,7 @@ public struct Workspace: Sendable, Codable, Equatable {
                 root: root, branch: branch, baseline: baseline,
                 project: folder, identity: RepositoryIdentity(root)
             )
-            guard workspace.identity.root == created else { throw WorkspaceError.changed }
+            guard workspace.identity.root == created else { throw FolderProblem.changed }
             try workspace.verify(for: folder)
             return workspace
         } catch {
@@ -62,27 +76,37 @@ public struct Workspace: Sendable, Codable, Equatable {
 
     func discardUnadopted(in directory: URL) throws {
         guard root.deletingLastPathComponent().standardizedFileURL.path == directory.standardizedFileURL.path,
-              try RepositoryIdentity(root) == identity else { throw WorkspaceError.changed }
+              try RepositoryIdentity(root) == identity else { throw FolderProblem.changed }
         try FileManager.default.removeItem(at: root)
     }
 
     public func verify(for folder: ProjectFolder) throws {
+        do { try check(folder) } catch {
+            throw error is FolderRefusal || error is CancellationError ? error : FolderRefusal.copyChanged(folder.name)
+        }
+    }
+
+    private func check(_ folder: ProjectFolder) throws {
         guard folder == project,
               try RepositoryIdentity(root) == identity,
               try !folder.contains(root),
-              Git.isObjectID(baseline) else { throw WorkspaceError.changed }
+              Git.isObjectID(baseline) else { throw FolderProblem.changed }
         try folder.verify()
         try Git.validate(root, workspace: true)
         let shallow = try FileHandle(forReadingFrom: root.appending(path: ".git/shallow"))
         defer { try? shallow.close() }
         let expected = Data("\(baseline)\n".utf8)
         guard try shallow.read(upToCount: expected.count + 1) == expected,
-              try Git.branch(in: root) == branch else { throw WorkspaceError.changed }
+              try Git.branch(in: root) == branch else { throw FolderProblem.changed }
         try Git.run(root, ["merge-base", "--is-ancestor", baseline, "HEAD"])
     }
 
     public func patch() throws -> String {
         try verify(for: project)
+        do { return try compare() } catch { throw FolderRefusal.comparing(project.name, error) }
+    }
+
+    private func compare() throws -> String {
         let scratch = root.appending(path: ".git/\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(
             at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
@@ -96,29 +120,15 @@ public struct Workspace: Sendable, Codable, Equatable {
         ], scratch: scratch)
         guard !patch.unicodeScalars.contains(where: {
             CharacterSet.controlCharacters.contains($0) && !["\t", "\r", "\n"].contains($0)
-        }) else { throw WorkspaceError.unreadablePatch }
+        }) else { throw FolderProblem.patch }
         return patch
-    }
-}
-
-private enum WorkspaceError: LocalizedError {
-    case changed, unsafePath, unsupported, unreadablePatch, git
-
-    var errorDescription: String? {
-        switch self {
-        case .changed: "The project or working copy changed. Select the project again."
-        case .unsafePath: "Choose a separate local directory without links."
-        case .unsupported: "This repository uses an unsupported configuration or file type."
-        case .unreadablePatch: "This change is too large or contains non-text data. Review it in the working copy."
-        case .git: "Check that Git is installed and the selected repository has a local branch with a commit."
-        }
     }
 }
 
 enum CanonicalPath {
     static func resolve(_ url: URL) throws -> URL {
         guard url.isFileURL, !url.path.contains("\0"), let resolved = realpath(url.path, nil) else {
-            throw WorkspaceError.unsafePath
+            throw FolderProblem.path
         }
         defer { free(resolved) }
         return URL(fileURLWithPath: String(cString: resolved), isDirectory: url.hasDirectoryPath)
@@ -144,7 +154,7 @@ private struct RepositoryIdentity: Sendable, Codable, Equatable {
     let metadata: DirectoryIdentity
 
     init(_ url: URL) throws {
-        guard let directory = try DirectoryIdentity.ancestors(of: url).first else { throw WorkspaceError.unsafePath }
+        guard let directory = try DirectoryIdentity.ancestors(of: url).first else { throw FolderProblem.path }
         root = directory
         metadata = try DirectoryIdentity(url.appending(path: ".git"))
     }
@@ -158,7 +168,7 @@ private struct DirectoryIdentity: Sendable, Codable, Equatable {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         guard attributes[.type] as? FileAttributeType == .typeDirectory,
               let device = attributes[.systemNumber] as? NSNumber,
-              let inode = attributes[.systemFileNumber] as? NSNumber else { throw WorkspaceError.unsafePath }
+              let inode = attributes[.systemFileNumber] as? NSNumber else { throw FolderProblem.path }
         self.device = device.uint64Value
         self.inode = inode.uint64Value
     }
@@ -166,7 +176,7 @@ private struct DirectoryIdentity: Sendable, Codable, Equatable {
     static func ancestors(of url: URL) throws -> [Self] {
         guard url.isFileURL, url.baseURL == nil, url.host?.isEmpty != false, url.path.hasPrefix("/"),
               (try? CanonicalPath.resolve(url).path) == url.path
-        else { throw WorkspaceError.unsafePath }
+        else { throw FolderProblem.path }
         var path = url
         var identities: [Self] = []
         while path.path != "/" {
@@ -177,7 +187,10 @@ private struct DirectoryIdentity: Sendable, Codable, Equatable {
     }
 }
 
-private enum Git {
+enum Git {
+    /// Git itself runs. On a Mac without the developer tools, /usr/bin/git only offers to install them.
+    static var works: Bool { (try? run(nil, ["version"])) != nil }
+
     static func snapshot(_ baseline: String, from source: URL, into root: URL, branch: String) throws {
         try run(root, ["init", "--template=", "--initial-branch", branch])
         let shallow = root.appending(path: ".git/shallow")
@@ -189,21 +202,22 @@ private enum Git {
         try run(root, ["update-ref", "HEAD", baseline])
         try run(root, ["fsck", "--strict", "--no-dangling"])
         let modes = try run(root, ["ls-tree", "-r", "--format=%(objectmode)", "HEAD"])
-        guard modes.split(separator: "\n").allSatisfy({ $0 == "100644" || $0 == "100755" })
-        else { throw WorkspaceError.unsupported }
+        for mode in modes.split(separator: "\n") where mode != "100644" && mode != "100755" {
+            throw mode == "160000" ? FolderProblem.trackedSubmodules : FolderProblem.trackedLinks
+        }
         try run(root, ["read-tree", "-m", "-u", "HEAD"])
     }
 
     static func branch(in root: URL) throws -> String {
-        let ref = try run(root, ["symbolic-ref", "--quiet", "HEAD"])
+        let ref = try run(root, ["symbolic-ref", "--quiet", "HEAD"], otherwise: .detachedHead)
         let prefix = "refs/heads/"
-        guard ref.hasPrefix(prefix) else { throw WorkspaceError.unsupported }
+        guard ref.hasPrefix(prefix) else { throw FolderProblem.detachedHead }
         return String(ref.dropFirst(prefix.count))
     }
 
     static func head(in root: URL) throws -> String {
-        let head = try run(root, ["rev-parse", "--verify", "HEAD^{commit}"])
-        guard isObjectID(head) else { throw WorkspaceError.unsupported }
+        let head = try run(root, ["rev-parse", "--verify", "HEAD^{commit}"], otherwise: .noCommit)
+        guard isObjectID(head) else { throw FolderProblem.setting("extensions.objectformat") }
         return head
     }
 
@@ -218,23 +232,23 @@ private enum Git {
         while let directory = pending.popLast() {
             for file in try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
                 if workspace, directory.path != root.path, file.lastPathComponent.lowercased() == ".git" {
-                    throw WorkspaceError.unsupported
+                    throw FolderProblem.links
                 }
                 let attributes = try fm.attributesOfItem(atPath: file.path)
                 switch attributes[.type] as? FileAttributeType {
                 case .typeDirectory: pending.append(file)
                 case .typeRegular:
                     if workspace, (attributes[.referenceCount] as? NSNumber)?.intValue != 1 {
-                        throw WorkspaceError.unsafePath
+                        throw FolderProblem.links
                     }
-                default: throw WorkspaceError.unsafePath
+                default: throw FolderProblem.links
                 }
             }
         }
         var forbidden = ["commondir", "objects/info/alternates", "objects/info/http-alternates", "config.worktree", "info/grafts"]
         if workspace { forbidden.append("hooks") }
         guard !forbidden.contains(where: { fm.fileExists(atPath: metadata.appending(path: $0).path) })
-        else { throw WorkspaceError.unsupported }
+        else { throw FolderProblem.sharedData }
         let config = metadata.appending(path: "config")
         let keys = try run(nil, [
             "config", "--file", config.path, "--no-includes", "--name-only", "--null", "--list"
@@ -247,16 +261,17 @@ private enum Git {
             default:
                 let remote = key.hasPrefix("remote.") && (key.hasSuffix(".url") || key.hasSuffix(".fetch") || key.hasSuffix(".tagopt"))
                 let tracking = key.hasPrefix("branch.") && (key.hasSuffix(".remote") || key.hasSuffix(".merge"))
-                guard !workspace && (remote || tracking) else { throw WorkspaceError.unsupported }
+                guard !workspace && (remote || tracking) else { throw FolderProblem.setting(String(key)) }
             }
         }
         guard try run(root, ["rev-parse", "--is-inside-work-tree"]) == "true"
-        else { throw WorkspaceError.unsupported }
+        else { throw FolderProblem.setting("core.bare") }
     }
 
     @discardableResult
     static func run(
-        _ directory: URL?, _ arguments: [String], input: FileHandle = .nullDevice, scratch: URL? = nil
+        _ directory: URL?, _ arguments: [String], input: FileHandle = .nullDevice, scratch: URL? = nil,
+        otherwise problem: FolderProblem = .git
     ) throws -> String {
         try Task.checkCancellation()
         let process = Process()
@@ -289,14 +304,14 @@ private enum Git {
             guard data.count + chunk.count <= limit else {
                 process.terminate()
                 process.waitUntilExit()
-                throw scratch == nil ? WorkspaceError.unsupported : WorkspaceError.unreadablePatch
+                throw scratch == nil ? FolderProblem.tooLarge : FolderProblem.patch
             }
             data.append(chunk)
         }
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw WorkspaceError.git }
+        guard process.terminationStatus == 0 else { throw problem }
         guard let output = String(data: data, encoding: .utf8)
-        else { throw scratch == nil ? WorkspaceError.unsupported : WorkspaceError.unreadablePatch }
+        else { throw scratch == nil ? FolderProblem.git : FolderProblem.patch }
         return scratch == nil ? output.trimmingCharacters(in: .newlines) : output
     }
 }
