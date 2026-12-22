@@ -51,7 +51,7 @@ const foldersOf = (cwd = "") => ["", ...cwd.split("/").filter(Boolean).map((_, i
  */
 export function reads(check, path) {
   if (COMMON.includes(path)) return true
-  if (!path.endsWith(".md") && foldersOf(check.cwd).includes(path.slice(0, path.lastIndexOf("/") + 1))) return true
+  if (!path.endsWith(".md") && [check, ...(check.uses ?? []).map((other) => checks[other])].some(({ cwd }) => foldersOf(cwd).includes(path.slice(0, path.lastIndexOf("/") + 1)))) return true
   if (path.endsWith("/.gitattributes") && check.inputs.some((i) => i.startsWith(path.slice(0, -".gitattributes".length)))) return true
   return check.inputs.some((i) => !i.startsWith("!") && covers(i, path)) && !check.inputs.some((i) => i.startsWith("!") && covers(i.slice(1), path))
 }

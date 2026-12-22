@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs the journey files in e2e/ that don't need the Code engine, three at a time, largest first, each with its own Remy, and prints each one's output in one piece.
+# Runs every journey in e2e/ except code.test.mjs, which first builds the Code engine, three at a time, largest first, each with its own Remy, and prints each one's output in one piece.
 set -euo pipefail
 cd "$(dirname "$0")/../../e2e"
 # scripts/check has installed these, so the rig needn't install them again under another check's feet.
@@ -10,7 +10,7 @@ node -e 'import("./rig.mjs").then((rig) => { rig.buildHome() })' build
 # Each journey starts from the Home just built, never one left from an earlier run.
 rm -rf .cache/journeys
 export REMY_RIG_NO_BUILD=1
-ls -S journeys/*.test.mjs | grep -v code.test | xargs -P 3 -I{} bash -c '
+ls -S journeys/*.test.mjs | grep -vxF journeys/code.test.mjs | xargs -P 3 -I{} bash -c '
   name=$(basename "$1" .test.mjs)
   export REMY_RIG_CACHE_LOCAL="$PWD/.cache/journeys/$name"
   mkdir -p "$REMY_RIG_CACHE_LOCAL"
