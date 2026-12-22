@@ -18,6 +18,7 @@ final class HomeLink {
         "core.get", "core.change", "core.watch", "core.fetch",
         "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
         "apps.list", "apps.connect", "apps.remove", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
+        "did.get",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
         "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "feed.find", "calendar.find", "event.rsvp", "run.review", "usage.get",
         "devices.link", "devices.list", "device.remove", "runners.invite", "runners.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry",

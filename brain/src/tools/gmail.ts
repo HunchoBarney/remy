@@ -25,6 +25,8 @@ export interface GmailOptions {
   signal?: AbortSignal;
   /** How many drafts it has left, shared by every call of one piece of work. */
   drafts?: { count: number };
+  /** Hears of each draft it left. */
+  drafted?: (mail: MailCompose) => void;
 }
 
 /** The action a yes to an agent's email runs, through sendApproved. */
@@ -64,7 +66,7 @@ const words = (message: MailMessage) => mailWritten(message.text?.trim() ? messa
  * draft or ask him to send. Nothing here sends by itself, or changes or deletes his mail. A conversation he handed over
  * can be read without its mailbox being allowed, and nothing else in that mailbox can. Undefined with neither.
  */
-export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given = [], readOnly = false, ask, signal, drafts = { count: 0 } }: GmailOptions = {}): Tool | undefined {
+export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given = [], readOnly = false, ask, signal, drafts = { count: 0 }, drafted }: GmailOptions = {}): Tool | undefined {
   const mine = grants === "all" ? grants : grants.filter((grant) => grant.app === "gmail");
   if (mine !== "all" && !mine.length && !given.length) return;
   const may = (key: string, access: "read" | "write") => !(readOnly && access === "write") && allows(mine, key, access);
@@ -150,6 +152,7 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
     const { box, mail } = await written(args, true);
     if (drafts.count++ >= DRAFTS_MAX) throw full();
     await saveDraft(box.write, mail);
+    drafted?.(mail);
     return `Saved in Gmail's Drafts, to ${mail.to.join(", ")}. It hasn't been sent; only he can send it.`;
   };
 

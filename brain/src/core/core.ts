@@ -45,6 +45,8 @@ export class Core {
   private readonly waiting = { changes: new Map<string, CoreChange>(), events: [] as CoreEvent[] };
   private timer?: ReturnType<typeof setTimeout>;
   private flushed = 0;
+  /** Hears each change once it is saved, for the record of what was done (src/did.ts). */
+  heard?: (changed: Changed) => void;
 
   /** `before`: what to bring up to date before anything runs. */
   constructor(sql: Sql, transaction: <T>(work: () => T) => T, private readonly windows: () => Iterable<Window>, readonly devices: Devices, clock?: () => number, body?: Body, before?: (work: Work) => void) {
@@ -65,6 +67,7 @@ export class Core {
   change<T>(run: (work: Work) => T): Changed & { value: T } {
     const changed = this.store.change(() => run(this.work));
     this.push(changed);
+    this.heard?.(changed);
     if ((changed.changes.length || changed.ordered) && !this.settling) {
       this.settling = true;
       try { this.runners.settle(); } finally { this.settling = false; }

@@ -260,6 +260,12 @@ export class Turn {
   /** Whether the home pushes its own receipt for this approved action, as for a delete the window asked about. */
   receipted?: (action: AppAction) => boolean;
 
+  /** Hear how each app action that ran and each step a device answered ended, for the record of what Remy did (did.ts). */
+  /** The connections an action may reach, as far as they are known. */
+  reaches?: (action: AppAction) => string[];
+  acted?: (action: AppAction, app: App | undefined, result: { ok: boolean; text: string; data?: unknown; unsure?: boolean }, id?: string) => void;
+  stepped?: (tool: string, args: Record<string, unknown>, result: NodeResult) => void;
+
   /** The other device he named, whose tools the agent sees with their prefix. */
   others: NodeLink[] = [];
   /** The screens tool, offered only when his own words ask to see, resize or close a screen (src/screens.ts). */
@@ -391,6 +397,7 @@ export class Turn {
       this.abort.abort();
       throw new Error("needs consent");
     }
+    this.stepped?.(tool, args, result);
     if (tool === "messages_send" && !result.ok && !result.unsure && /^Which one: .+\?$/s.test(result.error ?? "")) {
       this.recipient = { args, question: result.error!, ...(final ? { final } : {}) };
       this.finalText = result.error;
@@ -456,6 +463,7 @@ export class Turn {
       : result;
     const said = answered.unsure ? "unconfirmed, it may have gone through" : answered.ok ? (answered.text ?? "done").slice(0, 160) : `failed (${answered.error})`;
     this.did(`${where}: ${this.private ? masked(said) : said}`, node);
+    this.stepped?.(tool, args, answered);
     return answered;
   }
 
@@ -886,7 +894,9 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
           turn.consequential = true;
           turn.uncertain ||= result.unsure === true;
           const app = apps && !turn.receipted?.(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
-          if (app) turn.node.activity?.({ id: crypto.randomUUID(), at: Date.now(), ...receipt(action, app, result) });
+          const id = crypto.randomUUID();
+          if (app) turn.node.activity?.({ id, at: Date.now(), ...receipt(action, app, result) });
+          if (!turn.receipted?.(action)) turn.acted?.(action, app, result, id);
           const stopped = turn.finishApproval && await turn.finishApproval(result.ok && !result.unsure, result.data);
           turn.actions.push(`${action.tool}: ${stopped ?? (result.unsure ? "unconfirmed, it may have gone through" : result.ok ? "done" : `failed (${result.text.slice(0, 160)})`)}`);
           const name = app?.name ?? "the app";

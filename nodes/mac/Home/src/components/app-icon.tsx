@@ -1,4 +1,4 @@
-import { CalendarDays, Compass, ListChecks, Mail, MessageSquare, Music2, StickyNote, AppWindow } from "lucide-react"
+import { CalendarDays, Compass, ListChecks, Mail, MessageSquare, Music2, Phone, StickyNote, AppWindow } from "lucide-react"
 import { RemyMark } from "./remy-mark"
 import { cn } from "@/lib/utils"
 
@@ -10,6 +10,7 @@ const icons: Record<string, typeof Mail> = {
   Messages: MessageSquare,
   Spotify: Music2,
   Notes: StickyNote,
+  Phone,
 }
 
 export function AppIcon({ app, className }: { app: string; className?: string }) {

@@ -192,6 +192,7 @@ describe("Activity's Undo (KAR-502 round 2)", () => {
   it("says Undid only after the undo is confirmed, never when Remy refuses it", async () => {
     const item: ActivityItem = { id: "a1", at: Date.now(), app: "Calendar", text: "Moved 1:1 with Priya", undoable: true }
     const { el, outbound, push } = mount(<Activity />)
+    push({ type: "features", types: ["feed.detail"] })
     push({ type: "activity", items: [item] })
     const undo = [...el.querySelectorAll("button")].find((b) => b.textContent?.includes("Undo"))!
     act(() => { undo.click(); undo.click() })

@@ -123,7 +123,7 @@ test("an email answered through Chat leaves the Inbox", async () => {
 
 test("Activity says what Remy did without internal ids", async () => {
   await me.go("Activity")
-  await me.sees(/We are in, book it/)
+  await me.sees(/Sent a reply to jordan\.lee@gmail\.com/)
   assert.doesNotMatch(await me.page.getByRole("main").innerText(), /thread id|[0-9a-f]{16}/)
 })
 

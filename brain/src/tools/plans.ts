@@ -3,6 +3,7 @@ import { type Direct, FINAL, type Turn } from "../agent.ts";
 import { type ActivityItem, type Calendar, CALENDAR_APPS, type GoogleCalendarRoute, instant, localDay, MAX_RANGE, nextDay, Refusal, REMY, startOfDay } from "../calendar.ts";
 import { unknownOutcome } from "../apps.ts";
 import type { Execute } from "../feed.ts";
+import type { Planned } from "../did.ts";
 import type { Tasks } from "../tasks.ts";
 import { untrusted } from "../untrusted.ts";
 
@@ -12,7 +13,10 @@ export interface Plans {
   tasks: Tasks;
   cloud(calendar?: boolean): Promise<{ apps: string[]; run?: Execute; google?: GoogleCalendarRoute }>;
   timeZone: string;
-  changed(item: ActivityItem, what: "calendar" | "tasks"): void;
+  /** A change that went through, and what it was for. */
+  changed(item: ActivityItem, what: "calendar" | "tasks", thing: Planned): void;
+  /** A change the app refused, or never answered (`unsure`); an add unless `change` says otherwise. */
+  failed?(what: "calendar" | "tasks", thing: Planned, unsure: boolean, change?: "update" | "complete" | "reopen"): void;
 }
 
 const HOUR = 60 * 60 * 1000;
@@ -54,8 +58,8 @@ export function planReads(plans: Plans, turn: Turn, readOnly = false, glance = f
       return error instanceof Refusal ? `Not done: ${error.message}` : "Failed: the app didn't answer.";
     }
   };
-  const done = (item: ActivityItem, what: "calendar" | "tasks") => {
-    plans.changed(item, what);
+  const done = (item: ActivityItem, what: "calendar" | "tasks", thing: Planned) => {
+    plans.changed(item, what, thing);
     turn.actions.push(`${item.text}: done`);
     return `${item.text}.`;
   };
@@ -120,9 +124,14 @@ export function planReads(plans: Plans, turn: Turn, readOnly = false, glance = f
         if (!task) throw new Refusal("There's no to-do with that id. List them first.");
         turn.abort.signal.throwIfAborted();
         if (turn.canDispatch?.() === false) return "Stopped before changing it.";
-        if (action === "done" || action === "reopen") return done(await plans.tasks.complete(apps, run, task, action === "done", timeZone), "tasks");
-        return done(await plans.tasks.update(apps, run, { ...task, ...(title ? { title } : {}), ...(notes === undefined ? {} : { notes }),
-          ...(due === undefined ? {} : due === null ? { due: null, due_all_day: false } : { due: instant(due, timeZone), due_all_day: BARE.test(String(due)) }) }, timeZone), "tasks");
+        const next = action === "change" ? { ...task, ...(title ? { title } : {}), ...(notes === undefined ? {} : { notes }),
+          ...(due === undefined ? {} : due === null ? { due: null, due_all_day: false } : { due: instant(due, timeZone), due_all_day: BARE.test(String(due)) }) } : task;
+        const told = (error: unknown): never => {
+          if (!turn.abort.signal.aborted && !(error instanceof Refusal)) plans.failed?.("tasks", next, unknownOutcome(error), action === "done" ? "complete" : action === "reopen" ? "reopen" : "update");
+          throw error;
+        };
+        if (action === "done" || action === "reopen") return done(await plans.tasks.complete(apps, run, task, action === "done", timeZone).catch(told), "tasks", next);
+        return done(await plans.tasks.update(apps, run, next, timeZone).catch(told), "tasks", next);
       }),
     }),
     tool({
@@ -152,14 +161,15 @@ export function planReads(plans: Plans, turn: Turn, readOnly = false, glance = f
         if (action === "delete") {
           const gone = plans.calendar.remove(event, timeZone);
           if ("prompt" in gone) throw new Refusal("They added that event themselves, so only they can delete it, in Calendar.");
-          return done(gone, "calendar");
+          return done(gone, "calendar", event);
         }
         const allDay = start ? BARE.test(String(start)) : event.all_day === true;
         const begins = start ? instant(start, timeZone) : event.start;
         const ends = end ? allDay ? startOfDay(nextDay(String(end).slice(0, 10)), timeZone) : instant(end, timeZone)
           : allDay !== (event.all_day === true) ? (allDay ? startOfDay(nextDay(localDay(begins, timeZone)), timeZone) : begins + HOUR)
           : allDay ? startOfDay(nextDay(localDay(begins, timeZone), Math.round((event.end - event.start) / DAY)), timeZone) : begins + event.end - event.start;
-        return done(await plans.calendar.update([], undefined, { ...event, start: begins, end: ends, all_day: allDay, ...(title ? { title } : {}), ...(place === undefined ? {} : { place }), ...(notes === undefined ? {} : { notes }) }, timeZone), "calendar");
+        const next = { ...event, start: begins, end: ends, all_day: allDay, ...(title ? { title } : {}), ...(place === undefined ? {} : { place }), ...(notes === undefined ? {} : { notes }) };
+        return done(await plans.calendar.update([], undefined, next, timeZone), "calendar", next);
       }),
     }),
   ];
@@ -170,19 +180,21 @@ export function planReads(plans: Plans, turn: Turn, readOnly = false, glance = f
  * `mac` runs the Mac's own tools: with no calendar app connected, an event goes to the Mac's Calendar instead of Remy's (KAR-319).
  */
 export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
-  const write = async (step: string, what: "calendar" | "tasks", final: unknown, made: () => Promise<ActivityItem | string>): Promise<string> => {
+  const write = async (step: string, what: "calendar" | "tasks", { title, final }: { title?: unknown; final?: unknown }, made: (aim: <T extends Planned>(thing: T) => T) => Promise<ActivityItem | string>): Promise<string> => {
+    let thing: Planned = { title };
     try {
       turn.abort.signal.throwIfAborted();
       turn.onTool?.(step, final === true);
-      const item = await made();
+      const item = await made((known) => { thing = known; return known; });
       if (typeof item === "string") return item;
-      plans.changed(item, what);
+      plans.changed(item, what, thing);
       turn.actions.push(`${step}: done`);
       if (final === true) turn.finalText = `${item.text}.`;
       return `${item.text}.`;
     } catch (error) {
       if (turn.abort.signal.aborted) throw error;
       turn.uncertain ||= unknownOutcome(error);
+      if (!(error instanceof Refusal)) plans.failed?.(what, thing, unknownOutcome(error));
       console.error(JSON.stringify({ event: "plan_tool_failed", step, error: error instanceof Error ? error.name : "error" }));
       return error instanceof Refusal ? `Not done: ${error.message}` : "Failed: the app didn't take it.";
     }
@@ -206,7 +218,7 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
         additionalProperties: false,
       } as any,
       strict: false,
-      execute: (args: any) => write("add_event", "calendar", args.final, async () => {
+      execute: (args: any) => write("add_event", "calendar", args, async (aim) => {
         const allDay = BARE.test(String(args.start ?? ""));
         const start = instant(args.start, plans.timeZone);
         const end = allDay ? startOfDay(nextDay(String(args.end || args.start).slice(0, 10)), plans.timeZone) : args.end ? instant(args.end, plans.timeZone) : start + HOUR;
@@ -219,7 +231,7 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
             ...(args.place ? { place: args.place } : {}), ...(args.notes ? { notes: args.notes } : {}), final: args.final,
           }, `Adding ${args.title} to Calendar`);
         }
-        const event = { calendar, title: args.title, start, end, ...(allDay ? { all_day: true } : {}), place: args.place, notes: args.notes };
+        const event = aim({ calendar, title: args.title, start, end, ...(allDay ? { all_day: true } : {}), place: args.place, notes: args.notes });
         if (calendar === REMY && turn.canDispatch?.() === false) return "Stopped before adding the event.";
         return plans.calendar.create(apps, run, event, plans.timeZone, true, google);
       }),
@@ -238,13 +250,14 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
         additionalProperties: false,
       } as any,
       strict: false,
-      execute: (args: any) => write("add_task", "tasks", args.final, async () => {
+      execute: (args: any) => write("add_task", "tasks", args, async (aim) => {
         const { apps, run } = await plans.cloud();
         const list = await plans.tasks.target(apps, run, String(args.list ?? ""));
         turn.abort.signal.throwIfAborted();
         const due = args.due ? { due: instant(args.due, plans.timeZone), ...(BARE.test(String(args.due)) ? { due_all_day: true } : {}) } : {};
+        const task = aim({ list, title: args.title, notes: args.notes, ...due });
         if (list === REMY && turn.canDispatch?.() === false) return "Stopped before adding the task.";
-        return plans.tasks.create(apps, run, { list, title: args.title, notes: args.notes, ...due }, plans.timeZone);
+        return plans.tasks.create(apps, run, task, plans.timeZone);
       }),
     }),
   ];
