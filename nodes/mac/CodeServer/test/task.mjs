@@ -7,8 +7,17 @@ import { after } from "node:test";
 import { Harness } from "../src/harness/harness.ts";
 import { git, gitServer, plainRepo, write } from "./repos.mjs";
 
+const fakeCodex = join(import.meta.dirname, "fake-codex", "codex");
+
 export const cleanup = [];
 after(() => cleanup.forEach((run) => run()));
+
+/** The harness as a helper that starts now has it. */
+export const anew = (run) => new Harness({
+  codex: () => fakeCodex, baseDir: join(run.root, "base"), worktrees: join(run.root, "worktrees"), userHome: run.home, path: process.env.PATH, running: () => run.running,
+  log: (line) => run.logs.push(line),
+  emit: (event, params) => (run.events.push({ event, params }), run.onEvent?.(event, params)),
+});
 
 /** A task ready to change, in a repository of the given shape. */
 export const setUp = async (make = plainRepo) => {
@@ -18,11 +27,7 @@ export const setUp = async (make = plainRepo) => {
   write(home, { ".gitconfig": "[user]\n\tname = Test Person\n\temail = person@example.invalid\n[credential]\n\thelper = !touch " + join(root, "his-credentials-asked") + "\n" });
   const folder = await make(root);
   const run = { root, home, folder, events: [], logs: [], running: false };
-  run.harness = new Harness({
-    baseDir: join(root, "base"), worktrees: join(root, "worktrees"), userHome: home, path: process.env.PATH, running: () => run.running,
-    log: (line) => run.logs.push(line),
-    emit: (event, params) => (run.events.push({ event, params }), run.onEvent?.(event, params)),
-  });
+  run.harness = anew(run);
   run.call = (method, params = {}) => run.harness.handle(method, { threadId: "task", ...params });
   run.refuses = async (method, params) => {
     const error = await run.call(method, params).then(() => assert.fail(`${method} should be refused`), (caught) => caught);
