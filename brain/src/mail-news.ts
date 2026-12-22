@@ -42,6 +42,11 @@ export class MailNews {
     return row && { at: Number(row.at), ids: String(row.value) };
   }
 
+  /** Counts a mailbox as changed at the next look, because reading what the last one found failed. */
+  forget(source: MailSource): void {
+    this.sql.exec("DELETE FROM feed_cache WHERE key = ?", cacheKey(source));
+  }
+
   /** Looks at each mailbox not looked at just now, telling `moved` about the ones that changed; returns when any of them last did. */
   async look(sources: readonly MailSource[], moved: (source: MailSource) => Promise<unknown>): Promise<number> {
     const wanted = sources.filter((source) => source.allowed?.() !== false);

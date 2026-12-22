@@ -818,6 +818,13 @@ export class Feed {
     } catch { return undefined; }
   }
 
+  /** Whether the last read of a mailbox failed. */
+  mailFailed(app: MailProvider, key: string): boolean {
+    const row = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey(app, key)).toArray()[0];
+    const read = row && JSON.parse(String(row.value)) as AppRead;
+    return Boolean(read && !Array.isArray(read) && read.failed);
+  }
+
   /** Has the next read of a mailbox start over, once any read running now is done; the last one still shows until then. */
   async mailMoved(app: MailProvider, key: string): Promise<void> {
     const name = feedKey(app, key);

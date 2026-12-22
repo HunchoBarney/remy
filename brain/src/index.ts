@@ -5603,6 +5603,9 @@ export class Home extends DurableObject<Env> {
     });
     const mail = await recents;
     const reading = partial.filter((app) => !failed.includes(app) || this.feed.isReading(app));
+    for (const source of [...gmail, ...outlook]) {
+      if (this.recentMail.failed(source) || (source.app === "gmail" && this.feed.mailFailed("gmail", source.key))) this.mailNews.forget(source);
+    }
     if (mail) {
       for (const { key } of gmail) {
         const newest = mail.rows.find((row) => row.unread && row.matters && row.id.startsWith(`gmail:${key}:`));
