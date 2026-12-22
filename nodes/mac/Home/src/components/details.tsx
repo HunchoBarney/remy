@@ -487,11 +487,11 @@ function ErrandAnswer({ found, started, className }: { found: Errand; started: b
 function EventDetail({ id, container, go, open }: { id: string; go: (view: View) => void } & CardProps) {
   const client = useClient()
   const { calendar, agenda, features, stale } = useRemyState()
-  const full = calendar?.events.find((e) => e.id === id)
+  const full = calendar?.events.find((e) => e.id === id) ?? client.contacts.meeting(id)
   const brief = agenda.find((a) => a.id === id)
   const e: CalEvent | undefined = full ?? (brief && { id, calendar: "", title: brief.title, start: brief.at, end: brief.end ?? brief.at, place: brief.place, link: brief.link })
   if (!e) return null
-  const cal = calendar?.calendars.find((c) => c.id === e.calendar)
+  const cal = (calendar?.calendars ?? []).concat(client.contacts.snapshot().calendars).find((c) => c.id === e.calendar)
   const virtual = Boolean(e.link)
   const attendees = e.attendees ?? []
   const pending = attendees.find((p) => p.you)?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:")

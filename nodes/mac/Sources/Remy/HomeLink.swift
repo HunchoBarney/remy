@@ -557,6 +557,21 @@ final class HomeLink {
                     window.send(["type": "contacts.mac", "id": id, "status": "unavailable"])
                 }
             }
+        case "contacts.photo", "contacts.messages":
+            guard !id.isEmpty, let page = window.webView, held?() != true else { return }
+            let session = homeSession
+            let contact = message["contact"] as? String, handle = message["handle"] as? String
+            Task { [weak page] in
+                let answer: [String: Any] = type == "contacts.photo" ? await HomeContacts.photo(contact ?? "").map { ["photo": $0] } ?? [:]
+                    : ["messages": await HomeContacts.messages(contact: contact, handle: handle)]
+                guard let page, page === window.webView, session == homeSession, held?() != true else { return }
+                window.send(answer.merging(["type": type, "id": id]) { $1 })
+            }
+        case "contacts.open":
+            guard let link = ContactLink.url(message["how"] as? String ?? "", to: message["to"] as? String), NSWorkspace.shared.open(link) else {
+                return window.send(["type": "error", "id": id, "error": "Couldn't open that on this Mac."])
+            }
+            ok(id)
         case "hello":
             showingContacts = false
             hello()
@@ -865,6 +880,7 @@ final class HomeLink {
             "wake": listens,
             "epoch": homeEpoch,
             "account_key": accountKey ?? "",
+            "contacts": HomeContacts.allowed,
         ]
         if defaults.bool(forKey: Onboarding.connectEmailKey) { settings["connect_email"] = true }
         if let eyes = eyes?() ?? nil { settings["eyes"] = eyes }

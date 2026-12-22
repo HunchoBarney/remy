@@ -40,7 +40,11 @@ export type DeviceLinkError = "rate_limited" | "no_account" | "unavailable"
 
 export interface Person { name: string; handle?: string; email?: string; avatar?: string; you?: boolean }
 export interface ContactWork { app: string; handle: string; name: string; id: string; title: string; at: number }
-export interface MacContact { id: string; name: string; organization: string; emails: string[]; phones: string[] }
+/** labels are the Mac's own for an address or number ("mobile", "work"), by the value as written. */
+export interface MacContact { id: string; name: string; organization: string; emails: string[]; phones: string[]; title?: string; labels?: Record<string, string> }
+/** One text in his one-on-one chat with `handle`, read from Messages on this Mac and never sent to the brain. */
+export interface ChatMessage { id: string; at: number; text: string; handle: string; you?: true }
+export type ContactLink = "call" | "facetime" | "facetime-audio" | "message" | "settings"
 /** A file Remy found or a message carries; preview is a thumbnail URL when the app gives one. */
 export interface FileRef { name: string; kind: "pdf" | "slides" | "doc" | "sheet" | "image" | "file"; app: string; where: string; size?: number; pages?: number; modified?: number; url?: string; preview?: string }
 /** One message as it was written, where it was written. */
@@ -118,7 +122,7 @@ export type SettingKey = "login" | "crash_reports" | "floating" | "menu_events" 
 export interface OfferAlertSettings { notify: boolean; speak: boolean; quiet_nights: boolean; permission: "on" | "off" | "ask"; focus_readable: boolean }
 /** login is "approval" while macOS still waits for the person's OK in Login Items, and "unavailable" when this copy can't be added. */
 /** The epoch names the Home this Mac is signed in to now; a card write carries the one its yes was given in. */
-export interface Settings { epoch?: string; account_key?: string; notes_session?: string; appOnly?: boolean; /** The app-only window can talk: the Mac and the brain both take speech. */ talk?: boolean; hotkey: string; apps: AppPermission[]; wake?: { on: boolean; /** The app-only window: this Mac waits for “Hey Remy” right now. */ listening?: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean; alerts?: OfferAlertSettings; /** Email was skipped in first run: Home leads with Connect your email until it's connected. */ connect_email?: boolean }
+export interface Settings { /** macOS already lets Remy read Contacts, so Home may read them without asking. */ contacts?: boolean; epoch?: string; account_key?: string; notes_session?: string; appOnly?: boolean; /** The app-only window can talk: the Mac and the brain both take speech. */ talk?: boolean; hotkey: string; apps: AppPermission[]; wake?: { on: boolean; /** The app-only window: this Mac waits for “Hey Remy” right now. */ listening?: boolean }; eyes?: EyesSettings; tv?: TvSettings; account?: Account; version?: AppVersion; login?: "on" | "off" | "approval" | "unavailable"; crash_reports?: boolean; floating?: boolean; menu_events?: boolean; alerts?: OfferAlertSettings; /** Email was skipped in first run: Home leads with Connect your email until it's connected. */ connect_email?: boolean }
 export type PlanId = "trial" | "standard" | "pro" | "max"
 export type BillingPlan = "remy" | "pro" | "max"
 export type BillingAction = "checkout" | "portal" | "site"
@@ -197,6 +201,8 @@ export type NodeIn =
   | { type: "contacts.mac"; id: string; status: "ready"; entries: MacContact[] }
   | { type: "contacts.mac"; id: string; status: "denied" | "unavailable" }
   | { type: "contacts.revoked" }
+  | { type: "contacts.photo"; id: string; photo?: string }
+  | { type: "contacts.messages"; id: string; messages: ChatMessage[] }
   | { type: "connection"; state: Connection; /** When the Mac next tries Remy's servers, in ms, while it can't reach them. */ retry_at?: number }
   /** The Mac signed out or changed account: the saved Home goes, with everything from it on screen. */
   | { type: "snapshot.clear" }
@@ -288,6 +294,11 @@ export type BrainOut =
 export type NodeOut =
   | { type: "memory.remember"; id: string; text: string; session: string }
   | { type: "contacts.mac"; id: string; requestAccess: boolean }
+  | { type: "contacts.photo"; id: string; contact: string }
+  /** A card's own numbers and emails are looked up on the Mac by its id; anyone else is asked for by handle. */
+  | { type: "contacts.messages"; id: string; contact?: string; handle?: string }
+  /** The Mac builds the link itself from `how` and a checked number or email, so nothing else can be opened with it. */
+  | { type: "contacts.open"; id: string; how: ContactLink; to?: string }
   | { type: "hello"; id: string }
   /** Try again while Remy's servers are out of reach: the Mac connects now instead of waiting. */
   | { type: "reconnect"; id: string }
