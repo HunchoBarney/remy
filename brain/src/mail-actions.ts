@@ -205,12 +205,13 @@ export class MailActions {
     return row ? JSON.parse(String(row.value)) as ResearchResult : undefined;
   }
 
-  async check(items: IncomingMail[], now: number, classify: (items: IncomingMail[]) => Promise<(Verdict | undefined)[]>, lookups?: Lookups): Promise<Candidate[]> {
+  /** `sortable`: the ones the model may read, newest and likeliest to matter first. */
+  async check(items: IncomingMail[], now: number, classify: (items: IncomingMail[]) => Promise<(Verdict | undefined)[]>, lookups?: Lookups, sortable = items): Promise<Candidate[]> {
     const revision = this.revision;
     this.sql.exec("DELETE FROM mail_intents WHERE at < ?", now - MAIL_HISTORY_DAYS * DAY);
     this.sql.exec("DELETE FROM mail_done WHERE at < ?", now - MAIL_HISTORY_DAYS * DAY);
     if (!this.reading) {
-      const batch = selectMail(items.filter((item) => !this.get(item.id, item.at, item.canReply)));
+      const batch = selectMail(sortable.filter((item) => !this.get(item.id, item.at, item.canReply)));
       if (batch.length) this.reading = (async () => {
         const found = await classify(batch);
         if (this.revision !== revision) return;
