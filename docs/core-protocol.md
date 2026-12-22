@@ -37,7 +37,7 @@ Any of them can answer `error {id, error, code, current?}`. `error` is a sentenc
 The brain also sends, with no `id`:
 
 - `core.changed {revision, changes, events}` to every client after any change. Objects always arrive. Events arrive only for the logs a window watches. Changes within 50 ms of each other travel in one frame, with the newest copy of each object.
-- `core.live {log, run, step?, text?}` for what a run is doing this moment. It is never stored: `step` is one short line for lists, and `text` adds words to the message being written until its `message` event replaces them.
+- `core.live {log, run, step?, text?}` for what a run is doing this moment. It is never stored: `step` is one short line for lists, and `text` adds words to the message being written until its `message` event replaces them. A run whose next model call has to wait for a place says `Waiting for its turn`, and a window hears that again after `open` and `sync`.
 
 ## Keeping a copy
 
@@ -51,7 +51,7 @@ The brain also sends, with no `id`:
 
 - `key` names one press, at least 8 characters, such as a UUID. Send the same key again after a lost connection: you get `made` and `unconfirmed` as they were, with no `changes`, and nothing happens twice. `sync` brings the objects. Keys last 7 days.
 - In an update's `set`, null clears a field and a field left out is kept. `expect` is the revision he was looking at; a newer copy refuses the change.
-- `thread.create` with `text` starts the first run. `thread.send` goes to the run in progress, or starts one.
+- `thread.create` with `text` starts the first run. For an issue someone is already working on it is refused with `conflict`, and `current` is that thread. `thread.send` goes to the run in progress, or starts one.
   With `queue: true` it always starts a new one that waits for what is going.
 - A question request has one or more `questions`. `request.answer {request, answers}` answers all of them at once, by question id. An approval takes `yes`.
 - `run.stop` takes a run, a thread or `all: true`, and reaches every run underneath. A run nothing has started ends at once. Others get `stopping: true` and are listed in `unconfirmed` until whoever runs them confirms.

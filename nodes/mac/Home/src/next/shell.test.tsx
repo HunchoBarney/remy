@@ -7,6 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
+import { toast } from "sonner"
 import { Route } from "./route"
 import { NextShell } from "./shell"
 
@@ -73,6 +74,17 @@ it("keeps his words when sending fails", async () => {
   expect(errors).toEqual(["Remy didn’t answer. Try again."])
   expect(box.value).toBe("what is due this week")
   expect(route.read()).toEqual({ area: "home" })
+
+  const run = vi.spyOn(source, "run")
+  const enter = async () => { await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })) }); await pass(500) }
+  await enter()
+  await enter()
+  await type(box, "what is due next week")
+  await enter()
+  const keys = run.mock.calls.map(([command]) => (command as { key?: string }).key)
+  expect(keys[0]).toBeTruthy()
+  expect(keys[1]).toBe(keys[0])
+  expect(keys[2]).not.toBe(keys[0])
 })
 
 it("answers a request from Home and stops everything with one key", async () => {
@@ -85,4 +97,14 @@ it("answers a request from Home and stops everything with one key", async () => 
   await press(".")
   await pass(300)
   expect(source.read().threads.filter((t) => t.state === "running" || t.state === "queued")).toEqual([])
+})
+
+it("says which conversation didn't stop when he stops just one", async () => {
+  const { source, route, button } = await open()
+  const error = vi.spyOn(toast, "error").mockReturnValue(1)
+  vi.spyOn(source, "run").mockResolvedValue({ unconfirmed: ["reconnect"] })
+  await act(async () => route.go({ area: "home", page: "chat", id: "ship" }))
+  await act(async () => button("Stop").click())
+  const title = source.read().threads.find((t) => t.id === "reconnect")!.title
+  expect(error).toHaveBeenCalledWith(`Couldn’t confirm ${title} stopped.`)
 })

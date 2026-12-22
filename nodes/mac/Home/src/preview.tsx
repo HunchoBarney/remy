@@ -5,10 +5,11 @@ import { Switch } from "@/components/ui/switch"
 import { Button } from "@/components/ui/button"
 import { scanScenes, type MockBrain, type MockMode } from "@/bridge/mock"
 import { mailScenes } from "@/bridge/mock-mail"
+import { phoneScenes } from "@/bridge/mock-phone"
 import { setDither, useDither } from "@/lib/dither"
 import { RemyMark } from "@/components/remy-mark"
 
-export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHour, mail, setMail, scan, setScan }: { mock: MockBrain; mode: MockMode; setMode: (mode: MockMode) => void; reduce: boolean; setReduce: (on: boolean) => void; hour: string; setHour: (hour: string) => void; mail: string; setMail: (scene: string) => void; scan: string; setScan: (scene: string) => void }) {
+export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHour, mail, setMail, scan, setScan, phone, setPhone }: { mock: MockBrain; mode: MockMode; setMode: (mode: MockMode) => void; reduce: boolean; setReduce: (on: boolean) => void; hour: string; setHour: (hour: string) => void; mail: string; setMail: (scene: string) => void; scan: string; setScan: (scene: string) => void; phone: string; setPhone: (scene: string) => void }) {
   const { resolvedTheme, setTheme } = useTheme()
   const [fail, setFail] = useState(false)
   const dither = useDither()
@@ -44,6 +45,13 @@ export function PreviewBar({ mock, mode, setMode, reduce, setReduce, hour, setHo
         <select className="h-6 rounded-md border bg-background px-1.5" value={scan} onChange={(e) => setScan(e.target.value)}>
           <option value="">None</option>
           {scanScenes.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>
+      </label>
+      <label className="flex items-center gap-1.5">
+        Phone
+        <select className="h-6 rounded-md border bg-background px-1.5" value={phone} onChange={(e) => setPhone(e.target.value)}>
+          <option value="">None</option>
+          {phoneScenes.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
       </label>
       <span className="flex gap-1">
