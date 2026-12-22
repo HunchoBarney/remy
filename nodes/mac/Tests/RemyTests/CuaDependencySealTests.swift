@@ -77,6 +77,12 @@ struct CuaDependencySealTests {
         #expect(throws: DriverConnectionError.self) { try CuaDependency.verifiedBundle(bundle, for: requirement) }
     }
 
+    @Test func testsNeverStartTheInstalledDriver() {
+        #expect(throws: CuaDependency.installedDriverInTests) {
+            try CuaDependency.verifyExecutable(CuaDependency.installedExecutable)
+        }
+    }
+
     @Test func onlyTheVerifiedBundleSuppliesPeerRequirements() {
         let peer = "CUA_DRIVER_PEER_REQUIREMENT"
         let proxy = "CUA_DRIVER_PROXY_REQUIREMENT"

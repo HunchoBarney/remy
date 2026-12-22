@@ -78,9 +78,12 @@ final class NodeTools {
     private(set) var asked = false
     var showRemyView: ((HomeWindow.View, @escaping () -> Bool) async -> NodeResult)?
 
-    init(run: AgentRun? = nil, consent: LocalConsent = .shared) {
+    private let driverHost: CuaDaemonHost
+
+    init(run: AgentRun? = nil, consent: LocalConsent = .shared, driverHost: CuaDaemonHost = .shared) {
         self.run = run
         self.consent = consent
+        self.driverHost = driverHost
         if let run { session = run.session }
     }
     /// The long edge of the screenshots the brain sees: small enough to keep a
@@ -123,7 +126,7 @@ final class NodeTools {
             if finished { throw RunEnded() }
             return connection
         }
-        let socket = try await CuaDaemonHost.shared.socket()
+        let socket = try await driverHost.socket()
         if finished { throw RunEnded() }
         let fresh = CuaConnection()
         try await fresh.connect(socket: socket)
@@ -257,7 +260,7 @@ final class NodeTools {
         let approval = args.removeValue(forKey: "approval")?.string
         let tier: LocalConsent.Tier = Self.tapSteps.contains(tool) ? .tap : .spoken
         let confirm = { [unowned self] (question: String) in self.confirm(question, step: tool, approval: approval, tier: tier) }
-        if Self.passthrough.contains(tool) || ["computer", "scroll_page", "scroll_until"].contains(tool) { await showAgentCursor(agent) }
+        if ["computer", "scroll_page", "scroll_until"].contains(tool) { await showAgentCursor(agent) }
         do {
             switch tool {
             case "computer": return try await computer(args["action"] ?? .null, approval: approval)
@@ -365,7 +368,11 @@ final class NodeTools {
                 }
                 if await Roku.meant(tool, args, settings: settings) { return await Roku.run(tool, args, link: RokuHTTP(), settings: settings, confirm: confirm) }
                 return await TV.run(tool, args, tv: TVLink.shared, settings: settings, confirm: confirm)
-            case _ where Self.passthrough.contains(tool): return try await passthrough(tool, args, approval: approval, dispatch: callDriver)
+            case _ where Self.passthrough.contains(tool):
+                return try await passthrough(tool, args, approval: approval) { tool, args in
+                    await showAgentCursor(agent)
+                    return try await callDriver(tool, args)
+                }
             default: return .failed("This Mac has no tool called \(tool).")
             }
         } catch let taken as AppTaken {

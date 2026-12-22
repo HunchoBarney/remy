@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import WebKit
 import Testing
 @testable import Remy
@@ -58,6 +59,24 @@ struct HomeLinkTests {
         let show = await tools.run("window", ["action": .string("show_app"), "app": .string("Remy")])
         let list = await tools.run("list_windows", ["app": .string("Remy")])
         #expect([open, show, list].allSatisfy { !$0.ok && $0.error == NodeTools.ownWindowRefusal })
+    }
+
+    @Test func aCallAimedAtRemyIsRefusedBeforeTheDriverStarts() async {
+        let starts = Mutex(0)
+        let host = CuaDaemonHost(mintOverride: {
+            starts.withLock { $0 += 1 }
+            throw DriverConnectionError.unavailable
+        })
+        let tools = NodeTools(consent: LocalConsent(), driverHost: host)
+        let own = JSONValue.number(Double(ProcessInfo.processInfo.processIdentifier))
+        let list = await tools.run("list_windows", ["app": .string("Remy")])
+        let read = await tools.run("get_window_state", ["pid": own])
+        #expect([list, read].allSatisfy { !$0.ok && $0.error == NodeTools.ownWindowRefusal })
+        #expect(starts.withLock { $0 } == 0)
+
+        let others = await tools.run("list_apps", [:])
+        #expect(!others.ok)
+        #expect(starts.withLock { $0 } > 0)
     }
 
     private func turns(_ home: HomeLink, who: String, text: String) -> Int {
