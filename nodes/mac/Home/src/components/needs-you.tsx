@@ -388,16 +388,13 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
     return () => window.removeEventListener("remy:draft-all", open)
   })
   const enter = { initial: { opacity: 0, height: 0 }, animate: { opacity: 1, height: "auto" }, exit: { opacity: 0, height: 0 }, transition: spring, className: "overflow-hidden" } as const
-  const seeing = onSeeAll && <>
-    {count > 0 && <span className="tabular">{count} total</span>}
-    <Button data-live size="xs" variant="ghost" onClick={onSeeAll}>{seeAll}</Button>
-  </>
-  if (stream && empty && (loaded.feed || connection === "offline" || errors["load-feed"])) {
-    return decisions ? <Section title={title} className="day-optional" action={seeing && <span className="flex items-center gap-2 text-small text-muted-foreground">{seeing}</span>}><div data-live className="day-slot">{decisions}</div></Section> : null
-  }
+  /** Home has nothing to say here but the caller's cards, which stay in place, with what he typed in them, as rows come and go. */
+  const bare = stream && empty && (loaded.feed || connection === "offline" || Boolean(errors["load-feed"]))
+  if (bare && !decisions) return null
   return (
     <Section
       title={title}
+      className={bare ? "day-optional" : undefined}
       action={
         <span className="flex flex-wrap items-center gap-2 text-small text-muted-foreground">
           {tab === "you" && drafts.length > 1 && <Button disabled={!current} size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={draftAll}>{drafts.slice(0, DRAFT_BATCH).every(i => i.draft || replyEdits[i.id]) ? "Review drafts" : `Draft ${Math.min(DRAFT_BATCH, drafts.length)} replies`}</Button>}
@@ -406,17 +403,18 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
               <ToggleGroupItem value="you" className="h-6 gap-1.5 px-2.5 text-[12px]">For you <span className="tabular opacity-60"><Rolling value={count} /></span></ToggleGroupItem>
               <ToggleGroupItem value="waiting" className="h-6 gap-1.5 px-2.5 text-[12px]">Waiting on others <span className="tabular opacity-60"><Rolling value={waiting.length} /></span></ToggleGroupItem>
             </ToggleGroup>
-          ) : !stream && loaded.feed && count > 0 && <span className="tabular"><Rolling value={count} /></span>}
-          {seeing}
+          ) : !stream && (loaded.feed || decided > 0) && count > 0 && <span className="tabular"><Rolling value={count} /></span>}
+          {onSeeAll && count > 0 && <span className="tabular">{count} total</span>}
+          {onSeeAll && <Button data-live size="xs" variant="ghost" onClick={onSeeAll}>{seeAll}</Button>}
         </span>
       }
     >
       <div className="space-y-2">
         {decisions && <div data-live className="day-slot">{decisions}</div>}
         <Approvals />
-        {connection === "offline" && empty ? (
+        {bare ? null : connection === "offline" && empty ? (
           <Empty>{emptyReason({ apps, connection, paused })}</Empty>
-        ) : !loaded.feed || checkingApps || (empty && (reading.length > 0 || (stale.feed !== undefined && !errors["load-feed"]))) ? (
+        ) : !loaded.feed || checkingApps || (empty && (reading.length > 0 || (stale.feed !== undefined && !paused && !errors["load-feed"]))) ? (
           !errors["load-feed"] && !(checkingApps && errors["load-apps"]) && <div className="space-y-1 px-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-[62px] rounded-row" />)}</div>
         ) : empty && (incomplete.size || errors["load-apps"] || errors["load-feed"]) ? null : empty ? (
           tab === "you" && onConnect && apps.length === 0 ? (
@@ -455,8 +453,8 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
             )}
           </div>
         )}
-        {connection !== "offline" && <InlineError message={errors["load-apps"]} onRetry={() => client.loadApps()} />}
-        {full && connection !== "offline" && stale.feed === undefined && <InlineError message={errors["load-feed"]} onRetry={() => client.refreshFeed(false, true)} />}
+        {!bare && connection !== "offline" && <InlineError message={errors["load-apps"]} onRetry={() => client.loadApps()} />}
+        {full && connection !== "offline" && stale.feed === undefined && !incomplete.size && <InlineError message={errors["load-feed"]} onRetry={() => client.refreshFeed(false, true)} />}
         {!stream && connection !== "offline" && incomplete.size > 0 && (
           <div role="status" className="space-y-1 pt-1">
             {[...incomplete].map(([id, read]) => (
@@ -472,7 +470,7 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
         )}
       </div>
       <InlineError message={errors.drafts} onDismiss={() => client.clearError("drafts")} />
-      {review && <Drafts items={review.flatMap((id) => feed.filter((row) => row.id === id && draftable(row)))} onClose={() => setReview(null)} />}
+      {review && !bare && <Drafts items={review.flatMap((id) => feed.filter((row) => row.id === id && draftable(row)))} onClose={() => setReview(null)} />}
     </Section>
   )
 }

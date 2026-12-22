@@ -20,9 +20,11 @@ const source = new MockWork("live")
 const close = () => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear() }
 afterEach(close)
 
+let push: (...messages: object[]) => Promise<void>
 async function open(page: string | undefined, work: MockWork, ...messages: object[]) {
-  let push: (message: Inbound) => void = () => {}
-  const client = new RemyClient({ send: vi.fn(), subscribe: (l) => { push = l; return () => {} } })
+  let receive: (message: Inbound) => void = () => {}
+  push = (...messages) => act(async () => { for (const message of messages) receive(message as Inbound) })
+  const client = new RemyClient({ send: vi.fn(), subscribe: (l) => { receive = l; return () => {} } })
   client.start()
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
@@ -31,7 +33,7 @@ async function open(page: string | undefined, work: MockWork, ...messages: objec
     return <><HomeSide route={route} /><main><HomeArea route={route} container={null} /></main></>
   }
   await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(work)}><Page /></WorkProvider></RemyProvider></TooltipProvider>))
-  await act(async () => { for (const message of [{ type: "connection", state: "online" }, ...messages]) push(message as Inbound) })
+  await push({ type: "connection", state: "online" }, ...messages)
   return el
 }
 
@@ -70,6 +72,14 @@ it("keeps the total and the way to the page on Home when only request cards wait
   expect(el.querySelector('main section[aria-label="Waiting on you"]')).not.toBeNull()
 })
 
+it("keeps an answer he is typing into a request when the first mail row arrives", async () => {
+  const el = await open(undefined, source, gmail, { type: "feed", items: [] })
+  const field = el.querySelector<HTMLInputElement>("main article input")!
+  await push({ type: "feed", items: [mail(1)] })
+  expect(el.querySelector('[data-item="f1"]')).not.toBeNull()
+  expect(el.querySelector("main article input")).toBe(field)
+})
+
 it("says nothing needs him only once everything was read and no card waits", async () => {
   const says = async (from: MockWork, ...messages: object[]) => {
     const text = (await open("needs", from, ...messages)).querySelector("main")!.textContent!
@@ -85,4 +95,7 @@ it("says nothing needs him only once everything was read and no card waits", asy
   expect(await says(none, gmail, { type: "feed", items: [] })).toBe(true)
   writeSnapshot({ v: 2, key: "preview", feed: { at: Date.now() - 60_000, items: [], partial: [] }, apps: { at: Date.now() - 60_000, items: gmail.apps as ConnectedApp[] } })
   expect(await says(none)).toBe(false)
+  writeSnapshot({ v: 2, key: "preview", feed: { at: Date.now() - 60_000, items: [], partial: [] }, apps: { at: Date.now() - 60_000, items: gmail.apps as ConnectedApp[] } })
+  const paused = await open("needs", loading, { type: "paused", paused: true })
+  expect(paused.querySelector('main [data-slot="skeleton"]')).toBeNull()
 })
