@@ -49,6 +49,6 @@ export function mailSort(messages: Raw[], { sent, judged, timeZone }: MailSortin
   const first = triage(mail);
   if (!answered && !whole && first.reply === "maybe" && !(sent && at >= sent.since)) return { kind: first.kind };
   const said = first.sure ? undefined : judged?.(messageId(incoming)!);
-  const { kind, matters, reply, due } = settle(first, said, at);
+  const { kind, matters, reply, due } = settle(first, said);
   return { kind, matters, ...(reply === "maybe" && !said ? {} : { reply }), ...(due === undefined || (!said && personLike(mail)) ? {} : { due: endOfDay(due, timeZone ?? "UTC") }) };
 }
