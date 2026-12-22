@@ -6,7 +6,7 @@ import { changeRow, changeThread, enters, inLabel, inverse, joinRows, leaves, ma
 import { important, unanswered } from "@/lib/mail-needs"
 import { mailMatcher } from "@/lib/mail-search"
 import type { RemyState } from "./client"
-import type { Inbound } from "./types"
+import type { Inbound, MailRow as HomeRow } from "./types"
 
 type Said = MailAnswer | MailFileIn
 type Asking = MailRequest | Exclude<MailFileOut, { type: "mail.attach.stop" }>
@@ -123,6 +123,19 @@ const WAIT: Record<Asking["type"], number> = {
 const UPLOAD = 16 * 60 * SECOND
 const READS = new Set<Asking["type"]>(["mail.accounts", "mail.list", "mail.thread", "mail.body", "mail.file", "mail.outbox"])
 
+/**
+ * What Home's read of the same mail says of each email, by mailbox and message. It's what Home counts from, and it hears
+ * of a reply or a put-off wherever he made it, so Mail takes its word over what a list said when it was read.
+ */
+function verdicts(rows: HomeRow[] = []) {
+  return new Map(rows.filter((row) => row.app === "gmail").map((row) => {
+    const done = row.answered || row.dealt
+    const reply: "yes" | "no" | undefined = done || row.reply_expected === false ? "no"
+      : row.needed || (row.reply_expected && row.matters) ? "yes" : row.reply_expected ? "no" : undefined
+    return [row.connection_key + ":" + row.id.split(":")[2], { matters: row.matters, ...(reply && { reply }) }]
+  }))
+}
+
 const listKey = (view: MailView, account?: string) => JSON.stringify([view.label ?? "", view.query ?? "", account ?? ""])
 const idle: OpenThread = { loading: false }
 const none: MailList = { view: INBOX, rows: [], loading: false, waiting: [], errors: [], more: false, loadingMore: false }
@@ -172,6 +185,8 @@ export class MailDesk {
   private threads = new Map<string, OpenThread & { asked?: Promise<MailThread | undefined> }>()
   private files = new Map<string, Promise<Answer<"mail.file">>>()
   private connected: Set<string> | null = null
+  private homeMail: HomeRow[] | null = null
+  private homeSays = verdicts()
   private retired = new Map<string, { left: boolean }>()
   private accountsAsked = 0
   private started = false
@@ -207,7 +222,7 @@ export class MailDesk {
   }
 
   /** Follows Home's own state: whether the brain offers Mail and can be reached, and which mailboxes are still connected. */
-  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings">) {
+  sync(home: Pick<RemyState, "connection" | "features" | "apps" | "loaded" | "settings"> & { mail?: RemyState["mail"] }) {
     if (this.held && (home.settings?.account_key || home.settings?.account?.home)) this.held = false
     const on = !this.held && home.features.includes(MAIL_CAPABILITY)
     const online = home.connection === "online"
@@ -217,6 +232,12 @@ export class MailDesk {
       this.set({ on, online })
       if (dropped) this.fail((entry) => entry.read, new MailError("Offline", "offline"))
       if (on && online) this.begin()
+    }
+    if (home.mail !== undefined && home.mail !== this.homeMail) {
+      this.homeMail = home.mail
+      /** A newer email takes its conversation's place in Home's rows, so what was said of the older one is kept. */
+      this.homeSays = new Map([...this.homeSays, ...verdicts(home.mail ?? [])])
+      if (on) this.show()
     }
   }
 
@@ -291,7 +312,7 @@ export class MailDesk {
     const gone = new MailError("Signed out", "gone")
     this.fail(() => true, gone)
     this.session = crypto.getRandomValues(new Uint32Array(2)).join("-")
-    for (const map of [this.lists, this.known, this.threads, this.files, this.local, this.saves, this.scroll, this.retired, this.summaries, this.sentFrom, this.peeked, this.draftFiles]) map.clear()
+    for (const map of [this.lists, this.known, this.threads, this.files, this.local, this.saves, this.scroll, this.retired, this.summaries, this.sentFrom, this.pressed, this.peeked, this.draftFiles]) map.clear()
     this.ops = []
     this.settled = []
     this.shifts = []
@@ -315,6 +336,8 @@ export class MailDesk {
   clear() {
     this.held = true
     this.connected = null
+    this.homeMail = null
+    this.homeSays = verdicts()
     this.wipe()
     this.set({})
   }
@@ -638,15 +661,20 @@ export class MailDesk {
       if (row) leaves(list.view, change) ? rows.delete(key) : rows.set(key, changeRow(row, change))
       else if (enters(list.view, change, before) && (!list.account || list.account === before.account) && before.at >= cut) rows.set(key, this.project(this.known.get(key) ?? before))
     }
-    const all = [...rows.values()]
+    const all = [...rows.values()].map((row) => this.asHomeSees(row))
     return (sorted ? all.filter((row) => kinds[sorted](row) && (sorted !== "reply" || !this.wrote(row))) : all).sort(newestFirst)
+  }
+
+  private asHomeSees(row: MailRow): MailRow {
+    const said = this.homeSays.get(row.account + ":" + row.messages.at(-1))
+    return said && row.sort ? { ...row, sort: { ...row.sort, ...said } } : row
   }
 
   /** He has written since the newest message this row knows of, from here, before Gmail's own list says so. */
   private wrote(row: MailRow) {
     const last = this.threads.get(mailKey(row))?.thread?.messages.filter((message) => message.draft === undefined).at(-1)
     return Boolean(last?.from.you && last.at >= row.at)
-      || this.state.outbox.some((out) => out.thread === row.id && out.account === row.account && out.at >= row.at && (out.state === "held" || out.state === "sending" || out.state === "sent"))
+      || this.state.outbox.some((out) => out.thread === row.id && out.account === row.account && (out.state === "held" || out.state === "sending" || out.state === "sent") && (this.pressed.get(out.key) ?? (out.state === "sent" ? 0 : out.at)) >= row.at)
   }
 
   private project(row: MailRow) {
@@ -1092,14 +1120,18 @@ export class MailDesk {
     for (const item of mine) {
       this.local.delete(item.key)
       const was = this.state.outbox.find((out) => out.key === item.key)
+      if (item.state === "held" || item.state === "sending") this.pressed.set(item.key, Math.min(this.pressed.get(item.key) ?? item.at, item.at))
       if (was) this.tell(was, item)
       if (item.state === "sent" && was?.state !== "sent" && item.thread && this.threads.has(mailKey({ account: item.account, id: item.thread }))) void this.thread(item.account, item.thread, true)
     }
     this.set({ outbox: [...this.local.values(), ...mine].sort((a, b) => b.at - a.at) })
+    this.show()
   }
 
   private told = new Set<string>()
   private sentFrom = new Map<string, Composer>()
+  /** When he pressed Send, by message. A sent one's `at` is when it was confirmed. */
+  private pressed = new Map<string, number>()
 
   /** Says how a message he sent is getting on, wherever he is in Home by then. */
   private tell(was: MailOut | undefined, out: MailOut) {
@@ -1115,9 +1147,11 @@ export class MailDesk {
   }
 
   private hold(out: MailOut) {
+    if (out.state === "held") this.pressed.set(out.key, out.at)
     this.tell(this.state.outbox.find((one) => one.key === out.key), out)
     this.local.set(out.key, out)
     this.set({ outbox: [out, ...this.state.outbox.filter((one) => one.key !== out.key)] })
+    this.show()
   }
 
   async loadOutbox() {

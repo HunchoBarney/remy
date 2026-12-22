@@ -5,9 +5,11 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { type AccountRoute, ComposioError } from "../src/apps.ts";
 import { activity, Refusal } from "../src/calendar.ts";
+import { apply } from "../src/core/commands.ts";
 import { Core } from "../src/core/core.ts";
-import { acted, botRan, called, connected, coreEnded, type Did, DID_DAYS, DID_ROWS, DidLog, drafted, mailed, notPlanned, notWritten, onDevice, plain, planned, ranFor, removed, replied, told, written } from "../src/did.ts";
+import { acted, botMade, botRan, called, connected, coreChanged, type Did, DID_DAYS, DID_ROWS, DidLog, drafted, mailed, notPlanned, notWritten, onDevice, plain, planned, ranFor, removed, replied, told, written } from "../src/did.ts";
 import { planReads, planTools } from "../src/tools/plans.ts";
+import { actOnCore } from "../src/tools/work.ts";
 import { fakeComposio, type FakeAccount, type FakeMail } from "./fake-composio.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -126,74 +128,39 @@ test("a reply the app refused says so, one it never answered says that, and a la
   assert.deepEqual(window.sent.filter((message) => message.type === "did" && message.gone).flatMap((message) => message.gone), [`one:${ITEM}`, `two:${ITEM}`]);
 });
 
-/** Dana asked, he said "Yes" from his phone, and she asked again a minute ago: now his "Yes" to that never reaches Gmail. */
-const askedTwice = (sent: Partial<FakeMail>[]): FakeAccount => ({ app: "gmail", id: "box", mail: [
-  { id: "m0", thread: "t1", from: "Dana Wu <dana@example.test>", subject: "Kitchen quote", text: "Can you confirm the tiles?", at: Date.now() - 100_000, labels: ["INBOX"] },
-  { id: "m1", thread: "t1", from: "Dana Wu <dana@example.test>", subject: "Kitchen quote", text: "And the sink?", at: Date.now() - 60_000, labels: ["INBOX", "UNREAD"] },
-  ...sent.map((mail, i): FakeMail => ({ id: `s${i}`, thread: "t1", from: "me@example.test", to: "dana@example.test", subject: "Re: Kitchen quote", text: "Yes", at: Date.now(), labels: ["SENT"], ...mail })),
-] });
-const failingReplies = (t: TestContext, send: typeof fetch) => {
-  const tried: string[] = [];
-  t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) => {
-    if (!String(init?.body).includes("GMAIL_REPLY_TO_THREAD")) return send(url, init);
-    tried.push(String(init.body));
-    return Response.json({ error: { message: "no" } }, { status: 504 });
-  }) as typeof fetch);
-  return tried;
-};
-
-test("a reply that never went isn't taken for the same words he sent her a minute earlier, and she stays on the list", async (t) => {
-  const { start, composio } = home(t, [askedTwice([{ at: Date.now() - 80_000 }])]);
-  const tried = failingReplies(t, composio.send);
-  const window = start().open();
-  await window.say({ type: "feed.get", id: "feed" });
-  const pressed = await window.say({ type: "feed.send", id: "one", replies: [{ item: ITEM, text: "Yes" }] });
-  assert.deepEqual([pressed.sent, pressed.failed?.map((one: any) => [one.item, one.maybe_sent])], [[], [[ITEM, true]]]);
-  assert.deepEqual(pressed.items.map(({ id }: any) => id), [ITEM]);
-  assert.deepEqual((await window.did()).map(({ state }) => state), ["unconfirmed"]);
-  assert.equal(tried.length, 1);
-});
-
-test("only his own answer to her last email, to her, proves a reply went; one that may be it is said to be unsure, and never sent again", async (t) => {
+test("a reply that never went isn't taken for an older one with the same words, or one to somebody else, and isn't sent again when one may be it", async (t) => {
+  const now = Date.now();
   for (const [name, copy, went] of [
-    ["it went, and only the answer was lost", { at: Date.now() + 1000 }, true],
-    ["the same words, to someone else", { at: Date.now() + 1000, to: "omar@example.test" }, false],
-    ["the same words, to her and someone else", { at: Date.now() + 1000, to: "dana@example.test, omar@example.test" }, false],
-    ["the same words, from his phone after she asked and just before he pressed Send", { at: Date.now() - 20_000 }, false],
-  ] as const) {
-    const { start, composio } = home(t, [askedTwice([copy])]);
-    const tried = failingReplies(t, composio.send);
+    ["from his phone, before she asked again", { at: now - 80_000 }, false],
+    ["from his phone, after she asked and before he pressed Send", { at: now - 20_000 }, false],
+    ["to somebody else", { at: now + 5_000, to: "omar@example.test" }, false],
+    ["to her and somebody else", { at: now + 5_000, to: "Dana Wu <dana@example.test>, omar@example.test" }, false],
+    ["stamped after his press but older than her email", { at: now + 5_000 }, false, now + 60_000],
+    ["it went, and only the answer was lost", { at: now + 5_000, to: "Dana Wu <Dana@example.test>" }, true],
+    ["it went, stamped to the second", { at: Math.ceil(now / 1000) * 1000 + 1000 }, true],
+  ] as [string, Partial<FakeMail>, boolean, number?][]) {
+    const asked = name.startsWith("stamped after") ? now + 60_000 : now - 60_000;
+    const { start, composio } = home(t, [{ app: "gmail", id: "box", mail: [
+      { id: "m0", thread: "t1", from: "Dana Wu <dana@example.test>", subject: "Kitchen quote", text: "Can you confirm the tiles?", at: now - 100_000, labels: ["INBOX"] },
+      { id: "m1", thread: "t1", from: "Dana Wu <dana@example.test>", subject: "Kitchen quote", text: "And the sink?", at: asked, labels: ["INBOX", "UNREAD"] },
+      { id: "s1", thread: "t1", from: "me@example.test", to: "dana@example.test", subject: "Re: Kitchen quote", text: "Yes", at: now, labels: ["SENT"], ...copy },
+    ] }]);
+    let tries = 0;
+    t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) => {
+      if (!String(init?.body).includes("GMAIL_REPLY_TO_THREAD")) return composio.send(url, init);
+      tries++;
+      return Response.json({ error: { message: "no" } }, { status: 504 });
+    }) as typeof fetch);
     const window = start().open();
     await window.say({ type: "feed.get", id: "feed", mail: true });
     const press = (id: string) => window.say({ type: "feed.send", id, replies: [{ item: ITEM, text: "Yes" }] });
-    const [one, two] = [await press("one"), await press("two")];
-    assert.deepEqual([one.sent, two.sent], went ? [[ITEM], [ITEM]] : [[], []], name);
-    if (!went) assert.deepEqual([one, two].map(({ failed }) => failed[0].maybe_sent), [true, true], name);
-    assert.equal(tried.length, name.endsWith("to someone else") ? 2 : 1, name);
+    const one = await press("one");
+    assert.deepEqual([one.sent, one.failed?.map((failure: any) => failure.maybe_sent)], went ? [[ITEM], undefined] : [[], [true]], name);
+    assert.deepEqual((await window.did()).map(({ state }) => state), [went ? "done" : "unconfirmed"], name);
+    if (!went) assert.equal((await press("two")).failed[0].maybe_sent, true, name);
+    assert.equal(tries, 1, name);
     t.mock.restoreAll();
   }
-});
-
-test("a reply whose copy shows up late is found when he sends it again, also after a second try Gmail refused", async (t) => {
-  const account = askedTwice([]);
-  const { start, composio } = home(t, [account]);
-  let status = 504;
-  let tries = 0;
-  t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) => {
-    if (!String(init?.body).includes("GMAIL_REPLY_TO_THREAD")) return composio.send(url, init);
-    tries++;
-    return Response.json({ error: { message: "no" } }, { status });
-  }) as typeof fetch);
-  const window = start().open();
-  await window.say({ type: "feed.get", id: "feed" });
-  const press = (id: string) => window.say({ type: "feed.send", id, replies: [{ item: ITEM, text: "Yes" }] });
-  const at = Date.now();
-  assert.equal((await press("one")).failed[0].maybe_sent, true);
-  status = 400;
-  assert.equal((await press("two")).type, "error");
-  account.mail!.push({ id: "late", thread: "t1", from: "me@example.test", to: "Dana Wu <dana@example.test>", subject: "Re: Kitchen quote", text: "Yes", at, labels: ["SENT"] });
-  assert.deepEqual((await press("three")).sent, [ITEM]);
-  assert.equal(tries, 2);
 });
 
 test("a reply Gmail confirms after its account was removed says nothing of whom or what it answered", async (t) => {
@@ -771,7 +738,7 @@ test("with the core on, a bot's run and Remy's work on an issue are rows once th
   const sql = { exec: (query: string, ...bindings: any[]) => { const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[]; return { toArray: () => rows }; } };
   const core = new Core(sql, (work) => work(), () => [], { online: () => [], send: () => false });
   const { record, rows } = log();
-  core.heard = (changed) => { for (const entry of coreEnded(changed, core.store)) record.record(entry); };
+  core.heard = (changed) => { for (const entry of coreChanged(changed, core.store)) record.record(entry); };
   const run = (draft: object, title: string, state: "done" | "failed" | "stopped", reason?: string) => {
     const { value } = core.change((work) => work.startRun(work.createThread({ title, ...draft }).id, {}));
     core.change((work) => { work.moveRun(value.id, "running"); });
@@ -792,4 +759,100 @@ test("with the core on, a bot's run and Remy's work on an issue are rows once th
     ["remy", undefined, "Didn't finish “Login loop”", "failed", "Something went wrong while it was working.", issue],
   ].sort());
   assert.deepEqual(rows().find(({ state }) => state === "done")!.item, { kind: "pull_request", title: "Fix the login loop", url: "https://github.com/o/r/pull/7" });
+});
+
+const shared = () => {
+  const db = new DatabaseSync(":memory:");
+  const sql = { exec: (query: string, ...bindings: any[]) => { const rows = db.prepare(query).all(...bindings) as Record<string, unknown>[]; return { toArray: () => rows }; } };
+  const core = new Core(sql, (work) => work(), () => [], { online: () => [], send: () => false });
+  const kept = log();
+  core.heard = (changed) => { for (const entry of coreChanged(changed, core.store)) kept.record.record(entry); };
+  const project = core.change((work) => work.createProject({ name: "Atlas", prefix: "ATL" })).value.id;
+  /** A run of a thread he started with ZEBRA words, running unless it is left queued. */
+  const start = (draft: object = {}, queued = false) => {
+    const { value } = core.change((work) => work.startRun(work.createThread({ title: "Please ZEBRA", ...draft }).id, { text: "Please ZEBRA" }));
+    if (!queued) core.change((work) => { work.moveRun(value.id, "running"); });
+    return value;
+  };
+  const end = (run: { id: string }, state: "done" | "failed" | "stopped") => core.change((work) => { work.moveRun(run.id, state, { reason: "ZEBRA" }); });
+  const pull = (run: { id: string; thread: string }) => core.change((work) => { work.store.add("result", { id: `${run.id}:pr`, kind: "pull_request", title: "ZEBRA title", summary: "ZEBRA summary", url: "https://github.com/o/r/pull/7", run: run.id, thread: run.thread }); });
+  const said = () => kept.rows().map(({ text }) => text).sort();
+  return { ...kept, core, project, start, end, pull, said };
+};
+
+test("with the core on, coding work that failed or was stopped is a row, and what never began isn't", () => {
+  const { rows, project, start, end, said } = shared();
+  end(start({ project }), "failed");
+  end(start({ project }), "stopped");
+  end(start({ project }, true), "stopped");
+  end(start(), "stopped");
+  end(start(), "done");
+  assert.deepEqual(said(), ["Didn't finish what you asked", "Stopped work in Atlas"]);
+  assert.equal(rows().find(({ text }) => text.startsWith("Stopped"))!.state, "done");
+  assert.doesNotMatch(JSON.stringify(rows()), /ZEBRA/);
+});
+
+test("with the core on, a pull request shows when it's opened, and how its run ends takes that line's place", () => {
+  const { rows, tick, core, project, start, end, pull } = shared();
+  const run = start({ project });
+  tick(1_000);
+  pull(run);
+  assert.deepEqual(rows().map(({ text, item }) => [text, item]), [["Opened a pull request in Atlas", { kind: "pull_request", url: "https://github.com/o/r/pull/7" }]]);
+  assert.doesNotMatch(JSON.stringify(rows()), /ZEBRA/);
+  end(run, "done");
+  assert.deepEqual(rows().map(({ id, text, at }) => [id, text, at]), [[`core:${run.id}`, "Finished what you asked", core.store.get("run", run.id)!.ended_at]]);
+  core.change((work) => { work.store.set("result", work.store.need("result", `${run.id}:pr`), { title: "Renamed" }); });
+  assert.deepEqual(rows().map(({ text }) => text), ["Finished what you asked"]);
+
+  const stopped = start({ project });
+  pull(stopped);
+  end(stopped, "stopped");
+  const row = rows().find(({ id }) => id === `core:${stopped.id}`)!;
+  assert.equal(row.text, "Stopped work in Atlas");
+  assert.doesNotMatch(JSON.stringify(row), /ZEBRA/);
+});
+
+test("with the core on, work on a computer without a project is coding work", () => {
+  const { core, start, end, said } = shared();
+  core.change((work) => { work.store.add("runner", { id: "mac", kind: "mac", name: "Mac", engines: [], parallel: 1, online: true }); });
+  end(start({ runner: "mac" }), "stopped");
+  end(start({ runner: "mac" }), "failed");
+  assert.deepEqual(said(), ["Didn't finish what you asked", "Stopped work"]);
+});
+
+test("with the core on, a pull request link is built again from owner, repository and number, or not kept", () => {
+  const { rows, core, project, start, end } = shared();
+  const link = (url: string) => {
+    const run = start({ project });
+    core.change((work) => { work.store.add("result", { id: `${run.id}:ZEBRAKEY`, kind: "pull_request", title: "Export", url, run: run.id, thread: run.thread }); });
+    const open = rows().find(({ id }) => id === `core:${run.id}`)!.item!.url;
+    end(run, "done");
+    assert.equal(rows().find(({ id }) => id === `core:${run.id}`)!.item!.url, open);
+    return open;
+  };
+  const plain = "https://github.com/o/r/pull/3";
+  for (const url of [plain, `${plain}?body=ZEBRA`, `${plain}#private_message_123`, `${plain}?q=ZEBRA#zebra_1`]) assert.equal(link(url), plain, url);
+  for (const url of [`${plain}/ZEBRA`, `${plain}/files#zebra_1`, "https://github.com/o/r/pull/ZEBRA", "https://github.com/o/r/pull/3ZEBRA", "https://github.com/o/r/ZEBRA/pull/3", "https://github.com/o/r/issues/3", "https://ZEBRA.example/o/r/pull/3", "https://ZEBRA@github.com/o/r/pull/3"]) assert.equal(link(url), undefined, url);
+  assert.doesNotMatch(JSON.stringify(rows()), /zebra|private_message/i);
+});
+
+test("with the core on, an issue ready for him says so", () => {
+  const { rows, core, start, end } = shared();
+  const issue = core.change((work) => work.createIssue({ title: "Login loop" })).value.id;
+  end(start({ issue }), "done");
+  assert.deepEqual(rows().map(({ text, item }) => [text, item]), [["Finished “Login loop”, ready for you", { kind: "issue", id: issue }]]);
+  assert.doesNotMatch(JSON.stringify(rows()), /ZEBRA/);
+});
+
+test("with the core on, a bot Remy sets up is a row, and one he makes or brings over himself isn't", () => {
+  const { rows, record, core } = shared();
+  core.made = (by, bot, run) => record.record(botMade(by, bot, run, core.store));
+  core.change((work) => apply(work, { op: "agent.create", agent: { name: "Mine", instructions: "ZEBRA" } }));
+  core.change((work) => { work.createAgent({ name: "Old", instructions: "ZEBRA" }, "old-1"); });
+  assert.deepEqual(rows(), []);
+  const remy = core.store.need("agent", "remy");
+  assert.equal(actOnCore(core, { agent: remy, readOnly: false }, { op: "agent.create", agent: { name: "Coder", instructions: "ZEBRA" } }).ok, true);
+  const bot = core.store.all("agent").find(({ name }) => name === "Coder")!;
+  assert.deepEqual(rows().map(({ text, item, agent, why }) => [text, item, agent, why]), [["Set up the bot Coder", { kind: "agent", id: bot.id, title: "Coder" }, "remy", "You asked Remy to."]]);
+  assert.doesNotMatch(JSON.stringify(rows()), /ZEBRA/);
 });

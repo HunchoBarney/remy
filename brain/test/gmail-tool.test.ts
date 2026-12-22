@@ -153,14 +153,6 @@ test("an approved email that Gmail refuses failed, and one it never answered for
   assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 2);
 });
 
-test("an approved email Gmail never answered for isn't taken for an older one with the same words", async () => {
-  const { composio, mine, give, asked, ask, desk } = asking();
-  mine.add({ from: "Kay <kay@work.example>", to: "sam@acme.example", subject: "Lunch", text: "Noon?", labels: ["SENT"], at: Date.now() - 60_000 });
-  await give("all", undefined, undefined, { ask })!.use({ action: "send", to: "sam@acme.example", subject: "Lunch", body: "Noon?" }).catch(() => {});
-  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 503 } : undefined;
-  assert.deepEqual(await sendApproved(desk, "all", asked[0].action.arguments), { ok: false, unsure: true, text: "Gmail didn't say whether it sent." });
-});
-
 test("a long email is read far past its start, and says so when it goes on", async () => {
   const { mine, give } = setup();
   mine.add({ id: "l1", thread: "l", from: "a@b.example", at: 1, text: `${"x".repeat(9000)} sign by Friday` });

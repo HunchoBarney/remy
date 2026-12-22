@@ -1946,6 +1946,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (!this.wiped) for (const socket of this.ctx.getWebSockets()) if (attached(socket).home === home) this.pushToSocket(socket, frame);
         },
         wake: () => { this.ctx.waitUntil(this.schedule()); },
+        replied: () => { if (!this.wiped) this.mailChanged(home); },
         timeZone: () => this.ctx.storage.get<string>("timeZone"),
         judged: async (account) => {
           const mailbox = `gmail:${await sha256(account)}:`;
@@ -4415,9 +4416,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       },
     }, undefined, agentBody(this.agentHome()), (work) => { if (copied(this.ctx.storage.sql)) this.oldBots(work); });
     core.heard = (changed) => {
-      for (const entry of rows.coreEnded(changed, core.store)) this.did(entry);
+      for (const entry of rows.coreChanged(changed, core.store)) this.did(entry);
       for (const change of changed.changes) if (change.kind === "thread" && "gone" in change) this.recorded((record) => record.forgetThread(change.gone));
     };
+    core.made = (by, bot, run) => this.did(rows.botMade(by, bot, run, core.store));
     core.listeners.add({ waiting: () => this.tellWaiting() });
     // What came due while it was made was asked before that.
     this.tellWaiting();
@@ -4585,16 +4587,17 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (!result.ok && !result.unsure && !signal?.aborted) this.did(rows.mailed({ ...mail, key, account, to, subject, at: Date.now(), state: "failed" }), { ...by, gone: this.gone() });
           this.agentActivity({ id: `mail:${key}`, at: Date.now(), app: "gmail", undoable: false, afterYes: true,
             text: `${result.ok ? "Sent" : result.unsure ? "Not confirmed" : "Not sent"}: email to ${to.join(", ")}${subject ? `, "${subject}"` : ""}` }, { agent: job.agent.id, thread: job.run.thread });
-          if (result.ok) this.ctx.waitUntil(this.lookForMail(home, true).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
+          if (result.ok && !mail.thread) this.ctx.waitUntil(this.lookForMail(home, true).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
           return result;
         }
         const apps = await appsFor(job);
         if (!apps) return { ok: false, text: `${job.agent.name} can't use his apps any more.` };
-        const { home } = await this.coreSeat();
+        const { home, timeZone } = await this.coreSeat();
         const by = { ...rows.coreBy(job.agent, job.run, this.core().store), gone: this.gone() };
         const result = await settle(this.local(action, { home, apps: apps as unknown as ComposioApps, signal, receipt: (item) => this.agentActivity(item, by), did: (entry) => this.did(entry, by) }) ?? apps.run(action, signal));
         const app = this.receipted(action) ? undefined : await apps.appOf(action.tool).catch(() => undefined);
         if (app) this.agentDid(crypto.randomUUID(), action, app, result, by);
+        if (result.ok) this.ctx.waitUntil(this.agentChanged(home, timeZone, action).catch((error) => console.warn(JSON.stringify({ event: "agent_change_push_failed", ...feedFailure(error) }))));
         return result;
       },
       wait: (work) => this.ctx.waitUntil(work),
@@ -4608,6 +4611,19 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       },
       due: ({ old_bot, schedule }, at) => { if (old_bot && schedule) ranHere(this.ctx.storage.sql, old_bot, this.bots.ran(old_bot, localDay(at, schedule.time_zone))); },
     };
+  }
+
+  /** What an agent changed in his mail or calendar is read again, as after a yes in Chat, so what no longer waits for him leaves. */
+  private async agentChanged(home: string | undefined, timeZone: string, action: AppAction): Promise<void> {
+    if (this.wiped || appRead(action.tool, action.arguments)) return;
+    const app = action.tool === REMY_BULK ? String(action.arguments.app ?? "") : action.tool.split("_")[0].toLowerCase();
+    if (app === "gmail") return this.mailChanged(home);
+    if (app !== "googlecalendar") return;
+    const key = action.account ? await sha256(action.account.id) : (await this.cloudReads(home)).google?.key;
+    if (key) await this.feed.moved("googlecalendar", key);
+    this.calendar.invalidate(app);
+    await this.feedChanged(home);
+    await Promise.all(this.ctx.getWebSockets().filter((ws) => this.reachable(ws)).map((ws) => this.changed(ws, home, timeZone, undefined, ["calendar"])));
   }
 
   /** Remy's phone, for work Remy itself does and he can see: not a bot's, a schedule's, a helper's or read-only work. */
@@ -5402,8 +5418,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
                 answered(found.proof, earlier.text, !unsent);
                 continue;
               }
+              this.feed.sure(item.id);
             }
-            const started = unsent?.text === reply.text ? unsent.at : Date.now();
+            const started = Date.now();
             work = source.reply(run, item, reply.text);
             let proof: Proof | undefined;
             try {
@@ -7184,8 +7201,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       }
       const shown = new Set(items.map(({ id }) => id));
       const muted = new Set(this.feed.mutes().map(({ app, id }) => `${app}:${id}`));
-      for (const row of mail.rows) if (this.feed.hidden(row.id) || muted.has(`${row.app}:${row.from?.id}`)) row.matters = false;
+      for (const row of mail.rows) {
+        if (this.feed.hidden(row.id)) row.dealt = true;
+        if (row.dealt || muted.has(`${row.app}:${row.from?.id}`)) row.matters = false;
         else if (shown.has(row.id) && !row.answered && row.reply_expected !== false) row.matters = true;
+      }
       this.mailTaught.apply(mail.rows.filter((row) => !this.feed.hidden(row.id)));
       for (const row of mail.rows) {
         const draft = row.can_reply && !row.answered ? this.feed.draft(row) : undefined;

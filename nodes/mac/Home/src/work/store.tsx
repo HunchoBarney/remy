@@ -21,6 +21,8 @@ export interface WorkSource {
   find?(text: string): Promise<void>
   /** Tries to load `read` again now. */
   reload?(): void
+  /** Loads the rows before the oldest of what was done. */
+  olderDid?(): void
   /** Loads conversations older than those in `read`; undefined when all are there. */
   older?(): (() => Promise<void>) | undefined
 }

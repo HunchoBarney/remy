@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import type { Bridge } from "@/bridge/types"
+import { watchAway } from "@/lib/away"
 import { useClient, useRemyState } from "@/state"
 import { CoreSource } from "@/work/core"
 import { WorkProvider, WorkStore } from "@/work/store"
@@ -18,5 +19,7 @@ export default function NextApp({ bridge, native }: { bridge: Bridge; native: bo
   useEffect(() => { shown.current = route }, [route])
   const [store] = useState(() => new WorkStore(source, sayRefused(() => shown.current)))
   useEffect(() => source.start(), [source])
+  // He may leave from any page, and Home says what happened while he was gone.
+  useEffect(() => { watchAway() }, [])
   return <WorkProvider store={store}><NextShell key={homeGeneration} native={native} route={route} mail={mailSlot} /></WorkProvider>
 }

@@ -152,7 +152,7 @@ export interface Connection {
   allowed: Record<string, Access>
 }
 /** One thing an agent did, in one plain line. */
-export interface Did { id: string; at: number; agent: string; text: string; app?: string; about?: string; why?: string; undo?: boolean; undone?: boolean; thread?: string }
+export interface Did { id: string; at: number; agent: string; text: string; app?: string; about?: string; why?: string; undo?: boolean; undone?: boolean; thread?: string; state?: "done" | "failed" | "unconfirmed"; /** What it was about, to open it. */ item?: { kind: string; id?: string; url?: string } }
 
 export interface Work {
   agents: Agent[]
@@ -162,6 +162,9 @@ export interface Work {
   projects: Project[]
   connections: Connection[]
   did: Did[]
+  /** Older rows are still to be read. */
+  moreDid?: boolean
+  didError?: string
   computers: Computer[]
   /** Every computer that can code, the newest first. */
   coders: Coder[]

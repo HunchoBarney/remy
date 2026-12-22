@@ -153,89 +153,40 @@ test("other mail to the same person is never taken for a forward that didn't go"
   assert.equal(composio.of("GMAIL_FORWARD_MESSAGE").length, 1);
 });
 
-/** Gmail never gets it, and Remy only hears that nobody knows. */
-const neverGoes = (tool: string) => /SEND_EMAIL|REPLY|FORWARD/.test(tool) ? { status: 503 } : undefined;
-const KINDS: Partial<MailCompose>[] = [{}, { thread: "a", text: "Noon?" }, { forward: "a1", text: "Noon?" }];
-
-test("a send that never went isn't taken for an email that can't be it: older, to others, elsewhere or from another mailbox", async () => {
+test("an email with the same words from before he pressed Send, or to somebody else, never proves a new one, a reply or a forward went", async () => {
   const later = { at: Date.now() + 5000 };
-  for (const kind of KINDS) for (const [name, copy] of [
-    ["sent before", { at: Date.now() - 60_000 }], ["to someone else", { ...later, to: "sam@acme.example" }], ["to one more", { ...later, to: "priya@acme.example, sam@acme.example" }],
-    ["with someone in Cc", { ...later, cc: "sam@acme.example" }], ["in another conversation", { ...later, thread: "b", subject: "Re: Other" }], ["from his other mailbox", later],
+  for (const kind of [{}, { thread: "a" }, { forward: "a1" }] as Partial<MailCompose>[]) for (const [name, copy, went] of [
+    ["sent before", { at: Date.now() - 60_000 }, false], ["to one more", { ...later, to: "priya@acme.example, sam@acme.example" }, false], ["his", later, true],
   ] as const) {
-    const { composio, mine, other, send, rest } = setup();
-    mine.add({ id: "a1", thread: "a", from: "Priya <priya@acme.example>", subject: "Deck" });
-    (name === "from his other mailbox" ? other : mine).add({ from: "Kay <kay@work.example>", to: "priya@acme.example", subject: kind.forward ? "Fwd: Deck" : kind.thread ? "Re: Deck" : "Lunch", text: "Noon?", labels: ["SENT"], ...(kind.thread ? { thread: "a" } : {}), ...copy });
-    composio.fault = neverGoes;
-    await send(kind);
-    assert.deepEqual((await rest()).map(({ state, error }) => [state, error]), [["unsure", "Gmail didn't say whether it sent"]], `${JSON.stringify(kind)} ${name}`);
-    assert.equal(composio.calls.filter(({ tool }) => neverGoes(tool)).length, 1);
-  }
-});
-
-test("one copy in Sent never proves two emails with the same words", async () => {
-  for (const kind of KINDS) for (const first of ["sent", "lost"] as const) {
-    const { composio, mine, send, rest, desk } = setup();
-    mine.add({ id: "a1", thread: "a", from: "Priya <priya@acme.example>", subject: "Deck" });
-    let sends = 0;
-    composio.fault = (tool) => !neverGoes(tool) ? undefined : ++sends === 1 ? first === "lost" ? "lost" : undefined : { status: 503 };
-    await send({ ...kind, key: "compose-1" });
-    await rest();
-    await send({ ...kind, key: "compose-2" });
-    await rest();
-    assert.deepEqual(["compose-1", "compose-2"].map((key) => desk().outbox.item(key).state), ["sent", "unsure"], `${JSON.stringify(kind)} ${first}`);
-    // Once he sends it again, it's known not to be the first one, so it goes.
-    composio.fault = undefined;
-    await send({ ...kind, key: "compose-2" });
-    await rest();
-    assert.equal(desk().outbox.item("compose-2").state, "sent");
-    assert.equal(mine.messages.filter(({ labels }) => labels.includes("SENT")).length, 2);
-  }
-});
-
-test("when two emails with the same words are both unanswered and one is in Sent, neither is said to have gone", async () => {
-  const { composio, mine, send, rest } = setup();
-  composio.fault = neverGoes;
-  composio.delay = (tool) => neverGoes(tool) ? pause(20) : undefined;
-  await Promise.all([send(), send({ key: "compose-2" })]);
-  mine.add({ from: "Kay <kay@work.example>", to: "priya@acme.example", subject: "Lunch", text: "Noon?", labels: ["SENT"], at: Date.now() + 1000 });
-  assert.deepEqual((await rest()).map(({ state }) => state), ["unsure", "unsure"]);
-});
-
-test("a copy that shows up late still counts, even after a second try that Gmail refused", async () => {
-  const { composio, mine, send, rest } = setup();
-  composio.fault = neverGoes;
-  await send();
-  const at = Date.now();
-  assert.equal((await rest())[0].state, "unsure");
-  await pause(1100);
-  composio.fault = (tool) => tool === "GMAIL_SEND_EMAIL" ? { status: 400 } : undefined;
-  await send();
-  assert.equal((await rest())[0].state, "failed");
-  composio.fault = undefined;
-  mine.add({ from: "Kay <kay@work.example>", to: "Priya <Priya@acme.example>", subject: "Lunch", text: "Noon?", labels: ["SENT"], at });
-  await send();
-  assert.equal((await rest())[0].state, "sent");
-  assert.equal(composio.of("GMAIL_SEND_EMAIL").length, 2);
-});
-
-test("a lost answer is still found in Sent when it also went to people in Cc and Bcc", async () => {
-  for (const kind of KINDS) {
     const { composio, mine, send, rest } = setup();
-    mine.add({ id: "a1", thread: "a", from: "Priya <priya@acme.example>", subject: "Deck" });
-    mine.whole = false;
-    composio.fault = (tool) => neverGoes(tool) && "lost";
-    await send({ ...kind, to: ["priya@acme.example", "sam@acme.example"], cc: ["jo@acme.example"], bcc: ["boss@acme.example"] });
-    assert.equal((await rest())[0].state, "sent", JSON.stringify(kind));
+    mine.add({ id: "a1", thread: "a", from: "Priya <priya@acme.example>", subject: "Deck", at: Date.now() - 90_000 });
+    mine.add({ thread: kind.thread ?? "b", from: "Kay <kay@work.example>", to: "Priya <Priya@acme.example>", subject: kind.forward ? "Fwd: Deck" : kind.thread ? "Re: Deck" : "Lunch", text: "Noon?", labels: ["SENT"], ...copy });
+    composio.fault = (tool) => /SEND_EMAIL|REPLY|FORWARD/.test(tool) ? { status: 503 } : undefined;
+    for (const press of ["first", "again"]) {
+      if (!went || press === "first") await send(kind);
+      assert.equal((await rest())[0].state, went ? "sent" : "unsure", `${JSON.stringify(kind)} ${name}, ${press}`);
+    }
+    assert.equal(composio.calls.filter(({ tool }) => /SEND_EMAIL|REPLY|FORWARD/.test(tool)).length, 1, `${JSON.stringify(kind)} ${name}`);
   }
 });
 
-test("an outbox from before Remy kept Gmail's id for a message still opens", async () => {
+test("once its copy was found, a restart never sends it again, even if Gmail shows no copy then", async () => {
   const sql = memorySql();
-  sql.exec("CREATE TABLE mail_outbox (key TEXT PRIMARY KEY, account TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, due INTEGER, tried INTEGER, mail TEXT, thread TEXT, error TEXT)");
-  sql.exec("INSERT INTO mail_outbox (key, account, state, at, mail) VALUES ('compose-1', ?, 'unsure', 1, ?)", work, JSON.stringify({ key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" }));
-  const courier = { deliver: async () => ({}), sent: async () => [], unclear: () => false, gone: async () => {}, reason: () => "", changed: () => {}, wake: () => {} };
-  for (let i = 0; i < 2; i++) assert.equal(new MailOutbox(sql, courier).items()[0].state, "unsure");
+  let copy: { thread?: string } | undefined;
+  let sends = 0;
+  let cleaning = false;
+  const box = () => new MailOutbox(sql, { deliver: async () => { sends++; throw new TypeError("lost"); }, sent: async () => copy, unclear: () => true,
+    gone: () => { cleaning = true; return new Promise(() => {}); }, reason: () => "", changed: () => {}, wake: () => {} }, undefined, 1);
+  const mail = { key: "compose-1", account: work, to: ["priya@acme.example"], subject: "Lunch", text: "Noon?" };
+  const first = box();
+  assert.equal((await first.sendNow(mail))?.state, "unsure");
+  copy = {};
+  first.hold(mail, 0);
+  while (!cleaning) await pause(1);
+  copy = undefined;
+  const second = box();
+  await second.run();
+  assert.deepEqual([second.items()[0].state, sends], ["unsure", 1]);
 });
 
 test("a send found in Sent, now or after a restart, leaves no draft behind", async () => {

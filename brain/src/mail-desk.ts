@@ -49,6 +49,8 @@ export interface MailHost {
   push(items: MailOut[], ended?: MailOut): void;
   /** Wake the brain by \`due\`, even if it sleeps before then. */
   wake(due: number): void;
+  /** A reply of his is now in Sent. */
+  replied?(): void;
   timeZone?(): Promise<string | undefined>;
   /** What the judge has said of a mailbox's messages, by Gmail's id. */
   judged?(account: string): Promise<(message: string) => Judged | undefined>;
@@ -105,7 +107,10 @@ export class MailDesk {
     this.outbox = new MailOutbox(host.sql, {
       deliver: (mail) => this.deliver(mail),
       sent: async (mail, since) => sentCopy(this.reader(await this.route(mail.account)), mail, since),
-      gone: (mail) => this.dropDraft(mail),
+      gone: async (mail) => {
+        if (mail.thread && !mail.forward) this.host.replied?.();
+        await this.dropDraft(mail);
+      },
       unclear: unknownOutcome,
       reason: mailFailure,
       changed: (ended) => { const items = this.outbox.items(); host.push(items, items.find((item) => item.key === ended)); },
@@ -197,7 +202,7 @@ export class MailDesk {
     return (messages) => mailSort(messages, { sent, judged, timeZone }, whole);
   }
 
-  private async deliver(mail: MailCompose) {
+  private async deliver(mail: MailCompose): Promise<string | undefined> {
     return deliver(this.writer(await this.route(mail.account)), mail, await this.host.timeZone?.()).finally(() => this.sent.delete(mail.account));
   }
 

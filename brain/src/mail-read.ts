@@ -1,6 +1,6 @@
 import { Refusal } from "./calendar.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
-import { MAIL_PAGE_SIZE, type MailAccount, type MailAddress, type MailFile, type MailLabel, type MailMessage, type MailPage, type MailRow, type MailSort, type MailThread, type MailView } from "./mail-contract.ts";
+import { MAIL_PAGE_SIZE, type MailAccount, type MailAddress, type MailCompose, type MailFile, type MailLabel, type MailMessage, type MailPage, type MailRow, type MailSort, type MailThread, type MailView } from "./mail-contract.ts";
 import { gmailMailKind } from "./mail-kind.ts";
 
 /** One mailbox's Gmail tools: the brain's scoped Composio call, or a stand-in in tests. */
@@ -105,6 +105,28 @@ const subject = (raw: Raw) => headerText(raw.subject ?? raw.preview?.subject ?? 
 export const sender = (raw: Raw): MailAddress => addresses(raw.sender ?? raw.from ?? header(raw, "from"))[0]
   ?? { name: headerText(raw.sender ?? raw.from ?? header(raw, "from")).slice(0, 200) || "Unknown", email: "" };
 const recipients = (raw: Raw, name: "to" | "cc" | "bcc" | "reply-to") => addresses(header(raw, name) ?? raw[name === "reply-to" ? "replyTo" : name]);
+
+/** How far before a send Gmail's copy may be stamped, for clocks that disagree. A copy that early may be the send or an older email. */
+const SLACK_MS = 2 * 60_000;
+
+/**
+ * The one of `copies`, his mail in Sent with the same words, that proves an email handed to Gmail at `since` went: no older than that
+ * or than the email it answers (`after`), and to nobody else as far as Gmail shows. Throws when a copy may be it and nothing proves that.
+ */
+export function sentProof(copies: Raw[], mail: Pick<MailCompose, "to" | "cc" | "bcc">, since: number, after = 0): Raw | undefined {
+  const near = copies.filter((raw) => messageAt(raw) >= since - SLACK_MS);
+  const lower = (all: string[] = []) => all.map((email) => email.toLowerCase());
+  const meant = lower([...mail.to, ...mail.cc ?? [], ...mail.bcc ?? []]);
+  const proof = near.find((raw) => {
+    const at = messageAt(raw);
+    const [to, cc, bcc] = (["to", "cc", "bcc"] as const).map((name) => lower(recipients(raw, name).map(({ email }) => email)));
+    // Gmail stamps some mail to the second.
+    return at >= (at % 1000 ? since : Math.floor(since / 1000) * 1000) && at >= after
+      && [...to, ...cc, ...bcc].every((email) => meant.includes(email)) && (!to.length || lower(mail.to).every((email) => to.includes(email)));
+  });
+  if (!proof && near.length) throw new Error("Nothing says which email that is");
+  return proof;
+}
 
 function snippet(raw: Raw): string {
   const said = text(raw.snippet) || text(raw.preview?.body) || text(raw.messageText);

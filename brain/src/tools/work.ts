@@ -66,6 +66,7 @@ export function actOnCore(core: Core, asker: Asker, command: CoreCommand): { ok:
   if (asker.readOnly || !may(asker.agent, command.op.startsWith("issue.") ? "issues" : "app")) return { ok: false, text: `${asker.agent.name} isn't allowed to do that any more.` };
   try {
     const { made } = core.change((work) => apply(work, command, asker.run, "agent")).value;
+    if (command.op === "agent.create" && made) core.made?.(asker.agent, made, asker.run);
     return { ok: true, text: made ? `Done: ${made}` : "Done." };
   } catch (error) {
     if (!(error instanceof CoreError)) throw error;
