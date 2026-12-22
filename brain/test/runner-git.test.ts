@@ -209,6 +209,8 @@ test("disconnecting GitHub forgets a removed computer's token only once GitHub e
   answer = 500;
   await away.github.disconnect(true);
   assert.ok(away.github.nextSweep(), "the last answer counts, not the one before");
+  for (let i = 0; i < 50; i++) { away.hub.now += 60_000; await away.github.disconnect(true); }
+  assert.ok(away.github.nextSweep(), "it isn't given up while the token may work");
 
   // Someone else signed in and was turned away, which ends their sign-in and not his.
   const mixed = await setup();

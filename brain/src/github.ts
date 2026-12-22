@@ -590,8 +590,10 @@ export class GitHubApp {
       const id = String(row.id);
       const tries = Number(row.tries) + 1;
       this.sql.exec("UPDATE github_revoke SET tries = ?, next = ? WHERE id = ?", tries, this.now() + Math.min(6 * HOUR, MINUTE * 2 ** Math.min(tries, 10)), id);
-      const done = await (row.kind === "given" || row.kind === "refused" ? this.revokeGiven(id, String(row.app), String(row.sealed)) : this.revoke(id, row.kind === "grant" ? "grant" : "token", String(row.sealed))).catch(() => false);
-      if (done || tries >= REVOKE_TRIES) {
+      // One that was given is tried until it expires, however often that is.
+      const given = row.kind === "given" || row.kind === "refused";
+      const done = await (given ? this.revokeGiven(id, String(row.app), String(row.sealed)) : this.revoke(id, row.kind === "grant" ? "grant" : "token", String(row.sealed))).catch(() => false);
+      if (done || (!given && tries >= REVOKE_TRIES)) {
         this.sql.exec("DELETE FROM github_revoke WHERE id = ?", id);
         this.note("remy", `revoke_${row.kind === "grant" ? "grant" : "token"}`, undefined, done ? "ok" : "gave_up");
       }
