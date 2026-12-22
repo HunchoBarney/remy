@@ -69,8 +69,8 @@ export class CoreSource implements WorkSource {
   private past?: { cursor?: string }
   /** The last code, until a computer joins: it is used then, by `joined`. */
   private code?: Invite
-  /** Until when a computer can use a code he was given. It outlives `code` while the next one is on its way or was refused. */
-  private usable = 0
+  /** He was given a code that no computer is known to have used. It outlives `code` when the next one is refused. */
+  private unused = false
   private joined?: string
   private inviting?: Promise<void>
   /** What arrived while opening, kept so nothing falls between the answer and the first change after it. */
@@ -201,18 +201,18 @@ export class CoreSource implements WorkSource {
     this.changed()
     const reply = await this.ask({ type: "runners.invite" })
     if ("error" in reply || !reply.command) throw new Refused(("error" in reply && inviteErrors[reply.error]) || "Couldn’t make a code. Try again.")
-    this.usable = now + CODE_MS
-    this.code = { code: reply.code, command: reply.command, until: this.usable }
+    this.code = { code: reply.code, command: reply.command, until: now + CODE_MS }
+    this.unused = true
     this.changed()
   }
 
   /** `had` says which computers were here before `changes`. One more, or one that came and went, used the code, or the one before it if the next is on its way or was refused. */
   private spend(changes: Reply["changes"] = [], had: (id: string) => boolean) {
-    for (const change of changes) if ((this.code || this.inviting || this.usable > Date.now()) && change.kind === "runner") {
+    for (const change of changes) if ((this.unused || this.inviting) && change.kind === "runner") {
       const id = "gone" in change ? change.gone : change.object.id
       if (had(id) || !from.isAdded(id)) continue
       this.code = undefined
-      this.usable = 0
+      this.unused = false
       if (!("gone" in change)) this.joined = id
     }
   }
@@ -338,7 +338,7 @@ export class CoreSource implements WorkSource {
       this.bodies.clear()
       this.shown.clear()
       this.code = this.joined = undefined
-      this.usable = 0
+      this.unused = false
       this.revision = this.past = undefined
       this.ready = this.loaded = false
     }
