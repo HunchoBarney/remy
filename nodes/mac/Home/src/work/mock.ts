@@ -225,7 +225,9 @@ export class MockWork implements WorkSource {
     return t?.added ? { patch, terminal } : {}
   }
   /** The preview's PC runs the setup a few seconds after the code shows, and connects a little later. */
-  invite = async (): Promise<void> => {
+  private inviting?: Promise<void>
+  invite = (): Promise<void> => this.inviting ??= this.newCode().finally(() => { this.inviting = undefined })
+  private async newCode() {
     if (this.work.invite && this.work.invite.until > Date.now()) return
     await this.wait()
     if (this.work.offline) throw new Error("Remy is offline. Nothing was sent.")
