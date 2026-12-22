@@ -3,7 +3,7 @@ import type OpenAI from "openai";
 import { type NodeLink, Turn } from "../agent.ts";
 import { type AppAction, appRead, settle } from "../apps.ts";
 import { type Bulk, isBulk } from "../bulk.ts";
-import type { Agent, Request } from "../core-contract.ts";
+import type { Agent, Request, RequestMail } from "../core-contract.ts";
 import { failedReply, limitReply, MAX_OUTPUT_TOKENS, replyCents, transient } from "../keys.ts";
 import { CALLS_GUIDE } from "../tools/calls.ts";
 import { MEMORY_GUIDE } from "../tools/memory.ts";
@@ -29,6 +29,8 @@ export interface Home {
   tools(job: Job, turn: Turn, ask: (ask: Ask) => never): Promise<Tool[]>;
   /** Runs an action he said yes to, checked again against what this agent may use. */
   act(job: Job, action: AppAction, signal: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean }>;
+  /** The email conversation an action answers, read with the account the action uses. Undefined when it can't be. */
+  answers(job: Job, action: AppAction, signal: AbortSignal): Promise<Pick<RequestMail, "about" | "names"> | undefined>;
   wait(work: Promise<void>): void;
   wake(at: number): void;
   due(agent: Agent, at: number): void;
@@ -73,6 +75,14 @@ function details(action: AppAction): Request["details"] {
   return Object.entries(given).filter(([key, value]) => value !== undefined && value !== null && value !== "" && !plain(key))
     .map(([key, value]) => ({ label: LABELS[key] ?? capital(words(key)), value: typeof value === "string" ? value : JSON.stringify(value) }));
 }
+
+const MAILS = new Set(["GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD"]);
+/** The argument that is an email's words, when his card can let him change them: there is one, and it's what they'll read, not HTML. */
+const wordsOf = ({ tool, arguments: args }: AppAction) => {
+  if (!MAILS.has(tool) || (args.is_html !== undefined && args.is_html !== false)) return undefined;
+  const all = ["body", "message_body"].filter((key) => args[key] !== undefined && args[key] !== null && args[key] !== "");
+  return all.length === 1 && typeof args[all[0]] === "string" ? all[0] : undefined;
+};
 
 /** Remy and the bots as `Agents` runs them: the Chat agent's model, tools and approvals, cut to what each may use. */
 export function body(home: Home): Body {
@@ -132,7 +142,11 @@ export function body(home: Home): Body {
         throw error;
       });
       const action = turn.consentAction;
-      if (action) asked = { title: isBulk(action) ? (turn.consent ?? "Change all of these?") : actionTitle(action), details: details(action), yes: yes(action), action };
+      if (action) {
+        const words = wordsOf(action);
+        const mail = MAILS.has(action.tool) ? { ...(words ? { edit: LABELS[words] } : {}), ...(await home.answers(job, action, signal).catch(() => undefined)) } : undefined;
+        asked = { title: isBulk(action) ? (turn.consent ?? "Change all of these?") : actionTitle(action), details: details(action), yes: yes(action), action, mail, words };
+      }
       if (asked) return { text: "", ask: asked };
       const text = typeof said === "string" ? said : JSON.stringify(said);
       return { text: turn.uncertain ? `${text}\nIt may have gone through. Check before doing it again.` : text, ...(/^(Failed|Not done)/.test(text) ? { failed: true as const } : {}) };

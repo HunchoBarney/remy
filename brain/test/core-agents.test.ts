@@ -497,6 +497,76 @@ test("with the Mail view on, he hands a bot one email and it answers after his y
   assert.equal(it.said(thread).at(-1), "Sent.");
 });
 
+const FRIDAY = { messages: [{ messageId: "18a", threadId: "18t", sender: "Priya Shah <Priya@acme.example>", to: "me@home.com, Sam <sam@acme.example>", subject: "Friday?", labelIds: ["INBOX"], messageText: "Does Friday work?", messageTimestamp: "2026-12-20T10:00:00Z" }] };
+const answered = (data: unknown) => Promise.resolve(Response.json({ result_type: "completed", data: { data, successful: true } }));
+const sends = (it: any) => it.ran.filter(({ tool }: any) => /SEND_EMAIL|REPLY/.test(tool));
+/** Answers without expecting it to be taken. */
+const press = (it: any, command: object) => it.core.handle({ type: "core.change", id: "press", key: crypto.randomUUID(), command: { op: "request.answer", ...command } }, "mac");
+
+for (const [way, call, env, words, account] of [
+  ["the apps tool", () => use("apps", { action: "run", tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "18t", recipient_email: "priya@acme.example", cc: ["sam@acme.example"], message_body: "Friday works." } }), {}, "message_body", undefined],
+  ["the mail tool", () => use("gmail", { action: "send", id: "given:1", cc: "sam@acme.example", body: "Friday works." }), { MAIL_VIEW: "on" }, "message_body", "ca_home"],
+] as const) test(`through ${way}, an email that waits names its conversation and people, and goes once with exactly the words he sent`, async (t) => {
+  const key = await connectionKey("gmail", "ca_home");
+  const it = lab(t, (ask) => /He said yes/.test(ask.all) ? say("Sent.") : ask.all.includes("He has been asked") ? say("Waiting for your yes.") : call(), env);
+  it.onApp((tool) => answered(tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? FRIDAY : tool === "GMAIL_GET_PROFILE" ? { emailAddress: "me@home.com" } : { id: "18b", threadId: "18t" }));
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Answer this", about: { kind: "mail", id: "18t", label: "Friday?", account: key } })).made;
+  const [request] = await it.asked();
+  assert.deepEqual(request.mail, { edit: "Message", about: { kind: "mail", id: "18t", label: "Friday?", account: key }, names: { "priya@acme.example": "Priya Shah", "sam@acme.example": "Sam" } });
+  assert.equal(request.details.at(-1)!.value, "Friday works.");
+  assert.equal(press(it, { request: request.id, yes: false, text: "No." }).code, "invalid");
+  assert.equal(press(it, { request: request.id, yes: true, text: " \n" }).code, "invalid");
+  assert.equal(press(it, { request: request.id, yes: true, text: "x".repeat(32_001) }).code, "invalid");
+  assert.equal(it.object("request", request.id).state, "open");
+  assert.deepEqual(sends(it), []);
+  await it.until(() => it.said(thread).length === 1);
+  it.restart();
+  await it.open();
+  const his = "  Friday works, but \"after\" 3.\n\nSam \n";
+  await it.change({ op: "request.answer", request: request.id, yes: true, text: his });
+  assert.equal(press(it, { request: request.id, yes: true, text: "Again" }).code, "conflict");
+  await it.ended(thread);
+  assert.deepEqual(sends(it).map(({ tool, args, account }: any) => [tool, args[words], args.thread_id, account]), [["GMAIL_REPLY_TO_THREAD", his, "18t", account]]);
+  assert.deepEqual(it.object("request", request.id).details, request.details.map((part) => part.label === "Message" ? { ...part, value: his } : part));
+  assert.match(it.asks.at(-1)!.all, /He changed the message before he said yes/);
+  assert.equal(it.said(thread).at(-1), "Sent.");
+});
+
+test("a card still shows when its conversation can't be read, and only an email's plain words can be changed", async (t) => {
+  const wanted = [
+    { tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "18t", recipient_email: "priya@acme.example", message_body: "Yes." } },
+    { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@acme.example", subject: "Hi", body: "<p>Yes.</p>", is_html: true } },
+    { tool: "GOOGLECALENDAR_DELETE_EVENT", arguments: { event_id: "e1" } },
+  ];
+  const it = lab(t, (ask) => ask.all.includes("He has been asked") ? say("Waiting.") : wanted.map((one) => use("apps", { action: "run", ...one })));
+  it.onApp((tool) => tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? Promise.resolve(Response.json({ error: { message: "down" } }, { status: 500 })) : answered({}));
+  await it.open();
+  await it.change({ op: "thread.create", text: "Do these" });
+  const asked = await it.asked(3);
+  const [reply, html, event] = wanted.map(({ tool }, i) => asked.find(({ title }) => [/^Reply/, /^Send/, /event/i][i].test(title)) ?? assert.fail(tool));
+  assert.deepEqual(reply.mail, { edit: "Message", about: { kind: "mail", id: "18t", label: "", account: await connectionKey("gmail", "ca_home") } });
+  assert.deepEqual(html.mail, {});
+  assert.equal(event.mail, undefined);
+  for (const { id } of [html, event]) assert.equal(press(it, { request: id, yes: true, text: "Mine" }).code, "invalid");
+  assert.deepEqual(it.ran.filter(({ tool }) => !/FETCH/.test(tool)), []);
+});
+
+test("words he sends for an email that no longer waits go nowhere", async (t) => {
+  const it = lab(t, (ask) => ask.all.includes("He has been asked") ? say("OK.") : use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com", body: "Hello" } }));
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Write to Priya" })).made;
+  const [request] = await it.asked();
+  await it.until(() => it.said(thread).length === 1);
+  await it.change({ op: "thread.send", thread, text: "Yes, send it" });
+  assert.equal(it.object("request", request.id).state, "canceled");
+  const refused = press(it, { request: request.id, yes: true, text: "Hello there" });
+  assert.equal(refused.code, "conflict");
+  assert.deepEqual(refused.current.object.details, request.details);
+  await it.ended(thread);
+  assert.deepEqual(sends(it), []);
+});
+
 test("an email an agent sent after his yes, or left as a draft, is recorded as the agent's, even when the answer comes after a restart", async (t) => {
   const work = await connectionKey("gmail", "ca_work");
   const it = lab(t, (ask) => /He said yes/.test(ask.all) ? say("Sent.") : ask.all.includes("He has been asked") ? say("Waiting.")
