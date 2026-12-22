@@ -7,6 +7,7 @@ import { useClient } from "@/state"
 import { closed, type About, type Agent, type Thread, type Work } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { agentChoices, agentOf, Face, IssueGlyph, Pick } from "./bits"
+import { TalkButton } from "./talk"
 
 /** `key` is the press that got no answer, kept until he changes something, so sending it again can't do it twice. */
 type Kept = { text: string; agent?: string; project?: string | null; issue?: string; key?: string }
@@ -116,6 +117,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
             }}
             className="block min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint"
           />
+          <TalkButton />
           {running && !text.trim() && onStop
             ? <Button size="icon-sm" aria-label="Stop" title="Stop (⌘.)" onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>
             : <Button size="icon-sm" aria-label="Send" disabled={!text.trim() || sending || work.offline} onClick={send} className="rounded-full"><ArrowUp /></Button>}

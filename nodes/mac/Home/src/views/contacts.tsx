@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { useDirectory } from "@/components/contact-search"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
 import { findContacts, type Contact } from "@/lib/contacts"
+import { openDetail } from "@/lib/detail"
 import { dayLabel, clock } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
@@ -58,7 +59,7 @@ function ContactDetail({ person, pinned, more }: { person: Contact; pinned: bool
                 <li key={row.id} className="flex items-start gap-3 py-3">
                   <Icon aria-hidden className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
                   <div className="min-w-0 wrap-anywhere select-text">
-                    <p dir="auto" className="font-medium">{row.title || "(No subject)"}</p>
+                    {item ? <button onClick={() => openDetail({ kind: "feed", id: row.id })} dir="auto" className="rounded text-left font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">{row.title || "(No subject)"}</button> : <p dir="auto" className="font-medium">{row.title || "(No subject)"}</p>}
                     {snippet && snippet !== row.title && <p dir="auto" className="mt-0.5 text-muted-foreground">{snippet}</p>}
                     <p className="mt-1 text-meta text-muted-foreground">{sources.get(row.app)} · {dayLabel(row.at)}, {clock(row.at)}</p>
                   </div>
