@@ -312,7 +312,7 @@ export class MailDesk {
     const gone = new MailError("Signed out", "gone")
     this.fail(() => true, gone)
     this.session = crypto.getRandomValues(new Uint32Array(2)).join("-")
-    for (const map of [this.lists, this.known, this.threads, this.files, this.local, this.saves, this.scroll, this.retired, this.summaries, this.sentFrom, this.peeked, this.draftFiles]) map.clear()
+    for (const map of [this.lists, this.known, this.threads, this.files, this.local, this.saves, this.scroll, this.retired, this.summaries, this.sentFrom, this.pressed, this.peeked, this.draftFiles]) map.clear()
     this.ops = []
     this.settled = []
     this.shifts = []
@@ -674,7 +674,7 @@ export class MailDesk {
   private wrote(row: MailRow) {
     const last = this.threads.get(mailKey(row))?.thread?.messages.filter((message) => message.draft === undefined).at(-1)
     return Boolean(last?.from.you && last.at >= row.at)
-      || this.state.outbox.some((out) => out.thread === row.id && out.account === row.account && (out.state === "held" || out.state === "sending" || out.state === "sent") && (out.state === "sent" ? this.pressed.get(out.key) ?? 0 : out.at) >= row.at)
+      || this.state.outbox.some((out) => out.thread === row.id && out.account === row.account && (out.state === "held" || out.state === "sending" || out.state === "sent") && (this.pressed.get(out.key) ?? (out.state === "sent" ? 0 : out.at)) >= row.at)
   }
 
   private project(row: MailRow) {
@@ -1120,7 +1120,7 @@ export class MailDesk {
     for (const item of mine) {
       this.local.delete(item.key)
       const was = this.state.outbox.find((out) => out.key === item.key)
-      if (item.state === "held" || item.state === "sending") this.pressed.set(item.key, item.at)
+      if (item.state === "held" || item.state === "sending") this.pressed.set(item.key, Math.min(this.pressed.get(item.key) ?? item.at, item.at))
       if (was) this.tell(was, item)
       if (item.state === "sent" && was?.state !== "sent" && item.thread && this.threads.has(mailKey({ account: item.account, id: item.thread }))) void this.thread(item.account, item.thread, true)
     }
