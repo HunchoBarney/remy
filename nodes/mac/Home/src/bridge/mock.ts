@@ -2,7 +2,7 @@ import { clock, daypart } from "../lib/clock"
 import { brainWeather } from "./mock-weather"
 import { dayScene, sampleWeather } from "./mock-day"
 import { mockMailOffers, mockMailUpdates } from "./mock-mail"
-import { mockRecentMail } from "./mock-recent"
+import { mockOldMail, mockRecentMail } from "./mock-recent"
 import { worstCase } from "./mock-worst"
 import type { NewEvent, NewTask, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, MailRow, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, TaughtSender, Turn, Tv, TvPairState } from "./types"
 
@@ -795,7 +795,7 @@ export class MockBrain implements Bridge {
           return
         }
         this.emit({ type: "connection", state: "online" }, 220)
-        this.emit({ type: "features", types: ["memory.remember", "feed.detail", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link", "task.help", "task.errand", ...(this.scanScene ? ["scan.connect"] : [])] }, 0)
+        this.emit({ type: "features", types: ["memory.remember", "feed.detail", "feed.find", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link", "task.help", "task.errand", ...(this.scanScene ? ["scan.connect"] : [])] }, 0)
         this.locate()
         this.later(() => this.emit({ type: "settings", settings: d.settings }, 0), 60)
         this.emit({ type: "agenda", items: d.agenda }, 90)
@@ -1200,6 +1200,11 @@ export class MockBrain implements Bridge {
           return this.emit({ type: "feed", id: message.id, items: d.feed, checks, partial: checks.filter(c => c.status === "partial").map(c => c.slug) }, 500)
         }
         return this.later(() => this.emit({ type: "feed", id: message.id, items: this.feedItems(), ...(this.mode === "live" && !this.mailScene ? { mail: this.mailRows() } : {}), updates: mockMailUpdates(this.mailScene), partial: this.mode === "live" && !this.mailScene ? d.apps.filter((a) => a.status === "connected" && !d.feed.some((f) => f.app === a.slug)).slice(0, 1).map((a) => a.slug) : undefined }, 0), 700)
+      case "feed.find": {
+        const words = message.query.toLowerCase().split(/\s+/)
+        const items = [...mockRecentMail(clock()), mockOldMail(clock())].filter((row) => words.every((word) => [row.title, row.from?.name, row.snippet].some((part) => part?.toLowerCase().includes(word))))
+        return this.emit({ type: "feed.found", id: message.id, items }, 600)
+      }
       case "feed.act": {
         const item = d.feed.find((f) => f.id === message.item)
         if (message.action === "done" || message.action === "snooze") this.hidden.add(message.item)
