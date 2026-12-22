@@ -109,6 +109,8 @@ export interface MailCompose {
   bcc?: string[];
   subject: string;
   text: string;
+  /** `text` is all he saw go, his signature included, so Gmail adds none. */
+  signed?: true;
   /** Replies in this conversation. */
   thread?: string;
   /** Forwards this message, its files included. */

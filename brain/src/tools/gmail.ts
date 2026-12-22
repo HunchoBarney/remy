@@ -172,11 +172,12 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
     const { address, signature } = await mailSender(box.read, signal);
     if (!address) throw new Refusal("Gmail didn't say which address that mailbox is.");
     signal?.throwIfAborted();
+    const text = signature ? `${mail.text.trimEnd()}\n\n${signature}` : mail.text;
     return {
       title: `${mail.thread ? "Reply" : "Send an email"} to ${mail.to.length > 2 ? `${mail.to[0]} and ${mail.to.length - 1} others` : mail.to.join(" and ")}`, yes: "Send",
-      details: [{ label: "From", value: address }, { label: "To", value: mail.to.join(", ") }, ...(mail.cc ? [{ label: "Cc", value: mail.cc.join(", ") }] : []), { label: "Subject", value: mail.subject || "(none)" }, { label: "Message", value: mail.text }, ...(signature ? [{ label: "Signature", value: signature }] : [])],
+      details: [{ label: "From", value: address }, { label: "To", value: mail.to.join(", ") }, ...(mail.cc ? [{ label: "Cc", value: mail.cc.join(", ") }] : []), { label: "Subject", value: mail.subject || "(none)" }, { label: "Message", value: text }],
       mail: { edit: "Message", ...(mail.thread && its ? answersMail(box.key, mail.thread, its, [...mail.to, ...(mail.cc ?? [])]) : {}) }, words: "text",
-      action: { tool: MAIL_SEND, arguments: { ...mail } },
+      action: { tool: MAIL_SEND, arguments: { ...mail, text, signed: true } },
     };
   };
 

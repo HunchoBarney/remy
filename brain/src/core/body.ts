@@ -150,6 +150,7 @@ export function body(home: Home): Body {
           const { include_signature: _, ...args } = action.arguments;
           const words = wordsOf(action);
           const { account = action.account, ...conversation } = (await home.answers(job, action, signal).catch(() => undefined)) ?? {};
+          if (action.tool === "GMAIL_REPLY_TO_THREAD" && !account) return { text: "Failed: Gmail didn't say which mailbox that conversation is in, so he wasn't asked. Try again.", failed: true as const };
           // What goes is what he saw: from the mailbox his card names, and without the signature Gmail adds unless told not to.
           asked = { ...asked, details: details({ ...action, arguments: args }), mail: { ...(words ? { edit: LABELS[words] } : {}), ...conversation }, words,
             action: { ...action, arguments: { ...args, include_signature: false }, ...(account ? { account } : {}) } };

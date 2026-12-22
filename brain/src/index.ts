@@ -4646,7 +4646,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         if (!apps || !gmailId(thread)) return undefined;
         const near = AbortSignal.any([signal, AbortSignal.timeout(CONVERSATION_MS)]);
         const id = await (async () => (action.account ?? await new GrantedApps(apps, agent, readOnly).route(action.tool, action.arguments))?.id ?? await apps.connectedAccount("gmail", near))().catch(() => undefined);
-        if (!id) return { about: { kind: "mail", id: thread, label: "" } };
+        if (!id) return undefined;
         const its = await mailWords((tool, args, signal) => apps.execute(tool, args, signal, { app: "gmail", id }), thread, near).catch(() => ({ subject: "", messages: [] }));
         return { account: { app: "gmail", id }, ...answersMail(await connectionKey("gmail", id), thread, its, addresses([recipient_email, extra_recipients, cc, bcc].flat()).map((one) => one.email)) };
       },

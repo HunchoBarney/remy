@@ -37,6 +37,8 @@ function home(t: Parameters<typeof lab>[0], answer: (ask: Ask) => Item | Item[] 
 const PLAIN = { avatar: 3, instructions: "Say what is due.", connections: [], read_only: true, glance: true, schedule: undefined, ask_first: undefined, ask_always: undefined, paused: undefined };
 
 test("his bots are in the core once he opens the new app, able to do no more than before, and opening again copies nothing twice", async (t) => {
+  // Before 8, when a daily bot without a time comes due.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-21T07:00:00-08:00") });
   const { it, old, load, agent } = home(t);
   old.save({ ...bot, name: "Bills", tasks: "allow", trigger: "daily", time: 540 });
   old.save({ ...bot, name: "Careful", calendar: "ask" });
