@@ -66,7 +66,7 @@ const SURVEY = /\b(?:how (?:was|did|would you rate)|rate your|tell us (?:about|h
 const EXPECTED_ALERT = /\b(?:security alert|new sign[- ]?in|third.party access)\b/i;
 
 const OUTREACH = /\b(?:i came across (?:your|you)|(?:15|20|30)[- ]?min(?:ute)? (?:call|chat|meeting|demo)|book a (?:time|call|demo|meeting)|schedule a (?:demo|call)|(?:our|my) (?:platform|agency|team|solution|services?|tool|software) (?:helps?|can help|could help)|i help (?:companies|founders|teams|businesses|startups)|partnership opportunit|would love to (?:connect|show you|share how)|worth a (?:chat|conversation|call)\?|are you the right person|lead generation|increase your (?:revenue|sales|pipeline)|calendly\.com)/i;
-const ASK = /\?|\b(?:can|could|would|will) you\b|\bplease\b|\blet me know\b|\blmk\b|\bare you (?:free|around|available|able|coming|in|up for|ok|okay)\b|\bwhen (?:works|are you|can you|is (?:good|best))\b|\bthoughts\b|\bneed (?:you|your)\b|\bget back to me\b|\bwhat do you think\b|\bsend (?:me|over)\b|\bcall me\b|\btext me\b|\bconfirm (?:by|if|whether|that you)\b/i;
+export const ASK = /\?|\b(?:can|could|would|will) you\b|\bplease\b|\blet me know\b|\blmk\b|\bare you (?:free|around|available|able|coming|in|up for|ok|okay)\b|\bwhen (?:works|are you|can you|is (?:good|best))\b|\bthoughts\b|\bneed (?:you|your)\b|\bget back to me\b|\bwhat do you think\b|\bsend (?:me|over)\b|\bcall me\b|\btext me\b|\bconfirm (?:by|if|whether|that you)\b/i;
 
 const commitment = (text: string): MailKind | undefined => KINDS.find(([, pattern]) => pattern.test(text))?.[0];
 /** Single words that point at a commitment, trusted only from a sender with no list, promotion or marketing signal. */
