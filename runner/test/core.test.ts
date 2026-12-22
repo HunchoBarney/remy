@@ -320,10 +320,11 @@ test("a start is refused in a folder that isn't the one it is for, but one it ha
   assert.deepEqual(hello(api, { ...web, name: " " }).folders, [api, { ...web, name: "f-web" }]);
   assert.equal(start({ folder: "f-web", repo: "owner/api" }), "This work is for owner/api, but f-web is owner/web.");
   assert.equal(start({ folder: "f-api", repo: "Owner/API" }).folder, "f-api");
-  assert.match(start({ folder: "f-web" }), /^This work is for owner\/api/, "a Brain from before `repo` puts it first in the project");
+  assert.match(start({ folder: "f-web", project: { repos: [{ repo: "owner/web" }] } }), /needs an update/, "a Brain from before `repo` doesn't say that he sent it for one that left the project");
+  assert.equal(start({ folder: "f-web", repo: null }).repo, "owner/web", "sent for none, it is the folder's");
   hello(web);
   assert.equal(start({ folder: "f-api", repo: "owner/api" }), "That folder isn't in Remy on this computer any more.");
-  assert.equal(start({ project: undefined }), "This work has no folder on this computer.");
+  assert.equal(start({ project: undefined, repo: null }), "This work has no folder on this computer.");
   assert.equal(start({ workspace: { id: "run_0" } }).repo, undefined, "its copy has no known repository, so none is made up");
   specs.set("run_1", start({ folder: "f-web", repo: "owner/web" }));
   hello();

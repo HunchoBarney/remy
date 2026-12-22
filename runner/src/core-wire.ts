@@ -133,8 +133,9 @@ export class CoreWire {
   private spec(start: Json): RunSpec | FolderSpec | string {
     const { workspace } = start;
     const repos: Json[] = start.project?.repos ?? [];
-    // On his own computer a copy with no known repository has none, whatever its project lists.
-    const repo: string | undefined = workspace?.repo ?? (this.folders ? (workspace ? undefined : start.repo ?? repos[0]?.repo) : repos[0]?.repo);
+    const folder = workspace ? undefined : this.folders?.find((one) => one.folder === start.folder);
+    // The project's list may have changed since he sent it, so on his own computer it never says what the work is for.
+    const repo: string | undefined = workspace?.repo ?? (this.folders ? (workspace ? undefined : start.repo ?? folder?.repo) : repos[0]?.repo);
     const known = repos.find((one) => same(one.repo, repo));
     const run = {
       runId: start.run, engine: this.options.engine, prompt: start.text || start.title, access: start.access,
@@ -146,7 +147,7 @@ export class CoreWire {
       ...(known?.setup && { setup: known.setup }), ...(known?.checks?.length && { checks: known.checks }),
     };
     if (this.folders) {
-      const why = !workspace && this.misplaced(start.folder, repo);
+      const why = !workspace && this.misplaced(start, folder);
       // One it has already goes on, whatever became of the folder since.
       if (why && !this.options.spec(start.run)) return why;
       const base = workspace?.base ?? start.base;
@@ -167,9 +168,9 @@ export class CoreWire {
   }
 
   /** Why new work can't start in that folder. It never starts in a folder of another repository than the one he sent it for. */
-  private misplaced(id: string | undefined, repo: string | undefined): string | undefined {
+  private misplaced({ folder: id, repo }: Json, folder?: Folder): string | undefined {
+    if (repo === undefined) return "Remy's server needs an update before it can start work on this computer.";
     if (!id) return repo ? `${repo} isn't one of the projects on this computer.` : "This work has no folder on this computer.";
-    const folder = this.folders!.find((one) => one.folder === id);
     if (!folder) return "That folder isn't in Remy on this computer any more.";
     if (repo && folder.repo && !same(folder.repo, repo)) return `This work is for ${repo}, but ${folder.name} is ${folder.repo}.`;
   }
