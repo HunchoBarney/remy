@@ -153,7 +153,7 @@ An app-only Mac (`appOnly: true`) types only, unless both sides agree on speech.
   - `undo: true` is there only while it can be taken back: with `run`, by `run.review {run, keep: false, activity: id}`, otherwise by `activity.undo {activities: [id]}`. Once it is, the row comes back with `undone: true`.
   - `thread` is the conversation it happened in, for work in the shared core (docs/core-protocol.md).
 
-The home writes a row where it learns how something ended, never where it was only asked for. A row says who, what kind of thing and how it ended, never a message's words, a code, an amount or a credential. A title comes only from the tools and arguments listed in did.ts as holding one, so any other app or tool has none, and an app's own error is never quoted. An email's subject may be its `about`. A request is quoted only when it is short, about his own things and has no place for words meant for someone. Removing an account takes the names, titles and links out of its rows, and deleting chat turns takes out the requests they quote.
+The home writes a row where it learns how something ended, never where it was only asked for. A row says who, what kind of thing and how it ended, never a message's words, a code, an amount or a credential. A title comes only from the tools and arguments listed in did.ts as holding one, so any other app or tool has none, and an app's own error is never quoted. An email's subject may be its `about`. A request is quoted only when it is short, about his own things and has no place for words meant for someone. Removing an account takes the names, titles and links out of its rows, and deleting chat turns or a thread takes out the requests they quote.
 
 ## Consent
 

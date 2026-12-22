@@ -44,7 +44,7 @@ import { calendarConnectOffers, readConnectedCalendar } from "./connect-calendar
 import { APP_VOICE_CAPABILITY, appVoiceRequest, type SpokenLine, spokenLines, TAP_TO_APPROVE, VOICE_NOTE } from "./app-voice.ts";
 import { homeBriefing, homeBriefingRequest, LOCAL_ITEM_SPEECH_CAPABILITY, LOCAL_SPEECH_CAPABILITY, spokenItems } from "./home-briefing.ts";
 import { alertKind, OFFER_ALERTS_CAPABILITY } from "./offer-alerts.ts";
-import { MAIL_CAPABILITY, type MailRequest } from "./mail-contract.ts";
+import { MAIL_CAPABILITY, type MailOut, type MailRequest } from "./mail-contract.ts";
 import { MailDesk, mailLooks } from "./mail-desk.ts";
 import { MAIL_RETRY_MS, MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
 import { outlookActionSource } from "./outlook-mail.ts";
@@ -3710,7 +3710,10 @@ export class Home extends DurableObject<Env> {
         return ws !== undefined && this.pushToSocket(ws, JSON.stringify(message));
       },
     }, undefined, agentBody(this.agentHome()));
-    core.heard = (changed) => { for (const entry of rows.coreEnded(changed, core.store)) this.did(entry); };
+    core.heard = (changed) => {
+      for (const entry of rows.coreEnded(changed, core.store)) this.did(entry);
+      for (const change of changed.changes) if (change.kind === "thread" && "gone" in change) this.recorded((record) => record.forgetThread(change.gone));
+    };
     return core;
   }
 
@@ -3776,7 +3779,8 @@ export class Home extends DurableObject<Env> {
           failed: (what, title, unsure) => this.did(rows.notPlanned(what, title, unsure), by),
         };
         const desk = may(agent, "mail") ? this.mailDeskFor(home) : undefined;
-        const mail = desk && gmailTool(desk, agent.connections, { given: this.handedMail(job.run), readOnly, ask, signal: turn.abort.signal, drafts: turn.drafts });
+        const mail = desk && gmailTool(desk, agent.connections, { given: this.handedMail(job.run), readOnly, ask, signal: turn.abort.signal, drafts: turn.drafts,
+          drafted: ({ account, to, subject }) => this.did(rows.acted(crypto.randomUUID(), { tool: "GMAIL_CREATE_EMAIL_DRAFT", arguments: { to, subject } }, undefined, { ok: true }), { ...by, account }) });
         return [
           askHimTool(ask),
           ...(may(agent, "memory") ? memoryTools(this.memoryFor(home), turn).filter(({ name }) => name === "recall" || (name === "remember" && !readOnly)) : []),
@@ -3798,10 +3802,13 @@ export class Home extends DurableObject<Env> {
           const { home } = await this.coreSeat();
           const desk = await this.homeMailDesk();
           if (!desk) return { ok: false, text: "Failed: Mail is off." };
+          const mail = action.arguments as Partial<MailOut>;
+          const { key = crypto.randomUUID(), account = "", to = [], subject = "" } = mail;
+          this.recorded((record) => record.claim(`mail:${key}`, rows.coreBy(job.agent, job.run, this.core().store)));
           const result = await sendApproved(desk, may(job.agent, "mail") && !job.readOnly ? job.agent.connections : [], action.arguments, signal);
-          const { to, subject } = action.arguments as { to?: string[]; subject?: string };
-          this.agentActivity({ id: crypto.randomUUID(), at: Date.now(), app: "gmail", undoable: false, afterYes: true,
-            text: `${result.ok ? "Sent" : result.unsure ? "Not confirmed" : "Not sent"}: email to ${to?.join(", ")}${subject ? `, "${subject}"` : ""}` }, { agent: job.agent.id, thread: job.run.thread });
+          if (!result.ok && !result.unsure && !signal?.aborted) this.did(rows.mailed({ ...mail, key, account, to, subject, at: Date.now(), state: "failed" }));
+          this.agentActivity({ id: `mail:${key}`, at: Date.now(), app: "gmail", undoable: false, afterYes: true,
+            text: `${result.ok ? "Sent" : result.unsure ? "Not confirmed" : "Not sent"}: email to ${to.join(", ")}${subject ? `, "${subject}"` : ""}` }, { agent: job.agent.id, thread: job.run.thread });
           if (result.ok) this.ctx.waitUntil(this.lookForMail(home, true).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
           return result;
         }

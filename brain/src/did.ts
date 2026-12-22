@@ -330,12 +330,12 @@ export function coreEnded({ changes }: Changed, store: Pick<CoreStore, "get" | "
     if (remy && !run.parent && !run.issue && !thread?.project) return [];
     const name = remy ? undefined : store.get("agent", run.agent)?.name ?? "A bot";
     const words = run.issue ? plain(store.get("issue", run.issue)?.title, 100) : asked(run.title);
-    const what = words ? `“${words}”` : remy ? "what you asked" : "its run";
+    const line = (what = remy ? "what you asked" : "its run") => run.state === "done" ? `${name ? `${name} finished` : "Finished"} ${what}` : `${name ? `${name} didn't` : "Didn't"} finish ${what}`;
     const pull = store.all("result", { thread: run.thread }).find((result) => result.run === run.id && result.kind === "pull_request");
     return [{
       id: `core:${run.id}`, agent: run.agent, name, state: run.state, thread: run.thread, about: plain(pull?.title) ?? run.issue,
       item: pull ? { kind: "pull_request", title: plain(pull.title), url: pull.url } : run.issue ? { kind: "issue", id: run.issue } : name ? { kind: "agent", id: run.agent, title: name } : undefined,
-      text: run.state === "done" ? `${name ? `${name} finished` : "Finished"} ${what}` : `${name ? `${name} didn't` : "Didn't"} finish ${what}`,
+      text: line(words && `“${words}”`), bare: line(),
       why: run.state === "failed" ? "Something went wrong while it was working." : coreWhy(run, store),
     } as Entry];
   });
@@ -390,13 +390,19 @@ export class DidLog {
   } = {}) {
     sql.exec("CREATE TABLE IF NOT EXISTS did (id TEXT PRIMARY KEY, at INTEGER NOT NULL, agent TEXT NOT NULL, key TEXT, app TEXT, account TEXT, turn TEXT, data TEXT NOT NULL)");
     sql.exec("CREATE INDEX IF NOT EXISTS did_at ON did (at)");
+    sql.exec("CREATE TABLE IF NOT EXISTS did_by (id TEXT PRIMARY KEY, at INTEGER NOT NULL, by TEXT NOT NULL)");
   }
 
   private get now() { return this.options.now?.() ?? Date.now(); }
 
+  /** Says whose work something is before it is sent, for what may only be known to have ended after a restart. */
+  claim(id: string, by: Partial<Entry>): void {
+    this.sql.exec("INSERT OR REPLACE INTO did_by (id, at, by) VALUES (?, ?, ?)", id, this.now, JSON.stringify(by));
+  }
+
   /** Adds or updates a row; the same thing recorded again changes nothing and tells nobody, and what was done stays done. */
   record(entry: Entry): void {
-    const { id, agent = "remy", key, account, turn, at, state = "done", ...rest } = entry;
+    const { id, agent = "remy", key, account, turn, at, state = "done", ...rest } = { ...entry, ...this.claimed(entry.id) };
     const data: Kept = JSON.parse(JSON.stringify({ ...rest, state }));
     const before = this.sql.exec("SELECT at, data FROM did WHERE id = ?", id).toArray()[0];
     const old: Kept | undefined = before && JSON.parse(String(before.data));
@@ -408,6 +414,11 @@ export class DidLog {
       id, old?.state === "done" ? Number(before.at) : at ?? this.now, agent, key ?? null, rest.app ?? null, account ?? null, turn ?? null, JSON.stringify(data));
     this.prune();
     this.tell([id], gone);
+  }
+
+  private claimed(id: string): Partial<Entry> | undefined {
+    const [row] = this.sql.exec("SELECT by FROM did_by WHERE id = ?", id).toArray();
+    return row && JSON.parse(String(row.by));
   }
 
   /** An account that came or went. Hearing the same again updates its row, and one that changed back gets a new row. */
@@ -455,6 +466,13 @@ export class DidLog {
     for (const turn of turns) this.change("turn = ?", [turn], (row) => ({ ...row, why: ASKED, ...(/^run:/.test(row.id) ? { text: row.text.replace(/“[^”]*”/, "what you asked") } : {}) }));
   }
 
+  /** A thread he deleted: its rows keep what was done in his apps, without what he asked for or what its runs were called. */
+  forgetThread(thread: string): void {
+    this.sql.exec("DELETE FROM did_by WHERE json_extract(by, '$.thread') = ?", thread);
+    this.change("json_extract(data, '$.thread') = ?", [thread], ({ thread: _, ...row }) => ({ ...row, why: row.why?.startsWith("You asked:") ? ASKED : row.why,
+      ...(row.id.startsWith("core:") ? { text: row.bare ?? row.text, about: undefined, item: row.item?.kind === "agent" ? row.item : undefined } : {}) }));
+  }
+
   private change(where: string, bindings: string[], next: (row: Kept & { id: string }) => Kept): void {
     const changed: string[] = [];
     for (const { id, data } of this.sql.exec(`SELECT id, data FROM did WHERE ${where}`, ...bindings).toArray()) {
@@ -469,6 +487,7 @@ export class DidLog {
 
   prune(): void {
     this.sql.exec("DELETE FROM did WHERE at < ?", this.now - DID_DAYS * DAY);
+    this.sql.exec("DELETE FROM did_by WHERE at < ?", this.now - DID_DAYS * DAY);
     this.sql.exec("DELETE FROM did WHERE rowid IN (SELECT rowid FROM did ORDER BY at DESC, rowid DESC LIMIT -1 OFFSET ?)", DID_ROWS);
   }
 

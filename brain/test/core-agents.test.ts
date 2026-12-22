@@ -375,6 +375,67 @@ test("with the Mail view on, he hands a bot one email and it answers after his y
   assert.equal(it.said(thread).at(-1), "Sent.");
 });
 
+test("an email an agent sent after his yes, or left as a draft, is recorded as the agent's, even when the answer comes after a restart", async (t) => {
+  const work = await connectionKey("gmail", "ca_work");
+  const it = lab(t, (ask) => /He said yes/.test(ask.all) ? say("Sent.") : ask.all.includes("He has been asked") ? say("Waiting.")
+    : [use("gmail", { action: "draft", to: "bo@b.c", subject: "Plan", body: "marzipan" }), use("gmail", { action: "send", to: "ana@b.c", subject: "Friday", body: "marzipan" })], { MAIL_VIEW: "on" });
+  it.onApp((tool) => Promise.resolve(Response.json({ result_type: "completed", data: { data: tool === "GMAIL_GET_PROFILE" ? { emailAddress: "me@work.com" } : { id: "18b", threadId: "18t" }, successful: true } })));
+  const record = async () => {
+    const ws = await it.open();
+    await it.home.webSocketMessage(ws, JSON.stringify({ type: "did.get", id: "did" }));
+    return ws.sent.find((message) => message.id === "did").items.filter((row: any) => row.app === "gmail").map((row: any) => [row.text, row.about, row.agent, row.name, row.thread, row.why]).sort();
+  };
+  const ws = await it.open();
+  const agent = (await it.change({ op: "agent.create", agent: { name: "Mailer", instructions: "", tools: ["mail"], connections: [{ app: "gmail", key: work, access: "write" }] } })).made;
+  const thread = (await it.change({ op: "thread.create", agent, text: "Email Ana and Bo marzipan" })).made;
+  const [request] = await it.asked();
+  await it.change({ op: "request.answer", request: request.id, yes: true });
+  await it.ended(thread);
+  const whose = [agent, "Mailer", thread, "You asked Remy to."];
+  const expected = [["Drafted an email to bo@b.c", "Plan", ...whose], ["Sent an email to ana@b.c", "Friday", ...whose]];
+  assert.deepEqual(await record(), expected);
+  assert.doesNotMatch(JSON.stringify(ws.sent.filter((message) => message.type === "did")), /marzipan/);
+  const [heard] = ws.sent.filter((message) => message.type === "activity" && message.item.app === "gmail").map(({ item }) => item);
+  assert.match(heard.id, /^mail:/);
+  assert.ok(ws.sent.every((message) => message.type !== "did" || message.items.every((row: any) => row.app !== "gmail" || row.agent === agent)));
+  it.restart();
+  (await it.home.homeMailDesk()).outbox.courier.changed();
+  assert.deepEqual(await record(), expected, "the outbox telling its state again doesn't make it his own send");
+});
+
+test("an agent's email Gmail refused, or never answered for, says so under the agent's name", async (t) => {
+  for (const [status, text, state] of [[400, "Couldn't send an email to ana@b.c", "failed"], [504, "Tried to send an email to ana@b.c, but couldn't confirm it", "unconfirmed"]] as const) {
+    const it = lab(t, (ask) => /He said yes/.test(ask.all) ? say("OK.") : ask.all.includes("He has been asked") ? say("Waiting.") : use("gmail", { action: "send", to: "ana@b.c", subject: "Friday", body: "marzipan" }), { MAIL_VIEW: "on" });
+    it.onApp((tool) => Promise.resolve(tool === "GMAIL_SEND_EMAIL" ? Response.json({ error: { message: "marzipan" } }, { status })
+      : Response.json({ result_type: "completed", data: { data: tool === "GMAIL_GET_PROFILE" ? { emailAddress: "me@work.com" } : {}, successful: true } })));
+    const ws = await it.open();
+    const agent = (await it.change({ op: "agent.create", agent: { name: "Mailer", instructions: "", tools: ["mail"], connections: [{ app: "gmail", key: await connectionKey("gmail", "ca_work"), access: "write" }] } })).made;
+    const thread = (await it.change({ op: "thread.create", agent, text: "Email Ana marzipan" })).made;
+    const [request] = await it.asked();
+    (await it.home.homeMailDesk()).outbox.recheckMs = 1;
+    await it.change({ op: "request.answer", request: request.id, yes: true });
+    await it.ended(thread);
+    await it.home.webSocketMessage(ws, JSON.stringify({ type: "did.get", id: "did" }));
+    const { items } = ws.sent.find((message) => message.id === "did");
+    assert.deepEqual(items.filter((row: any) => row.app === "gmail").map((row: any) => [row.text, row.state, row.about, row.agent, row.name, row.thread]), [[text, state, "Friday", agent, "Mailer", thread]]);
+    assert.doesNotMatch(JSON.stringify(items), /marzipan/);
+  }
+});
+
+test("deleting a thread takes what he asked for out of its rows, and keeps what was done", async (t) => {
+  const it = lab(t, (ask) => ask.input.some((item) => item.type === "function_call_output") ? say("Done.") : use("add_task", { title: "Buy stamps" }));
+  const ws = await it.open();
+  const thread = (await it.change({ op: "thread.create", agent: (await it.change({ op: "agent.create", agent: { name: "Lists", instructions: "", tools: ["tasks"] } })).made, text: "Sort my errands" })).made;
+  await it.ended(thread);
+  const record = async (id: string) => {
+    await it.home.webSocketMessage(ws, JSON.stringify({ type: "did.get", id }));
+    return ws.sent.find((message) => message.id === id).items.map((row: any) => [row.text, row.why, row.thread]).sort();
+  };
+  assert.deepEqual(await record("before"), [["Added “Buy stamps” to your tasks", "You asked: “Sort my errands”", thread], ["Lists finished “Sort my errands”", "You asked: “Sort my errands”", thread]]);
+  await it.change({ op: "thread.delete", thread });
+  assert.deepEqual(await record("after"), [["Added “Buy stamps” to your tasks", "You asked Remy to.", undefined], ["Lists finished its run", "You asked Remy to.", undefined]]);
+});
+
 test("an email linked to the issue is his to read too, once each, and a bot that may not use mail gets none of it", async (t) => {
   const work = await connectionKey("gmail", "ca_work");
   const asked: string[] = [];
