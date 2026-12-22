@@ -11,6 +11,8 @@ export const answerable = (item: FeedItem | MailRow) => item.kind === "reply" &&
 /** An invite leaves on the press, and comes back only if its answer didn't go. */
 const answering = (item: FeedItem, { writing }: RemyState) => item.kind === "invite" && Boolean(writing[`feed-${item.id}`])
 
+export const theirs = (item: FeedItem) => item.kind === "waiting" || item.kind === "promised"
+
 export function inboxItems(state: RemyState) {
   const suggestions = state.proactive?.on === false ? [] : state.suggestions.filter((s) =>
     s.mail_actions !== undefined || s.kind === "brief" || s.rule?.id === "gmail.cleanup" || s.source?.length)
@@ -26,5 +28,7 @@ export function inboxItems(state: RemyState) {
   const said = new Set(state.mail?.filter((row) => row.needed === "said").map(({ id }) => id))
   const feed = state.feed.filter((item) => !answering(item, state) && (!reviewMail(item) || said.has(item.id) || state.replyEdits[item.id] !== undefined || !covered.has(item.id)))
   const count = feed.length + state.confirms.length + suggestions.filter((s) => s.kind !== "brief").length
-  return { feed, suggestions, count }
+  /** What waits on him alone: neither what others owe him, nor updates and offers he can leave. */
+  const needs = feed.filter((item) => !theirs(item) && !item.bundle).length + state.confirms.length
+  return { feed, suggestions, count, needs }
 }

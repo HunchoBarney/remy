@@ -39,7 +39,7 @@ export function HomeSide({ route }: { route: Route }) {
   return (
     <Side label="Home">
       <SideItem icon={Sun} label="Today" current={!place.page} onClick={() => route.go({ area: "home" })} />
-      <SideItem icon={BellDot} label="Needs you" count={work.requests.length + inboxItems(state).count} strong={stopped > 0} current={place.page === "needs"} onClick={() => route.go({ area: "home", page: "needs" })} />
+      <SideItem icon={BellDot} label="Needs you" count={work.requests.length + inboxItems(state).needs} strong={stopped > 0} current={place.page === "needs"} onClick={() => route.go({ area: "home", page: "needs" })} />
       <SideItem icon={ListTodo} label="To-dos" count={matching(work.issues, "mine", undefined, true).length} current={place.page === "todos"} onClick={() => route.go({ area: "home", page: "todos" })} />
       <SideItem icon={History} label="What Remy did" count={today} current={place.page === "did"} onClick={() => route.go({ area: "home", page: "did" })} />
       <SideGroup title="Chats" action={<span className="flex"><Button size="icon-xs" variant="ghost" aria-label="Find a chat" aria-pressed={finding} onClick={() => { setFinding(!finding); setQuery("") }}><Search /></Button><Button size="icon-xs" variant="ghost" aria-label="New chat" title="New chat (⌘N)" onClick={() => route.go({ area: "home", page: "new" })}><SquarePen /></Button></span>}>
@@ -74,7 +74,7 @@ function NeedsPage({ route }: { route: Route }) {
   const work = useWork()
   return (
     <div className="@container/view h-full overflow-y-auto">
-      <Inbox onChat={() => route.go(placeFor("chat"))} decisions={work.requests.length ? <div className="space-y-2.5 px-3 pb-1">{work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : undefined} />
+      <Inbox onChat={() => route.go(placeFor("chat"))} decided={work.requests.length} decisions={work.requests.length ? <div className="space-y-2.5 px-3 pb-1">{work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : undefined} />
     </div>
   )
 }
@@ -95,6 +95,7 @@ export function HomeArea({ route, preview, container }: { route: Route; preview?
   return (
     <div className="home-wide"><div>
       <div className="@container/view min-w-0"><Home preview={preview} go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} />}
+        decided={work.requests.length}
         decisions={work.requests.length ? <div className="space-y-2 pb-1">{work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
         working={running.length ? running.map((t) => (
           <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">

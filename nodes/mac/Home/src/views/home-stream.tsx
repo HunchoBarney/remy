@@ -73,7 +73,7 @@ function WaitingOn({ go, seeAll = "Inbox" }: { go: Navigate; seeAll?: string }) 
       ))}
       {rows.map(item => (
         <div key={item.id} data-item={item.id}>
-          <FeedRow stream item={item} app={apps.find(app => app.slug === item.app)} />
+          <FeedRow item={item} app={apps.find(app => app.slug === item.app)} />
         </div>
       ))}
     </Section>
@@ -81,7 +81,7 @@ function WaitingOn({ go, seeAll = "Inbox" }: { go: Navigate; seeAll?: string }) 
 }
 
 /** `decisions` and `working` are the caller's own rows, in place of the ones Code and Bots bring. */
-export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, working }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; decisions?: ReactNode; working?: ReactNode }) {
+export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, decided, working }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; decisions?: ReactNode; decided?: number; working?: ReactNode }) {
   const client = useClient()
   const { runs, features, writing, errors } = useRemyState()
   const { on: hasPhone } = usePhone()
@@ -100,7 +100,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, wor
         <StaleLine parts={["apps"]} />
         {needsEmail && <Fresh parts={["apps"]}><ConnectApps email /></Fresh>}
         <StaleLine parts={["feed"]} />
-        <Fresh parts={["feed"]}><NeedsYou stream decisions={hasPhone ? <><PhoneCards />{decisions ?? asks}</> : decisions ?? asks} limit={limit} onMore={setAllNeeds} onSeeAll={() => go("inbox")} seeAll={own ? "See all" : undefined} /></Fresh>
+        <Fresh parts={["feed"]}><NeedsYou stream decisions={hasPhone ? <><PhoneCards />{decisions ?? asks}</> : decisions ?? asks} decided={decided} limit={limit} onMore={setAllNeeds} onSeeAll={() => go("inbox")} seeAll={own ? "See all" : undefined} /></Fresh>
         <Fresh parts={["feed"]}><HomeMail needs={allNeeds ? Infinity : limit} /></Fresh>
         <Fresh parts={["suggestions"]}><ComingUp /></Fresh>
         {needsConnect && !needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
