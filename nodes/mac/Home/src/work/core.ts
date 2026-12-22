@@ -154,7 +154,7 @@ export class CoreSource implements WorkSource {
     return read && (read.at === issue.body_at || this.shown.has(issue.id)) ? read.text : undefined
   }
 
-  find = (text: string) => this.list({ op: "list", kind: "thread", text: text.slice(0, 200), limit: 50 }).then(() => undefined)
+  find = (text: string) => this.list({ op: "list", kind: "thread", text: text.slice(0, 200), limit: 50 }).then(() => void this.count())
   older = () => {
     const { past } = this
     return past && this.loaded ? async () => {
@@ -547,7 +547,8 @@ export class CoreSource implements WorkSource {
     return cursor
   }
 
-  private whole = (thread: Thread) => thread.created_at > this.history.since || this.history.whole.has(thread.id)
+  /** An imported one has the time its own app gave it, which says nothing about its runs. */
+  private whole = (thread: Thread) => (!thread.source && thread.created_at > this.history.since) || this.history.whole.has(thread.id)
 
   /** Gets the runs still missing from the projects' tasks: the newest of all first, then the rest of each task that has older ones. */
   private async count() {
@@ -605,6 +606,7 @@ export class CoreSource implements WorkSource {
       if (read && reply.body !== undefined) this.bodies.set(log, { at: read.body_at, text: reply.body })
       if (this.shown.has(log) && !this.copy.logs.has(log)) for (const behind of this.copy.begin(log, { events: reply.events ?? [], more: reply.more ?? false })) void this.catchUp(behind).catch(() => undefined)
       this.changed()
+      void this.count()
       if (read && this.shown.has(log) && this.copy.get("issue", log)!.body_at > read.body_at) void this.load(log)
     } catch { /* The next connection loads what is on screen again. */ }
   }

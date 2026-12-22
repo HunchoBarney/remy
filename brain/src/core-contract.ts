@@ -99,8 +99,8 @@ export interface Workspace { runner: string; id: string; repo?: string; branch?:
 export type Effort = "low" | "medium" | "high";
 /**
  * Tokens so far; `cached` is the part of `input` that was cached. With `session`, they are those of a whole conversation
- * with the engine, which later runs can go on in, so runs with the same one are never added up: its highest total counts.
- * Without, they are the run's own.
+ * with the engine, which later runs of the thread can go on in, so runs with the same one are never added up: its highest
+ * total counts. Without, they are the run's own when the brain did it, and unclear, so not counted, when a computer did.
  */
 export interface Usage { input: number; output: number; cached?: number; cents?: number; session?: string }
 

@@ -723,6 +723,33 @@ it("counts nothing yet while a task's older runs are still missing, and goes on 
   await vi.waitFor(() => expect(h.read().threads[0].spent).toEqual({ tokens: 211, runs: 211, reported: 211 }))
 })
 
+it("counts a task that search brings in, and an imported one whatever time its own app gave it", async () => {
+  const h = await open()
+  const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id
+  const run = (thread: string, tokens: number) => h.core.change((work) => {
+    const { id } = h.core.store.all("run", { thread }).at(0)!
+    work.moveRun(id, "running")
+    h.core.store.set("run", h.core.store.need("run", id), { usage: { input: tokens, output: 0 } })
+    work.moveRun(id, "done")
+  })
+  const go = (thread: string, tokens: number) => { h.elsewhere({ op: "thread.send", thread, text: "Go on" }); run(thread, tokens) }
+  const found = h.elsewhere({ op: "thread.create", text: "Check the old checklist", project }).made!
+  run(found, 5)
+  const ahead = Date.now() + 600_000
+  const imported = h.elsewhere({ op: "thread.import", threads: [{ title: "From another app", source: { app: "other", id: "1" }, created_at: ahead, messages: [{ id: "m1", from: "me", text: "Hello", at: ahead }] }] }).imported_threads![0].thread
+  h.elsewhere({ op: "thread.update", thread: imported, set: { project, archived: null } })
+  go(imported, 10)
+  for (let n = 0; n < 201; n++) h.elsewhere({ op: "thread.create", text: "Chat " + n })
+  go(imported, 20)
+  await settle()
+  await h.connect()
+  const spent = (id: string) => h.read().threads.find((t) => t.id === id)?.spent
+  await vi.waitFor(() => expect(spent(imported)).toEqual({ tokens: 30, runs: 2, reported: 2 }))
+  expect(h.read().threads.map((t) => t.id)).not.toContain(found)
+  await h.source.find("old checklist")
+  await vi.waitFor(() => expect(spent(found)).toEqual({ tokens: 5, runs: 1, reported: 1 }))
+})
+
 it("shows a pull request and how much changed from what the run made", async () => {
   const h = await open()
   await h.connect()

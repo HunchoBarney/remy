@@ -25,16 +25,16 @@ export function Results({ thread: t, inspect }: { thread: Thread; inspect: Inspe
 
 const NOTE = "Input and output tokens reported by every run so far, cached input included. A run that reported nothing isn’t in it."
 
-/** What tasks used over all their runs. The total is of these tasks, so with more than one it says how many. */
-export function Usage({ threads, name }: { threads: Thread[]; name?: string }) {
+/** What tasks used over all their runs. `of`: a total of the tasks on screen, which says how many those are. */
+export function Usage({ threads, of, name }: { threads: Thread[]; of?: "shown"; name?: string }) {
   const known = threads.flatMap((t) => t.spent ?? [])
   const sum = (key: keyof Spent) => known.reduce((n, spent) => n + spent[key], 0)
   const runs = sum("runs"), reported = sum("reported"), counting = known.length < threads.length
   if (!runs && !counting) return null
   const parts = counting ? ["Counting tokens"] : !reported ? ["Tokens unavailable"] : [
     sum("tokens").toLocaleString() + " tokens",
-    ...(threads.length > 1 ? [threads.length + " tasks shown"] : []),
-    ...(reported < runs ? [`${reported} of ${runs} runs reported`] : threads.length === 1 && runs > 1 ? [runs + " runs"] : []),
+    ...(of ? [`${threads.length} ${threads.length === 1 ? "task" : "tasks"} shown`] : []),
+    ...(reported < runs ? [`${reported} of ${runs} runs reported`] : !of && runs > 1 ? [runs + " runs"] : []),
   ]
   return <span className="text-small text-muted-foreground tabular" title={NOTE}>{[...(name ? [name] : []), ...parts].join(" · ")}</span>
 }
@@ -70,7 +70,7 @@ function Node({ thread: t, team, group, controls }: { thread: Thread; team: Thre
         <Usage threads={[t]} />
         {t.runner && <span className="truncate">{t.runner}</span>}
       </div>
-      {team.length > 0 && <Usage threads={[t, ...team]} name="With helpers" />}
+      {team.length > 0 && <Usage threads={[t, ...team]} of="shown" name="With helpers" />}
       {(active || group || t.diff || t.added !== undefined || t.pull) && <div className="mt-2 -mx-1.5 flex flex-wrap items-center">
         {confirm ? <>
           <span className="ml-1.5 flex-1 text-small">Stop this task and all work it started?</span>
@@ -91,8 +91,8 @@ function Node({ thread: t, team, group, controls }: { thread: Thread; team: Thre
   )
 }
 
-export function Agents({ threads, controls, all }: { threads: Thread[]; controls: Controls; all: boolean }) {
-  const work = useWork()
+/** Who works for whom. `team`: all the work a task started, and what that started. */
+export function family(threads: Thread[]) {
   const byId = new Map(threads.map((t) => [t.id, t]))
   const parent = (t: Thread) => t.parent && !t.detached ? byId.get(t.parent) : undefined
   const below = new Map<string, Thread[]>()
@@ -103,6 +103,13 @@ export function Agents({ threads, controls, all }: { threads: Thread[]; controls
       below.get(above.id)!.push(t)
     }
   }
+  const team = (t: Thread): Thread[] => (below.get(t.id) ?? []).flatMap((child) => [child, ...team(child)])
+  return { parent, below, team }
+}
+
+export function Agents({ threads, controls, all }: { threads: Thread[]; controls: Controls; all: boolean }) {
+  const work = useWork()
+  const { parent, below, team } = family(threads)
   const active = new Set<string>()
   for (const thread of threads.filter((t) => live(t.state))) {
     let t: Thread | undefined = thread
@@ -112,7 +119,6 @@ export function Agents({ threads, controls, all }: { threads: Thread[]; controls
     }
   }
   const roots = threads.filter((t) => active.has(t.id) && !parent(t))
-  const team = (t: Thread): Thread[] => (below.get(t.id) ?? []).flatMap((child) => [child, ...team(child)])
   const branch = (t: Thread) => {
     const children = below.get(t.id) ?? []
     const group = children.some((c) => active.has(c.id))

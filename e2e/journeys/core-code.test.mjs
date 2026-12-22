@@ -135,7 +135,7 @@ test("Create makes a project, messages one helper and stops the group without st
   await card.getByText("190 tokens · 2 runs", { exact: true }).waitFor()
   await card.getByText("With helpers · 190 tokens · 2 tasks shown · 2 of 3 runs reported", { exact: true }).waitFor()
   await main.getByText("Tokens unavailable", { exact: true }).waitFor()
-  runner.report(child.run, { type: "usage", usage: { input: 60, output: 10 } })
+  runner.report(child.run, { type: "usage", usage: { input: 60, output: 10, session: "other" } })
   await main.getByText("260 tokens · 2 tasks shown", { exact: true }).waitFor()
   await button(/Message .*: Read the checklist/).click()
   await box.fill("Compare it with last week")

@@ -128,7 +128,7 @@ What the brain does:
 - `project.repos` on a `start` carries each repository's `setup` and `checks`: commands to run in a new copy before the work, and to know that it is right.
 - `context` on a `start` is the issue the work is for, with its description. Give it to the engine ahead of `text`, in the first run of a conversation and whenever it changed. What came from another app is marked as data in it.
 - After a run ends, `result`, `workspace` and `usage` reports still count, so a pull request's checks stay current. Anything else is ignored.
-- A `usage` report replaces the run's last one, so it always has totals and never what was added since. An engine that counts a whole conversation, over more than one run, names it in `session`: of runs with the same one, only the highest total counts. Without `session` the total is that run's alone. A runner that can't tell reports nothing, and the run shows as one that didn't.
+- A `usage` report replaces the run's last one, so it always has totals and never what was added since. `session` names what the total is of: the engine's conversation when it counts that over more than one run of a thread, or the run when it counts each alone. Of runs with the same one, only the highest total counts. A runner's total without `session` could have earlier runs in it, so it isn't counted, and the run shows as one that didn't report.
 
 ### Adding a computer that only runs work
 

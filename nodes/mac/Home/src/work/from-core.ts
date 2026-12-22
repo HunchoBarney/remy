@@ -54,14 +54,16 @@ function pull(result: Result): Pull {
 }
 const newest = <T extends { updated_at: number }>(rows: T[]) => rows.reduce<T | undefined>((best, row) => (best && best.updated_at >= row.updated_at ? best : row), undefined)
 
-/** What these runs used. Those that went on in one conversation each report all of it so far, so its highest total counts once. */
+/** What one task's runs used. Those that went on in one conversation each report all of it so far, so its highest total counts once. */
 export function spent(runs: Run[]): Spent {
   const totals = new Map<string, number>()
   let started = 0, reported = 0
-  for (const { id, usage, started_at } of runs) {
+  for (const { id, usage, runner, started_at } of runs) {
     // The brain writes zeros when a model didn't say, and no run that worked used none.
-    const tokens = usage ? usage.input + usage.output : 0
-    if (tokens || started_at) started++
+    const all = usage ? usage.input + usage.output : 0
+    if (all || started_at) started++
+    // A computer that doesn't name the conversation may have counted earlier runs too.
+    const tokens = usage?.session || runner === "brain" ? all : 0
     if (!tokens) continue
     reported++
     const of = usage!.session ?? id

@@ -3,7 +3,7 @@ import type { Run, Thread } from "../../../../../brain/src/core-contract"
 import { spent, thread } from "./from-core"
 
 const task: Thread = { id: "helper", parent: "lead", agent: "scout", title: "Check the release", state: "done", active: 0, last_at: 2, revision: 1, created_at: 1, updated_at: 2 }
-const original: Run = { id: "first", thread: task.id, agent: task.agent, title: task.title, parent: "lead-run", root: "lead-run", depth: 1, access: "read", state: "done", revision: 2, created_at: 1, updated_at: 5, usage: { input: 150, cached: 80, output: 40 } }
+const original: Run = { id: "first", thread: task.id, agent: task.agent, title: task.title, parent: "lead-run", root: "lead-run", depth: 1, access: "read", runner: "brain", state: "done", revision: 2, created_at: 1, updated_at: 5, usage: { input: 150, cached: 80, output: 40 } }
 const followUp: Run = { ...original, id: "second", root: "second", parent: undefined, depth: 0, created_at: 3, updated_at: 4, usage: undefined }
 const project = (...runs: Run[]) => thread(task, runs, [], new Map(), { get: () => undefined }, false, true)
 
@@ -26,4 +26,10 @@ it("says which runs reported nothing, and leaves out those that never started", 
   expect(spent([used("a", 100, 20), silent, { ...used("c", 0, 0) }])).toEqual({ tokens: 120, runs: 3, reported: 1 })
   expect(spent([{ ...silent, started_at: undefined, state: "queued" }])).toEqual({ tokens: 0, runs: 0, reported: 0 })
   expect(thread(task, [used("a", 100, 20)], [], new Map(), { get: () => undefined }, false, false).spent).toBeUndefined()
+})
+
+it("leaves out what a computer reported without naming the conversation, because earlier runs may be in it", () => {
+  const pc = (run: Run) => ({ ...run, runner: "dev_pc" })
+  expect(spent([pc(used("a", 20, 10)), pc(used("b", 30, 15, "talk"))])).toEqual({ tokens: 45, runs: 2, reported: 1 })
+  expect(spent([pc(used("a", 20, 10)), pc(used("b", 30, 15))])).toEqual({ tokens: 0, runs: 2, reported: 0 })
 })
