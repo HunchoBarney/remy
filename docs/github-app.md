@@ -71,14 +71,40 @@ again.
 **Tokens.** `POST /applications/{client_id}/token/scoped` makes a token for one repository with the permissions above. It
 acts as him, so commits and pull requests are his. Installation tokens aren't used. A Mac may ask 120 times an hour, 30 of
 them for a new token. Each ask is noted with the install's first 12 characters, the repository and the outcome, never the
-token. When a Mac signs out or is removed, its tokens are revoked.
+token. When a Mac signs out or is removed, on a device or from the dashboard and connected or not, its tokens are revoked. If
+the brain can't read them just then, they are kept for that, never handed out again, and tried every 5 minutes until they
+expire.
 
 **Webhooks.** The signature is checked before anything is read. A delivery counts once, by its id and by its signature,
 because the signature doesn't cover the id. An event only says that something changed: the Mac reads the pull request
 again, the feed reads reviews again, and access is checked with GitHub again.
 
-**Disconnect.** Remy stops at once, then revokes the whole authorization at GitHub. If GitHub doesn't confirm, the home
-keeps trying.
+**Disconnect.** Remy stops at once, then revokes the whole authorization at GitHub.
+
+**When GitHub doesn't confirm.** Signing out is finished when GitHub answers 204, or when neither the access token nor the
+refresh token works any more. Any other answer, or none, proves nothing: GitHub also refuses with 422 when it's asked too
+often and with 401 when the app's secret was changed. Until then the home keeps trying, at least every 6 hours, and
+`detail` says GitHub hasn't confirmed it. A new sign-in waits meanwhile. He can end it himself in GitHub's settings under
+Applications, Authorized GitHub Apps.
+
+Sometimes Remy has nothing left to send: GitHub renewed the sign-in, or made it, and its answer was lost, or GitHub refuses
+the app's secret because he changed it or deleted the app. GitHub may still count Remy as signed in, so `detail` names the
+app and asks him to remove it there. That lasts until one of these:
+
+- He says he removed it: `github.disconnect` with `removed: true` and the warning's `unconfirmed_id`.
+- He signs in to the same app with the same account again and signs out, which GitHub confirms for both. If GitHub never
+  said which account it was for, this doesn't count.
+- 185 days pass, when GitHub's own limits have ended every token from it.
+
+Each sign-in keeps one id for as long as it's owed, and only something about that one ends it. GitHub's
+`github_app_authorization` webhook doesn't say when he removed Remy, so it ends nothing by itself: Remy checks at once what
+it still can. Every change in what's owed sends `github` again.
+
+GitHub may still be making a sign-in it hasn't answered for, as long as its code lasts: 10 minutes. `detail` says so, and
+none of the above ends it before then.
+
+A new sign-in doesn't wait for any of this, since Remy won't send anything that could end it. The home can't be wiped while
+anything is owed.
 
 **Storage.** What GitHub hands over is sealed with AES-256-GCM under `GITHUB_APP_KEY` in the owner's home. State names,
 the login and expiry times are readable. Links, states and browser cookies are kept only as hashes.
@@ -90,9 +116,9 @@ the socket is one of the owner's Macs that proved its device key. Without `githu
 
 | Mac sends | Brain replies with the same `id` |
 |---|---|
-| `github.status {id}` | `github {id, state, login?, detail?, app?: {name, url}, repositories?: "all"\|"selected", manage_url?}` |
+| `github.status {id}` | `github {id, state, login?, detail?, app?: {name, url}, repositories?: "all"\|"selected", manage_url?, unconfirmed?, unconfirmed_id?}` |
 | `github.connect {id}` | `github.connect {id, url}`, or `{id, error, detail}` |
-| `github.disconnect {id}` | `github {id, state: "signed_out", detail?}` |
+| `github.disconnect {id, removed?, unconfirmed_id?}` | `github`, as for `github.status` |
 | `github.token {id, repository, host?, needs?, refused?}` | `github.token {id, host, repository, token, expires_at, login}`, or `{id, host, repository, error, detail, retry_after?}` |
 
 The brain also sends, without an `id`:
@@ -115,7 +141,11 @@ seconds. Keep the token in memory only.
 **Token errors:** any state but `connected`, and `no_access` (he didn't choose that repository, or can't write to it),
 `needs_permission` (he hasn't accepted a new permission), `rate_limited`, `invalid`.
 
-`detail` is one plain sentence that is safe to show. A socket without a proven device key gets
+`detail` is plain words that are safe to show. `unconfirmed: true` and `unconfirmed_id` are there only while `detail` asks him
+to remove the app on GitHub himself. Show him a way to say he did, which sends `github.disconnect {id, removed: true,
+unconfirmed_id}` with the id from the frame he was looking at. That ends the one the warning was about and nothing else: an
+id that's missing, old or already used changes nothing, and a working connection stays signed in. The reply may already hold
+the next warning, with an id of its own. A socket without a proven device key gets
 `error {id, error: "device_key_required"}`.
 
 ## Agents
