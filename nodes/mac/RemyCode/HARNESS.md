@@ -2,7 +2,7 @@
 
 Off for everyone. `defaults write <bundle id> code.harness -bool true` turns it on for one Mac; the host reads it when Code attaches. Off, the helper starts as before and `CodeSessions` runs unchanged. The contract is [HARNESS.md](../CodeServer/HARNESS.md).
 
-- `HarnessSessions` is the actor behind the page: tasks, children, messages, questions, changes, tests, pull requests and terminals. `HarnessActions` holds the page's commands and `HarnessGitHub` the GitHub connection.
+- `HarnessSessions` is the actor behind the page: tasks, children, messages, questions, changes, tests, pull requests and terminals. `HarnessActions` holds the page's commands, `HarnessStops` everything about stopping, and `HarnessGitHub` the GitHub connection.
 - `HarnessClient` has one typed call per request and decodes every event. A reply it can't read fails that request as unconfirmed; news it can't read is dropped.
 - `HarnessStore` keeps `harness.json` beside the old `sessions.json`: folders, modes and task ids. Titles, prompts and conversations stay with the helper and are read back from it.
 - `HarnessSnapshot` is what the page sees, sent whole on `refresh` and otherwise as only what changed.
@@ -25,7 +25,9 @@ When GitHub never confirmed a sign-out and Remy can't check it, `github.unconfir
 
 **Stop.** Stop on a task ends its turn and the agents that turn started (`turn.stop`), and holds what is queued behind it. An agent has no Stop or message box of its own. `stopAll`, for Stop everything and the menu bar, ends every task with its queue and children (`thread.stop`) and any test run.
 
-Each Stop is for the turn on screen when it was sent. The turn's end can come before the answer, and he can write again from then on, so the answer never touches a turn begun since or what waits behind it. Only a yes from the helper, or the helper's own end, confirms a Stop. Until then the task counts as at work in the menu bar and for Stop everything (`HarnessStop`), and after a no it shows "Stop not confirmed." unless a new turn runs.
+One rule settles every Stop (`HarnessStops`). Each turn, waiting message, agent's run and test run takes the next number of one count as it begins, and so does each Stop. A Stop writes down what is there when he presses it. Before it asks, and before it believes an answer, it looks whether that is still what the task does and whether a later Stop has taken over; if not, it leaves the newer work and the newer result alone. The number never goes back.
+
+Only a yes from the helper, or the helper's own end, confirms a Stop: a turn can end while agents it started still work. Until then the task counts as at work in the menu bar and for Stop everything, and after a no it shows "Stop not confirmed." unless something newer runs. `stopAll` is true only when nothing at all is left at work.
 
 **Approvals.** A command that leaves the sandbox asks once, in the page. `HarnessSessions` has no way to open a panel of its own; the older mode still asks in one.
 

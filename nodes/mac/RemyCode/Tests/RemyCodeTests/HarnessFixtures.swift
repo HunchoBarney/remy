@@ -15,6 +15,8 @@ final class HarnessWorld: @unchecked Sendable {
     private var count = 0
     /// How many tasks one list holds.
     var listed = 1000
+    /// Runs on each new helper before it is used.
+    var prepare: ((FakeHarness) -> Void)?
     private(set) var spawned: [FakeHarness] = []
 
     func sync<T>(_ body: () throws -> T) rethrows -> T { try lock.withLock(body) }
@@ -69,6 +71,7 @@ final class HarnessWorld: @unchecked Sendable {
         sync {
             let helper = FakeHarness(self)
             prepare(helper)
+            self.prepare?(helper)
             spawned.append(helper)
             return helper
         }
