@@ -575,7 +575,7 @@ const joinMessage = (ask: JoinOffer) => ({
 const pushKey = (node: string) => `push:${node}`;
 /** How long a run that outlives its socket may go on with none of its install's sockets open before it's stopped. */
 const ALONE_MS = 10 * 60 * 1000;
-/** How many replies wait at once for installs that may have missed them. */
+/** How many replies wait at once for each install that may have missed them. */
 const UNHEARD_REPLIES = 50;
 /** How many pushes one install may get: a minute's bucket and an hour's, each refilling at its own rate. */
 const PUSH_RATES = { minute: { burst: 10, ms: 60_000 }, hour: { burst: 60, ms: 60 * 60_000 } };
@@ -1367,7 +1367,7 @@ export class Home extends DurableObject<Env> {
   private push = new Push(this.env);
   private alone = ALONE_MS;
   /** Replies their install may have missed, by install and request (or a receipt's run), for when it asks after a dropped connection. In memory only: the receipts keep no words. */
-  private readonly unheard = new Map<string, { conn?: string; at: number; turns: string[]; asks: boolean; frames: string[] }>();
+  private readonly unheard = new Map<string, { node: string; conn?: string; at: number; turns: string[]; asks: boolean; frames: string[] }>();
   private memory?: { home: string; store: Memory };
   /** Supermemory writes still running after their reply, which a wipe waits for before it erases the namespace. */
   private readonly memoryWrites = new Set<Promise<unknown>>();
@@ -2410,13 +2410,14 @@ export class Home extends DurableObject<Env> {
    */
   async signOut(): Promise<boolean> {
     this.bots.stopNode();
+    this.endWork();
     if (this.hasCore()) this.core().change((work) => work.stopRuns(work.activeRuns().map(({ id }) => id)));
     for (const ws of this.ctx.getWebSockets()) this.revokedScanSockets.add(ws);
     await this.invalidateGoogleScans();
     for (const session of [...this.screenSessions.values()]) this.screenEnd(session, "signed_out");
     await this.screenLost();
     for (const ws of this.ctx.getWebSockets()) await this.signedOut(ws);
-    for (const run of this.runs.values()) run.turn.abort.abort();
+    this.endWork();
     return this.screenSweep();
   }
 
@@ -2445,12 +2446,16 @@ export class Home extends DurableObject<Env> {
     await this.screenSweep();
   }
 
-  /** Ends everything an install asked for, even from a socket already gone: its approved steps not yet sent, its requests not yet started and its runs. */
-  private endWork(node: string): void {
-    for (const run of this.runs.values()) if (run.node === node) this.leave(run);
-    for (const [run, work] of this.receiptWork) if (work.node === node) this.cancelReceipt(run);
-    for (const work of this.localWork) if (work.node === node) this.localWork.delete(work);
-    for (const key of this.unheard.keys()) if (key.startsWith(`${node}:`)) this.unheard.delete(key);
+  /** Ends everything an install asked for (every install's when it's unset), even from a socket already gone: its approved steps not yet sent, its requests not yet started and its runs. */
+  private endWork(node?: string): void {
+    const theirs = (owner?: string) => node === undefined || owner === node;
+    for (const run of this.runs.values()) if (theirs(run.node)) this.leave(run);
+    for (const [run, work] of this.receiptWork) if (theirs(work.node)) {
+      this.cancelReceipt(run);
+      work.abort.abort();
+    }
+    for (const work of this.localWork) if (theirs(work.node)) this.localWork.delete(work);
+    for (const [key, kept] of this.unheard) if (theirs(kept.node)) this.unheard.delete(key);
   }
 
   /** Signs one connection out (4003): its install's push token goes, every run its install asked for stops (an iPhone's from a socket already gone too), and its screens end. */
@@ -3065,9 +3070,11 @@ export class Home extends DurableObject<Env> {
     const frame = JSON.stringify({ type: "reply", id, ...reply });
     if (node && question && answer && !this.wiped && this.outlives(ws)) {
       const now = Date.now();
-      for (const [key, kept] of this.unheard) if (now - kept.at > ALONE_MS || this.unheard.size >= UNHEARD_REPLIES) this.unheard.delete(key);
+      for (const [key, kept] of this.unheard) if (now - kept.at > ALONE_MS) this.unheard.delete(key);
+      const theirs = [...this.unheard].filter(([, kept]) => kept.node === node);
+      if (theirs.length >= UNHEARD_REPLIES) this.unheard.delete(theirs[0][0]);
       const reached = attached(this.reach(ws) ?? ws).conn;
-      this.unheard.set(`${node}:${id}`, { conn: reached === conn || !isReceiptRun(id) ? reached : undefined, at: now,
+      this.unheard.set(`${node}:${id}`, { node, conn: reached === conn || !isReceiptRun(id) ? reached : undefined, at: now,
         turns: [question, answer.id], asks: reply.state === "confirm", frames: [JSON.stringify({ type: "turn", turn: answer }), frame] });
     }
     ws.send(frame);
@@ -3348,16 +3355,18 @@ export class Home extends DurableObject<Env> {
             && (this.wiped || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws)
               || (receiptGeneration !== undefined && (!node || !this.requestReceipts.current(node, receiptGeneration))))) break;
         if (node && !this.wiped) this.openExchanges.stop(node, message.run);
+        const current = node && !this.wiped && !(ws.readyState >= 2) && this.ctx.getWebSockets().includes(ws);
+        /** Late from a connection a newer one replaced, Stop reaches only what that connection asked for. */
+        const installWide = node !== undefined && (current || !this.hasSocket(node));
         const pending = this.pendingConfirm;
         const cloud = pending?.cloud;
         if (cloud && (message.run === cloud.run || (message.run === undefined && cloud.requester === ws))) this.cancelCloudConfirm();
         if (message.run === undefined) {
           for (const [run, work] of this.receiptWork) {
-            if (work.conn === conn || (node && work.node === node)) this.cancelReceipt(run);
+            if (work.conn === conn || (installWide && work.node === node)) this.cancelReceipt(run);
           }
           if (pending && this.pendingNode === node && this.pendingRun) this.cancelReceipt(this.pendingRun.id);
         }
-        const current = node && !this.wiped && !(ws.readyState >= 2) && this.ctx.getWebSockets().includes(ws);
         if (current) {
           if (message.run === undefined) {
             this.botSessions.delete(ws);
@@ -3384,7 +3393,7 @@ export class Home extends DurableObject<Env> {
         const run = typeof message.run === "string" ? this.runs.get(message.run)
           ?? (current ? [...this.runs.values()].find((going) => going.node === node && going.approvalFor === message.run) : undefined) : undefined;
         if (message.run !== undefined && !run) break;
-        const asked = (going: Run) => going.from === conn || (node !== undefined && going.node === node);
+        const asked = (going: Run) => going.from === conn || (installWide && going.node === node);
         for (const going of run ? [run] : [...this.runs.values()].filter((going) => asked(going) || (conn !== undefined && going.on.has(conn)))) {
           if (isReceiptRun(going.id)) this.cancelReceipt(going.id);
           going.stopped = true;
@@ -4950,6 +4959,7 @@ export class Home extends DurableObject<Env> {
         const removed = await this.directory().deviceRemove(home, message.device).catch(() => "unavailable" as const);
         if (removed !== "removed") return send({ type: "error", id: message.id, error: removed });
         this.bots.stopNode(message.device);
+        this.endWork(message.device);
         this.gitHubMacGone(message.device, home);
         for (const other of this.ctx.getWebSockets()) {
           if (attached(other).node !== message.device) continue;
@@ -4958,7 +4968,7 @@ export class Home extends DurableObject<Env> {
           other.close(4003, "removed");
         }
         await this.invalidateGoogleScans(message.device);
-        for (const run of this.runs.values()) if (run.node === message.device) run.turn.abort.abort();
+        this.endWork(message.device);
         const { [message.device]: _removed, ...kept } = (await this.ctx.storage.get<Record<string, Seen>>(NODES_SEEN)) ?? {};
         await this.ctx.storage.put(NODES_SEEN, kept);
         await this.ctx.storage.delete([toolsKey(message.device), pushKey(message.device)]);
@@ -7194,19 +7204,21 @@ export class Home extends DurableObject<Env> {
     const isolatedFromQuestions = separate && (clarification !== undefined || this.clarifications.has(ws) ||
       (this.pendingNode === attached(ws).node && this.waiting(ws)) || this.pendingRecipient?.node === attached(ws).node);
     const origin = attached(ws);
+    /** The socket itself, for whatever asks which connection this is; `ws` below only sends. */
+    const requester = ws;
+    if (this.outlives(ws)) ws = this.outliving(ws);
+    /** Whether nobody is left to hear this: its connection closed, and it doesn't outlive one. */
+    const unheard = () => ws === requester && ws.readyState >= 2;
     if (!clarification && !this.wiped && origin.install && origin.home && !fresh && !mailScope && !confirmId && task === undefined
       && (via === "typed" || via === "voice") && typeof text === "string" && homeBriefingRequest(text)) {
       const status = await this.mailConnectScan.status();
-      if (this.wiped || work?.abort.signal.aborted || !this.receiptDispatch(id) || ws.readyState >= 2) return;
+      if (this.wiped || work?.abort.signal.aborted || !this.receiptDispatch(id) || unheard()) return;
       const local = via === "voice" && speechTrusted && origin.localSpeech === true && (origin.itemSpeech === true || this.connectScanCapable(origin));
       const ranked = this.openSuggestions(ws, "briefing");
       const briefing = homeBriefing(ranked, status?.state === "done", local);
       const items = local && origin.itemSpeech === true ? spokenItems(ranked, status?.state === "done", Date.now()) : undefined;
       return void await this.say(ws, id, text, via, briefing.text, false, false, items && { speak: items });
     }
-    /** The socket itself, for whatever asks which connection this is; `ws` below only sends. */
-    const requester = ws;
-    if (this.outlives(ws)) ws = this.outliving(ws);
     const concurrent = ((ws.deserializeAttachment() ?? {}) as Partial<Attachment>).runs === true;
     const from = attached(ws).conn;
     /** Whether the question waiting for a yes was asked of this install; another device's yes or no never touches it. */
@@ -7243,7 +7255,7 @@ export class Home extends DurableObject<Env> {
     const resuming = offered?.id === confirmId && offered !== undefined && this.pendingRun?.id === id;
     if (isReceiptRun(id) && confirmId && !resuming) return;
     if (!mailScope && !confirmId && typeof text === "string" && (attached(ws).kind ?? "mac") === "mac" && needsDeleteTarget(withoutDevice(text))) {
-      if (ws.readyState >= WebSocket.CLOSING) return;
+      if (unheard()) return;
       const prior = mine && this.pendingConfirm;
       const current = prior && install && this.ctx.getWebSockets().filter((socket) =>
         socket.readyState === WebSocket.OPEN && attached(socket).node === install);
