@@ -43,6 +43,14 @@ private let request = GitHubTokenRequest(host: "github.com", repository: "acme/s
     #expect(try await first.value.token == "fake")
     await #expect(throws: GitHubTokenRefusal(error: "no_access", detail: "Remy can’t reach acme/site.")) { _ = try await second.value }
 
+    let gone = Task { try await brain.relay.removed() }
+    let said = try await brain.asked("github.disconnect")
+    #expect(said["removed"] as? Bool == true)
+    #expect(brain.say(["type": "github", "id": said["id"]!, "state": "signed_out", "detail": "Sign in to GitHub to use your repositories."]))
+    #expect(try await gone.value == GitHubAccount(state: .signedOut, detail: "Sign in to GitHub to use your repositories."))
+    #expect(brain.say(["type": "github", "state": "signed_out", "detail": "Remove Remy there.", "unconfirmed": true]))
+    #expect(await updates.next() == .account(GitHubAccount(state: .signedOut, detail: "Remove Remy there.", unconfirmed: true)))
+
     #expect(brain.say(["type": "github", "state": "connected", "login": "sam"]))
     #expect(await updates.next() == .account(GitHubAccount(state: .connected, login: "sam")))
     #expect(brain.say(["type": "github.changed", "repository": "acme/shop", "head": "abc", "kind": "checks", "at": "now"]))

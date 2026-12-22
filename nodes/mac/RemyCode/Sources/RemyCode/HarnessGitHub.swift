@@ -134,6 +134,14 @@ extension HarnessSessions {
         return try await act { try await body($0, commandId) }
     }
 
+    /// Only for the warning that says so: to a connection that works, this would be signing out.
+    func gitHubRemoved() async throws {
+        guard let github, snapshot.github.state == .signedOut, snapshot.github.unconfirmed == true else { throw CodeError.stale }
+        do { await show(try await github.removed()) } catch {
+            throw CodeRefusal((error as? GitHubTokenRefusal)?.detail ?? "Remy couldn’t reach GitHub. Try again.")
+        }
+    }
+
     func connectGitHub() async throws {
         guard let github else { throw CodeRefusal("GitHub isn’t available in this version of Remy.") }
         let page: URL

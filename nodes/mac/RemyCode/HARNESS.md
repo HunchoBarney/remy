@@ -15,6 +15,10 @@ Off for everyone. `defaults write <bundle id> code.harness -bool true` turns it 
 
 **GitHub.** `GitHubTokens` is what the app implements with the Brain. A token goes from it to the helper and is not kept, saved or logged here; it must name the host and repository that were asked for. Signing out of GitHub makes the helper forget every token.
 
+When GitHub never confirmed a sign-out and Remy can't check it, `github.unconfirmed` is true, and the page can offer "I removed it on GitHub" (`gitHubRemoved`). Nothing else sends that.
+
+**Merging.** `merge` names the pull request, base and commit he said yes to. If any of them changed, nothing is merged and the page gets what it is now.
+
 `GitHubRelay` is that connection over the Brain's socket. The Mac offers `github.v1` only with the harness on, and asks nothing until the Brain lists `github.app`. `BrainLink` hands it every GitHub frame before anything else, so none reaches the page.
 
 **The window.** Closing Home detaches the page and tasks go on; the next window for the same account shows them. While any task or test run is at work, `CodingTasksItem` shows it in the menu bar, with a way to stop it. Quit, sign-out and removal stop everything first, as before.

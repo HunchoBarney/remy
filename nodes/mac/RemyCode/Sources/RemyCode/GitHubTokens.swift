@@ -5,11 +5,14 @@ public struct GitHubAccount: Codable, Sendable, Equatable {
     public let state: State
     public let login: String?
     public let detail: String?
+    /// GitHub may still count Remy as signed in, and only he can check it there.
+    public let unconfirmed: Bool?
 
-    public init(state: State, login: String? = nil, detail: String? = nil) {
+    public init(state: State, login: String? = nil, detail: String? = nil, unconfirmed: Bool? = nil) {
         self.state = state
         self.login = login
         self.detail = detail
+        self.unconfirmed = unconfirmed
     }
 }
 
@@ -95,6 +98,8 @@ public protocol GitHubTokens: Sendable {
     func status() async -> GitHubAccount
     /// The page to open in the person's browser.
     func connect() async throws -> URL
+    /// He says he removed Remy in GitHub's settings: that ends what Remy can't check itself.
+    func removed() async throws -> GitHubAccount
     /// Throws `GitHubTokenRefusal` when there is none to give.
     func token(for request: GitHubTokenRequest) async throws -> GitHubToken
 }

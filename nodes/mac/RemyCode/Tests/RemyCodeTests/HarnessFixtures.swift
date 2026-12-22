@@ -257,6 +257,12 @@ final class FakeGitHub: GitHubTokens, @unchecked Sendable {
     var requests: [GitHubTokenRequest] { lock.withLock { asked } }
     func status() async -> GitHubAccount { GitHubAccount(state: .connected, login: "sam") }
     func connect() async throws -> URL { URL(string: "https://github.com/login")! }
+    private var removed = 0
+    var removals: Int { lock.withLock { removed } }
+    func removed() async throws -> GitHubAccount {
+        lock.withLock { removed += 1 }
+        return GitHubAccount(state: .signedOut)
+    }
     func token(for request: GitHubTokenRequest) async throws -> GitHubToken {
         lock.withLock { asked.append(request) }
         try await Task.sleep(for: delay)

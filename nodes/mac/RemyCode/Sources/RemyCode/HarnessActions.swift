@@ -120,11 +120,7 @@ extension HarnessSessions {
             }
             edit(id) { $0.show(pull) }
             publish()
-        case .pullRequest(let id):
-            let thread = try helperId(id)
-            let pull = try await withGitHub(id) { helper, _ in try await helper.pullRequest(thread: thread) }
-            edit(id) { $0.show(pull) }
-            publish()
+        case .pullRequest(let id): try await look(id)
         case .comments(let id):
             let thread = try helperId(id)
             let comments = try await withGitHub(id) { helper, _ in try await helper.comments(thread: thread) }
@@ -135,15 +131,21 @@ extension HarnessSessions {
             let watching = try await withGitHub(id) { helper, _ in try await helper.watch(thread: thread, autoFix: autoFix) }
             edit(id) { $0.watching = watching ? HarnessWatch(autoFix: autoFix) : nil }
             publish()
-        case .merge(let id, let method, let head):
-            if let shown = try task(id).pullRequest, shown.headCommit != head { throw CodeError.stale }
-            let done = try await acting(id, "merge") { sessions, thread in
-                try await sessions.withGitHub(id) { try await $0.merge(thread: thread, method: method, expectedHead: head, commandId: $1) }
+        case .merge(let id, let number, let base, let head, let method):
+            if let shown = try task(id).pullRequest, (shown.number, shown.base, shown.headCommit) != (number, base, head) { throw CodeError.stale }
+            do {
+                let done = try await acting(id, "merge") { sessions, thread in
+                    try await sessions.withGitHub(id) {
+                        try await $0.merge(thread: thread, number: number, base: base, expectedHead: head, method: method, commandId: $1)
+                    }
+                }
+                guard done.merged else { throw CodeError.unconfirmed }
+            } catch let error as HelperError where error.code == "stale" {
+                // It isn't the one he said yes to any more: he sees what it is now, and is asked again.
+                try? await look(id)
+                throw error
             }
-            guard done.merged else { throw CodeError.unconfirmed }
-            let thread = try helperId(id)
-            if let pull = try? await act({ try await $0.pullRequest(thread: thread) }) { edit(id) { $0.show(pull) } }
-            publish()
+            try? await look(id)
         case .removeWorkspace(let id, let discard):
             edit(id) { $0.kept = nil }
             let done = try await acting(id, "removeWorkspace") { sessions, thread in
@@ -189,6 +191,7 @@ extension HarnessSessions {
             snapshot.folders.removeAll { $0.id == id }
             try await add(path)
         case .connectGitHub: try await connectGitHub()
+        case .gitHubRemoved: try await gitHubRemoved()
         case .terminalOpen(let id, let cols, let rows, let terminal):
             let thread = try helperId(id)
             if let terminal, try task(id).terminals?.contains(where: { $0.id == terminal }) != true { throw CodeError.stale }
@@ -248,6 +251,14 @@ extension HarnessSessions {
     }
 
     /// One action at a time on a task; other tasks go on.
+    /// Reads a task's pull request again.
+    private func look(_ id: String) async throws {
+        let thread = try helperId(id)
+        let pull = try await withGitHub(id) { helper, _ in try await helper.pullRequest(thread: thread) }
+        edit(id) { $0.show(pull) }
+        publish()
+    }
+
     private func acting<T: Sendable>(_ id: String, _ label: String,
                                      _ body: (HarnessSessions, String) async throws -> T) async throws -> T {
         let thread = try helperId(id)

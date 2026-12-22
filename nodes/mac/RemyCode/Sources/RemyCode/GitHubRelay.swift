@@ -71,6 +71,12 @@ public final class GitHubRelay: GitHubTokens {
         return url
     }
 
+    public func removed() async throws -> GitHubAccount {
+        let answer = try await ask("github.disconnect", ["removed": true])
+        guard let account = Self.account(answer) else { throw Self.refusal(answer) }
+        return account
+    }
+
     public func token(for request: GitHubTokenRequest) async throws -> GitHubToken {
         var fields: [String: Any] = ["repository": request.repository, "host": request.host]
         if let needs = request.needs, !needs.isEmpty { fields["needs"] = needs.map(\.rawValue) }
@@ -95,7 +101,8 @@ public final class GitHubRelay: GitHubTokens {
     private static func account(_ message: JSON) -> GitHubAccount? {
         guard let state = message["state"]?.string else { return nil }
         let shown: GitHubAccount.State = state == "connected" ? .connected : state == "unavailable" ? .unavailable : .signedOut
-        return GitHubAccount(state: shown, login: message["login"]?.string, detail: message["detail"]?.string.map { String($0.prefix(500)) })
+        return GitHubAccount(state: shown, login: message["login"]?.string, detail: message["detail"]?.string.map { String($0.prefix(500)) },
+                             unconfirmed: message["unconfirmed"]?.bool == true ? true : nil)
     }
 
     private func ask(_ type: String, _ fields: [String: Any] = [:]) async throws -> JSON {

@@ -199,7 +199,11 @@ import Testing
     #expect(pushes.count == 2 && pushes[0] != pushes[1], "the refused push did nothing, so the next one is a new command")
     try await sessions.run(["type": "openPullRequest", "threadId": task.id, "title": "Cart", "body": "Fixes it"])
     #expect(await sessions.snapshot.thread(task.id)?.pullRequest?.number == 7)
-    await #expect(throws: CodeError.stale) { try await sessions.run(["type": "merge", "threadId": task.id, "expectedHead": "old"]) }
+    for (number, base, head) in [(7, "main", "old"), (7, "next", "abc"), (6, "main", "abc")] {
+        await #expect(throws: CodeError.stale) {
+            try await sessions.run(["type": "merge", "threadId": task.id, "number": number, "base": base, "expectedHead": head])
+        }
+    }
     #expect(trial.world.calls("pr.merge").isEmpty)
     try await sessions.run(["type": "watch", "threadId": task.id, "autoFix": true])
     #expect(await sessions.snapshot.thread(task.id)?.watching == HarnessWatch(autoFix: true))
@@ -208,9 +212,73 @@ import Testing
     try await sessions.until { $0.thread(task.id)?.status == .running && $0.thread(task.id)?.fixing?.turnId == "fix-1" }
     trial.world.helper.event("turn.finished", ["turnId": "fix-1", "outcome": "completed"])
     try await sessions.until { $0.thread(task.id)?.status == .completed && $0.thread(task.id)?.fixing == nil }
-    try await sessions.run(["type": "merge", "threadId": task.id, "method": "squash", "expectedHead": "abc"])
+    try await sessions.run(["type": "merge", "threadId": task.id, "number": 7, "base": "main", "expectedHead": "abc", "method": "squash"])
+    let sent = try #require(trial.world.calls("pr.merge").first)
+    #expect(sent["number"] as? Int == 7 && sent["base"] as? String == "main" && sent["expectedHead"] as? String == "abc" && sent["method"] as? String == "squash")
     let merged = try #require(await sessions.snapshot.thread(task.id))
     #expect(merged.pullRequest?.state == .merged && merged.watching == nil && merged.busy == nil)
+    #expect(await sessions.close())
+}
+
+@Test(arguments: ["headMoved", "baseChanged"])
+func aPullRequestThatChangedIsShownAgainInsteadOfMerged(_ reason: String) async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Fix the cart")
+    trial.world.helper.on("pr.get") { helper, id, _ in helper.reply(id, ["pullRequest": FakeHarness.pull()]) }
+    try await sessions.run(["type": "pullRequest", "threadId": task.id])
+    trial.world.helper.on("pr.merge") { helper, id, _ in helper.error(id, "stale", ["reason": reason, "detail": "The pull request changed."]) }
+    trial.world.helper.on("pr.get") { helper, id, _ in helper.reply(id, ["pullRequest": FakeHarness.pull(head: "new")]) }
+    await #expect(throws: CodeRefusal("The pull request changed.")) {
+        try await sessions.run(["type": "merge", "threadId": task.id, "number": 7, "base": "main", "expectedHead": "abc"])
+    }
+    #expect(await sessions.snapshot.thread(task.id)?.pullRequest?.headCommit == "new", "what he is asked about next is what it is now")
+    #expect(trial.world.calls("pr.merge").count == 1 && trial.world.calls("pr.merge").first?["method"] == nil)
+    #expect(await sessions.close())
+}
+
+@Test func aTestRunIsToldItsResultOnceHoweverOftenItComes() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Fix the cart")
+    func finished(_ outcome: String, _ why: String) -> Fields {
+        ["runId": "r1", "threadId": task.thread, "outcome": outcome, "command": "vitest related cart.ts", "ms": 900, "scopeUsed": "affected", "why": why]
+    }
+    trial.world.helper.on("checks.run") { helper, id, _ in helper.reply(id, ["runId": "r1"]) }
+    try await sessions.run(["type": "test", "threadId": task.id, "scope": "affected"])
+    // The helper dies in the run, and the next one says how it ended.
+    trial.world.helper.crash()
+    try await sessions.until { $0.thread(task.id)?.tests?.state == .stopped }
+    try await eventually { trial.world.spawned.count == 2 && trial.world.helper.calls("thread.list").count == 1 }
+    trial.world.helper.event("checks.finished", finished("stopped", "Code stopped while the tests ran."))
+    try await sessions.until { $0.thread(task.id)?.tests?.why == "Code stopped while the tests ran." }
+    trial.world.helper.event("checks.finished", finished("passed", "Again."))
+    trial.world.helper.event("turn.child", ["threadId": "c", "parentThreadId": task.thread, "title": "After it", "status": "running"])
+    try await sessions.until { $0.threads.contains { $0.title == "After it" } }
+    let tests = await sessions.snapshot.thread(task.id)?.tests
+    #expect(tests?.state == .stopped && tests?.why == "Code stopped while the tests ran." && tests?.scopeUsed == .affected)
+    #expect(await sessions.close())
+}
+
+@Test func onlyHisWordEndsASignOutThatGitHubNeverConfirmed() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    _ = try await trial.ready(sessions)
+    await #expect(throws: CodeError.stale) { try await sessions.run(["type": "gitHubRemoved"]) }
+    #expect(trial.github.removals == 0, "a connection that works would be signed out by it")
+    trial.github.sink.yield(.account(GitHubAccount(state: .signedOut, detail: "Remove Remy in GitHub’s settings.", unconfirmed: true)))
+    try await sessions.until { $0.github.unconfirmed == true }
+    let page = try #require(try JSONSerialization.jsonObject(with: await sessions.snapshot.payload(since: nil)) as? Fields)
+    #expect((page["github"] as? Fields)?["unconfirmed"] as? Bool == true)
+    #expect(trial.github.removals == 0)
+    try await sessions.run(["type": "gitHubRemoved"])
+    #expect(trial.github.removals == 1)
+    #expect(await sessions.snapshot.github == GitHubAccount(state: .signedOut))
     #expect(await sessions.close())
 }
 

@@ -354,7 +354,6 @@ public actor HarnessSessions: CodeServing {
         listing = false
         early.removeAll()
         earlyChecks.removeAll()
-        checks.removeAll()
         handed.removeAll()
         for i in snapshot.threads.indices {
             snapshot.threads[i].terminals = nil

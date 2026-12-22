@@ -332,8 +332,8 @@ extension CodeHelper {
         (try await ask("pr.watch", ["threadId": .string(thread), "autoFix": .bool(autoFix)]) as Watching).watching
     }
 
-    func merge(thread: String, method: String?, expectedHead: String, commandId: String) async throws -> Merged {
-        try await ask("pr.merge", ["threadId": .string(thread), "method": JSON(method), "expectedHead": .string(expectedHead),
-                                   "commandId": .string(commandId)], limit: Self.long)
+    func merge(thread: String, number: Int, base: String, expectedHead: String, method: String?, commandId: String) async throws -> Merged {
+        try await ask("pr.merge", ["threadId": .string(thread), "number": .number(Double(number)), "base": .string(base),
+                                   "expectedHead": .string(expectedHead), "method": JSON(method), "commandId": .string(commandId)], limit: Self.long)
     }
 }
