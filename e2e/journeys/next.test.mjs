@@ -72,9 +72,27 @@ test("an email he answered in Mail is no longer waiting on him", async () => {
   const me = await person(rig)
   try {
     await me.sees("Design review", 20_000)
-    await me.go("Inbox")
+    await me.page.getByRole("button", { name: "Open Inbox" }).click()
     await me.page.getByRole("button", { name: /^Jordan Lee: Dinner/ }).first().waitFor()
     await me.page.getByRole("button", { name: /^Dana Wu: Contract redlines/ }).first().waitFor({ state: "detached", timeout: 15_000 })
+  } finally { await me.close() }
+})
+
+test("Mail has Inbox's place in the sidebar, and he reads and answers an email there", async () => {
+  const me = await person(rig)
+  try {
+    await me.sees("Design review", 20_000)
+    assert.equal(await me.page.getByRole("navigation").getByText("Inbox", { exact: true }).count(), 0)
+    await me.go("Mail")
+    const row = me.page.getByRole("region", { name: "Conversations" }).getByRole("button", { name: /Dinner Saturday\?/ }).first()
+    await row.click()
+    await me.sees(/They need a number by tonight/)
+    await me.page.getByRole("button", { name: "Reply", exact: true }).first().click()
+    await me.page.getByRole("textbox", { name: "Message" }).fill("Yes, two of us.")
+    await me.page.getByRole("button", { name: /^Send/ }).first().click()
+    assert.ok(await went("Yes, two of us.", 30_000))
+    assert.equal(rig.services.outbox.filter(({ body }) => body === "Yes, two of us.").length, 1)
+    assert.deepEqual(me.errors, [])
   } finally { await me.close() }
 })
 

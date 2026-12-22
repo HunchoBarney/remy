@@ -68,8 +68,8 @@ export function evidence(row: MailRow, now: number): { text: string; soon: boole
 export const FOLDERS = [["INBOX", "Inbox"], ["STARRED", "Starred"], ["SENT", "Sent"], ["DRAFT", "Drafts"], ["", "All mail"], ["SPAM", "Spam"], ["TRASH", "Trash"]] as const
 export const SORTED = { reply: "Needs reply", matters: "Important", people: "People", plans: "Plans", bills: "Bills", updates: "Updates", promotions: "Promotions" } as const
 
-/** Mailboxes are told apart by a colour that follows them from the sidebar to every row. */
-const colors = ["#507EEC", "#F4B242", "#60DAAE", "#B284FF", "#F784AA", "#4CCCE0"]
+/** Mailboxes are told apart by a colour that follows them from the sidebar to every row. Blue is left out: it means unread. */
+const colors = ["#B284FF", "#F4B242", "#60DAAE", "#F784AA", "#4CCCE0"]
 export const mailboxColor = (accounts: MailAccount[] | null, key: string) => colors[Math.max(0, (accounts ?? []).findIndex((account) => account.key === key)) % colors.length]
 export const labelColor = (name: string) => colors[[...name.split("/")[0]].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 5) % colors.length]
 export const leaf = (name: string) => name.split("/").at(-1)!
