@@ -52,6 +52,8 @@ const VERBS = new Set(("find look search book reserve order buy get grab open ch
   + "add create set start research compare fill plan schedule read show tell help do clean sort organize organise tidy update "
   + "fix review summarize summarise watch track keep pick choose get see figure work handle take sign apply pay cancel move copy "
   + "download upload email text message call price shop browse").split(" "));
+/** Verbs that also name the work they start: "stop the research" is the run asked to research something. */
+const WORK = new Set(["research", "search", "review"]);
 const BREAK = new Set("at on in for to from by with near before after under over about tonight today tomorrow and or but while when then than so".split(" "));
 
 const tokens = (text: string) => text.toLowerCase().replace(/[’']/g, "'").split(/[^\p{L}\p{N}']+/u).filter(Boolean);
@@ -905,7 +907,10 @@ function namedStop(phrase: string, runs: Addressable[], answering: boolean, card
       return live.length === 1 ? { kind: "stop", runs: [live[0].id] } : { kind: "clarify" };
     }
     const named = exact.length === 1 && !(answering && VERBS.has(label)) ? [exact[0].id] : addressed(phrase, runs);
-    return named.length ? { kind: "stop", runs: named } : undefined;
+    if (named.length || answering) return named.length ? { kind: "stop", runs: named } : undefined;
+    const [kind, ...more] = words(targets).filter((word) => !ADDRESS_FILLER.has(word));
+    const working = more.length || !WORK.has(kind) ? [] : runs.filter((run) => taskWords(run, true).find((word) => !FILLER.has(word)) === kind);
+    return !working.length ? undefined : working.length === 1 ? { kind: "stop", runs: [working[0].id] } : { kind: "clarify" };
   }
   if (!candidates.length) return answering ? undefined : { kind: "clarify" };
   if (!exclusions.length) {

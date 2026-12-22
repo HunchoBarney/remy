@@ -8,7 +8,7 @@ final class AppBridgeTests: XCTestCase {
         let home = HomeLink(brain: BrainLink())
         var typed: [String] = []
         var changed: [SettingsSnapshot.Key] = []
-        home.ask = { _, text, _ in typed.append(text) }
+        home.ask = { _, text, _, _ in typed.append(text) }
         home.setNative = { key, _ in changed.append(key) }
         home.setWake = { _ in XCTFail("wake") }
         home.setEyes = { _ in XCTFail("camera") }
