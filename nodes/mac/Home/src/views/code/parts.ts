@@ -70,6 +70,14 @@ class Actions extends Store {
       this.changed()
     }
   }
+  private reads = new Map<string, string>()
+  /** Reads what goes with `about`. A read already under way for something older can't answer it, so this one follows. */
+  read = async (key: string, about: string, command: CodeCommand) => {
+    if (this.running.has(key) && this.reads.get(key) === about) return
+    this.reads.set(key, about)
+    if (this.running.has(key)) await this.settled(key)
+    if (this.reads.get(key) === about) await this.run(key, command)
+  }
 }
 
 /** Unsent text by draft, kept for this Home while Code is closed. */
@@ -131,7 +139,7 @@ export function useRequest(client: CodeClient, key: string, command: CodeCommand
     const id = `${key} ${about}`
     if (!needed || offline || asked.current === id) return
     asked.current = id
-    void actionsFor(client).run(key, latest.current)
+    void actionsFor(client).read(key, about, latest.current)
   }, [client, key, about, needed, have, offline])
 }
 
@@ -154,6 +162,8 @@ export function useKeepFocus(box: RefObject<HTMLElement | null>, next: string) {
 }
 
 export const isActive = (thread: CodeThread) => ["starting", "running", "waiting", "stopping"].includes(thread.status)
+/** Whether anything still goes on in a task: its agent, its tests or an action such as a commit. */
+export const isWorking = (thread: CodeThread) => isActive(thread) || thread.tests?.state === "running" || Boolean(thread.busy)
 
 /** A task that was stopped or failed keeps what is queued until he writes again or takes it back. */
 export const isHeld = (thread: CodeThread) => ["interrupted", "failed"].includes(thread.status) && Boolean(thread.queue?.length)
