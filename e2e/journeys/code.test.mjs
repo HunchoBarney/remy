@@ -236,7 +236,7 @@ describe("Code, signed in", () => {
     const plain = join(c.rig.dir, "plain")
     mkdirSync(plain)
     await c.choose(plain)
-    assert.match((await c.me.page.getByRole("alert").allInnerTexts()).join(" "), /git/i)
+    assert.match((await c.me.page.getByRole("alert").allInnerTexts()).join(" "), /“plain” isn’t a Git project/)
   })
 
   test("the first message goes out even while Codex is still starting", { todo: "Enter does nothing until Codex is ready, and nothing says so" }, async () => {
@@ -351,17 +351,24 @@ describe("Code, before ChatGPT is connected", () => {
     await connect()
     await c.rig.mac.code.signIn({ deny: true })
     await c.until("Connect ChatGPT coming back", () => c.me.page.getByRole("button", { name: "Connect ChatGPT" }).isEnabled(), 4_000)
+    const declined = c.rig.opened.at(-1)
+    await connect()
+    assert.notEqual(c.rig.opened.at(-1), declined, "a new page, since the declined one is over")
+    assert.doesNotMatch(await c.text(), /unavailable/i)
   })
 
   test("a sign-in page he closed can be opened again", async () => {
     await connect()
+    const closed = c.rig.opened.at(-1)
     await connect()
+    assert.equal(c.rig.opened.at(-1), closed, "the same page, since it still waits for him")
   })
 
   test("connecting ChatGPT is noticed without a refresh, and what he typed can be sent", async () => {
     await c.until("Connect ChatGPT being offered", () => c.me.page.getByRole("button", { name: "Connect ChatGPT" }).isEnabled())
     await connect()
     page = await c.rig.mac.code.signIn()
+    assert.equal(page.status, 200)
     assert.match(page.title, /signed in/)
     await c.until("Code noticing", async () => !/Signed out/.test(await c.text()))
     await c.me.page.keyboard.press("Escape")
