@@ -3892,7 +3892,7 @@ export class Home extends DurableObject<Env> {
             },
           });
           const changed = this.bots.snapshot().revision;
-          if (op !== "visit" && changed !== revision) this.botsChanged(home, changed, ws);
+          if (changed !== revision) this.botsChanged(home, changed, ws);
           if (op === "save" || op === "pause" || op === "approve" || op === "stop") await this.schedule();
         }
         const snapshot = this.bots.snapshot(node);
