@@ -2,12 +2,13 @@ import { ComposioError, connectionKey } from "./apps.ts";
 import type { Sql } from "./memory.ts";
 import { type Extract, Promises, SAID } from "./promises.ts";
 import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailLabels, mailHint, marketingAddress } from "./gmail-metadata.ts";
-import { gmailMailKind } from "./mail-kind.ts";
+import { gmailMailKind, type MailKind } from "./mail-kind.ts";
 import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
 import { humanMailSender, type IncomingMail, mailBody, type MailProvider, type MailSource, mailThreadCloser, ownMail } from "./mail-source.ts";
 import { contactWork, type ContactWork } from "./contacts.ts";
 import { recentItem } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
+import { MailFactsStore, WholeMail } from "./mail-facts.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
 
@@ -48,9 +49,6 @@ export interface FeedItem {
   snippet?: string;
   at: number;
   due_at?: number;
-  /** For an invite, when it ends. An all-day one keeps its dates at midnight UTC. */
-  end_at?: number;
-  all_day?: boolean;
   url?: string;
   /** One factual line on why it's here, from the rule that found it. */
   why?: string;
@@ -120,6 +118,10 @@ const WAITING_QUERY = "newer_than:14d {in:sent category:primary (category:update
 const GMAIL_UNREAD = "in:inbox is:unread newer_than:3d -from:me";
 const GMAIL_REPLY_MAX = 20;
 const GMAIL_HEADER_AGE = 3 * DAY;
+/** Mail whose dates and amounts sit past Gmail's preview, soonest useful first; this many are read whole after a scan. */
+const DETAILED: Partial<Record<MailKind, number>> = { travel: 0, event: 0, appointment: 0, invite: 0, bill: 1, renewal: 1 };
+const WHOLE_PER_SCAN = 40;
+const WHOLE_MS = 10_000;
 export const HOME_MAIL_REFRESH_MS = 30 * 60 * 1000;
 const feedKey = (app: string, key?: string) => `items:${app}${app === "gmail" ? ":v3" : ""}${key ? ":" + key : ""}`;
 const mailScanKey = (key: string) => `gmail:home-scan:v1:${key}`;
@@ -646,8 +648,6 @@ export const SOURCES: Record<string, {
           id: `googlecalendar:${event.id}`, app: "googlecalendar", kind: "invite",
           from: event.organizer ? sender({ name: String(event.organizer.displayName || event.organizer.email), handle: event.organizer.email }) : undefined,
           title: line(event.summary, 200) ?? "(no title)", at: time(event.created, now), due_at: time(event.start?.dateTime ?? event.start?.date, now),
-          ...(Number.isFinite(time(event.end?.dateTime ?? event.end?.date, NaN)) ? { end_at: time(event.end?.dateTime ?? event.end?.date, NaN) } : {}),
-          ...(event.start?.date && !event.start?.dateTime ? { all_day: true } : {}),
           url: event.htmlLink, ref: { event: String(event.id), calendar: "primary" }, ...(clash ? { clash: line(clash.summary, 80) ?? "(no title)" } : {}),
         };
       });
@@ -673,10 +673,14 @@ export class Feed {
     sql.exec("CREATE TABLE IF NOT EXISTS feed_drafts (item TEXT PRIMARY KEY, at INTEGER NOT NULL, draft TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS feed_unsure (item TEXT PRIMARY KEY, at INTEGER NOT NULL, text TEXT NOT NULL)");
     this.promises = new Promises(sql, now);
+    this.facts = new MailFactsStore(sql, this.whole, now);
   }
 
   /** His promises, found in what he sent (src/promises.ts). */
   private readonly promises: Promises;
+  readonly whole = new WholeMail();
+  /** What the emails read whole say, past Gmail's preview. */
+  private readonly facts: MailFactsStore;
 
   /** Reads still running, so a refresh joins one instead of paying for another. */
   private readonly reading = new Map<string, Promise<AppRead>>();
@@ -731,6 +735,7 @@ export class Feed {
     this.sql.exec("DELETE FROM feed_drafts WHERE substr(item, 1, ?) = ?", prefix.length, prefix);
     this.sql.exec("DELETE FROM feed_promises WHERE substr(message, 1, ?) = ?", prefix.length, prefix);
     this.sql.exec("DELETE FROM feed_hidden WHERE substr(id, 1, ?) = ?", prefix.length, prefix);
+    this.facts.remove(prefix);
   }
   /**
    * The feed across `apps` (the connected ones), newest first, within FEED_WAIT_MS unless `patient`; apps still reading or incomplete are in `partial`.
@@ -837,7 +842,7 @@ export class Feed {
   }
 
   /** Has the next read of a mailbox start over, once any read running now is done; the last one still shows until then. */
-  async moved(app: MailProvider | "googlecalendar", key: string): Promise<void> {
+  async mailMoved(app: MailProvider, key: string): Promise<void> {
     const name = feedKey(app, key);
     await this.reading.get(name);
     this.sql.exec("UPDATE feed_cache SET at = at - ? WHERE key = ?", FEED_CACHE_MS, name);
@@ -941,7 +946,10 @@ export class Feed {
         .filter((item) => (!legacy || (item.at >= this.now() - GMAIL_HEADER_AGE && item.at > (expanded?.value.mailSent?.[item.thread] ?? 0)
           && (app === "gmail" || (item.canReply && item.labels?.includes("UNREAD")) || mailHint(item.subject))))
           && !muted.has(`${app}:${item.from.id ?? ""}`) && !this.hidden(item.id))
-        .map((item) => ({ ...item, account })) : [];
+        .map((item) => {
+          const facts = item.body ? undefined : this.facts.get(item.id);
+          return { ...item, ...(facts ? { facts } : {}), account };
+        }) : [];
     });
   }
 
@@ -978,6 +986,17 @@ export class Feed {
       answered: new Set(scans.flatMap(({ scan }) => Object.keys(scan?.value.mailAnswered ?? {}))),
       read: scans.reduce((sum, { scan }) => sum + (scan?.value.scanned ?? 0), 0),
     };
+  }
+
+  /** Reads the facts out of scanned emails whose dates and amounts sit past Gmail's preview. The text itself isn't kept. Returns when to come back for the rest, if there are any. */
+  async readFacts(sources: readonly MailSource[], timeZone: string, signal?: AbortSignal): Promise<number | undefined> {
+    const left = await Promise.all(sources.map((source) => {
+      const wanted = this.newMail([source]).filter((item) => !item.body && item.kind && item.kind in DETAILED)
+        .sort((a, b) => DETAILED[a.kind!]! - DETAILED[b.kind!]! || b.at - a.at);
+      return this.facts.read(source, wanted, timeZone, WHOLE_PER_SCAN, AbortSignal.any([AbortSignal.timeout(WHOLE_MS), ...(signal ? [signal] : [])]));
+    }));
+    const next = Math.min(...left.flatMap((at) => at ?? []));
+    return Number.isFinite(next) ? next : undefined;
   }
 
   async scanMail(sources: readonly MailSource[], deadline?: AbortSignal, recentOnly = false,
@@ -1159,6 +1178,7 @@ export class Feed {
   disconnect(app: string): void {
     this.retire(app);
     this.invalidate(app);
+    this.facts.remove(`${app}:`);
   }
 
   /** Forgets every cached read, for when an app is connected or disconnected. */
