@@ -39,6 +39,8 @@ main and in batches rather than on each pull request.
 On GitHub, `plan` picks the checks, each runs as its own job, and `checks` passes only if they all did. Require `checks`
 and nothing else.
 
+On main, a newer commit takes the place of one still waiting, whose run then shows as cancelled: it was never tested on its own.
+
 ## Adding or speeding up a check
 
 | Field | Meaning |
