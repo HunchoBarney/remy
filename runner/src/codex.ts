@@ -18,8 +18,7 @@ export interface CodexOptions {
   /** Extra `-c key=value` settings, such as another model provider. */
   config?: string[];
   model?: string;
-  /** The user commands run as, and the one Codex itself does, which owns `home`. Two, so a command can't read the sign-in. */
-  as?: Identity;
+  /** The user Codex itself runs as, which owns `home`. A run's commands have another, so they can't read the sign-in. */
   self?: Identity;
   /** How long Codex may take to start. */
   startMs?: number;
@@ -108,8 +107,8 @@ interface Commands { url: string; token: string; end(): Promise<boolean> }
 
 /**
  * OpenAI's Codex, unmodified and signed in as itself, for a runner that has a container to itself. One app-server holds
- * the sign-in and every conversation, because OpenAI allows a sign-in one process at a time. Commands run elsewhere: each run has its own
- * `codex-exec-server`, in the run's process group and as the user `as`.
+ * the sign-in and every conversation, because OpenAI allows a sign-in one process at a time. Commands run elsewhere:
+ * each run has its own `codex-exec-server`, in the run's process group and as the run's user.
  */
 export class Codex implements Engine {
   private readonly options: CodexOptions;
@@ -118,7 +117,8 @@ export class Codex implements Engine {
   constructor(options: CodexOptions) {
     this.options = options;
     ownHome(options.home, options.self);
-    mkdirSync(options.scratch, { recursive: true, mode: 0o711 });
+    mkdirSync(options.scratch, { recursive: true });
+    chmodSync(options.scratch, 0o711);
   }
 
   async run(run: EngineRun): Promise<{ summary: string }> {
@@ -133,10 +133,11 @@ export class Codex implements Engine {
     const request = (method: string, params: Json) => Promise.race([server.request(method, params), stopped]);
     try {
       run.signal.throwIfAborted();
-      await request("environment/add", { environmentId: run.spec.runId, execServerUrl: commands.url, authBearerToken: commands.token });
-      const common = { cwd: run.cwd, config: noTools((await request("config/read", { cwd: run.cwd })).config), ...(this.options.model && { model: this.options.model }) };
+      await request("environment/add", { environmentId: place(run.spec), execServerUrl: commands.url, authBearerToken: commands.token });
+      const model = run.spec.model ?? this.options.model;
+      const common = { cwd: run.cwd, config: noTools((await request("config/read", { cwd: run.cwd })).config), ...(model && { model }), ...(run.spec.instructions && { developerInstructions: run.spec.instructions }) };
       const thread = run.session === undefined
-        ? await request("thread/start", { ...common, environments: [{ environmentId: run.spec.runId, cwd: run.cwd }] })
+        ? await request("thread/start", { ...common, environments: [{ environmentId: place(run.spec), cwd: run.cwd }] })
         : await request("thread/resume", { ...common, threadId: run.session, excludeTurns: true });
       threadId = thread.thread.id as string;
       run.saveSession(threadId);
@@ -159,8 +160,9 @@ export class Codex implements Engine {
   /** Turns until the work is done: another when the model was out of reach for longer than Codex waits, or for a message that came too late for the last. */
   private async converse(server: AppServer, threadId: string, run: EngineRun): Promise<string> {
     const talk: Talk = { reached: Date.now(), waiting: false, saying: [], unsaid: [], shown: 0 };
-    let text = run.session === undefined ? run.spec.prompt
-      : `The computer running this task restarted. Your files are as you left them. Check what is done, then finish the task:\n\n${run.spec.prompt}`;
+    const asked = [run.spec.prompt, ...run.said].join("\n\n");
+    let text = !run.again ? asked
+      : `The computer running this task restarted. Your files are as you left them. Check what is done, then finish the task:\n\n${asked}`;
     for (let wait = 1_000; ;) {
       let summary: string | undefined;
       try {
@@ -225,8 +227,8 @@ export class Codex implements Engine {
     const say = (text: string) => [{ type: "text", text }];
     try {
       const starting = server.request("turn/start", {
-        threadId, environments: [{ environmentId: spec.runId, cwd: run.cwd }],
-        input: say(text),
+        threadId, environments: [{ environmentId: place(spec), cwd: run.cwd }],
+        input: say(text), ...(spec.effort && { effort: spec.effort }),
         approvalPolicy: "never",
         // The container around the runner is the boundary.
         sandboxPolicy: spec.access === "read" ? { type: "readOnly", networkAccess: false } : { type: "externalSandbox", networkAccess: "enabled" },
@@ -268,7 +270,7 @@ export class Codex implements Engine {
   }
 
   private async commands(run: EngineRun): Promise<Commands> {
-    const { as } = this.options;
+    const { as } = run;
     const token = randomBytes(32).toString("base64url");
     const file = join(this.options.scratch, `${run.spec.runId}.token`);
     rmSync(file, { force: true });
@@ -323,6 +325,9 @@ function outOfReach(info: unknown): boolean {
 function noTools(config: Json): Json {
   return { mcp_servers: Object.fromEntries(Object.keys(config.mcp_servers ?? {}).map((name) => [name, { enabled: false }])) };
 }
+
+/** Codex remembers a conversation's place by this name and waits for one that is gone, so a later run brings the same one back. */
+function place(spec: EngineRun["spec"]): string { return spec.workspace ?? spec.runId; }
 
 function usage(total: Json): Json {
   return { input: total.inputTokens, cached: total.cachedInputTokens, output: total.outputTokens };

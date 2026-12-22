@@ -31,8 +31,11 @@ async function prepareCode({ folder, ...options }, dir) {
   return { folder: folder === undefined ? project : folder, start: (settings) => startCode({ ...options, ...settings }) }
 }
 
+/** What is finished in the Brain but still switched off in brain/wrangler.toml. Nothing here spends or schedules by itself. */
+const NEXT = { CORE: "on", MAIL_VIEW: "on", MAIL_JUDGE: "on" }
+
 /** Remy, whole: the real Brain and jarvis-keys, the real Home page, a stand-in for the Mac around it, and invented accounts. */
-export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, core = process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, talk = false, model: modelOptions, brainVars, keysVars } = {}) {
+export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, next = process.env.REMY_RIG_NEXT === "on", core = next || process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, talk = false, model: modelOptions, brainVars, keysVars } = {}) {
   install()
   mkdirSync(dir, { recursive: true })
   const pages = home ?? (existsSync(join(repo, "e2e/.cache/home/index.html")) && process.env.REMY_RIG_NO_BUILD ? join(repo, "e2e/.cache/home") : buildHome())
@@ -40,7 +43,7 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
   const services = await makeServices({ model, mailbox, file: join(dir, "services.json"), log: (line) => log("net " + line) })
   const cloudPort = await freePort()
   const cloudURL = "http://127.0.0.1:" + cloudPort
-  const cloud = await startCloud({ dir: join(dir, "cloud"), port: cloudPort, outbound: services.outbound, log: (line) => log("worker " + line), brainVars: { BRAIN_URL: cloudURL, ...(core ? { CORE: "on" } : {}), ...brainVars }, keysVars })
+  const cloud = await startCloud({ dir: join(dir, "cloud"), port: cloudPort, outbound: services.outbound, log: (line) => log("worker " + line), brainVars: { BRAIN_URL: cloudURL, ...(core ? { CORE: "on" } : {}), ...(next ? NEXT : {}), ...brainVars }, keysVars })
   const web = createServer(services.browser)
   await new Promise((done) => web.listen(0, "127.0.0.1", done))
   const webURL = "http://127.0.0.1:" + web.address().port
@@ -55,7 +58,7 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
   const { WebSocketServer, WebSocket } = cloud.require("ws")
   const coding = code && await prepareCode(code === true ? {} : code, dir)
   const panel = { folder: coding?.folder, allow: true, asked: [] }
-  const makeMac = (name = "mac", options = {}) => new Mac({ core, dir: join(dir, name), home: pages, brain: cloudURL, keys: cloud.keys, WebSocket, open, panel, code: coding && ((settings) => coding.start({ ...settings, onOpen: open })), local: macPlanner(), talk, log, ...options })
+  const makeMac = (name = "mac", options = {}) => new Mac({ next, dir: join(dir, name), home: pages, brain: cloudURL, keys: cloud.keys, WebSocket, open, panel, code: coding && ((settings) => coding.start({ ...settings, onOpen: open })), local: macPlanner(), talk, log, ...options })
   const invite = async (name = ME.name) => {
     const made = await cloud.admin("/admin/invites", { method: "POST", body: { name } })
     if (made.status !== 201) throw new Error("no invite: " + made.text)
@@ -83,7 +86,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2)
   const value = (name) => { const at = args.indexOf("--" + name); return at < 0 ? undefined : args[at + 1] }
   const code = args.includes("--code") && { signedIn: args.includes("--code-signed-in"), editing: args.includes("--code-editing"), folder: value("folder") }
-  const rig = await startRig({ code, dir: value("dir"), port: Number(value("port") ?? 4870), connected: value("connected")?.split(",") ?? [], core: args.includes("--core"), log: args.includes("--quiet") ? undefined : console.log })
+  const rig = await startRig({ code, dir: value("dir"), port: Number(value("port") ?? 4870), connected: value("connected")?.split(",") ?? [], core: args.includes("--core"), next: args.includes("--next"), log: args.includes("--quiet") ? undefined : console.log })
   if (code) rig.onOpen((url) => url.startsWith("https://auth.openai.com/") && void rig.mac.code.signIn())
   console.log("\nRemy is running: " + rig.url + "\nState: " + rig.dir + (code ? "\nCode's folder panel returns " + rig.panel.folder : "") + "\nPress Control-C to stop.")
   process.on("SIGINT", async () => { await rig.stop(); process.exit() })
