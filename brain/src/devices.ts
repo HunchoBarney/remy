@@ -69,15 +69,17 @@ export interface Device {
 /**
  * The device a hello describes. Today's Mac sends device: "mac", or nothing, and stays a Mac; a node of another kind
  * sends {kind, name}. Undefined for a kind the brain doesn't know. The name is the person's own, cut to 40 characters.
+ * `computer` is what its system calls it, which a runner on the same computer goes by too.
  */
-export function deviceOf(device: unknown): { kind: Kind; name: string } | undefined {
+export function deviceOf(device: unknown): { kind: Kind; name: string; computer?: string } | undefined {
   if (device === undefined || device === null || typeof device === "string") return { kind: "mac", name: KIND.mac.label };
   if (typeof device !== "object") return undefined;
-  const { kind, name } = device as { kind?: unknown; name?: unknown };
+  const { kind, name, computer } = device as { kind?: unknown; name?: unknown; computer?: unknown };
   if (kind !== "mac" && kind !== "windows" && kind !== "tv" && kind !== "ios") return undefined;
   const clean = typeof name === "string" ? name.replace(/[^\p{L}\p{N} '’._()-]/gu, "").replace(/\s+/g, " ").trim().slice(0, 40) : "";
   const taken = (Object.keys(WORDS) as Kind[]).some((other) => other !== kind && WORDS[other].test(clean));
-  return { kind, name: clean && !taken ? clean : KIND[kind].label };
+  const called = typeof computer === "string" ? plain(computer, 60) : "";
+  return { kind, name: clean && !taken ? clean : KIND[kind].label, ...(called && { computer: called }) };
 }
 
 /** The words that name each kind: a device's own name may not hold another kind's, so it can't take that kind's requests. */
