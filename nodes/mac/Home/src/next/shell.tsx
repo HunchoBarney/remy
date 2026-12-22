@@ -8,6 +8,7 @@ import { HomeDither } from "@/components/home-dither"
 import { PlanEvents } from "@/components/plan-sheet"
 import { Button } from "@/components/ui/button"
 import { retryableLazy, ViewBoundary } from "@/components/view-boundary"
+import { useMailCheck } from "@/hooks/use-mail-check"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { useDither } from "@/lib/dither"
 import { cn } from "@/lib/utils"
@@ -124,6 +125,8 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [native, route, stop, toggleSide])
+
+  useMailCheck()
 
   useEffect(() => {
     const onFocus = () => { client.checkConnections(); client.refreshFeed() }
