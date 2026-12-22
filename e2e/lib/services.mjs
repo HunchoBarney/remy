@@ -177,6 +177,23 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
     } }
   }
 
+  /** The same answer as OpenAI streams it: its words over half a second, then the whole response. */
+  function written(response) {
+    const event = (type, rest) => new TextEncoder().encode("event: " + type + "\ndata: " + JSON.stringify({ type, ...rest }) + "\n\n")
+    return new ReadableStream({ async start(out) {
+      for (const item of response.output) {
+        out.enqueue(event("response.output_item.added", { item }))
+        const words = (item.content ?? []).map((part) => part.text).join("").split(/(?<=\s)/)
+        for (let at = 0; at < words.length; at += Math.ceil(words.length / 10)) {
+          out.enqueue(event("response.output_text.delta", { delta: words.slice(at, at + Math.ceil(words.length / 10)).join("") }))
+          await sleep(50)
+        }
+      }
+      out.enqueue(event("response.completed", { response }))
+      out.close()
+    } })
+  }
+
   async function outbound(request, Response) {
     const url = new URL(request.url)
     const text = request.method === "GET" || request.method === "HEAD" ? "" : await request.text()
@@ -196,6 +213,7 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
     else if (url.hostname === "api.met.no") reply = forecast(url)
     else { status = 503; reply = { error: { message: "The rig has no stand-in for " + url.hostname } } }
     log(request.method + " " + target + " " + status + " " + (Date.now() - started) + "ms")
+    if (body?.stream && url.hostname === "api.openai.com" && status === 200) return new Response(written(JSON.parse(persona(JSON.stringify(reply)))), { headers: { "content-type": "text/event-stream" } })
     return new Response(persona(JSON.stringify(reply)), { status, headers: { "content-type": "application/json", date: new Date().toUTCString(), expires: new Date(Date.now() + 1_800_000).toUTCString() } })
   }
 

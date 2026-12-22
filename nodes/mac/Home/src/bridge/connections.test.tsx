@@ -179,6 +179,15 @@ describe("from sign-in to first read", () => {
     expect(client.state.connectingApps.gmail).toBeUndefined()
   })
 
+  it("says a slow sign-in page is still coming, and that the browser opens when it's ready", () => {
+    const { client, list } = harness(<Shell native={false} />)
+    list([])
+    act(() => { client.send({ type: "apps.connect", slug: "gmail" }) })
+    expect(document.body.textContent).toContain("Opening sign-in…")
+    act(() => vi.advanceTimersByTime(20_000))
+    expect(document.body.textContent).toContain("Still opening sign-in. Your browser opens when it's ready.")
+  })
+
   it("keeps the open catalog in sync even when the catalog page is older", () => {
     const { client, last, push, list } = harness(<AppBrowser open onOpenChange={() => {}} />)
     list([])

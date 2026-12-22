@@ -7,10 +7,15 @@ import { Button } from "@/components/ui/button"
 import { Section } from "@/components/cards"
 import "@/index.css"
 import "../home.css"
-import { CodeWorkspace } from "./workspace"
-import { createCodeFixture, scenarios } from "./fixture"
+import { CodeView } from "../code"
+import { createCodeFixture, scenarios as today } from "./fixture"
+import { createHarnessFixture, harnessScenarios, type HarnessScenario } from "./harness-fixture"
 import { CodeHome, CodeWork } from "../code-home"
 import { UseInCode } from "../code-chat"
+
+const scenarios = [...today, ...harnessScenarios]
+const createFixture = (scenario: typeof scenarios[number]) => (harnessScenarios as readonly string[]).includes(scenario)
+  ? createHarnessFixture(scenario as HarnessScenario) : createCodeFixture(scenario as typeof today[number])
 
 function Gallery() {
   const query = new URLSearchParams(location.search)
@@ -21,7 +26,7 @@ function Gallery() {
   const [view, setView] = useState("Code")
   const [claudeFlag, setClaudeFlag] = useState(query.get("claude") !== "off")
   const client = useMemo(() => {
-    const fixture = createCodeFixture(scenario)
+    const fixture = createFixture(scenario)
     return {
       ...fixture,
       openInClaude: claudeFlag,
@@ -56,7 +61,7 @@ function Gallery() {
           <label className="flex items-center gap-1"><input type="checkbox" checked={reduced} onChange={() => setReduced(!reduced)} /> Reduce Motion</label>
         </header>
         <div className="min-h-0 flex-1">
-          {view === "Code" ? <CodeWorkspace key={`${scenario}:${reset}:${claudeFlag}`} client={client} /> :
+          {view === "Code" ? <CodeView key={`${scenario}:${reset}:${claudeFlag}`} client={client} /> :
             <div className={`mx-auto h-full ${view === "Home" ? "max-w-2xl" : "max-w-md"} space-y-4 overflow-y-auto p-6`}>
               <h2 className="text-display font-semibold">{view} · Code</h2>
               {view === "Home" && <div data-home className="!block !h-auto"><div className="day-work !px-3 !pb-0"><div className="day-decisions">
