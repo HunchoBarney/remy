@@ -12,7 +12,7 @@ import { Bar } from "./bar"
 import { Issues } from "./code/issues"
 import { Devices } from "./device"
 import { People } from "./person"
-import { Route } from "./route"
+import { addDevice, Route } from "./route"
 import { Settings } from "./settings"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -39,6 +39,17 @@ it("finds what someone needs by the address they wrote from, whatever he calls t
   await act(async () => client.contacts.set({ status: "ready", mac: [{ id: "m", name: "O'Mum", organization: "", emails: ["Linda@example.com"], phones: [] }] }))
   expect(el.querySelector("h2")?.textContent).toBe("O'Mum")
   expect(part("Needs you")).toContain("Dinner on Sunday?")
+})
+
+it("opens Add a device from another screen, and goes back to the list", async () => {
+  const route = new Route(addDevice)
+  const { el } = await open(() => <Devices route={route} />, { type: "features", types: ["devices.link"] }, { type: "devices", devices: [{ id: "mac", kind: "mac", name: "Mac", online: true, this: true }] })
+  await act(async () => route.go(addDevice))
+  const add = [...el.querySelectorAll("button")].find((b) => b.textContent!.includes("Add a device"))!
+  expect(add.disabled).toBe(true)
+  await act(async () => el.querySelector<HTMLElement>("nav button")!.click())
+  expect(route.read()).toEqual({ area: "devices" })
+  expect(add.disabled).toBe(false)
 })
 
 it("lists under a computer only the projects and work that are on it", async () => {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { after, before, test } from "node:test"
 import { person } from "../lib/person.mjs"
-import { Runner } from "../lib/runner.mjs"
+import { addPc, Runner } from "../lib/runner.mjs"
 import { startRig } from "../rig.mjs"
 
 let rig, me, runner
@@ -22,7 +22,7 @@ const get = (query) => rig.mac.ask({ type: "core.get", query })
 const change = (command, key = randomUUID()) => rig.mac.ask({ type: "core.change", key, command })
 const thread = async (id) => { const { changes, events } = await get({ op: "read", kind: "thread", id }); return { ...changes.find((one) => one.kind === "thread").object, said: events.flatMap(({ body }) => body.type === "message" ? [body.from + ": " + body.text] : []) } }
 
-before(async () => { rig = await startRig({ core: true, connected: ["linear"] }); await codes(); me = await person(rig) })
+before(async () => { rig = await startRig({ core: true, connected: ["linear"], brainVars: { RUNNERS: "on" } }); await codes(); me = await person(rig) })
 after(async () => { await me?.close(); await rig?.stop() })
 
 test("a Linear issue starts coding work with the issue in it, and starting it twice makes no second issue", async () => {
@@ -45,6 +45,37 @@ test("Chat knows about his coding tasks", async () => {
   await me.go("Chat")
   const { text } = await me.ask("Is my coding work done?")
   assert.match(text, /Webhook retry fires twice when Stripe is slow: done/)
+})
+
+test("a coding task starts on the computer that has the project, or on the one he picks, with the repository he added", async () => {
+  const pc = await addPc(rig, "Studio PC")
+  const main = me.page.getByRole("main"), box = main.getByRole("textbox").first(), option = (name) => me.page.getByRole("option", { name })
+  const computer = (name) => main.getByRole("button", { name: "Runs on " + name, exact: true })
+  const send = async (text) => { await box.fill(text); await me.page.keyboard.press("Enter") }
+  const got = (who, text) => until("it never reached " + who.name, () => who.started.find((one) => one.text === text))
+
+  await me.go("Code")
+  await main.getByRole("button", { name: "Add a repository" }).click()
+  await main.getByRole("textbox", { name: "Repository" }).fill("https://github.com/acme/notes-api")
+  await me.page.keyboard.press("Enter")
+  await main.getByText("acme/notes-api", { exact: true }).waitFor()
+
+  await send("Add a test for empty notes")
+  await got(runner, "Add a test for empty notes")
+
+  await me.go("Code")
+  await computer("MacBook Pro").click()
+  await option("Studio PC").click()
+  await computer("Studio PC").waitFor()
+  await send("Rename the seed job")
+  assert.deepEqual((await got(pc, "Rename the seed job")).project.repos.map(({ repo }) => repo), ["acme/notes-api"])
+  assert.deepEqual([runner.started.length, pc.started.length], [2, 1])
+
+  pc.close()
+  await me.go("Code")
+  await computer("MacBook Pro").click()
+  await option("Studio PC").getByText("Offline").waitFor()
+  await me.page.keyboard.press("Escape")
 })
 
 test("a task he began on the Mac keeps its name and conversation after quitting, even one begun with no connection", async () => {

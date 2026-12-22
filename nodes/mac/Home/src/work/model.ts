@@ -19,6 +19,8 @@ export interface Agent {
   /** When it starts by itself. */
   schedule?: Schedule
   runner?: string
+  /** The computer `runner` names. */
+  runner_id?: string
   paused?: boolean
   /** Which of its runs wait for his yes before they start. */
   asks?: "always" | "scheduled"
@@ -114,7 +116,8 @@ export interface Issue {
   /** `name` is what another app called whoever wrote it. */
   comments?: { id: string; by?: string; name?: string; at: number; text: string }[]
 }
-export interface Project { id: string; name: string; key: string; repo?: string; path?: string; branch: string; /** Where it is on each computer that has it. */ folders?: { runner: string; name: string }[] }
+export interface Repo { repo: string; /** Its main branch, when it isn't "main". */ branch?: string }
+export interface Project { id: string; name: string; key: string; /** The first of `repos`, where a task starts. */ repo?: string; repos: Repo[]; path?: string; /** Where a task's branch starts, in that first one. */ branch: string; /** Where it is on each computer that has it. */ folders?: { runner: string; name: string }[] }
 /** A computer that only does coding work. His own devices aren't among these. */
 export interface Computer {
   id: string
@@ -129,6 +132,8 @@ export interface Computer {
   seen_at?: number
   added_at: number
 }
+/** A computer that can code, his own Mac and PC included. */
+export interface Coder { id: string; name: string; kind: "mac" | "pc" | "cloud"; online: boolean }
 /** What he types on a computer to add it, until `until`. */
 export interface Invite { code: string; command: string; until: number }
 export interface Connection {
@@ -154,6 +159,8 @@ export interface Work {
   connections: Connection[]
   did: Did[]
   computers: Computer[]
+  /** Every computer that can code, the newest first. */
+  coders: Coder[]
   /** Whether he can add and remove computers here: `soon` until the list is current. Left out where the brain doesn't offer it. */
   adds?: "soon" | "now"
   /** The last code, until a computer used it. */
@@ -164,15 +171,25 @@ export interface Work {
   /** Nothing has arrived yet, so empty lists say nothing. */
   loading?: boolean
 }
-export const emptyWork: Work = { agents: [], threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [] }
+export const emptyWork: Work = { agents: [], threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [] }
 
 export type IssuePatch = Partial<Pick<Issue, "title" | "body" | "state" | "priority" | "labels" | "assignee" | "project" | "due" | "parent">>
+/** GitHub's names ignore case, and one already there keeps its place and its settings. */
+export const withRepo = <R extends { repo: string }>(repos: R[], repo: string, remove = false): (R | { repo: string })[] => {
+  const same = (r: R) => r.repo.toLowerCase() === repo.toLowerCase()
+  return remove ? repos.filter((r) => !same(r)) : repos.some(same) ? repos : [...repos, { repo }]
+}
+/** A project once a repository was added to it or removed. */
+export const editRepo = (p: Project, repo: string, remove?: boolean): Project => {
+  const repos: Repo[] = withRepo(p.repos, repo, remove)
+  return { ...p, repos, repo: repos[0]?.repo, branch: repos[0]?.branch ?? "main" }
+}
 export type NewAgent = Omit<Agent, "id"> & { connections: Record<string, Access> }
 /** What was on screen when he asked, so "this" means something. */
 export interface About { kind: "mail" | "thread" | "issue" | "agent" | "event" | "area"; id: string; label: string; account?: string }
 export type Command =
   /** The same `key` again is the same press, so trying again never does it twice. */
-  | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; about?: About; key?: string }
+  | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; /** The computer to code on. */ runner?: string; /** The repository he was shown, so it never starts in another. */ repo?: string; about?: About; key?: string }
   | { type: "thread.say"; thread: string; text: string; key?: string }
   | { type: "stop"; thread?: string }
   | { type: "request.answer"; request: string; yes: boolean }
@@ -183,6 +200,8 @@ export type Command =
   | { type: "agent.create"; agent: NewAgent }
   | { type: "agent.update"; agent: string; patch: Partial<Omit<Agent, "id">> }
   | { type: "connection.allow"; connection: string; agent: string; access?: Access }
+  /** Adds a repository to a project as owner/name, or removes it. */
+  | { type: "project.repo"; project: string; repo: string; remove?: boolean }
   | { type: "did.undo"; did: string }
   | { type: "computer.remove"; computer: string }
 /** What a command came back with. `unconfirmed` names anything Stop couldn't confirm. */

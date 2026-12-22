@@ -1,15 +1,19 @@
 import { randomUUID } from "node:crypto"
+import { once } from "node:events"
+import { bearer, join } from "../../runner/src/sign-in.ts"
 
 /** The coding helper's end of `runner.v1` (docs/core-protocol.md). It keeps what it must save: the runs, and each report until the Brain has it. */
 export class Runner {
   runs = new Map()
   started = []
   seen = new Set()
+  name = "MacBook Pro"
+  folders = [{ folder: "f1", name: "notes-api" }]
 
   constructor(mac) { this.write = (message) => mac.write(message) }
 
   hello() {
-    this.write({ type: "runner.hello", name: "MacBook Pro", engines: ["codex"], parallel: 2, folders: [{ folder: "f1", name: "notes-api" }],
+    this.write({ type: "runner.hello", name: this.name, engines: ["codex"], parallel: 2, folders: this.folders,
       runs: [...this.runs].map(([run, { active, begun }]) => ({ run, active, ...(begun ? { begun: begun.thread } : {}) })) })
   }
 
@@ -66,4 +70,18 @@ export class Runner {
     this.write(begun)
     return { run, thread }
   }
+}
+
+/** A PC he adds with a code from Remy, connected on its own and not through the Mac. The rig needs `brainVars: { RUNNERS: "on" }`. */
+export async function addPc(rig, name) {
+  const { code, error } = await rig.mac.ask({ type: "runners.invite" })
+  if (!code) throw new Error("no code for a PC: " + error)
+  const signIn = (await join(rig.cloud.url, code, name, "pc")).runner
+  const { WebSocket } = rig.cloud.require("ws")
+  const socket = new WebSocket(rig.cloud.url.replace(/^http/, "ws") + "/v1/runner", { headers: { authorization: bearer(signIn) } })
+  const pc = Object.assign(new Runner({ write: (message) => socket.send(JSON.stringify(message)) }), { id: signIn.runner, name, folders: [], close: () => socket.close() })
+  socket.on("message", (data) => pc.hear(JSON.parse(data)))
+  await once(socket, "open")
+  pc.hello()
+  return pc
 }
