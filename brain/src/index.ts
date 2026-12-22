@@ -344,8 +344,8 @@ const SEND_HINTS = ["message", "send"];
 const sendWork = (tool: string) => tool === "messages_send" || tool === "mail_send" || remoteSendEffect(tool);
 interface MacProposal { identity: StopAction; resolved?: Promise<StopAction | undefined>; retired?: boolean; busy?: "press" | "send" }
 interface ProposalCheck { target: Run | SendApproval; proposal: MacProposal; wait?: Promise<StopAction | undefined> }
-/** `queued`: it waits for a place and has no slot yet. `wake` has it look again. */
-interface Run extends Addressable { queued?: boolean; wake?: () => void; slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approval?: SendApproval; afterSend?: string; checks?: Set<Promise<void>>; interrupted?: InterruptedDraft; proposed?: AppAction; proposing?: MacProposal }
+/** `queued`: it waits for a place and has no slot yet. `wake` has it look again. `waited`: it got its place that way. */
+interface Run extends Addressable { queued?: boolean; waited?: boolean; wake?: () => void; slot: number; turn: Turn; status: Status; dispatched?: number; replaced?: boolean; stopped?: boolean; quiet?: boolean; from?: string; node?: string; alone?: ReturnType<typeof setTimeout>; on: Set<string>; asking?: boolean; archive?: true; approval?: SendApproval; afterSend?: string; checks?: Set<Promise<void>>; interrupted?: InterruptedDraft; proposed?: AppAction; proposing?: MacProposal }
 
 interface SendApproval extends StopAction {
   id: string; node: string; action: AppAction; receipt?: string;
@@ -6704,6 +6704,7 @@ export class Home extends DurableObject<Env> {
       const taken = [...this.working().map(({ slot }) => slot), ...this.bots.slots];
       if (!ahead && taken.length < limit) {
         run.queued = undefined;
+        run.waited = true;
         run.slot = freeSlot(taken, limit) ?? 0;
         break;
       }
@@ -7168,7 +7169,8 @@ export class Home extends DurableObject<Env> {
     const settles = clarification || fresh || confirmId || resuming || approving || approveArchive || tappedMac || chosenRecipient
       || (mine && this.waiting(ws) && (affirmative(text) || startsAnswer(text)));
     const queued = concurrent && !settles && (full || (!carried && others.some((run) => run.queued && !run.turn.abort.signal.aborted)));
-    if (full && !queued) {
+    // The place his question held may have gone to a request that waited, which must not cost him the answer.
+    if (full && !queued && !(settles && working.filter((run) => !run.waited).length + specialists.length < limit)) {
       link.close();
       await this.say(ws, id, text, via, specialists.length ? "All agents are busy. Stop one in Bots to start this." : `You've got ${working.length} agents working: ${listed(working.map(named))}. Stop one and I'll start this.`);
       return undefined;
@@ -7177,7 +7179,7 @@ export class Home extends DurableObject<Env> {
       link.close();
       return void await this.say(ws, id, text, via, "That recipient question is no longer current. I didn't send anything.");
     }
-    if (pendingRecipient?.node === install && this.pendingRecipient === pendingRecipient) this.pendingRecipient = undefined;
+    if (!queued && pendingRecipient?.node === install && this.pendingRecipient === pendingRecipient) this.pendingRecipient = undefined;
     if (queued) mine = false;
     const taken = [...working.map((run) => run.slot), ...specialists];
     tag.slot = queued ? -1 : carried && carried.slot >= 0 && carried.slot < limit && !taken.includes(carried.slot) ? carried.slot : freeSlot(taken, limit) ?? 0;

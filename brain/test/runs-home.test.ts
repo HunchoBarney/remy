@@ -3527,12 +3527,13 @@ test("requests past the tier's limit wait their turn and start in the order he a
   }
 });
 
-test("a request that waited leaves the question on screen alone when it starts", async () => {
+test("a request that waited leaves the question on screen alone when it starts, and its place doesn't block the answer", async () => {
   const { say, settle, sent, runs, models, done, home, ws } = setup({ runs: true, home: "acct_x", node: "n1" }, { RUN_LIMITS: '{"standard":1}' });
-  const state = () => home as unknown as { pendingConfirm?: { id: string } };
+  const state = () => home as unknown as { pendingConfirm?: { id: string }; pendingRecipient?: object };
   try {
     await say("r1", "look for a standing desk on Amazon");
     await settle(() => models.length === 1);
+    const which = state().pendingRecipient = { node: "n1", at: Date.now(), request: "text Alex hello", question: "Which one: Alex Kim or Alex Rivera?", args: { text: "hello" } };
     (home as unknown as { ask(ws: unknown, ask: unknown): void }).ask(ws, { prompt: "Delete Lunch?", app: "Google Calendar", action: { tool: "REMY_DELETE_EVENT", arguments: { id: "e1" } }, receipt: { app: "Google Calendar", text: "Lunch" } });
     const card = state().pendingConfirm!.id;
     await say("r2", "find me flights to Tokyo", "typed");
@@ -3541,7 +3542,13 @@ test("a request that waited leaves the question on screen alone when it starts",
     await settle(() => models.length === 2);
     assert.equal(runs().get("r2")!.slot, 0);
     assert.equal(state().pendingConfirm?.id, card);
+    assert.equal(state().pendingRecipient, which, "he can still say which Alex");
     assert.equal(sent.some(({ type }) => type === "confirm.cleared"), false);
+    await say("no", "no", "typed");
+    await settle(() => sent.some(({ type }) => type === "confirm.cleared"));
+    assert.deepEqual(sent.filter(({ type }) => type === "confirm.cleared").map(({ id, outcome }) => [id, outcome]), [[card, "no"]]);
+    assert.deepEqual(replies(sent).map(({ id }) => id), ["r1"], "he isn't told that every place is taken");
+    assert.deepEqual([state().pendingConfirm, runs().has("r2")], [undefined, true]);
   } finally {
     await done();
   }
