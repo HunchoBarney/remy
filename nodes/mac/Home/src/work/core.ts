@@ -296,6 +296,10 @@ export class CoreSource implements WorkSource {
         await allow().catch((error) => { if (error instanceof Refused && error.code === "conflict" && access() === before) return allow(); throw error })
         return {}
       }
+      case "project.create": {
+        const { made } = await this.change({ op: "project.create", project: { name: command.name } }, command.key)
+        return { id: made }
+      }
       case "project.repo": {
         const entry = () => JSON.stringify(copy.get("project", command.project)?.repos.find((r) => r.repo.toLowerCase() === command.repo.toLowerCase()))
         // What he saw when he asked. One he added a moment ago isn't here yet, and has no settings to lose.
@@ -515,7 +519,11 @@ export class CoreSource implements WorkSource {
       this.changed()
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
       for (const log of this.shown.keys()) void this.load(log)
-      if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 })])
+      if (fresh) await Promise.all([
+        this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }),
+        this.list({ op: "list", kind: "result", limit: 200 }),
+        this.copy.all("project").length && this.list({ op: "list", kind: "run", limit: 200 }),
+      ])
     } catch {
       if (turn === this.starting && this.ready && !this.loaded) this.timers.set("retry", setTimeout(() => void this.begin(), RETRY_MS))
     }

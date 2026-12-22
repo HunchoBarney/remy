@@ -46,15 +46,18 @@ function PullView({ thread, pull }: { thread: Thread; pull: Pull }) {
 }
 
 const tabs: { pane: Pane; label: string }[] = [{ pane: "changes", label: "Changes" }, { pane: "tests", label: "Tests" }, { pane: "terminal", label: "Terminal" }, { pane: "pull", label: "Pull request" }]
-/** The working copy beside the conversation: this Mac's own when the work runs here, or what the computer it runs on last sent. */
+/** This Mac's working copy or what the computer it runs on last sent. */
 export function WorkPane({ thread, here, pane: asked, show, close }: { thread: Thread; here?: Here; pane: Pane; show: (pane: Pane) => void; close: () => void }) {
   const has = (pane: Pane) => Boolean(here) || pane === "changes" || pane === "terminal" || (pane === "pull" && Boolean(thread.pull))
   const pane = has(asked) ? asked : "changes"
   return (
-    <aside aria-label="Workspace" className="mb-3 mr-3 flex min-h-0 flex-col overflow-hidden rounded-card border bg-card/95">
-      <div className="flex h-10 shrink-0 items-center gap-0.5 border-b px-1.5" role="tablist">
+    <aside aria-label="Workspace" className="mx-3 mb-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-card border bg-card/95">
+      <div className="flex items-center gap-2 px-3 pt-2">
+        <h2 className="flex-1 truncate text-body font-semibold">{thread.title}</h2>
+        <Button size="icon-xs" variant="ghost" aria-label="Close workspace" autoFocus onClick={close}><X /></Button>
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center gap-0.5 border-b px-1.5 py-1" role="tablist">
         {tabs.filter((t) => has(t.pane)).map((t) => <button key={t.pane} role="tab" aria-selected={pane === t.pane} onClick={() => show(t.pane)} className="h-7 rounded-md px-2.5 text-small font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-muted aria-selected:text-foreground">{t.label}</button>)}
-        <Button size="icon-xs" variant="ghost" className="ml-auto" aria-label="Close workspace" onClick={close}><X /></Button>
       </div>
       <div className="min-h-0 flex-1 overflow-auto p-3 text-body" role="tabpanel">
         {here ? <ViewBoundary key={pane}><HerePane here={here} pane={pane} /></ViewBoundary> : pane === "pull" ? thread.pull && <PullView thread={thread} pull={thread.pull} /> : <Sent key={thread.id} thread={thread} pane={pane} />}
@@ -68,7 +71,7 @@ function Sent({ thread, pane }: { thread: Thread; pane: Pane }) {
   const { source } = useStore()
   const [space, setSpace] = useState<Workspace | { error: true }>()
   const [again, setAgain] = useState(0)
-  const stamp = thread.added ?? 0
+  const stamp = thread.diff?.revision ?? thread.added
   useEffect(() => {
     let current = true
     source.workspace(thread.id).then((w) => current && setSpace(w), () => current && setSpace({ error: true }))
@@ -76,6 +79,6 @@ function Sent({ thread, pane }: { thread: Thread; pane: Pane }) {
   }, [source, thread.id, pane, stamp, again])
   return !space ? <div className="space-y-2"><Skeleton className="h-4 w-40" /><Skeleton className="h-24" /></div>
     : "error" in space ? <p className="text-body text-muted-foreground">Couldn’t reach {thread.runner ?? "the computer it runs on"}. <Button size="xs" variant="ghost" onClick={() => { setSpace(undefined); setAgain((n) => n + 1) }}>Retry</Button></p>
-    : pane === "changes" ? (space.patch ? <Suspense fallback={<Skeleton className="h-24" />}><Changes patch={space.patch} /></Suspense> : <p className="text-body text-muted-foreground">No changes yet</p>)
+    : pane === "changes" ? (space.patch ? <Suspense fallback={<Skeleton className="h-24" />}><Changes patch={space.patch} /></Suspense> : <p className="text-body text-muted-foreground">{thread.diff && !thread.diff.full ? "Patch unavailable" : "No changes yet"}</p>)
     : space.terminal ? <pre className="font-mono text-[12px] leading-[18px] whitespace-pre-wrap wrap-anywhere">{space.terminal}</pre> : <p className="text-body text-muted-foreground">Nothing has run yet</p>
 }

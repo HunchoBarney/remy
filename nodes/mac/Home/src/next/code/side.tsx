@@ -23,7 +23,7 @@ export function CodeSide({ route }: { route: Route }) {
   const pulls = threads.filter((t) => t.pull?.state === "open" || t.pull?.state === "draft")
   const shown = project ? [project] : work.projects.filter((p) => threads.some((t) => t.project === p.id))
   return (
-    <Side label="Code">
+    <Side label="Create">
       <div className="mb-2 flex items-center gap-1">
         <Pick label="Project" value={project?.id ?? ""} onPick={projectChoice.set} choices={[{ value: "", label: "All projects", icon: <Layers className="size-4" /> }, ...work.projects.map((p) => ({ value: p.id, label: p.name, icon: <Folder className="size-4" />, hint: work.threads.filter((t) => t.project === p.id && live(t.state)).length ? "Working" : undefined }))]}>
           <button className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">

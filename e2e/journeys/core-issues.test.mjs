@@ -35,7 +35,7 @@ test("he writes an issue, hands it over and gets it back ready to look at", asyn
     await row(title).waitFor()
     await page.keyboard.press("Escape")
   }
-  await me.go("Code")
+  await me.go("Create")
   await page.getByRole("button", { name: "Issues" }).first().click()
   await make("Empty titles brake the export")
 

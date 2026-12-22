@@ -86,15 +86,15 @@ function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
       { id: "pixel", name: "Pixel", face: 5, kind: "code", role: "Looks after the website", project: "site", schedule: every(18 * 60, weekdays), runner: "MacBook Pro", paused: true, instructions: "Keep remy-site fast and its links working. Open small pull requests." },
     ],
     threads: [
-      { id: "ship", title: "Get reconnecting solid before Friday", agent: "remy", at: at(2 * MIN), state: "running", step: "Waiting on Patch and two others", started_at: at(26 * MIN), project: "remy", issue: "i214" },
-      { id: "reconnect", title: "Reconnect at once when the network returns", agent: "patch", at: at(MIN), state: "running", step: "Running 19 link tests", started_at: at(18 * MIN), parent: "ship", project: "remy", branch: "rem-214/reconnect", issue: "i214", added: 17, removed: 2, runner: "MacBook Pro", runner_id: "dev_mac",
+      { id: "ship", tokens: 3261, title: "Get reconnecting solid before Friday", agent: "remy", at: at(2 * MIN), state: "running", step: "Waiting on Patch and two others", started_at: at(26 * MIN), project: "remy", issue: "i214" },
+      { id: "reconnect", tokens: 18605, title: "Reconnect at once when the network returns", agent: "patch", at: at(MIN), state: "running", step: "Running 19 link tests", started_at: at(18 * MIN), parent: "ship", project: "remy", branch: "rem-214/reconnect", issue: "i214", added: 17, removed: 2, runner: "MacBook Pro", runner_id: "dev_mac",
         pull: { number: 512, title: "Reconnect at once when the network returns", state: "open", url: "https://github.com/HunchoBarney/remy/pull/512", body: "The link waited a fixed 5 seconds after every drop. It now backs off from half a second, and tries straight away when the Mac says the network is back.", checks: [{ name: "brain", state: "pass", detail: "3m 12s" }, { name: "home", state: "pass", detail: "2m 41s" }, { name: "swift", state: "running", detail: "11m so far" }], comments: [{ by: "Capy review", file: "brain/src/link.ts:47", text: "Clear the timer in close() too, or a closed link can reopen itself." }] } },
       { id: "reconnect-ui", title: "Say Connecting, not Offline, while it retries", agent: "patch", at: at(4 * MIN), state: "needs_you", step: "Asks which wording to use", started_at: at(17 * MIN), parent: "ship", project: "remy", branch: "rem-215/connecting-copy", issue: "i215", added: 12, removed: 9, runner: "MacBook Pro", runner_id: "dev_mac" },
-      { id: "reconnect-logs", title: "Find why 3 sockets dropped yesterday", agent: "scout", at: at(9 * MIN), state: "done", step: "Laptop slept; not our bug", started_at: at(17 * MIN), parent: "ship", project: "remy" },
+      { id: "reconnect-logs", tokens: 4268, title: "Find why 3 sockets dropped yesterday", agent: "scout", at: at(9 * MIN), state: "done", step: "Laptop slept; not our bug", started_at: at(17 * MIN), parent: "ship", project: "remy" },
       { id: "kitchen", title: "Kitchen quote from Mike", agent: "juno", at: at(12 * MIN), state: "needs_you", step: "Draft ready to send" },
       { id: "store", title: "Does Best Buy have the 27-inch LG?", agent: "scout", at: at(34 * MIN), state: "running", step: "Checking the Emeryville store", started_at: at(3 * MIN) },
       { id: "chat-dmv", title: "What does the DMV renewal cost?", agent: "remy", at: at(70 * MIN), state: "done" },
-      { id: "folders", title: "Accept worktrees and detached folders", agent: "patch", at: at(5 * HOUR), state: "done", project: "remy", branch: "rem-209/folders", issue: "i209", added: 214, removed: 61, unread: true, pull: { number: 509, title: "Accept worktrees and detached folders", state: "open", body: "Opens any Git folder on this Mac, including linked worktrees and folders with no branch checked out.", checks: [{ name: "swift", state: "pass", detail: "14m" }, { name: "remycode", state: "pass", detail: "6m" }] } },
+      { id: "folders", tokens: 34910, title: "Accept worktrees and detached folders", agent: "patch", at: at(5 * HOUR), state: "done", project: "remy", branch: "rem-209/folders", issue: "i209", added: 214, removed: 61, unread: true, pull: { number: 509, title: "Accept worktrees and detached folders", state: "open", body: "Opens any Git folder on this Mac, including linked worktrees and folders with no branch checked out.", checks: [{ name: "swift", state: "pass", detail: "14m" }, { name: "remycode", state: "pass", detail: "6m" }] } },
       { id: "day", title: "Plan for today", agent: "atlas", at: at(planned), state: "done" },
       { id: "links", title: "Three dead links on the pricing page", agent: "pixel", at: at(DAY), state: "failed", step: "Tests couldn’t start", project: "site", branch: "site-31/links", issue: "s31" },
       { id: "trip", title: "Flights home for New Year", agent: "scout", at: at(2 * DAY), state: "done" },
@@ -298,10 +298,10 @@ export class MockWork implements WorkSource {
         const agent = this.work.agents.find((a) => a.id === command.agent)!
         const project = command.project ?? agent.project
         const issue = this.work.issues.find((i) => i.id === command.issue)
-        const code = Boolean(project) && !command.about
         const at = this.work.projects.find((p) => p.id === project)
+        const code = codes(at, agent) && !command.about
         const runner = this.work.coders.find((c) => c.id === command.runner) ?? coderFor(this.work.coders, at, agent)
-        const why = code && codes(at, agent) && refusal(runner, at)
+        const why = code && refusal(runner, at)
         if (why) throw new Error(why)
         const line = command.text.split("\n")[0].slice(0, 70)
         const title = line.charAt(0).toUpperCase() + line.slice(1)
@@ -331,8 +331,8 @@ export class MockWork implements WorkSource {
         const add = (id: string) => { ids.add(id); this.work.threads.filter((t) => t.parent === id).forEach((t) => add(t.id)) }
         if (command.thread) add(command.thread)
         else this.work.threads.forEach((t) => ids.add(t.id))
-        const stopped = this.work.threads.filter((t) => ids.has(t.id) && (t.state === "running" || t.state === "queued"))
-        this.set({ threads: this.work.threads.map((t) => (stopped.includes(t) ? { ...t, state: "stopped", step: "You stopped it" } : t)) })
+        const stopped = this.work.threads.filter((t) => ids.has(t.id) && live(t.state))
+        this.set({ threads: this.work.threads.map((t) => (stopped.includes(t) ? { ...t, state: "stopped", step: "You stopped it" } : t)), requests: this.work.requests.filter((r) => !stopped.some((t) => t.id === r.thread)) })
         return { unconfirmed: [] }
       }
       case "request.answer": {
@@ -421,6 +421,11 @@ export class MockWork implements WorkSource {
           return { ...c, allowed: command.access ? { ...rest, [command.agent]: command.access } : rest }
         }) })
         return {}
+      case "project.create": {
+        const id = "project-" + command.key
+        if (!this.work.projects.some((p) => p.id === id)) this.set({ projects: [{ id, name: command.name, key: command.name.slice(0, 4).toUpperCase(), repos: [], branch: "main" }, ...this.work.projects] })
+        return { id }
+      }
       case "project.repo":
         this.set({ projects: this.work.projects.map((p) => (p.id === command.project ? editRepo(p, command.repo, command.remove) : p)) })
         return {}

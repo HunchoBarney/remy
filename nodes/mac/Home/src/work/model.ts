@@ -53,6 +53,11 @@ export interface Thread {
   /** What it is doing this second, in a few words. */
   step?: string
   started_at?: number
+  tokens?: number
+  detached?: boolean
+  stopping?: boolean
+  diff?: { revision: number; full: boolean; files?: number }
+  result?: string
   parent?: string
   project?: string
   branch?: string
@@ -216,6 +221,7 @@ export type NewAgent = Omit<Agent, "id"> & { connections: Record<string, Access>
 /** What was on screen when he asked, so "this" means something. */
 export interface About { kind: "mail" | "thread" | "issue" | "agent" | "event" | "area"; id: string; label: string; account?: string }
 export type Command =
+  | { type: "project.create"; name: string; key: string }
   /** The same `key` again is the same press, so trying again never does it twice. */
   | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; /** The computer to code on. */ runner?: string; /** The repository he was shown, so it never starts in another. */ repo?: string; about?: About; key?: string }
   | { type: "thread.say"; thread: string; text: string; key?: string }
