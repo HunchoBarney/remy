@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { World } from "../evals/world.ts";
-import { Feed } from "../src/feed.ts";
+import { Feed, type Kept, SOURCES } from "../src/feed.ts";
 import { memorySql } from "./sqlite.ts";
 
 const NOW = Date.UTC(2026, 10, 25, 18);
@@ -120,4 +120,13 @@ test("Gmail keeps verified replies available and retries a transient metadata fa
   assert.deepEqual(recovered.partial, []);
   assert.deepEqual(recovered.failed, []);
   assert.equal(attempts, 2);
+});
+
+test("whether a reply from Home went is told by the time Gmail gives its copy, in any form it comes in, and by nothing else", async () => {
+  const pressed = 1_790_000_000_150;
+  const item = { ref: { thread: "t1" }, from: { name: "Dana", handle: "dana@example.test" }, at: pressed - 60_000 } as unknown as Kept;
+  const sent = (copy: object) => SOURCES.gmail.sent!(async () => ({ messages: [{ messageId: "s1", labelIds: ["SENT"], to: "dana@example.test", messageText: "Yes", ...copy }] }), item, "Yes", pressed);
+  for (const messageTimestamp of ["1790000000.650", 1_790_000_000, new Date(pressed + 500).toISOString()]) assert.equal((await sent({ messageTimestamp }))?.verified, true, String(messageTimestamp));
+  assert.equal(await sent({ internalDate: String(pressed + 500) }), undefined);
+  assert.equal(await sent({ messageTimestamp: "", internalDate: String(pressed - 20_000), payload: { headers: [{ name: "Date", value: new Date(pressed + 5000).toUTCString() }] } }), undefined);
 });

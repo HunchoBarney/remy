@@ -4,7 +4,7 @@ import { ComposioApps, connectionKey } from "../src/apps.ts";
 import type { MailCompose, MailOut, MailRequest } from "../src/mail-contract.ts";
 import { MailDesk } from "../src/mail-desk.ts";
 import { LATE_MS, MailOutbox } from "../src/mail-outbox.ts";
-import { FRAME_BYTES, jsonBytes } from "../src/mail-read.ts";
+import { FRAME_BYTES, jsonBytes, sentProof } from "../src/mail-read.ts";
 import { FakeComposio, FakeMailbox } from "./fake-gmail.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -167,6 +167,26 @@ test("an email with the same words from before he pressed Send, or to somebody e
       assert.equal((await rest())[0].state, went ? "sent" : "unsure", `${JSON.stringify(kind)} ${name}, ${press}`);
     }
     assert.equal(composio.calls.filter(({ tool }) => /SEND_EMAIL|REPLY|FORWARD/.test(tool)).length, 1, `${JSON.stringify(kind)} ${name}`);
+  }
+});
+
+test("a copy proves a send only when every address Gmail shows is one he sent to, wherever and however it's written", () => {
+  const since = Date.now();
+  const mail = { to: ["dana.o'neil@example.test"], cc: ["sam@example.test"], bcc: ["boss@example.test"] };
+  const header = (name: string, value: string) => ({ name, value });
+  for (const [copy, proves] of [
+    [{}, true],
+    [{ to: "\"'Dana.O'Neil@example.test'\" <Dana.O'Neil@example.test>" }, true],
+    [{ to: ["dana.o'neil@example.test"], cc: ["sam@example.test"] }, true],
+    [{ payload: { headers: [header("To", "dana.o'neil@example.test"), header("CC", "Sam <sam@example.test>"), header("Bcc", "boss@example.test")] } }, true],
+    [{ to: "dana.o'neil@example.test, other@example.test (Other)" }, false],
+    [{ to: "sam@example.test" }, false],
+    [{ payload: { headers: [header("To", "dana.o'neil@example.test"), header("To", "other@example.test")] } }, false],
+    [{ to: "dana.o'neil@example.test", payload: { headers: [] }, headers: [header("Cc", "other@example.test")] }, false],
+  ] as [Record<string, unknown>, boolean][]) {
+    const raw = { messageId: "s1", messageTimestamp: new Date(since + 1000).toISOString(), ...copy };
+    if (proves) assert.equal(sentProof([raw], mail, since), raw, JSON.stringify(copy));
+    else assert.throws(() => sentProof([raw], mail, since), JSON.stringify(copy));
   }
 });
 
