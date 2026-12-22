@@ -110,10 +110,15 @@ function SnoozeOptions({ snooze }: { snooze: (until: number) => void }) {
   )
 }
 
-function Thread({ item, container, open, caret }: { item: FeedItem; caret?: number } & CardProps) {
+function Thread({ item: latest, container, open, caret }: { item: FeedItem; caret?: number } & CardProps) {
   const client = useClient()
   const detail = useDetail()
   const { apps, errors, features, writing, replyEdits, unavailableFeedDetails, stale, mail } = useRemyState()
+  const unavailable = unavailableFeedDetails[latest.id]?.reason
+  /** A refreshed list brings back only the first lines, so what was read stays on screen while it is read again. */
+  const [read, setRead] = useState(latest)
+  if (latest.thread && latest !== read) setRead(latest)
+  const item = latest.thread || !read.thread || unavailable ? latest : { ...latest, thread: read.thread, files: read.files, history: read.history }
   const app = apps.find((a) => a.slug === item.app)
   const needed = mail?.some((row) => row.id === item.id && row.needed)
   const replyable = (item.kind === "reply" && (answerable(item) || !reviewMail(item) || replyEdits[item.id] !== undefined)) || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
@@ -122,13 +127,12 @@ function Thread({ item, container, open, caret }: { item: FeedItem; caret?: numb
   const target = `feed-${item.id}`
   const draftTarget = `draft-${item.id}`
   const detailError = errors[feedDetailTarget(item.id)]
-  const unavailable = unavailableFeedDetails[item.id]?.reason
   const canLoadDetail = stale.feed === undefined && features.includes("feed.detail")
   const sending = writing[target]
   const drafting = replyExpected && writing[draftTarget]
   useEffect(() => {
     if (open && canLoadDetail && !unavailable) client.loadFeedDetail(item.id)
-  }, [client, open, canLoadDetail, unavailable, item.id])
+  }, [client, open, canLoadDetail, unavailable, item.id, Boolean(latest.thread)])
   const act = async (action: "done" | "snooze" | "mute", extra: { until?: number } = {}) => {
     const result = await client.write({ type: "feed.act", item: item.id, action, ...extra }, target, "feed")
     if (result) closeDetail(detail)
