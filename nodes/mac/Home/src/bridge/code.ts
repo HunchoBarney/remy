@@ -39,6 +39,7 @@ export type CodePullRequest = {
   checks: { state: "none" | "pending" | "passing" | "failing"; items: { name: string; state: string; url?: string | null }[] }
   review: "none" | "approved" | "changesRequested" | "pending"
   unresolved: number
+  updatedAt?: string
 }
 export type CodeComment = { id: string; author: string; body: string; path?: string | null; line?: number | null; url: string; resolved: boolean; at: string }
 export type CodeTests = {
