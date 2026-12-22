@@ -344,6 +344,7 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
   useMailFallback()
   const { apps, confirms, loaded, connection, errors, writing, replyEdits, paused, stale, reading } = state
   const { feed, count: inboxCount, needs } = inboxItems(state, judged)
+  const pendingMail = judged && (state.mail ?? []).some((row) => (row.app === "gmail" || row.app === "outlook") && row.matters && row.reply_expected === null && !row.answered && !row.dealt && row.needed === undefined && row.ask === undefined)
   const incomplete = issues(state)
   const checked = apps.length > 0 && accountRows(state).every(row => row.healthy)
   const byApp = new Map(apps.map((a) => [a.slug, a]))
@@ -428,7 +429,7 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
         <Approvals />
         {bare ? null : empty && (connection === "offline" || (paused && !(loaded.feed && loaded.apps))) ? (
           <Empty>{emptyReason({ apps, connection, paused })}</Empty>
-        ) : !loaded.feed || checkingApps || (empty && (reading.length > 0 || (stale.feed !== undefined && !paused && !errors["load-feed"]))) ? (
+        ) : !loaded.feed || checkingApps || (empty && (pendingMail || reading.length > 0 || (stale.feed !== undefined && !paused && !errors["load-feed"]))) ? (
           !errors["load-feed"] && !(checkingApps && errors["load-apps"]) && <div className="space-y-1 px-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-[62px] rounded-row" />)}</div>
         ) : empty && (incomplete.size || errors["load-apps"] || errors["load-feed"]) ? null : empty ? (
           tab === "you" && onConnect && apps.length === 0 ? (

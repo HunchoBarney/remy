@@ -4,6 +4,7 @@ import contract from "../../../../../brain/src/mail-contract.ts?raw"
 import homeLink from "../../../Sources/Remy/HomeLink.swift?raw"
 import type { MailAnswer, MailChange, MailCompose, MailOut, MailRequest, MailRow, MailThread } from "@/lib/mail"
 import { composeOf, ready } from "@/lib/mail-compose"
+import { MAIL_FALLBACK_MS, resetMailFallback } from "@/lib/mail-fallback"
 import { unanswered } from "@/lib/mail-needs"
 import { mailKey } from "@/lib/mail-rows"
 import { MailDesk } from "./mail"
@@ -47,6 +48,7 @@ const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve()
 
 beforeEach(() => {
   vi.useFakeTimers().setSystemTime(NOW)
+  resetMailFallback()
   vi.clearAllMocks()
   vi.stubGlobal("window", new EventTarget())
 })
@@ -234,6 +236,26 @@ describe("what Home has heard since a list was read", () => {
     const t = await listed([row("a", 1, { sort: asks }), row("b", 2, { sort: asks, messages: ["b-1", "b-2"] })])
     t.sync({ mail: [told("a", { reply_expected: false }), told("b", { answered: true })] })
     expect(t.desk.waiting().filter(unanswered).map((entry) => entry.id)).toEqual(["b"])
+  })
+
+  it("waits for Home's feed before showing unjudged mail, then keeps waiting for the grace", async () => {
+    const t = setup(["work"])
+    t.desk.open({ label: "INBOX" }, "work", "reply")
+    t.page(t.last("mail.list").id, "work", [row("a", 1, { sort: { kind: "person", matters: true } })], 0)
+    await flush()
+    expect(t.ids()).toEqual([])
+    t.sync({ loaded: { apps: true, feed: true } as never, mail: [told("a", { reply_expected: null })] })
+    expect(t.ids()).toEqual([])
+    await vi.advanceTimersByTimeAsync(MAIL_FALLBACK_MS)
+    expect(t.ids()).toEqual(["a"])
+  })
+
+  it("does not count a maybe verdict after the grace", async () => {
+    const t = await listed([row("a", 1, { sort: { kind: "person", matters: true } })])
+    t.sync({ loaded: { apps: true, feed: true } as never, mail: [told("a", { reply_expected: null, ask: "Maybe later" })] })
+    await vi.advanceTimersByTimeAsync(MAIL_FALLBACK_MS)
+    expect(t.desk.waiting().filter(unanswered).map((entry) => entry.id)).toEqual([])
+    expect(t.desk.sorting().find((part) => part.id === "reply")?.count).toBeUndefined()
   })
 })
 

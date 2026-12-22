@@ -15,6 +15,11 @@ export const important = (row: MailRow) => row.sort?.matters === true && !quiet(
 
 const rowKey = (row: MailRow) => row.account + ":" + (row.messages.at(-1) ?? row.id)
 const mailKeyOf = (id: string) => id.replace(/^(gmail|outlook):/, "")
+const messageOf = (id: string) => id.split(":").at(-1) ?? id
+const homeKey = (item: FeedItem, row?: HomeMailRow) => {
+  const connection = row?.connection_key ?? item.connection_key
+  return connection ? connection + ":" + messageOf(item.id) : mailKeyOf(item.id)
+}
 
 /** Somebody's mail he hasn't answered. Until Remy has read it, that's any person's; after, only what wants an answer. */
 export const unansweredAt = (row: MailRow, now = clock(), fallback = false) =>
@@ -28,13 +33,13 @@ export function mailNeedsHim(item: FeedItem, rows: HomeMailRow[] | null | undefi
   if (item.kind !== "reply" || (item.app !== "gmail" && item.app !== "outlook") || !rows) return true
   const unjudged = rows.some((one) => one.reply_expected === undefined)
   const row = rows.find((one) => one.id === item.id)
-  if (!row) return unjudged || fallbackReady(mailKeyOf(item.id), now)
+  if (!row) return unjudged || fallbackReady(homeKey(item), now)
   if (row.answered || row.dealt || row.reply_expected === false) return false
   if (row.needed) return true
   if (row.reply_expected === true) return true
   if (row.reply_expected === undefined) return unjudged || item.reply_expected === true
   if (row.ask !== undefined) return false
-  return fallbackReady(mailKeyOf(item.id), now)
+  return fallbackReady(homeKey(item, row), now)
 }
 
 /** Something with a day on it that's close: a bill or renewal within three weeks, a plan within one. */

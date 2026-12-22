@@ -30,7 +30,7 @@ export function inboxItems(state: RemyState, judged = false) {
     }
   }
   /** What he said needs him stays, even beside a card about the same email. */
-  const taught = new Set(state.mail?.filter((row) => row.needed !== undefined).map(({ id }) => id))
+  const taught = new Set(state.mail?.filter((row) => judged ? row.needed !== undefined : row.needed === "said").map(({ id }) => id))
   const now = clock()
   const feed = state.feed.filter((item) => !state.snoozed[item.id] && !answering(item, state) && (!judged || mailNeedsHim(item, state.mail, now))
     && (!reviewMail(item) || taught.has(item.id) || state.replyEdits[item.id] !== undefined || !covered.has(item.id)))

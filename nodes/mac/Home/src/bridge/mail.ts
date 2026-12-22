@@ -133,7 +133,8 @@ function verdicts(rows: HomeRow[] = []) {
   return new Map(rows.filter((row) => row.app === "gmail").map((row) => {
     const done = row.answered || row.dealt
     const reply: "yes" | "no" | undefined = done || row.reply_expected === false ? "no"
-      : row.needed || (row.reply_expected && row.matters) ? "yes" : row.reply_expected ? "no" : undefined
+      : row.needed || (row.reply_expected && row.matters) ? "yes"
+      : row.ask !== undefined ? "no" : row.reply_expected ? "no" : undefined
     return [row.connection_key + ":" + row.id.split(":")[2], { matters: row.matters, ...(reply && { reply }) }]
   }))
 }
@@ -188,6 +189,7 @@ export class MailDesk {
   private files = new Map<string, Promise<Answer<"mail.file">>>()
   private connected: Set<string> | null = null
   private homeMail: HomeRow[] | null | undefined = undefined
+  private homeLoaded = false
   private homeSays = verdicts()
   private retired = new Map<string, { left: boolean }>()
   private accountsAsked = 0
@@ -242,12 +244,16 @@ export class MailDesk {
       if (dropped) this.fail((entry) => entry.read, new MailError("Offline", "offline"))
       if (on && online) this.begin()
     }
+    const loadedBefore = this.homeLoaded
+    this.homeLoaded = home.loaded.feed
+    let changed = loadedBefore !== this.homeLoaded
     if (home.mail !== undefined && home.mail !== this.homeMail) {
       this.homeMail = home.mail
       /** A newer email takes its conversation's place in Home's rows, so what was said of the older one is kept. */
       this.homeSays = new Map([...this.homeSays, ...verdicts(home.mail ?? [])])
-      if (on) this.show()
+      changed = true
     }
+    if (changed && on) this.show()
   }
 
   private follow(apps: RemyState["apps"]) {
@@ -346,6 +352,7 @@ export class MailDesk {
     this.held = true
     this.connected = null
     this.homeMail = undefined
+    this.homeLoaded = false
     this.homeSays = verdicts()
     this.wipe()
     this.set({})
@@ -725,6 +732,7 @@ export class MailDesk {
 
   /** Whether Home has no judged Gmail rows to wait on, so unread mail shows without waiting. */
   fallback() {
+    if (!this.homeLoaded) return false
     if (this.homeMail === undefined) return true
     const rows = this.homeMail?.filter((row) => row.app === "gmail") ?? []
     return !rows.length || rows.some((row) => row.reply_expected === undefined)

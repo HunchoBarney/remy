@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from "vitest"
 import type { FeedItem, MailRow as HomeMailRow } from "@/bridge/types"
 import type { MailRow, MailSort } from "./mail"
-import { MAIL_FALLBACK_MS, resetMailFallback } from "./mail-fallback"
+import { fallbackReady, MAIL_FALLBACK_MS, resetMailFallback } from "./mail-fallback"
 import { inShort, mailNeedsHim, needsHim, unanswered } from "./mail-needs"
 
 const now = new Date(2026, 11, 15, 10).getTime()
@@ -57,6 +57,13 @@ test("Home counts an email only after Remy judged it, or after the fallback grac
   expect(mailNeedsHim(item, [{ ...mail[0], reply_expected: null, needed: "sender" }], now)).toBe(true)
   expect(mailNeedsHim({ ...item, reply_expected: true }, [{ ...mail[0], reply_expected: undefined }], now)).toBe(true)
   expect(mailNeedsHim(item, null, now)).toBe(true)
+})
+
+test("Home and Mail share the fallback grace key across mailbox hashes", () => {
+  const item: FeedItem = { id: "gmail:hash:maya", connection_key: "conn", app: "gmail", kind: "reply", title: "Hi", at: now, reply_expected: null }
+  const mail: HomeMailRow[] = [{ ...item, mail_kind: "person", matters: true }]
+  expect(fallbackReady("conn:maya", now)).toBe(false)
+  expect(mailNeedsHim(item, mail, now + MAIL_FALLBACK_MS)).toBe(true)
 })
 
 test("the short version names people once and says when a bill is due", () => {

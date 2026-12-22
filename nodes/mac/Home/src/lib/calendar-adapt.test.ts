@@ -120,4 +120,17 @@ describe("Home timeline snapshots", () => {
     expect(focusGaps(schedule)).toEqual([])
     expect(timelineEvents(state.calendar, [], start, start + 86_400_000)).toEqual([])
   })
+
+  it("keeps a later same-day event as the next event", () => {
+    const now = new Date(2026, 11, 15, 9, 0).getTime()
+    const start = new Date(now).setHours(0, 0, 0, 0)
+    const later = { ...before, id: "later", calendar: shown.id, title: "Afternoon review", start: new Date(2026, 11, 15, 13, 0).getTime(), end: new Date(2026, 11, 15, 14, 0).getTime() }
+    const state = {
+      calendar: { from: start, to: start + 72 * 60 * 60_000, loading: false, checkedAt: now, calendars: [shown], events: [later] },
+      connection: "online", errors: {}, stale: {},
+    } as unknown as RemyState
+    const schedule = todaySchedule(state, now)
+    expect(schedule.left.map((event) => event.id)).toEqual(["later"])
+    expect(schedule.event?.id).toBe("later")
+  })
 })
