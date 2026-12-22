@@ -42,6 +42,7 @@ test("a labeled flight across table cells still offers its flight, check-in, lea
   const item = mail(F.flightMail, { text: "Booking confirmed", body });
   const card = new MailActions(memorySql()).candidates([item], now, {}, { timeZone: home, localOnly: true })[0]?.suggestion.card;
   assert.equal(card?.title, "Flight to SFO, Fri 7:05 am");
+  assert.equal(card.zone, "America/Vancouver");
   assert.deepEqual(card.steps.map((step) => step.label), ["Add the flight to your calendar", "Check-in reminder", "Leave-by reminder", "Packing list"]);
   const flight = card.steps[0].events![0];
   assert.equal(flight.title, "Flight AC 563 YVR → SFO");

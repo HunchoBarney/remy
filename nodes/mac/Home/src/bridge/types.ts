@@ -257,6 +257,8 @@ export type NodeOut =
   | { type: "memory.remember"; id: string; text: string; session: string }
   | { type: "contacts.mac"; id: string; requestAccess: boolean }
   | { type: "hello"; id: string }
+  /** Try again while Remy's servers are out of reach: the Mac connects now instead of waiting. */
+  | { type: "reconnect"; id: string }
   | { type: "undo"; id: string; activity?: string; activities?: string[] }
   | { type: "reminder.complete"; id: string; reminder: string }
   | { type: "voice.start"; id: string }
@@ -301,6 +303,6 @@ export interface CardFact { label: string; value: string; quote?: string; url?: 
 export interface CardEvent { title: string; start: number; end: number; all_day?: boolean; place?: string; notes?: string; exact?: { title?: string; place?: string } }
 export interface CardTask { title: string; due?: number; due_all_day?: boolean; notes?: string; exact?: { title?: string; notes?: string } }
 export interface CardStep { id: string; kind: "event" | "task"; label: string; detail?: string; checked: boolean; events?: CardEvent[]; task?: CardTask; sources?: { url: string }[] }
-export interface TypedCard { version: 1; type: CardType; title: string; subtitle?: string; facts: CardFact[]; steps: CardStep[]; sources: string[]; ends_at: number }
+export interface TypedCard { version: 1; type: CardType; title: string; subtitle?: string; facts: CardFact[]; steps: CardStep[]; sources: string[]; ends_at: number; /** The time zone its first part starts in. */ zone?: string }
 /** What one add made: its activity id (and the Mac's item id); `existing` when an identical item was already there, so nothing was added. */
 export interface CardMade { id?: string; activity?: string; existing?: boolean; verified?: boolean; undo: boolean; request?: string }
