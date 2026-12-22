@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { delimiter, isAbsolute, join, resolve, sep } from "node:path";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { Programs } from "./programs.ts";
 import { firstOnPath } from "./tools.ts";
 
@@ -226,6 +226,47 @@ export const real = (path: string): string => {
 
 export const inside = (path: string, folder: string): boolean =>
   path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
+
+const CLAIM = "remy-task";
+
+/** What Git keeps about a linked worktree, when `path` is one of `commonDir`'s by its own path. */
+const entryOf = ({ path, commonDir }: { path: string; commonDir: string }): string | undefined => {
+  try {
+    if (realpathSync(path) !== path) return undefined;
+    const entry = realpathSync(resolve(path, readFileSync(join(path, ".git"), "utf8").replace(/^gitdir: /, "").trimEnd()));
+    if (dirname(entry) !== join(realpathSync(commonDir), "worktrees")) return undefined;
+    return real(resolve(entry, readFileSync(join(entry, "gitdir"), "utf8").trimEnd())) === join(path, ".git") ? entry : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+export const isLinked = (place: { path: string; commonDir: string }): boolean => entryOf(place) !== undefined;
+
+/** The task a worktree was made for, from Git's notes about it. */
+export const claimOf = (entry: string): string | undefined => {
+  try {
+    return readFileSync(join(entry, CLAIM), "utf8");
+  } catch {
+    return undefined;
+  }
+};
+
+/** Says in Git's own notes about a new worktree which task it was made for. They go with it when it is moved or removed. */
+export const claimWorktree = (task: { path: string; commonDir: string; threadId: string }) => {
+  const entry = entryOf(task);
+  if (entry === undefined) throw new Error("the new worktree isn't there");
+  writeFileSync(join(entry, CLAIM), task.threadId);
+};
+
+/**
+ * Whether a task's folder is still the worktree made for it. Something else can be there since, such
+ * as a link to the person's own checkout or another worktree of his, and nothing may run or change in that.
+ */
+export const isWorktree = (task: { path: string; commonDir: string; threadId: string }): boolean => {
+  const entry = entryOf(task);
+  return entry !== undefined && claimOf(entry) === task.threadId;
+};
 
 export const absolute = (from: string, path: string): string => (isAbsolute(path) ? path : resolve(from, path));
 
