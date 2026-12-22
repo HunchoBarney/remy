@@ -37,7 +37,7 @@ Any of them can answer `error {id, error, code, current?}`. `error` is a sentenc
 The brain also sends, with no `id`:
 
 - `core.changed {revision, changes, events}` to every client after any change. Objects always arrive. Events arrive only for the logs a window watches. Changes within 50 ms of each other travel in one frame, with the newest copy of each object.
-- `core.live {log, run, step?, text?}` for what a run is doing this moment. It is never stored: `step` is one short line for lists, and `text` adds words to the message being written until its `message` event replaces them. A run whose next model call has to wait for a place says `Waiting for its turn`, and a window hears that again after `open` and `sync`.
+- `core.live {log, run, step?, text?}` for what a run is doing this moment. It is never stored: `step` is one short line for lists, and `text` adds words to the message being written until its `message` event replaces them. A run whose next model call has to wait for a place says `Waiting for its turn`, and a window hears that again after `open` and `sync`. A run whose thread a window watches goes first, as Chat does.
 
 ## Keeping a copy
 

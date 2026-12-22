@@ -270,7 +270,7 @@ async function whole(reply: Response, words: (text: string) => void): Promise<Re
  * tell him, and `ms` limits the call itself, not the wait. A waiting call holds none of the budget: each time its turn
  * comes the budget is asked again, and says what the call runs on.
  */
-export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { line?: ModelLine; rank?: Rank; ms?: number; waiting?: (on: boolean) => void; queued?: (on: boolean) => void; retry?: boolean; family?: string; dispatch?: (again: boolean) => void; settled?: () => void; words?: (text: string) => void }): OpenAI {
+export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { line?: ModelLine; rank?: Rank | (() => Rank); ms?: number; waiting?: (on: boolean) => void; queued?: (on: boolean) => void; retry?: boolean; family?: string; dispatch?: (again: boolean) => void; settled?: () => void; words?: (text: string) => void }): OpenAI {
   const send = keysFetch(env);
   const line = options?.line ?? new ModelLine();
   let cacheCalls = 0;
