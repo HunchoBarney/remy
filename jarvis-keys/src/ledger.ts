@@ -635,7 +635,7 @@ export class Ledger {
     const cap = owner ? limits.owner?.monthlyCents : undefined;
     const month = cap === undefined ? 0 : this.ownerSpend(now);
     const used = cap === undefined ? {} : { monthPercent: cap > 0 ? Math.floor((100 * month) / cap) : 100 };
-    const work = cap !== undefined && route === "responses" ? input.work : undefined;
+    const work = owner && route === "responses" ? input.work : undefined;
     if (cap !== undefined && month >= cap && !(work !== undefined
       && this.sql.all("SELECT 1 FROM owner_work WHERE id = ? AND began_at > ?", work, now - OWNER_WORK_MS).length)) {
       return {
@@ -702,7 +702,7 @@ export class Ledger {
         input.reservationID, installID, now, reserveCents, JSON.stringify(budget), comparisonGeneration ?? null);
     }
     this.addSpend(budget, reserveCents, now, live);
-    if (work !== undefined && cap !== undefined && month < cap) {
+    if (work !== undefined && (cap === undefined || month < cap)) {
       this.sql.all("DELETE FROM owner_work WHERE began_at <= ?", now - OWNER_WORK_MS);
       this.sql.all("INSERT OR IGNORE INTO owner_work (id, began_at) VALUES (?, ?)", work, now);
     }

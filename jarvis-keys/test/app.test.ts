@@ -2701,6 +2701,17 @@ describe("brain admin interface (KAR-213)", () => {
     expect((await ask(owner.token, "w1"))[0]).toBe("owner_monthly_limit");
   });
 
+  it("finishes the work the owner had under way when his cap was set", async () => {
+    const h = harness({ GLOBAL_DAILY_CENTS: "100000" });
+    const { token } = await h.register();
+    await adminOf(h).admin.setTier(token, "developer");
+    h.setReply(() => Response.json({ output: [], usage: { input_tokens: 0, output_tokens: 80_000 } }));
+    const ask = async (work: string) => (await h.request("/v1/responses", { token, body: terra, headers: { "x-remy-work": work } })).status;
+    expect(await ask("w1")).toBe(200);
+    h.config.limits.owner = { monthlyCents: 40 };
+    expect([await ask("w1"), await ask("w2")]).toEqual([200, 429]);
+  });
+
   it("knows what the owner's home spent before this and while it was rolled back, and leaves out a device a member has now", async () => {
     const h = harness({ GLOBAL_DAILY_CENTS: "100000", JEV_CALL_CENTS: "100", MEMBER_DAILY_CENTS: "10000", MEMBER_MONTHLY_CENTS: "10000" });
     const { admin } = adminOf(h);
