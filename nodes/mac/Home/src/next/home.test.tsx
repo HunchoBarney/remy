@@ -116,4 +116,7 @@ it("says nothing needs him only once everything was read and no card waits", asy
   writeSnapshot({ v: 2, key: "preview", feed: { at: Date.now() - 60_000, items: [], partial: [] }, apps: { at: Date.now() - 60_000, items: gmail.apps as ConnectedApp[] } })
   const paused = await open("needs", loading, { type: "paused", paused: true })
   expect(paused.querySelector('main [data-slot="skeleton"]')).toBeNull()
+  close()
+  const nothingSaved = await open("needs", loading, { type: "paused", paused: true })
+  expect(nothingSaved.querySelector('main [data-slot="skeleton"]')).toBeNull()
 })

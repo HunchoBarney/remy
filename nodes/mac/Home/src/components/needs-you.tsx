@@ -412,7 +412,7 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
       <div className="space-y-2">
         {decisions && <div data-live className="day-slot">{decisions}</div>}
         <Approvals />
-        {bare ? null : connection === "offline" && empty ? (
+        {bare ? null : empty && (connection === "offline" || (paused && !(loaded.feed && loaded.apps))) ? (
           <Empty>{emptyReason({ apps, connection, paused })}</Empty>
         ) : !loaded.feed || checkingApps || (empty && (reading.length > 0 || (stale.feed !== undefined && !paused && !errors["load-feed"]))) ? (
           !errors["load-feed"] && !(checkingApps && errors["load-apps"]) && <div className="space-y-1 px-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-[62px] rounded-row" />)}</div>
