@@ -36,6 +36,8 @@ public actor HarnessSessions: CodeServing {
         var begin: Task<Void, Never>?
         /// His words in the turn it does now, or did last: the engine's conversation has them only once it began.
         var said: [HarnessStep] = []
+        /// The agent did something in that turn, so the conversation has them.
+        var begun = false
         /// When its last turn ended.
         var ended: String?
         /// What it does has no turn of the helper's yet: the next one named is it, and any other is work of its own.
@@ -451,7 +453,13 @@ public actor HarnessSessions: CodeServing {
             } else if wasActive, record.status == .stopped {
                 thread.finish(.crashed)
             }
-            if !record.status.page.active { store.drop { $0.taskId == id && $0.begins } }
+            if !record.status.page.active {
+                if let start = store.starts.first(where: { $0.taskId == id && $0.begins && $0.ended == .interrupted }) {
+                    live.said = [HarnessStep(kind: .user, text: start.text, at: start.at)]
+                    keepShown(start)
+                }
+                store.drop { $0.taskId == id && $0.begins }
+            }
             if wasActive, thread.loaded { Task { try? await read(id, quietly: true) } }
         }
         lives[id] = live
@@ -594,6 +602,7 @@ public actor HarnessSessions: CodeServing {
         // An earlier turn may have said the very same, so these count from its end.
         let words = next.map { HarnessStep(kind: .user, text: $0.text, at: max($0.at, live.ended ?? "")) }
         if !begun { live.said = words.map { [$0] } ?? [] }
+        live.begun = false
         lives[id] = live
         edit(id) {
             $0.status = .starting
@@ -638,6 +647,7 @@ public actor HarnessSessions: CodeServing {
             guard live.turn == nil || event.streams else { return }
             promote(turn, on: id)
         }
+        if event.streams { lives[id]?.begun = true }
         guard let i = position(id) else { return }
         let stopping = snapshot.threads[i].status == .stopping
         if case .turn(_, .finished(let outcome)) = event {

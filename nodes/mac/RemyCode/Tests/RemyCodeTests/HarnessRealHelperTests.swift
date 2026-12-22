@@ -757,3 +757,71 @@ func aStopTheFileMissedIsNotConfirmedAndTheRealHelperStillRunsNothing() async th
     #expect(trial.times(text) == 0)
     #expect(await again.close())
 }
+
+/// The only place is taken, and a message waits behind a task that hasn't begun. He stops the task, and only that.
+@Test(.enabled(if: RealHelper.prepared != nil), arguments: [false, true])
+func whatWaitsBehindARealTaskHeStoppedBeforeItBeganStays(_ forgets: Bool) async throws {
+    enum Stops: CaseIterable { case afterClosing, atOnce, withItsFolder }
+    let trial = try await RealTrial(["--max-running", "1"])
+    var sessions = trial.sessions
+    func reopen() async throws {
+        #expect(await sessions.close())
+        sessions = try trial.real.sessions(trial.account, ["--max-running", "1"])
+    }
+    for (i, stops) in Stops.allCases.enumerated() {
+        let comment: Comment = "\(stops)", key = forgets ? "Rowan" : "Hazel", text = "\(key) number \(i) please.", behind = "\(key) answer \(i)."
+        let taken = trial.times("Run sleep 30")
+        func send(_ text: String) async throws -> String {
+            let known = Set(await sessions.snapshot.threads.map(\.id))
+            let state = try await sessions.run(["type": "send", "folderId": trial.folder, "text": text])
+            guard let new = state.threads.first(where: { !known.contains($0.id) }) else { throw CodeError.stale }
+            return new.id
+        }
+        let blocker = try await send(runsOn)
+        try await sessions.until(seconds: 60) { $0.thread(blocker)?.status == .running }
+        try await trial.reached("Run sleep 30", taken + 1)
+        let known = Set(await sessions.snapshot.threads.map(\.id)), id = try await send(text)
+        try await sessions.run(["type": "message", "threadId": id, "text": behind, "delivery": "queue"])
+        if stops == .withItsFolder { try await sessions.until(seconds: 60) { $0.thread(id)?.path != nil } }
+        if stops == .afterClosing { try await reopen() }
+        try await sessions.run(["type": "stop", "threadId": id], turnId: stops == .afterClosing ? "" : await sessions.snapshot.thread(id)?.turnId)
+        if stops != .afterClosing { try await sessions.run(["type": "stop", "threadId": blocker], turnId: await sessions.snapshot.thread(blocker)?.turnId) }
+
+        for round in 0..<3 {
+            if round > 0 { try await reopen() }
+            try await sessions.run(["type": "wake"])
+            try await Task.sleep(for: .seconds(1))
+            for _ in 0..<2 {
+                let task = await sessions.snapshot.thread(id)
+                #expect(await sessions.snapshot.threads.filter { !known.contains($0.id) }.map(\.id) == [id], comment)
+                #expect(task?.status == .interrupted && task?.queue?.map(\.text) == [behind], comment)
+                try await sessions.run(["type": "open", "threadId": id])
+                #expect(await sessions.snapshot.thread(id)?.steps.filter { $0.kind == .user }.map(\.text) == [text], comment)
+            }
+            #expect(await sessions.snapshot.working.isEmpty, comment)
+        }
+        #expect(trial.times(text) == 0 && trial.times(behind) == 0, comment)
+        if forgets {
+            try await sessions.run(["type": "removeWorkspace", "threadId": id])
+            try await sessions.run(["type": "forget", "threadId": id])
+            for _ in 0..<2 {
+                #expect(await sessions.snapshot.thread(id) == nil, comment)
+                try await reopen()
+                try await sessions.run(["type": "wake"])
+                try await Task.sleep(for: .seconds(1))
+            }
+            #expect(await sessions.snapshot.threads.allSatisfy { known.contains($0.id) }, comment)
+            #expect(trial.times(behind) == 0, comment)
+        } else {
+            try await sessions.run(["type": "message", "threadId": id, "text": "Go on \(i).", "delivery": "steer"])
+            try await sessions.until(seconds: 60) { $0.thread(id)?.status == .completed && $0.thread(id)?.queue == nil }
+            #expect(trial.times(text) == 0 && trial.times("Go on \(i).") == 1 && trial.times(behind) == 1, comment)
+            try await reopen()
+            try await sessions.run(["type": "wake"])
+            try await sessions.run(["type": "open", "threadId": id])
+            #expect(await sessions.snapshot.thread(id)?.status == .completed, comment)
+            #expect(await sessions.snapshot.thread(id)?.steps.filter { $0.kind == .user }.map(\.text).suffix(2) == ["Go on \(i).", behind], comment)
+        }
+    }
+    #expect(await sessions.close())
+}

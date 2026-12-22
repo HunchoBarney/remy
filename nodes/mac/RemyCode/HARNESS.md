@@ -27,7 +27,7 @@ If it can't be saved, it isn't sent, and he is told. Whether another ChatGPT acc
 
 **The file has to agree.** What is over counts here at once, also when `harness.json` can't be written. But the next launch sends again what the file has. So a Stop, forgetting and taking back aren't confirmed while the file still has something of the task that is over by now (`wouldRepeat`). Saving is tried again every 2 seconds, and a Stop that waited only for that then settles by itself.
 
-**His words.** The engine's conversation has a message only once its turn began, and never when he stopped it before. So `Live.said` keeps what he said in the turn at hand, and a conversation read back gets it added when it isn't there (`unread`). An earlier turn may have said the very same, so only what was said since the turn before ended counts.
+**His words.** The engine's conversation has a message only once its turn began, and never when he stopped it before. So `Live.said` keeps what he said in the turn at hand, and a conversation read back gets it added when it isn't there (`unread`). An earlier turn may have said the very same, so only what was said since the turn before ended counts. When he stops a task before the agent had his words, and messages wait behind it, the helper keeps the task for those. His words then stay in `harness.json`, only to be shown (`keepShown`), until he goes on or forgets the task.
 
 **Projects.** A project is its repository, so branches, `gh pr create` and subfolders never make another one. `sessions.json` is only ever read: its projects move over, one per repository, and its private-copy tasks open and compare but can't be continued or forgotten.
 

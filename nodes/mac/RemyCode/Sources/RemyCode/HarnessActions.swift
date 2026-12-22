@@ -145,9 +145,15 @@ extension HarnessSessions {
             edit(id) { $0.kept = nil }
             // One that never started has no folder.
             if lives[id]?.thread == nil, try !task(id).status.active { return }
-            let done = try await acting(id, "removeWorkspace") { sessions, thread in
-                try await sessions.takeAway(thread, { try await $0.removeWorkspace(thread: thread, discard: discard) },
-                                            done: .init(removed: true, branchDeleted: false, kept: nil)) { $0?.workspaceMissing != false }
+            let done: CodeHelper.Removal
+            do {
+                done = try await acting(id, "removeWorkspace") { sessions, thread in
+                    try await sessions.takeAway(thread, { try await $0.removeWorkspace(thread: thread, discard: discard) },
+                                                done: .init(removed: true, branchDeleted: false, kept: nil)) { $0?.workspaceMissing != false }
+                }
+            } catch let error as HelperError where error.code == "stale" && error.reason == nil {
+                // Nor has one he stopped before it was made. Forgetting looks at the folder again.
+                return
             }
             edit(id) {
                 $0.kept = done.removed ? nil : done.kept
@@ -463,6 +469,7 @@ extension HarnessSessions {
             if $0.loaded { $0.append(.user, start.text, at: start.at) }
         }
         lives[id]?.said = [HarnessStep(kind: .user, text: start.text, at: start.at)]
+        lives[id]?.begun = false
         lives[id]?.unnamed = true
         lives[id]?.begin = Task {
             func wanted() -> Bool { stopped(start) ? false : !moved(start) }
@@ -545,6 +552,8 @@ extension HarnessSessions {
             // Stopped or taken back meanwhile, it doesn't wait any more. A steer may have been read.
             guard steer || !stopped(start) else { throw CodeError.cancelled }
             answered(start)
+            // He went on.
+            store.drop { $0.taskId == id && $0.ended != nil }
             // It joined one that still waits.
             if steer, let i = lives[id]?.messages.firstIndex(where: { $0.id != message.id && $0.turn == reply.turnId }), let words = lives[id]?.messages[i].text {
                 if !words.contains(text) { lives[id]?.messages[i].text = words + "\n\n" + text }

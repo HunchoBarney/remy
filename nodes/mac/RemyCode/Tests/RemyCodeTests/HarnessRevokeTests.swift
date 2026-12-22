@@ -565,3 +565,104 @@ func aStartIsNotSentToAnotherProjectInTheSameFolder(_ restarted: Bool) async thr
         }
     }
 }
+
+// MARK: what waits behind it
+
+/// The only place is taken. He stops a task that hasn't begun, and a message he had queued behind it stays with it.
+@Test func whatWaitsBehindATaskHeStoppedBeforeItBeganStaysWithIt() async throws {
+    enum Stops: CaseIterable { case afterClosing, atOnce, withItsFolder, onceListed }
+    for stops in Stops.allCases {
+        for forgets in [false, true] {
+            let comment: Comment = "\(stops), \(forgets ? "forgets it" : "goes on")"
+            let life = try Life(), world = life.world
+            defer { life.trial.remove() }
+            /// The engine has nothing of the task until he goes on.
+            @Sendable func prepare(_ helper: FakeHarness) {
+                helper.on("thread.read") { helper, id, params in
+                    world.conversation("made").isEmpty ? helper.error(id, "stale") : helper.answer(id, "thread.read", params)
+                }
+                helper.on("turn.stop") { helper, id, _ in
+                    world.record("made", ["status": "stopped", "queue": [["turnId": "t-2", "text": "Then docs"]]])
+                    helper.event("turn.finished", ["turnId": "t-1", "outcome": "stopped"])
+                    helper.reply(id, ["stopped": true])
+                }
+            }
+            let first = try life.trial.sessions { helper in prepare(helper) }
+            let folder = try await life.trial.ready(first)
+            world.helper.on("turn.start") { helper, id, params in
+                world.record("made", ["status": "queued", "turnId": "t-1", "commandId": params["commandId"]!, "queue": [["turnId": "t-1", "text": params["prompt"]!]]])
+                world.remember(params["commandId"] as! String, ["turnId": "t-1", "threadId": "made"])
+                helper.reply(id, ["turnId": "t-1", "threadId": "made"])
+            }
+            world.helper.on("turn.message") { helper, id, _ in
+                world.record("made", ["queue": [["turnId": "t-1", "text": "Fix the cart"], ["turnId": "t-2", "text": "Then docs"]]])
+                helper.reply(id, ["turnId": "t-2", "threadId": "made"])
+            }
+            let id = try #require(try await first.run(["type": "send", "folderId": folder, "text": "Fix the cart"]).threads.first?.id)
+            try await first.run(["type": "message", "threadId": id, "text": "Then docs", "delivery": "queue"])
+            if stops == .withItsFolder || stops == .onceListed {
+                world.helper.event("turn.workspace", ["turnId": "t-1", "threadId": "made", "path": "/worktrees/made", "branch": "remy/made", "base": "main", "baseCommit": "abcdef0123"])
+                try await first.until { $0.thread(id)?.path != nil }
+            }
+            world.prepare = prepare
+            func next() throws -> HarnessSessions {
+                let status = world.list[0]["status"] as! String
+                let sessions = try life.next()
+                world.record("made", ["status": status])
+                return sessions
+            }
+            var sessions = stops == .atOnce || stops == .withItsFolder ? first : try next()
+            try await sessions.run(["type": "stop", "threadId": id], turnId: stops == .atOnce || stops == .withItsFolder ? await first.snapshot.thread(id)?.turnId : "")
+            for round in 0..<3 {
+                if round > 0 { sessions = try next() }
+                try await sessions.run(["type": "wake"])
+                for _ in 0..<2 {
+                    let task = await sessions.snapshot.thread(id)
+                    #expect(await sessions.snapshot.threads.map(\.id) == [id], comment)
+                    #expect(task?.status == .interrupted && task?.queue?.map(\.text) == ["Then docs"], comment)
+                    try await sessions.run(["type": "open", "threadId": id])
+                    #expect(await life.words(sessions, id) == ["Fix the cart"], comment)
+                }
+                #expect(await sessions.snapshot.working.isEmpty, comment)
+            }
+            if forgets {
+                // The page removes a task's folder first, and the helper never made this one.
+                world.helper.on("workspace.remove") { helper, id, _ in helper.error(id, "stale") }
+                try await sessions.run(["type": "removeWorkspace", "threadId": id])
+                #expect(await sessions.snapshot.thread(id)?.workspaceMissing == nil, comment)
+                try await sessions.run(["type": "forget", "threadId": id])
+                world.forget("made")
+                #expect(!life.saved.contains("cart") && !life.saved.contains("docs"), comment)
+                let last = try life.next()
+                try await last.run(["type": "wake"])
+                #expect(await last.snapshot.threads.isEmpty, comment)
+                #expect(await last.close(), comment)
+            } else {
+                world.helper.on("turn.message") { helper, id, params in
+                    world.say("made", "user", params["text"] as! String)
+                    world.record("made", ["status": "running", "turnId": "t-3"])
+                    helper.reply(id, ["turnId": "t-3", "threadId": "made"])
+                    helper.event("turn.thread", ["turnId": "t-3", "threadId": "made"])
+                }
+                try await sessions.run(["type": "message", "threadId": id, "text": "Go on", "delivery": stops == .atOnce ? "queue" : "steer"])
+                try await eventually { world.calls("turn.message").count == 2 && !life.saved.contains("Go on") }
+                #expect(!life.saved.contains("cart"), "he went on, and nothing old is kept")
+            }
+            #expect(await sessions.close(), comment)
+        }
+    }
+}
+
+@Test func aStoppedTaskTheAgentWorkedOnLeavesNoWordsOnThisMac() async throws {
+    let life = try Life(), world = life.world
+    defer { life.trial.remove() }
+    let sessions = try life.trial.sessions()
+    let folder = try await life.trial.ready(sessions), task = try await life.trial.start(sessions, folder, "Fix the cart")
+    try await sessions.run(["type": "message", "threadId": task.id, "text": "Then docs", "delivery": "queue"])
+    world.helper.event("turn.delta", ["turnId": try #require(await sessions.lives[task.id]?.turn), "text": "Looking"])
+    try await sessions.until { $0.thread(task.id)?.steps.last?.text == "Looking" }
+    try await sessions.run(["type": "stop", "threadId": task.id], turnId: await sessions.snapshot.thread(task.id)?.turnId)
+    #expect(await sessions.snapshot.thread(task.id)?.queue?.map(\.text) == ["Then docs"])
+    #expect(!life.saved.contains("cart") && !life.saved.contains("docs"))
+    #expect(await sessions.close())
+}

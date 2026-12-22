@@ -55,7 +55,10 @@ extension HarnessSessions {
             guard try own(id).status.active else { return }
         }
         guard let pressed = press(id, number, everything: false) else { throw CodeError.stale }
-        guard await carryOut(pressed) else { throw CodeError.unconfirmed }
+        let waited = lives[id]?.messages.first { $0.work == pressed.work && !$0.steer }
+        let over = await carryOut(pressed)
+        keepShown(id, waited)
+        guard over else { throw CodeError.unconfirmed }
     }
 
     /// Stops every task, what waits behind it, its agents and its tests: true once nothing is left at work,

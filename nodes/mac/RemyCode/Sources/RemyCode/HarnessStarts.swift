@@ -25,6 +25,30 @@ extension HarnessSessions {
         store.end(saved)
     }
 
+    /// He stopped it before the agent had it, in a task that stays. No conversation has his words, so they are shown from
+    /// here until he goes on.
+    func keepShown(_ start: HarnessStore.Start) {
+        var words = start
+        words.request = nil
+        end(words, .interrupted)
+    }
+
+    /// The same for a turn he just stopped. Its message may still have been waiting then.
+    func keepShown(_ id: String, _ waited: Message?) {
+        guard let thread = thread(id), !thread.status.active || thread.stop.state == .unsaved, let live = lives[id], !live.begun else { return }
+        if let waited, !live.messages.contains(where: { $0.id == waited.id }), !live.said.contains(where: { $0.text == waited.text }) {
+            let words = HarnessStep(kind: .user, text: waited.text, at: waited.at)
+            lives[id]?.said = [words]
+            edit(id) { if $0.loaded { $0.append(.user, words.text, at: words.at) } }
+            publish()
+        }
+        // The helper keeps a task that never began only for what waits behind.
+        guard !live.messages.isEmpty else { return }
+        for words in lives[id]?.said ?? [] where !store.starts.contains(where: { $0.taskId == id && $0.ended != nil && $0.text == words.text }) {
+            end(HarnessStore.Start(taskId: id, folderId: thread.folderId, at: words.at ?? Self.now(), text: words.text), .interrupted)
+        }
+    }
+
     /// A task as he sent it, before the helper has it.
     static func made(by start: HarnessStore.Start, in folder: String) -> HarnessThread {
         let request = start.request
