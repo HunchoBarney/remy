@@ -49,6 +49,8 @@ export type CodeTests = {
 export type CodeStep = { id?: string; kind: "user" | "assistant" | "tool" | "notice"; text: string }
 /** What the coding harness adds to a task (nodes/mac/CodeServer/HARNESS.md). */
 type HarnessThread = {
+  /** The conversation in the shared core this task belongs to. */
+  core?: string
   parentId?: string; createdAt?: string; updatedAt?: string
   model?: string; effort?: string; mode?: Permission; base?: string; path?: string
   /** Its conversation has been read. */

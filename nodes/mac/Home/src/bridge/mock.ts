@@ -4,7 +4,7 @@ import { dayScene, sampleWeather } from "./mock-day"
 import { mockMailOffers, mockMailUpdates } from "./mock-mail"
 import { mockRecentMail } from "./mock-recent"
 import { worstCase } from "./mock-worst"
-import type { NewEvent, NewTask, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Turn, Tv, TvPairState } from "./types"
+import type { NewEvent, NewTask, Task, TaskList, ActivityItem, AgendaItem, Bridge, CalEvent, CalendarSource, Confirm, ConnectedApp, Device, DeviceState, Fact, FeedItem, Inbound, MailRow, Message, Outbound, Person, Place, PlanUsage, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, TaughtSender, Turn, Tv, TvPairState } from "./types"
 
 export type MockMode = "live" | "empty" | "loading" | "offline" | "worst" | "lists" | "connections"
 /** The connection scan the preview plays after Gmail connects. */
@@ -453,7 +453,7 @@ function homeDevices(): Device[] {
   const now = clock()
   return [
     { id: "mac", kind: "mac", name: "Karanvir's MacBook Pro", online: true, this: true, linked_at: now - 41 * 86_400_000 },
-    { id: "pc", kind: "windows", name: "Karanvir's PC", online: true, linked_at: now - 2 * 86_400_000 },
+    { id: "pc", kind: "windows", name: "Karanvir's PC", computer: "KARANVIR-PC", online: true, linked_at: now - 2 * 86_400_000 },
     { id: "phone", kind: "ios", name: "Karanvir's iPhone", online: false, seen_at: now - 4 * MIN_, linked_at: now - 9 * 86_400_000 },
   ]
 }
@@ -478,10 +478,23 @@ export class MockBrain implements Bridge {
   private parked = new Map<string, Suggestion>()
   private drafted = new Set<string>()
   private muted: { app: string; id: string; name: string }[] = []
+  private taught: (TaughtSender & { item: string; was?: boolean })[] = []
+  private taughtSenders(): TaughtSender[] {
+    return [...new Set(this.taught.map(({ id }) => id))].flatMap((id) => {
+      const [last, earlier] = this.taught.filter((one) => one.id === id).reverse()
+      return earlier && last.needs === earlier.needs ? [{ box: last.box, app: last.app, id, name: last.name, needs: last.needs }] : []
+    })
+  }
+  private mailRows() {
+    const said = new Map(this.taught.map(({ item, needs }) => [item, needs]))
+    return mockRecentMail(clock()).map((row): MailRow => said.has(row.id) ? { ...row, matters: said.get(row.id)!, reply_expected: said.get(row.id) ? row.reply_expected : false, ...(said.get(row.id) ? { needed: "said" as const } : {}) } : row)
+  }
   private calRange = { from: 0, to: 0 }
   private calendarDelete?: { confirm: string; event: Pick<CalEvent, "id" | "calendar"> }
   private feedItems() {
-    return this.data.feed.filter((f) => !this.hidden.has(f.id) && !this.muted.some((m) => m.app === f.app && m.id === (f.from?.id ?? f.from?.name))).map((f) => (this.drafted.has(f.id) || f.kind === "waiting" || f.kind === "promised" ? f : { ...f, draft: undefined }))
+    const said = new Map(this.taught.map(({ item, needs }) => [item, needs]))
+    const added = this.mailRows().filter((row) => row.needed && !this.hidden.has(row.id)).map((row): FeedItem => ({ ...row, reply_expected: undefined, why: "You said this needs you", rank: -1 }))
+    return [...added, ...this.data.feed].filter((f) => said.get(f.id) !== false && !this.hidden.has(f.id) && !this.muted.some((m) => m.app === f.app && m.id === (f.from?.id ?? f.from?.name))).map((f) => (this.drafted.has(f.id) || f.kind === "waiting" || f.kind === "promised" ? f : { ...f, draft: undefined }))
   }
   private cardMade = new Map<string, string>()
 
@@ -782,7 +795,7 @@ export class MockBrain implements Bridge {
           return
         }
         this.emit({ type: "connection", state: "online" }, 220)
-        this.emit({ type: "features", types: ["memory.remember", "feed.detail", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link", "task.help", "task.errand", ...(this.scanScene ? ["scan.connect"] : [])] }, 0)
+        this.emit({ type: "features", types: ["memory.remember", "feed.detail", "mail.teach", "event.rsvp", "suggestion.feedback", "run.review", "usage.get", "devices.link", "task.help", "task.errand", ...(this.scanScene ? ["scan.connect"] : [])] }, 0)
         this.locate()
         this.later(() => this.emit({ type: "settings", settings: d.settings }, 0), 60)
         this.emit({ type: "agenda", items: d.agenda }, 90)
@@ -1054,10 +1067,11 @@ export class MockBrain implements Bridge {
         message.items.forEach((i) => this.drafted.add(i))
         return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 2200)
       case "feed.mutes":
-        return this.emit({ type: "feed.mutes", id: message.id, senders: this.muted }, 160)
+        return this.emit({ type: "feed.mutes", id: message.id, senders: this.muted, taught: this.taughtSenders() }, 160)
       case "feed.unmute":
-        this.muted = this.muted.filter((m) => !(m.app === message.app && m.id === message.sender))
-        this.emit({ type: "feed.mutes", id: message.id, senders: this.muted }, 120)
+        if (message.taught) this.taught = this.taught.filter((one) => !(one.box === message.taught && one.id === message.sender))
+        else this.muted = this.muted.filter((m) => !(m.app === message.app && m.id === message.sender))
+        this.emit({ type: "feed.mutes", id: message.id, senders: this.muted, taught: this.taughtSenders() }, 120)
         return this.emit({ type: "feed", id: message.id, items: this.feedItems() }, 160)
       case "tasks.get":
         if (this.failTaskRead) {
@@ -1185,11 +1199,21 @@ export class MockBrain implements Bridge {
           this.checkedMail = true
           return this.emit({ type: "feed", id: message.id, items: d.feed, checks, partial: checks.filter(c => c.status === "partial").map(c => c.slug) }, 500)
         }
-        return this.later(() => this.emit({ type: "feed", id: message.id, items: this.feedItems(), ...(this.mode === "live" && !this.mailScene ? { mail: mockRecentMail(clock()) } : {}), updates: mockMailUpdates(this.mailScene), partial: this.mode === "live" && !this.mailScene ? d.apps.filter((a) => a.status === "connected" && !d.feed.some((f) => f.app === a.slug)).slice(0, 1).map((a) => a.slug) : undefined }, 0), 700)
+        return this.later(() => this.emit({ type: "feed", id: message.id, items: this.feedItems(), ...(this.mode === "live" && !this.mailScene ? { mail: this.mailRows() } : {}), updates: mockMailUpdates(this.mailScene), partial: this.mode === "live" && !this.mailScene ? d.apps.filter((a) => a.status === "connected" && !d.feed.some((f) => f.app === a.slug)).slice(0, 1).map((a) => a.slug) : undefined }, 0), 700)
       case "feed.act": {
         const item = d.feed.find((f) => f.id === message.item)
         if (message.action === "done" || message.action === "snooze") this.hidden.add(message.item)
         if (item?.from && message.action === "mute") this.muted.push({ app: item.app, id: item.from.id ?? item.from.name, name: item.from.name })
+        if (message.action === "teach") {
+          const listed = item ?? this.mailRows().find((row) => row.id === message.item)
+          const before = this.taughtSenders()
+          const said = this.taught.find((one) => one.item === message.item)
+          const needs = message.needs === null ? said?.was : message.needs
+          this.taught = this.taught.filter((one) => one.item !== message.item)
+          if (listed && typeof needs === "boolean") this.taught.push({ item: listed.id, was: message.needs === null ? undefined : said?.needs, box: listed.id.split(":", 2).join(":"), app: listed.app, id: listed.from?.id ?? listed.from?.name ?? "", name: listed.from?.name ?? "", needs })
+          const taught = message.needs === null ? undefined : this.taughtSenders().find((one) => !before.some(({ id, needs }) => id === one.id && needs === one.needs))
+          return this.emit({ type: "feed", id: message.id, items: this.feedItems(), ...(this.mode === "live" && !this.mailScene ? { mail: this.mailRows() } : {}), ...(taught ? { taught } : {}) }, 220)
+        }
         if (item && message.action === "reply") {
           const draft = item.app === "slack" ? "Looking now, I'll have notes on the permissions step before 4." : item.id === "gmail:18f2a" ? "3 pm Friday works. See you in the big room." : "Thanks Dana, I'll sign it this weekend."
           const confirm: Confirm = { id: `c-${item.id}`, prompt: `Reply to ${item.from?.name ?? "them"}: “${draft}”`, app: item.app === "slack" ? "Slack" : "Gmail", kind: "send", expires_at: clock() + 5 * MIN }

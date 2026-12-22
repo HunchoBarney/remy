@@ -216,13 +216,17 @@ enum MacMoment {
 final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationRouter()
     var onOpenOffer: ((String) -> Void)?
+    var onOpenNeeds: ((NeedsAlerts.Target) -> Void)?
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async
         -> UNNotificationPresentationOptions {
-        notification.request.content.categoryIdentifier == OfferAlerts.category ? [.banner, .list] : [.banner, .list, .sound]
+        [OfferAlerts.category, NeedsAlerts.category].contains(notification.request.content.categoryIdentifier) ? [.banner, .list] : [.banner, .list, .sound]
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        if let target = NeedsAlerts.target(response.actionIdentifier, response.notification.request.content) {
+            return await MainActor.run { self.onOpenNeeds?(target) }
+        }
         guard let id = OfferAlerts.offer(response.actionIdentifier, response.notification.request.content) else { return }
         await MainActor.run { self.onOpenOffer?(id) }
     }
@@ -284,7 +288,7 @@ final class OfferAlerts {
             identifier: category,
             actions: [UNNotificationAction(identifier: openAction, title: "Open", options: [.foreground]),
                       UNNotificationAction(identifier: notNowAction, title: "Not now", options: [])],
-            intentIdentifiers: [], options: [])])
+            intentIdentifiers: [], options: []), NeedsAlerts.notificationCategory])
     }
 
     /// The offer a notification response opens: its body or Open. Not now and dismissing open nothing.
@@ -354,23 +358,28 @@ final class OfferAlerts {
 
     /// Posts one offer. The first time there's something worth notifying about is when Remy asks to notify, once.
     func notify(_ alert: OfferAlert, quiet: Bool) async {
-        guard isCurrent(alert), settings.notify else { return }
+        guard await allowed({ self.isCurrent(alert) }) else { return }
+        post(alert, quiet) { [weak self] in
+            if let self, let key = alert.connectionKey, self.removed.contains(key) { self.retract(key) }
+        }
+    }
+
+    /// Whether he lets Remy notify him about something still `wanted`, asking macOS the one time it may.
+    func allowed(_ wanted: @MainActor () -> Bool) async -> Bool {
+        guard wanted(), settings.notify else { return false }
         switch await authorizationStatus() {
         case .authorized, .provisional, .ephemeral: break
         case .notDetermined:
-            guard isCurrent(alert), settings.notify else { return }
+            guard wanted(), settings.notify else { return false }
             let granted = await permissionAsk.answer(mayAsk: {
                 guard !settings.defaults.bool(forKey: OfferAlertSettings.askedKey) else { return false }
                 settings.defaults.set(true, forKey: OfferAlertSettings.askedKey)
                 return true
             }, ask: requestAuthorization)
-            guard granted else { return }
-        default: return
+            guard granted else { return false }
+        default: return false
         }
-        guard isCurrent(alert), settings.notify else { return }
-        post(alert, quiet) { [weak self] in
-            if let self, let key = alert.connectionKey, self.removed.contains(key) { self.retract(key) }
-        }
+        return wanted() && settings.notify
     }
 
     static func content(_ alert: OfferAlert, quiet: Bool) -> UNMutableNotificationContent {

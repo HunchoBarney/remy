@@ -4,7 +4,7 @@ One record of everything Remy, the bots and coding work do, kept in the home's D
 
 ## Negotiation
 
-A client adds `core.v1` to `capabilities` in its `hello`. The brain answers with `core.v1` in `features.types` when its `CORE` variable is `on`. A client uses these messages only after it sees that. Remy 0.2.0 doesn't ask, so it gets no `core.*` frame and everything it already uses works as before. The home makes the core's tables the first time a client uses it.
+A client adds `core.v1` to `capabilities` in its `hello`. The brain answers with `core.v1` in `features.types` when its `CORE` variable is `on`, or `owner` in the owner's home. A client uses these messages only after it sees that. Remy 0.2.0 doesn't ask, so it gets no `core.*` frame and everything it already uses works as before. The home makes the core's tables the first time a client uses it.
 
 A socket that must prove a device key to approve (`DEVICE_KEYS`) must prove it here too, and gets `error {error: "device_key_required"}` otherwise.
 
@@ -29,7 +29,7 @@ A thread or an issue also has a **log** of events, named by its id. Files, full 
 |---|---|
 | `core.get {id, query}` | `core {id, revision, changes?, events?, …}` |
 | `core.change {id, key, command}` | `core {id, revision, changes, events, made?, unconfirmed?, imported?}` |
-| `core.watch {id, logs}` | `core {id, revision, heads}` |
+| `core.watch {id, logs, talk?}` | `core {id, revision, heads}` |
 | `core.fetch {id, result, offset?}` | `core {id, revision, text, next?}`: a part of a `full` result, read from its runner now |
 
 Any of them can answer `error {id, error, code, current?}`. `error` is a sentence to show. `code` is `invalid`, `not_found`, `conflict`, `limit` or `refused`, and a conflict carries the newer copy.
@@ -39,6 +39,12 @@ The brain also sends, with no `id`:
 - `core.changed {revision, changes, events}` to every client after any change. Objects always arrive. Events arrive only for the logs a window watches. Changes within 50 ms of each other travel in one frame, with the newest copy of each object.
 - `core.live {log, run, step?, text?}` for what a run is doing this moment. It is never stored: `step` is one short line for lists, and `text` adds words to the message being written until its `message` event replaces them. A run whose next model call has to wait for a place says `Waiting for its turn`, and a window hears that again after `open` and `sync`. A run whose thread a window watches goes first, as Chat does.
 
+**Notifications.** A device that also lists `core.alerts.v1` gets `core.alerts {open: [{id, thread?, agent?, text, at}]}` when it connects and each time a request is made, answered, withdrawn or expires. It is always everything that waits for him, and may be empty.
+
+- Notify him once for each new `id`, also over a restart of the app, and take away the notification of an `id` that is gone. That is how an answer on one device clears the others.
+- `text` names the bot, such as "Morning list needs your OK", and never what the request is about.
+- Pressing it opens `thread`, or Needs you without one. There is no yes on it: he must see what he agrees to.
+
 ## Keeping a copy
 
 1. On connect, send `core.get {op: "open"}`. It returns the agents, projects, runners, open requests, active runs, the 60 latest threads and up to 200 open issues. `more: true` means `list` has older ones.
@@ -46,6 +52,17 @@ The brain also sends, with no `id`:
 3. After a reconnect, first send `core.get {op: "sync", revision}`. `reset: true` means open again. The revision to send is the last one that came with `open`, `sync` or `core.changed`. Don't count the one in the answer to `core.change`: it may be ahead of changes from elsewhere that you haven't received.
 4. To show a thread, send `core.watch` with its id, then `core.get {op: "read", kind: "thread", id}`, which returns its runs, open requests, results and last page of events in one answer.
 5. A log's `seq` goes up by one. Drop an event you already have. If you see a gap, ask for `{op: "events", log, after}`.
+
+## Talking
+
+A window that also takes speech (docs/node-protocol.md, "Talking in the app") says where his words go with `talk` in `core.watch`: the thread he is looking at, an `about` for a new thread on what he has open, or null for a new thread. Left out, they go to Chat. `brain/src/core/said.ts` does the rest.
+
+- Which thread they go to is settled as they arrive, and so is what was waiting or going there: nothing that happens before they are handled changes what they mean. The same request sent again keeps its first answer and starts nothing.
+- His words are sent as if typed there. A new thread is named `thr_said_` and the request's id, so the window that is talking can open it, and what he says next goes there too.
+- **A spoken yes approves nothing.** While an approval waits in that thread, only a clear no gets past it, and it turns down only the approval that was there when he spoke, when nothing else waits. Anything else is answered with what to tap and goes nowhere, so it can't be taken as a yes. With work going and nothing waiting, words that begin with a yes aren't passed on either, and what does go to work on a device says that it was spoken and approves nothing. A question isn't answered by voice: his words go in the thread like any others.
+- "Stop" stops what was going in that thread and what it started. He hears that it stopped, that it had already finished, or that it hasn't said so yet. "Stop everything" and "hang up" work as in Chat.
+  A `stop` or `request.stop` for the spoken request stops the run that took his words, also when they reached a run that ended first and another took them over.
+- The spoken `reply` is the last message of the run that took his words, a request that opened, or why it failed. After 45 seconds he hears that it goes on, and the answer is in the thread. If the Brain restarts first, the work goes on but no `reply` comes.
 
 ## Changing things
 
@@ -93,7 +110,8 @@ What a runner must do:
 
 What the brain does:
 
-- Starts one run at a time in a thread and at most `parallel` on a device, oldest first. A waiting run's `reason` says what for. Runs the device began count, but the device decides when those go: it may hold a helper back and say why in `reason`.
+- Puts each folder in `runner.hello` into a project the first time that device lists it: the project with the same `repo`, else a new one with the folder's name. One he takes out of a project isn't put back. A folder is in one project at a time, and a project has 50 at most. A `start` names a folder of the project that the device lists now.
+- Starts one run at a time in a thread and at most `parallel` on a device, oldest first. A run in `needs_you` gives up its place, so more than `parallel` can be going once he answers: the device decides which goes on first. A waiting run's `reason` says what for. Runs the device began count, but the device decides when those go: it may hold a helper back and say why in `reason`.
 - A paused agent's queued runs wait until he resumes it.
 - What he says in a thread goes to the run at work there, never to one still waiting.
 - While a device is away, its runs keep their last state and get `lost: true`.
@@ -109,7 +127,7 @@ What the brain does:
 
 A PC or a cloud machine that isn't one of his signed-in devices gets a sign-in of its own (`brain/src/runner-gate.ts`). It opens `/v1/runner` and nothing else. Only `runner.*` messages pass, in both directions, so it can't read his chat, mail or any other part of his home. Off until `RUNNERS` is `on` as well as `CORE`.
 
-1. **Code.** A device that proved its key, and was told `runners` in `features`, sends `runners.invite {id}` and gets `{type: "runners.invite", id, code, expires}`. The code is `XXXX-XXXX-XXXX`, works once and lasts ten minutes, and a new one replaces it. He may make ten an hour. Errors: `rate_limited`, `too_many` (20 computers).
+1. **Code.** A device that proved its key, and was told `runners` in `features`, sends `runners.invite {id}` and gets `{type: "runners.invite", id, code, expires, command}`. `command` is what he types in PowerShell on a Windows PC: it runs `/pc` on the Brain, which says which Brain the code is for and runs `runner/pc/get.ps1` from GitHub's main branch. An error comes without one. The code is `XXXX-XXXX-XXXX`, works once and lasts ten minutes, and a new one replaces it. He may make ten an hour. Errors: `rate_limited`, `too_many` (20 computers).
 2. **Join.** The computer makes a secret of 32 random bytes and sends `POST /v1/runner/join {code, name, kind: "pc" | "cloud", key}`, where `key` is the SHA-256 of the secret in base64url, as lowercase hex. It gets `201 {runner}`. Asking again with the same code and key gets the same answer. Errors: `404 unknown_code`, `410 used_up`, `429 rate_limited`, `400 invalid`.
 3. **Connect.** A WebSocket to `/v1/runner` with `Authorization: Bearer <runner>.<secret>`, then `runner.hello`. The text `ping` is answered `pong`. It closes with 4000 when a newer connection took its place, 4001 when he removed the computer, and 1013 when a message wasn't taken: connect again and send what wasn't acknowledged. A sign-in that was removed gets 401. The same request without a WebSocket gets 426 while the sign-in is good, so a computer can tell the two apart.
 4. **Remove.** `runners.remove {id, runner}` gets `{type: "ok", id}`. It cuts the computer off at once and fails its runs.

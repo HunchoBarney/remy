@@ -127,6 +127,7 @@ export class Runners {
       const known = store.get("runner", runner);
       if (known) store.set("runner", known, about);
       else store.add("runner", { id: runner, ...about });
+      for (const folder of folders) if (store.firstSeen(runner, folder.folder)) work.placeFolder(runner, folder);
       for (const run of work.activeRuns()) {
         if (run.runner !== runner || !run.sent) continue;
         const waiting = store.ordersFor(run.id);
@@ -178,6 +179,7 @@ export class Runners {
       // What he said last is in the thread. Nothing is left to start it on.
       store.dropOrdersTo(runner);
       for (const run of work.activeRuns()) if (run.runner === runner) work.moveRun(run.id, "failed", { reason: run.stopping ? `${known.name} was removed before it said that this had stopped.` : `${known.name} was removed.` });
+      work.dropFolders(runner);
       store.remove("runner", runner);
     });
   }
@@ -194,7 +196,7 @@ export class Runners {
       }
       if (command.op === "start") work.moveRun(run.id, "failed", { reason: error });
       else if (command.op === "stop") store.set("run", run, { reason: error });
-      else if (command.op === "message" && !run.stopping && run.state !== "stopped") work.startRun(run.thread, { text: command.text, runner, owed: true });
+      else if (command.op === "message" && !run.stopping && run.state !== "stopped") work.startRun(run.thread, { text: command.text, runner, owed: [id] });
       else store.append(run.thread, { type: "step", step: id, title: "That didn't reach the work in progress.", state: "failed", detail: error }, run.id);
     });
   }
@@ -331,7 +333,7 @@ export class Runners {
       const threads = new Set<string>();
       for (const run of active) if (run.sent) {
         threads.add(run.thread);
-        if (run.runner === BRAIN_RUNNER && !this.hub.agents?.busy(run)) continue;
+        if (run.runner === BRAIN_RUNNER ? !this.hub.agents?.busy(run) : run.state === "needs_you" && !run.stopping) continue;
         busy.set(run.runner!, (busy.get(run.runner!) ?? 0) + 1);
       }
       for (const [runner, began] of this.began) {

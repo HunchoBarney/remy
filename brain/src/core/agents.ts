@@ -71,6 +71,13 @@ const START = "start:";
 const SCHEDULED = "It's time for your scheduled run. Do what your instructions say.";
 const WAITING = "Waiting for its turn";
 
+/** The thread a bot's scheduled runs go in: a new one if he gave the last to another agent. */
+export function scheduleThread(store: CoreStore, agent: string): string {
+  let id = `thr_${agent}`;
+  for (let n = 2; (store.get("thread", id)?.agent ?? agent) !== agent; n++) id = `thr_${agent}_${n}`;
+  return id;
+}
+
 /**
  * Runs Remy and the bots on the Brain. Everything a run needs to go on is in storage after each step, so it survives a
  * closed app and a restarted Brain. A yes and a helper's answer don't hold it up: they come back to it as news.
@@ -98,7 +105,7 @@ export class Agents {
         if (run.stopping) going.abort();
       } else if (this.hasWork(run)) this.go(run.id);
     }
-    if (this.going.size || changes.some((change) => change.kind === "agent")) this.plan();
+    if (this.going.size || changes.some(({ kind }) => kind === "agent" || kind === "request")) this.plan();
     for (const change of changes) if (change.kind === "request" && "object" in change && change.object.state === "approved" && change.object.id.startsWith(START)) this.begin(change.object);
   }
 
@@ -357,12 +364,13 @@ export class Agents {
       : result.ok ? `He said yes to "${request.title}" and it's done.\n${quoted(result.text)}` : `He said yes to "${request.title}", but it failed and nothing changed.\n${quoted(result.text)}`;
   }
 
-  /** The alarm: picks up runs a restart left behind, and starts what is due. */
+  /** The alarm: picks up runs a restart left behind, closes requests that expired, and starts what is due. */
   tick(): void {
     if (this.stopped) return;
     this.pump();
     const { store } = this.hub;
     const now = store.now;
+    if (this.expiries().some((at) => at <= now)) this.hub.change((work) => work.expire());
     for (const agent of store.all("agent")) {
       if (!agent.schedule || agent.paused) continue;
       const due = lastDue(agent.schedule, now);
@@ -384,10 +392,14 @@ export class Agents {
     if (Number.isFinite(at)) this.body.wake(at);
   }
 
-  /** When `tick` is needed next: for the next schedule, or to pick work up again after a restart. */
+  private expiries(): number[] {
+    return this.hub.store.all("request", { state: ["open"] }).flatMap(({ expires_at }) => expires_at ?? []);
+  }
+
+  /** When `tick` is needed next: for the next schedule, a request that expires, or to pick work up again after a restart. */
   next(): number {
     const { store } = this.hub;
-    return Math.min(this.going.size ? store.now + HEARTBEAT_MS : Infinity, ...store.all("agent").map((agent) => (agent.schedule && !agent.paused ? nextRun(agent.schedule, store.now) : Infinity)));
+    return Math.min(this.going.size ? store.now + HEARTBEAT_MS : Infinity, ...this.expiries(), ...store.all("agent").map((agent) => (agent.schedule && !agent.paused ? nextRun(agent.schedule, store.now) : Infinity)));
   }
 
   private begin(request: Request): void {
@@ -395,11 +407,10 @@ export class Agents {
     if (agent && !agent.paused) this.hub.change((work) => this.scheduled(work, agent));
   }
 
-  /** A bot's scheduled runs share one thread, one after another, and get a new one if he gave that to another agent. */
+  /** A bot's scheduled runs share one thread, one after another. */
   private scheduled(work: Work, agent: Agent): void {
     const { store } = this.hub;
-    let id = `thr_${agent.id}`;
-    for (let n = 2; (store.get("thread", id)?.agent ?? agent.id) !== agent.id; n++) id = `thr_${agent.id}_${n}`;
+    const id = scheduleThread(store, agent.id);
     if (!store.get("thread", id)) work.createThread({ id, title: agent.name, agent: agent.id, project: agent.project });
     const queued = work.activeRuns(id).filter((run) => run.state === "queued");
     const unanswered = queued.filter((run) => store.body(run.id) === SCHEDULED && work.startRequest(run)?.state === "open");

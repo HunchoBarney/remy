@@ -1,12 +1,12 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
-import { ME, SLACK, makeWorld } from "./life.mjs"
+import { ME, SLACK, makeMailbox, makeWorld } from "./life.mjs"
 
 const NAMES = { gmail: "Gmail", googlecalendar: "Google Calendar", slack: "Slack", notion: "Notion", linear: "Linear", github: "GitHub", spotify: "Spotify", googledrive: "Google Drive", todoist: "Todoist", asana: "Asana", outlook: "Outlook", figma: "Figma", discord: "Discord" }
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 const html = (body) => "<!doctype html><meta charset=utf-8><title>Sign in</title><body style='font:16px system-ui;max-width:420px;margin:80px auto;line-height:1.5'>" + body
 
 /** `file`: where the accounts and everything in them are kept, so a rig started again on the same folder finds them as they were left. */
-export async function makeServices({ model, file, now = Date.now(), mailbox, log = () => {} }) {
+export async function makeServices({ model, phone, file, now = Date.now(), mailbox, log = () => {} }) {
   const kept = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined
   now = kept?.now ?? now
   const { world, CATALOG } = await makeWorld(now, mailbox)
@@ -18,11 +18,19 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
   const links = new Map(kept?.links)
   const calls = []
   const faults = []
-  const state = { rows, calls, faults, world, outbox: kept?.outbox ?? [], brainURL: "" }
+  const boxes = new Map(kept?.boxes?.map(([name, all]) => [name, { all, inbox: all.filter((one) => one.labelIds.includes("INBOX")), spam: [] }]))
+  /** Whose Gmail the next sign-in is for, and what is in it. */
+  const signedIn = { email: ME.email, mailbox: undefined }
+  const state = { rows, calls, faults, world, outbox: kept?.outbox ?? [], brainURL: "", signedIn }
   let made = kept?.made ?? 0
 
   const persona = (text) => text.replaceAll("karan@example.com", ME.email).replaceAll("Karanvir", "Sam").replaceAll("Karan ", "Sam ")
   const active = (user, app) => rows.find((row) => row.user_id === user && row.toolkit.slug === app && row.status === "ACTIVE")
+  const boxOf = (row) => {
+    if (!row?.mailbox) return world.gmail
+    if (!boxes.has(row.mailbox)) boxes.set(row.mailbox, makeMailbox(row.mailbox, now, row.state.val.displayName))
+    return boxes.get(row.mailbox)
+  }
   const mail = (one) => ({ messageId: one.messageId, threadId: one.threadId, sender: one.sender, to: one.to, subject: one.subject, labelIds: one.labelIds, messageTimestamp: one.messageTimestamp, preview: { subject: one.subject, body: one.body.slice(0, 90) }, messageText: one.body })
   const deliver = (to, subject, body, threadId) => {
     const messageId = "19sent" + (++made).toString(16).padStart(6, "0")
@@ -118,26 +126,32 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
     GMAIL_SEND_DRAFT: ({ draft_id }) => { const one = dropDraft(draft_id); return deliver(one.to, one.subject, one.body, one.threadId === one.messageId ? undefined : one.threadId) },
   }
 
-  async function execute(user, slug, args) {
+  async function execute({ user, account }, slug, args) {
     const def = CATALOG.find((tool) => tool.slug === slug)
     const app = def?.app ?? slug.split("_")[0].toLowerCase()
-    calls.push({ at: Date.now(), tool: slug, args })
-    if (!active(user, app)) return [400, { error: { message: "No connected account found for user " + user + " for toolkit " + app } }]
-    if (slug === "GMAIL_FETCH_EMAILS" && args.label_ids?.includes("TRASH")) {
-      const found = world.gmail.all.filter((one) => args.label_ids.every((label) => one.labelIds.includes(label)))
-      const from = Number(args.page_token ?? 0), to = from + (args.max_results ?? 10)
-      return [200, { result_type: "completed", data: { messages: found.slice(from, to).map(mail), nextPageToken: to < found.length ? String(to) : "", resultSizeEstimate: found.length }, error: null }]
-    }
-    if (own[slug]) {
-      try { return [200, { result_type: "completed", data: await own[slug](args), error: null }] } catch (error) {
-        if (error.status) return [error.status, { error: { message: error.message } }]
-        throw error
+    const row = account?.[app] ? rows.find((one) => one.id === account[app][0] && one.status === "ACTIVE") : active(user, app)
+    calls.push({ at: Date.now(), tool: slug, args, account: row?.id })
+    if (!row) return [400, { error: { message: "No connected account found for user " + user + " for toolkit " + app } }]
+    const usual = world.gmail
+    if (app === "gmail") world.gmail = boxOf(row)
+    const box = world.gmail
+    let answer
+    try {
+      if (slug === "GMAIL_FETCH_EMAILS" && args.label_ids?.includes("TRASH")) {
+        const found = box.all.filter((one) => args.label_ids.every((label) => one.labelIds.includes(label)))
+        const from = Number(args.page_token ?? 0), to = from + (args.max_results ?? 10)
+        return [200, { result_type: "completed", data: { messages: found.slice(from, to).map(mail), nextPageToken: to < found.length ? String(to) : "", resultSizeEstimate: found.length }, error: null }]
       }
-    }
-    const reply = await world.fetch("https://backend.composio.dev/api/v3.1/tool_router/session/x/execute", { method: "POST", body: JSON.stringify({ tool_slug: slug, arguments: args }) })
+      answer = own[slug] ? own[slug](args) : world.fetch("https://backend.composio.dev/api/v3.1/tool_router/session/x/execute", { method: "POST", body: JSON.stringify({ tool_slug: slug, arguments: args }) })
+    } catch (error) {
+      if (error.status) return [error.status, { error: { message: error.message } }]
+      throw error
+    } finally { world.gmail = usual }
+    if (own[slug]) return [200, { result_type: "completed", data: await answer, error: null }]
+    const reply = await answer
     const body = await reply.json()
     for (const one of body.data?.messages ?? (body.data?.messageId ? [body.data] : [])) {
-      const real = world.gmail.all.find((found) => found.messageId === one.messageId && found.curated)
+      const real = box.all.find((found) => found.messageId === one.messageId && found.curated)
       if (real && one.messageText) one.messageText = real.body
     }
     return [reply.status, body]
@@ -150,11 +164,11 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
     saving = undefined
     if (!file) return
     const { fetch, calls, faults, ...things } = world
-    writeFileSync(file, JSON.stringify({ now, made, rows, said, drafts, outbox: state.outbox, links: [...links], sessions: [...sessions], world: { ...things, gmail: { all: world.gmail.all } } }))
+    writeFileSync(file, JSON.stringify({ now, made, rows, said, drafts, outbox: state.outbox, links: [...links], boxes: [...boxes].map(([name, { all }]) => [name, all]), sessions: [...sessions], world: { ...things, gmail: { all: world.gmail.all } } }))
   }
   const changed = () => { saving ??= setTimeout(save, 300) }
   async function composio(method, path, query, body) {
-    if (path === "/tool_router/session") { const id = "trs_" + ++made; sessions.set(id, body.user_id); return [201, { session_id: id }] }
+    if (path === "/tool_router/session") { const id = "trs_" + ++made; sessions.set(id, { user: body.user_id, account: body.connected_accounts }); return [201, { session_id: id }] }
     if (path === "/connected_accounts") {
       const mine = rows.filter((row) => row.user_id === query.get("user_ids") && (!query.get("toolkit_slugs") || row.toolkit.slug === query.get("toolkit_slugs")) && (!query.get("connected_account_ids") || row.id === query.get("connected_account_ids")))
       return [200, { items: mine, next_cursor: null, total_items: mine.length, total_pages: mine.length ? 1 : 0 }]
@@ -172,7 +186,8 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
     if (path.startsWith("/tools/")) { const def = CATALOG.find((tool) => tool.slug === path.slice(7)) ?? (own[path.slice(7)] && { slug: path.slice(7), app: "gmail" }); return def ? [200, { slug: def.slug, toolkit: { slug: def.app, name: NAMES[def.app] } }] : [404, { error: { message: "Tool not found" } }] }
     const session = /^\/tool_router\/session\/([^/]+)(\/\w+)$/.exec(path)
     if (!session) return [404, { error: { message: "not in the rig: " + path } }]
-    const user = sessions.get(session[1])
+    const opened = sessions.get(session[1])
+    const user = opened?.user
     if (!user) return [404, { error: { message: "Session not found" } }]
     switch (session[2]) {
       case "/toolkits": {
@@ -192,7 +207,7 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
         found.toolkit_connection_statuses = found.toolkit_connection_statuses.map(({ toolkit }) => ({ toolkit, has_active_connection: Boolean(active(user, toolkit)) }))
         return [200, found]
       }
-      case "/execute": return execute(user, body.tool_slug, body.arguments ?? {})
+      case "/execute": return execute(opened, body.tool_slug, body.arguments ?? {})
     }
     return [404, { error: { message: "not in the rig: " + path } }]
   }
@@ -246,9 +261,14 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
       if (fault.status) return Response.json({ error: { message: fault.message ?? "The rig broke this on purpose" } }, { status: fault.status })
     }
     let status = 200, reply
+    if (phone && url.pathname === "/v1/live/sessions" && request.headers.get("upgrade")) {
+      log("live socket")
+      return phone.liveSocket(url)
+    }
     if (url.hostname === "backend.composio.dev") { [status, reply] = await composio(request.method, url.pathname.replace("/api/v3.1", ""), url.searchParams, body); changed() }
     else if (url.hostname === "api.openai.com" && url.pathname === "/v1/responses") [status, reply] = await model.respond(body, state)
     else if (url.hostname === "api.met.no") reply = forecast(url)
+    else if (phone && url.hostname.endsWith(".twilio.com")) [status, reply] = await phone.twilio.api(request, text)
     else { status = 503; reply = { error: { message: "The rig has no stand-in for " + url.hostname } } }
     log(request.method + " " + target + " " + status + " " + (Date.now() - started) + "ms")
     if (body?.stream && url.hostname === "api.openai.com" && status === 200) return new Response(written(JSON.parse(persona(JSON.stringify(reply)))), { headers: { "content-type": "text/event-stream" } })
@@ -263,9 +283,10 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
     const row = rows.find((one) => one.id === id)
     if (!link || !row) return response.writeHead(404, { "content-type": "text/html" }).end(html("<h1>This link has expired</h1>"))
     const answer = url.searchParams.get("answer")
-    if (!answer) return response.writeHead(200, { "content-type": "text/html" }).end(html("<h1>" + NAMES[link.app] + "</h1><p>Remy wants to use your " + NAMES[link.app] + " account <b>" + ME.email + "</b></p><p><a id=allow href='?answer=yes'>Allow</a> &nbsp; <a id=deny href='?answer=no'>Cancel</a></p>"))
+    if (!answer) return response.writeHead(200, { "content-type": "text/html" }).end(html("<h1>" + NAMES[link.app] + "</h1><p>Remy wants to use your " + NAMES[link.app] + " account <b>" + (link.app === "gmail" ? signedIn.email : ME.email) + "</b></p><p><a id=allow href='?answer=yes'>Allow</a> &nbsp; <a id=deny href='?answer=no'>Cancel</a></p>"))
     row.status = answer === "yes" ? "ACTIVE" : "FAILED"
-    if (answer === "yes") row.state.val.displayName = link.app === "github" ? "samrivera" : ME.email
+    if (answer === "yes") row.state.val.displayName = link.app === "github" ? "samrivera" : link.app === "gmail" ? signedIn.email : ME.email
+    if (link.app === "gmail" && signedIn.mailbox) row.mailbox = signedIn.mailbox
     row.updated_at = new Date().toISOString()
     changed()
     const back = new URL(link.callback)

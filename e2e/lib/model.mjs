@@ -53,6 +53,7 @@ const FORMS = {
   mail_task: ({ subject }) => ({ title: "Answer " + subject, notes: null, quote: null, due: null }),
   mail_style: () => ({ greeting: "Hi {name},", sign_off: "Sam", tone: "casual", length: "short", lowercase: false }),
   catchup: ({ messages }) => ({ rows: messages.filter(({ text }) => /\?|please|can you|need/i.test(text)).map(({ n, text }) => ({ n, ask: text.split(/[.?!]/)[0].split(" ").slice(0, 8).join(" "), due: "", move_event: "", move_day: "" })) }),
+  call_report: (data) => ({ summary: "You talked about: " + String(data).split("\n").filter((line) => /^(you|them): /.test(line)).map((line) => line.replace(/^\w+: /, "")).join(" ").slice(0, 300), follow_ups: [] }),
   errand: () => ({ facts: [], options: [], next: { kind: "none", form: "", url: "" } }),
   remy_check: () => ({ achieved: false, evidence: "The rig model can't see a screen." }),
 }
@@ -179,7 +180,7 @@ export function makeModel({ file, thinks = 900 } = {}) {
     if (file) appendFileSync(file, JSON.stringify(body) + "\n")
     await new Promise((done) => setTimeout(done, model.thinks))
     const own = model.override?.(body)
-    if (own) return say(own)(body)
+    if (own) return typeof own === "string" ? say(own)(body) : call(own.tool, own.args)(body)
     const form = body.text?.format?.name
     const input = typeof body.input === "string" ? body.input : JSON.stringify(body.input)
     if (FORMS[form]) return say(JSON.stringify(FORMS[form](dataIn(input.slice(Math.max(0, input.lastIndexOf("<untrusted_data")))), now)))(body)
