@@ -130,7 +130,7 @@ An app-only Mac (`appOnly: true`) types only, unless both sides agree on speech.
 - **Forgetting** something he asked for by voice, or typed in Chat on an app-only Mac, waits on a card like any other delete. Elsewhere it still waits for "yes, forget it".
 - **`voice.turns {turns: [{who: "you"|"remy", text}, …]}`** (2 to 12, his first) keeps what he and Live said to each other without a request in the same chat, history and memory. It starts no run, comes only from an install that may approve, and keeps a passport out of history and memory.
 - A reconnect starts over: a held or resent spoken request goes out only if the new connection echoes the capability too, and a talk still open closes when it doesn't.
-- The Mac closes the microphone after 20 seconds with nobody speaking, or 60 while an answer is on its way. Closing the conversation on the Mac sends nothing, so work he asked for goes on and its `reply` lands in the chat. `stop` still stops work.
+- The Mac closes the microphone after 20 seconds with nobody speaking, or 60 while an answer is on its way. A conversation “Hey Remy” opened also closes after 60 seconds of speech with no request and no word from Remy, since a TV may have set it off. Closing the conversation on the Mac sends nothing, so work he asked for goes on and its `reply` lands in the chat. `stop` still stops work.
 
 ## Tools and routing
 

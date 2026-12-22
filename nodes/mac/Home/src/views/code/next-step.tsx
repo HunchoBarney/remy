@@ -15,6 +15,9 @@ const busyWords: Record<string, string> = {
 }
 const checkWords = { none: "", pending: " · Checks running", passing: " · Checks passed", failing: " · Checks failed" }
 
+/** Icons are enough where the bar is narrow, such as beside an open pane. The words stay for VoiceOver. */
+const narrow = "@max-[580px]:sr-only"
+
 /** Where the work stands, and the one obvious thing to do next. */
 export function NextStepBar({ client, threadId, pane, show }: {
   client: CodeClient; threadId: string; pane?: Pane; show: (pane: Pane, opener: HTMLElement) => void
@@ -50,20 +53,24 @@ export function NextStepBar({ client, threadId, pane, show }: {
     else if (step?.kind === "fix") void actions.run(`${threadId}:watch`, { type: "watch", threadId, autoFix: true })
     else if (step?.kind === "cleanUp") void cleanUp.remove()
   }
-  const chip = (name: Pane, icon: React.ReactNode, label: React.ReactNode, bad?: boolean) => (
-    <Button size="sm" variant="ghost" data-pane={name} aria-pressed={pane === name} className={`gap-1.5 px-2 font-normal aria-pressed:bg-accent ${bad ? "text-destructive" : ""}`}
-      onClick={e => show(name, e.currentTarget)}>{icon}{label}</Button>
+  // A failure keeps its words.
+  const chip = (name: Pane, icon: React.ReactNode, title: string, label: React.ReactNode, bad?: boolean) => (
+    <Button size="sm" variant="ghost" data-pane={name} aria-pressed={pane === name} title={title} className={`gap-1.5 px-2 font-normal aria-pressed:bg-accent ${bad ? "text-destructive" : ""}`}
+      onClick={e => show(name, e.currentTarget)}>{icon}<span className={`flex items-center gap-1.5 ${bad ? "" : narrow}`}>{label}</span></Button>
   )
+  const changed = size?.files ? count(size.files, "file") : undefined
+  const tested = tests && `${testWords[tests.state]}${partlyPassed(tests) ? " · What changed" : ""}`
+  const pulled = pr && `#${pr.number}${pr.state === "merged" ? " · Merged" : pr.state === "closed" ? " · Closed" : checkWords[pr.checks.state]}`
+  const checksFailed = pr?.checks.state === "failing" && pr.state === "open"
   return (
-    <div ref={bar} className="mb-1" role="group" aria-label="Results">
+    <div ref={bar} className="@container mb-1" role="group" aria-label="Results">
       {error && <p role="alert" className="mb-1 px-1 text-small wrap-anywhere text-destructive">{error}</p>}
       <div className="flex min-h-8 flex-wrap items-center gap-x-0.5 gap-y-1">
-        {chip("Changes", <FileDiff />, size?.files ? <>{count(size.files, "file")} <Counts {...size} /></> : "Changes")}
+        {chip("Changes", <FileDiff />, changed ? `Changes · ${changed}` : "Changes", changed && size ? <>{changed} <Counts {...size} /></> : "Changes")}
         {!thread.readOnly && <>
-          {chip("Tests", <FlaskConical />, tests ? `${testWords[tests.state]}${partlyPassed(tests) ? " · What changed" : ""}` : "Tests", tests?.state === "failed")}
-          {chip("Pull request", <GitPullRequest />, pr ? `#${pr.number}${pr.state === "merged" ? " · Merged" : pr.state === "closed" ? " · Closed" : checkWords[pr.checks.state]}` : "Pull request",
-            pr?.checks.state === "failing" && pr.state === "open")}
-          {chip("Terminal", <SquareTerminal />, "Terminal")}
+          {chip("Tests", <FlaskConical />, tested ?? "Tests", tested ?? "Tests", tests?.state === "failed")}
+          {chip("Pull request", <GitPullRequest />, pulled ? `Pull request ${pulled}` : "Pull request", checksFailed ? <span><span className={narrow}>#{pr.number} · </span>Checks failed</span> : pulled ?? "Pull request", checksFailed)}
+          {chip("Terminal", <SquareTerminal />, "Terminal", "Terminal")}
         </>}
         <span className="ml-auto flex items-center gap-1">
           {step?.kind === "restore" && !busy && <span className="px-1 text-small text-muted-foreground">Folder is gone</span>}
