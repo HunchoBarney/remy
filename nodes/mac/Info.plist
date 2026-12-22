@@ -23,7 +23,7 @@
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>Remy uses your approximate location to answer local questions, like weather and what's nearby.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Remy listens for “Hey Remy” on this Mac and hears what you ask it.</string>
+    <string>Remy hears what you ask it when you press its microphone button.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Remy hears short commands like “open Safari” on this Mac, so they run at once without going online.</string>
     <key>NSAppleEventsUsageDescription</key>

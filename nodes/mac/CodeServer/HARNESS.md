@@ -27,14 +27,16 @@ An error here may add `reason` (a stable word the app can phrase) and `detail` (
 
 `turn.start` takes more fields:
 
-- `workspace {projectId, base:String?, startFromOrigin:Bool?, includeUncommitted:Bool?}` starts a task in its own worktree and branch of the person's repository. `cwd` is then left out. `base` defaults to the checked-out commit. `startFromOrigin` first brings that one branch of the remote up to date (`origin/<base>`, or the default branch); when the remote can't be reached the task starts from the last fetched copy and `turn.setup` says so in `detail`. With `includeUncommitted` nothing is fetched. `includeUncommitted` copies staged, unstaged and untracked (not ignored) changes in; the person's own folder, index and stash are only read. What his own Git ignores stays behind too, and `uncommittedFiltered` refuses a change to a file that needs a program tasks don't run. The branch is `remy/<title>-<4 letters>`.
+- `workspace {projectId, base:String?, startFromOrigin:Bool?, includeUncommitted:Bool?}` starts a task in its own worktree and branch of the person's repository. `cwd` is then left out. `base` defaults to the checked-out commit. `startFromOrigin` first brings that one branch of the remote up to date (`origin/<base>`, or the default branch); when the remote can't be reached the task starts from the last fetched copy and `turn.setup` says so in `detail`. With `includeUncommitted` nothing is fetched. `includeUncommitted` copies staged, unstaged and untracked (not ignored) changes in; the person's own folder, index and stash are only read. What his own Git ignores stays behind too, and `uncommittedFiltered` refuses a change to a file that needs a program tasks don't run. When his folder moves to another commit meanwhile, that stage of `turn.setup` fails and so does the task. The branch is `remy/<title>-<4 letters>`.
 - With `workspace` the reply is `{turnId, threadId}`.
+- A task that is stopped or fails before the agent has begun leaves nothing behind, unless its folder holds something that wasn't put there: then it stays as a stopped task. The same goes for one the helper died while making.
 - A follow-up sends `threadId` without `cwd`; the helper knows its folder.
 - `title:String?`, `model:String?`, `effort:String?`, `commandId:String?`. An unknown model or effort replies `invalid`.
-- Past the machine's limit a turn waits rather than failing: `turn.queued {turnId, position, why:"memory"|"limit"}`. `turn.stop` works on a waiting turn.
+- Past the machine's limit a turn waits rather than failing: `turn.queued {turnId, position, why:"memory"|"limit"}`, with `position` from 1, and `position:0` without `why` once it starts. The limit is one turn for each 2 GB of memory (2 to 12) unless the helper starts with `--max-running <n>`, and a turn waiting for an answer doesn't count. `turn.stop` works on a waiting turn; a new task that never started then leaves nothing behind.
 
 More turn events, each with `turnId`:
 
+- `turn.step` and `turn.output` add `id`, the same as in `thread.read`: an output's is its step's followed by `:output`.
 - No `turn.diff`: T3 and Codex run no Git of their own in a task's folder. What a task changed comes from Changes below.
 - `turn.workspace {threadId, path, branch, base, baseCommit}` once the worktree exists.
 - `turn.setup {stage:"worktree"|"uncommitted"|"install", status:"running"|"done"|"skipped"|"failed", detail:String?}`. A failed install doesn't stop the task: the agent is told.
@@ -43,13 +45,15 @@ More turn events, each with `turnId`:
 
 Requests:
 
-- `turn.answer {turnId, approvalId, answers:{<questionId>:[String]}}` answers a question. `allow:false` still declines it.
-- `turn.message {threadId, text, delivery:"steer"|"queue", commandId}` → `{turnId, threadId}`. `steer` reaches the running turn and returns its id. `queue` runs after it and returns a new turn, whose events follow like any other's. With nothing running both start a turn.
-- `turn.unqueue {turnId}` → `{removed:Bool}`.
+- `turn.answer {turnId, approvalId, answers:{<questionId>:[String]}}` answers a question, every part of it at once. `allow:false` still declines it.
+- `turn.message {threadId, text, delivery:"steer"|"queue", commandId}` → `{turnId, threadId}`. `steer` reaches the running turn and returns its id. `queue` runs after it and returns a new turn, whose events follow like any other's. With nothing running both start a turn: `steer` ahead of a queue that is held, `queue` behind it. `turn.start` on a task does what `steer` does there, and is `busy` while a turn runs. A `steer` that a waiting turn gets joins its text; one that comes just too late becomes a turn of its own, whose id is returned.
+- The queue goes on by itself after a turn that completed. After one that was stopped or failed it is held, until he sends something or takes it back.
+- `turn.unqueue {turnId}` → `{removed:Bool}`, for a message no turn has begun with.
+- `turn.stop` also stops the agents the turn started, and holds the queue.
 - `models.list {}` → `{models:[{id, name, efforts:[String], defaultEffort:String?}], defaultModel:String?}`.
-- `thread.list {projectId?}` → `{threads:[Thread], more:Bool}`, newest first, at most 1,000. A thread waiting on an approval sends its `turn.approval` again after this reply on a fresh helper. `Thread = {threadId, projectId, title, status, branch, base, path:String?, parentThreadId:String?, model, effort:String?, mode, createdAt, updatedAt, workspaceMissing:Bool, turnId:String?, watching:{autoFix:Bool}?}`. `turnId` is its running or waiting turn. `status` is `"idle"|"queued"|"running"|"waiting"|"completed"|"failed"|"stopped"`. Times are ISO 8601.
+- `thread.list {projectId?}` → `{threads:[Thread], more:Bool}`, newest first, at most 1,000. A thread waiting on an approval sends its `turn.approval` again after this reply on a fresh helper. `Thread = {threadId, projectId, title, status, branch, base, path:String?, parentThreadId:String?, model, effort:String?, mode, createdAt, updatedAt, workspaceMissing:Bool, turnId:String?, watching:{autoFix:Bool}?}`. `turnId` is its running or waiting turn, and `queue:[{turnId, text}]?` its messages the agent doesn't have yet, a waiting turn's first. What waited when the helper ended goes on by itself after the first `thread.list` reply, with the turn ids it had, although `turn.finished` said `stopped` for them; a turn that was cut off isn't repeated. `status` is `"idle"|"queued"|"running"|"waiting"|"completed"|"failed"|"stopped"`. Times are ISO 8601.
 - `thread.read {threadId, before:String?, limit:Int?}` → `{items:[Item], more:Bool}`, oldest first within the page. `Item = {id, at, kind:"user"|"assistant"|"step"|"output"|"notice", text, truncated:Bool?}`.
-- `thread.stop {threadId}` → `{stopped:Bool, unconfirmed:[threadId]}` stops its turn, its queue and every child.
+- `thread.stop {threadId}` → `{stopped:Bool, unconfirmed:[threadId]}` stops its turn, its queue and every child. A child takes neither this nor `turn.message`: `unsupported` with `reason:"child"`.
 - `thread.forget` on a task also needs its worktree gone: it replies `busy` with `reason:"workspaceKept"` until `workspace.remove` removed it.
 
 ### Changes

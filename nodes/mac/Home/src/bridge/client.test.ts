@@ -132,6 +132,49 @@ describe("RemyClient", () => {
     expect(client.state.errors["connect-gmail"]).toBeUndefined()
   })
 
+  it("asks the Mac to reconnect now on Try again, instead of redrawing Home", () => {
+    const { client, push, outbound } = harness()
+    push({ type: "connection", state: "online" })
+    push({ type: "connection", state: "connecting", retry_at: Date.now() + 30_000 })
+    expect(client.state).toMatchObject({ connection: "offline", retryAt: Date.now() + 30_000 })
+    const before = outbound.length
+    client.reconnect()
+    expect(outbound.slice(before).map((m) => m.type)).toEqual(["reconnect"])
+    expect(client.state.retryAt).toBe(Date.now())
+  })
+
+  it("keeps an answer given again after a reconnect in its place", () => {
+    const { client, push } = harness()
+    const turn = (id: string, at: number) => ({ id, who: "remy" as const, text: id, conversation: "mac", at })
+    push({ type: "turn", turn: turn("first", 1) })
+    push({ type: "turn", turn: turn("second", 2) })
+    push({ type: "turn", turn: { ...turn("first", 1), text: "First, again" } })
+    expect(client.state.turns.map((t) => t.text)).toEqual(["First, again", "second"])
+  })
+
+  it("puts an answer missed while offline where it belongs, or leaves it to the earlier page", () => {
+    const { client, push, outbound } = harness()
+    const turn = (id: string, at: number) => ({ id, who: "remy" as const, text: id, conversation: "chat", at })
+    push({ type: "connection", state: "online" })
+    push({ type: "history", id: outbound.find((m) => m.type === "history.get")!.id, turns: [turn("before", 10), turn("after", 30)], more: true })
+    push({ type: "turn", turn: turn("missed", 20) })
+    push({ type: "turn", turn: turn("ancient", 1) })
+    push({ type: "turn", turn: turn("newest", 40) })
+    expect(client.state.turns.map((t) => t.id)).toEqual(["before", "missed", "after", "newest"])
+  })
+
+  it("loads earlier turns from the page it has, not from an older answer that came first", () => {
+    const { client, push, outbound } = harness()
+    const turn = (id: string, at: number) => ({ id, who: "remy" as const, text: id, conversation: "chat", at })
+    push({ type: "connection", state: "online" })
+    push({ type: "turn", turn: turn("ancient", 1) })
+    push({ type: "turn", turn: turn("missed", 25) })
+    push({ type: "history", id: outbound.find((m) => m.type === "history.get")!.id, turns: [turn("before", 10), turn("after", 30)], more: true })
+    expect(client.state.turns.map((t) => t.id)).toEqual(["before", "missed", "after"])
+    client.loadEarlier()
+    expect(outbound.at(-1)).toMatchObject({ type: "history.get", before: "before" })
+  })
+
   it("says Connecting, not Offline, through a slow first connection that hasn't failed", () => {
     const { client, push } = harness()
     push({ type: "connection", state: "connecting" })
@@ -232,6 +275,31 @@ describe("RemyClient", () => {
     push({ type: "ok", id: outbound.at(-1)!.id })
     await accepted
     expect(client.state.composerDraft).toBe("")
+  })
+
+  it("names the one card waiting from the first letter of a typed yes until it was sent, and no other", async () => {
+    const { client, push, outbound } = harness()
+    const card = (id: string) => push({ type: "confirm", id, prompt: id, kind: "send", expires_at: Date.now() + 60_000 })
+    const yes = async () => {
+      const pending = client.submitDraft()
+      const request = outbound.filter((m) => m.type === "request").at(-1) as { id: string; card?: string }
+      push({ type: "ok", id: request.id })
+      await pending
+      return request.card
+    }
+    client.setComposerDraft("Y")
+    card("lunch")
+    client.setComposerDraft("Yes")
+    expect(await yes()).toBeUndefined()
+    client.setComposerDraft("Yes")
+    expect(await yes()).toBe("lunch")
+    client.setComposerDraft("Yes")
+    push({ type: "confirm.cleared", id: "lunch", outcome: "no" })
+    card("dinner")
+    expect(await yes()).toBeUndefined()
+    card("drinks")
+    client.setComposerDraft("Yes")
+    expect(await yes()).toBeUndefined()
   })
 
   it("preserves an Ask Remy draft edited back to the submitted value", async () => {

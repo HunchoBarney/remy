@@ -20,6 +20,12 @@ test("opening an email shows all of it", async () => {
   await me.page.keyboard.press("Escape")
 })
 
+test("someone who needs an answer comes before someone who only shared photos", async () => {
+  const text = await me.text()
+  assert.ok(text.indexOf("Contract redlines, need your OK") >= 0)
+  assert.ok(text.indexOf("Contract redlines, need your OK") < text.indexOf("Photos from Tahoe"))
+})
+
 test("an email that asks for an answer can be answered where it is read", async () => {
   await me.page.getByRole("button", { name: /^Dana Wu: Contract/ }).first().click()
   try {
@@ -35,10 +41,17 @@ test("people in Slack are shown by name, never by id", async () => {
   assert.doesNotMatch(await me.text(), /\bU0[A-Z0-9]+\b/)
 })
 
-test("someone who needs an answer comes before someone who only shared photos", async () => {
-  const text = await me.text()
-  assert.ok(text.indexOf("Contract redlines, need your OK") >= 0)
-  assert.ok(text.indexOf("Contract redlines, need your OK") < text.indexOf("Photos from Tahoe"))
+test("an invite accepted in the Inbox is accepted in the calendar", async () => {
+  await me.go("Inbox")
+  await me.click("Accept")
+  await me.click("Allow")
+  const mine = () => rig.services.world.events.filter(({ organizerSelf, attendees }) => !organizerSelf && attendees.some(({ self, responseStatus }) => self && responseStatus === "accepted")).map(({ summary }) => summary)
+  for (let tries = 0; !mine().includes("All hands") && tries < 50; tries++) await settle(100)
+  assert.ok(mine().includes("All hands"))
+})
+
+test("an accepted invite leaves the Inbox", { todo: "It keeps offering Accept until Remy is opened again" }, async () => {
+  await me.page.getByRole("button", { name: /^events@acme\.co: All hands/ }).first().waitFor({ state: "detached", timeout: 10_000 })
 })
 
 test("search finds an email", { todo: "Search covers memory, chats, contacts and the short Inbox list, not mail" }, async () => {
@@ -61,7 +74,7 @@ test("an email answered through Chat leaves the Inbox", async () => {
   await row.waitFor({ state: "detached", timeout: 15_000 })
 })
 
-test("Activity says what Remy did without internal ids", { todo: "A sent reply is listed with its raw thread id" }, async () => {
+test("Activity says what Remy did without internal ids", async () => {
   await me.go("Activity")
   await me.sees(/We are in, book it/)
   assert.doesNotMatch(await me.page.getByRole("main").innerText(), /thread id|[0-9a-f]{16}/)

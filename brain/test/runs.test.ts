@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { control, declines, DEFAULT_LIMITS, draftAddressees, editIdentity, followingSend, freeSlot, intendedGroup, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendBody, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
+import { type Addressable, control, declines, DEFAULT_LIMITS, draftAddressees, editIdentity, followingSend, freeSlot, intendedGroup, isHandoff, midStep, nextSendAction, pendingReply, runLabel, runLimit, sendBody, SLOTS, stopAction, stopRecipient, stopTargets } from "../src/runs.ts";
 
 test("KAR-537: the next opaque send uses the requested list, not the earlier body or a partial caption", () => {
   const prior = stopAction({ tool: "computer", sending: true, request: "Email Cara" });
@@ -668,6 +668,16 @@ test("a run is named for its task, not the app or window it works in, and a mess
   assert.equal(runLabel("text José that I'm late", apps), "Text José");
   assert.equal(runLabel("reply to Zoë", apps), "Reply to Zoë");
   assert.ok(runLabel("research the best noise-cancelling headphones for long-haul flights", apps).length <= 24);
+});
+
+test("\"stop the research\" stops the one run asked to research something, and asks when there are two", () => {
+  const run = (id: string, request: string): Addressable => ({ id, request, label: runLabel(request), started: 0 });
+  const going = [run("mail", "summarize my unread email"), run("desks", "Can you research standing desks?")];
+  assert.deepEqual(control("Stop the research", going), { kind: "stop", runs: ["desks"] });
+  assert.deepEqual(control("cancel my search", [run("flights", "search for flights to Tokyo")]), { kind: "stop", runs: ["flights"] });
+  assert.deepEqual(control("stop the research", [...going, run("hotels", "research hotels in Lisbon")]), { kind: "clarify" });
+  assert.equal(control("stop the research", [going[0]]), undefined);
+  assert.equal(control("cancel the reservation", going), undefined);
 });
 
 test("voice stops one run by what it's about, the newest by default, or all of them", () => {

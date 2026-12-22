@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { accountLabel, asksFirst, ComposioApps, ComposioError, question, settle, shown, tooLarge } from "../src/apps.ts";
+import { accountLabel, asksFirst, ComposioApps, ComposioError, question, receipt, settle, shown, tooLarge } from "../src/apps.ts";
 import { tapEffect } from "../src/remote-approval.ts";
 import { appsTool } from "../src/tools/apps.ts";
 import { remindersTool } from "../src/tools/reminders.ts";
@@ -440,6 +440,17 @@ test("a send stops for consent with the action kept, and never runs before a yes
   assert.match(turn.consent ?? "", /^Gmail: send email/);
   assert.deepEqual(turn.consentAction, { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com", body: "Late" } });
   assert.equal(calls.some((c) => c.path.endsWith("/execute")), false);
+});
+
+test("an app that refuses outright is still named in what the answer did, without his account's id", async () => {
+  for (const [error, how] of [["No connected account found for user acct_1 for toolkit gmail", "not connected"], ["Something else broke for acct_1", "no answer"]]) {
+    const { apps } = fakeComposio();
+    apps.run = async () => { throw new Error(error); };
+    const turn = new Turn(node([]), "find the permit email");
+    const said = await (appsTool(apps, turn, async () => "") as any).invoke({}, JSON.stringify({ action: "run", tool: "GMAIL_FETCH_EMAILS", arguments: {} }));
+    assert.match(said, /^Failed: /);
+    assert.deepEqual(turn.actions, [`Gmail GMAIL_FETCH_EMAILS: failed (${how})`]);
+  }
 });
 
 test("connect opens the sign-in page on the Mac and that is the answer", async () => {
@@ -1124,4 +1135,13 @@ test("a removal that begins while a call waits for its session stops the call be
   });
   await assert.rejects(apps.execute("GMAIL_FETCH_EMAILS", {}), (error: unknown) => error instanceof ComposioError && error.status === 409);
   assert.deepEqual(paths, []);
+});
+
+test("a receipt says what was done without the ids an app gave things", () => {
+  const gmail = { slug: "gmail", name: "Gmail" };
+  const reply = { tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "19b4c1d2e3f403f1", recipient_email: "jordan@example.test", message_body: "We are in, book it" } };
+  assert.equal(receipt(reply, gmail, { ok: true }).text, "Done: Gmail: reply to thread (recipient email jordan@example.test; message body We are in, book it)");
+  assert.match(question(reply, gmail), /thread id 19b4c1d2e3f403f1/, "the question still says every argument");
+  const labels = { tool: "GMAIL_MODIFY_THREAD_LABELS", arguments: { threadId: "19b4c1d2e3f403f1", messageIds: ["a1", "a2"], remove_label_ids: ["INBOX"], removeLabelIds: ["UNREAD"] } };
+  assert.equal(receipt(labels, gmail, { ok: false }).text, "Failed: Gmail: modify thread labels (remove label ids INBOX; removeLabelIds UNREAD)");
 });
