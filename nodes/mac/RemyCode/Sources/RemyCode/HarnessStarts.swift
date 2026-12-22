@@ -4,9 +4,12 @@ import Foundation
 /// once a new task has its folder, so it outlives Remy: the next launch shows it at once and sends it again under the
 /// same command, which does nothing twice.
 extension HarnessSessions {
+    /// The helper surely knows a command again for a week. After that it might do the same twice.
+    static let sureFor: TimeInterval = 6 * 24 * 60 * 60
+
     /// Does what sends this, with it saved meanwhile. What the page is told failed it gets back there.
     func sending(_ start: HarnessStore.Start, _ body: (HarnessStore.Start) async throws -> Void) async throws {
-        try? store.put(start)
+        do { try store.put(start) } catch { throw CodeRefusal("Remy couldn’t save this on your Mac, so it wasn’t sent. Try again.") }
         do { try await body(start) } catch {
             if !closed { answered(start) }
             throw error
@@ -30,18 +33,27 @@ extension HarnessSessions {
         return thread
     }
 
-    /// The task he started, for the helper. One from before Remy closed names its project again, which may be gone by now.
+    /// He stopped it, so it is not sent, or not again.
+    func stopped(_ start: HarnessStore.Start) -> Bool { store.start(start.commandId)?.ended == .interrupted }
+
+    /// Its folder is another project than when he sent this, and the helper has no such task from then.
+    func moved(_ start: HarnessStore.Start) -> Bool {
+        start.begins && lives[start.taskId]?.thread == nil && store.folder(start.folderId)?.projectId != start.request?.projectId
+    }
+
+    /// The task he started, for the helper. One from before Remy closed needs its project, which may be gone by now.
     func call(_ start: HarnessStore.Start) async throws -> @Sendable (CodeHelper, String) async throws -> CodeHelper.Started {
-        guard var request = start.request else {
+        guard let request = start.request else {
             guard let thread = lives[start.taskId]?.thread else { throw CodeRefusal("This task can’t go on. Start a new one.") }
             return { try await $0.message(thread: thread, text: start.text, steer: start.steer == true, commandId: $1) }
         }
-        if start.begins {
-            do { request.projectId = try await project(start.folderId).1 } catch CodeError.stale {
+        _ = try await engine()
+        if start.begins, lives[start.taskId]?.thread == nil {
+            do { _ = try await project(start.folderId) } catch CodeError.stale {
                 throw CodeRefusal("This project isn’t in Remy any more. Add it again to start this task.")
             }
         }
-        return { [request] in try await $0.begin(request, commandId: $1) }
+        return { try await $0.begin(request, commandId: $1) }
     }
 
     /// Whether the helper surely has no such task: what was still being made when it ended is undone.
@@ -77,9 +89,18 @@ extension HarnessSessions {
         let new = unsent.filter(\.begins)
         unsent.removeAll(where: \.begins)
         for start in new {
+            if let reason = tooOld(start) {
+                end(start, .failed, reason)
+                edit(start.taskId) { ($0.status, $0.error, $0.restored) = (.failed, reason, false) }
+                continue
+            }
             edit(start.taskId) { $0.steps = [] }
             begin(start, again: true)
         }
+    }
+
+    private func tooOld(_ start: HarnessStore.Start) -> String? {
+        start.at < Self.now(-Self.sureFor) ? "You sent this more than 6 days ago, so Remy didn’t send it again by itself. Send it again if you still want it." : nil
     }
 
     /// Messages go once it is known what their tasks do.
@@ -90,13 +111,20 @@ extension HarnessSessions {
         guard messages.contains(where: { $0.ended == nil }) else { return }
         Task {
             for start in messages where start.ended == nil {
+                // He may have stopped or forgotten it while the ones before it went.
+                guard let saved = store.start(start.commandId) else { continue }
+                guard saved.ended == nil else {
+                    tell(saved)
+                    continue
+                }
                 do {
+                    if let reason = tooOld(start) { throw CodeRefusal(reason) }
                     guard position(start.taskId) != nil else { throw CodeRefusal("This task can’t go on. Start a new one.") }
                     if start.request == nil { try await deliver(start, again: true) } else { begin(start, again: true) }
                 } catch {
                     guard !closed else { return }
                     let error = (error as? HelperError).map(Self.plain) ?? error
-                    end(start, .failed, (error as? CodeRefusal)?.message ?? "Your message wasn’t sent. Send it again.")
+                    if !stopped(start) { end(start, .failed, (error as? CodeRefusal)?.message ?? "Your message wasn’t sent. Send it again.") }
                     if let ended = store.start(start.commandId) { tell(ended) }
                 }
                 publish()
@@ -120,17 +148,51 @@ extension HarnessSessions {
         }
     }
 
-    /// Takes back what wasn't sent again yet, for one task or for all. True when that was all there was of the task.
+    /// Takes back what wasn't sent again yet, for one task or for all. These are the tasks of which that was all there was.
     @discardableResult
-    func withdraw(_ id: String? = nil) -> Bool {
+    func withdraw(_ id: String? = nil) -> Set<String> {
         let mine = unsent.filter { $0.ended == nil && (id == nil || $0.taskId == id) }
-        for start in mine {
-            end(start, .interrupted)
-            if start.begins { edit(start.taskId) { ($0.status, $0.restored) = (.interrupted, false) } }
-        }
+        store.revoke { start in mine.contains { $0.commandId == start.commandId } }
+        for start in mine where start.begins { edit(start.taskId) { ($0.status, $0.restored) = (.interrupted, false) } }
         unsent = unsent.compactMap { store.start($0.commandId) }.filter { !$0.begins || $0.ended == nil }
         if !mine.isEmpty { publish() }
-        return mine.contains(where: \.begins)
+        return Set(mine.filter(\.begins).map(\.taskId))
+    }
+
+    // MARK: what he stopped before it was answered
+
+    func revoked(of id: String) -> Set<String> { Set(store.revoked.filter { $0.value == id }.keys) }
+
+    /// Has the helper stop what these commands began, or refuse them should they still come. True once it said so. With
+    /// no helper left it is enough that they are saved: the next one hears of them before it begins anything.
+    func revoke(_ commands: Set<String>) async -> Bool {
+        func left() -> Bool { !commands.isDisjoint(with: store.revoked.keys) }
+        guard left() else { return true }
+        if !(await alone()), (try? await act({ try await $0.revoke(commands) }, while: left)) == true { store.settled(commands) }
+        guard left() else { return true }
+        return await alone() && (try? store.keep()) != nil
+    }
+
+    /// No helper runs, so nothing of his does.
+    private func alone() async -> Bool {
+        guard let helper = current ?? loose else { return true }
+        if await helper.isOpen { return false }
+        return await helper.ended()
+    }
+
+    /// A new helper hears of them first. One that doesn't answer is ended, as asking it for anything else would let them begin.
+    func revokeSaved(on helper: CodeHelper) async -> Bool {
+        while !store.revoked.isEmpty {
+            let commands = Set(store.revoked.keys)
+            do {
+                guard try await helper.revoke(commands) else { return true }
+                store.settled(commands)
+            } catch {
+                _ = await helper.ended()
+                return false
+            }
+        }
+        return true
     }
 
     // MARK: his words

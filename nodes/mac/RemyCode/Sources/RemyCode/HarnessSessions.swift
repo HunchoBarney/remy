@@ -79,6 +79,8 @@ public actor HarnessSessions: CodeServing {
 
     var current: CodeHelper?
     var attaching: Task<Void, Never>?
+    /// The helper before, while its end isn't confirmed.
+    var loose: CodeHelper?
     private var relist = false
     private var restarts = 0
     var closed = false
@@ -232,6 +234,7 @@ public actor HarnessSessions: CodeServing {
     }
 
     private func attach(_ helper: CodeHelper) async {
+        loose = nil
         endStops()
         if attached != nil {
             brought = counted
@@ -245,6 +248,7 @@ public actor HarnessSessions: CodeServing {
             await lost(helper)
         }
         if let auth = await helper.auth { follow(auth) }
+        guard await revokeSaved(on: helper) else { return }
         beginUnsent()
         await openProjects(on: helper)
         await loadModels(on: helper)
@@ -330,6 +334,10 @@ public actor HarnessSessions: CodeServing {
         let starting = lives.values.contains { $0.begin != nil && $0.thread == nil }
         // Parents first, so a child finds the folder and the task it belongs to.
         for record in records.sorted(by: { ($0.parentThreadId == nil ? 0 : 1, $0.createdAt) < ($1.parentThreadId == nil ? 0 : 1, $1.createdAt) }) {
+            // One he started, whose answer never came.
+            if let start = record.commandId.flatMap(store.start), start.begins, lives[start.taskId].map({ $0.thread == nil }) == true {
+                bind(start.taskId, to: record.threadId)
+            }
             if byThread[record.threadId] == nil, starting {
                 // One of these may be the task whose start is still being repeated.
                 relist = true
@@ -375,7 +383,8 @@ public actor HarnessSessions: CodeServing {
 
     private func adopt(_ record: HarnessRecord, fresh: Bool) {
         let id = byThread[record.threadId] ?? record.threadId
-        guard let folder = store.folder(project: record.projectId), !folder.removed else { return }
+        // The folder may be another project by now. A task known from before stays where it was.
+        guard let folder = store.folder(project: record.projectId) ?? thread(id).flatMap({ store.folder($0.folderId) }), !folder.removed else { return }
         var thread = position(id).map { snapshot.threads[$0] }
             ?? HarnessThread(id: id, folderId: folder.id, title: record.title, status: record.status.page)
         guard thread.readOnly != true else { return }
@@ -457,7 +466,7 @@ public actor HarnessSessions: CodeServing {
         current = nil
         attaching = nil
         part()
-        if gone { endStops() }
+        if gone { endStops() } else { loose = helper }
         let running = unclaimed
         publish()
         guard !running.isEmpty else { return }
@@ -725,7 +734,7 @@ public actor HarnessSessions: CodeServing {
         }
     }
 
-    static func now() -> String { Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(.now) }
+    static func now(_ later: TimeInterval = 0) -> String { Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(.now + later) }
 
     private func follow(_ child: HarnessChild) {
         let id = byThread[child.threadId] ?? child.threadId

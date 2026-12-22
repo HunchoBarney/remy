@@ -102,6 +102,8 @@ final class FakeHarness: HelperChannel, @unchecked Sendable {
     }
 
     func calls(_ method: String) -> [Fields] { lock.withLock { log.filter { $0.method == method }.map(\.params) } }
+    /// Everything it was asked, in order.
+    var methods: [String] { lock.withLock { log.map(\.method) } }
 
     /// Answers a method in this test's own way, or not at all.
     func on(_ method: String, _ body: ((FakeHarness, Int, Fields) -> Void)?) { lock.withLock { overrides[method] = body } }
@@ -121,7 +123,9 @@ final class FakeHarness: HelperChannel, @unchecked Sendable {
     func answer(_ id: Int, _ method: String, _ params: Fields) {
         let thread = params["threadId"] as? String ?? ""
         let command = params["commandId"] as? String
-        if let command, let first = world.remembered(command) { return reply(id, first) }
+        if let command, let first = world.remembered(command) {
+            return first["revoked"] == nil ? reply(id, first) : error(id, "stale", ["reason": "revoked", "detail": "This was stopped before it began."])
+        }
         func done(_ result: Fields) {
             if let command { world.remember(command, result) }
             reply(id, result)
@@ -142,7 +146,7 @@ final class FakeHarness: HelperChannel, @unchecked Sendable {
             let turn = world.next("turn")
             let key = thread.isEmpty ? world.next("t3") : thread
             world.record(key, ["status": "running", "turnId": turn, "title": params["title"] as? String ?? "Task", "path": "/worktrees/\(key)",
-                               "projectId": (params["workspace"] as? Fields)?["projectId"] ?? "p1"])
+                               "projectId": (params["workspace"] as? Fields)?["projectId"] ?? "p1"].merging(thread.isEmpty ? ["commandId": command as Any] : [:]) { $1 })
             world.say(key, "user", params["prompt"] as! String)
             done(["turnId": turn, "threadId": key])
             event("turn.thread", ["turnId": turn, "threadId": key])
@@ -154,6 +158,19 @@ final class FakeHarness: HelperChannel, @unchecked Sendable {
                 return done(["turnId": running!["turnId"]!, "threadId": thread])
             }
             done(["turnId": world.next("turn"), "threadId": thread])
+        case "turn.revoke":
+            for command in params["commandIds"] as! [String] {
+                guard let first = world.remembered(command) else {
+                    world.remember(command, ["revoked": true])
+                    continue
+                }
+                guard let turn = first["turnId"] as? String, let thread = first["threadId"] as? String,
+                      let record = world.list.first(where: { $0["threadId"] as? String == thread }) else { continue }
+                let queue = (record["queue"] as? [Fields] ?? []).filter { $0["turnId"] as? String != turn }
+                world.record(thread, ["queue": queue].merging(record["turnId"] as? String == turn && ["running", "queued", "waiting"].contains(record["status"] as? String) ? ["status": "stopped"] : [:]) { $1 })
+                event("turn.finished", ["turnId": turn, "outcome": "stopped"])
+            }
+            reply(id, ["stopped": true])
         case "turn.unqueue": reply(id, ["removed": true])
         case "turn.answer": reply(id, ["accepted": true])
         case "turn.stop":

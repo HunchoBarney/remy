@@ -5,7 +5,7 @@ import Testing
 // Remy closing before the helper has answered. The sessions of before are left as they are, as when a process is killed,
 // and new ones read what was saved.
 
-private struct Life {
+struct Life {
     let trial: HarnessTrial
     var world: HarnessWorld { trial.world }
 
@@ -16,9 +16,9 @@ private struct Life {
     func sent(_ method: String) -> [String] { world.calls(method).compactMap { $0["commandId"] as? String } }
 
     /// Remy is gone, and the helper with it.
-    func next(_ log: @escaping CodeLog = { _ in }) throws -> HarnessSessions {
+    func next(_ log: @escaping CodeLog = { _ in }, callLimit: Duration = .seconds(60)) throws -> HarnessSessions {
         world.interruptAll()
-        let link = HelperLink { [world] in CodeHelper(channel: world.spawn()) }
+        let link = HelperLink { [world] in CodeHelper(channel: world.spawn(), callLimit: callLimit) }
         return try HarnessSessions(directory: trial.directory, account: trial.account, link: link, github: trial.github, pick: { [project = trial.project] in project }, log: log)
     }
 
@@ -555,11 +555,11 @@ func aTaskMadeForTheProjectBeforeIsNotStartedTwice(_ moved: Bool) async throws {
     defer { life.trial.remove() }
     let first = try life.trial.sessions()
     let folder = try await life.trial.ready(first)
-    life.silence(world.helper, "turn.start") { _ in
-        world.record("made", ["status": "queued", "turnId": "t-1", "queue": [["turnId": "t-1", "text": "Fix the cart"]]])
+    life.silence(world.helper, "turn.start") { params in
+        world.record("made", ["status": "queued", "turnId": "t-1", "commandId": params["commandId"]!, "queue": [["turnId": "t-1", "text": "Fix the cart"]]])
         return ["turnId": "t-1", "threadId": "made"]
     }
-    try await first.run(["type": "send", "folderId": folder, "text": "Fix the cart"])
+    let id = try #require(try await first.run(["type": "send", "folderId": folder, "text": "Fix the cart"]).threads.first?.id)
     try await eventually { world.calls("turn.start").count == 1 }
 
     let second = try life.next()
@@ -569,10 +569,17 @@ func aTaskMadeForTheProjectBeforeIsNotStartedTwice(_ moved: Bool) async throws {
     try await eventually { world.calls("turn.start").count >= 2 }
     try await Task.sleep(for: .milliseconds(200))
     #expect(Set(life.sent("turn.start")).count == 1 && world.calls("turn.start").count == 2)
+    world.record("made", ["status": "running", "queue": [Any]()])
+    world.helper.event("turn.thread", ["turnId": "t-1", "threadId": "made"])
+    try await second.until { $0.thread(id)?.status == .running }
+    world.helper.finish("made")
+    try await second.until { $0.thread(id)?.status == .completed }
+    #expect(await second.snapshot.threads.map(\.id) == [id])
+    #expect(await second.snapshot.working.isEmpty && !life.saved.contains("cart"))
     #expect(await second.close())
 }
 
-@Test func aMessageTakenBackByARequestWhoseAnswerWasLostIsGone() async throws {
+@Test func aMessageTakenBackByARequestWhoseAnswerWasLostIsNotCalledGoneWithoutProof() async throws {
     // What the helper has of it by the time it is asked again.
     enum Has: CaseIterable { case nothing, waits, runs, ran, unknown }
     for dies in [false, true] {
@@ -615,7 +622,8 @@ func aTaskMadeForTheProjectBeforeIsNotStartedTwice(_ moved: Bool) async throws {
             refuse(world.helper)
             if dies { world.helper.crash() } else { await sessions.current?.expire(held.ids[0]) }
             let result = await pressed.result
-            if has == .nothing { _ = try result.get() } else { #expect(throws: CodeError.stale, comment) { try result.get() } }
+            // The list lacks it whether it was taken back or has run, so nobody can say which.
+            #expect(throws: has == .nothing ? CodeError.unconfirmed : .stale, comment) { try result.get() }
             #expect(world.calls("turn.unqueue").count == 2, comment)
             if has == .nothing { #expect(await sessions.snapshot.thread(task.id)?.queue == nil, comment) }
             if has == .waits { #expect(await sessions.snapshot.thread(task.id)?.queue?.map(\.text) == ["Then docs"], comment) }

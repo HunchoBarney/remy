@@ -639,3 +639,89 @@ func aNewTaskAndTheMessageBehindItShowOnceEachWhenRemyIsKilled() async throws {
     }
     #expect(await sessions.close())
 }
+
+/// Remy is killed right after the helper got a new task and before Codex did. He stops it before a helper is there again.
+@Test(.enabled(if: RealHelper.prepared != nil))
+func whatHeStopsBeforeTheRealHelperIsBackNeverReachesCodex() async throws {
+    let trial = try await RealTrial(["--max-running", "1"]), helpers = Closings()
+    #expect(await trial.sessions.close())
+    var sessions = try trial.real.sessions(trial.account, ["--max-running", "1"], through: helpers.add)
+    try await sessions.run(["type": "wake"])
+    let cuts: [(after: Duration?, behind: Bool, forgets: Bool)] = [
+        (nil, false, false), (.milliseconds(40), false, false), (.milliseconds(170), false, false), (.milliseconds(300), false, false),
+        (.milliseconds(650), true, false), (.milliseconds(650), true, true),
+    ]
+    for (i, cut) in cuts.enumerated() {
+        let comment: Comment = "\(i)", text = "Damson number \(i) please."
+        if cut.behind {
+            let before = trial.times("Run sleep 30")
+            let blocker = try #require(try await sessions.run(["type": "send", "folderId": trial.folder, "text": runsOn]).threads.last?.id)
+            try await sessions.until(seconds: 60) { $0.thread(blocker)?.status == .running }
+            try await trial.reached("Run sleep 30", before + 1)
+        }
+        let known = Set(await sessions.snapshot.threads.map(\.id))
+        helpers.last.close(at: "turn.start", after: cut.after)
+        let id = try #require(try await sessions.run(["type": "send", "folderId": trial.folder, "text": text]).threads.first { !known.contains($0.id) }?.id)
+        #expect(await helpers.last.closed())
+
+        sessions = try trial.real.sessions(trial.account, ["--max-running", "1"], through: helpers.add)
+        if cut.behind { try await sessions.run(["type": "stop", "threadId": id], turnId: "") } else { #expect(await sessions.stopAll(), comment) }
+        #expect(await sessions.snapshot.thread(id)?.status == .interrupted, comment)
+        if cut.forgets { try await sessions.run(["type": "forget", "threadId": id]) }
+        try await sessions.run(["type": "wake"])
+        try await Task.sleep(for: .seconds(3))
+        let new = await sessions.snapshot.threads.filter { !known.contains($0.id) }
+        #expect(new.map(\.id) == (cut.forgets ? [] : [id]) && new.allSatisfy { $0.status == .interrupted }, comment)
+        #expect(await sessions.snapshot.working.isEmpty, comment)
+        #expect(trial.times(text) == 0 && helpers.last.started == 0, comment)
+    }
+    // The next one runs as always.
+    let known = Set(await sessions.snapshot.threads.map(\.id))
+    let id = try #require(try await sessions.run(["type": "send", "folderId": trial.folder, "text": "Damson at last."]).threads.first { !known.contains($0.id) }?.id)
+    try await sessions.until(seconds: 60) { $0.thread(id)?.status == .completed }
+    #expect(await sessions.close())
+}
+
+/// The folder he chose moves away and another project takes its place, before or after the helper got the task.
+@Test(.enabled(if: RealHelper.prepared != nil))
+func aTaskNeverStartsInAnotherProjectThatTookItsFolder() async throws {
+    func git(_ arguments: String...) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["git", "-c", "user.name=Sam", "-c", "user.email=sam@example.com"] + arguments
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+    }
+    let trial = try await RealTrial()
+    #expect(await trial.sessions.close())
+    for (i, after) in [nil, .milliseconds(250)].enumerated() as EnumeratedSequence<[Duration?]> {
+        let comment: Comment = "\(after.map { "\($0) after" } ?? "before") it was sent", text = "Medlar number \(i) please."
+        let place = trial.real.root + "/chosen-\(i)", helpers = Closings(), account = UUID()
+        try git("-C", trial.real.repo, "worktree", "add", "-q", "-b", "chosen-\(i)", place)
+        try "his".write(toFile: place + "/original.txt", atomically: true, encoding: .utf8)
+        var sessions = try trial.real.sessions(account, repo: place, through: helpers.add)
+        let folder = try #require(try await sessions.run(["type": "chooseFolder"]).folders.first?.id), known = Set(await sessions.snapshot.threads.map(\.id))
+        helpers.last.close(at: "turn.start", after: after)
+        let id = try #require(try await sessions.run(["type": "send", "folderId": folder, "text": text, "includeUncommitted": true]).threads.first { !known.contains($0.id) }?.id)
+        #expect(await helpers.last.closed())
+        try git("-C", trial.real.repo, "worktree", "move", place, place + "-moved")
+        try git("clone", "-q", trial.real.repo, place)
+        try "another".write(toFile: place + "/replacement.txt", atomically: true, encoding: .utf8)
+
+        sessions = try trial.real.sessions(account, repo: place, through: helpers.add)
+        try await sessions.run(["type": "wake"])
+        try await sessions.until(seconds: 60) { $0.thread(id).map { [.completed, .interrupted, .failed].contains($0.status) } == true }
+        let task = try #require(await sessions.snapshot.thread(id))
+        if after == nil {
+            #expect(task.error == "This folder is another project now. Start this task again." && task.steps.map(\.text) == [text], comment)
+            #expect(trial.times(text) == 0, comment)
+        } else if let path = task.path {
+            #expect(!FileManager.default.fileExists(atPath: path + "/replacement.txt"), comment)
+            #expect(trial.times(text) <= 1, comment)
+        }
+        #expect(await sessions.snapshot.threads.filter { !known.contains($0.id) }.map(\.id) == [id], comment)
+        #expect(await sessions.snapshot.working.isEmpty, comment)
+        #expect(await sessions.close(), comment)
+    }
+}

@@ -50,6 +50,9 @@ struct HarnessStore {
         var folders: [Folder] = []
         var tasks: [Task] = []
         var starts: [Start]?
+        /// What he stopped or took back while the helper might have it, by command, with its task: until the helper says
+        /// that nothing of it runs.
+        var revoked: [String: String]?
     }
 
     let old: SessionStore
@@ -94,6 +97,7 @@ struct HarnessStore {
     var folders: [Folder] { index.folders.filter { !$0.removed } }
     var tasks: [Task] { index.tasks }
     var starts: [Start] { index.starts ?? [] }
+    var revoked: [String: String] { index.revoked ?? [:] }
     func start(_ commandId: String) -> Start? { starts.first { $0.commandId == commandId } }
 
     func folder(_ id: String) -> Folder? { index.folders.first { $0.id == id || $0.aliases.contains(id) } }
@@ -159,6 +163,24 @@ struct HarnessStore {
     mutating func put(_ start: Start) throws {
         try commit { $0.starts = ($0.starts ?? []).filter { $0.commandId != start.commandId } + [start] }
     }
+
+    /// He stopped these: they are never sent again, and the helper is told. That holds here even when it can't be saved.
+    mutating func revoke(_ gone: (Start) -> Bool) {
+        for i in starts.indices where gone(starts[i]) {
+            index.starts?[i].ended = .interrupted
+            index.revoked = revoked.merging([starts[i].commandId: starts[i].taskId]) { $1 }
+        }
+        try? keep()
+    }
+
+    /// The helper said that nothing of these runs.
+    mutating func settled(_ commands: Set<String>) {
+        guard !commands.isDisjoint(with: revoked.keys) else { return }
+        index.revoked = revoked.filter { !commands.contains($0.key) }
+        try? keep()
+    }
+
+    mutating func keep() throws { try commit { _ in } }
 
     /// The helper's id for a task that is started again says nothing any more.
     mutating func release(_ id: String) throws {

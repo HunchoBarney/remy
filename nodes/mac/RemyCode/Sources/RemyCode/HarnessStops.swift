@@ -25,6 +25,10 @@ private struct Pressed: Sendable {
     let everything: Bool
     let work: Int
     let waiting: Set<Int>
+    /// What he sent that the helper hadn't answered then, or was told to stop and didn't confirm.
+    let commands: Set<String>
+    /// One of these began the turn.
+    let begins: Bool
     /// Agents that ran then, by task.
     let agents: [String: Int]
     let before: HarnessStop
@@ -38,8 +42,16 @@ extension HarnessSessions {
     func stop(_ id: String, turnId: String?) async throws {
         let thread = try own(id), number = count()
         guard thread.status.active, thread.turnId == turnId ?? "" else { throw CodeError.stale }
+        // On disk before anything is asked: should Remy or the helper end before this is done, none of it runs after all.
+        store.revoke { $0.ended == nil && $0.taskId == id }
         if thread.restored {
-            if withdraw(id) { return }
+            if withdraw(id).contains(id) {
+                guard await revoke(revoked(of: id)) else {
+                    unconfirmed(id)
+                    throw CodeError.unconfirmed
+                }
+                return
+            }
             // The helper knows what it does.
             _ = try await engine()
             guard try own(id).status.active else { return }
@@ -52,7 +64,9 @@ extension HarnessSessions {
     /// so what began after he pressed it makes it false.
     public func stopAll() async -> Bool {
         let number = count()
-        withdraw()
+        let back = withdraw()
+        // One he sent just now may not even show as a task yet.
+        store.revoke { $0.ended == nil }
         if snapshot.threads.contains(where: \.restored) { _ = try? await engine() }
         if current != nil { await attaching?.value }
         let tasks = Set(snapshot.threads.filter(busy).map { root($0.id) })
@@ -65,8 +79,15 @@ extension HarnessSessions {
             for await one in group { all = one && all }
             return all
         }
+        let over = await revoke(Set(store.revoked.keys))
+        for id in back where !revoked(of: id).isEmpty && !over { unconfirmed(id) }
         publish()
-        return stopped && !snapshot.threads.contains { busy($0) || $0.restored }
+        return stopped && over && !snapshot.threads.contains { busy($0) || $0.restored }
+    }
+
+    private func unconfirmed(_ id: String) {
+        edit(id) { $0.finish(.stopUnconfirmed) }
+        publish()
     }
 
     /// Stops the test run a task has now. True once it is over.
@@ -109,13 +130,11 @@ extension HarnessSessions {
         let waiting = Set((lives[id]?.messages ?? []).map(\.work).filter { $0 < number })
         let agents = snapshot.threads.filter { $0.status.active && $0.work < number && descends($0.id, from: id) }
         guard task.status.active || task.stop.state != .settled || !waiting.isEmpty || !agents.isEmpty else { return nil }
+        let commands = revoked(of: id)
         let pressed = Pressed(id: id, number: number, everything: everything, work: task.work, waiting: waiting,
+                              commands: commands, begins: lives[id]?.beginning.map(commands.contains) == true,
                               agents: Dictionary(agents.map { ($0.id, $0.work) }, uniquingKeysWith: { $1 }), before: task.stop)
         snapshot.threads[i].stop = HarnessStop(number: number, work: task.work, turn: task.stop.work == task.work ? task.stop.turn : nil, state: .asked)
-        // Should Remy close before this is done, none of it is sent again.
-        var unanswered = Set([lives[id]?.beginning].compactMap(\.self) + store.starts.filter { $0.taskId == id && $0.begins }.map(\.commandId))
-        if everything { unanswered.formUnion((lives[id]?.messages ?? []).filter { $0.turn == nil && $0.work < number }.map(\.id)) }
-        for start in store.starts where unanswered.contains(start.commandId) { end(start, .interrupted) }
         if task.status.active {
             lives[id]?.requests = []
             edit(id) { ($0.status, $0.approval, $0.questions, $0.context, $0.waitingFor, $0.error) = (.stopping, nil, nil, nil, nil, nil) }
@@ -140,24 +159,29 @@ extension HarnessSessions {
             snapshot.threads[i].stop = pressed.before
             snapshot.threads[i].stop.number = pressed.number
             if pressed.before.state == .asked { snapshot.threads[i].stop.state = .refused }
-            return true
+            return await revoke(pressed.commands)
         }
         let turn = lives[id]?.turn ?? snapshot.threads[i].stop.turn
             ?? lives[id]?.messages.first { !$0.steer && $0.work == pressed.work }?.turn
         snapshot.threads[i].stop.turn = turn
         func wanted() -> Bool { latest(pressed) != nil && remains(pressed) }
-        // A turn nobody has a name for ends only with its task.
-        let whole = pressed.everything || turn == nil
+        // A turn that neither an answer nor its command names ends only with its task.
+        let whole = pressed.everything || (turn == nil && !pressed.begins)
         var reply: CodeHelper.Stopped?
         do {
             if !whole, let turn {
                 reply = .init(stopped: try await act({ try await $0.halt(turn: turn) }, while: wanted), unconfirmed: [])
-            } else if let key = lives[id]?.thread {
+            } else if whole, let key = lives[id]?.thread {
                 reply = try await act({ try await $0.stop(thread: key) }, while: wanted)
+            } else if !pressed.commands.isEmpty {
+                reply = .init(stopped: true, unconfirmed: [])
             }
         } catch CodeError.stale {
-            return await look(pressed, whole: whole)
+            let over = await revoke(pressed.commands)
+            return await look(pressed, whole: whole) && over
         } catch {}
+        // What was still on its way goes with it.
+        if !(await revoke(pressed.commands)), let said = reply { reply = .init(stopped: false, unconfirmed: said.unconfirmed) }
         return answered(pressed, reply, whole: whole)
     }
 
@@ -179,7 +203,7 @@ extension HarnessSessions {
         let id = pressed.id, yes = reply?.stopped == true
         if yes {
             // These went with it, whatever came later.
-            lives[id]?.messages.removeAll { whole ? pressed.waiting.contains($0.work) : $0.work == pressed.work }
+            lives[id]?.messages.removeAll { pressed.commands.contains($0.id) || (whole ? pressed.waiting.contains($0.work) : $0.work == pressed.work) }
             showQueue(id)
         }
         guard let i = latest(pressed) else { return true }

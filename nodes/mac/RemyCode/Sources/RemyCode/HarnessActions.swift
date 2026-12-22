@@ -404,6 +404,7 @@ extension HarnessSessions {
             guard let folder = store.folder(folderId), !folder.removed else { throw CodeError.stale }
             request.mode = options?.mode ?? folder.mode
             request.title = String(text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").first.map(String.init)?.prefix(80) ?? "Task")
+            request.projectId = folder.projectId
             (request.base, request.startFromOrigin, request.includeUncommitted) = (options?.base, options?.startFromOrigin, options?.includeUncommitted)
         }
         try await sending(HarnessStore.Start(taskId: id ?? UUID().uuidString, folderId: folderId, text: text, context: context, request: request)) {
@@ -412,8 +413,10 @@ extension HarnessSessions {
     }
 
     private func start(_ start: HarnessStore.Start, _ request: HarnessStart) async throws {
+        var start = start
         let id = start.taskId
         _ = try await engine()
+        guard !stopped(start) else { throw CodeError.cancelled }
         guard snapshot.codex == .ready || snapshot.codex == .limit else {
             throw snapshot.codex == .signedOut ? CodeRefusal("Connect ChatGPT first.") : CodeError.unavailable
         }
@@ -425,13 +428,22 @@ extension HarnessSessions {
                 $0.effort = request.effort ?? $0.effort
             }
         } else {
-            let folder = try await project(start.folderId).0
+            let (folder, project) = try await project(start.folderId)
+            guard !stopped(start) else { throw CodeError.cancelled }
+            // Never opened before, it had no project yet.
+            if request.projectId == nil {
+                start.request?.projectId = project
+                try store.put(start)
+            }
+            guard !moved(start) else { throw Self.moved }
             snapshot.threads.append(Self.made(by: start, in: folder.id))
             lives[id] = Live()
             keep(id)
         }
         begin(start)
     }
+
+    private static let moved = CodeRefusal("This folder is another project now. Start this task again.")
 
     /// Shows the turn at once and starts it, under an id the page can stop it by. One from before Remy closed may
     /// have run already, so the helper is asked how its task stands.
@@ -455,27 +467,32 @@ extension HarnessSessions {
         lives[id]?.unnamed = true
         lives[id]?.begin = Task {
             var start = start
-            var asked = !again
-            func wanted() -> Bool {
-                // Once it may have been taken, only its answer says which turn to stop.
-                if store.start(start.commandId)?.ended == nil { asked = true }
-                return asked
-            }
+            func wanted() -> Bool { stopped(start) ? false : !moved(start) }
             do {
                 var started = try await once(try await call(start), commandId: start.commandId, while: wanted)
                 if again || current !== helper, start.begins, let thread = started.threadId, await lacks(thread) {
+                    guard !stopped(start) else { throw CodeError.stale }
                     // Only the answer is left of it.
                     answered(start)
                     start.commandId = UUID().uuidString
-                    try? store.put(start)
-                    started = try await once(try await call(start), commandId: start.commandId)
+                    lives[id]?.beginning = start.commandId
+                    try store.put(start)
+                    started = try await once(try await call(start), commandId: start.commandId, while: wanted)
                 }
                 if let thread = started.threadId { bind(id, to: thread) }
                 link(turn: started.turnId, to: id)
                 if !start.begins { answered(start) }
             } catch {
                 // A turn may have begun and said so before its reply was lost.
-                if lives[id]?.turn == nil {
+                if stopped(start), thread(id)?.status == .stopping {
+                    // The Stop says how this ends, once the helper confirmed it.
+                } else if lives[id]?.turn == nil {
+                    var error = error
+                    if moved(start) {
+                        // The list may have been cut off, so the helper is told: he is to start it again, and it must not run twice.
+                        store.revoke { $0.commandId == start.commandId }
+                        error = await revoke([start.commandId]) ? Self.moved : CodeError.unconfirmed
+                    }
                     settle(id, Self.outcome(error))
                     let gone = (error as? HelperError)?.code == "stale" ? "This task can’t go on. Start a new one." : nil
                     let detail = (error as? HelperError)?.detail ?? gone ?? (error as? CodeRefusal)?.message
@@ -514,6 +531,7 @@ extension HarnessSessions {
     func deliver(_ start: HarnessStore.Start, again: Bool = false) async throws {
         let id = start.taskId, text = start.text, steer = start.steer == true
         await lives[id]?.begin?.value
+        guard !stopped(start) else { throw CodeError.cancelled }
         guard !authChanging else { throw CodeRefusal("Wait until ChatGPT has finished connecting or disconnecting.") }
         let thread = try helperId(id)
         edit(id) { $0.kept = nil }
@@ -530,7 +548,9 @@ extension HarnessSessions {
         func waiting() -> Int? { lives[id]?.messages.firstIndex { $0.id == message.id } }
         do {
             let reply = try await once({ try await $0.message(thread: thread, text: text, steer: steer, commandId: $1) },
-                                       commandId: start.commandId, while: { store.start(start.commandId)?.ended == nil })
+                                       commandId: start.commandId, while: { !stopped(start) })
+            // Stopped or taken back meanwhile, it doesn't wait any more. A steer may have been read.
+            guard steer || !stopped(start) else { throw CodeError.cancelled }
             answered(start)
             // It joined one that still waits.
             if steer, let i = lives[id]?.messages.firstIndex(where: { $0.id != message.id && $0.turn == reply.turnId }), let words = lives[id]?.messages[i].text {
@@ -563,18 +583,29 @@ extension HarnessSessions {
 
     private func unqueue(_ id: String, _ turn: String) async throws {
         _ = try task(id)
-        guard let message = lives[id]?.messages.first(where: { $0.id == turn }), let turn = message.turn else { throw CodeError.stale }
+        guard let message = lives[id]?.messages.first(where: { $0.id == turn }) else { throw CodeError.stale }
+        func gone() {
+            lives[id]?.messages.removeAll { $0.id == message.id }
+            showQueue(id)
+            publish()
+        }
+        guard let turn = message.turn else {
+            // Not answered yet, only its command names it.
+            store.revoke { $0.commandId == message.id }
+            guard await revoke([message.id]) else { throw CodeError.unconfirmed }
+            return gone()
+        }
         var sent = 0
-        let removed = try await act({ try await $0.unqueue(turn: turn) }, while: { sent += 1; return true })
-        // Asked again, a no may only mean that the first one took it back.
-        if !removed { guard sent > 1, await tookBack(turn, from: id) else { throw CodeError.stale } }
-        lives[id]?.messages.removeAll { $0.turn == turn }
-        showQueue(id)
-        publish()
+        if try await act({ try await $0.unqueue(turn: turn) }, while: { sent += 1; return true }) { return gone() }
+        // Asked again, a no may only mean that the first one took it back. It may also have run meanwhile.
+        guard sent > 1, await waitsNoMore(turn, on: id) else { throw CodeError.stale }
+        gone()
+        if thread(id)?.loaded == true { try? await read(id, quietly: true) }
+        throw CodeError.unconfirmed
     }
 
-    /// Whether a message neither waits any more nor ever began.
-    private func tookBack(_ turn: String, from id: String) async -> Bool {
+    /// Whether the helper has a message neither waiting nor running, as far as it can say, and it isn't known to have run.
+    private func waitsNoMore(_ turn: String, on id: String) async -> Bool {
         guard let thread = lives[id]?.thread, let all = try? await current?.threads() else { return false }
         let record = all.threads.first { $0.threadId == thread }
         guard record != nil || !all.more else { return false }
@@ -614,6 +645,12 @@ extension HarnessSessions {
 
     private func forget(_ id: String) async throws {
         guard !(try task(id).working) else { throw CodeError.stale }
+        if try !task(id).status.active {
+            // Something he sent it may still be with the helper, or on its way there.
+            withdraw(id)
+            store.revoke { $0.taskId == id }
+            guard await revoke(revoked(of: id)) else { throw CodeError.unconfirmed }
+        }
         if lives[id]?.thread == nil, try !task(id).status.active {
             try drop(id)
             return publish()

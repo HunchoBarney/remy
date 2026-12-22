@@ -224,6 +224,10 @@ extension CodeHelper {
                                        "delivery": .string(steer ? "steer" : "queue"), "commandId": .string(commandId)])
     }
 
+    func revoke(_ commands: some Sequence<String>) async throws -> Bool {
+        (try await ask("turn.revoke", ["commandIds": .array(commands.sorted().map(JSON.string))]) as Halted).stopped
+    }
+
     func unqueue(turn: String) async throws -> Bool { (try await ask("turn.unqueue", ["turnId": .string(turn)]) as Removed).removed }
 
     func answer(turn: String, approval: String, answers: [String: [String]]) async throws -> Bool {
