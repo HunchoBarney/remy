@@ -20,7 +20,7 @@ export const anew = (run) => new Harness({
 });
 
 /** A task ready to change, in a repository of the given shape. */
-export const setUp = async (make = plainRepo) => {
+export const setUp = async (make = plainRepo, workspace = {}) => {
   const root = realpathSync(mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-changes-")));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "home");
@@ -35,7 +35,7 @@ export const setUp = async (make = plainRepo) => {
     return error.extra;
   };
   run.project = await run.call("project.open", { path: folder });
-  run.plan = await run.harness.plan({ projectId: run.project.projectId }, "Change things", undefined);
+  run.plan = await run.harness.plan({ projectId: run.project.projectId, ...workspace }, "Change things", undefined);
   run.harness.begin(run.plan, { threadId: "task", turnId: "turn", commandId: undefined, mode: "workspaceWrite", model: "m", effort: undefined });
   await run.harness.build(run.plan, new AbortController().signal, () => {});
   run.harness.update("task", { launched: true, outcome: "completed" });
