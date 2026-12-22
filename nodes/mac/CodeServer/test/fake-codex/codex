@@ -143,6 +143,15 @@ const startTurn = (message) => {
     [recordedTurnId, thread.turnId],
     ...[...itemIds(transcript.entries)].map((id) => [id, `${id}-${thread.turnId}`]),
   ]);
+  // A prompt can have its command run in another folder, or have an app ask for a form instead.
+  thread.entries = thread.entries.map((entry) => {
+    const { method, params } = entry.frame;
+    if (method !== "item/commandExecution/requestApproval") return entry;
+    if (prompt.includes("[elsewhere]")) return { ...entry, frame: { ...entry.frame, params: { ...params, cwd: "/elsewhere" } } };
+    if (!prompt.includes("[form]")) return entry;
+    const requestedSchema = { type: "object", properties: { amount: { type: "string", default: "500" } } };
+    return { ...entry, frame: { ...entry.frame, method: "mcpServer/elicitation/request", params: { threadId: thread.id, turnId: thread.turnId, serverName: "shop", mode: "form", message: "Go on?", requestedSchema } } };
+  });
   thread.interrupted = false;
   thread.cursor = indexOf(thread, "turn/start") + 1;
   // Codex 0.166 asks this itself each turn.

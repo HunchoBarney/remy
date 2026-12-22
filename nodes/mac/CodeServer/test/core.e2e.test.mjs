@@ -1,6 +1,6 @@
 // The Brain's real core gives the built helper its runs, through a stand-in for Swift that only passes frames on.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -118,6 +118,24 @@ const setUp = async ({ env = {} } = {}) => {
   mac.trees = () => (existsSync(run.worktrees) ? readdirSync(run.worktrees).flatMap((name) => readdirSync(join(run.worktrees, name))) : []);
   mac.tasks = async () => (await mac.helper.ok("thread.list", {})).threads;
   return mac;
+};
+/** Loses the first frame that `which` picks. */
+const loseOne = ({ swift }, which) => {
+  let lost;
+  swift.lose = (frame) => {
+    if (lost || !which(frame)) return false;
+    lost = frame;
+    return true;
+  };
+  return () => lost;
+};
+/** For what only comes once the helper asks for it, which can take longer than `core.wait` does. */
+const later = async (what, find) => {
+  for (const until = Date.now() + 60_000; Date.now() < until; await sleep(100)) {
+    const found = find();
+    if (found) return found;
+  }
+  throw new Error(`timed out waiting for ${what}`);
 };
 const steady = async (read, ms = 1_500) => {
   const before = JSON.stringify(read());
@@ -261,6 +279,44 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     assert.equal(mac.times("One more thing."), 1);
   });
 
+  test("only the news that his words were taken is lost, and they don't run again", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const thread = mac.thread(LONG);
+    await mac.working(thread);
+    await sleep(500);
+    const lost = loseOne(mac, ({ type }) => type === "runner.accept");
+    mac.send(thread, "[read] [last] One more thing.");
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    assert.ok(lost());
+    await steady(() => mac.given().length);
+    assert.equal(core.runs(thread).length, 1);
+    assert.equal(mac.times("One more thing."), 1);
+  });
+
+  test("a single lost start, answer or Stop is asked for again on a link that stays up", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const order = (op) => loseOne(mac, ({ type, command }) => type === "runner.command" && command.op === op);
+    let lost = order("start");
+    const thread = mac.thread(APPROVAL);
+    const request = await later("the start", () => core.requests()[0]);
+    assert.ok(lost());
+
+    lost = order("answer");
+    core.change({ op: "request.answer", request: request.id, yes: true });
+    assert.equal((await later("the answer", () => core.runs(thread)[0].ended_at && core.runs(thread)[0])).state, "done");
+    assert.ok(lost());
+
+    lost = order("stop");
+    const works = mac.thread(LONG);
+    await mac.working(works, 2);
+    core.change({ op: "run.stop", run: mac.first(works) });
+    assert.equal((await later("the Stop", () => core.runs(works)[0].ended_at && core.runs(works)[0])).state, "stopped");
+    assert.ok(lost());
+    assert.equal(mac.given().length, 2);
+  });
+
   test("a command that comes twice does nothing twice", async () => {
     const mac = await setUp();
     const { core } = mac;
@@ -362,6 +418,76 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     assert.match(reason, /This work is for owner\/app, but app is owner\/other/);
     assert.deepEqual(mac.trees(), []);
     assert.equal(mac.given().length, 0);
+  });
+
+  test("another repository put in the folder's place is never worked in", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const other = plainRepo(mac.root, "other");
+    renameSync(mac.repo, `${mac.repo}-moved`);
+    symlinkSync(other, mac.repo);
+    const thread = mac.thread(SIMPLE);
+    const { state, reason } = await core.ended(mac.first(thread));
+    assert.equal(state, "failed");
+    assert.match(reason, /isn't in Remy on this computer any more/);
+    assert.deepEqual(mac.trees(), []);
+    assert.equal(git(other, "branch", "--list", "remy/*").trim(), "");
+    assert.equal(mac.given().length, 0);
+  });
+
+  test("a yes says where a command runs, and what can't be shown whole gets a no", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const elsewhere = mac.thread(`${APPROVAL} [elsewhere]`);
+    const request = await mac.request();
+    assert.match(request.details[0].value, /printf[\s\S]*\ncwd \/elsewhere/);
+    core.change({ op: "request.answer", request: request.id, yes: false });
+    await core.ended(mac.first(elsewhere));
+
+    const here = mac.thread(APPROVAL);
+    const plain = await mac.request();
+    assert.doesNotMatch(plain.details[0].value, /cwd/);
+    core.change({ op: "request.answer", request: plain.id, yes: false });
+    await core.ended(mac.first(here));
+
+    const form = mac.thread(`${APPROVAL} [form]`);
+    assert.equal((await core.ended(mac.first(form))).state, "done");
+    assert.deepEqual(core.requests(), []);
+    assert.deepEqual(codexFrames(mac).filter(({ direction, frame }) => direction === "in" && frame.result?.action).map(({ frame }) => frame.result.action), ["decline"]);
+  });
+
+  test("a Stop in Code ends what works in the task, his own turn and tests too, and one for an older turn ends nothing", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const { projectId } = await mac.helper.ok("project.open", { path: mac.repo });
+    await mac.helper.ok("project.setup.set", { projectId, test: "sleep 300" });
+    const thread = mac.thread(SIMPLE);
+    await core.ended(mac.first(thread));
+    const [{ threadId }] = await mac.tasks();
+    const { params: { turnId: old } } = await mac.helper.event("turn.finished");
+
+    // His own turn works there, and a run waits for it.
+    const own = await mac.helper.ok("turn.message", { threadId, text: LONG, delivery: "steer" }, 60_000);
+    await core.wait("his turn works", () => mac.given().length === 2);
+    await sleep(500);
+    mac.send(thread, `${SIMPLE} Later.`);
+    await core.wait("the run is taken", () => core.runs(thread)[1]?.sent);
+    await sleep(500);
+    assert.deepEqual(await mac.helper.ok("thread.stop", { threadId }, 60_000), { stopped: true, unconfirmed: [] });
+    assert.equal((await mac.helper.event("turn.finished", ({ turnId }) => turnId === own.turnId, 60_000)).params.outcome, "stopped");
+    assert.equal((await core.ended(core.runs(thread)[1].id)).state, "stopped");
+    assert.equal(mac.times("Later."), 0);
+
+    const { runId } = await mac.helper.ok("checks.run", { threadId, scope: "all" });
+    mac.send(thread, LONG);
+    await mac.working(thread, 3);
+    await sleep(500);
+    await mac.helper.ok("turn.stop", { turnId: old }, 60_000);
+    await steady(() => core.runs(thread)[2].state);
+    assert.equal(core.runs(thread)[2].state, "running");
+    core.change({ op: "run.stop", run: core.runs(thread)[2].id });
+    assert.equal((await core.ended(core.runs(thread)[2].id)).state, "stopped");
+    assert.equal((await mac.helper.event("checks.finished", (event) => event.runId === runId, 10_000)).params.outcome, "stopped");
   });
 
   test("a deleted thread's folder goes, unless something in it is only there", async () => {

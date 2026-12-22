@@ -43,6 +43,8 @@ interface Details {
   readonly questionIds?: readonly string[];
   readonly questions?: readonly Question[];
   readonly command?: string;
+  /** The whole of what T3 says about the command: also where it runs, and what it reaches. */
+  readonly prompt?: string;
   readonly changes?: string;
   readonly reason?: string;
 }
@@ -167,6 +169,12 @@ export class Turn {
 
   get running() {
     return this.outcome === undefined;
+  }
+
+  /** The command an approval is about, with everything that sets it apart from one in the turn's own folder. */
+  asks(approvalId: string): string | undefined {
+    const { command, prompt } = this.details.get(this.approvals.get(approvalId)?.requestId ?? "") ?? {};
+    return prompt === `${command}\ncwd ${this.cwd}` ? command : prompt;
   }
 
   /** What the engine said about its failure. */
@@ -315,7 +323,7 @@ export class Turn {
             ? {}
             : item.requestKind === "file-change"
               ? { changes: item.prompt }
-              : { command: commandOf(item.prompt) }),
+              : { command: commandOf(item.prompt), prompt: item.prompt }),
           ...(item.reason === undefined ? {} : { reason: item.reason }),
         });
         return;

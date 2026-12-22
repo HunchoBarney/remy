@@ -98,23 +98,25 @@ interface Shown {
 const ENGINE = "codex";
 const ANSWER_MS = 20_000;
 const ANSWER_MAX_MS = 320_000;
+/** How soon one hello may follow another. */
+const HELLO_GAP_MS = 1_000;
 const REPORTS = 200;
 const REPORTS_CHARS = 256 * 1024;
 /** How often a run goes on by itself after it was cut off. */
 const ATTEMPTS = 5;
 /** How often what waits may fail to begin. */
 const STUCK = 3;
-/** What a yes can be about: more than this the Brain would cut, and he would say yes to something he can't see. */
-const SHOWN_CHARS = 8_000;
-/** T3 takes 120,000 characters in one message. */
-const MESSAGE_CHARS = 115_000;
-const CUT = "Remy closed or lost its connection while you worked on this. Look at where the work stands before you go on.";
-
+/** What a yes can be about. Whatever else Codex asks, such as a form with values filled in, can't be shown whole. */
 const WANTS: Partial<Record<ApprovalKind, string>> = {
   command: "Codex wants to run a command",
   fileChange: "Codex wants to change files",
   fileRead: "Codex wants to read files",
 };
+/** More than this the Brain would cut, and he would say yes to something he can't see. */
+const SHOWN_CHARS = 8_000;
+/** T3 takes 120,000 characters in one message. */
+const MESSAGE_CHARS = 115_000;
+const CUT = "Remy closed or lost its connection while you worked on this. Look at where the work stands before you go on.";
 
 const FAILED: Partial<Record<TurnOutcome, string>> = {
   authenticationRequired: "Remy isn't signed in to ChatGPT on this computer.",
@@ -147,6 +149,9 @@ export class CoreRuns {
   private readonly sent = new Map<string, number>();
   private timer: NodeJS.Timeout | undefined;
   private patience = ANSWER_MS;
+  private greeted = 0;
+  /** Runs that took words since the Brain last said which of its orders nobody has answered. */
+  private readonly unsure = new Set<string>();
   private parts = "";
 
   constructor(input: { root: string; host: Host; send: (text: string) => void }) {
@@ -211,6 +216,7 @@ export class CoreRuns {
     const { down, up } = this.wire.down(message);
     for (const said of up) this.send(said);
     for (const one of down) this.hear(one);
+    this.arm();
     this.kickAll();
   }
 
@@ -229,12 +235,12 @@ export class CoreRuns {
         }
         // Stops first, and every answer before any report: a run's end mustn't arrive before the news that it took his words.
         const commands = message.commands ?? [];
+        this.unsure.clear();
         const stops = commands.filter(({ method }) => method === "run.stop");
         for (const command of [...stops, ...commands.filter((one) => !stops.includes(one))]) this.take(command);
         this.welcomed = true;
         this.ready = true;
         this.patience = ANSWER_MS;
-        clearTimeout(this.timer);
         for (const run of this.runs.values()) this.report(run);
         this.host.idle();
       }
@@ -244,21 +250,34 @@ export class CoreRuns {
   private hello() {
     if (!this.linked || !this.info) return;
     this.welcomed = false;
+    this.greeted = Date.now();
     const { name, folders } = this.info;
     const runs = [...this.runs.values()].flatMap(({ journal }) => (journal.live ? [{ runId: journal.runId, state: journal.saved.state, seq: journal.seq, seen: journal.saved.seen }] : []));
     const runner = { id: "", kind: "mac" as const, name, os: "", arch: "", cpus: 0, memoryMb: 0, parallel: this.host.parallel, engines: [ENGINE] };
     for (const said of this.wire.up({ type: "hello", protocol: PROTOCOL, runner, folders, runs })) this.send(said);
-    this.expect();
+    this.arm();
   }
 
-  /** Says hello again when the Brain doesn't answer: a lost message shows in no other way. */
-  private expect() {
+  /**
+   * Says hello again when the Brain doesn't answer, when a run's end waits for one, and now and then anyway: neither side
+   * can see otherwise that a message was lost, and it may have been his Stop.
+   */
+  private arm() {
     clearTimeout(this.timer);
+    if (!this.linked || !this.info) return;
+    const runs = [...this.runs.values()];
+    const holds = this.welcomed && runs.some((run) => this.holds(run));
+    const waits = !this.welcomed || runs.some(({ journal }) => journal.owed.length > 0);
     this.timer = setTimeout(() => {
-      this.patience = Math.min(this.patience * 2, ANSWER_MAX_MS);
+      if (waits && !holds) this.patience = Math.min(this.patience * 2, ANSWER_MAX_MS);
       this.hello();
-    }, this.patience);
+    }, Math.max(0, this.greeted + (holds ? HELLO_GAP_MS : this.patience) - Date.now()));
     this.timer.unref();
+  }
+
+  /** The Brain gives words that it thinks nobody took to a new run when this one ends. So it has to know first that they were. */
+  private holds({ journal }: Run) {
+    return this.unsure.has(journal.runId) && journal.ended && journal.saved.state !== "stopped" && journal.owed.length > 0;
   }
 
   private acked(runId: string, seq: number) {
@@ -266,12 +285,7 @@ export class CoreRuns {
     if (!journal || seq <= journal.saved.seen) return;
     journal.acked(seq);
     this.patience = ANSWER_MS;
-    if (!this.welcomed) return;
-    if ([...this.runs.values()].some((run) => run.journal.owed.length > 0)) this.expect();
-    else {
-      clearTimeout(this.timer);
-      this.host.idle();
-    }
+    if (this.welcomed && [...this.runs.values()].every((run) => run.journal.owed.length === 0)) this.host.idle();
   }
 
   private send(message: Record<string, unknown>) {
@@ -279,8 +293,10 @@ export class CoreRuns {
   }
 
   /** Sends what the Brain hasn't been sent of a run, each report on disk already. */
-  private report({ journal }: Run) {
+  private report(run: Run) {
     if (!this.welcomed) return;
+    if (this.holds(run)) return this.arm();
+    const { journal } = run;
     const { runId } = journal;
     const events = journal.owed.filter(({ seq }) => seq > (this.sent.get(runId) ?? 0));
     if (events.length === 0) return;
@@ -300,7 +316,7 @@ export class CoreRuns {
       this.sent.set(runId, event.seq);
     }
     flush();
-    this.expect();
+    this.arm();
   }
 
   // ---- what the Brain asks
@@ -335,9 +351,11 @@ export class CoreRuns {
       case "run.say": {
         const run = this.find(command.params.runId);
         const { said, stopping } = run.journal.saved;
-        if (said.some(({ key }) => key === command.key)) return { accepted: true };
-        if (run.journal.ended || run.ending || stopping) return { accepted: false };
-        run.journal.save({ said: [...said, { key: command.key, text: command.params.text }] });
+        if (!said.some(({ key }) => key === command.key)) {
+          if (run.journal.ended || run.ending || stopping) return { accepted: false };
+          run.journal.save({ said: [...said, { key: command.key, text: command.params.text }] });
+        }
+        this.unsure.add(command.params.runId);
         return { accepted: true };
       }
       case "run.answer":
@@ -683,12 +701,13 @@ export class CoreRuns {
     } else {
       const what = [command, changes].filter(Boolean).join("\n\n");
       const detail = [what, reason].filter(Boolean).join("\n\n");
-      if (!what || detail.length > SHOWN_CHARS || kind === "question" || kind === "other") {
+      const title = WANTS[kind];
+      if (!title || !what || detail.length > SHOWN_CHARS) {
         run.journal.add("step", { title: "Remy said no to something that Codex asked, because it couldn't show you all of it" });
         this.report(run);
         return void this.host.answer({ turnId: String(params.turnId), approvalId: String(params.approvalId), allow: false }).catch((error) => this.host.log(`core: ${messageOf(error)}`));
       }
-      data = { title: WANTS[kind] ?? "Codex needs a yes", detail };
+      data = { title, detail };
     }
     const { seq } = run.journal.add("request", data);
     run.asked.set(seq, { params, parts: questions?.map(({ id }) => id) ?? [] });

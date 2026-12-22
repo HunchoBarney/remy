@@ -239,7 +239,8 @@ export class Adapter {
       return this.reply(request.id, { error: { code: "busy", message: "Too many requests in flight." } });
     }
     this.inFlight++;
-    this.disarmIdle();
+    // A frame from the Brain is no use of Code by itself.
+    if (request.method !== "runner.receive") this.disarmIdle();
     void this.dispatch(request);
   }
 
@@ -346,6 +347,7 @@ export class Adapter {
       case "runner.receive":
         if (typeof params.text !== "string") return fail("invalid", "text must be a string.");
         this.core?.receive(params.text, params.more === true);
+        if (this.core?.busy) this.disarmIdle();
         return { result: {} };
       case "turn.unqueue":
         return { result: { removed: await this.unqueue(harness, params.turnId) } };
@@ -388,7 +390,8 @@ export class Adapter {
       had: (commandId) => harness.had(commandId),
       begin: async ({ text, ...message }, { folder, title, repo, base, includeUncommitted }) => {
         const [now] = await harness.offered([folder]);
-        if (repo !== undefined && now?.repo !== undefined && now.repo.toLowerCase() !== repo.toLowerCase()) fail("stale", `This work is for ${repo}, but ${now.name} is ${now.repo} now.`);
+        if (!now) return fail("stale", "That folder isn't in Remy on this computer any more.");
+        if (repo !== undefined && now.repo !== undefined && now.repo.toLowerCase() !== repo.toLowerCase()) fail("stale", `This work is for ${repo}, but ${now.name} is ${now.repo} now.`);
         return begun(await this.taskStart(harness, { ...message, prompt: text, title, workspace: { projectId: folder, base, includeUncommitted } }));
       },
       next: async (threadId, { commandId, text, ...asked }) => {
@@ -410,7 +413,7 @@ export class Adapter {
       },
       answer: async (params) => (await this.turnAnswer(params)).result.accepted === true,
       stop: async (threadId) => {
-        const { stopped } = await this.endedBy(threadId, this.stopWhole(harness, threadId));
+        const [{ stopped }] = await Promise.all([this.endedBy(threadId, this.stopWhole(harness, threadId)), harness.checks.stopOn(threadId)]);
         await harness.recover();
         // One that never began leaves nothing behind.
         if (!this.activeByThread.has(threadId)) await harness.abandon(threadId);
@@ -812,7 +815,7 @@ export class Adapter {
       cwd,
       emit: (event, params) => {
         this.emit(event, params);
-        this.core?.heard(threadId, event, params);
+        this.core?.heard(threadId, event, event === "turn.approval" ? { ...params, command: turn.asks(String(params.approvalId)) ?? params.command } : params);
       },
       whole: (id, text) => this.core?.spoke(threadId, id, text),
       nextApprovalId: () => `approval-${++this.approvalCounter}`,
@@ -1260,10 +1263,8 @@ export class Adapter {
     const threadId = optionalString(params.threadId, "threadId") ?? fail("invalid", "threadId is required.");
     if (harness.state.child(threadId)) return refuseChild();
     if (!harness.task(threadId)) return fail("stale", "The code server does not know this thread.");
-    if (this.core?.drives(threadId)) {
-      const stopped = await this.core.stop(threadId);
-      return { stopped, unconfirmed: stopped ? [] : [threadId, ...(this.children?.active(threadId) ?? [])] };
-    }
+    // A run may wait for a turn he began here, so that one is stopped too.
+    if (this.core?.drives(threadId)) await this.core.stop(threadId);
     return this.endedBy(threadId, this.stopWhole(harness, threadId));
   }
 
@@ -1524,7 +1525,8 @@ export class Adapter {
 
   /** The person's own Stop. Its message is forgotten first, or a helper that ends meanwhile would leave it for the next one. */
   private async cancel(turn: Turn): Promise<boolean> {
-    if (this.core?.works(turn.threadId)) return this.core.stop(turn.threadId);
+    // One that is over may be of an earlier run than the one that works now.
+    if (this.core?.works(turn.threadId) && (turn.running || this.harness?.task(turn.threadId)?.turnId === turn.turnId)) return this.core.stop(turn.threadId);
     this.harness?.unqueue(turn.threadId, turn.turnId);
     this.harness?.overSent(turn.threadId, { turnId: turn.turnId });
     const stopped = await this.stopTurn(turn);
