@@ -42,7 +42,9 @@ test("his bots are in the core once he opens the new app, able to do no more tha
   old.save({ ...bot, name: "Careful", calendar: "ask" });
   old.save({ ...bot, name: "Visits", trigger: "daily" });
   old.change({ op: "pause", bot: old.find("Careful").id, version: 1, paused: true });
-  const before = JSON.stringify(old.bots.snapshot());
+  // Without the revision: in the hour after 8:00 there, opening records that day's visit of "Visits" and counts it.
+  const asWas = () => { const { bots, history } = old.bots.snapshot(); return JSON.stringify({ bots, history }); };
+  const before = asWas();
   await load();
   const kept = ({ name, avatar, instructions, tools, connections, read_only, glance, schedule, ask_first, ask_always, paused }: any) => ({ name, avatar, instructions, tools, connections, read_only, glance, schedule, ask_first, ask_always, paused });
   assert.deepEqual(["Bills", "Careful", "Visits"].map((name) => kept(agent(name))), [
@@ -51,7 +53,7 @@ test("his bots are in the core once he opens the new app, able to do no more tha
     { ...PLAIN, name: "Visits", tools: [], schedule: { minute: 480, time_zone: ZONE }, ask_first: true },
   ]);
   assert.equal(agent("Bills").old_bot, old.find("Bills").id);
-  assert.equal(JSON.stringify(old.bots.snapshot()), before, "the old bots stay as they were");
+  assert.equal(asWas(), before, "the old bots stay as they were");
   const { revision } = it.core.store;
   await load();
   it.restart();
