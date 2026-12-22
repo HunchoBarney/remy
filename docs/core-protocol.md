@@ -52,9 +52,10 @@ The brain also sends, with no `id`:
 A window that also takes speech (docs/node-protocol.md, "Talking in the app") says where his words go with `talk` in `core.watch`: the thread he is looking at, an `about` for a new thread on what he has open, or null for a new thread. Left out, they go to Chat. `brain/src/core/said.ts` does the rest.
 
 - His words are sent as if typed there. A new thread is named `thr_said_` and the request's id, so the window that is talking can open it, and what he says next goes there too. The same request sent again starts nothing.
-- **A spoken yes approves nothing.** With an approval open in that thread he is told to tap it, and it stays open. A spoken no turns it down when it is the only thing waiting there. A question isn't answered by voice: his words go in the thread like any others.
+- **A spoken yes approves nothing.** With an approval open in that thread, words that begin with a yes get him told to tap it, and it stays open. A spoken no turns it down when it is the only thing waiting there. A question isn't answered by voice: his words go in the thread like any others.
 - "Stop" stops what that thread runs and started, and the answer names it. "Stop everything" and "hang up" work as in Chat.
-- The spoken `reply` is the agent's last message, a request that opened (`state: "confirm"` for an approval), or why it failed. After 45 seconds he hears that it goes on, and the answer is in the thread. If the Brain restarts first, the work goes on but no `reply` comes.
+  A `stop` or `request.stop` for the spoken request stops the run that took his words.
+- The spoken `reply` is the last message of the run that took his words, a request that opened (`state: "confirm"` for an approval), or why it failed. After 45 seconds he hears that it goes on, and the answer is in the thread. If the Brain restarts first, the work goes on but no `reply` comes.
 
 ## Changing things
 

@@ -24,7 +24,7 @@ import { Accounts } from "./accounts.ts";
 import { body as agentBody, type Home as AgentHome } from "./core/body.ts";
 import { Core, CORE, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
-import { forThread, type Heard, said, type Talk } from "./core/said.ts";
+import { forThread, type Heard, said, type Talk, talkOf } from "./core/said.ts";
 import { RUNNER } from "./core/runners.ts";
 import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
 import { type Errand as PhoneErrand, Line as PhoneCalls } from "./phone/line.ts";
@@ -236,6 +236,8 @@ type RequestContext = {
   voiceConfirmation?: string | null;
   /** The card he was looking at as he typed, by id (`request.card`); null when there wasn't exactly one. */
   card?: string | null;
+  /** Where his spoken words went when this arrived. */
+  talk?: Talk;
   withdrawal?: {
     send?: SendApproval; remotes?: RemoteHold[]; jobs: Run[]; targets: SendApproval[];
     recipients?: Map<StopAction, Set<number>>; wholeSend?: boolean; unresolvedChat?: boolean; unresolvedContinuation?: boolean; clarifyExclusion?: string; clarifyRecipient?: boolean; proposals?: ProposalCheck[];
@@ -747,6 +749,7 @@ const PARTIAL_MS = 100;
 /** How fast a node may send Home-window messages and requests: a burst, refilled at a steady rate. */
 const RATES = { window: { burst: 60, perMinute: 60 }, core: { burst: 240, perMinute: 600 }, runner: { burst: 2000, perMinute: 6000 }, request: { burst: 10, perMinute: 12 }, mail: { burst: 120, perMinute: 240 } };
 /** What a node hears when it sends faster than RATES. */
+const PASSPORT_WITHHELD = "I don't need or save passport numbers. For travel checks, share only the issuing country.";
 const TOO_FAST = "Too many requests at once. Try again in a moment.";
 const DIRECTORY_ROUTES = /^\/(v1\/account$|v1\/account\/sign-out$|v1\/account\/redeem$|v1\/device\/challenge$|v1\/feedback$|v1\/crash-reports$)/;
 /** The rate limiter's key for a caller: its IPv4 address, or the /64 its IPv6 address is in, since one client holds a whole /64. */
@@ -1526,8 +1529,8 @@ export class Home extends DurableObject<Env> {
   private readonly bots = new Bots(this.ctx.storage.sql);
   private readonly botSessions = new WeakMap<WebSocket, object>();
   private shared?: Core;
-  /** Each install's last `talk`, for what he says before its window is back after a reconnect. */
-  private readonly talks = new Map<string, Talk>();
+  /** Spoken requests whose answer from a thread is still to come. */
+  private readonly hearing = new Map<string, { abort: AbortController; node: string; conn?: string }>();
   /** The core's runs whose words are read to him. */
   private readonly aloud = new Set<string>();
   private callRecord?: CallRecord;
@@ -3485,7 +3488,10 @@ export class Home extends DurableObject<Env> {
     }
     const clarificationScope = message.type === "request" || message.type === "clarification.retire" ? this.clarificationScope(ws) : null;
     const { conn, node, requestReceipts, voiceConfirmations } = connection;
+    // In the order they arrive, before anything waits: what he says goes where the window last said, not where it says next.
+    if (message.type === "core.watch" && connection.core) ws.serializeAttachment({ ...attached(ws), talk: talkOf(message.talk) });
     const ingress: RequestContext = {
+      talk: connection.talk,
       clarificationScope,
       prompt: clarificationScope ? this.clarifications.get(ws) : undefined,
       confirmation: message.type === "request" && this.waiting(ws) ? this.pendingConfirm?.id : undefined,
@@ -3670,7 +3676,7 @@ export class Home extends DurableObject<Env> {
         const frames = this.missed(ws, node, message.id);
         if (frames) for (const frame of frames) ws.send(frame);
         else ws.send(JSON.stringify({ type: "request.resumed", id: message.id,
-          state: this.runs.get(message.id)?.node === node || [...this.localWork].some((work) => work.node === node && work.run === message.id) ? "running" : "unknown" }));
+          state: this.runs.get(message.id)?.node === node || this.hearing.get(message.id)?.node === node || [...this.localWork].some((work) => work.node === node && work.run === message.id) ? "running" : "unknown" }));
         break;
       }
       case "request.reserve":
@@ -3736,6 +3742,7 @@ export class Home extends DurableObject<Env> {
         }
         const run = typeof message.run === "string" ? this.runs.get(message.run)
           ?? (current ? [...this.runs.values()].find((going) => going.node === node && going.approvalFor === message.run) : undefined) : undefined;
+        for (const [id, heard] of this.hearing) if ((message.run === undefined || message.run === id) && (heard.conn === conn || (installWide && heard.node === node))) heard.abort.abort();
         if (message.run !== undefined && !run) break;
         const asked = (going: Run) => going.from === conn || (installWide && going.node === node);
         for (const going of run ? [run] : [...this.runs.values()].filter((going) => asked(going) || (conn !== undefined && going.on.has(conn)))) {
@@ -3906,9 +3913,20 @@ export class Home extends DurableObject<Env> {
         const desktopOpen = !attachment.appOnly && !selected && !this.wiped && attachment.kind === "mac" && attachment.node && typeof message.text === "string"
           ? this.admitOpen(attachment.node, id, message.text, apps) : undefined;
         const start = pipelined && attachment.conn ? this.receiptsHandled(attachment.conn) : Promise.resolve();
-        const talk = attachment.appVoice && message.via === "voice" && this.usesCore(ws) ? attachment.talk ?? (attachment.talk === null ? null : this.talks.get(attachment.node!)) : undefined;
-        if (talk !== undefined && forThread(this.core(), message.text, talk)) {
-          this.ctx.waitUntil(start.then(() => this.hears(ws, id, message.text, talk, work?.abort.signal)).finally(() => { if (work) this.finishReceiptWork(id, work); }));
+        const speaks = attachment.appVoice === true && message.via === "voice" && this.usesCore(ws);
+        const talk = !speaks ? undefined : ingress.talk !== undefined ? ingress.talk : (await this.ctx.storage.get<{ to: Talk }>(`talk:${attachment.node}`))?.to;
+        const key = message.id.toLowerCase();
+        if (speaks && !this.wiped && forThread(this.core(), attachment.node!, key, message.text, talk)) {
+          ingress.withdrawal?.release?.();
+          ingress.started = true;
+          const abort = work?.abort ?? new AbortController();
+          this.hearing.set(id, { abort, node: attachment.node!, conn: attachment.conn });
+          if (ingress.admission?.live() === false) abort.abort();
+          this.ctx.waitUntil(start.then(() => this.hears(ws, id, key, message.text, talk ?? null, abort.signal)).finally(() => {
+            this.hearing.delete(id);
+            ingress.admission?.finish();
+            if (work) this.finishReceiptWork(id, work);
+          }));
           break;
         }
         ingress.started = true;
@@ -4228,26 +4246,40 @@ export class Home extends DurableObject<Env> {
     };
   }
 
+  /** Where an install's window last said his words go, for what he says before it is back after a reconnect. */
+  private async keepTalk(node: string, talk: Talk | undefined): Promise<void> {
+    if (this.wiped) return;
+    await (talk === undefined ? this.ctx.storage.delete(`talk:${node}`) : this.ctx.storage.put(`talk:${node}`, { to: talk }));
+  }
+
   /** Puts what he said into the conversation he is looking at, and answers so it can be read to him. */
-  private async hears(ws: WebSocket, id: string, text: string, talk: Talk, signal?: AbortSignal): Promise<void> {
-    if (!this.receiptOpen(id) || signal?.aborted) return;
-    await this.takeSeat(ws);
-    const started = Date.now();
-    const heard = await said(this.core(), {
-      id, text, talk, node: attached(ws).node!, aloud: this.aloud, over: () => this.wiped || signal?.aborted === true,
-      shows: (thread) => {
-        const { coreLogs = [], node } = attached(ws);
-        ws.serializeAttachment({ ...attached(ws), coreLogs: [...coreLogs.filter((log) => log !== thread), thread].slice(-8), talk: thread });
-        this.talks.set(node!, thread);
-      },
-    }).catch((error): Heard => {
+  private async hears(ws: WebSocket, id: string, key: string, text: string, talk: Talk, stop: AbortSignal): Promise<void> {
+    const started = Date.now(), node = attached(ws).node!;
+    let heard: Heard | undefined;
+    try {
+      if (passportNumberInput(text)) heard = { state: "done", text: PASSPORT_WITHHELD };
+      else {
+        await this.takeSeat(ws);
+        if (this.wiped) return;
+        heard = stop.aborted || !this.receiptOpen(id) || !this.receiptDispatch(id) ? { state: "done", text: "Okay, I stopped." } : await said(this.core(), {
+          id: key, text, talk, node, aloud: this.aloud, stop, gone: () => this.wiped,
+          shows: (thread) => {
+            const { coreLogs = [], talk: now } = attached(ws);
+            const still = JSON.stringify(now ?? null) === JSON.stringify(talk);
+            ws.serializeAttachment({ ...attached(ws), coreLogs: [...coreLogs.filter((log) => log !== thread), thread].slice(-8), ...(still ? { talk: thread } : {}) });
+            if (still) this.ctx.waitUntil(this.keepTalk(node, thread));
+          },
+        });
+      }
+    } catch (error) {
       console.error(JSON.stringify({ event: "said_failed", error: error instanceof Error ? error.name : "error" }));
-      return { state: "error", text: "Remy hit an error on its side. Try again." };
-    });
-    if (!heard) return;
-    this.receiptDone(id, heard.state === "error" ? "error" : "done");
+      heard = { state: "error", text: "Remy hit an error on its side. Look in the conversation before you ask again." };
+    }
+    if (!heard || this.wiped) return;
+    this.receiptDone(id, stop.aborted ? "stopped" : heard.state === "error" ? "error" : "done");
     const to = this.reach(ws);
-    if (to && !(to.readyState >= 2)) to.send(JSON.stringify({ type: "reply", id, text: heard.text, state: heard.state, ms: Date.now() - started, actions: [], ...(heard.state === "error" ? { history: false } : {}) }));
+    if (!to || to.readyState >= 2 || !attached(to).appVoice || !this.usesCore(to)) return;
+    to.send(JSON.stringify({ type: "reply", id, text: heard.text, state: heard.state, ms: Date.now() - started, actions: [], ...(heard.state === "error" ? { history: false } : {}) }));
   }
 
   /** The email conversations he handed to whoever does this run: the one its thread is about, then those linked to its issue. */
@@ -4305,9 +4337,8 @@ export class Home extends DurableObject<Env> {
       reply = { type: "error", id: message.id, error: "Remy hit an error on its side, and nothing was changed. Try again.", code: "refused" };
     }
     if (message.type === "core.watch" && reply.type === "core") {
-      ws.serializeAttachment({ ...attached(ws), coreLogs: message.logs, talk: message.talk });
-      if (message.talk === undefined) this.talks.delete(node);
-      else this.talks.set(node, message.talk);
+      ws.serializeAttachment({ ...attached(ws), coreLogs: message.logs });
+      if (attached(ws).appVoice) this.ctx.waitUntil(this.keepTalk(node, message.talk));
       for (const line of this.lines.values()) line.look();
     }
     const ms = Date.now() - started;
@@ -7655,6 +7686,11 @@ export class Home extends DurableObject<Env> {
     return waiting.length ? `Stopping ${listed(waiting.length > 3 ? [...names, `${waiting.length - 3} more`] : names)}.` : going.length === 1 ? `Stopped “${going[0].title}”.` : `Stopped ${going.length} pieces of work.`;
   }
 
+  /** "Stop everything" while a card waits in Chat reaches the threads and calls too. */
+  private async stopsRest(ws: WebSocket, text: string): Promise<string> {
+    return stopsEverything(text) ? [this.stopThreads(ws), await this.hangUp(ws, false)].filter(Boolean).join(" ") : "";
+  }
+
   /** A spoken stop or progress question about the runs going now, answered from their state. */
   private async steer(ws: WebSocket, id: string, text: string, via: "voice" | "typed" | undefined, steer: Exclude<Control, { kind: "redirect" }>, prefix = "", stopped?: string): Promise<void> {
     if (steer.kind === "keep") return this.say(ws, id, text, via, "I didn't stop anything.");
@@ -7816,7 +7852,7 @@ export class Home extends DurableObject<Env> {
           clarifyExclusion: withdrawal.clarifyExclusion }, prefix, withheld);
       }
       if (!selected.length) return void await this.steer(ws, id, text, via, { kind: "clarify" });
-      return void await this.say(ws, id, text, via, dispatched ? warning : withheld ?? "Okay, I won't do that.");
+      return void await this.say(ws, id, text, via, [dispatched ? warning : withheld ?? "Okay, I won't do that.", await this.stopsRest(ws, text)].filter(Boolean).join(" "));
     }
     if (captured != null && (captured !== ingress?.confirmation || captured !== this.pendingConfirm?.id || !this.waiting(ws))) {
       return void await confirmationChanged();
@@ -7859,7 +7895,7 @@ export class Home extends DurableObject<Env> {
     const passportPending = !clarification && fresh === undefined && this.passportAsked?.node === install && this.passportAsked !== undefined && started - this.passportAsked.at < 10 * 60_000;
     const passportPrivate = passportPending || passportInput(text);
     if (!mailScope && passportNumberInput(text)) {
-      return void await this.say(ws, id, "Passport details withheld", via, "I don't need or save passport numbers. For travel checks, share only the issuing country.", false);
+      return void await this.say(ws, id, "Passport details withheld", via, PASSPORT_WITHHELD, false);
     }
     if (!clarification && !fresh && !mailScope && (via === "typed" || (via === "voice" && speechTrusted))) {
       const asked = passportPending && !this.waiting(ws);
@@ -7981,7 +8017,7 @@ export class Home extends DurableObject<Env> {
       if (response.runs?.length) {
         return void await this.steer(ws, id, text, via, { kind: "stop", runs: response.runs }, dispatched ? warning + " " : "I declined the pending action. ");
       }
-      return void await this.say(ws, id, text, via, dispatched ? warning : "Okay, I won't do that.");
+      return void await this.say(ws, id, text, via, [dispatched ? warning : "Okay, I won't do that.", await this.stopsRest(ws, text)].filter(Boolean).join(" "));
     }
     const waitingOnMac = macReply();
     if (waitingOnMac) return void await this.say(ws, id, text, via, waitingOnMac);
