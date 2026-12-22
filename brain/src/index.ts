@@ -2562,6 +2562,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return calls.map(({ who, dialed, at, unsure }) => at ? `I won't call you ${clock(at)}.` : unsure ? `I'm still trying to hang up the call to ${who}.` : dialed ? `I hung up the call to ${who}.` : `I won't call ${who}.`).join(" ");
   }
 
+  /** Keeps `runs` from placing a call they haven't placed yet, and says so. The rest of their work goes on. */
+  private async neverCall(runs: string[]): Promise<string> {
+    if (!runs.length) return "";
+    const line = this.phoneLine()!;
+    return await Promise.all(runs.map(async (request) => line.stopCalls({ request }))).then(() => "Okay, I won't make that call.", () => "I couldn't reach the phone line, so I may still call. Press Cancel when it shows.");
+  }
+
   /** Stops the call `run` placed, and keeps it from placing one. Without `run`, any call that hasn't dialed: his Mac also sends that when it sleeps or quits, which must not cut off a call that is going. */
   private dropCalls(run?: string): void {
     if (this.wiped) return;
@@ -4455,8 +4462,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       }
     };
     const more = wrote(), added = more.length;
-    // Neither is what he asked before he added something, nor what he said out loud: the microphone may have heard someone else.
-    turn.tapOnly = added > 0 || !his || (asked.body.type === "message" && asked.body.aloud === true);
+    // Neither is what he asked before he added something, nor anything he isn't known to have typed: the microphone may have heard someone else.
+    turn.tapOnly = added > 0 || !his || asked.body.type !== "message" || !asked.body.typed;
     turn.canDispatch = () => !turn.abort.signal.aborted;
     const request = `${run.id}:${added}`;
     const stop = callStop(more.at(-1) ?? (his ? text : ""));
@@ -8552,8 +8559,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     // Words about calls stop only calls, never other work, and a question or a change of mind stops nothing.
     const ofCalls = !stopsEverything(text) && this.hasPhone(ws) && speaksOfCalls(text);
     if (!clarification && fresh === undefined && ofCalls && calls) {
-      const runs = steerable().filter((run) => leadsToCall(run.request, calls)).map((run) => run.id);
-      if (runs.length) return void await this.steer(ws, id, text, via, { kind: "stop", runs });
+      const said = await this.neverCall(steerable().filter((run) => leadsToCall(run.request, calls)).map((run) => run.id));
+      if (said) return void await this.say(ws, id, text, via, said);
     }
     if (!clarification && concurrent && fresh === undefined) {
       const steer = resuming || approveArchive || ofCalls ? undefined : control(text, steerable(), answering, held.length > 0);

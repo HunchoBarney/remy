@@ -281,7 +281,7 @@ const WORDS = "Call Main Street Hardware and see if they have a charger";
 /** Lets go of whatever waits for it. */
 const gate = () => { let go = () => {}; return { until: new Promise<void>((resolve) => { go = resolve; }), go: () => go() }; };
 
-test("a store call he asks for out loud in a thread waits for his tap, and the same words typed don't", async (t) => {
+test("a store call he isn't known to have typed in a thread waits for his tap, and the same words typed don't", async (t) => {
   const { it, line, dials } = phone(t, callThem);
   dials("landline");
   const ws = await it.open(["core.v1", "app-only.voice.v1", "phone.v1"]);
@@ -290,7 +290,10 @@ test("a store call he asks for out loud in a thread waits for his tap, and the s
   await it.until(() => line.store.waiting().length === 1, "the call");
   const [heard] = line.store.waiting();
   assert.deepEqual([heard.state, it.object("run", heard.run!).thread], ["asking", "thr_said_mac-said-1"]);
-  assert.deepEqual(it.log("thr_said_mac-said-1").flatMap((body) => body.type === "message" && body.from === "me" ? [body.aloud] : []), [true], "kept with his words, for as long as they are");
+  await line.stopCalls();
+  it.core.change((work: any) => { const { id } = work.createThread({ title: "Before" }); work.say(id, WORDS, "me"); work.startRun(id, { text: WORDS }); });
+  await it.until(() => line.store.waiting().length === 1, "one from before Remy kept how he asked");
+  assert.equal(line.store.waiting()[0].state, "asking");
   await line.stopCalls();
   await it.change({ op: "thread.create", text: WORDS });
   await it.until(() => line.store.waiting().length === 1, "the typed one");

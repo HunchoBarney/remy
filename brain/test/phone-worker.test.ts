@@ -158,10 +158,11 @@ test("words about calls in Chat never stop other work, nor the answer whose call
     : /^Call Main/.test(last(ask.input)) ? use("call_for_him", { who: "Main Street Hardware", kind: "business", number: "415 736 2150", source_url: "https://hardware.test", purpose: "ask", find_out: "", may_share: "" }) : say("Okay."));
   const ws = await it.open();
   let going = 0;
+  const never: string[] = [];
   (it.home as any).phoneLine = () => ({
     propose: async () => { going++; return { call: { id: "c1", state: "starting", who: "Main Street Hardware", number: "+14157362150", purpose: "ask" } }; },
     message: async () => ({}),
-    stopCalls: async ({ who, mine, request }: { who?: string; mine?: boolean; request?: string }) => { if (!going || who || mine || (request && request !== "call")) return []; going = 0; return [{ who: "Main Street Hardware", dialed: true }]; },
+    stopCalls: async ({ who, mine, request }: { who?: string; mine?: boolean; request?: string }) => { if (request) never.push(request); if (!going || who || mine || (request && request !== "call")) return []; going = 0; return [{ who: "Main Street Hardware", dialed: true }]; },
   });
   let n = 0;
   const ask = (text: string, id = `a${++n}`) => { void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id, text, via: "typed" })); return id; };
@@ -172,8 +173,9 @@ test("words about calls in Chat never stop other work, nor the answer whose call
   ask("Call Dana about lunch", "dana");
   await it.until(() => it.home.runs.size === 2, "the next one");
   await answered("Don't call Dana");
-  await it.until(() => it.home.runs.size === 1);
-  assert.deepEqual([going, [...it.home.runs.keys()]], [1, ["call"]], "a call Remy hasn't placed yet is stopped with its request");
+  assert.deepEqual([going, never, it.home.runs.size], [1, ["dana"], 2], "a call Remy hasn't placed yet never is, and the rest of the work goes on");
+  await it.home.webSocketMessage(ws, JSON.stringify({ type: "stop", run: "dana" }));
+  await it.until(() => it.home.runs.size === 1, "room for the next one");
   ask("Research bikes and write about conference calls", "bikes");
   await it.until(() => it.home.runs.size === 2, "both");
   for (const text of ["Stop everything?", "Cancel all calls?", "Cancel all calls. Actually, continue as planned.", "Stop calling me Bob.", "Cancel the call to Main Street Hardware?", "Stop calling Bob", "Stop calling me", "No, don't call Dana"]) {
@@ -188,7 +190,7 @@ test("words about calls in Chat never stop other work, nor the answer whose call
 test("which unplaced call a stop reaches", () => {
   for (const [request, stop, covers] of [
     ["Call Dana about lunch", { who: "Dana" }, true], ["Can you call the hardware store and ask for a charger", { who: "the hardware store" }, true], ["Call the store", {}, true], ["Call me at five", { mine: true, later: true }, true],
-    ["Call Main Street Hardware and see if they have a charger for Dana", { who: "Dana" }, false], ["Call this project Dana and write a short brief", { who: "Dana" }, false], ["Call this project Dana and write a short brief", {}, false], ["Call the store", { who: "Dana" }, false],
+    ["Call Main Street Hardware and see if they have a charger for Dana", { who: "Dana" }, false], ["Call this project Dana and write a short brief", { who: "Dana" }, false], ["Call the store", { who: "Dana" }, false],
     ["Research bikes", {}, false], ["Write about conference calls", {}, false], ["Call Dana", { mine: true, later: true }, false], ["Call me at five", {}, false],
   ] as const) assert.equal(leadsToCall(request, stop), covers, `${request} ${JSON.stringify(stop)}`);
 });

@@ -215,7 +215,7 @@ function act(work: Work, { text, shows }: Asked, { thread, about, there, open: s
   const old = open.map((request) => request.id);
   if (!here) work.createThread({ id: thread, text, ...(about ? { about } : {}) });
   const taker = work.taker(thread);
-  work.say(thread, text, "me", taker, undefined, true);
+  work.say(thread, text, "me", taker);
   const command = taker && work.steer(taker, taker.runner === BRAIN_RUNNER ? text : ALOUD + text);
   return { thread, run: (taker ?? work.startRun(thread, { text })).id, ...(command ? { command } : {}), from, old };
 }
