@@ -7,7 +7,7 @@ import type { Sql } from "./memory.ts";
 /**
  * How a computer that only runs work gets in (docs/core-protocol.md, "Adding a computer"). It has a sign-in of its own
  * that opens this socket and nothing else: its messages reach its home only as `runner.*`, and none of the home's other
- * messages ever pass here.
+ * messages ever pass here. The gateway that does Git for it has a second one, good only for asking about a run's Git.
  */
 
 type Kind = Extract<Runner["kind"], "pc" | "cloud">;
@@ -16,7 +16,11 @@ export interface RunnerHome {
   /** False when the message wasn't taken, so the runner has to connect and say it again. */
   runnerSays(runner: string, kind: Kind, message: RunnerInbound): Promise<boolean>;
   runnerDropped(runner: string): Promise<void>;
+  runnerGit(runner: string, run: string, refused: boolean): Promise<RunnerGrant>;
 }
+/** What one run may do with Git, or why not. 503 is worth asking again. */
+export type RunnerGrant = { repo: string; branch: string; access: "read" | "write"; token: string; expiresAt: number } | RunnerRefusal;
+export type RunnerRefusal = { status: 403 | 404 | 503; detail: string };
 interface Env { HOME: { idFromName(name: string): unknown; get(id: any): any } }
 
 export const CODE_MS = 10 * 60 * 1000;
@@ -55,14 +59,14 @@ export class RunnerSignIns {
   }
 
   /**
-   * The computer makes its own sign-in and sends only the SHA-256 of its secret, so nothing that comes back is worth
+   * The computer makes its own sign-in and sends only the SHA-256 of its secrets, so nothing that comes back is worth
    * stealing, and asking again after a lost answer gets the same one.
    */
   async join(asked: unknown, now = Date.now()): Promise<Joined> {
-    const { code, name, kind, key } = (asked ?? {}) as Record<string, unknown>;
+    const { code, name, kind, key, git } = (asked ?? {}) as Record<string, unknown>;
     const typed = typeof code === "string" ? code.toUpperCase().replace(/[^0-9A-Z]/g, "") : "";
     const called = typeof name === "string" ? name.replace(/\s+/g, " ").trim().slice(0, 60) : "";
-    if (!called || (kind !== "pc" && kind !== "cloud") || typeof key !== "string" || !HASH.test(key)) return { error: "invalid" };
+    if (!called || (kind !== "pc" && kind !== "cloud") || typeof key !== "string" || !HASH.test(key) || (git !== undefined && (typeof git !== "string" || !HASH.test(git) || git === key))) return { error: "invalid" };
     if (typed.length !== CODE_CHARS) return { error: "unknown_code" };
     const hash = await sha256(typed);
     const row = this.sql.exec("SELECT home, expires, runner FROM runner_codes WHERE code = ?", hash).toArray()[0];
@@ -73,14 +77,14 @@ export class RunnerSignIns {
       return known ? { runner: known, fresh: false } : { error: "used_up" };
     }
     const runner: Known = { id: `${GATED}${crypto.randomUUID().replaceAll("-", "")}`, home: row.home as string, name: called, kind };
-    this.sql.exec("INSERT INTO runners (id, home, name, kind, key, at) VALUES (?, ?, ?, ?, ?, ?)", runner.id, runner.home, runner.name, runner.kind, key, now);
+    this.sql.exec("INSERT INTO runners (id, home, name, kind, key, git, at) VALUES (?, ?, ?, ?, ?, ?, ?)", runner.id, runner.home, runner.name, runner.kind, key, git ?? null, now);
     this.sql.exec("UPDATE runner_codes SET runner = ? WHERE code = ?", runner.id, hash);
     return { runner, fresh: true };
   }
 
-  /** The runner `id`, if `key` is the SHA-256 of its secret. */
-  check(id: string, key: string): Known | undefined {
-    const row = this.sql.exec("SELECT id, home, name, kind FROM runners WHERE id = ? AND key = ?", id, key).toArray()[0];
+  /** The runner `id`, if `key` is the SHA-256 of its secret, or of its gateway's. */
+  check(id: string, key: string, secret: "key" | "git" = "key"): Known | undefined {
+    const row = this.sql.exec(`SELECT id, home, name, kind FROM runners WHERE id = ? AND ${secret} = ?`, id, key).toArray()[0];
     return row && (row as unknown as Known);
   }
 
@@ -95,6 +99,7 @@ export class RunnerSignIns {
   }
 }
 
+const respond = (body: object, status: number) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 const REPLACED = 4000;
 export const REMOVED = 4001;
 const AGAIN = 1013;
@@ -121,7 +126,9 @@ export class RunnerGate extends DurableObject<Env> {
   }
 
   async fetch(request: Request): Promise<Response> {
-    if (new URL(request.url).pathname === "/v1/runner/join") return this.join(request);
+    const { pathname } = new URL(request.url);
+    if (pathname === "/v1/runner/join") return this.join(request);
+    if (pathname === "/v1/runner/git") return this.git(request);
     const [, id, secret] = RUNNER_TOKEN.exec(bearer(request)) ?? [];
     const runner = id && this.signIns.check(id, await sha256(secret));
     if (!runner) return new Response("Unknown runner\n", { status: 401 });
@@ -134,8 +141,19 @@ export class RunnerGate extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  private async git(request: Request): Promise<Response> {
+    const [, id, secret] = RUNNER_TOKEN.exec(bearer(request)) ?? [];
+    const runner = id && this.signIns.check(id, await sha256(secret), "git");
+    if (!runner) return respond({ detail: "Unknown runner." }, 401);
+    const text = request.method === "POST" ? await request.text() : "";
+    let asked: { run?: unknown; refused?: unknown } | null = null;
+    try { asked = text.length > 1_000 ? null : JSON.parse(text); } catch {}
+    if (typeof asked?.run !== "string" || !asked.run) return respond({ detail: "Which run?" }, 400);
+    const grant = await this.tell(runner.home, (it) => it.runnerGit(id, asked.run as string, asked.refused === true));
+    return "status" in grant ? respond({ detail: grant.detail }, grant.status) : respond(grant, 200);
+  }
+
   private async join(request: Request): Promise<Response> {
-    const respond = (body: object, status: number) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
     if (request.method !== "POST") return respond({ error: "invalid" }, 405);
     const text = await request.text();
     let asked: unknown;

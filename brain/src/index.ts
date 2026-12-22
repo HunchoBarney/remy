@@ -27,8 +27,9 @@ import { Core, CORE, CORE_ALERTS, type Window as CoreWindow } from "./core/core.
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
 import { drops, type Heard, said, stopsOnce, takes, type Talk, watches } from "./core/said.ts";
 import { RUNNER } from "./core/runners.ts";
+import { isActive } from "./core/work.ts";
 import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, Runner as CoreRunner, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
-import { GATED, type RunnerGate, type RunnerHome } from "./runner-gate.ts";
+import { GATED, type RunnerGate, type RunnerGrant, type RunnerRefusal, type RunnerHome } from "./runner-gate.ts";
 import { type Errand as PhoneErrand, Line as PhoneCalls } from "./phone/line.ts";
 import { CallRecord, type RecordLine } from "./phone/record.ts";
 import { type PhoneEnv, phoneRoute, phoneSetup } from "./phone/routes.ts";
@@ -621,6 +622,8 @@ const toolsKey = (node: string | undefined) => (node ? `${NODE_TOOLS}:${node}` :
 const NODES_SEEN = "nodesSeen";
 /** The runners connected through the gate (src/runner-gate.ts). */
 const RUNNERS_CONNECTED = "runnersConnected";
+const RUNNER_PLACES = "runnerPlaces";
+type RunnerPlace = { repo: string; branch: string; base: string };
 /** What the home remembers of an install that connected: its name and kind, when it first joined, and when it was last online. */
 type Seen = { name: string; kind?: Kind; computer?: string; at: number; seen?: number };
 /** A join as the minting device is asked it, with what it signs to endorse the new install's approval key when there's one (D-1). */
@@ -877,7 +880,7 @@ export default {
       return directory.admin(request, "cli");
     }
     if (accountState || pcSignIn || DIRECTORY_ROUTES.test(pathname)) return directory.fetch(request);
-    const gate = /^\/v1\/runner(?:\/join)?$/.test(pathname) ? runnerGate(env) : undefined;
+    const gate = /^\/v1\/runner(?:\/join|\/git)?$/.test(pathname) ? runnerGate(env) : undefined;
     if (gate) {
       if (pathname === "/v1/runner/join") {
         const { success } = (await env.ADMIN_RATE?.limit({ key: `runner:${limitKey(request.headers.get("cf-connecting-ip") ?? "")}` })) ?? { success: false };
@@ -1717,7 +1720,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** The owner's GitHub App (src/github.ts), or undefined while its switch is off, so GitHub stays with Composio. */
   private gitHub(home: string | undefined): GitHubApp | undefined {
-    if (this.env.GITHUB_APP !== "on" || home !== OWNER || !this.env.BRAIN_URL) return undefined;
+    return this.env.GITHUB_APP === "on" ? this.gitHubKept(home) : undefined;
+  }
+
+  /** The same with the switch off too, to end what it gave out while it was on. Without its key it never gave out anything. */
+  private gitHubKept(home: string | undefined): GitHubApp | undefined {
+    if ((this.env.GITHUB_APP !== "on" && !this.env.GITHUB_APP_KEY) || home !== OWNER || !this.env.BRAIN_URL) return undefined;
     return this.gitHubApp ??= new GitHubApp({
       sql: this.ctx.storage.sql, base: this.env.BRAIN_URL, key: this.env.GITHUB_APP_KEY,
       changed: (status) => this.ctx.waitUntil(this.gitHubChanged(home, status).catch((error) => console.error(JSON.stringify({ event: "github_push_failed", error: error instanceof Error ? error.name : "error" })))),
@@ -1767,7 +1775,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** `node` left this home, so the GitHub tokens it was given stop working. */
   private gitHubMacGone(node: string | undefined, home: string | undefined): void {
-    const gone = node && this.gitHub(home)?.macGone(node);
+    const gone = node && this.gitHubKept(home)?.macGone(node);
     if (gone) this.ctx.waitUntil(gone.catch((error) => console.error(JSON.stringify({ event: "github_mac_gone_failed", error: error instanceof Error ? error.name : "error" }))));
   }
 
@@ -2924,7 +2932,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (!(await this.signOut())) throw new Error("screen credentials not revoked yet");
     for (const run of this.runs.values()) run.turn.abort.abort();
     await (await this.apps(home, false))?.disconnectAll(audit);
-    const github = this.gitHub(home);
+    const github = this.gitHubKept(home);
     await github?.disconnect();
     if (github?.nextSweep() !== undefined) throw new Error("GitHub sign-in not revoked yet");
     if (this.outlookRevocation || this.outlookLinkRequests.size || this.outlookLinks.list().length
@@ -3009,7 +3017,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       await this.coreSeat().catch(() => undefined);
       this.core().agents!.tick();
     }
-    await this.gitHub(await this.ctx.storage.get<string>("homeName"))?.sweep();
+    await this.gitHubKept(await this.ctx.storage.get<string>("homeName"))?.sweep();
     await this.schedule();
   }
 
@@ -3114,7 +3122,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const bots = botDue === undefined ? Infinity : Math.max(botDue, now + (botDue > now ? 0 : BOT_RETRY_MS));
     const next = Math.min(historyAt === undefined ? Infinity : historyAt + HISTORY_TTL_MS, check ?? Infinity, mailAt ?? Infinity,
       expires ?? Infinity, revoke, cleanup, resumes, this.requestReceipts.prune(now) ?? Infinity, bots, (await this.homeMailDesk())?.outbox.next() ?? Infinity, this.hasCore() ? this.core().agents!.next() : Infinity,
-      this.gitHub(await this.ctx.storage.get<string>("homeName"))?.nextSweep() ?? Infinity);
+      this.gitHubKept(await this.ctx.storage.get<string>("homeName"))?.nextSweep() ?? Infinity);
     // What the core needs may have come sooner while this looked at the rest.
     const at = Math.min(next, this.hasCore() ? this.core().agents!.next() : Infinity);
     if (!Number.isFinite(at)) return;
@@ -4228,6 +4236,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const ws = this.runnerSocket(runner);
         return ws !== undefined && this.pushToSocket(ws, JSON.stringify(message));
       },
+      placed: (run, workspace) => {
+        this.runnerPlaced(run, workspace);
+      },
     }, undefined, agentBody(this.agentHome()), (work) => { if (copied(this.ctx.storage.sql)) this.oldBots(work); });
     this.shared.listeners.add({ waiting: () => this.tellWaiting() });
     // What came due while it was made was asked before that.
@@ -4508,6 +4519,53 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   async runnerDropped(runner: string): Promise<void> { this.runnerLeft(runner); }
+
+  /** Where each gated runner's work is going on: the first place its own run names, which it can't change after that. */
+  private runnerPlaces(): Record<string, RunnerPlace> { return this.ctx.storage.kv.get<Record<string, RunnerPlace>>(RUNNER_PLACES) ?? {}; }
+
+  private runnerWorks(runner: string, id: string): CoreRun | undefined {
+    const run = this.wiped ? undefined : this.core().store.get("run", id);
+    return run?.runner === runner && run.sent && isActive(run) && !run.stopping ? run : undefined;
+  }
+
+  private runnerPlaced({ id, runner }: CoreRun, { repo, branch, base }: { repo?: string; branch?: string; base?: string }): void {
+    if (!runner?.startsWith(GATED) || !repo || !branch || !base) return;
+    const places = this.runnerPlaces();
+    if (places[id] || !this.runnerWorks(runner, id)) return;
+    const going = Object.entries(places).filter(([other]) => { const run = this.core().store.get("run", other); return run && isActive(run); });
+    this.ctx.storage.kv.put(RUNNER_PLACES, { ...Object.fromEntries(going), [id]: { repo, branch, base } });
+  }
+
+  /** What the home has on record for one run's Git, or why it gets none. The branch is the runner's word, and never one that work starts from. */
+  private runnerMay(runner: string, id: string): { repo: string; branch: string; access: "read" | "write" } | RunnerRefusal {
+    const { store } = this.core();
+    const run = this.runnerWorks(runner, id);
+    if (!run) return { status: 404, detail: "Remy isn't running that." };
+    const place = this.runnerPlaces()[id];
+    // Its first report says where, and may still be on the way.
+    if (!place) return { status: 503, detail: "Remy doesn't know the branch yet." };
+    const thread = store.need("thread", run.thread);
+    const repo = thread.project && store.get("project", thread.project)?.repos.find((one) => one.repo.toLowerCase() === place.repo.toLowerCase());
+    if (!repo) return { status: 403, detail: "That repository isn't in this project." };
+    if ([place.base, thread.base, repo.default_branch].includes(place.branch)) return { status: 403, detail: "Work goes on a branch of its own." };
+    return { repo: repo.repo, branch: place.branch, access: run.access ?? "read" };
+  }
+
+  /** What the gateway beside a runner may do with Git for one run, asked before every push. */
+  async runnerGit(runner: string, id: string, refused: boolean): Promise<RunnerGrant> {
+    const may = this.runnerMay(runner, id);
+    if ("status" in may) return may;
+    const github = this.gitHub(await this.ctx.storage.get<string>("homeName"));
+    if (!github) return { status: 403, detail: "Connect GitHub in Remy first." };
+    const live = () => !this.wiped && this.core().store.get("runner", runner) !== undefined;
+    const reply = await github.answer({ type: "github.token", id, repository: may.repo, ...(refused ? { refused: true } : {}) }, { node: runner, live, git: may.access });
+    // He may have stopped it or changed the project while GitHub answered.
+    const still = this.runnerMay(runner, id);
+    if ("status" in still) return still;
+    if (still.repo !== may.repo) return { status: 503, detail: "The project just changed." };
+    if (typeof reply.token !== "string") return { status: reply.error === "unavailable" || reply.error === "rate_limited" ? 503 : 403, detail: String(reply.detail) };
+    return { ...still, token: reply.token, expiresAt: Date.parse(String(reply.expires_at)) };
+  }
 
   private runnerSocket(runner: string): WebSocket | undefined {
     return this.ctx.getWebSockets().find((ws) => this.reachable(ws) && attached(ws).runner === runner);
@@ -5712,6 +5770,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         await gate.remove(home, message.runner);
         this.runnerLeft(message.runner);
         this.core().runners.removed(message.runner);
+        this.gitHubMacGone(message.runner, home);
         return send({ type: "ok", id: message.id });
       }
       case "device.remove": {
