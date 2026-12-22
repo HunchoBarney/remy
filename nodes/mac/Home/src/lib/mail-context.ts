@@ -1,22 +1,31 @@
 import { useSyncExternalStore } from "react"
-import type { RemyClient } from "@/bridge/client"
+import type { MailDesk } from "@/bridge/mail"
 import { useClient } from "@/state"
 
-function openIn(client: RemyClient) {
-  const { desk } = client.mail
-  const { open } = desk?.snapshot() ?? {}
-  return desk && open && JSON.stringify([open.account, open.id, desk.threadOf(open).thread?.subject ?? desk.row(open.account + ":" + open.id)?.subject ?? ""])
+/** One plain value from Mail's store, for the app around Mail, which starts before that store has loaded. */
+function useStore<T extends string | number>(read: (desk: MailDesk) => T | undefined): T | undefined {
+  const { mail } = useClient()
+  return useSyncExternalStore((listener) => {
+    let stop = mail.desk?.subscribe(listener)
+    const wait = mail.subscribe(() => { stop ??= mail.desk?.subscribe(listener); listener() })
+    return () => { stop?.(); wait() }
+  }, () => mail.desk && read(mail.desk))
+}
+
+function openIn(desk: MailDesk) {
+  const { open } = desk.snapshot()
+  return open && JSON.stringify([open.account, open.id, desk.threadOf(open).thread?.subject ?? desk.row(open.account + ":" + open.id)?.subject ?? ""])
 }
 
 /** The conversation he has open in Mail, for whatever Remy is asked while it's on screen. */
 export function useMailContext(): { account: string; id: string; subject: string } | undefined {
-  const client = useClient()
-  const text = useSyncExternalStore((listener) => {
-    let stop = client.mail.desk?.subscribe(listener)
-    const wait = client.mail.subscribe(() => { stop ??= client.mail.desk?.subscribe(listener); listener() })
-    return () => { stop?.(); wait() }
-  }, () => openIn(client))
+  const text = useStore(openIn)
   if (!text) return
   const [account, id, subject] = JSON.parse(text) as string[]
   return { account, id, subject }
 }
+
+const waitingIn = (desk: MailDesk) => desk.sorting().find(({ id }) => id === "reply")?.count ?? 0
+
+/** How many conversations wait for an answer from him, as Mail counts them. */
+export const useMailWaiting = () => useStore(waitingIn) ?? 0

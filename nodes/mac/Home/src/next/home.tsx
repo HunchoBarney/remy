@@ -80,22 +80,23 @@ function NeedsPage({ route }: { route: Route }) {
   )
 }
 
-/** Where a link from one of today's screens leads now. What they ask still goes to today's Chat, so its answer is there. */
-export const placeFor = (view: View): Place => ({ home: { area: "home" }, chat: { area: "home", page: "earlier" }, code: { area: "code" }, tasks: { area: "home", page: "todos" }, inbox: { area: "mail" }, mail: { area: "mail" }, activity: { area: "home", page: "did" }, memory: { area: "notes" }, calendar: { area: "calendar" }, bots: { area: "bots" }, contacts: { area: "contacts" }, devices: { area: "devices" }, settings: { area: "settings" } } satisfies Record<View, Place>)[view]
+/** Where a link from one of today's screens leads now. What they ask still goes to today's Chat, so its answer is there. With `mail`, his Gmail has the Mail area and what else waits for him is a page of Home. */
+export const placeFor = (view: View, mail = false): Place => mail && view === "inbox" ? { area: "home", page: "inbox" } : ({ home: { area: "home" }, chat: { area: "home", page: "earlier" }, code: { area: "code" }, tasks: { area: "home", page: "todos" }, inbox: { area: "mail" }, mail: { area: "mail" }, activity: { area: "home", page: "did" }, memory: { area: "notes" }, calendar: { area: "calendar" }, bots: { area: "bots" }, contacts: { area: "contacts" }, devices: { area: "devices" }, settings: { area: "settings" } } satisfies Record<View, Place>)[view]
 
-export function HomeArea({ route, preview, container }: { route: Route; preview?: ReactNode; container: HTMLElement | null }) {
+export function HomeArea({ route, preview, inbox, container }: { route: Route; preview?: ReactNode; /** Today's Inbox, when the Mail area is his Gmail. */ inbox?: ReactNode; container: HTMLElement | null }) {
   const work = useWork()
   const place = useAreaPlace(route, "home")
   if (place.page === "chat" && place.id) return <ThreadView key={place.id} id={place.id} route={route} />
   if (place.page === "new") return <NewChat route={route} />
   if (place.page === "earlier") return <div className="flex h-full flex-col"><Chat openCode={() => route.go({ area: "code" })} /></div>
+  if (place.page === "inbox" && inbox) return inbox
   if (place.page === "needs") return <NeedsPage route={route} />
   if (place.page === "todos") return <Issues todos route={route} container={container} />
   if (place.page === "did") return <DidView route={route} />
   const running = work.threads.filter((t) => t.state === "running")
   return (
     <div className="home-wide"><div>
-      <div className="@container/view min-w-0"><Home preview={preview} go={(view) => route.go(placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} />}
+      <div className="@container/view min-w-0"><Home preview={preview} go={(view) => route.go(placeFor(view, Boolean(inbox)))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} />}
         decisions={work.requests.length ? <div className="space-y-2 pb-1">{work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
         working={running.length ? running.map((t) => (
           <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">

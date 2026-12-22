@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react"
 import { Archive, BadgeAlert, CalendarRange, ChevronRight, CornerUpLeft, FileText, Inbox, Mails, Megaphone, PanelLeft, PenLine, Receipt, RefreshCw, Send, ShieldAlert, Star, Trash2, UsersRound, type LucideIcon } from "lucide-react"
 import { RemyMark } from "@/components/remy-mark"
 import { Button } from "@/components/ui/button"
@@ -9,7 +9,7 @@ import { showMailFolders, useMailFolders } from "@/lib/mail-folders"
 import { FOLDERS, labelColor, leaf, mailboxColor, SORTED } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
-import { change, dragging, moveTo } from "./actions"
+import { change, dragging, moveTo, toInbox } from "./actions"
 import { useDesk, useMail } from "./use-mail"
 
 const icons: Record<string, LucideIcon> = { INBOX: Inbox, STARRED: Star, SENT: Send, DRAFT: FileText, "": Archive, SPAM: ShieldAlert, TRASH: Trash2 }
@@ -92,8 +92,8 @@ function Labels({ account, branches, depth = 0 }: { account: MailAccount; branch
 /** Whether he has More open, for as long as Home is. */
 let more = false
 
-/** Mail's folders, all in one list: the mailbox, the ones he uses all day, and the rest under More. */
-export function MailSide() {
+/** Mail's folders, all in one list: the mailbox, the ones he uses all day, and the rest under More. `kept` when the app around Mail shows and hides them. */
+export function MailSide({ kept }: { kept?: boolean }) {
   const desk = useDesk()
   const client = useClient()
   const shows = useMailFolders()
@@ -102,10 +102,10 @@ export function MailSide() {
   const mailbox = useMail((state) => state.mailbox)
   const list = useMail((state) => state.list)
   const [open, setOpen] = useState(more)
-  const sorting = useMemo(() => desk.sorting(), [desk, list, mailbox])
+  const sorting = useMail((_, desk) => desk.sorting())
   const read = useMail((state) => state.list.rows.length > 0)
   useEffect(() => { if (read) desk.readDrafts() }, [desk, read, mailbox])
-  if (!on || !accounts?.length || !shows) return null
+  if (!on || !accounts?.length || (!shows && !kept)) return null
   const plain = !list.view.query && !list.sorted
   const shown = mailbox ? accounts.filter((account) => account.key === mailbox) : accounts
   const drafts = desk.drafts()
@@ -114,7 +114,7 @@ export function MailSide() {
     const Icon = icons[id]
     const drop = drops[id]
     return <Place key={label} label={label} active={plain && (list.view.label ?? "") === id} icon={<Icon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />} total={id === "DRAFT"}
-      count={id === "DRAFT" ? drafts.rows.length : id === "INBOX" || id === "SPAM" ? desk.unread(id, mailbox) : undefined} onOpen={() => desk.open(id ? { label: id } : {}, mailbox)} onDrop={drop && ((rows) => change(desk, drop, rows))} />
+      count={id === "DRAFT" ? drafts.rows.length : id === "INBOX" || id === "SPAM" ? desk.unread(id, mailbox) : undefined} onOpen={() => desk.open(id ? { label: id } : {}, mailbox)} onDrop={drop && ((rows) => id === "INBOX" ? toInbox(desk, rows) : change(desk, drop, rows))} />
   }
   const sorted = (id: Sorted, count?: number) => {
     const Icon = sorts[id]
@@ -126,10 +126,10 @@ export function MailSide() {
     <nav aria-label="Mail" className="flex h-full min-h-0 flex-col overflow-y-auto px-2 pt-1 pb-4 scrollbar-none">
       <div className="mb-3 flex shrink-0 items-center gap-1">
         <Button className="min-w-0 flex-1 rounded-full" onClick={() => desk.write()}><PenLine />Compose</Button>
-        <Tooltip>
+        {!kept && <Tooltip>
           <TooltipTrigger asChild><Button data-mail-folders size="icon" variant="ghost" aria-label="Hide folders" aria-expanded className="rounded-full text-muted-foreground" onClick={() => showMailFolders(false)}><PanelLeft /></Button></TooltipTrigger>
           <TooltipContent side="bottom" sideOffset={4}>Hide folders</TooltipContent>
-        </Tooltip>
+        </Tooltip>}
       </div>
       {accounts.length > 1 && (
         <div className="mb-3">
