@@ -15,7 +15,7 @@ export interface Calls {
 }
 
 export const CALLS_GUIDE = "Phone calls: call_for_him has Remy phone a business or a person for him. Find the number yourself with web_search (the business's own site or listing, for the branch near him) and check it's open now, and ask him only when you can't tell which place he means. "
-  + "He sees the number and the purpose before it dials. One call per request: never a list of places, selling, surveys, chasing money, or anything medical, legal, financial, housing or job-related that he should decide himself. Remy can't pay, book or agree to anything he didn't ask for. "
+  + "He sees the number and the purpose before it dials. One call per request: never a list of places, selling, raising money, politics, surveys, chasing money, a patient's or hotel guest's room, or anything medical, legal, financial, housing or job-related that he should decide himself. Remy can't pay, book or agree to anything he didn't ask for. "
   + "Tell him who you're calling, the number and what you'll ask, and that you'll report back; never say what they said until it has. For a person, he must first say they agreed to calls from his AI assistant. Never offer to call 911 or any emergency line: tell him to dial it.";
 
 const VERB = "(?:call|phone|ring(?: up)?|dial)";
