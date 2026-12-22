@@ -347,11 +347,15 @@ describe("Code, before ChatGPT is connected", () => {
     await c.until("A way forward", async () => /connect chatgpt|sign in/i.test(await c.text()), 1_500)
   })
 
-  test("declining the sign-in lets him try again at once", { todo: "Code keeps saying “Finish signing in in your browser.” with the button off" }, async () => {
+  test("declining the sign-in lets him try again at once", async () => {
     await connect()
     await c.rig.mac.code.signIn({ deny: true })
-    try { await c.until("Connect ChatGPT coming back", () => c.me.page.getByRole("button", { name: "Connect ChatGPT" }).isEnabled(), 4_000) }
-    finally { await c.me.page.getByRole("button", { name: "Refresh" }).first().click() }
+    await c.until("Connect ChatGPT coming back", () => c.me.page.getByRole("button", { name: "Connect ChatGPT" }).isEnabled(), 4_000)
+  })
+
+  test("a sign-in page he closed can be opened again", async () => {
+    await connect()
+    await connect()
   })
 
   test("connecting ChatGPT is noticed without a refresh, and what he typed can be sent", async () => {
@@ -366,7 +370,7 @@ describe("Code, before ChatGPT is connected", () => {
     assert.match(await c.text(), ANSWER)
   })
 
-  test("the browser ends on a page that works after signing in", { todo: "it moves on to an error page" }, () => {
+  test("the browser ends on a page that works after signing in", () => {
     assert.ok(!page.next || page.next.status < 400, page.next?.status + " " + page.next?.text)
   })
 })
