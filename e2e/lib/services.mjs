@@ -98,11 +98,13 @@ export async function makeServices({ model, phone, file, now = Date.now(), mailb
       state.outbox.push({ to: channel, body: sent.text, at: Date.now() })
       return { ok: true, channel, ts: sent.ts, message: sent }
     },
-    GOOGLECALENDAR_EVENTS_LIST: async (args) => {
+    GOOGLECALENDAR_EVENTS_LIST: async ({ query, ...args }) => {
       if (!["primary", undefined, ME.email].includes(args.calendarId)) return { items: [] }
       const reply = await world.fetch("https://x/api/v3.1/tool_router/session/x/execute", { method: "POST", body: JSON.stringify({ tool_slug: "GOOGLECALENDAR_EVENTS_LIST", arguments: args }) })
       const { data } = await reply.json()
-      return data?.items ? { ...data, items: data.items.map(invited) } : data
+      /** Google's search reads an event's place and people too; the eval world's reads only titles. */
+      const found = (event) => !query || query.toLowerCase().split(/\s+/).every((word) => JSON.stringify([event.summary, event.location, event.organizer, event.attendees]).toLowerCase().includes(word))
+      return data?.items ? { ...data, items: data.items.map(invited).filter(found) } : data
     },
     GMAIL_FETCH_MESSAGE_BY_THREAD_ID: ({ thread_id }) => ({ messages: world.gmail.all.filter((one) => one.threadId === thread_id).sort((a, b) => a.at - b.at).map(mail) }),
     GMAIL_SEND_EMAIL: (args) => deliver(args.recipient_email, args.subject ?? "", args.body),

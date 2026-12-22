@@ -85,6 +85,8 @@ export type TaskRef = Pick<Task, "id" | "title" | "notes" | "due" | "due_all_day
 export interface ProactiveSettings { on: boolean; brief_at: string; kinds: Record<SuggestionKind, boolean>; muted: { id: string; label: string }[] }
 export interface CalendarSource { connection_key?: string; id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean; default?: boolean; manual?: boolean }
 export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; link?: string; notes?: string; leave_by?: number; travel?: string; attendees?: (Person & { status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean })[]; lat?: number; lon?: number; prep?: Related[] }
+/** One event a ⌘K search found, on any day, with its calendar's name and color. */
+export type FoundEvent = CalEvent & { calendar_name: string; color: string; connection_key: string }
 export interface TaskList { connection_key?: string; id: string; name: string; source: string; account?: string; writable: boolean; default?: boolean }
 export interface Task { id: string; list: string; title: string; due?: number; due_all_day?: boolean; done?: boolean; url?: string; notes?: string; priority?: "high" | "medium" | "low"; subtasks?: { title: string; done?: boolean }[]; links?: { title: string; url: string; app: string }[]; source?: Message }
 /** Leave-by for an event with a place, from the Mac's coarse location and Apple Maps; at is when Home heard it. */
@@ -189,6 +191,7 @@ export type BrainIn =
   | { type: "features"; types: string[] }
   | { type: "feed.detail"; id?: string; item: FeedItem }
   | { type: "feed.found"; id: string; items: MailRow[]; failed?: true }
+  | { type: "calendar.found"; id: string; events: FoundEvent[]; accounts?: string[]; failed?: true }
   | ({ type: "catchup"; id?: string; suggestion: string } & Catchup)
   | ({ type: "errand"; id?: string; task: string } & Errand)
   | ({ type: "suggestions.settings"; id?: string } & ProactiveSettings)
@@ -267,6 +270,7 @@ export type BrainOut =
   | { type: "suggestions.get"; id: string; shape?: 2 }
   | { type: "feed.detail"; id: string; item: string }
   | { type: "feed.find"; id: string; query: string }
+  | { type: "calendar.find"; id: string; query: string }
   | { type: "catchup.get"; id: string; suggestion: string }
   | { type: "task.errand"; id: string; task: TaskRef }
   | { type: "task.help"; id: string; task: TaskRef; step?: boolean }

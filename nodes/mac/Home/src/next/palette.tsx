@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react"
-import { CalendarDays, CircleDot, Folder, Inbox, MessageCircle, NotebookText, SquarePen } from "lucide-react"
+import { CircleDot, Folder, Inbox, MessageCircle, NotebookText, SquarePen } from "lucide-react"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { ContactSearch } from "@/components/contact-search"
+import { EventSearch } from "@/components/event-search"
 import { MailSearch } from "@/components/mail-search"
 import { PaletteGroup } from "@/components/palette-group"
 import { matchingNotes, noteTitle, useNotebook } from "@/bridge/notes"
-import { ago, clock as timeOf } from "@/lib/format"
-import { openDetail } from "@/lib/detail"
+import { ago } from "@/lib/format"
 import { useTheme } from "next-themes"
 import { useClient, useRemyState } from "@/state"
 import { useRun, useWork } from "@/work/store"
@@ -20,7 +20,7 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
   const run = useRun()
   const client = useClient()
   const { resolvedTheme, setTheme } = useTheme()
-  const { facts, agenda, turns, learning, appOnly, paused, settings } = useRemyState()
+  const { facts, turns, learning, appOnly, paused, settings } = useRemyState()
   const { notes } = useNotebook()
   const [query, setQuery] = useState("")
   useEffect(() => { if (!open) setQuery("") }, [open])
@@ -40,7 +40,7 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
           {open && <ContactSearch heading="People" query={query} openContacts={(id) => then(() => { client.contacts.select(id); route.go({ area: "contacts" }) })} />}
           <PaletteGroup heading="Bots" items={work.agents.filter((a) => has(a.name, a.role))}>{(a) => <CommandItem key={a.id} value={"bot " + a.id} keywords={[q]} onSelect={() => then(() => route.go({ area: "bots", id: a.id }))}><Face agent={a} size={18} /> {a.name}<CommandShortcut className="truncate pl-6 tracking-normal">{a.role}</CommandShortcut></CommandItem>}</PaletteGroup>
           <PaletteGroup heading="Projects" items={work.projects.filter((p) => has(p.name, p.repo))}>{(p) => <CommandItem key={p.id} value={"project " + p.id} keywords={[q]} onSelect={() => then(() => { projectChoice.set(p.id); route.go({ area: "code" }) })}><Folder /> {p.name}</CommandItem>}</PaletteGroup>
-          <PaletteGroup heading="Today" items={agenda.filter((e) => has(e.title, e.place))}>{(e) => <CommandItem key={e.id} value={"event " + e.id} keywords={[q]} onSelect={() => then(() => openDetail({ kind: "event", id: e.id }))}><CalendarDays /><span className="truncate">{e.title}</span><CommandShortcut className="tracking-normal">{timeOf(e.at)}</CommandShortcut></CommandItem>}</PaletteGroup>
+          {open && <EventSearch query={query} run={then} openCalendar={() => route.go({ area: "calendar" })} />}
           {q && <PaletteGroup heading="Notes" items={matchingNotes(notes, q)}>{(n) => <CommandItem key={n.id} value={"note " + n.id} keywords={[q]} onSelect={() => then(() => route.go({ area: "notes", page: "note", id: n.id }))}><NotebookText /><span className="truncate">{noteTitle(n)}</span></CommandItem>}</PaletteGroup>}
           <PaletteGroup heading="What Remy knows" items={facts.filter((f) => has(f.text))}>{(f) => <CommandItem key={f.id} value={"fact " + f.id} keywords={[q]} onSelect={() => then(() => route.go({ area: "notes", page: "fact", id: f.id }))}><NotebookText /><span className="truncate">{f.text}</span></CommandItem>}</PaletteGroup>
           {q && <CommandGroup heading="Remy"><CommandItem value={"ask " + q} keywords={["ask"]} onSelect={() => then(async () => { const a = await run({ type: "thread.start", text: query.trim(), agent: "remy" }); if (a?.id) route.go({ area: "home", page: "chat", id: a.id }) })}><MessageCircle /><span className="truncate">Ask Remy “{query.trim()}”</span></CommandItem></CommandGroup>}

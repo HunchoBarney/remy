@@ -1,7 +1,7 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
 import { stepWords } from "@/lib/tool-words"
-import type { BotCommand, BotSnapshot, WaitingOn } from "./types"
+import type { FoundEvent, BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
 import { MailLoader } from "./mail-loader"
 import { PHONE_FEATURE, PhoneLine } from "./phone"
@@ -18,6 +18,7 @@ const RUN_STEPS = 4
 const FEED_DETAIL_PREFIX = "feed-detail-"
 const FEED_CHECK_PREFIX = "feed-check-"
 const MAIL_SEARCH_PREFIX = "mail-search-"
+const EVENT_SEARCH_PREFIX = "event-search-"
 const MAIL_APPS = new Set(["gmail", "outlook"])
 /** Messages that carry mail, which a mailbox that was lost can no longer show. */
 const LOST_MAIL = new Set<Inbound["type"]>(["feed", "feed.detail", "feed.found", "suggestion", "suggestions"])
@@ -50,6 +51,11 @@ export interface RemyState {
   mailMore: boolean
   /** What searching Gmail for `query` found: rows in the order to show, or null until it answers. */
   mailSearch: { query: string; rows: MailRow[] | null; failed?: true } | null
+  eventSearch: { query: string; rows: FoundEvent[] | null; accounts?: string[]; failed?: true } | null
+  /** The calendar accounts the Brain's last search could use, which stands until a later search says otherwise. */
+  eventAccounts: string[] | null
+  /** Search results he has opened, so their cards stay open while the search changes. */
+  foundEvents: FoundEvent[]
   /** Mail he opened from a search, kept so its card can fill in while the search moves on. */
   foundMail: MailRow[]
   bots?: BotSnapshot
@@ -135,6 +141,9 @@ const initial: RemyState = {
   mail: null,
   mailMore: false,
   mailSearch: null,
+  eventSearch: null,
+  eventAccounts: null,
+  foundEvents: [],
   foundMail: [],
   updates: [],
   unavailableFeedDetails: {},
@@ -458,7 +467,7 @@ export class RemyClient {
     this.reviewed.clear()
     this.macReads = {}
     this.requested.clear()
-    this.cancelReads("load-memory", "memory-search", "mail-search", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions", "load-did", "earlier-did")
+    this.cancelReads("load-memory", "memory-search", "mail-search", "event-search", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions", "load-did", "earlier-did")
     for (const [id, target] of this.pending) {
       const confirmation = target === `confirm-${id}`
       if (confirmation) this.retiredConfirms.add(id)
@@ -476,7 +485,7 @@ export class RemyClient {
       homeGeneration: this.state.homeGeneration + 1, settings: null, sent: {}, composerDraft: "", confirms: [], runs: [],
       catchups: {}, errands: {}, travel: {}, link: null,
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
-      feed: [], mail: null, mailMore: false, mailSearch: null, foundMail: [], updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, unavailableFeedDetails: {},
+      feed: [], mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
       did: null, suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
       loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
@@ -566,6 +575,23 @@ export class RemyClient {
   /** Keeps a search result, so its card opens and stays open while the search changes. */
   keepFound(row: MailRow) {
     this.set({ foundMail: [row, ...this.state.foundMail.filter(({ id }) => id !== row.id)].slice(0, 20) })
+  }
+
+  /** Searches every connected Google Calendar, on any day; an empty query ends the search. */
+  searchEvents(query: string) {
+    const q = query.trim()
+    this.cancelReads("event-search")
+    const { connection, features } = this.state
+    if (!q || connection !== "online" || !features.includes("calendar.find")) {
+      if (this.state.eventSearch) this.set({ eventSearch: null })
+      return
+    }
+    this.set({ eventSearch: { query: q, rows: null } })
+    this.send({ type: "calendar.find", id: EVENT_SEARCH_PREFIX + nextId(), query: q }, "event-search")
+  }
+
+  keepEvent(row: FoundEvent) {
+    this.set({ foundEvents: [row, ...this.state.foundEvents.filter(({ id }) => id !== row.id)].slice(0, 20) })
   }
 
   /** `again`: read it once more, for a draft just written into it. */
@@ -863,6 +889,8 @@ export class RemyClient {
     const lists = [local, this.taskParts.brain]
     this.set({
       feed, mail, foundMail, mailSearch: null, suggestions,
+      foundEvents: s.foundEvents.filter(event => event.connection_key !== key),
+      eventSearch: s.eventSearch && { ...s.eventSearch, rows: s.eventSearch.rows?.filter(event => event.connection_key !== key) ?? null },
       checks: s.checks.filter(c => c.key ? c.key !== key : c.slug !== slug),
       partial: s.partial.filter(p => p !== slug),
       reading: s.reading.filter(p => p !== slug),
@@ -1209,6 +1237,7 @@ export class RemyClient {
   private fail(target: string, error: string) {
     const s = this.state
     if (target === "mail-search") return this.set({ mailSearch: s.mailSearch && { query: s.mailSearch.query, rows: [], failed: true } })
+    if (target === "event-search") return this.set({ eventSearch: s.eventSearch && { query: s.eventSearch.query, rows: [], failed: true } })
     if (target === "load-history") this.historyUpdates = undefined
     if (target === "tv") this.clearTvRequest()
     if (target === "load-feed") this.followFeed([], ["feed"])
@@ -1908,6 +1937,10 @@ export class RemyClient {
         this.pending.delete(message.id)
         this.noteMailboxes(message.items)
         return this.set({ mailSearch: { query: s.mailSearch.query, rows: message.items.filter((row) => this.contacts.mailVisible(row.id)), ...(message.failed ? { failed: true } : {}) } })
+      case "calendar.found":
+        if (this.pending.get(message.id) !== "event-search" || !s.eventSearch) return
+        this.pending.delete(message.id)
+        return this.set({ eventSearch: { query: s.eventSearch.query, rows: message.events, accounts: message.accounts, ...(message.failed ? { failed: true } : {}) }, ...(message.accounts ? { eventAccounts: message.accounts } : {}) })
       case "catchup": {
         if (message.id) this.pending.delete(message.id)
         const { type: _type, id: _id, suggestion, ...found } = message
@@ -2162,7 +2195,7 @@ export class RemyClient {
         }
         if (message.id?.startsWith(FEED_CHECK_PREFIX)) return ++this.missedChecks < 2 ? undefined : this.fail("load-feed", message.error || "Couldn't check connected apps. Try again.")
         if (message.id?.startsWith(FEED_DETAIL_PREFIX) && !this.pending.has(message.id)) return
-        if (message.id?.startsWith(MAIL_SEARCH_PREFIX) && !this.pending.has(message.id)) return
+        if ((message.id?.startsWith(MAIL_SEARCH_PREFIX) || message.id?.startsWith(EVENT_SEARCH_PREFIX)) && !this.pending.has(message.id)) return
         if (message.id?.startsWith("core-") || message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return
         const target = this.pending.get(message.id) ?? "global"

@@ -21,6 +21,9 @@ export interface CalEvent {
 /** Someone invited to an event, with their answer. */
 export interface Attendee { name: string; email?: string; status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean; you?: boolean }
 
+/** One event a search found, with its calendar's name and color, since the window may not hold that account's calendars. */
+export type FoundEvent = CalEvent & { calendar_name: string; color: string; connection_key: string };
+
 export type { ActivityItem };
 
 /** Words for the person when a calendar or task change can't be made; the window shows them as they are. */
@@ -156,6 +159,12 @@ export const MAX_RANGE = 93 * DAY;
 const MAX_CALENDARS = 10;
 const CALENDAR_PAGE_SIZE = 50;
 const EVENT_PAGE_SIZE = 250;
+/** A search reads this many matching events a page and at most this many pages of one list, this many calendars at once, and answers at most this many. */
+const SEARCH_PAGE_SIZE = 2500;
+const SEARCH_CALENDAR_PAGE_SIZE = 250;
+const SEARCH_PAGES = 4;
+const SEARCH_CALENDARS_AT_ONCE = 4;
+const SEARCH_RESULTS = 30;
 const MAX_ATTENDEES = 50;
 /** How long accepting an invite may take before its answer goes, then for each call. Together they fit in the time Home waits (ACCEPT_WAIT_MS). */
 export const ACCEPT_MS = { before: 15_000, read: 10_000, write: 20_000, reread: 10_000 };
@@ -296,6 +305,11 @@ export class PlanCache {
     return value;
   }
 
+  /** Forgets one read, so the next asks again. */
+  forget(name: string): void {
+    this.sql.exec("DELETE FROM plan_cache WHERE key = ?", this.own(name));
+  }
+
   /** The cached keys and values whose keys start with `prefix`. */
   entries<T>(name: string): [string, T][] {
     const prefix = this.own(name);
@@ -348,13 +362,7 @@ export const CALENDAR_APPS: Record<string, {
       const data = await run("GOOGLECALENDAR_LIST_CALENDARS", { max_results: CALENDAR_PAGE_SIZE }) as any;
       const items = data?.items ?? data?.calendars ?? data?.response_data?.items;
       if (!incomplete && !Array.isArray(items)) throw new Error("Google Calendar didn't return a calendar list.");
-      const calendars = calendarPage(data, items, CALENDAR_PAGE_SIZE, incomplete);
-      const account = calendars.find((calendar) => calendar.primary)?.id;
-      return calendars.map((calendar) => ({
-        id: `googlecalendar:${calendar.id}`, name: String(calendar.summaryOverride || calendar.summary || calendar.id), source: "googlecalendar",
-        ...(account ? { account: String(account) } : {}), color: String(calendar.backgroundColor || "#4285F4"),
-        writable: calendar.accessRole === "owner" || calendar.accessRole === "writer", ...(calendar.primary ? { default: true } : {}),
-      }));
+      return googleCalendars(calendarPage(data, items, CALENDAR_PAGE_SIZE, incomplete));
     },
     async events(run, calendar, from, to, timeZone, evidence, incomplete, checkToday) {
       const data = await run("GOOGLECALENDAR_EVENTS_LIST", {
@@ -364,19 +372,7 @@ export const CALENDAR_APPS: Record<string, {
       if (page?.malformed || page?.cursor) incomplete?.();
       if (page) evidence?.(page);
       const rows = page?.rows ?? calendarPage(data, data?.items ?? data?.response_data?.items, EVENT_PAGE_SIZE, incomplete);
-      return rows.filter((event) => event.status !== "cancelled").map((event) => ({
-        id: `googlecalendar:${event.id}`, title: text(event.summary, 200) ?? "(no title)",
-        start: instant(event.start?.dateTime ?? event.start?.date, timeZone), end: instant(event.end?.dateTime ?? event.end?.date, timeZone),
-        ...(event.start?.date && !event.start?.dateTime ? { all_day: true } : {}),
-        ...guestList(list(event.attendees).filter((attendee) => !attendee.resource).map((attendee) => ({
-          name: String(attendee.displayName || attendee.email || "Guest"), ...optional({ email: text(attendee.email), status: GOOGLE_STATUS[attendee.responseStatus] }),
-          ...(attendee.organizer ? { organizer: true } : {}), ...(attendee.self ? { you: true } : {}),
-        }))),
-        ...optional({
-          place: text(event.location), notes: text(event.description, 2000),
-          link: text(event.hangoutLink) ?? text(list(event.conferenceData?.entryPoints).find((point) => point.entryPointType === "video")?.uri),
-        }),
-      }));
+      return rows.filter((event) => event.status !== "cancelled").map((event) => googleEvent(event, timeZone));
     },
     async create(run, calendar, event, timeZone) {
       const data = await run("GOOGLECALENDAR_CREATE_EVENT", {
@@ -443,6 +439,66 @@ export const CALENDAR_APPS: Record<string, {
     remove: (_calendar, id) => ({ tool: "OUTLOOK_DELETE_CALENDAR_EVENT", arguments: { user_id: "me", event_id: id } }),
   },
 };
+
+/** One Google Calendar event as the window shows it, without its calendar. */
+function googleEvent(event: Record<string, any>, timeZone: string): Omit<CalEvent, "calendar"> {
+  return {
+    id: `googlecalendar:${event.id}`, title: text(event.summary, 200) ?? "(no title)",
+    start: instant(event.start?.dateTime ?? event.start?.date, timeZone), end: instant(event.end?.dateTime ?? event.end?.date, timeZone),
+    ...(event.start?.date && !event.start?.dateTime ? { all_day: true } : {}),
+    ...guestList(list(event.attendees).filter((attendee) => !attendee.resource).map((attendee) => ({
+      name: String(attendee.displayName || attendee.email || "Guest"), ...optional({ email: text(attendee.email), status: GOOGLE_STATUS[attendee.responseStatus] }),
+      ...(attendee.organizer ? { organizer: true } : {}), ...(attendee.self ? { you: true } : {}),
+    }))),
+    ...optional({
+      place: text(event.location), notes: text(event.description, 2000),
+      link: text(event.hangoutLink) ?? text(list(event.conferenceData?.entryPoints).find((point) => point.entryPointType === "video")?.uri),
+    }),
+  };
+}
+
+/** Google's calendar list rows as the window names them. */
+function googleCalendars(rows: Record<string, any>[]): Listed[] {
+  const account = rows.find((calendar) => calendar.primary)?.id;
+  return rows.map((calendar) => ({
+    id: `googlecalendar:${calendar.id}`, name: String(calendar.summaryOverride || calendar.summary || calendar.id), source: "googlecalendar",
+    ...(account ? { account: String(account) } : {}), color: String(calendar.backgroundColor || "#4285F4"),
+    writable: calendar.accessRole === "owner" || calendar.accessRole === "writer", ...(calendar.primary ? { default: true } : {}),
+  }));
+}
+
+/** Every calendar whose events he can read, the ones Google hides too: the window's list leaves those out and stops at one page. */
+async function searchableCalendars(run: Execute): Promise<{ rows: Listed[]; incomplete: boolean }> {
+  const rows: Record<string, any>[] = [];
+  let page_token: string | undefined;
+  let read = 0;
+  let cut = false;
+  try {
+    do {
+      const data = await run("GOOGLECALENDAR_LIST_CALENDARS", { max_results: SEARCH_CALENDAR_PAGE_SIZE, show_hidden: true, ...(page_token ? { page_token } : {}) }) as any;
+      const items = data?.items ?? data?.calendars ?? data?.response_data?.items;
+      if (!Array.isArray(items)) throw new Error("Google Calendar didn't return a calendar list.");
+      rows.push(...list(items).filter((calendar) => typeof calendar.id === "string" && calendar.id.trim()));
+      page_token = text(data?.next_page_token ?? data?.nextPageToken ?? data?.response_data?.nextPageToken, 2000);
+    } while (page_token && ++read < SEARCH_PAGES);
+  } catch (error) {
+    // The calendars already listed are still searched.
+    if (!rows.length) throw error;
+    cut = true;
+  }
+  const calendars = googleCalendars(rows).filter((_, n) => rows[n].accessRole !== "freeBusyReader");
+  return { rows: calendars, incomplete: cut || Boolean(page_token) };
+}
+
+/** Lower case without accents, so "jose" finds "José". */
+const plain = (value: string) => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** Whether every word is in the event's title, place or the people on it. He is on most of them, so his own name doesn't count. */
+function mentions(event: Record<string, any>, words: string[], him: (person: { email?: unknown; self?: unknown }) => boolean): boolean {
+  const people = [event.organizer, ...list(event.attendees)].filter((person) => person && !him(person)).flatMap((person) => [person.displayName, person.email]);
+  const found = plain([event.summary, event.location, ...people].filter((value) => typeof value === "string").join("\n"));
+  return words.every((word) => found.includes(word));
+}
 
 /** An event's guest list, at most MAX_ATTENDEES besides him and its organizer, or nothing when it has none. */
 const guestList = (attendees: Attendee[]): { attendees?: Attendee[] } => (attendees.length ? { attendees: attendees.filter((one, n) => n < MAX_ATTENDEES || one.you || one.organizer) } : {});
@@ -675,6 +731,94 @@ export class Calendar {
         return [event.id, []];
       }
     })));
+  }
+
+  /**
+   * Events whose title, place or people match `query`, on any day, in every calendar of each Google account. It only reads.
+   * Coming ones are first, nearest first, then past ones, newest first; a repeating event, or one on two calendars, is listed once.
+   * `failed` says that some calendar couldn't be searched in full.
+   */
+  async find(accounts: GoogleCalendarRoute[], query: string, timeZone: string): Promise<{ events: FoundEvent[]; failed: boolean }> {
+    const now = this.now();
+    const words = plain(query).split(/\s+/).filter(Boolean);
+    let failed = false;
+    const fail = (error: unknown) => {
+      failed = true;
+      console.error(JSON.stringify({ event: "calendar_search_failed", error: error instanceof Error ? error.name : "error" }));
+    };
+    const coming = (event: CalEvent) => event.end > now;
+    const nearest = (a: CalEvent, b: CalEvent) => Number(coming(b)) - Number(coming(a)) || (coming(a) ? a.start - b.start : b.start - a.start);
+    const once = new Map<string, { found: FoundEvent; rank: number }>();
+    const [today, ahead, far, behind] = [0, 1, 20, -1].map((years) => new Date(now + years * 365 * DAY).toISOString());
+    // The year either side of now is read first: Google answers earliest first, so one long read would cut off the nearest past ones.
+    // The far end is bounded, since a series with no end would fill every page.
+    const sides = [[{ timeMin: today, timeMax: ahead }, { timeMin: ahead, timeMax: far }], [{ timeMin: behind, timeMax: today }, { timeMax: behind }]];
+    await Promise.all(accounts.map(async (route, account) => {
+      try {
+        const key = `${calendarKey("googlecalendar", route)}:calendars:search`;
+        const listed = await this.cache.read(key, () => searchableCalendars(route.run));
+        if (listed.incomplete) {
+          failed = true;
+          this.cache.forget(key);
+        }
+        const calendars = [...listed.rows].sort((a, b) => Number(b.default === true) - Number(a.default === true));
+        const connection_key = await connectionKey("googlecalendar", route.account.id);
+        const search = async (calendar: (typeof calendars)[number], rank: number) => {
+          const id = native(calendar.id);
+          const address = calendar.account?.toLowerCase();
+          // `self` marks the calendar that holds this copy, which is him only on his own.
+          const him = (person: { email?: unknown; self?: unknown }) => Boolean((calendar.default && person.self) || (address && String(person.email).toLowerCase() === address));
+          await Promise.all(sides.map(async (windows) => {
+            const matched = new Set<string>();
+            const keep = (row: Record<string, any>) => {
+              if (row.status === "cancelled" || !mentions(row, words, him)) return;
+              const { attendees, ...event } = googleEvent(row, timeZone);
+              if (!Number.isFinite(event.start) || !Number.isFinite(event.end)) { failed = true; return; }
+              const found: FoundEvent = {
+                ...event, id: googleEventId(googleScope(route), native(event.id), calendar.default ? undefined : id), calendar: googleScope(route) + id,
+                ...(attendees ? { attendees: attendees.map(({ you, ...one }) => him({ email: one.email, self: you }) ? { ...one, you: true } : one) } : {}),
+                calendar_name: calendar.name, color: calendar.color, connection_key,
+              };
+              const key = String(row.iCalUID || row.recurringEventId || row.id);
+              matched.add(key);
+              const held = once.get(key);
+              if (!held || (nearest(found, held.found) || rank - held.rank) < 0) once.set(key, { found, rank });
+            };
+            try {
+              for (const window of windows) {
+                let pageToken: string | undefined;
+                let read = 0;
+                do {
+                  const page = googleCalendarPage(await route.run("GOOGLECALENDAR_EVENTS_LIST", {
+                    calendarId: id, query, ...window, singleEvents: true, orderBy: "startTime", maxResults: SEARCH_PAGE_SIZE, ...(pageToken ? { pageToken } : {}),
+                  }));
+                  if (page.malformed) failed = true;
+                  page.rows.forEach(keep);
+                  pageToken = page.cursor;
+                } while (pageToken && ++read < SEARCH_PAGES);
+                if (pageToken) failed = true;
+                if (pageToken || matched.size >= SEARCH_RESULTS) break;
+              }
+            } catch (error) {
+              fail(error);
+            }
+          }));
+        };
+        // Each takes the next calendar as it finishes one, so a slow calendar holds up only its own.
+        let next = 0;
+        await Promise.all(Array.from({ length: SEARCH_CALENDARS_AT_ONCE }, async () => {
+          while (next < calendars.length) {
+            const n = next++;
+            await search(calendars[n], account * 1_000_000 + n);
+          }
+        }));
+      } catch (error) {
+        fail(error);
+      }
+    }));
+    const events = [...once.values()].map(({ found }) => found).sort(nearest).slice(0, SEARCH_RESULTS);
+    console.log(JSON.stringify({ event: "calendar_search", accounts: accounts.length, events: events.length, failed }));
+    return { events, failed };
   }
 
   /** Whether the event `id` is in a calendar read Remy still holds. */
