@@ -34,6 +34,7 @@ before(async () => {
   page.setDefaultTimeout(15_000)
   const { made } = await change({ op: "project.create", project: { name: "Home repairs", prefix: "HOME", repos: [{ repo: "acme/home" }] } })
   await change({ op: "issue.create", issue: { title: "Fix the leaky tap", project: made } })
+  await change({ op: "agent.create", agent: { name: "Week planner", instructions: "Plan the day" } })
 })
 after(async () => { await me?.close(); await rig?.stop() })
 
@@ -68,6 +69,12 @@ test("what he writes offline stays where he wrote it", async () => {
   await holds("Comment", "The washer is worn")
   await page.keyboard.press("Escape")
 
+  await area("Bots")
+  await page.getByText("Week planner").filter({ visible: true }).first().click()
+  await box("Instructions").fill("Plan the whole week")
+  await box("Instructions").press("Meta+Enter")
+  await holds("Instructions", "Plan the whole week")
+
   await page.keyboard.press("Meta+k")
   await page.getByRole("combobox").fill("Plan the offsite")
   await page.getByRole("option", { name: /Ask Remy/ }).click()
@@ -100,6 +107,10 @@ test("nothing is sent by itself, and pressing again sends it", async () => {
   assert.ok(!rig.mac.pageFrames.some((frame) => JSON.stringify(frame).includes("Plumber visit")), "the event was sent by itself")
 
   await area("Calendar")
+  await page.getByText("Lunch with Jordan").filter({ visible: true }).first().click()
+  await page.keyboard.press("Escape")
+  await settle(500)
+  assert.ok(!rig.mac.pageFrames.some((frame) => JSON.stringify(frame).includes("Plumber visit")), "another event's press sent it")
   await page.getByText("Plumber visit").filter({ visible: true }).first().click()
   await holds("Title", "Plumber visit")
   await box("Title").press("Enter")
