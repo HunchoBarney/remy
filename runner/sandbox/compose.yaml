@@ -21,6 +21,9 @@ services:
 
   runner:
     image: ${REMY_IMAGE:-remy-runner}
+    build:
+      context: ..
+      dockerfile: sandbox/Dockerfile
     depends_on: [gateway]
     init: true
     read_only: true
