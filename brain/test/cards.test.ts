@@ -79,6 +79,12 @@ test("car, hotel, tickets and an appointment are read with their own facts", () 
   assert.equal(dentist.cancel_by, dentist.start - 86_400_000);
 });
 
+test("an appointment named only by its subject leaves out the day and time shown beside it", () => {
+  const title = (subject: string) => readItinerary({ ...F.appointmentMail, subject, text: "Your appointment is confirmed for Tue, Dec 8, 2026 at 2:30 PM." }, home)[0].title;
+  assert.deepEqual(["Appointment confirmed: December 8, 2:30 PM", "Your appointment on Tue, Dec 8 at 2:30 PM is confirmed", "Eye exam: Dec 8", "Follow-up visit booked", "Jan 8 at 11:30 AM - eye exam"].map(title),
+    ["Appointment", "Your appointment", "Eye exam", "Follow-up visit", "eye exam"]);
+});
+
 test("flight, car and hotel emails make one trip card that one yes can act on", () => {
   const segments = [F.flightMail, F.carMail, F.hotelMail].flatMap((one) => readItinerary(one, home));
   const trips = groupTrips(segments);
