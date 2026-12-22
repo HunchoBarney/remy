@@ -8,7 +8,7 @@ import { activity, Refusal } from "../src/calendar.ts";
 import { Core } from "../src/core/core.ts";
 import { acted, botRan, called, connected, coreEnded, type Did, DID_DAYS, DID_ROWS, DidLog, drafted, mailed, notPlanned, notWritten, onDevice, plain, planned, ranFor, removed, replied, told, written } from "../src/did.ts";
 import { planReads, planTools } from "../src/tools/plans.ts";
-import { fakeComposio, type FakeAccount } from "./fake-composio.ts";
+import { fakeComposio, type FakeAccount, type FakeMail } from "./fake-composio.ts";
 import { memorySql } from "./sqlite.ts";
 
 registerHooks({
@@ -124,6 +124,76 @@ test("a reply the app refused says so, one it never answered says that, and a la
   assert.deepEqual((await press("three")).sent, [ITEM]);
   assert.deepEqual((await window.did()).map(({ text, state }) => [text, state]), [["Sent your reply to Dana Wu", "done"]]);
   assert.deepEqual(window.sent.filter((message) => message.type === "did" && message.gone).flatMap((message) => message.gone), [`one:${ITEM}`, `two:${ITEM}`]);
+});
+
+/** Dana asked, he said "Yes" from his phone, and she asked again a minute ago: now his "Yes" to that never reaches Gmail. */
+const askedTwice = (sent: Partial<FakeMail>[]): FakeAccount => ({ app: "gmail", id: "box", mail: [
+  { id: "m0", thread: "t1", from: "Dana Wu <dana@example.test>", subject: "Kitchen quote", text: "Can you confirm the tiles?", at: Date.now() - 100_000, labels: ["INBOX"] },
+  { id: "m1", thread: "t1", from: "Dana Wu <dana@example.test>", subject: "Kitchen quote", text: "And the sink?", at: Date.now() - 60_000, labels: ["INBOX", "UNREAD"] },
+  ...sent.map((mail, i): FakeMail => ({ id: `s${i}`, thread: "t1", from: "me@example.test", to: "dana@example.test", subject: "Re: Kitchen quote", text: "Yes", at: Date.now(), labels: ["SENT"], ...mail })),
+] });
+const failingReplies = (t: TestContext, send: typeof fetch) => {
+  const tried: string[] = [];
+  t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) => {
+    if (!String(init?.body).includes("GMAIL_REPLY_TO_THREAD")) return send(url, init);
+    tried.push(String(init.body));
+    return Response.json({ error: { message: "no" } }, { status: 504 });
+  }) as typeof fetch);
+  return tried;
+};
+
+test("a reply that never went isn't taken for the same words he sent her a minute earlier, and she stays on the list", async (t) => {
+  const { start, composio } = home(t, [askedTwice([{ at: Date.now() - 80_000 }])]);
+  const tried = failingReplies(t, composio.send);
+  const window = start().open();
+  await window.say({ type: "feed.get", id: "feed" });
+  const pressed = await window.say({ type: "feed.send", id: "one", replies: [{ item: ITEM, text: "Yes" }] });
+  assert.deepEqual([pressed.sent, pressed.failed?.map((one: any) => [one.item, one.maybe_sent])], [[], [[ITEM, true]]]);
+  assert.deepEqual(pressed.items.map(({ id }: any) => id), [ITEM]);
+  assert.deepEqual((await window.did()).map(({ state }) => state), ["unconfirmed"]);
+  assert.equal(tried.length, 1);
+});
+
+test("only his own answer to her last email, to her, proves a reply went; one that may be it is said to be unsure, and never sent again", async (t) => {
+  for (const [name, copy, went] of [
+    ["it went, and only the answer was lost", { at: Date.now() + 1000 }, true],
+    ["the same words, to someone else", { at: Date.now() + 1000, to: "omar@example.test" }, false],
+    ["the same words, to her and someone else", { at: Date.now() + 1000, to: "dana@example.test, omar@example.test" }, false],
+    ["the same words, from his phone after she asked and just before he pressed Send", { at: Date.now() - 20_000 }, false],
+  ] as const) {
+    const { start, composio } = home(t, [askedTwice([copy])]);
+    const tried = failingReplies(t, composio.send);
+    const window = start().open();
+    await window.say({ type: "feed.get", id: "feed", mail: true });
+    const press = (id: string) => window.say({ type: "feed.send", id, replies: [{ item: ITEM, text: "Yes" }] });
+    const [one, two] = [await press("one"), await press("two")];
+    assert.deepEqual([one.sent, two.sent], went ? [[ITEM], [ITEM]] : [[], []], name);
+    if (!went) assert.deepEqual([one, two].map(({ failed }) => failed[0].maybe_sent), [true, true], name);
+    assert.equal(tried.length, name.endsWith("to someone else") ? 2 : 1, name);
+    t.mock.restoreAll();
+  }
+});
+
+test("a reply whose copy shows up late is found when he sends it again, also after a second try Gmail refused", async (t) => {
+  const account = askedTwice([]);
+  const { start, composio } = home(t, [account]);
+  let status = 504;
+  let tries = 0;
+  t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) => {
+    if (!String(init?.body).includes("GMAIL_REPLY_TO_THREAD")) return composio.send(url, init);
+    tries++;
+    return Response.json({ error: { message: "no" } }, { status });
+  }) as typeof fetch);
+  const window = start().open();
+  await window.say({ type: "feed.get", id: "feed" });
+  const press = (id: string) => window.say({ type: "feed.send", id, replies: [{ item: ITEM, text: "Yes" }] });
+  const at = Date.now();
+  assert.equal((await press("one")).failed[0].maybe_sent, true);
+  status = 400;
+  assert.equal((await press("two")).type, "error");
+  account.mail!.push({ id: "late", thread: "t1", from: "me@example.test", to: "Dana Wu <dana@example.test>", subject: "Re: Kitchen quote", text: "Yes", at, labels: ["SENT"] });
+  assert.deepEqual((await press("three")).sent, [ITEM]);
+  assert.equal(tries, 2);
 });
 
 test("a reply Gmail confirms after its account was removed says nothing of whom or what it answered", async (t) => {

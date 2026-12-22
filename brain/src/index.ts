@@ -5402,9 +5402,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
                 answered(found.proof, earlier.text, !unsent);
                 continue;
               }
-              this.feed.sure(item.id);
             }
-            const started = Date.now();
+            const started = unsent?.text === reply.text ? unsent.at : Date.now();
             work = source.reply(run, item, reply.text);
             let proof: Proof | undefined;
             try {

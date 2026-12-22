@@ -197,7 +197,7 @@ export class MailDesk {
     return (messages) => mailSort(messages, { sent, judged, timeZone }, whole);
   }
 
-  private async deliver(mail: MailCompose): Promise<string | undefined> {
+  private async deliver(mail: MailCompose) {
     return deliver(this.writer(await this.route(mail.account)), mail, await this.host.timeZone?.()).finally(() => this.sent.delete(mail.account));
   }
 

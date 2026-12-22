@@ -1,20 +1,22 @@
 import { Refusal } from "./calendar.ts";
+import { same } from "./feed.ts";
 import { type MailCompose, type MailOut, SEND_HOLD_MAX_MS, SEND_HOLD_MS } from "./mail-contract.ts";
 import { FRAME_BYTES, jsonBytes } from "./mail-read.ts";
 import type { Sql } from "./memory.ts";
+import { sendSecond, type SentCopy } from "./sent-copy.ts";
 
 /** A message that couldn't go out within this long of when it was due isn't sent later without him. */
 export const LATE_MS = 3 * 60_000;
-/** How long a sent message stays in the list, without its words, for Home to catch up, and how long its key alone is remembered. */
+/** How long a sent message stays in the list, without its words, for Home to catch up, and how long its key and Gmail's id for it are remembered: longer while another is unsure, which it could be taken for. */
 const SHOWN_MS = 10 * 60_000;
 const REMEMBERED_MS = 24 * 60 * 60_000;
 const NO_ANSWER = "Gmail didn't say whether it sent";
 
 export interface MailCourier {
   /** Sends it, once. */
-  deliver(mail: MailCompose): Promise<string | undefined>;
-  /** Looks for it in Gmail's Sent mail. */
-  sent(mail: MailCompose, since: number): Promise<{ thread?: string } | undefined>;
+  deliver(mail: MailCompose): Promise<{ id?: string; thread?: string }>;
+  /** Looks in Gmail's Sent mail for what may be it. */
+  sent(mail: MailCompose, since: number): Promise<SentCopy[]>;
   /** Gmail has it: whatever it was drafted as can go. */
   gone(mail: MailCompose): Promise<void>;
   /** Whether a send that failed may have gone through all the same. */
@@ -27,6 +29,11 @@ export interface MailCourier {
 }
 type State = MailOut["state"] | "gone";
 
+const lower = (all: string[]) => all.map((one) => one.toLowerCase()).sort().join();
+/** Whether `one` in Sent could be taken for `other`. One that went no longer has its words. */
+const alike = (one: MailCompose, other: MailCompose, wordless: boolean) => one.account === other.account && one.thread === other.thread && !one.forward === !other.forward
+  && lower(one.to) === lower(other.to) && (!!one.thread || one.subject === other.subject) && (wordless || !other.text.trim() || same(one.text, other.text));
+
 /**
  * Messages he pressed Send on, from then until Gmail has them. Each is stored before anything else happens, so a
  * restart never loses one, and marked before its one call to Gmail, so nothing ever sends one twice on its own.
@@ -37,14 +44,16 @@ export class MailOutbox {
 
   constructor(private readonly sql: Sql, private readonly courier: MailCourier, private readonly now = () => Date.now(), private readonly recheckMs = 3000) {
     sql.exec(`CREATE TABLE IF NOT EXISTS mail_outbox (key TEXT PRIMARY KEY, account TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL,
-      due INTEGER, tried INTEGER, mail TEXT, thread TEXT, error TEXT)`);
+      due INTEGER, tried INTEGER, mail TEXT, thread TEXT, error TEXT, message TEXT)`);
+    if (!sql.exec("PRAGMA table_info(mail_outbox)").toArray().some((row) => row.name === "message")) sql.exec("ALTER TABLE mail_outbox ADD COLUMN message TEXT");
   }
 
   private rows() {
-    return this.sql.exec("SELECT key, account, state, at, due, tried, mail, thread, error FROM mail_outbox ORDER BY at DESC").toArray().map((row) => ({
+    return this.sql.exec("SELECT key, account, state, at, due, tried, mail, thread, error, message FROM mail_outbox ORDER BY at DESC").toArray().map((row) => ({
       key: String(row.key), account: String(row.account), state: String(row.state) as State, at: Number(row.at),
       due: row.due == null ? undefined : Number(row.due), tried: row.tried == null ? undefined : Number(row.tried),
       mail: row.mail == null ? undefined : JSON.parse(String(row.mail)) as MailCompose, thread: row.thread == null ? undefined : String(row.thread), error: row.error == null ? undefined : String(row.error),
+      message: row.message == null ? undefined : String(row.message),
     }));
   }
 
@@ -78,7 +87,7 @@ export class MailOutbox {
 
   private prune(): void {
     this.sql.exec("UPDATE mail_outbox SET state = 'gone', mail = NULL, thread = NULL WHERE state = 'sent' AND at < ?", this.now() - SHOWN_MS);
-    this.sql.exec("DELETE FROM mail_outbox WHERE state = 'gone' AND at < ?", this.now() - REMEMBERED_MS);
+    this.sql.exec("DELETE FROM mail_outbox WHERE state = 'gone' AND at < ? AND NOT EXISTS (SELECT 1 FROM mail_outbox WHERE state = 'unsure')", this.now() - REMEMBERED_MS);
   }
 
   /** Takes a message to send once Undo has passed. The same key again is the same message, unless he's trying one that failed again. */
@@ -88,7 +97,7 @@ export class MailOutbox {
     const now = this.now();
     const due = now + Math.min(SEND_HOLD_MAX_MS, Math.max(0, typeof hold === "number" && Number.isFinite(hold) ? hold : SEND_HOLD_MS));
     this.sql.exec("INSERT OR REPLACE INTO mail_outbox (key, account, state, at, due, tried, mail) VALUES (?, ?, 'held', ?, ?, ?, ?)",
-      mail.key, mail.account, now, due, before?.state === "unsure" ? before.tried ?? before.at : null, JSON.stringify(mail));
+      mail.key, mail.account, now, due, before?.tried ?? null, JSON.stringify(mail));
     this.courier.changed();
     this.start(mail.key, due);
     this.courier.wake(due);
@@ -160,31 +169,46 @@ export class MailOutbox {
 
   private async send(mail: MailCompose, earlier?: number): Promise<void> {
     if (earlier !== undefined) {
-      const found = await this.courier.sent(mail, earlier).then((copy) => ({ copy }), () => undefined);
+      const found = await this.copy(mail, earlier).then((copy) => ({ copy }), () => undefined);
       if (this.row(mail.key)?.state !== "held") return;
       if (!found) return this.set(mail.key, "unsure", NO_ANSWER);
       if (found.copy) return this.sent(mail, found.copy.thread);
     }
-    const started = this.now();
-    this.sql.exec("UPDATE mail_outbox SET state = 'sending', tried = ? WHERE key = ?", started, mail.key);
+    const since = earlier ?? this.now();
+    this.sql.exec("UPDATE mail_outbox SET state = 'sending', tried = ? WHERE key = ?", since, mail.key);
     this.courier.changed();
-    let thread: string | undefined;
+    let went: { id?: string; thread?: string };
     try {
-      thread = await this.courier.deliver(mail);
+      went = await this.courier.deliver(mail);
     } catch (error) {
-      return this.courier.unclear(error) ? this.settle(mail, started) : this.set(mail.key, "failed", this.courier.reason(error));
+      if (this.courier.unclear(error)) return this.settle(mail, since);
+      this.sql.exec("UPDATE mail_outbox SET tried = ? WHERE key = ?", earlier ?? null, mail.key);
+      return this.set(mail.key, "failed", this.courier.reason(error));
     }
-    await this.sent(mail, thread);
+    if (went.id) this.sql.exec("UPDATE mail_outbox SET message = ? WHERE key = ?", went.id, mail.key);
+    await this.sent(mail, went.thread);
   }
 
   /** Nobody confirmed it: look in Sent, twice, since Gmail can still be filing it. Only finding it proves it went. */
   private async settle(mail: MailCompose, since: number): Promise<void> {
     for (let i = 0; i < 2; i++) {
       if (i) await new Promise((resolve) => setTimeout(resolve, this.recheckMs));
-      const copy = await this.courier.sent(mail, since).catch(() => undefined);
+      const copy = await this.copy(mail, since).catch(() => undefined);
       if (copy) return this.sent(mail, copy.thread);
     }
     this.set(mail.key, "unsure", NO_ANSWER);
+  }
+
+  /** The email in Sent that is surely this one, kept as its proof so it never stands for another. Throws when one may be it and nothing says so. */
+  private async copy(mail: MailCompose, since: number): Promise<SentCopy | undefined> {
+    const found = await this.courier.sent(mail, since);
+    const others = this.rows().filter((row) => row.key !== mail.key);
+    const free = found.filter((copy) => !copy.id || !others.some((row) => row.message === copy.id));
+    const twins = others.filter((row) => row.tried !== undefined && !row.message && row.mail && alike(row.mail, mail, row.state === "sent"));
+    const copy = free.find((copy) => copy.sure && !twins.some((row) => copy.at >= sendSecond(row.tried!)));
+    if (!copy && free.length) throw new Error("Nothing says which email that is");
+    if (copy?.id) this.sql.exec("UPDATE mail_outbox SET message = ? WHERE key = ?", copy.id, mail.key);
+    return copy;
   }
 
   private async sent(mail: MailCompose, thread?: string): Promise<void> {

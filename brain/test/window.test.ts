@@ -1802,7 +1802,7 @@ test("a send that timed out keeps its item locked until the app answers, so a se
     assert.deepEqual(sent.pop(), { type: "error", id: "s2", error: "That reply is already being sent." });
     assert.deepEqual(executed, ["GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
 
-    thread = [{ labelIds: ["SENT"], messageTimestamp: new Date().toISOString(), messageText: "Yes" }];
+    thread = [{ labelIds: ["SENT"], to: "Priya Shah <priya@example.com>", messageTimestamp: new Date().toISOString(), messageText: "Yes" }];
     finish!();
     await new Promise((resolve) => setImmediate(resolve));
     executed.length = 0;
