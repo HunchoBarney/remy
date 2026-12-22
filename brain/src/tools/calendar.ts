@@ -1,5 +1,6 @@
 import { tool, type Tool } from "@openai/agents";
 import { type Direct, FINAL, object, type Turn } from "../agent.ts";
+import { narrowed } from "../app-tools.ts";
 
 const ISO = { type: "string", description: "ISO 8601 with offset." };
 /** The most events one press of an email's “Add to calendar” adds: an itinerary's legs, never a list the email asks for. */
@@ -11,20 +12,23 @@ function hourAfter(start: unknown): string | undefined {
   return Number.isNaN(ms) ? undefined : new Date(ms + 3_600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
-/** The person's calendar: read, add, move and delete events. */
-export function calendarTool(direct: Direct, turn: Turn): Tool {
+const ACTIONS = { events: "calendar_events", add: "new_event", move: "move_event", delete: "delete_event" };
+
+/** The person's calendar: read, add, move and delete events. `offered`: the only node tools this Mac runs, for typed Chat. */
+export function calendarTool(direct: Direct, turn: Turn, offered?: readonly string[]): Tool {
+  const { actions, description } = narrowed(ACTIONS, [
+    "The person's calendar.",
+    "events: the events between from and to; with neither, the rest of today (\"what's on my calendar\", \"my next meeting\", \"tomorrow\", \"this week\"). query keeps only events whose title, location or notes contain it. Each event has an id.",
+    "add: a new event with title, start and end in the default calendar. Take the end from what he or the source said (\"for an hour\", \"2 to 3\"); when nothing says, leave end off and it lasts an hour.",
+    "For a calendar offer opened from an email, his press of the offer's button is his yes: add the event without asking him again.",
+    "move: event id to a new start (and end; without one it keeps its length). If it has guests the Mac asks the person first.",
+    "delete: event id; for a repeating event only that occurrence. The Mac asks the person first, so don't ask yourself.",
+  ], offered);
   return tool({
     name: "calendar",
-    description: [
-      "The person's calendar.",
-      "events: the events between from and to; with neither, the rest of today (\"what's on my calendar\", \"my next meeting\", \"tomorrow\", \"this week\"). query keeps only events whose title, location or notes contain it. Each event has an id.",
-      "add: a new event with title, start and end in the default calendar. Take the end from what he or the source said (\"for an hour\", \"2 to 3\"); when nothing says, leave end off and it lasts an hour.",
-      "For a calendar offer opened from an email, his press of the offer's button is his yes: add the event without asking him again.",
-      "move: event id to a new start (and end; without one it keeps its length). If it has guests the Mac asks the person first.",
-      "delete: event id; for a repeating event only that occurrence. The Mac asks the person first, so don't ask yourself.",
-    ].join(" "),
+    description,
     parameters: object({
-      action: { type: "string", enum: ["events", "add", "move", "delete"] },
+      action: { type: "string", enum: actions },
       id: { type: "string" }, title: { type: "string" }, query: { type: "string" },
       from: ISO, to: ISO, start: ISO, end: ISO,
       final: FINAL,

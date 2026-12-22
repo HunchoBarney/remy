@@ -274,7 +274,7 @@ async function whole(reply: Response, words: (text: string) => void): Promise<Re
  * `work` names what the calls are for, or each client is work of its own. jarvis-keys lets work that began under the
  * owner's monthly cap finish past it. `month` hears what that cap is, in cents, and how much of it is used, in percent.
  */
-export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { line?: ModelLine; rank?: Rank; ms?: number; waiting?: (on: boolean) => void; queued?: (on: boolean) => void; retry?: boolean; family?: string; dispatch?: (again: boolean) => void; settled?: () => void; words?: (text: string) => void; work?: string; month?: (percent: number, limit: number) => void }): OpenAI {
+export function keysClient(env: KeysEnv, install: string = env.KEYS_TOKEN, stats?: ModelStats, tier?: string, budget?: Budget, cache?: CacheCall, options?: { line?: ModelLine; rank?: Rank | (() => Rank); ms?: number; waiting?: (on: boolean) => void; queued?: (on: boolean) => void; retry?: boolean; family?: string; dispatch?: (again: boolean) => void; settled?: () => void; words?: (text: string) => void; work?: string; month?: (percent: number, limit: number) => void }): OpenAI {
   const send = keysFetch(env);
   const line = options?.line ?? new ModelLine();
   const work = options?.work ?? crypto.randomUUID();
