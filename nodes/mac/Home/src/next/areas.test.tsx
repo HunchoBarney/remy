@@ -123,6 +123,7 @@ it("asks again when the computer behind a question changes, and doesn't take a P
   const press = (name: string) => act(async () => { [...el.querySelectorAll("button")].find((b) => b.textContent!.trim().startsWith(name))!.click() })
   const now = (change: object) => act(async () => { const work = { ...source.read(), ...change }; vi.spyOn(source, "read").mockReturnValue(work); source.setOffline(false) })
   const [studio] = source.read().computers
+  await vi.waitFor(() => expect(el.querySelectorAll('section[aria-label="This home"]'), "the page it opened with has faded out").toHaveLength(1))
   await press("Stop coding…")
   expect(part("This home")).toContain("Stop coding on Karanvir's PC?")
   await now({ computers: [studio, { ...studio, id: "rnr_new" }] })

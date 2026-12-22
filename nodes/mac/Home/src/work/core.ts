@@ -363,6 +363,11 @@ export class CoreSource implements WorkSource {
     this.changed()
   }
 
+  reload = () => {
+    clearTimeout(this.timers.get("retry"))
+    if (this.ready) void this.begin()
+  }
+
   /** Opens, or catches up from where the last connection ended, then sends again what never got an answer. */
   private async begin() {
     const turn = ++this.starting
@@ -374,9 +379,9 @@ export class CoreSource implements WorkSource {
       const fresh = !reply || reply.reset
       if (!reply || reply.reset) {
         reply = await this.get({ op: "open" })
-        this.copy.clear()
       }
       if (turn !== this.starting) return
+      if (fresh) this.copy.clear()
       if (fresh) this.past = reply.more ? {} : undefined
       this.spend(reply.changes, (id) => had.has(id))
       // After this long nothing says whether a computer came and went.

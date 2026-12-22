@@ -158,7 +158,7 @@ for (const receipts of [false, true]) test("the Brain dying in the middle of a q
   rig.model.override = () => "Board call at four."
   rig.model.thinks = 20_000
   const cut = me.ask("When is the board call?", { wait: 60_000 })
-  await settle(1_500)
+  for (const until = Date.now() + 20_000; !rig.model.requests.some(({ body }) => JSON.stringify(body.input).includes("When is the board call?")); await settle(50)) assert.ok(Date.now() < until, "the question never reached the model")
   rig.model.thinks = 900
   await rig.cloud.crash()
   assert.equal((await cut).text, "I restarted before I could answer “When is the board call?”.")
