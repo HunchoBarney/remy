@@ -195,7 +195,7 @@ enum HomeHarness {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let home = HomeLink.staged()
-        home.ask = { id, text, receipt in
+        home.ask = { id, text, receipt, _ in
             home.requested(id: id, text: text)
             if receipt { home.ok(id) }
             Task {

@@ -102,6 +102,18 @@ Off by default (`REQUEST_RECEIPTS=on`). A node that proved its registered instal
 
 `request.receipt` can include `run`, `outcome`, `result_acknowledged` and `stop_requested:true` when known. The brain keeps only metadata for 24 hours and at most 500 receipts per install in that home. Unknown includes an expired or missing reservation and a new reservation rejected at the cap. A reservation or receipt from a different install or home does not count.
 
+## Talking in the app
+
+An app-only Mac (`appOnly: true`) types only, unless both sides agree on speech. The Mac offers `app-only.voice.v1` in `hello.capabilities` and speaks only while that connection's `features.types` echoes it; without the echo a `request` that isn't `via: "typed"` is refused, as before. `APP_VOICE=off` on the brain stops the echo.
+
+- **A spoken request** is `request {via: "voice", final: true, text}` and gets the tools, history and chat a typed one gets, and a reply worded to be read aloud. It carries no trust: the brain drops `quiet`, `voice_confirmation`, `clarification`, `aside`, `apps`, `looking_at`, `place` and `time_zone` from it, and no device tool is offered.
+- **Nothing is approved by voice.** A spoken yes to a waiting card is answered with "That one needs a tap", and the card stays, whatever the action. Any other spoken request leaves the card waiting too, unless it raises a card of its own: that one replaces it. A spoken no turns the card down. A spoken "yes, forget it" forgets nothing; it has to be typed.
+- **A typed yes** on an app-only Mac approves only the card its `request` names in `card`: the one card waiting on screen from his first letter until he sent it. Every typed request carries `card`, null when there wasn't exactly one; then, or once another card has taken that one's place, he is asked to tap and the card stays. A Mac from before this (0.2.0) sends no `card`: its typed yes counts only when no other question was up in the last few minutes, and otherwise gets the same answer.
+- **Forgetting** something he asked for by voice, or typed in Chat on an app-only Mac, waits on a card like any other delete. Elsewhere it still waits for "yes, forget it".
+- **`voice.turns {turns: [{who: "you"|"remy", text}, …]}`** (2 to 12, his first) keeps what he and Live said to each other without a request in the same chat, history and memory. It starts no run, comes only from an install that may approve, and keeps a passport out of history and memory.
+- A reconnect starts over: a held or resent spoken request goes out only if the new connection echoes the capability too, and a talk still open closes when it doesn't.
+- The Mac closes the microphone after 20 seconds with nobody speaking, or 60 while an answer is on its way. Closing the conversation on the Mac sends nothing, so work he asked for goes on and its `reply` lands in the chat. `stop` still stops work.
+
 ## Tools and routing
 
 - **One device online, or none named:** nothing changes. The requester gets today's tools and instructions, and the prompt carries no device note.

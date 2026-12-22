@@ -1,3 +1,4 @@
+import type { Identity } from "./proc.ts";
 import type { EventKind, RunSpec } from "./protocol.ts";
 
 /** What a coding engine gets for one run. It edits files in `cwd` and reports; the runner does everything else. */
@@ -6,6 +7,8 @@ export interface EngineRun {
   cwd: string;
   /** The environment for anything the engine starts. It names the run, so a stop can find processes that left the tree. */
   env: Record<string, string>;
+  /** The user it runs as, which owns `cwd`. */
+  as?: Identity;
   /** Aborted by a stop, the time limit or the runner closing. The engine has ended everything it started when `run` settles. */
   signal: AbortSignal;
   /** What an earlier attempt saved, after the runner restarted mid-run. */

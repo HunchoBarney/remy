@@ -8,10 +8,12 @@ const b64 = (bytes) => Buffer.from(bytes).toString("base64url")
 const uuidOf = (hex) => [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20, 32)].join("-")
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 
-const TO_BRAIN = new Set(["bots.get", "bots.change", "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
+const TO_BRAIN = new Set(["core.get", "core.change", "core.watch", "core.fetch", "bots.get", "bots.change", "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
   "apps.list", "apps.connect", "apps.remove", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send", "feed.mutes", "feed.unmute", "quick.pin", "quick.remove",
   "place.set", "suggestions.get", "suggestion.act", "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "event.rsvp",
   "run.review", "usage.get", "devices.link", "devices.list", "device.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry"])
+/** A change to the shared core that sets an agent going, which a paused Mac refuses. */
+const startsCoreWork = ({ type, command }) => type === "core.change" && ((command?.op === "thread.create" && command.text != null) || command?.op === "thread.send" || (command?.op === "request.answer" && command.yes !== false))
 const LOADS = new Set(["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get"])
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json", ".woff2": "font/woff2", ".wasm": "application/wasm" }
 
@@ -39,8 +41,8 @@ const INJECTED = `(() => {
 })()`
 
 export class Mac {
-  constructor({ core = false, dir, home, brain, keys, WebSocket, open = () => {}, code, panel = {}, local = {}, version = { version: "0.2.0", build: "14" }, timeZone = "America/Los_Angeles", port = 0, log = () => {} }) {
-    Object.assign(this, { core, dir, home, brainURL: brain, keysCall: keys, WebSocket, onOpen: open, codeFactory: code, panel, version, timeZone, port, log })
+  constructor({ next = false, dir, home, brain, keys, WebSocket, open = () => {}, code, panel = {}, local = {}, version = { version: "0.2.0", build: "14" }, timeZone = "America/Los_Angeles", port = 0, log = () => {} }) {
+    Object.assign(this, { next, dir, home, brainURL: brain, keysCall: keys, WebSocket, onOpen: open, codeFactory: code, panel, version, timeZone, port, log })
     mkdirSync(dir, { recursive: true })
     this.file = join(dir, "mac.json")
     this.saved = existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : { hidden: [], permissions: {}, receipts: {}, local: { calendars: [], events: [], lists: [], tasks: [], ...local } }
@@ -275,11 +277,11 @@ export class Mac {
       return this.send({ type: "history.deleted", id, turns: found?.turns.map((turn) => turn.id) ?? [] })
     }
     if (TO_BRAIN.has(type)) {
-      if (this.saved.paused && type === "bots.change" && message.command?.op !== "stop") return fail("Remy is paused.")
+      if (this.saved.paused && (startsCoreWork(message) || (type === "bots.change" && message.command?.op !== "stop"))) return fail("Remy is paused.")
       if (["feed.act", "task.help"].includes(type)) this.typed.set(id, "home")
       return this.forward(message) || LOADS.has(type) || fail("Remy can't reach its home right now.")
     }
-    if (this.core && type?.startsWith("core.")) return this.forward(message) || fail("Remy can't reach its home right now.")
+    if (this.next && type?.startsWith("mail.")) return this.forward(message) || fail("Remy can't reach its home right now.")
     if (this.planner(message, ok, fail)) return
     switch (type) {
       case "hello": return this.hello()
@@ -291,7 +293,7 @@ export class Mac {
         this.asked.set(id, { text, at: Date.now() })
         this.update(id, { title: text, state: "running", started_at: Date.now() })
         this.sent.set(id, Date.now())
-        this.submit(id, { type: "request", id, text, via: "typed", ...(message.receipt ? { receipt: true } : {}) })
+        this.submit(id, { type: "request", id, text, via: "typed", ...(message.receipt ? { receipt: true } : {}), card: message.card ?? null })
         if (!message.receipt) ok()
         return
       }
@@ -589,7 +591,7 @@ export class Mac {
     socket.on("unexpected-response", (_, reply) => { refused = reply.statusCode; socket.terminate() })
     socket.on("open", () => this.write({
       type: "hello", device: "mac", appOnly: true, runs: true, time_zone: this.timeZone, remote_requester: false, screen: false, tools: [], phone: false, tv: false, tv_paired: false, onboarded: true,
-      capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress", "reply.partial.v1", ...(this.core ? ["core.v1"] : []), ...(this.runner ? ["runner.v1"] : [])],
+      capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress", "reply.partial.v1", "core.v1", ...(this.runner ? ["runner.v1"] : [])],
     }))
     socket.on("message", (data) => {
       const message = JSON.parse(data)

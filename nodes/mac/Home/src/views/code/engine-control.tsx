@@ -41,8 +41,10 @@ export function EngineControl({ client }: { client: CodeClient }) {
 export function SignIn({ client }: { client: CodeClient }) {
   const { waiting, busy, connect } = useSignIn(client)
   const offline = useCode(client, s => Boolean(s.offline))
-  if (waiting) return <p role="status" className="text-small text-muted-foreground">Finish signing in in your browser.</p>
-  return <Button disabled={busy || offline} onClick={connect}>Connect ChatGPT</Button>
+  return <span className="flex flex-wrap items-center justify-end gap-2">
+    {waiting && <p role="status" className="text-small text-muted-foreground">Finish signing in in your browser, or connect again.</p>}
+    <Button disabled={busy || offline} onClick={connect}>Connect ChatGPT</Button>
+  </span>
 }
 
 export function Offline({ client }: { client: CodeClient }) {
