@@ -690,7 +690,7 @@ export class Calendar {
     const found = this.cachedEvent(event, prefix);
     if (!found) throw new Refusal("Refresh the calendar first.");
     if (found.cached.attendees?.some((attendee) => attendee.you && attendee.organizer)) throw new Refusal("That's your own event.");
-    if (!found.cached.attendees?.some((attendee) => attendee.you)) throw new Refusal("That event isn't an invite.");
+    if (!found.cached.attendees?.some((attendee) => attendee.you || attendee.organizer)) throw new Refusal("That event isn't an invite.");
     if (this.answering.has(event)) throw new Refusal("That invite is already being answered.");
     const said = answer === "yes" ? "Accepted" : answer === "no" ? "Declined" : "Said maybe to";
     const title = `"${found.cached.title}" on ${when(found.cached.start, timeZone, found.cached.all_day, this.now())}`;

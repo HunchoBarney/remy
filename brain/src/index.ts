@@ -4667,8 +4667,8 @@ export class Home extends DurableObject<Env> {
         const { apps, run, google } = await this.inviteRoute(home, id, timeZone);
         const item = await this.calendar.rsvp(apps, run, id, message.answer, timeZone, google);
         this.feed.hide(id);
-        this.feedChanged(home);
-        send({ type: "calendar", id: message.id, ...(await this.calendarNow(home, timeZone)) });
+        const [calendar] = await Promise.all([this.calendarNow(home, timeZone), this.feedChanged(home)]);
+        send({ type: "calendar", id: message.id, ...calendar });
         return send({ type: "activity", item });
       }
       case "calendar.show":
@@ -5757,8 +5757,10 @@ export class Home extends DurableObject<Env> {
   }
 
   /** An item left or changed outside a feed read, so the windows showing it are told. */
-  private feedChanged(home: string | undefined, except?: WebSocket): void {
-    this.ctx.waitUntil(this.refeed(home, Date.now(), except).catch((error) => console.warn(JSON.stringify({ event: "feed_push_failed", ...feedFailure(error) }))));
+  private feedChanged(home: string | undefined, except?: WebSocket): Promise<void> {
+    const told = this.refeed(home, Date.now(), except).catch((error) => console.warn(JSON.stringify({ event: "feed_push_failed", ...feedFailure(error) })));
+    this.ctx.waitUntil(told);
+    return told;
   }
 
   /** Has the judge read the emails the rules couldn't settle, and sends the window its feed again once it has. */

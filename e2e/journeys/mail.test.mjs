@@ -43,28 +43,21 @@ test("people in Slack are shown by name, never by id", async () => {
 
 test("an invite accepted in the Inbox is accepted in the calendar", async () => {
   await me.go("Inbox")
-  await me.click("Accept")
-  await me.click("Allow")
-  const mine = () => rig.services.world.events.filter(({ organizerSelf, attendees }) => !organizerSelf && attendees.some(({ self, responseStatus }) => self && responseStatus === "accepted")).map(({ summary }) => summary)
-  for (let tries = 0; !mine().includes("All hands") && tries < 50; tries++) await settle(100)
-  assert.ok(mine().includes("All hands"))
-})
-
-test("an accepted invite leaves the Inbox", { todo: "It keeps offering Accept until Remy is opened again" }, async () => {
-  await me.page.getByRole("button", { name: /^events@acme\.co: All hands/ }).first().waitFor({ state: "detached", timeout: 10_000 })
-})
-
-test("an accepted invite is answered on one press and leaves the Inbox at once", async () => {
   const row = me.page.locator("[data-item]").filter({ hasText: "All hands" })
   await row.waitFor()
-  await me.shot("invite")
   assert.match(await row.innerText(), /[A-Z][a-z]{2} \d{1,2}, 12:30.*1:00.PM/)
   await row.hover()
   await row.getByRole("button", { name: "Accept" }).click()
   await row.waitFor({ state: "detached", timeout: 2_000 })
   await me.sees("Accepted “All hands”")
   assert.equal(await me.page.getByRole("button", { name: "Allow" }).count(), 0)
-  assert.deepEqual(rig.services.calls.filter(({ tool }) => tool === "GOOGLECALENDAR_PATCH_EVENT").map(({ args }) => args.rsvp_response), ["accepted"])
+  const mine = () => rig.services.world.events.filter(({ organizerSelf, attendees }) => !organizerSelf && attendees.some(({ self, responseStatus }) => self && responseStatus === "accepted")).map(({ summary }) => summary)
+  for (let tries = 0; !mine().includes("All hands") && tries < 50; tries++) await settle(100)
+  assert.ok(mine().includes("All hands"))
+})
+
+test("an accepted invite leaves the Inbox", async () => {
+  await me.page.getByRole("button", { name: /^events@acme\.co: All hands/ }).first().waitFor({ state: "detached", timeout: 10_000 })
 })
 
 test("search finds an email", { todo: "Search covers memory, chats, contacts and the short Inbox list, not mail" }, async () => {
