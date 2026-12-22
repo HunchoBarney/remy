@@ -1,6 +1,6 @@
-import { type AccountRoute, type ActivityItem, type AppAction, connectionKey } from "./apps.ts";
+import { type AccountRoute, type ActivityItem, type AppAction, connectionKey, unknownOutcome } from "./apps.ts";
 import type { ScanRead } from "./bulk.ts";
-import { endOfDay, type Execute, FEED_CACHE_MS, googleCalendarPage, googleEventId, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
+import { endOfDay, type Execute, FEED_CACHE_MS, type Kept, googleCalendarPage, googleEventId, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 
 /**
@@ -141,12 +141,14 @@ const calendarKey = (app: string, google?: GoogleCalendarRoute) => google && app
 const eventKey = (app: string, google?: GoogleCalendarRoute) => `${calendarKey(app, google)}:events:`;
 const DAY = 24 * 60 * 60 * 1000;
 /** The window can ask for at most this much calendar at once. */
-const MAX_RANGE = 93 * DAY;
+export const MAX_RANGE = 93 * DAY;
 /** At most this many of an app's calendars are read. */
 const MAX_CALENDARS = 10;
 const CALENDAR_PAGE_SIZE = 50;
 const EVENT_PAGE_SIZE = 250;
 const MAX_ATTENDEES = 50;
+/** How long accepting an invite may take before its answer goes, then for each call. Together they fit in the time Home waits (ACCEPT_WAIT_MS). */
+export const ACCEPT_MS = { before: 15_000, read: 10_000, write: 20_000, reread: 10_000 };
 /** Today's next meetings with guests that get a prep thread: one Gmail search each, kept for the day. */
 const PREP_EVENTS = 3;
 /** A failed prep search is tried again after this long, not on every read. */
@@ -246,7 +248,8 @@ export class PlanCache {
   private generation = 0;
   private readonly refreshing = new Map<string, Promise<unknown>>();
 
-  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
+  /** `scope`: the accounts an agent was given. What was read with them is kept apart from what every account shows. */
+  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now, private readonly scope = "") {
     sql.exec("CREATE TABLE IF NOT EXISTS plan_cache (key TEXT PRIMARY KEY, at INTEGER NOT NULL, value TEXT NOT NULL)");
   }
 
@@ -257,7 +260,12 @@ export class PlanCache {
     };
   }
 
-  async read<T>(key: string, find: () => Promise<T>, ttl = FEED_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
+  private own(key: string): string {
+    return this.scope ? key.replace(/^\w+:\w+/, `$&:~${this.scope}~`) : key;
+  }
+
+  async read<T>(name: string, find: () => Promise<T>, ttl = FEED_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
+    const key = this.own(name);
     const pending = this.refreshing.get(key);
     if (pending) return pending as Promise<T>;
     const row = this.sql.exec("SELECT at, value FROM plan_cache WHERE key = ?", key).toArray()[0];
@@ -279,19 +287,23 @@ export class PlanCache {
   }
 
   /** The cached keys and values whose keys start with `prefix`. */
-  entries<T>(prefix: string): [string, T][] {
+  entries<T>(name: string): [string, T][] {
+    const prefix = this.own(name);
     return this.sql.exec("SELECT key, value FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix).toArray().map((row) => [String(row.key), JSON.parse(String(row.value)) as T]);
   }
 
   /** The cached values whose keys start with `prefix`. */
-  values<T>(prefix: string): T[] {
+  values<T>(name: string): T[] {
+    const prefix = this.own(name);
     return this.sql.exec("SELECT value FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix).toArray().map((row) => JSON.parse(String(row.value)) as T);
   }
 
+  /** Forgets what starts with `prefix`, and what any agent's accounts showed of that app. */
   drop(prefix: string): void {
     this.generation++;
     this.refreshing.clear();
-    this.sql.exec("DELETE FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix);
+    const scoped = /^\w+:\w+/.exec(prefix)?.[0] ?? prefix;
+    for (const start of [prefix, `${scoped}:~`]) this.sql.exec("DELETE FROM plan_cache WHERE substr(key, 1, ?) = ?", start.length, start);
   }
 }
 
@@ -422,8 +434,8 @@ export const CALENDAR_APPS: Record<string, {
   },
 };
 
-/** An event's guest list, at most MAX_ATTENDEES, or nothing when it has none. */
-const guestList = (attendees: Attendee[]): { attendees?: Attendee[] } => (attendees.length ? { attendees: attendees.slice(0, MAX_ATTENDEES) } : {});
+/** An event's guest list, at most MAX_ATTENDEES besides him and its organizer, or nothing when it has none. */
+const guestList = (attendees: Attendee[]): { attendees?: Attendee[] } => (attendees.length ? { attendees: attendees.filter((one, n) => n < MAX_ATTENDEES || one.you || one.organizer) } : {});
 
 /**
  * An event's times as an app's fields: exact instants, or for an all-day event its first day and the day after its last (both apps take the end as exclusive).
@@ -472,6 +484,12 @@ function checked(event: unknown): CalEvent {
   };
 }
 
+const ownEvent = (row: Record<string, unknown>): CalEvent => ({
+  id: String(row.id), calendar: REMY, title: String(row.title), start: Number(row.start_at), end: Number(row.end_at),
+  ...(Number(row.all_day) ? { all_day: true } : {}),
+  ...optional({ place: row.place as string | undefined, link: row.link as string | undefined, notes: row.notes as string | undefined }),
+});
+
 /** Remy's own calendar plus the connected calendar apps. Each app's reads are cached, and dropped on any write to that app. */
 export class Calendar {
   readonly cache: PlanCache;
@@ -480,8 +498,8 @@ export class Calendar {
 
   private readonly undos: Undos;
 
-  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
-    this.cache = new PlanCache(sql, now);
+  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now, scope?: string) {
+    this.cache = new PlanCache(sql, now, scope);
     this.undos = new Undos(sql, now);
     sql.exec(`CREATE TABLE IF NOT EXISTS remy_events (id TEXT PRIMARY KEY, title TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
       all_day INTEGER NOT NULL, place TEXT, link TEXT, notes TEXT, by_remy INTEGER NOT NULL)`);
@@ -683,7 +701,7 @@ export class Calendar {
     const found = this.cachedEvent(event, prefix);
     if (!found) throw new Refusal("Refresh the calendar first.");
     if (found.cached.attendees?.some((attendee) => attendee.you && attendee.organizer)) throw new Refusal("That's your own event.");
-    if (!found.cached.attendees?.some((attendee) => attendee.organizer && !attendee.you)) throw new Refusal("That event isn't an invite.");
+    if (!found.cached.attendees?.some((attendee) => attendee.you || attendee.organizer)) throw new Refusal("That event isn't an invite.");
     if (this.answering.has(event)) throw new Refusal("That invite is already being answered.");
     const said = answer === "yes" ? "Accepted" : answer === "no" ? "Declined" : "Said maybe to";
     const title = `"${found.cached.title}" on ${when(found.cached.start, timeZone, found.cached.all_day, this.now())}`;
@@ -716,12 +734,51 @@ export class Calendar {
     return activity({ app, text: `${said} ${title}`, undoable: false, ...shown });
   }
 
+  /** Runs `send`, an answer to the invite `id` he approved, unless another answer to it is on its way. */
+  async answerOnce<T>(id: string, send: () => Promise<T>): Promise<T> {
+    if (this.answering.has(id)) throw new Refusal("That invite is already being answered.");
+    this.answering.add(id);
+    try {
+      return await send();
+    } finally {
+      this.answering.delete(id);
+    }
+  }
+
+  /**
+   * Accepts a Google invite just read from his main calendar, which tells its organizer. The receipt is `verified` only when
+   * Google's answer, or `reread` after no answer, shows his yes on that event: otherwise it was sent, not confirmed.
+   */
+  async accept(google: GoogleCalendarRoute, invite: Kept, timeZone: string, reread: () => Promise<Record<string, any> | undefined>): Promise<ActivityItem> {
+    if (!google.writable) throw new Refusal("Refresh the calendar first.");
+    if (this.answering.has(invite.id)) throw new Refusal("That invite is already being answered.");
+    this.answering.add(invite.id);
+    try {
+      const data = await google.run("GOOGLECALENDAR_PATCH_EVENT", { calendar_id: "primary", event_id: invite.ref!.event, rsvp_response: "accepted" }, AbortSignal.timeout(ACCEPT_MS.write)).catch(async (error) => {
+        if (!unknownOutcome(error)) throw error;
+        const event = await reread().catch(() => undefined);
+        return list(event?.attendees).some((attendee) => attendee.self && attendee.responseStatus === "accepted") ? event : undefined;
+      }) as any;
+      const written = data?.response_data ?? data;
+      const mine = list(written?.attendees).find((attendee) => attendee.self)?.responseStatus;
+      if (mine !== undefined && mine !== "accepted") throw new Refusal("Google Calendar didn't record your answer. Try again.");
+      const start = invite.all_day ? startOfDay(new Date(invite.due_at!).toISOString().slice(0, 10), timeZone) : invite.due_at!;
+      console.log(JSON.stringify({ event: "calendar_write", app: "googlecalendar", op: "rsvp" }));
+      const what = `"${invite.title}" on ${when(start, timeZone, invite.all_day, this.now())}`;
+      return activity({ app: "googlecalendar", text: mine ? `Accepted ${what}` : `Sent your yes to ${what}, not confirmed`, undoable: false, ...(mine ? { ...proof(written?.htmlLink), verified: true } : { verified: false }) });
+    } finally {
+      this.answering.delete(invite.id);
+      this.cache.drop(eventKey("googlecalendar", google));
+    }
+  }
+
   private own(from: number, to: number): CalEvent[] {
-    return this.sql.exec("SELECT * FROM remy_events WHERE end_at > ? AND start_at < ? ORDER BY start_at", from, to).toArray().map((row) => ({
-      id: String(row.id), calendar: REMY, title: String(row.title), start: Number(row.start_at), end: Number(row.end_at),
-      ...(Number(row.all_day) ? { all_day: true } : {}),
-      ...optional({ place: row.place as string | undefined, link: row.link as string | undefined, notes: row.notes as string | undefined }),
-    }));
+    return this.sql.exec("SELECT * FROM remy_events WHERE end_at > ? AND start_at < ? ORDER BY start_at", from, to).toArray().map(ownEvent);
+  }
+
+  /** One event on Remy's own calendar. */
+  ownEvent(id: string): CalEvent | undefined {
+    return this.sql.exec("SELECT * FROM remy_events WHERE id = ?", id).toArray().map(ownEvent)[0];
   }
 
   /** Where a spoken "put it on my calendar" goes: the calendar called `name`, else the first connected app's default writable one, else Remy's. */

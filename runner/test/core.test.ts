@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Codex } from "../src/codex.ts";
 import { CoreWire } from "../src/core-wire.ts";
+import type { Engine } from "../src/engine.ts";
 import type { RunEvent, RunSpec } from "../src/protocol.ts";
 import { coreBrain, hasCore } from "./core-brain.ts";
 import { fix, git, env, setUp } from "./harness.ts";
@@ -136,6 +137,38 @@ test("a repository's setup runs first, and deleting a thread clears its copy unl
   assert.deepEqual(trees(), [workspace.id]);
 });
 
+test("the issue comes with the first message of a conversation, and again only when it changed", { skip }, async (t) => {
+  const { core, start } = await withCore(t);
+  const given: (string | undefined)[] = [];
+  let fail = false;
+  const engine: Engine = { run: async ({ context, saveSession, gaveContext }) => {
+    given.push(context);
+    saveSession("s1");
+    if (fail) throw new Error("The engine didn't start.");
+    gaveContext();
+    return { summary: "Did it" };
+  } };
+  start({ engines: { scripted: engine } });
+  await core.online();
+  const issue: string = core.change({ op: "issue.create", issue: { title: "The sum is wrong", body: "It takes away." } }).made;
+  const thread = core.thread(core.project(), "Fix it", { issue });
+  const next = async (text: string) => {
+    core.change({ op: "thread.send", thread, text });
+    await core.ended(core.runs(thread).at(-1)!.id);
+  };
+  await core.ended(core.runs(thread)[0]!.id);
+  assert.match(given[0]!, /The sum is wrong\nIt takes away\./);
+  await next("Go on");
+  core.change({ op: "issue.update", issue, set: { body: "It takes away, and slowly." } });
+  fail = true;
+  await next("And now?");
+  fail = false;
+  await next("Try again");
+  await next("Anything else?");
+  assert.deepEqual(given.slice(1).map((context) => context?.includes("and slowly")), [undefined, true, true, undefined], "one that never reached the conversation is given again");
+  assert.ok(!core.log(thread).some((body) => body.type === "message" && /takes away/.test(body.text)), "it isn't shown as something anyone said");
+});
+
 test("the next message in a thread goes on in the same Codex conversation", { skip: skip || (!process.env.CODEX_DIR && "set CODEX_DIR to an unpacked Codex package") }, async (t) => {
   const { root, remote, core, start } = await withCore(t, "codex");
   const model = await new Model({ one: [{ cmd: "printf 'exports.sum = (a, b) => a + b;\\n' > sum.js" }, "Fixed", "Hello again"] }).listen();
@@ -143,7 +176,8 @@ test("the next message in a thread goes on in the same Codex conversation", { sk
   mkdirSync(join(root, "codex-home"));
   start({ engines: { codex: new Codex({ dir: process.env.CODEX_DIR!, home: join(root, "codex-home"), scratch: join(root, "scratch"), env, config: model.config(), model: "stand-in" }) } });
   await core.online();
-  const thread = core.thread(core.project(), "Fix it. script: one", { effort: "high" });
+  const issue: string = core.change({ op: "issue.create", issue: { title: "The sum is wrong" } }).made;
+  const thread = core.thread(core.project(), "Fix it. script: one", { effort: "high", issue });
   assert.equal((await core.ended(core.runs(thread)[0]!.id)).reason, "Fixed");
   core.change({ op: "thread.send", thread, text: "And now this" });
   const again = await core.ended(core.runs(thread)[1]!.id);
@@ -151,7 +185,8 @@ test("the next message in a thread goes on in the same Codex conversation", { sk
   assert.ok(again.ended_at - again.started_at < 15_000, "it doesn't wait for the first run's command server");
   const last = model.sent.slice(model.sent.lastIndexOf('{"model"'));
   assert.match(last, /And now this/);
-  assert.match(last, /Fix it\. script: one/);
+  assert.match(last, /The sum is wrong.*Fix it\. script: one/);
+  assert.equal(last.split("The sum is wrong").length, 2, "the issue is there once");
   assert.match(last, /"effort":"high"/);
   assert.match(git(remote, "show", `${core.get("thread", thread).workspace.branch}:sum.js`), /a \+ b/);
 });
@@ -159,12 +194,12 @@ test("the next message in a thread goes on in the same Codex conversation", { sk
 test("the core's messages are translated without the core", () => {
   const specs = new Map<string, RunSpec>();
   const wire = new CoreWire({ engine: "codex", spec: (runId) => specs.get(runId) });
-  const start = { command: "c1", run: "run_1", op: "start", thread: "thr_abcdef", title: "Fix: the Sum!", text: "Do it", access: "write", agent: { instructions: "Be kind" }, project: { repos: [{ repo: "owner/app", setup: "npm ci", checks: [{ name: "test", command: "npm test" }] }] } };
+  const start = { command: "c1", run: "run_1", op: "start", thread: "thr_abcdef", title: "Fix: the Sum!", text: "Do it", access: "write", context: "The issue", agent: { instructions: "Be kind" }, project: { repos: [{ repo: "owner/app", setup: "npm ci", checks: [{ name: "test", command: "npm test" }] }] } };
   const { down, up } = wire.down({ type: "runner.ready", acked: { run_0: 3 }, commands: [start, { ...start, command: "c2", project: undefined }, { command: "c3", run: "run_9", op: "stop" }] });
   const { commands, ...welcome } = down[0] as any;
   assert.deepEqual(welcome, { type: "welcome", protocol: 1, seen: { run_0: 3 } });
   assert.deepEqual(commands[0], { type: "command", key: "c1", method: "run.start", params: {
-    runId: "run_1", repo: "owner/app", engine: "codex", prompt: "Do it", access: "write", base: "main", branch: "remy/fix-the-sum-abcdef", instructions: "Be kind",
+    runId: "run_1", repo: "owner/app", engine: "codex", prompt: "Do it", context: "The issue", access: "write", base: "main", branch: "remy/fix-the-sum-abcdef", instructions: "Be kind",
     setup: "npm ci", checks: [{ name: "test", command: "npm test" }],
   } });
   assert.deepEqual(up, [{ type: "runner.accept", command: "c2", error: "This work has no repository." }]);

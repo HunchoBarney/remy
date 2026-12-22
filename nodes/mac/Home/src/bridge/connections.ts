@@ -57,7 +57,7 @@ export function accountRows(state: RemyState) {
     const matching = state.checks.filter(c => c.slug === app.slug && (!c.key || c.key === account.key))
     const issue = matching.find(c => c.status !== "ok")
     const channel = app.slug === "googlecalendar" ? "calendar" : "feed"
-    const check = issue ?? matching.find(c => c.channel === channel && c.key === account.key)
+    const check = issue ?? matching.find(c => c.channel === channel && (c.key === account.key || (!c.key && active(app).length === 1)))
     const stale = state.stale.apps !== undefined || state.stale[channel] !== undefined || state.connection !== "online" || state.paused
     const failed = state.errors["load-apps"] || state.errors[`load-${channel}`] || (feedSources.has(app.slug) && state.errors["load-feed"])
     const healthy = account.status === "connected" && !("removal" in account && account.removal) && !stale && !failed && !state.connectingApps[app.slug] && check?.status === "ok"

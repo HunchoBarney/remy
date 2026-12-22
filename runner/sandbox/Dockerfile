@@ -1,5 +1,23 @@
 # One image for a cloud sandbox and for his own computers (Linux, or Windows and macOS through Docker).
-# docker build -t remy-runner -f sandbox/Dockerfile --build-context codex=<unpacked Codex package> .
+# docker build -t remy-runner -f sandbox/Dockerfile .
+# With --build-context codex=<unpacked Codex package>, that is used instead of downloading it.
+ARG TARGETARCH
+# The releases Remy pins, as in vendor/t3code/apps/server/src/provider/CodexInstallation.ts. Only the one for this computer's processor is downloaded.
+FROM scratch AS release-amd64
+ADD --checksum=sha256:1d44b28bc4ac9937d7d3532264baa68a507ce364956a0d4ebb856f331cdee254 https://github.com/openai/codex/releases/download/rust-v0.166.0/codex-package-x86_64-unknown-linux-musl.tar.gz /codex.tar.gz
+
+FROM scratch AS release-arm64
+ADD --checksum=sha256:7821b77dda2e6283fb1f63f3165177a271da8833e857cf673c6ca1c9db3bfcc6 https://github.com/openai/codex/releases/download/rust-v0.166.0/codex-package-aarch64-unknown-linux-musl.tar.gz /codex.tar.gz
+
+FROM release-${TARGETARCH} AS release
+
+FROM --platform=$BUILDPLATFORM node:24.12.0-bookworm-slim AS download
+COPY --from=release /codex.tar.gz /
+RUN mkdir /codex && tar -xzf /codex.tar.gz -C /codex
+
+FROM scratch AS codex
+COPY --from=download /codex /
+
 FROM node:24.12.0-bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates python3 make g++ \
