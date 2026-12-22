@@ -4,14 +4,20 @@ import type { About, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Issue, R
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
 import * as from from "./from-core"
-import { emptyWork, type Answer, type Command, type Entry, type IssuePatch, type Work, type Workspace } from "./model"
+import { emptyWork, type Answer, type Command, type Entry, type Invite, type IssuePatch, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 export const CORE = "core.v1"
+const RUNNERS = "runners"
 type Reply = Extract<CoreOutbound, { type: "core" }>
 type Failure = Extract<CoreOutbound, { type: "error" }>
-type Sent = CoreInbound extends infer M ? M extends CoreInbound ? Omit<M, "id"> : never : never
-interface Waiting { message: CoreInbound; done: (reply: Reply) => void; fail: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+/** Adding and removing computers is asked beside the core, on the same connection (docs/core-protocol.md). */
+type RunnersInbound = { type: "runners.invite"; id: string } | { type: "runners.remove"; id: string; runner: string }
+type Invited = { type: "runners.invite"; id: string } & ({ code: string; command?: string } | { error: string })
+type Asked = CoreInbound | RunnersInbound
+type Sent<M = Asked> = M extends Asked ? Omit<M, "id"> : never
+type Answered<S> = S extends { type: "runners.invite" } ? Invited : Reply
+interface Waiting { message: Asked; done: (reply: never) => void; fail: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
 
 export class Refused extends Error {
   constructor(message: string, readonly code?: Failure["code"]) { super(message) }
@@ -25,6 +31,14 @@ const STOP_MS = 5_000
 /** Steps and words arrive many times a second; the screen follows ten. */
 const LIVE_MS = 100
 const MAX_LOGS = 8
+/** A code is good for ten minutes. Counted here, because this Mac's clock and the brain's can differ. */
+const CODE_MS = 10 * 60_000
+/** One with less time left than this is replaced. */
+const CODE_LEFT_MS = 60_000
+const inviteErrors: Record<string, string> = {
+  rate_limited: "Too many codes for now. Try again in an hour.",
+  too_many: "You have 20 computers, which is the most. Remove one first.",
+}
 /** A diff past this is one to read in his editor. */
 const MAX_PATCH = 2_000_000
 const uuid = () => crypto.randomUUID()
@@ -53,6 +67,12 @@ export class CoreSource implements WorkSource {
   private revision?: number
   /** Where the conversations that aren't here yet go on from. */
   private past?: { cursor?: string }
+  /** The last code, until a computer joins: it is used then, by `joined`. */
+  private code?: Invite
+  /** He was given a code that no computer is known to have used. It outlives `code` when the next one is refused. */
+  private unused = false
+  private joined?: string
+  private inviting?: Promise<void>
   /** What arrived while opening, kept so nothing falls between the answer and the first change after it. */
   private early: Extract<CoreOutbound, { type: "core.changed" }>[] = []
   private home: number
@@ -84,7 +104,7 @@ export class CoreSource implements WorkSource {
   read = (): Work => {
     if (this.made) return this.made
     const { copy, client: { state } } = this
-    if (!this.loaded && this.revision === undefined) return this.made = { ...emptyWork, offline: state.connection === "offline", loading: true }
+    if (!this.loaded && this.revision === undefined) return this.made = { ...emptyWork, adds: this.adds(), offline: state.connection === "offline", loading: true }
     const group = <T extends { thread: string }>(rows: T[]) => rows.reduce((map, row) => map.set(row.thread, [...(map.get(row.thread) ?? []), row]), new Map<string, T[]>())
     const runs = group(copy.all("run")), results = group(copy.all("result"))
     const agents = copy.all("agent").sort((a, b) => Number(b.kind === "remy") - Number(a.kind === "remy") || a.created_at - b.created_at)
@@ -100,9 +120,15 @@ export class CoreSource implements WorkSource {
       ],
       connections: from.connections(state.apps, agents),
       did: state.activity.map(from.did).sort((a, b) => b.at - a.at),
+      computers: from.computers(copy.all("runner")),
+      adds: this.adds(),
+      invite: this.code,
+      joined: this.joined,
       offline: state.connection !== "online",
     }
   }
+
+  private adds() { return this.client.state.features.includes(RUNNERS) ? this.loaded ? "now" as const : "soon" as const : undefined }
 
   /** All of it when it was read, and while a newer one is on its way to the screen. */
   private body(issue: Issue) {
@@ -166,6 +192,31 @@ export class CoreSource implements WorkSource {
     return { patch }
   }
 
+  invite = (another = false): Promise<void> => this.inviting ??= this.newCode(another).finally(() => { this.inviting = undefined })
+  private async newCode(another: boolean) {
+    const now = Date.now()
+    if (!another && this.code && this.code.until - now > CODE_LEFT_MS) return
+    // The brain ends the last one as it makes the next, also if its answer never gets here.
+    this.code = undefined
+    this.changed()
+    const reply = await this.ask({ type: "runners.invite" })
+    if ("error" in reply || !reply.command) throw new Refused(("error" in reply && inviteErrors[reply.error]) || "Couldn’t make a code. Try again.")
+    this.code = { code: reply.code, command: reply.command, until: now + CODE_MS }
+    this.unused = true
+    this.changed()
+  }
+
+  /** `had` says which computers were here before `changes`. One more, or one that came and went, used the code, or the one before it if the next is on its way or was refused. */
+  private spend(changes: Reply["changes"] = [], had: (id: string) => boolean) {
+    for (const change of changes) if ((this.unused || this.inviting) && change.kind === "runner") {
+      const id = "gone" in change ? change.gone : change.object.id
+      if (had(id) || !from.isAdded(id)) continue
+      this.code = undefined
+      this.unused = false
+      if (!("gone" in change)) this.joined = id
+    }
+  }
+
   run = async (command: Command): Promise<Answer> => {
     const { copy } = this
     switch (command.type) {
@@ -197,6 +248,7 @@ export class CoreSource implements WorkSource {
         await this.change({ op: "agent.update", agent: command.agent, set: {
           ...("name" in patch && { name: patch.name }), ...("instructions" in patch && { instructions: patch.instructions }), ...("face" in patch && { avatar: patch.face }),
           ...("schedule" in patch && { schedule: patch.schedule ?? null }), ...("project" in patch && { project: patch.project ?? null }), ...("paused" in patch && { paused: patch.paused || null }),
+          ...("asks" in patch && { ask_always: patch.asks === "always" || null, ask_first: patch.asks === "scheduled" || null }), ...("read_only" in patch && { read_only: patch.read_only || null }), ...("sees" in patch && { glance: patch.sees === "titles" || null }),
         } })
         return {}
       }
@@ -215,6 +267,7 @@ export class CoreSource implements WorkSource {
         await allow().catch((error) => { if (error instanceof Refused && error.code === "conflict" && access() === before) return allow(); throw error })
         return {}
       }
+      case "computer.remove": await this.ask({ type: "runners.remove", runner: command.computer }); return {}
       case "did.undo":
         if (!(await this.client.undo(command.did, this.client.state.activity.find((a) => a.id === command.did)?.run))) throw new Refused(this.client.state.errors["undo-" + command.did] ?? "Couldn’t undo that.")
         return {}
@@ -285,6 +338,8 @@ export class CoreSource implements WorkSource {
       this.lives.clear()
       this.bodies.clear()
       this.shown.clear()
+      this.code = this.joined = undefined
+      this.unused = false
       this.revision = this.past = undefined
       this.ready = this.loaded = false
     }
@@ -297,6 +352,7 @@ export class CoreSource implements WorkSource {
         this.loaded = false
         this.lives.clear()
         clearTimeout(this.timers.get("retry"))
+        this.drop(({ message }) => message.type === "runners.remove", UNSURE)
         this.drop(({ message }) => message.type !== "core.change", OFFLINE)
       }
     }
@@ -307,6 +363,7 @@ export class CoreSource implements WorkSource {
   private async begin() {
     const turn = ++this.starting
     this.early = []
+    const had = new Set(this.copy.all("runner").map(({ id }) => id))
     try {
       let reply = this.revision === undefined ? undefined : await this.get({ op: "sync", revision: this.revision })
       const fresh = !reply || reply.reset
@@ -316,6 +373,9 @@ export class CoreSource implements WorkSource {
       }
       if (turn !== this.starting) return
       if (fresh) this.past = reply.more ? {} : undefined
+      this.spend(reply.changes, (id) => had.has(id))
+      // After this long nothing says whether a computer came and went.
+      if (fresh) this.code = undefined
       this.copy.apply(reply.changes)
       this.revision = reply.revision
       this.loaded = true
@@ -378,6 +438,7 @@ export class CoreSource implements WorkSource {
   }
 
   private take({ changes = [], events = [] }: Pick<Reply, "changes" | "events">) {
+    this.spend(changes, (id) => this.copy.has("runner", id))
     this.copy.apply(changes)
     for (const change of changes) if (change.kind === "run" && ("gone" in change || !from.active(change.object as Run))) this.lives.delete("gone" in change ? change.gone : change.object.id)
     for (const change of changes) if (change.kind === "issue" && "object" in change) {
@@ -396,7 +457,7 @@ export class CoreSource implements WorkSource {
       this.offered = raw.type === "features" && raw.types.includes(CORE)
       return this.follow()
     }
-    const message = raw as unknown as CoreOutbound
+    const message = raw as unknown as CoreOutbound | Invited | { type: "ok"; id: string }
     switch (message.type) {
       case "core.changed":
         if (!this.loaded) return void this.early.push(message)
@@ -409,12 +470,14 @@ export class CoreSource implements WorkSource {
         return
       }
       case "core":
+      case "runners.invite":
+      case "ok":
       case "error": {
         const waiting = this.waiting.get(message.id)
         if (!waiting) return
         this.waiting.delete(message.id)
         clearTimeout(waiting.timer)
-        if (message.type === "core") return waiting.done(message)
+        if (message.type !== "error") return waiting.done(message as never)
         if (message.current) this.take({ changes: [message.current] })
         waiting.fail(new Refused(message.error || "That didn’t go through. Try again.", message.code))
       }
@@ -428,16 +491,16 @@ export class CoreSource implements WorkSource {
     this.take(reply)
     return reply
   }
-  private ask(sent: Sent) {
+  private ask<S extends Sent>(sent: S) {
     if (!this.ready) return Promise.reject(new Refused(OFFLINE))
-    return new Promise<Reply>((done, fail) => {
-      const message = { ...sent, id: "core-" + uuid() } as CoreInbound
+    return new Promise<Answered<S>>((done, fail) => {
+      const message = { ...sent, id: "core-" + uuid() } as unknown as Asked
       const timer = setTimeout(() => { this.waiting.delete(message.id); fail(new Refused(UNSURE)) }, ANSWER_MS)
       this.waiting.set(message.id, { message, done, fail, timer })
       this.post(message)
     })
   }
-  private post(message: CoreInbound) { this.bridge.send(message as unknown as Outbound) }
+  private post(message: Asked) { this.bridge.send(message as unknown as Outbound) }
   private drop(which: (waiting: Waiting) => boolean, why: string) {
     for (const [id, waiting] of this.waiting) if (which(waiting)) {
       this.waiting.delete(id)
