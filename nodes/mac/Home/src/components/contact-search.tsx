@@ -1,7 +1,8 @@
-import { useMemo, useSyncExternalStore, type ReactNode } from "react"
+import { useEffect, useMemo, useSyncExternalStore, type ReactNode } from "react"
 import { UserRound } from "lucide-react"
 import { CommandItem, CommandShortcut } from "@/components/ui/command"
 import { PaletteGroup } from "@/components/palette-group"
+import { mailFinder } from "@/lib/contact-mail"
 import { findContacts } from "@/lib/contacts"
 import { useClient, useRemyState } from "@/state"
 
@@ -13,8 +14,26 @@ export function useDirectory() {
   return { ...data, people: all, events, contacts }
 }
 
+const sources = () => import("@/bridge/contact-sources")
+
+/** Reads what People is made of, so it's all there wherever people are looked for first. */
+export function useContactReads(wanted: boolean) {
+  const client = useClient()
+  const { contacts } = client
+  const { apps, connection, settings, features } = useRemyState()
+  const macAllowed = settings?.contacts
+  useEffect(() => { if (wanted) contacts.openMac(macAllowed) }, [contacts, macAllowed, wanted])
+  const meetings = wanted && connection === "online" && apps.some(app => (app.slug === "googlecalendar" || app.slug === "outlook") && app.status === "connected")
+  useEffect(() => { if (meetings) void sources().then(m => m.sourcesOf(contacts).loadMeetings()) }, [contacts, meetings])
+  useEffect(() => {
+    const find = wanted && mailFinder(client)
+    if (find) void sources().then(m => m.sourcesOf(contacts).loadSent(find))
+  }, [client, contacts, wanted, connection, apps, features])
+}
+
 export function ContactSearch({ query, heading = "Contacts", openContacts, fallback }: { query: string; heading?: string; openContacts?: (id: string) => void; fallback?: ReactNode }) {
   const { people } = useDirectory()
+  useContactReads(query.trim() !== "")
   const matches = useMemo(() => query.trim() ? findContacts(people, query) : [], [people, query])
   if (!query.trim()) return null
   if (!openContacts || !matches.length) return fallback ?? null
