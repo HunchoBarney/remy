@@ -1,7 +1,7 @@
 // Loaded before each test file by node-tests.mjs. It stands in front of node:test's `test` to run one part of a file's
 // tests, mark quarantined ones, and stop a file whose tests are done but which won't exit.
 import { createHash } from "node:crypto"
-import { writeFileSync } from "node:fs"
+import { writeFileSync, writeSync } from "node:fs"
 import * as real from "node:test"
 import { registerHooks } from "node:module"
 
@@ -24,17 +24,32 @@ for (const [start, stop] of [["setTimeout", "clearTimeout"], ["setInterval", "cl
   globalThis[stop] = (timer) => { timers.delete(timer); clear(timer) }
 }
 
+/**
+ * Node forgets to abort a request that nothing holds any more, so a stand-in that only waits for the abort waits for ever,
+ * now and then. Here a request lives as long as the signal that can abort it.
+ */
+const requests = new WeakMap()
+globalThis.Request = class Request extends globalThis.Request {
+  constructor(input, init) {
+    super(input, init)
+    if (init?.signal) requests.set(init.signal, [...requests.get(init.signal) ?? [], this])
+  }
+}
+
+/** Tests replace console.error, so this writes past it. */
+const say = (text) => writeSync(2, text + "\n")
+
 /** Starts the wait again each time a test ends. Unreferenced, so it only fires if something else keeps the process open. */
 const watch = () => {
   realClearTimeout(idle)
   if (open.size) {
     idle = realSetTimeout(() => {
-      console.error(`\nNo test finished for ${stuckMs / 1000} s. Still running: ${[...open].join(", ")}`)
+      say(`\nNo test finished for ${stuckMs / 1000} s. Still running: ${[...open].join(", ")}`)
       process.exit(97)
     }, stuckMs).unref()
   } else idle = realSetTimeout(() => {
     const held = [...timers].filter(([timer]) => timer.hasRef?.() && !timer._destroyed).map(([, from]) => from.stack.replace(/^Error: /, ""))
-    console.error(`\nEvery test finished, but this file did not exit within ${idleMs / 1000} s. Something is still open: ${process.getActiveResourcesInfo().join(", ")}.\n${held.join("\n")}`)
+    say(`\nEvery test finished, but this file did not exit within ${idleMs / 1000} s. Something is still open: ${process.getActiveResourcesInfo().join(", ")}.\n${held.join("\n")}`)
     process.exit(97)
   }, idleMs).unref()
 }
@@ -63,6 +78,6 @@ registerHooks({ resolve: (specifier, context, next) => specifier === "node:test"
 // A file that calls process.exit() skips whatever tests it had left, so that isn't a pass.
 process.on("beforeExit", () => { finished = true })
 process.on("exit", (code) => {
-  if (!finished && code === 0) { console.error("\nThe file called process.exit() before it was done."); process.exitCode = 98 }
+  if (!finished && code === 0) { say("\nThe file called process.exit() before it was done."); process.exitCode = 98 }
   writeFileSync(count, JSON.stringify({ names, identities, mine }))
 })

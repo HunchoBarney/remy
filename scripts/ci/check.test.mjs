@@ -182,6 +182,24 @@ test("a test that never ends fails and is named", async () => {
   const { ok, text } = await run({ "pending.test.mjs": "test('never', () => new Promise(() => { setInterval(() => {}, 100) }))" })
   assert.equal(ok, false)
   assert.match(text, /No test finished for 1 s. Still running: never/)
+  const quiet = await run({ "quiet.test.mjs": "test('never', (t) => { t.mock.method(console, 'error', () => {}); return new Promise(() => { setInterval(() => {}, 100) }) })" })
+  assert.match(quiet.text, /Still running: never/)
+})
+
+test("an abort reaches a request that only waits for it, even after garbage collection", async () => {
+  const code = `import { setFlagsFromString } from "node:v8"
+import { runInNewContext } from "node:vm"
+setFlagsFromString("--expose-gc")
+const gc = runInNewContext("gc")
+test("aborted", async () => {
+  const stop = new AbortController()
+  const wait = (request) => new Promise((_, reject) => request.signal.addEventListener("abort", () => reject(new Error("stopped"))))
+  const waiting = wait(new Request("https://example.test", { signal: stop.signal }))
+  for (let i = 0; i < 5; i++) { await new Promise((done) => setTimeout(done, 5)); gc() }
+  stop.abort()
+  await assert.rejects(waiting, /stopped/)
+})`
+  assert.equal((await run({ "abort.test.mjs": code })).ok, true)
 })
 
 test("a failure that goes away on a second run still fails, and is called flaky", async () => {
