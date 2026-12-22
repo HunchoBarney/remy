@@ -86,3 +86,6 @@ export function decentHour(number: string, at: number, timeZone: string): boolea
     return minute >= CALL_FROM && minute < CALL_UNTIL;
   });
 }
+
+/** The words of a name, to tell whether two name the same place. */
+export const wordsOf = (text: string): string[] => text.toLowerCase().replace(/['’]s\b/g, "").replace(/['’]/g, "").match(/[\p{L}\p{N}]+/gu) ?? [];

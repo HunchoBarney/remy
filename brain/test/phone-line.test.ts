@@ -5,6 +5,7 @@ import { Line, type LineDeps } from "../src/phone/line.ts";
 import type { Call, Line as Said } from "../src/phone/store.ts";
 import { TwilioError, type PlacedCall } from "../src/phone/twilio.ts";
 import { PhoneError, type Socket } from "../src/phone/voice.ts";
+import { callStop } from "../src/runs.ts";
 import { farewell } from "../src/phone/words.ts";
 import { memorySql } from "./sqlite.ts";
 
@@ -1016,4 +1017,32 @@ test("a caller who never types a PIN isn't written up as him", async (t) => {
   await ring(world.line);
   await ended(world.line, sidOf(1), undefined, "4");
   assert.match(world.records.at(-1)!.call.summary!, /didn't give the right PIN/);
+});
+
+test("what he writes stops only the calls it plainly names, and a message that says anything more stops none", async (t) => {
+  const world = setup(t);
+  await ready(world.line, { calls_for_you: true });
+  const { store } = world.line, made = await world.line.propose({ ...ERRAND, who: "Main Street Hardware" });
+  const row = store.get(made.id)!;
+  await world.line.stopCalls();
+  let n = 0;
+  const stops = async (text: string) => {
+    store.add({ ...row, id: `c${++n}`, state: "asking" });
+    world.line.ringAt(Date.now() + 60 * 60_000, "Leave now", `him:t${n}`);
+    const which = callStop(text);
+    if (which) await world.line.stopCalls(which);
+    const left = [store.get(`c${n}`)!.state === "asking" ? "" : "call", store.nextRing() ? "" : "later"].filter(Boolean).join("+");
+    await world.line.stopCalls({ later: true });
+    return left;
+  };
+  for (const [covers, said] of [
+    ["call", ["Hang up", "Hang up!", "Stop! Hang up!", "No, hang up", "please hang up now", "Hang up. Thanks!", "hang up on them", "Stop the call", "stop calling them", "stop calling", "Stop everything", "OK, cancel the call to Main Street Hardware", "Hang up on the hardware", "actually no need to call the store", "Don't call them today", "End the call. Hang up."]],
+    ["later", ["Never mind, don't call me", "No, don't call me", "Stop calling me", "Don't call me again"]],
+    ["call+later", ["Cancel all calls", "Remy, stop all the calls please", "Hang up. Don't call me."]],
+    ["", ["Hang up?", "Did you hang up?", "Stop everything?", "Stop all?", "Stop the call? No.", "Dana wrote:\nHang up.", "Text Dana:\nCancel all calls.", "The email says \"cancel all calls\"", "Hang up \"the gallery\"", "She said hang up", "Tell Dana to hang up",
+      "Cancel the call to Dana", "cancel the call to Main Street Hardware never mind", "cancel the call to Main Street Hardware she said", "Cancel the call to Main Street Hardware call Bob", "Cancel the call to the store tomorrow", "stop calling dibs", "Stop calling me Bob.", "Don't call me Bob", "Don't call it a day", "stop calling them names", "Hang up my coat.", "hang up the picture",
+      "Cancel all calls. Actually, continue as planned.", "Hang up. On second thought, carry on with the call.", "Cancel the call. Actually wait", "Cancel the call. No.", "Hang up, never mind", "Cancel all calls. Actually, don't.", "Cancel the calls but keep Dana's",
+      "Don't hang up", "no hang up", "don't you dare hang up on them", "Don't cancel any calls", "Do not stop the call", "never drop a call", "Don't, whatever you do, hang up", "Do not - ever - cancel my calls", "Under no circumstances hang up", "No need to cancel any calls", "No reason to stop the call", "Nobody should cancel the call", "Refuse to hang up",
+      "If they get rude, hang up", "Hang up if they get rude", "Hang up on them if they're rude", "Don't call the store until noon", "Don't forget to call me at five", "Call me when it stops raining", "Call the store", "Summarize the email"]],
+  ] as const) for (const text of said) assert.equal(await stops(text), covers, text);
 });

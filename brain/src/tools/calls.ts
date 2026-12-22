@@ -1,6 +1,6 @@
 import { tool, type Tool } from "@openai/agents";
 import type { Turn } from "../agent.ts";
-import { shown } from "../phone/numbers.ts";
+import { shown, wordsOf } from "../phone/numbers.ts";
 import type { Errand } from "../phone/line.ts";
 import type { Call, Stopped } from "../phone/store.ts";
 
@@ -10,8 +10,8 @@ export interface Calls {
   callHim(brief: string, at?: number): Promise<{ refused?: string }>;
   /** Stops the call this request placed. */
   stop(): Promise<void>;
-  /** Stops every call for him and the one ringing him, and drops those to him that were set for later. Only there when he asked for that. */
-  stopAll?(): Promise<Stopped[]>;
+  /** Stops the calls the last thing he wrote tells Remy to stop. Only there when that is all it says. */
+  stopAsked?(): Promise<Stopped[]>;
 }
 
 export const CALLS_GUIDE = "Phone calls: call_for_him has Remy phone a business or a person for him. Find the number yourself with web_search (the business's own site or listing, for the branch near him) and check it's open now, and ask him only when you can't tell which place he means. "
@@ -30,7 +30,6 @@ const LATER = /^(?:(?!(?:and|to|about|for|ask|see)\b)\S+\s+){1,5}?(?:tomorrow|to
 const TARGET_END = /[.!?;:,]|\band\s+(?:ask|see|find|check|tell|book|get|order|make|reserve|say|have|let|request|confirm|cancel|change|move|report)\b|\b(?:to|about|for|ask|see|if|whether|then|so|because|please|now)\b/i;
 /** Words that point at a place without saying which. */
 const PLAIN = new Set("this that these those the them him her it a an any my our your one near nearest closest here there by around me up on in at of from place places store shop restaurant business company office number again back street st avenue ave road rd inc llc and".split(" "));
-const wordsOf = (text: string): string[] => text.toLowerCase().replace(/['’]s\b/g, "").replace(/['’]/g, "").match(/[\p{L}\p{N}]+/gu) ?? [];
 
 /** What he wrote himself, without links and quotes. */
 const own = (request: string) => request.replace(/https?:\/\/\S+/g, " ").replace(/"[^"]*"|“[^”]*”/g, " ");
@@ -123,13 +122,13 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
         return at ? "Set. Remy will call him then." : "Calling him now.";
       },
     })] : []),
-    ...(calls.stopAll ? [tool({
+    ...(calls.stopAsked ? [tool({
       name: "stop_calls",
-      description: "Hang up or drop every phone call Remy is making for him, and the calls to him set for later. Only when he says not to call any more.",
+      description: "Hang up or drop the phone calls he just told Remy to stop.",
       parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
       strict: true,
       execute: async () => {
-        const stopped = await calls.stopAll!();
+        const stopped = await calls.stopAsked!();
         const list = (unsure: boolean) => stopped.filter((one) => (one.unsure === true) === unsure).map(({ who, at }) => (at ? `the call to him at ${new Date(at).toISOString()}` : `the call to ${who === "you" ? "him" : who}`)).join(", ");
         return [list(false) && `Stopped: ${list(false)}.`, list(true) && `Not confirmed yet: ${list(true)}. It may go on for up to a minute while Remy keeps trying, so tell him he can hang up himself.`].filter(Boolean).join(" ") || "There was no call to stop.";
       },

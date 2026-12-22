@@ -90,6 +90,8 @@ export interface Inner {
   untold?: boolean;
 }
 export type Row = Call & { inner: Inner };
+/** Which phone calls to stop: those for him, only the one with `who`, or with `later` also those to him that ring or are set for later; `mine`, only those to him. */
+export interface CallStop { who?: string; later?: boolean; mine?: boolean }
 /** A call that was stopped. `at`: one to him that was set for then. `unsure`: the phone company hasn't confirmed it yet, and is told again. */
 export interface Stopped { who: string; dialed: boolean; at?: number; unsure?: true }
 
