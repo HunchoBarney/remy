@@ -5941,6 +5941,15 @@ test("calendar.find is neither offered nor answered while CORE is off", async (t
   assert.equal(provider.calls.length, reads);
 });
 
+test("calendar.find says it couldn't search when there is no app connection to search with", async () => {
+  const { say, sent, ws } = home({ CORE: "on" });
+  ws.serializeAttachment({ home: "owner", node: "calendar-mac", conn: "calendar-mac" });
+  await say({ type: "hello", device: "mac", tools: [], time_zone: "UTC", capabilities: ["core.v1"] });
+  await say({ type: "calendar.find", id: "none", query: "fixture" });
+  const found = sent.find((frame) => frame.id === "none");
+  assert.deepEqual([found.type, found.events, found.failed], ["calendar.found", [], true]);
+});
+
 test("a non-default Calendar is read-only and its ids and cache cannot write through the default route", async () => {
   const now = Date.now();
   const provider = homeReadProvider((tool, args, account) => {

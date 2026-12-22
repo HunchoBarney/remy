@@ -6096,7 +6096,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   /** Searches every connected Google Calendar account, the selected one first, and drops what an account that left meanwhile returned. */
   private async findEvents(home: string | undefined, query: string, timeZone: string, superseded: AbortSignal) {
     const client = await this.apps(home);
-    if (!client) return { events: [], failed: false };
+    if (!client) return { events: [], failed: true };
     const connected = async (signal: AbortSignal) => (await client.activeAccounts(signal)).filter(({ app }) => app === "googlecalendar");
     const deadline = AbortSignal.any([superseded, AbortSignal.timeout(CALENDAR_SEARCH_MS)]);
     const accounts = await connected(deadline);

@@ -295,6 +295,11 @@ export class PlanCache {
     return value;
   }
 
+  /** Forgets one read, so the next asks again. */
+  forget(name: string): void {
+    this.sql.exec("DELETE FROM plan_cache WHERE key = ?", this.own(name));
+  }
+
   /** The cached keys and values whose keys start with `prefix`. */
   entries<T>(name: string): [string, T][] {
     const prefix = this.own(name);
@@ -457,15 +462,22 @@ async function searchableCalendars(run: Execute): Promise<{ rows: Listed[]; inco
   const rows: Record<string, any>[] = [];
   let page_token: string | undefined;
   let read = 0;
-  do {
-    const data = await run("GOOGLECALENDAR_LIST_CALENDARS", { max_results: SEARCH_CALENDAR_PAGE_SIZE, show_hidden: true, ...(page_token ? { page_token } : {}) }) as any;
-    const items = data?.items ?? data?.calendars ?? data?.response_data?.items;
-    if (!Array.isArray(items)) throw new Error("Google Calendar didn't return a calendar list.");
-    rows.push(...list(items).filter((calendar) => typeof calendar.id === "string" && calendar.id.trim()));
-    page_token = text(data?.next_page_token ?? data?.nextPageToken ?? data?.response_data?.nextPageToken, 2000);
-  } while (page_token && ++read < SEARCH_PAGES);
+  let cut = false;
+  try {
+    do {
+      const data = await run("GOOGLECALENDAR_LIST_CALENDARS", { max_results: SEARCH_CALENDAR_PAGE_SIZE, show_hidden: true, ...(page_token ? { page_token } : {}) }) as any;
+      const items = data?.items ?? data?.calendars ?? data?.response_data?.items;
+      if (!Array.isArray(items)) throw new Error("Google Calendar didn't return a calendar list.");
+      rows.push(...list(items).filter((calendar) => typeof calendar.id === "string" && calendar.id.trim()));
+      page_token = text(data?.next_page_token ?? data?.nextPageToken ?? data?.response_data?.nextPageToken, 2000);
+    } while (page_token && ++read < SEARCH_PAGES);
+  } catch (error) {
+    // The calendars already listed are still searched.
+    if (!rows.length) throw error;
+    cut = true;
+  }
   const calendars = googleCalendars(rows).filter((_, n) => rows[n].accessRole !== "freeBusyReader");
-  return { rows: calendars, incomplete: Boolean(page_token) };
+  return { rows: calendars, incomplete: cut || Boolean(page_token) };
 }
 
 /** Lower case without accents, so "jose" finds "José". */
@@ -733,8 +745,12 @@ export class Calendar {
     const sides = [[{ timeMin: today, timeMax: ahead }, { timeMin: ahead, timeMax: far }], [{ timeMin: behind, timeMax: today }, { timeMax: behind }]];
     await Promise.all(accounts.map(async (route, account) => {
       try {
-        const listed = await this.cache.read(`${calendarKey("googlecalendar", route)}:calendars:search`, () => searchableCalendars(route.run));
-        if (listed.incomplete) failed = true;
+        const key = `${calendarKey("googlecalendar", route)}:calendars:search`;
+        const listed = await this.cache.read(key, () => searchableCalendars(route.run));
+        if (listed.incomplete) {
+          failed = true;
+          this.cache.forget(key);
+        }
         const calendars = [...listed.rows].sort((a, b) => Number(b.default === true) - Number(a.default === true));
         const connection_key = await connectionKey("googlecalendar", route.account.id);
         const search = async (calendar: (typeof calendars)[number], rank: number) => {
@@ -778,9 +794,14 @@ export class Calendar {
             }
           }));
         };
-        for (let at = 0; at < calendars.length; at += SEARCH_CALENDARS_AT_ONCE) {
-          await Promise.all(calendars.slice(at, at + SEARCH_CALENDARS_AT_ONCE).map((calendar, n) => search(calendar, account * 1_000_000 + at + n)));
-        }
+        // Each takes the next calendar as it finishes one, so a slow calendar holds up only its own.
+        let next = 0;
+        await Promise.all(Array.from({ length: SEARCH_CALENDARS_AT_ONCE }, async () => {
+          while (next < calendars.length) {
+            const n = next++;
+            await search(calendars[n], account * 1_000_000 + n);
+          }
+        }));
       } catch (error) {
         fail(error);
       }
