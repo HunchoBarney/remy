@@ -49,8 +49,8 @@ export interface MailHost {
   push(items: MailOut[], ended?: MailOut): void;
   /** Wake the brain by \`due\`, even if it sleeps before then. */
   wake(due: number): void;
-  /** A reply of his to this conversation is now in Sent. */
-  answered?(account: string, thread: string): Promise<void>;
+  /** A reply of his is now in Sent. */
+  replied?(): void;
   timeZone?(): Promise<string | undefined>;
   /** What the judge has said of a mailbox's messages, by Gmail's id. */
   judged?(account: string): Promise<(message: string) => Judged | undefined>;
@@ -108,7 +108,7 @@ export class MailDesk {
       deliver: (mail) => this.deliver(mail),
       sent: async (mail, since) => sentCopy(this.reader(await this.route(mail.account)), mail, since),
       gone: async (mail) => {
-        await this.answered(mail);
+        if (mail.thread && !mail.forward) this.host.replied?.();
         await this.dropDraft(mail);
       },
       unclear: unknownOutcome,
@@ -204,11 +204,6 @@ export class MailDesk {
 
   private async deliver(mail: MailCompose): Promise<string | undefined> {
     return deliver(this.writer(await this.route(mail.account)), mail, await this.host.timeZone?.()).finally(() => this.sent.delete(mail.account));
-  }
-
-  private async answered(mail: MailCompose): Promise<void> {
-    if (!mail.thread || mail.forward) return;
-    await this.route(mail.account).then(({ id }) => this.host.answered?.(id, mail.thread!)).catch((error) => this.failed("mail.send", error));
   }
 
   /** The Gmail draft a message was saved as, once the message itself is in Sent. */

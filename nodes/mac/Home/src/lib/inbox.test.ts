@@ -9,7 +9,8 @@ const state = (feed: FeedItem[], suggestions: Suggestion[]) => ({ feed, suggesti
 
 describe("what waits on Home", () => {
   it("shows an invite once, not again as an offer to answer it", () => {
-    const { suggestions, count } = inboxItems(state([invite("event-1")], [offer("event-1"), offer("event-2")]))
+    const soon: Suggestion = { ...offer("event-1"), id: "calendar.rsvp:event-1", rule: { id: "calendar.rsvp", label: "Unanswered invites" } }
+    const { suggestions, count } = inboxItems(state([invite("event-1")], [offer("event-1"), soon, offer("event-2")]))
     expect(suggestions.map(({ id }) => id)).toEqual(["calendar.connect:event-2"])
     expect(count).toBe(2)
   })

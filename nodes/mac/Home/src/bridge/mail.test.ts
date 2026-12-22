@@ -177,6 +177,28 @@ describe("what Home has heard since a list was read", () => {
     expect(waiting()).toEqual(["a", "b", "c"])
   })
 
+  it("still knows an email is answered once a newer one takes its place in Home's rows", async () => {
+    const t = await listed([row("a", 1, { sort: asks })])
+    t.sync({ mail: [told("a", { answered: true })] })
+    t.sync({ mail: [told("a", { id: "gmail:box:a-2", reply_expected: false })] })
+    expect(t.desk.waiting().filter(unanswered)).toEqual([])
+  })
+
+  it("lists an email again when his reply to it doesn't send", async () => {
+    const t = setup(["work"])
+    t.desk.open({ label: "INBOX" }, "work", "reply")
+    t.page(t.last("mail.list").id, "work", [row("a", 1, { sort: asks })], 0)
+    await flush()
+    void t.desk.sendMail({ key: "reply-1", account: "work", to: ["ana@example.com"], subject: "Re: Subject a", text: "Yes", thread: "a" })
+    const out = (state: MailOut["state"]): MailOut => ({ key: "reply-1", account: "work", state, to: ["ana@example.com"], subject: "Re: Subject a", at: NOW, thread: "a" })
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out("sending")] })
+    await flush()
+    t.sync({ mail: [told("a")] })
+    expect(t.ids()).toEqual([])
+    t.say({ type: "mail.outbox", items: [out("failed")] })
+    expect(t.ids()).toEqual(["a"])
+  })
+
   it("doesn't count mail Home has judged to want nothing, or speak for a newer message", async () => {
     const t = await listed([row("a", 1, { sort: asks }), row("b", 2, { sort: asks, messages: ["b-1", "b-2"] })])
     t.sync({ mail: [told("a", { reply_expected: false }), told("b", { answered: true })] })

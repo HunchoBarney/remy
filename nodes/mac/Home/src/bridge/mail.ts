@@ -235,7 +235,8 @@ export class MailDesk {
     }
     if (home.mail !== undefined && home.mail !== this.homeMail) {
       this.homeMail = home.mail
-      this.homeSays = verdicts(home.mail ?? [])
+      /** A newer email takes its conversation's place in Home's rows, so what was said of the older one is kept. */
+      this.homeSays = new Map([...this.homeSays, ...verdicts(home.mail ?? [])])
       if (on) this.show()
     }
   }
@@ -1123,6 +1124,7 @@ export class MailDesk {
       if (item.state === "sent" && was?.state !== "sent" && item.thread && this.threads.has(mailKey({ account: item.account, id: item.thread }))) void this.thread(item.account, item.thread, true)
     }
     this.set({ outbox: [...this.local.values(), ...mine].sort((a, b) => b.at - a.at) })
+    this.show()
   }
 
   private told = new Set<string>()
@@ -1145,6 +1147,7 @@ export class MailDesk {
     this.tell(this.state.outbox.find((one) => one.key === out.key), out)
     this.local.set(out.key, out)
     this.set({ outbox: [out, ...this.state.outbox.filter((one) => one.key !== out.key)] })
+    this.show()
   }
 
   async loadOutbox() {

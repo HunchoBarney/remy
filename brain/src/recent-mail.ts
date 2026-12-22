@@ -285,11 +285,6 @@ export class RecentMails {
   /** When the kept list of a mailbox was last read whole. */
   good(source: MailSource): number | undefined { return this.saved(cacheKey(source))?.value.good_at; }
 
-  /** The ids of the kept rows in one Gmail conversation. */
-  inThread(key: string, thread: string): string[] {
-    return this.saved("gmail:" + key + VERSION)?.value.rows.flatMap((row) => row.ref?.thread === thread ? [row.id] : []) ?? [];
-  }
-
   /** Has the next read of a mailbox start over, once any read running now is done. */
   async moved(source: MailSource): Promise<void> {
     const key = cacheKey(source);

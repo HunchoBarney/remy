@@ -1946,7 +1946,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (!this.wiped) for (const socket of this.ctx.getWebSockets()) if (attached(socket).home === home) this.pushToSocket(socket, frame);
         },
         wake: () => { this.ctx.waitUntil(this.schedule()); },
-        answered: (account, thread) => this.answeredInMail(home, account, thread),
+        replied: () => { if (!this.wiped) this.mailChanged(home); },
         timeZone: () => this.ctx.storage.get<string>("timeZone"),
         judged: async (account) => {
           const mailbox = `gmail:${await sha256(account)}:`;
@@ -4586,7 +4586,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (!result.ok && !result.unsure && !signal?.aborted) this.did(rows.mailed({ ...mail, key, account, to, subject, at: Date.now(), state: "failed" }), { ...by, gone: this.gone() });
           this.agentActivity({ id: `mail:${key}`, at: Date.now(), app: "gmail", undoable: false, afterYes: true,
             text: `${result.ok ? "Sent" : result.unsure ? "Not confirmed" : "Not sent"}: email to ${to.join(", ")}${subject ? `, "${subject}"` : ""}` }, { agent: job.agent.id, thread: job.run.thread });
-          if (result.ok) this.ctx.waitUntil(this.lookForMail(home, true).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
+          if (result.ok && !mail.thread) this.ctx.waitUntil(this.lookForMail(home, true).catch((error) => console.warn(JSON.stringify({ event: "mail_news_failed", ...feedFailure(error) }))));
           return result;
         }
         const apps = await appsFor(job);
@@ -4614,7 +4614,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** What an agent changed in his mail or calendar is read again, as after a yes in Chat, so what no longer waits for him leaves. */
   private async agentChanged(home: string | undefined, timeZone: string, action: AppAction): Promise<void> {
-    if (appRead(action.tool, action.arguments)) return;
+    if (this.wiped || appRead(action.tool, action.arguments)) return;
     const app = action.tool === REMY_BULK ? String(action.arguments.app ?? "") : action.tool.split("_")[0].toLowerCase();
     if (app === "gmail") return this.mailChanged(home);
     if (app !== "googlecalendar") return;
@@ -7091,13 +7091,6 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (asked) this.retireQuestion(asked, this.pendingConfirm!);
     for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home && attached(ws).fed) this.pushToSocket(ws, JSON.stringify({ type: "feed", accepted: id }));
     return this.feedChanged(home);
-  }
-
-  /** He replied from Mail: what Home lists of that conversation leaves, as after a reply from Home, with no Gmail read. */
-  private async answeredInMail(home: string, account: string, thread: string): Promise<void> {
-    const key = await sha256(account);
-    for (const id of new Set([...this.recentMail.inThread(key, thread), ...this.feed.inThread(key, thread)])) this.feed.hide(id);
-    void this.feedChanged(home);
   }
 
   /** An item left or changed outside a feed read, so the windows showing it are told. */

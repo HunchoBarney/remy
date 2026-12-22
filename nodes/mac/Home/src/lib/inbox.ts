@@ -16,7 +16,7 @@ export const theirs = (item: FeedItem) => item.kind === "waiting"
 
 export function inboxItems(state: RemyState) {
   /** An offer to answer an invite says nothing the invite itself doesn't. */
-  const invites = new Set(state.feed.map(({ id }) => "calendar.connect:" + id))
+  const invites = new Set(state.feed.flatMap(({ id }) => ["calendar.connect:" + id, "calendar.rsvp:" + id]))
   const suggestions = state.proactive?.on === false ? [] : state.suggestions.filter((s) => !invites.has(s.id) &&
     (s.mail_actions !== undefined || s.kind === "brief" || s.rule?.id === "gmail.cleanup" || s.source?.length))
   const covered = new Set<string>()

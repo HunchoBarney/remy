@@ -219,7 +219,7 @@ test("Remy's help goes through the home's own model route, and a phone with no p
 });
 
 for (const [outcome, status, name] of [
-  ["sent", undefined, "a reply sent from Mail stops Home waiting on that email, with no read of Gmail"],
+  ["sent", undefined, "a reply sent from Mail stops Home waiting on that email"],
   ["failed", 400, "a reply from Mail that didn't send leaves its email waiting on Home"],
   ["unsure", 500, "a reply from Mail that Gmail never confirmed leaves its email waiting on Home"],
 ] as const) {
@@ -238,7 +238,25 @@ for (const [outcome, status, name] of [
     await settle();
     assert.ok(state());
     const told = sent.slice(from).filter((answer) => answer.type === "feed" && answer.mail).at(-1);
-    assert.deepEqual(told && rows(told), outcome === "sent" ? [["Deck", false, true]] : undefined);
-    if (outcome !== "unsure") assert.deepEqual(composio.calls.filter((call) => /FETCH/.test(call.tool)), []);
+    assert.equal(told?.mail[0].answered, outcome === "sent" ? true : undefined);
+    if (outcome !== "sent") assert.equal(told, undefined);
   });
 }
+
+test("an older reply of the same words doesn't answer the newer email when the send fails", async (t) => {
+  const { composio, mine, say, sent, settle } = brain(t);
+  const hour = 3_600_000;
+  mine.add({ id: "a1", thread: "a", from: "Priya <priya@acme.example>", subject: "Deck", text: "Can you send me the deck?", at: Date.now() - hour, labels: ["INBOX"] });
+  mine.add({ id: "a2", thread: "a", from: work, to: ["priya@acme.example"], subject: "Re: Deck", text: "Sent.", at: Date.now() - 90_000, labels: ["SENT"] });
+  mine.add({ id: "a3", thread: "a", from: "Priya <priya@acme.example>", subject: "Re: Deck", text: "Can you send the numbers too?", at: Date.now() - 30_000, labels: ["INBOX", "UNREAD"] });
+  await say({ type: "feed.get", id: "1", mail: true });
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 500 } : undefined;
+  const from = sent.length;
+  await say({ type: "mail.send", id: "2", compose: { key: "reply-0001", account: work, to: ["priya@acme.example"], subject: "Re: Deck", text: "Sent.", thread: "a" }, hold: 0 });
+  const ended = () => sent.slice(from).some((answer) => answer.type === "mail.outbox" && answer.items?.some((one: any) => one.state === "sent" || one.state === "unsure"));
+  for (let tries = 0; tries < 500 && !ended(); tries++) await new Promise((done) => setTimeout(done, 20));
+  await settle();
+  assert.ok(ended());
+  const [after] = (await say({ type: "feed.get", id: "3", mail: true })).filter((answer) => answer.type === "feed" && answer.id === "3");
+  assert.deepEqual(after.mail.map((row: any) => [row.id.split(":").at(-1), row.answered, row.dealt]), [["a3", undefined, undefined]]);
+});
