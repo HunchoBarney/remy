@@ -192,16 +192,16 @@ export function scanShown(scan: ScanFrame | null, now: number): scan is ScanFram
   return scan.state !== "done" || scan.found === 0
 }
 
-/** What the scan line says, in his words: what was looked through, and what came of it. */
-export function scanCopy(scan: ScanFrame): { title: string; detail: string } {
+/** What the scan line says, in his words: what was looked through, and what came of it, never "nothing" above mail `waiting` on him. */
+export function scanCopy(scan: ScanFrame, waiting = false): { title: string; detail: string } {
   const calendar = scan.source === "googlecalendar"
   const span = calendar ? `your next ${scan.window_days} days of calendar` : `your last ${scan.window_days} days of ${scan.source === "outlook" ? "Outlook" : "email"}`
   const read = `${scan.read} ${calendar ? (scan.read === 1 ? "event" : "events") : (scan.read === 1 ? "email" : "emails")}`
   const found = scan.found ? `, ${scan.found} worth a look` : ""
   switch (scan.state) {
     case "running": return { title: `Looking through ${span}…`, detail: scan.read ? `${read} read${found}` : "Starting with the newest" }
-    case "done": return { title: `Nothing needs you from ${span} yet`, detail: `Read ${read}. Remy keeps watching for new ones.` }
-    case "partial": return { title: `Only part of ${span} was checked`, detail: `Stopped after ${read}${found}.` }
+    case "done": return { title: waiting ? `Looked through ${span}` : `Nothing needs you from ${span} yet`, detail: `Read ${read}. Remy keeps watching for new ones.` }
+    case "partial": return { title: `Only part of ${span} was checked`, detail: scan.retry || calendar ? `Stopped after ${read}${found}.` : `Read ${read}, as many as Remy reads at once${found}.` }
     case "failed": return { title: `Couldn't look through ${span}`, detail: "Nothing was changed in your accounts." }
   }
 }
@@ -209,9 +209,10 @@ export function scanCopy(scan: ScanFrame): { title: string; detail: string } {
 /** Where the connection scan stands, at the top of Home right after an app connects, with a retry when it can run again. */
 export function ScanStatus() {
   const client = useClient()
-  const { errors, scan, proactive } = useRemyState()
+  const { errors, scan, proactive, feed, mail } = useRemyState()
   if ((proactive && !proactive.on) || !scanShown(scan, clock())) return null
-  const { title, detail } = scanCopy(scan)
+  const waiting = scan.source !== "googlecalendar" && (feed.some((item) => item.kind === "reply") || (mail ?? []).some((row) => row.matters && !row.answered))
+  const { title, detail } = scanCopy(scan, waiting)
   return (
     <div className="px-3">
       <div role="status" aria-live="polite" className="flex items-center gap-2.5 rounded-lg bg-muted/60 px-2.5 py-2 text-[12px]">

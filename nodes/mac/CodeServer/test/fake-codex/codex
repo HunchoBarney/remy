@@ -25,6 +25,9 @@ if (args[0] !== "app-server" || args.includes("--help")) {
   process.exit(0);
 }
 
+// A busy computer starts Codex slowly.
+if (process.env.FAKE_CODEX_START_MS) await new Promise((done) => setTimeout(done, Number(process.env.FAKE_CODEX_START_MS)));
+
 const RECORDED_CWD = "/home/replay-user/t3code/packages/effect-codex-app-server";
 const fixtures = process.env.FAKE_CODEX_FIXTURES ?? "";
 const scenarios = (process.env.FAKE_CODEX_SCENARIOS ?? "").split(",").filter(Boolean);
@@ -32,6 +35,8 @@ const log = process.env.FAKE_CODEX_LOG;
 const trace = (direction, frame) => {
   if (log) appendFileSync(log, `${JSON.stringify({ pid: process.pid, direction, frame })}\n`);
 };
+
+if (log) trace("start", { args, git: spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim() });
 
 const load = (name) => {
   const entries = readFileSync(join(fixtures, name, "codex_transcript.ndjson"), "utf8")

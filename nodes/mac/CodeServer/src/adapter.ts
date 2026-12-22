@@ -8,16 +8,18 @@ import {
   type OrchestrationV2RuntimeRequest,
   type RunId,
 } from "@t3tools/contracts";
+import { join } from "node:path";
 import type { Options } from "./args.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import { history } from "./harness/history.ts";
-import { killCommands } from "./harness/commands.ts";
 import { Children } from "./harness/children.ts";
 import { page, withNote } from "./harness/conversation.ts";
+import { engineEnvironment } from "./harness/git.ts";
 import { Harness, type Plan, type ThreadStatus } from "./harness/harness.ts";
 import { CODEX, effortOf, listModels, selectModel, type ModelChoice } from "./harness/models.ts";
 import { Slots, defaultLimit } from "./harness/slots.ts";
 import type { Queued, Task } from "./harness/state.ts";
+import { findTools } from "./harness/tools.ts";
 import { encodeLine, probeId, type Line } from "./jsonl.ts";
 import { AllowedRoots } from "./paths.ts";
 import {
@@ -31,7 +33,7 @@ import {
   type TurnMode,
 } from "./protocol.ts";
 import { T3Client } from "./t3client.ts";
-import { authFrom, isUnknownThread, turnDiffText } from "./t3results.ts";
+import { authFrom, isUnknownThread, unchecked } from "./t3results.ts";
 import { T3Server, findCodex } from "./t3server.ts";
 import { WorkingThreads } from "./workingThreads.ts";
 import { Turn, isTerminalRun } from "./turns.ts";
@@ -42,9 +44,10 @@ const FORCE_STOP_CONFIRM_MS = 5_000;
 const STRAY_STOP_ROUNDS = 3;
 const STRAY_SETTLE_MS = 1_000;
 const THREAD_WATCH_RETRY_MS = 1_000;
-const CHECKPOINT_WAIT_MS = 10_000;
 const SIGN_IN_URL_WAIT_MS = 30_000;
 const SIGN_IN_HOLD_MS = 10 * 60_000;
+/** How long T3 may take to look at Codex for the first time. */
+const AUTH_LOOK_MS = 20_000;
 const SIGN_IN_IN_PROGRESS: ReadonlySet<string> = new Set(["starting", "waiting", "verifying"]);
 const KEPT_FINISHED_TURNS = 256;
 const STOP_REASON = "Stopped in Remy";
@@ -61,6 +64,10 @@ interface Connection {
 type Handled = { readonly result: Record<string, unknown>; readonly after?: () => void };
 
 interface SignInHold {
+  phase: string;
+  readonly flowId: string | null;
+  /** The page to open, `null` for one that must not be, `undefined` when the flow ended without one. */
+  readonly link: Promise<string | null | undefined>;
   readonly cancel: () => Promise<void>;
   readonly timer: NodeJS.Timeout;
 }
@@ -118,6 +125,8 @@ export class Adapter {
   private idleTimer: NodeJS.Timeout | undefined;
   private approvalCounter = 0;
   private signIn: SignInHold | undefined;
+  /** T3's last sign-in succeeded; its account may not have reached Swift yet. */
+  private signedIn = false;
   private readonly signInHoldMs: number;
   private readonly harness: Harness | undefined;
   private readonly slots: Slots;
@@ -154,7 +163,7 @@ export class Adapter {
         redact: (secret) => this.diagnostics.redact(secret),
         running: (threadId) => this.activeByThread.has(threadId) || this.straysOf(threadId).length > 0 || (this.children?.active(threadId).length ?? 0) > 0,
         idle: () => this.armIdle(),
-        codex: findCodex,
+        codex: (path) => findCodex(this.options.serverEntry === undefined, path),
       });
       this.children = new Children({
         state: this.harness.state,
@@ -290,6 +299,7 @@ export class Adapter {
             this.queuesResumed = true;
             this.resumeQueues(harness);
             harness.resumeWatches();
+            harness.endLostChecks();
           },
         };
       case "thread.read":
@@ -354,7 +364,7 @@ export class Adapter {
         baseDir: this.options.baseDir,
         serverEntry: this.options.serverEntry,
         diagnostics: this.diagnostics,
-        ...(this.harness ? { environment: this.harness.environment } : {}),
+        environment: this.harness?.environment ?? this.enginePaths(),
       });
       const ticket = await server.ticket();
       this.diagnostics.redact(ticket);
@@ -375,6 +385,12 @@ export class Adapter {
       await server?.stop();
       return fail("unavailable", "The code server could not start.");
     }
+  }
+
+  /** T3 and Codex run no Git of their own: a working copy's repositories and settings are the agent's to edit. */
+  private enginePaths(): NodeJS.ProcessEnv {
+    const tools = findTools(undefined, process.env.PATH ?? "");
+    return engineEnvironment(join(this.options.baseDir, "bin"), tools.path, tools.find("git"));
   }
 
   /** Follows every thread's activity; a stream that ends early is opened again, from a fresh snapshot. */
@@ -458,19 +474,19 @@ export class Adapter {
   /** Kills T3 without ceremony when the adapter itself dies unexpectedly. */
   abandon() {
     this.connection?.server.killNow();
-    killCommands();
+    this.harness?.commands.kill();
   }
 
   // ---- auth
 
   private async readAuth(fresh = false): Promise<AuthState> {
-    const providers = await this.call(
-      async (client) =>
-        fresh
-          ? (await client.call(client.rpc["server.refreshProviders"]({ instanceId: CODEX }))).providers
-          : (await client.call(client.rpc["server.getConfig"]({}))).providers,
-      "Could not read the sign-in state.",
-    );
+    const providers = await this.call(async (client) => {
+      const known = async () => (await client.call(client.rpc["server.getConfig"]({}))).providers;
+      let read = fresh ? (await client.call(client.rpc["server.refreshProviders"]({ instanceId: CODEX }))).providers : await known();
+      // T3 starts Codex's side anew after a sign-out, and answers before it has looked at it.
+      for (const end = Date.now() + AUTH_LOOK_MS; unchecked(read) && Date.now() < end; read = await known()) await new Promise((resolve) => setTimeout(resolve, 100));
+      return read;
+    }, "Could not read the sign-in state.");
     return authFrom(providers);
   }
 
@@ -497,55 +513,68 @@ export class Adapter {
   }
 
   /**
-   * Starts T3's sign-in and relays its URL. Until T3's flow leaves the in-progress phases, or
-   * the hold's cap passes, the helper stays busy: T3's loopback callback must outlive idle exit.
+   * Relays the URL of T3's sign-in, starting one unless one is already waiting for him. Until T3's
+   * flow leaves the in-progress phases, or the hold's cap passes, the helper stays busy: T3's
+   * loopback callback must outlive idle exit. A sign-in he has already finished has no page to open.
    */
   private async authConnect(): Promise<Handled> {
-    this.releaseSignIn();
+    const finishing = this.signIn?.phase === "verifying" || (this.signedIn && (await this.authStatus(true)).state !== "signedOut");
+    if (finishing) fail("stale", "ChatGPT sign-in is already finishing.");
     const url = await this.call(async (client) => {
-      const started = await client.call(client.rpc["provider.auth.start"]({ instanceId: CODEX, methodId: "chatgpt" }));
-      let phase: string = started.phase;
-      let holding = false;
-      let found!: (link: string | null | undefined) => void;
-      const link = new Promise<string | null | undefined>((resolve) => (found = resolve));
-      const onState = (state: { phase: string; authorizationUrl: string | null; interaction?: unknown }) => {
-        phase = state.phase;
-        const candidate = signInLink(state);
-        if (candidate !== undefined || !SIGN_IN_IN_PROGRESS.has(phase)) found(candidate);
-        if (holding && !SIGN_IN_IN_PROGRESS.has(phase)) this.releaseSignIn(cancel);
-      };
-      const cancel = client.subscribe(
-        client.rpc["provider.auth.subscribe"]({ instanceId: CODEX }),
-        onState,
-        () => {
-          found(undefined);
-          if (holding) this.releaseSignIn(cancel);
-        },
-      );
-      onState(started);
-      const relayed = await within(link, SIGN_IN_URL_WAIT_MS);
-      if (relayed && SIGN_IN_IN_PROGRESS.has(phase) && !this.shutdownResult) {
-        holding = true;
-        this.signIn = { cancel, timer: setTimeout(() => this.releaseSignIn(cancel), this.signInHoldMs) };
-        return relayed;
-      }
-      void cancel().catch(() => {});
-      if (relayed === null && started.flowId) {
+      const hold = this.signIn ?? (await this.startSignIn(client));
+      const relayed = await within(hold.link, SIGN_IN_URL_WAIT_MS);
+      if (relayed === null) {
+        this.releaseSignIn(hold);
         this.diagnostics.log("refused a sign-in URL that is not a bare https://auth.openai.com link");
-        await client
-          .call(client.rpc["provider.auth.cancel"]({ instanceId: CODEX, flowId: started.flowId }))
-          .catch((error) => this.diagnostics.log(`sign-in cancel refused: ${tagOf(error)}`));
+        if (hold.flowId) {
+          await client
+            .call(client.rpc["provider.auth.cancel"]({ instanceId: CODEX, flowId: hold.flowId }))
+            .catch((error) => this.diagnostics.log(`sign-in cancel refused: ${tagOf(error)}`));
+        }
       }
-      return undefined;
+      return this.signIn === hold ? relayed : undefined;
     }, "Could not start ChatGPT sign-in.");
     if (!url) fail("unavailable", "Could not start ChatGPT sign-in.");
     return { result: { url } };
   }
 
+  private async startSignIn(client: T3Client): Promise<SignInHold> {
+    this.signedIn = false;
+    const started = await client.call(client.rpc["provider.auth.start"]({ instanceId: CODEX, methodId: "chatgpt" }));
+    let found!: (link: string | null | undefined) => void;
+    const link = new Promise<string | null | undefined>((resolve) => (found = resolve));
+    let unsubscribe: (() => Promise<void>) | undefined;
+    const hold: SignInHold = {
+      phase: started.phase,
+      flowId: started.flowId,
+      link,
+      cancel: async () => unsubscribe?.(),
+      timer: setTimeout(() => this.releaseSignIn(hold), this.signInHoldMs),
+    };
+    const ended = () => {
+      found(undefined);
+      this.releaseSignIn(hold);
+    };
+    const onState = (state: { phase: string; authorizationUrl: string | null; interaction?: unknown }) => {
+      hold.phase = state.phase;
+      const candidate = signInLink(state);
+      if (candidate !== undefined) found(candidate);
+      if (SIGN_IN_IN_PROGRESS.has(state.phase)) return;
+      if (state.phase === "succeeded" && this.signIn === hold) this.signedIn = true;
+      ended();
+    };
+    this.signIn = hold;
+    onState(started);
+    unsubscribe = client.subscribe(client.rpc["provider.auth.subscribe"]({ instanceId: CODEX }), onState, ended);
+    if (this.shutdownResult) this.releaseSignIn(hold);
+    if (this.signIn !== hold) void unsubscribe().catch(() => {});
+    return hold;
+  }
+
   /** Ends the sign-in hold (only `owner`'s, when given) and lets idle exit apply again. */
-  private releaseSignIn(owner?: () => Promise<void>) {
+  private releaseSignIn(owner?: SignInHold) {
     const hold = this.signIn;
-    if (!hold || (owner && hold.cancel !== owner)) return;
+    if (!hold || (owner && hold !== owner)) return;
     this.signIn = undefined;
     clearTimeout(hold.timer);
     void hold.cancel().catch(() => {});
@@ -553,6 +582,7 @@ export class Adapter {
   }
 
   private async authDisconnect(): Promise<AuthState> {
+    this.signedIn = false;
     await this.call(
       (client) => client.call(client.rpc["provider.auth.logout"]({ instanceId: CODEX })),
       "Could not sign out.",
@@ -644,7 +674,6 @@ export class Adapter {
       cwd,
       emit: this.emit,
       nextApprovalId: () => `approval-${++this.approvalCounter}`,
-      onComplete: (finished) => this.attachDiff(finished),
       readOnly: mode === "readOnly",
       harness: this.harness?.task(threadId) !== undefined,
       decline: (requestId) => void this.declineAtIntake(turn, requestId),
@@ -805,8 +834,22 @@ export class Adapter {
     this.ask(threadId, async (task, still) => {
       const next = task.queue?.[0];
       if (!next || !still() || this.activeByThread.has(threadId) || !(task.outcome === "completed" || next.turnId === task.turnId)) return;
-      (await this.nextTurn(harness, task, next, still)).after?.();
+      (await this.queuedTurn(harness, task, next, still))?.after?.();
     }).catch((error) => this.diagnostics.log(`queue: ${messageOf(error)}`));
+  }
+
+  /** Starts a queued message's turn, or the one after it when that message is taken back meanwhile. Undefined when none is left. */
+  private async queuedTurn(harness: Harness, task: Task, message: Queued, still: () => boolean): Promise<Handled | undefined> {
+    for (let next: Queued | undefined = message; next; next = harness.task(task.threadId)?.queue?.[0]) {
+      const { turnId } = next;
+      const waits = () => harness.queued(task.threadId, turnId) !== undefined;
+      try {
+        return await this.nextTurn(harness, task, next, () => still() && waits());
+      } catch (error) {
+        if (!still() || waits()) throw error;
+      }
+    }
+    return undefined;
   }
 
   private resumeQueues(harness: Harness) {
@@ -832,7 +875,9 @@ export class Adapter {
       const message = { turnId: newTurnId(), text };
       const held = task.queue?.[0];
       if (delivery === "steer" || !held) return this.nextTurn(harness, harness.task(threadId) ?? task, message, still);
-      const { after } = await this.nextTurn(harness, task, held, still);
+      const begun = await this.queuedTurn(harness, task, held, still);
+      if (!begun) return this.nextTurn(harness, harness.task(threadId) ?? task, message, still);
+      const { after } = begun;
       harness.queue(threadId, message);
       return { result: { turnId: message.turnId, threadId }, ...(after ? { after } : {}) };
     });
@@ -1020,24 +1065,6 @@ export class Adapter {
     for (const turn of finished.slice(0, Math.max(0, finished.length - KEPT_FINISHED_TURNS))) this.turns.delete(turn.turnId);
   }
 
-  private async attachDiff(turn: Turn) {
-    const client = this.connection?.client;
-    // In a task's folder T3 runs no Git, so it has no changes to tell.
-    if (!client || turn.ordinal === undefined || this.harness?.task(turn.threadId)) return;
-    const range = { threadId: ThreadId.make(turn.threadId), fromTurnCount: turn.ordinal - 1, toTurnCount: turn.ordinal };
-    const read = () => client.call(client.rpc["orchestration.getTurnDiff"](range));
-    let result = await read().catch(() => undefined);
-    if (!result) {
-      await turn.checkpoint(CHECKPOINT_WAIT_MS);
-      result = await read().catch((error) => {
-        this.diagnostics.log(`turn diff unavailable: ${tagOf(error)}`);
-        return undefined;
-      });
-    }
-    if (!result) return;
-    turn.emitDiff(turnDiffText(result));
-  }
-
   private turnFor(params: Record<string, unknown>) {
     const turnId = optionalString(params.turnId, "turnId");
     const turn = turnId === undefined ? undefined : this.turns.get(turnId);
@@ -1068,28 +1095,16 @@ export class Adapter {
         (client) =>
           client.call(
             client.rpc["orchestration.dispatchCommand"](
-              answers !== undefined
-                ? {
-                    type: "runtime-request.respond",
-                    commandId: CommandId.make(randomUUID()),
-                    threadId: ThreadId.make(turn.threadId),
-                    requestId: approval.requestId,
-                    answers,
-                  }
-                : approval.kind === "question"
-                ? {
-                    type: "thread.user-input.dismiss",
-                    commandId: CommandId.make(randomUUID()),
-                    threadId: ThreadId.make(turn.threadId),
-                    requestId: approval.requestId,
-                  }
-                : {
-                    type: "runtime-request.respond",
-                    commandId: CommandId.make(randomUUID()),
-                    threadId: ThreadId.make(turn.threadId),
-                    requestId: approval.requestId,
-                    decision: allow ? "accept" : "decline",
-                  },
+              {
+                type: "runtime-request.respond",
+                commandId: CommandId.make(randomUUID()),
+                threadId: ThreadId.make(turn.threadId),
+                requestId: approval.requestId,
+                // Codex waits for a skipped question too, and goes on once it hears of no answer.
+                ...(approval.kind === "question"
+                  ? { answers: answers ?? Object.fromEntries(approval.questionIds.map((id) => [id, []])) }
+                  : { decision: allow ? ("accept" as const) : ("decline" as const) }),
+              },
             ),
           ),
         "Could not answer the request.",

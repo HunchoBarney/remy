@@ -2,7 +2,7 @@ import { randomInt } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { Git, GitError, copyIndex, zeroSplit } from "./git.ts";
+import { Git, GitError, copyIndex, isWorktree, zeroSplit } from "./git.ts";
 import { currentBranch, refuse, type Ignores } from "./projects.ts";
 
 const MAX_UNCOMMITTED_BYTES = 500 * 1024 * 1024;
@@ -210,23 +210,32 @@ const differing = async (git: Git, path: string, tree: string): Promise<Set<stri
   }
 };
 
+/** Whether someone staged anything: what is in the index must come from the commit or from his copied changes. */
+const staged = async (git: Git, path: string, trees: readonly string[]): Promise<boolean> => {
+  const different = await Promise.all(
+    trees.map(async (tree) => new Set(zeroSplit((await git.run(path, ["diff-index", "--cached", "--name-only", "--no-renames", "--diff-filter=d", "-z", tree, "--"])).text))),
+  );
+  return [...different[0]!].some((name) => different.every((names) => names.has(name)));
+};
+
 /** Whether a worktree holds nothing but what was put there: the commit's files and his copied changes. */
-const untouched = async (git: Git, input: Place & { commit: string; copied?: string }): Promise<boolean> => {
+const untouched = async (git: Git, input: Place & { commonDir: string; commit: string; copied?: string }): Promise<boolean> => {
   const { path, commit, copied } = input;
   if (!existsSync(path)) return true;
-  if (!existsSync(join(path, ".git"))) return readdirSync(path).length === 0;
+  if (!isWorktree(input)) return existsSync(join(path, ".git")) ? false : readdirSync(path).length === 0;
   await git.guard(path);
   const at = await Promise.all([git.ask(path, ["rev-parse", "HEAD"]), git.ask(path, ["symbolic-ref", "HEAD"])]);
   if (at[0] !== commit || at[1] !== `refs/heads/${input.branch}`) return false;
   // A copy that was cut off left some files as in the commit and some as in his folder.
   const [fromCommit, fromCopy] = await Promise.all([differing(git, path, commit), copied === undefined ? undefined : differing(git, path, copied)]);
   if ([...fromCommit].some((name) => fromCopy === undefined || fromCopy.has(name))) return false;
+  if (await staged(git, path, copied === undefined ? [commit] : [commit, copied])) return false;
   for (const name of await git.submodules(path)) {
     const folder = join(path, name);
     if (!existsSync(folder) || readdirSync(folder).length === 0) continue;
     if (!existsSync(join(folder, ".git"))) return false;
     await git.guard(folder);
-    if ((await git.run(folder, ["ls-files", "-z", "--modified", "--others"])).text !== "") return false;
+    if ((await git.run(folder, ["ls-files", "-z", "--modified", "--others"])).text !== "" || (await staged(git, folder, ["HEAD"]))) return false;
   }
   return true;
 };

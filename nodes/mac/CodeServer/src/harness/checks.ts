@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { TestPlan } from "./affected.ts";
+import { foundNone, type TestPlan } from "./affected.ts";
 import type { Ran } from "./commands.ts";
 
 type Emit = (event: string, params: Record<string, unknown>) => void;
@@ -19,6 +19,10 @@ export class Checks {
     return this.runs.size > 0;
   }
 
+  has(runId: string): boolean {
+    return this.runs.has(runId);
+  }
+
   on(threadId: string): boolean {
     return [...this.runs.values()].some((run) => run.threadId === threadId);
   }
@@ -35,9 +39,14 @@ export class Checks {
       try {
         const planned = await plan;
         if (!planned) return finish("noCommand", { why: "This project has no test command yet." });
-        const { line, scopeUsed, why } = planned;
+        const { line, scopeUsed, why, instead } = planned;
         command = { command: line, scopeUsed, why };
-        const { exitCode, stopped, tookTooLong } = await run(line, abort.signal, output);
+        let ran = await run(line, abort.signal, output);
+        if (instead && !ran.stopped && !ran.tookTooLong && foundNone(ran)) {
+          command = { command: instead.line, scopeUsed: instead.scopeUsed, why: instead.why };
+          ran = await run(instead.line, abort.signal, output);
+        }
+        const { exitCode, stopped, tookTooLong } = ran;
         if (stopped) return finish("stopped", command);
         if (tookTooLong) return finish("failed", { ...command, why: "The tests took too long, so Remy ended them." });
         finish(exitCode === 0 ? "passed" : "failed", { ...command, ...(exitCode === undefined ? {} : { exitCode }) });

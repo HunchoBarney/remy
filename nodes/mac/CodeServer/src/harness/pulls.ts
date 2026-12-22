@@ -33,6 +33,12 @@ export interface Comment {
 
 type MergeMethod = "squash" | "merge" | "rebase";
 
+interface Page {
+  pageInfo: { hasNextPage?: boolean; hasPreviousPage?: boolean; endCursor?: string | null; startCursor?: string | null };
+}
+
+type Threads = Page & { nodes: Array<{ isResolved: boolean }> };
+
 interface PullNode {
   number: number;
   url: string;
@@ -47,7 +53,7 @@ interface PullNode {
   mergeStateStatus: string;
   reviewDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
   reviewRequests: { totalCount: number };
-  reviewThreads: { nodes: Array<{ isResolved: boolean }> };
+  reviewThreads: Threads;
   commits: { nodes: Array<{ commit: { statusCheckRollup: { state: string; contexts: { nodes: ContextNode[] } } | null } }> };
 }
 
@@ -74,20 +80,27 @@ interface RepositoryNode {
 const TIMEOUT_MS = 30_000;
 const MAX_BODY_CHARS = 16 * 1024;
 const MAX_COMMENTS = 200;
+/** Of a hundred each. A pull request with more threads than that says at least so many. */
+const MAX_PAGES = 20;
 /** Together they must fit in one line to Swift, where a character can take six bytes. */
 const MAX_COMMENTS_BYTES = 768 * 1024;
 
 const PULL = `number url title state isDraft isCrossRepository headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision
-  reviewRequests { totalCount } reviewThreads(first: 100) { nodes { isResolved } }
+  reviewRequests { totalCount } reviewThreads(first: 100) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename
     ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } } } } } }`;
 const REPOSITORY = `query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) {
   defaultBranchRef { name } squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
   pullRequests(headRefName: $branch, first: 20, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ${PULL} } } } }`;
+const BY_NUMBER = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
+  defaultBranchRef { name } squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed pullRequest(number: $number) { ${PULL} } } }`;
+const MORE_THREADS = `query($owner: String!, $name: String!, $number: Int!, $after: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+  reviewThreads(first: 100, after: $after) { nodes { isResolved } pageInfo { hasNextPage endCursor } } } } }`;
 const COMMENT = "id author { login } body url createdAt";
-const COMMENTS = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-  comments(last: 100) { nodes { ${COMMENT} } } reviews(last: 50) { nodes { ${COMMENT} } }
-  reviewThreads(last: 100) { nodes { isResolved path line comments(first: 20) { nodes { ${COMMENT} } } } } } } }`;
+const OLDER = "pageInfo { hasPreviousPage startCursor }";
+const COMMENTS = `query($owner: String!, $name: String!, $number: Int!, $comments: String, $reviews: String, $threads: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+  comments(last: 100, before: $comments) { nodes { ${COMMENT} } ${OLDER} } reviews(last: 100, before: $reviews) { nodes { ${COMMENT} } ${OLDER} }
+  reviewThreads(last: 50, before: $threads) { nodes { isResolved path line comments(last: 50) { nodes { ${COMMENT} } } } ${OLDER} } } } }`;
 
 /** Tools keep notes for themselves in comments GitHub never shows. */
 const readable = (body: string) => body.replace(/<!--[\s\S]*?-->/g, "").trim();
@@ -214,7 +227,25 @@ export class GitHub {
     // Someone else's fork can use the same branch name.
     const own = repository.pullRequests.nodes.filter((node) => !node.isCrossRepository && node.headRefName === branch);
     const node = own.find(({ state }) => state === "OPEN") ?? own[0];
-    return { repository, pullRequest: node && pullRequestOf(node) };
+    return { repository, pullRequest: node && pullRequestOf(await this.whole(node)) };
+  }
+
+  private async numbered(number: number): Promise<{ repository: Omit<RepositoryNode, "pullRequests">; node: PullNode | undefined }> {
+    const { pullRequest, ...repository } = await this.query<Omit<RepositoryNode, "pullRequests"> & { pullRequest: PullNode | null }>(BY_NUMBER, { number });
+    return { repository, node: pullRequest ?? undefined };
+  }
+
+  /** The same, with every review thread. */
+  private async whole(node: PullNode): Promise<PullNode> {
+    const nodes = [...node.reviewThreads.nodes];
+    let { pageInfo } = node.reviewThreads;
+    for (let page = 1; pageInfo.hasNextPage && page < MAX_PAGES; page++) {
+      const { pullRequest } = await this.query<{ pullRequest: { reviewThreads: Threads } | null }>(MORE_THREADS, { number: node.number, after: pageInfo.endCursor });
+      if (!pullRequest) break;
+      nodes.push(...pullRequest.reviewThreads.nodes);
+      pageInfo = pullRequest.reviewThreads.pageInfo;
+    }
+    return { ...node, reviewThreads: { nodes, pageInfo } };
   }
 
   async open(git: Git, task: Task, input: { title: string; body: string; draft: boolean; base: string | undefined }): Promise<PullRequest> {
@@ -244,12 +275,26 @@ export class GitHub {
   /** What people and tools wrote on a pull request, oldest first. */
   async comments(number: number): Promise<Comment[]> {
     interface Conversation {
-      comments: { nodes: CommentNode[] };
-      reviews: { nodes: CommentNode[] };
-      reviewThreads: { nodes: Array<{ isResolved: boolean; path: string; line: number | null; comments: { nodes: CommentNode[] } }> };
+      comments: Page & { nodes: CommentNode[] };
+      reviews: Page & { nodes: CommentNode[] };
+      reviewThreads: Page & { nodes: Array<{ isResolved: boolean; path: string; line: number | null; comments: { nodes: CommentNode[] } }> };
     }
-    const { pullRequest } = await this.query<{ pullRequest: Conversation | null }>(COMMENTS, { number });
-    if (!pullRequest) return [];
+    const said: CommentNode[] = [];
+    const threads: Conversation["reviewThreads"]["nodes"] = [];
+    let before: Partial<Record<"comments" | "reviews" | "threads", string | null | undefined>> = {};
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const { pullRequest } = await this.query<{ pullRequest: Conversation | null }>(COMMENTS, { number, ...before });
+      if (!pullRequest) break;
+      const { comments, reviews, reviewThreads } = pullRequest;
+      // A list that has ended answers with its oldest part again.
+      if (page === 0 || before.comments) said.push(...comments.nodes);
+      if (page === 0 || before.reviews) said.push(...reviews.nodes);
+      if (page === 0 || before.threads) threads.push(...reviewThreads.nodes);
+      // The newest are enough of what stands alone, but an old thread can have a new reply.
+      const older = ({ pageInfo }: Page, enough = false) => (pageInfo.hasPreviousPage && !enough ? pageInfo.startCursor : undefined);
+      before = { comments: older(comments, said.length >= MAX_COMMENTS), reviews: older(reviews, said.length >= MAX_COMMENTS), threads: older(reviewThreads) };
+      if (!before.comments && !before.reviews && !before.threads) break;
+    }
     const shown = (node: CommentNode, place: { path?: string; line?: number; resolved: boolean }): Comment => ({
       id: node.id,
       author: node.author?.login ?? "ghost",
@@ -259,8 +304,8 @@ export class GitHub {
       ...place,
     });
     const all = [
-      ...[...pullRequest.comments.nodes, ...pullRequest.reviews.nodes].filter(({ body }) => readable(body) !== "").map((node) => shown(node, { resolved: false })),
-      ...pullRequest.reviewThreads.nodes.flatMap(({ isResolved, path, line, comments }) =>
+      ...said.filter(({ body }) => readable(body) !== "").map((node) => shown(node, { resolved: false })),
+      ...threads.flatMap(({ isResolved, path, line, comments }) =>
         comments.nodes.map((node) => shown(node, { path, ...(line === null ? {} : { line }), resolved: isResolved })),
       ),
     ]
@@ -271,11 +316,14 @@ export class GitHub {
     return all.slice(oldest + 1);
   }
 
-  async merge(branch: string, expectedHead: string, method: MergeMethod | undefined): Promise<Record<string, unknown>> {
+  /** Merges only what the person said yes to: this pull request, into this branch, at this commit. */
+  async merge(branch: string, seen: { number: number; base: string; head: string }, method: MergeMethod | undefined): Promise<Record<string, unknown>> {
     const moved = (): never => fail("stale", "The pull request has changed.", { reason: "headMoved", detail: "New commits arrived since you looked. Check them, then merge again." });
-    const { repository, pullRequest } = await this.find(branch);
-    if (!pullRequest) return refuse("noPullRequest", "This task has no pull request.");
-    if (pullRequest.headCommit !== expectedHead) return moved();
+    const { repository, node } = await this.numbered(seen.number);
+    if (!node || node.isCrossRepository || node.headRefName !== branch) return refuse("noPullRequest", "This task has no such pull request.");
+    const pullRequest = pullRequestOf(node);
+    if (pullRequest.base !== seen.base) return fail("stale", "The pull request has changed.", { reason: "baseChanged", detail: `This pull request now goes to ${pullRequest.base}. Check it, then merge again.` });
+    if (pullRequest.headCommit !== seen.head) return moved();
     if (pullRequest.state === "merged") return { merged: true };
     if (pullRequest.state === "closed") return refuse("closed", "This pull request is closed.");
     if (pullRequest.state === "draft") return refuse("draft", "This pull request is still a draft.");
@@ -288,7 +336,7 @@ export class GitHub {
     const chosen = method ?? allowed[0] ?? "merge";
     if (!allowed.includes(chosen)) return refuse("methodNotAllowed", `This repository doesn't allow merging with ${chosen}.`, { allowed });
     try {
-      const { sha } = await this.request<{ sha?: string }>("PUT", `${this.path}/pulls/${pullRequest.number}/merge`, { sha: expectedHead, merge_method: chosen });
+      const { sha } = await this.request<{ sha?: string }>("PUT", `${this.path}/pulls/${pullRequest.number}/merge`, { sha: seen.head, merge_method: chosen });
       return { merged: true, ...(sha === undefined ? {} : { commit: sha }) };
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;

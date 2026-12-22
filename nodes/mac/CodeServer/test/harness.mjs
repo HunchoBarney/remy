@@ -1,10 +1,11 @@
 // Drives the bundled adapter over stdio exactly as Swift does, against the real
 // T3 server and a fake `codex` that replays T3's recorded Codex transcripts.
+import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -23,7 +24,9 @@ export const makeScratch = () => {
   const root = realpathSync(mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-code-server-")));
   const scratch = { root, base: join(root, "base"), home: join(root, "home"), roots: join(root, "copies") };
   scratch.workspace = join(scratch.roots, "copy-1");
-  for (const dir of [scratch.base, scratch.home, scratch.workspace]) mkdirSync(dir, { recursive: true });
+  for (const dir of [scratch.base, join(scratch.home, ".local", "bin"), scratch.workspace]) mkdirSync(dir, { recursive: true });
+  // The harness looks for tools in known places before PATH, this one first. A Codex installed on this computer must never run.
+  symlinkSync(join(fakeCodexDir, "codex"), join(scratch.home, ".local", "bin", "codex"));
   const git = (...args) => execFileSync("git", args, { cwd: scratch.workspace, env: { PATH: process.env.PATH, HOME: scratch.home } });
   git("init", "-q");
   writeFileSync(join(scratch.workspace, "README.md"), "fixture working copy\n");
@@ -244,6 +247,26 @@ export const codexFrames = (scratch) => {
   const log = join(scratch.root, "codex.ndjson");
   if (!existsSync(log)) return [];
   return readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+};
+
+/**
+ * Every Codex that T3 started found `bin`'s Git and had no plugins, whose updates run a Git found
+ * without `PATH`, and every thread it began or took up again gives the agent a `PATH` without `bin`.
+ */
+export const assertEngineGit = (scratch, bin) => {
+  const frames = codexFrames(scratch);
+  const starts = frames.filter(({ direction }) => direction === "start");
+  assert.ok(starts.length > 0);
+  for (const { frame } of starts) {
+    assert.equal(frame.git, join(bin, "git"));
+    assert.ok(frame.args.includes("features.plugins=false"));
+  }
+  const threads = frames.filter(({ direction, frame }) => direction === "in" && /^thread\/(start|resume)$/.test(frame.method));
+  for (const { frame } of threads) {
+    const agents = frame.params.config["shell_environment_policy.set.PATH"].split(delimiter);
+    assert.ok(agents.includes("/usr/bin") && !agents.includes(bin), frame.method);
+  }
+  return threads.map(({ frame }) => frame.method);
 };
 
 export const removeScratch = (scratch) => rmSync(scratch.root, { recursive: true, force: true });

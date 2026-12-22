@@ -1,17 +1,17 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { Diffs, changedFiles, changesSize, changesStatus, commit, keptBecause, remoteName, unmergedCount } from "./changes.ts";
 import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
-import { Git, GitError, engineGit, inside, real } from "./git.ts";
+import { Git, GitError, engineEnvironment, inside, isWorktree, real } from "./git.ts";
 import { Programs } from "./programs.ts";
 import { currentBranch, inspect, pushRemote, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
 import { fetchBranch, push } from "./push.ts";
 import { planTests } from "./affected.ts";
 import { Checks } from "./checks.ts";
-import { runSandboxed, type Ran } from "./commands.ts";
+import { Commands, type Ran } from "./commands.ts";
 import { GitHub, type PullRequest } from "./pulls.ts";
 import { suggestSetup } from "./setup.ts";
-import { State, type Child, type Queued, type Task } from "./state.ts";
+import { State, type Check, type Child, type Queued, type Task } from "./state.ts";
 import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
 import { Watches } from "./watch.ts";
@@ -74,11 +74,12 @@ export class Harness {
   private readonly removing = new Set<string>();
   private readonly diffs = new Diffs();
   private readonly tokens: Tokens;
-  private readonly engineTools: string;
+  private readonly enginePaths: NodeJS.ProcessEnv;
   readonly watches: Watches;
   readonly checks: Checks;
   private readonly packages: string;
-  private readonly codex: () => string | undefined;
+  private readonly codex: (path: string | undefined) => string | undefined;
+  readonly commands: Commands;
 
   constructor(input: {
     baseDir: string;
@@ -93,7 +94,7 @@ export class Harness {
     /** Nothing here needs the helper to stay up any more. */
     idle?: () => void;
     /** Codex, whose sandbox the project's own commands run in. */
-    codex?: () => string | undefined;
+    codex?: (path: string | undefined) => string | undefined;
   }) {
     this.log = input.log;
     this.emit = input.emit ?? (() => {});
@@ -113,7 +114,11 @@ export class Harness {
     this.state = new State(join(folder, "state.json"));
     this.packages = join(folder, "packages");
     this.codex = input.codex ?? (() => undefined);
-    this.checks = new Checks(this.emit, input.idle ?? (() => {}));
+    this.commands = new Commands(join(folder, "commands"));
+    this.checks = new Checks((event, params) => {
+      if (event === "checks.finished" && this.state.task(String(params.threadId))) this.state.saveCheck({ runId: String(params.runId), threadId: String(params.threadId), ended: params });
+      this.emit(event, params);
+    }, input.idle ?? (() => {}));
     this.watches = new Watches({
       read: async (threadId) => {
         const task = this.state.task(threadId) ?? fail("stale", "The code server does not know this thread.");
@@ -127,19 +132,16 @@ export class Harness {
       log: this.log,
       idle: input.idle ?? (() => {}),
     });
-    this.engineTools = join(folder, "bin");
-    mkdirSync(this.engineTools, { recursive: true, mode: 0o700 });
-    writeFileSync(join(this.engineTools, "git"), engineGit(this.worktrees, this.tools.find("git")), { mode: 0o700 });
+    this.enginePaths = engineEnvironment(join(folder, "bin"), this.tools.path, this.tools.find("git"));
   }
 
   /**
    * What T3, Codex and its commands run with: the person's tools, and Git that starts nothing by
-   * itself. T3's and Codex's own Git stays out of task folders; the agent's commands get the person's.
+   * itself. T3 and Codex find no repository anywhere; the agent's commands get the person's Git.
    */
   get environment(): NodeJS.ProcessEnv {
     return {
-      PATH: `${this.engineTools}${delimiter}${this.tools.path}`,
-      REMY_AGENT_PATH: this.tools.path,
+      ...this.enginePaths,
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: this.globalConfig,
       GIT_CONFIG_PARAMETERS: this.git.config.map(quoteParameter).join(" "),
@@ -152,11 +154,11 @@ export class Harness {
   async once<A extends { readonly result: Record<string, unknown> }>(
     commandId: unknown,
     run: () => Promise<A> | A,
-  ): Promise<A | { readonly result: Record<string, unknown> }> {
+  ): Promise<A | { readonly result: Record<string, unknown>; readonly after?: () => void }> {
     if (typeof commandId !== "string" || commandId === "" || commandId.length > 200) return fail("invalid", "commandId must be a short string.");
     await this.recover();
     const known = this.state.command(commandId);
-    if (known) return { result: known };
+    if (known) return { result: known, after: () => this.toldAgain(known.runId) };
     const running = this.inFlight.get(commandId);
     if (running) return { result: await running };
     const handled = Promise.resolve().then(run);
@@ -317,9 +319,9 @@ export class Harness {
     return { ...this.state.setup(projectId), ...suggestSetup(root) };
   }
 
-  private run(line: string, task: Task, signal: AbortSignal, more: { timeoutMs: number; packages?: string; output?: (text: string) => void }): Promise<Ran> {
-    const codex = this.codex() ?? fail("unavailable", "Codex isn't there, so nothing can run in its sandbox.");
-    return runSandboxed(codex, { line, cwd: task.path, path: this.tools.path, signal, ...more });
+  private run(line: string, task: Task, signal: AbortSignal, more: { timeoutMs: number; installs?: boolean; output?: (text: string) => void }): Promise<Ran> {
+    const codex = this.codex(this.enginePaths.PATH) ?? fail("unavailable", "Codex isn't there, so nothing can run in its sandbox.");
+    return this.commands.run(codex, { line, cwd: () => this.folder(task), path: this.tools.path, packages: join(this.packages, task.projectId), signal, ...more });
   }
 
   private test(task: Task, params: Record<string, unknown>) {
@@ -328,7 +330,26 @@ export class Harness {
     if (this.checks.on(task.threadId)) return fail("busy", "This task's tests are already running.", { reason: "testing", detail: "This task's tests are already running." });
     const { test } = this.state.setup(task.projectId);
     const plan = async () => (test === undefined ? undefined : planTests(task.path, test, scope, scope === "all" ? [] : await changedFiles(this.git, task)));
-    return { runId: this.checks.start(task.threadId, plan(), (line, signal, output) => this.run(line, task, signal, { timeoutMs: TEST_MS, output })) };
+    const runId = this.checks.start(task.threadId, plan(), (line, signal, output) => this.run(line, task, signal, { timeoutMs: TEST_MS, output }));
+    this.state.saveCheck({ runId, threadId: task.threadId });
+    return { runId };
+  }
+
+  /** Tells again how a test run ended, to who asked for it twice. */
+  toldAgain(runId: unknown) {
+    const check = this.state.checks.find((candidate) => candidate.runId === runId);
+    if (check && !this.checks.has(check.runId)) this.emit("checks.finished", check.ended ?? this.lost(check));
+  }
+
+  /** Ends the test runs that ended with an earlier helper. */
+  endLostChecks() {
+    for (const check of this.state.checks) if (!check.ended && !this.checks.has(check.runId)) this.emit("checks.finished", this.lost(check));
+  }
+
+  private lost({ runId, threadId }: Check): Record<string, unknown> {
+    const ended = { runId, threadId, outcome: "stopped", why: "Remy closed while these tests ran." };
+    this.state.saveCheck({ runId, threadId, ended });
+    return ended;
   }
 
   /**
@@ -337,13 +358,15 @@ export class Harness {
    * Returns what the agent should know when it failed. A stopped one is tried again next time.
    */
   async install(threadId: string, signal: AbortSignal, stage: SetupStage): Promise<string | undefined> {
+    // One that a helper left running could still be in this folder.
+    await this.commands.settled;
     const task = this.state.task(threadId);
     const { install } = this.state.setup(task?.projectId ?? "");
-    if (!task?.installs || install === undefined) return undefined;
+    if (!task?.installs || install === undefined || !isWorktree(task)) return undefined;
     stage("install", "running", install);
     let ran: Ran | undefined;
     try {
-      ran = await this.run(install, task, signal, { timeoutMs: INSTALL_MS, packages: join(this.packages, task.projectId) });
+      ran = await this.run(install, task, signal, { timeoutMs: INSTALL_MS, installs: true });
     } catch (error) {
       this.log(`install: ${error instanceof Error ? error.message : "error"}`);
     }
@@ -374,9 +397,11 @@ export class Harness {
 
   private async merge(task: Task, params: Record<string, unknown>) {
     const expectedHead = text(params.expectedHead, "expectedHead") ?? fail("invalid", "expectedHead must be a commit.");
-    const { method } = params;
+    const { method, number } = params;
+    const base = text(params.base, "base") ?? fail("invalid", "base must be a branch.");
+    if (typeof number !== "number" || !Number.isSafeInteger(number)) return fail("invalid", "number must be the pull request he looked at.");
     if (method !== undefined && method !== null && method !== "squash" && method !== "merge" && method !== "rebase") return fail("invalid", "method must be squash, merge or rebase.");
-    const result = await (await this.github(task)).merge(task.branch, expectedHead, method ?? undefined);
+    const result = await (await this.github(task)).merge(task.branch, { number, base, head: expectedHead }, method ?? undefined);
     this.watches.hint(task.threadId, {});
     return result;
   }
@@ -423,7 +448,7 @@ export class Harness {
   /** Tells Swift how much a task has changed, when that is known. */
   async announceSize(threadId: string) {
     const task = this.state.task(threadId);
-    if (!task?.launched || !existsSync(join(task.path, ".git"))) return;
+    if (!task?.launched || !isWorktree(task)) return;
     try {
       this.emit("changes.updated", { threadId, ...(await changesSize(this.git, task)) });
     } catch (error) {
@@ -435,7 +460,7 @@ export class Harness {
     const kept = (reason: string, detail: string) => ({ removed: false, branchDeleted: false, kept: { reason, detail } });
     if (this.running(task.threadId)) return kept("running", "This task is still running. Stop it first.");
     if (this.checks.on(task.threadId)) return kept("running", "This task's tests are still running. Stop them first.");
-    const there = existsSync(join(task.path, ".git"));
+    const there = isWorktree(task);
     if (there && !discard) {
       const reason = await keptBecause(this.git, task);
       if (reason) return kept(reason.reason, reason.detail);
@@ -458,7 +483,7 @@ export class Harness {
   }
 
   private async restore(task: Task): Promise<Record<string, unknown>> {
-    if (!existsSync(join(task.path, ".git"))) {
+    if (!isWorktree(task)) {
       if (existsSync(task.path)) return refuse("folderInTheWay", "Something else is where this task's folder was. Move it away first.");
       if (!existsSync(task.commonDir)) return refuse("notFound", "The project this task came from isn't there any more.");
       const detail = await restoreWorktree(this.git, { ...task, lfs: this.tools.find("git-lfs") !== undefined && task.lfs === true }, task.tip ?? task.baseCommit);
@@ -704,7 +729,7 @@ export class Harness {
   /** Where a task's next turn runs. */
   folder(task: Task): string {
     if (this.removing.has(task.threadId)) return fail("busy", "This task's folder is being removed.", { reason: "removing", detail: "This task's folder is being removed." });
-    if (existsSync(join(task.path, ".git"))) return task.path;
+    if (isWorktree(task)) return task.path;
     return fail("stale", "This task's folder is gone.", { reason: "workspaceMissing", detail: "This task's folder is gone. Restore it to go on." });
   }
 
@@ -739,7 +764,7 @@ export class Harness {
         mode: task.mode,
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
-        workspaceMissing: made(task) && !existsSync(join(task.path, ".git")),
+        workspaceMissing: made(task) && !isWorktree(task),
         ...(now === undefined ? {} : { turnId: now.turnId }),
         ...(task.queue?.length ? { queue: task.queue } : {}),
         ...(task.watching ? { watching: task.watching } : {}),

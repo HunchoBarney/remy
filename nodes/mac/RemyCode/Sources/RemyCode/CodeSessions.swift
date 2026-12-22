@@ -308,10 +308,13 @@ public actor CodeSessions {
             defer { authChanging = false }
             let page: URL
             do { page = try await signIn() } catch {
+                // He finished in the browser before pressing Connect again, so there is no page to open.
+                if snapshot.codex != .signedOut || error as? HelperError == HelperError(code: "stale") { return snapshot }
                 log(.signInFailed(reason: CodeEvent.reason(error)))
                 throw CodeError.unavailable
             }
             guard !closed else { throw CodeError.stale }
+            guard snapshot.codex == .signedOut else { return snapshot }
             signingIn = true
             log(.signInOpened)
             await open(page)

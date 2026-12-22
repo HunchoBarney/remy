@@ -133,6 +133,17 @@ describe("questions", { timeout: 120_000 }, () => {
     assert.equal(replies.length, 1);
     assert.deepEqual(Object.values(replies[0]).map(({ answers }) => answers), questions.map(({ options }) => [options[0].label]));
   });
+
+  test("a skipped question is told to Codex, and the turn goes on", async () => {
+    const run = scratch();
+    const helper = await start(run);
+    const { turnId } = await helper.task("[replay:plan_questions] Ask me.", { mode: "readOnly" });
+    const { approvalId, questions } = await helper.asked(turnId);
+    assert.deepEqual(await helper.ok("turn.answer", { turnId, approvalId, allow: false }), { accepted: true });
+    assert.equal(await helper.ended(turnId), "completed");
+    const [reply] = codexFrames(run).filter(({ direction, frame }) => direction === "in" && frame.result?.answers).map(({ frame }) => frame.result.answers);
+    assert.deepEqual(Object.values(reply), questions.map(() => ({ answers: [] })));
+  });
 });
 
 describe("only as many turns as the computer can hold", { timeout: 300_000 }, () => {

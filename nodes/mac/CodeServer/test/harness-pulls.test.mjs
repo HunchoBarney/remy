@@ -15,14 +15,22 @@ const until = async (ready, label) => {
 const onHub = async () => {
   const run = await onServer();
   const hub = { pulls: [], comments: [], reviews: [], threads: [], squash: true, merge: true, rebase: false, calls: [], reads: 0, refuse: undefined };
-  const node = (pull) => ({ url: `http://github.test/${pull.number}`, isDraft: false, isCrossRepository: false, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null, reviewRequests: { totalCount: 0 }, reviewThreads: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: pull.checks ?? null } }] }, ...pull });
+  // Lists as GitHub gives them: a hundred forward or some backward from a cursor, which here is a position.
+  const threads = (all, after = 0) => ({ nodes: all.slice(after, after + 100), pageInfo: { hasNextPage: all.length > after + 100, endCursor: after + 100 } });
+  const last = (all, count, before = all.length) => ({ nodes: all.slice(Math.max(0, before - count), before), pageInfo: { hasPreviousPage: before > count, startCursor: Math.max(0, before - count) } });
+  const node = ({ unresolved, ...pull }) => ({ url: `http://github.test/${pull.number}`, isDraft: false, isCrossRepository: false, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null, reviewRequests: { totalCount: 0 }, reviewThreads: threads([]), commits: { nodes: [{ commit: { statusCheckRollup: pull.checks ?? null } }] }, ...pull, ...(unresolved === undefined ? {} : { reviewThreads: threads(unresolved) }) });
   run.server.api = async (method, path, body) => {
     if (path === "/graphql") {
       hub.reads++;
       assert.deepEqual([body.variables.owner, body.variables.name], ["someone", "thing"]);
-      if (body.variables.number !== undefined) return [200, { data: { repository: { pullRequest: { comments: { nodes: hub.comments }, reviews: { nodes: hub.reviews }, reviewThreads: { nodes: hub.threads } } } } }];
+      const { number, after, ...before } = body.variables;
+      const repository = { defaultBranchRef: { name: "main" }, squashMergeAllowed: hub.squash, mergeCommitAllowed: hub.merge, rebaseMergeAllowed: hub.rebase };
+      const numbered = hub.pulls.find((pull) => pull.number === number);
+      if (after !== undefined) return [200, { data: { repository: { pullRequest: { reviewThreads: threads(numbered.unresolved, after) } } } }];
+      if (body.query.includes("$threads")) return [200, { data: { repository: { pullRequest: { comments: last(hub.comments, 100, before.comments ?? undefined), reviews: last(hub.reviews, 100, before.reviews ?? undefined), reviewThreads: last(hub.threads, 50, before.threads ?? undefined) } } } }];
+      if (number !== undefined) return [200, { data: { repository: { ...repository, pullRequest: numbered ? node(numbered) : null } } }];
       const nodes = hub.pulls.filter(({ headRefName }) => headRefName === body.variables.branch).map(node).reverse();
-      return [200, { data: { repository: { defaultBranchRef: { name: "main" }, squashMergeAllowed: hub.squash, mergeCommitAllowed: hub.merge, rebaseMergeAllowed: hub.rebase, pullRequests: { nodes } } } }];
+      return [200, { data: { repository: { ...repository, pullRequests: { nodes } } } }];
     }
     hub.calls.push([method, path, body]);
     if (hub.refuse) return hub.refuse;
@@ -30,7 +38,7 @@ const onHub = async () => {
       hub.pulls.push({ number: hub.pulls.length + 1, title: body.title, isDraft: body.draft, headRefName: body.head, headRefOid: git(run.bare, "rev-parse", body.head), baseRefName: body.base });
       return [201, {}];
     }
-    Object.assign(hub.pulls.at(-1), { state: "MERGED" });
+    Object.assign(hub.pulls.find((pull) => path.endsWith(`/${pull.number}/merge`)), { state: "MERGED" });
     return [200, { sha: "merge-commit", merged: true }];
   };
   await run.call("github.token", { host: run.server.host, repository: "someone/thing", token: run.server.token });
@@ -86,7 +94,7 @@ test("a pull request reads with its checks, review and comments", async () => {
   const mine = run.hub.pulls[0];
   run.hub.pulls.push({ ...mine, number: 9, isCrossRepository: true });
   Object.assign(mine, {
-    mergeStateStatus: "BLOCKED", reviewDecision: "CHANGES_REQUESTED", reviewThreads: { nodes: [{ isResolved: true }, { isResolved: false }] },
+    mergeStateStatus: "BLOCKED", reviewDecision: "CHANGES_REQUESTED", unresolved: [...Array(120).fill({ isResolved: true }), { isResolved: false }],
     checks: { state: "FAILURE", contexts: { nodes: [
       { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://ci.test/1" },
       { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SKIPPED", detailsUrl: "javascript:x" },
@@ -111,6 +119,10 @@ test("a pull request reads with its checks, review and comments", async () => {
     ["c", "ghost", "Third", undefined, undefined, false],
   ]);
   run.hub.comments = Array.from({ length: 100 }, (_, i) => said(`${i}`, "\u0001".repeat(60_000), "06"));
+  const reply = { ...said("reply", "New", "59") };
+  run.hub.threads = Array.from({ length: 130 }, (_, i) => ({ isResolved: false, path: "a.txt", line: null, comments: { nodes: [said(`t${i}`, "Old", "00"), ...(i === 0 ? [reply] : [])] } }));
+  assert.equal((await run.call("pr.comments")).comments.at(-1).id, "reply", "a new reply in the oldest thread is there");
+  run.hub.threads = [];
   const long = await run.call("pr.comments");
   assert.ok(Buffer.byteLength(JSON.stringify(long)) < 1024 * 1024);
   assert.equal(long.comments.at(-1).id, "99", "the newest are kept");
@@ -118,14 +130,14 @@ test("a pull request reads with its checks, review and comments", async () => {
 
 test("a merge happens only at the commit he looked at, and in a way the repository allows", async () => {
   const run = await onHub();
-  assert.equal((await run.refuses("pr.merge", { expectedHead: "x" })).reason, "noPullRequest");
+  assert.equal((await run.refuses("pr.merge", { number: 1, base: "main", expectedHead: "x" })).reason, "noPullRequest");
   const first = await run.pushed();
   await run.call("pr.open", { title: "Fix it" });
   const mine = run.hub.pulls[0];
   run.hub.calls.length = 0;
   mine.headRefOid = await run.pushed();
-  assert.equal((await run.refuses("pr.merge", { expectedHead: first })).reason, "headMoved");
-  const merge = { expectedHead: mine.headRefOid };
+  assert.equal((await run.refuses("pr.merge", { number: 1, base: "main", expectedHead: first })).reason, "headMoved");
+  const merge = { number: 1, base: "main", expectedHead: mine.headRefOid };
   const refused = async (state) => {
     const before = { ...mine };
     Object.assign(mine, state);
@@ -137,7 +149,11 @@ test("a merge happens only at the commit he looked at, and in a way the reposito
   assert.equal(await refused({ mergeable: "CONFLICTING" }), "conflicts");
   assert.equal(await refused({ state: "CLOSED" }), "closed");
   assert.deepEqual((await run.refuses("pr.merge", { ...merge, method: "rebase" })).allowed, ["squash", "merge"]);
+  assert.equal((await run.refuses("pr.merge", { ...merge, base: "release" })).reason, "baseChanged");
+  run.hub.pulls.push({ ...mine, number: 2, headRefName: "someone/else" });
+  assert.equal((await run.refuses("pr.merge", { ...merge, number: 2 })).reason, "noPullRequest");
   assert.deepEqual(run.hub.calls, [], "nothing reached GitHub");
+  run.hub.pulls[1] = { ...mine, number: 2, baseRefName: "release" };
   run.hub.refuse = [405, { message: "Required status check is expected." }];
   assert.equal((await run.refuses("pr.merge", merge)).reason, "mergeRefused");
   run.hub.refuse = [409, { message: "Head branch was modified." }];
@@ -192,7 +208,7 @@ test("a watched pull request is told about when it changes, goes on after a rest
   assert.deepEqual((await again.threads({}, () => undefined, () => false)).threads[0].watching, { autoFix: false });
   again.resumeWatches();
   await until(() => events.some(({ event, params }) => event === "pr.updated" && params.pullRequest.checks.state === "passing"), "the passing checks");
-  await again.handle("pr.merge", { threadId: "task", expectedHead: mine.headRefOid });
+  await again.handle("pr.merge", { threadId: "task", number: 1, base: "main", expectedHead: mine.headRefOid });
   await until(() => events.at(-1).params.pullRequest?.state === "merged", "the merge");
   await until(() => !again.watches.has("task"), "the end of watching");
   assert.equal(again.state.task("task").watching, undefined);

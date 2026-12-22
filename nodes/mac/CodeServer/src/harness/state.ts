@@ -56,6 +56,14 @@ export interface Child {
   readonly updatedAt: string;
 }
 
+/** A task's latest test run. */
+export interface Check {
+  readonly runId: string;
+  readonly threadId: string;
+  /** How it ended, as it was told. */
+  readonly ended?: Record<string, unknown>;
+}
+
 interface Command {
   readonly at: number;
   readonly result: Record<string, unknown>;
@@ -67,6 +75,7 @@ interface Saved {
   tasks: Record<string, Task>;
   commands: Record<string, Command>;
   children?: Record<string, Child>;
+  checks?: Record<string, Check>;
 }
 
 const KEPT_COMMANDS = 1_000;
@@ -129,6 +138,7 @@ export class State {
     const task = this.saved.tasks[threadId];
     if (receipt && task?.commandId !== undefined) this.saved.commands[task.commandId] = { at: Date.now(), result: { turnId: task.firstTurnId, threadId } };
     delete this.saved.tasks[threadId];
+    delete this.saved.checks?.[threadId];
     for (const [id, child] of Object.entries(this.saved.children ?? {})) if (child.taskId === threadId) delete this.saved.children![id];
     if (!receipt && task?.commandId !== undefined) delete this.saved.commands[task.commandId];
     this.write();
@@ -144,6 +154,15 @@ export class State {
 
   saveChild(threadId: string, child: Child) {
     (this.saved.children ??= {})[threadId] = child;
+    this.write();
+  }
+
+  get checks(): Check[] {
+    return Object.values(this.saved.checks ?? {});
+  }
+
+  saveCheck(check: Check) {
+    (this.saved.checks ??= {})[check.threadId] = check;
     this.write();
   }
 

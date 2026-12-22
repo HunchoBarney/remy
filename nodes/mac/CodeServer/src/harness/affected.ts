@@ -1,11 +1,14 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ChangedFile } from "./changes.ts";
+import type { Ran } from "./commands.ts";
 
 export interface TestPlan {
   readonly line: string;
   readonly scopeUsed: "affected" | "all";
   readonly why: string;
+  /** What to run when that finds no test at all. */
+  readonly instead?: TestPlan;
 }
 
 const SOURCE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
@@ -15,20 +18,25 @@ const MAX_FILES = 200;
 
 const quoted = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
 
+/** Vitest and Jest both say it, and a project's own settings can make that count as passed. */
+export const foundNone = ({ tail }: Ran): boolean => /\bNo tests? (?:files? )?found\b/i.test(tail);
+
 /** Which test runner a project's saved command comes down to, when that is beyond doubt. */
 const runnerOf = (folder: string, line: string): "vitest" | "jest" | undefined => {
   let script = line.trim();
   if (/^(?:npm|pnpm|yarn|bun)(?: run)? test$/.test(script)) {
     try {
-      const { scripts } = JSON.parse(readFileSync(join(folder, "package.json"), "utf8")) as { scripts?: { test?: unknown } };
+      const { scripts } = JSON.parse(readFileSync(join(folder, "package.json"), "utf8")) as { scripts?: Record<string, unknown> };
+      // What runs around the tests can matter to them.
+      if (scripts?.pretest !== undefined || scripts?.posttest !== undefined) return undefined;
       script = typeof scripts?.test === "string" ? scripts.test.trim() : "";
     } catch {
       return undefined;
     }
   }
   const plain = script.replace(/^(?:npx|pnpm exec|yarn|bunx) /, "");
-  if (/^vitest(?: run)?$/.test(plain)) return "vitest";
-  return plain === "jest" ? "jest" : undefined;
+  const runner = /^vitest(?: run)?$/.test(plain) ? "vitest" : plain === "jest" ? "jest" : undefined;
+  return runner && existsSync(join(folder, "node_modules", ".bin", runner)) ? runner : undefined;
 };
 
 /** What to run for a task's changes: only the tests that depend on them where the test runner can tell, or else all. */
@@ -37,12 +45,17 @@ export const planTests = (folder: string, line: string, scope: "affected" | "all
   if (scope === "all") return all("You asked for everything.");
   if (changed.length === 0) return all("Nothing has changed yet, so this ran everything.");
   const runner = runnerOf(folder, line);
-  const code = changed.filter(({ path }) => !path.endsWith(".md"));
-  if (!runner || code.length === 0) return all("This project's test command can't pick out what changed, so this ran everything.");
-  const other = code.find(({ path, oldPath, status }) => status === "deleted" || oldPath !== undefined || !SOURCE.test(path) || SETTINGS.test(path));
+  if (!runner) return all("This project's test command can't pick out what changed, so this ran everything.");
+  const other = changed.find(({ path, oldPath, status }) => status === "deleted" || oldPath !== undefined || !SOURCE.test(path) || SETTINGS.test(path));
   if (other) return all(`${other.path} can affect any test, so this ran everything.`);
-  if (code.length > MAX_FILES) return all("Too many files changed to pick tests, so this ran everything.");
-  const files = code.map(({ path }) => quoted(`./${path}`)).join(" ");
-  const tool = runner === "vitest" ? `./node_modules/.bin/vitest related --run --passWithNoTests ${files}` : `./node_modules/.bin/jest --passWithNoTests --findRelatedTests ${files}`;
-  return { line: tool, scopeUsed: "affected", why: `These are the tests that use the ${code.length === 1 ? "file" : `${code.length} files`} this task changed.` };
+  if (changed.length > MAX_FILES) return all("Too many files changed to pick tests, so this ran everything.");
+  const files = changed.map(({ path }) => quoted(`./${path}`)).join(" ");
+  const tool = runner === "vitest" ? `./node_modules/.bin/vitest related --run ${files}` : `./node_modules/.bin/jest --findRelatedTests ${files}`;
+  const which = changed.length === 1 ? "file" : `${changed.length} files`;
+  return {
+    line: tool,
+    scopeUsed: "affected",
+    why: `Only the tests that import the ${which} this task changed.`,
+    instead: all(`No test imports the ${which} this task changed, so this ran everything.`),
+  };
 };

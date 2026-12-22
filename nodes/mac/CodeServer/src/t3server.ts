@@ -1,11 +1,12 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import type { Diagnostics } from "./diagnostics.ts";
+import { firstOnPath } from "./harness/tools.ts";
 
 const READY_TIMEOUT_MS = 60_000;
 const STOP_GRACE_MS = 10_000;
@@ -14,7 +15,7 @@ export interface ServerOptions {
   readonly baseDir: string;
   readonly serverEntry: string | undefined;
   readonly diagnostics: Diagnostics;
-  readonly environment?: NodeJS.ProcessEnv;
+  readonly environment: NodeJS.ProcessEnv;
 }
 
 export type ExitInfo = { readonly code: number | null; readonly signal: NodeJS.Signals | null };
@@ -43,12 +44,15 @@ const command = (serverEntry: string | undefined): { file: string; args: string[
 /**
  * T3's environment: the adapter's without CODEX_HOME, since T3's agent-session scanner follows an
  * inherited one; the managed home comes from REMY_CODEX_HOME or its default. The parent watch
- * (REMY_EXIT_ON_STDIN_CLOSE) is set here for T3 only; the adapter itself never reads it.
+ * (REMY_EXIT_ON_STDIN_CLOSE) is set here for T3 only; the adapter itself never reads it. Throws when
+ * the bundled Codex's folder can't be one entry of a `PATH`, or would change which Git `parent` finds.
  */
 export const t3Environment = (parent: NodeJS.ProcessEnv, codexBin?: string): NodeJS.ProcessEnv => {
   const env: NodeJS.ProcessEnv = { ...parent, T3CODE_TELEMETRY_ENABLED: "false", NO_COLOR: "1", REMY_EXIT_ON_STDIN_CLOSE: "1" };
   delete env.CODEX_HOME;
+  if (codexBin?.includes(delimiter)) throw new Error("Remy's folder can't have a colon in its path.");
   if (codexBin) env.PATH = parent.PATH ? `${codexBin}:${parent.PATH}` : codexBin;
+  if (firstOnPath("git", env.PATH) !== firstOnPath("git", parent.PATH)) throw new Error("T3 and Codex would find another Git first.");
   return env;
 };
 
@@ -66,9 +70,12 @@ export const bundledCodex = (execPath: string): string | undefined => {
   }
 };
 
-/** The Codex T3 will find: the bundled one, or in development the first on PATH. */
-export const findCodex = (): string | undefined =>
-  [bundledCodex(process.execPath) ?? [], (process.env.PATH ?? "").split(delimiter)].flat().filter(isAbsolute).map((folder) => join(folder, "codex")).find((file) => existsSync(file));
+/** The Codex T3 runs. The shipped helper only ever has its own; in development it is the first on `path`. */
+export const findCodex = (shipped: boolean, path: string | undefined): string | undefined => {
+  const bin = bundledCodex(process.execPath);
+  if (bin) return join(bin, "codex");
+  return shipped ? undefined : firstOnPath("codex", path);
+};
 
 /**
  * Runs the bundled Codex once before T3 probes it. macOS scans a newly signed binary on its first
@@ -129,6 +136,8 @@ export class T3Server {
     const { file, args } = command(options.serverEntry);
     const codex = bundledCodex(process.execPath);
     if (codex) await warmCodex(codex);
+    // Without its own Codex the shipped helper starts nothing: T3 would run any other one it finds.
+    else if (options.serverEntry === undefined) throw new Error("the bundled Codex is missing");
     const child = spawn(
       file,
       [

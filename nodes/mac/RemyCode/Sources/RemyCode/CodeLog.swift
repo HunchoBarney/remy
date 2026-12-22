@@ -50,6 +50,7 @@ public enum CodeEvent: Sendable, Equatable {
         case let refusal as FolderRefusal: refusal.reason.rawValue
         case let error as CodeError: error.rawValue
         case is TerminalRefusal: "terminal"
+        case is CodeRefusal: "refused"
         case let error as HelperError: error.code
         case let failure as HelperFailure: failure.rawValue
         case is CancellationError: "cancelled"

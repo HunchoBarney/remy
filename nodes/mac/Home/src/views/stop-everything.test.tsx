@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client"
 import { toast } from "sonner"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
-import type { CodeSnapshot, CodeThread } from "@/bridge/code"
+import type { CodeSnapshot, CodeThread, CodeUpdate } from "@/bridge/code"
 import type { Inbound, Outbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { Shell } from "@/shell"
@@ -33,7 +33,7 @@ const snapshot = (...threads: CodeThread[]): CodeSnapshot =>
 
 /** Runs Stop everything from ⌘K. `code` is the Mac's answer about coding tasks; without one, Code isn't on this Mac. */
 async function stopEverything({ code, connection = "online", error }: {
-  code?: () => Promise<CodeSnapshot & { rejection?: string }>; connection?: "online" | "offline"; error?: string
+  code?: () => Promise<(CodeSnapshot | CodeUpdate) & { rejection?: string }>; connection?: "online" | "offline"; error?: string
 }) {
   const post = vi.fn((_: { command: { type: string } }) => code!())
   if (code) Object.assign(window, { webkit: { messageHandlers: { remyCode: { postMessage: post } } } })
@@ -63,6 +63,19 @@ it("stops coding tasks too before saying it stopped everything", async () => {
 
 it("names the coding task that didn't confirm instead of saying everything stopped", async () => {
   await stopEverything({ code: async () => ({ ...snapshot(task("Cart", "interrupted"), task("Receipts", "stopping")), rejection: "Action not confirmed. Check Code." }) })
+  expect(toast).not.toHaveBeenCalled()
+  expect(toast.error).toHaveBeenCalledWith("The coding task “Receipts” may still be running. Open Code to check.")
+})
+
+const update = (...threads: CodeThread[]): CodeUpdate => ({ since: -1, revision: ++revision, harness: true, threads })
+
+it("says everything stopped when the harness answers with only what changed", async () => {
+  await stopEverything({ code: async () => update(task("Cart", "interrupted")) })
+  expect(toast).toHaveBeenCalledWith("Stopped everything Remy was doing")
+})
+
+it("names a harness task that didn't confirm", async () => {
+  await stopEverything({ code: async () => ({ ...update(task("Receipts", "stopping")), rejection: "Action not confirmed. Check Code." }) })
   expect(toast).not.toHaveBeenCalled()
   expect(toast.error).toHaveBeenCalledWith("The coding task “Receipts” may still be running. Open Code to check.")
 })
