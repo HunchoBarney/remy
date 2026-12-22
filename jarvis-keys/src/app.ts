@@ -717,7 +717,8 @@ export function createApp(deps: Deps) {
    * returns for the request, before the handler runs, then settles to what
    * the handler recorded in `spentCents`. A call that fails or is refused is
    * refunded in full. A Responses call also holds an in-flight slot until it
-   * settles. The call and its settlement run under `waitUntil`, so a client
+   * settles, and its answer names the install's limits, so the Brain can keep
+   * calls waiting instead of sending more than fit. The call and its settlement run under `waitUntil`, so a client
    * that hangs up mid-call doesn't skip settlement; if the runtime ends it
    * anyway, the ledger keeps the whole reserve. A metered Live call also takes
    * a session slot, which the refund frees unless the handler opened its
@@ -728,6 +729,10 @@ export function createApp(deps: Deps) {
   }>)): MiddlewareHandler<Env> => async (c, next) => {
     const token = bearer(c);
     if (!TOKEN.test(token)) return fail(c, UNKNOWN_INSTALL);
+    if (route === "responses") {
+      c.header("X-Remy-Places", String(config.limits.inFlight.perInstall));
+      c.header("X-Remy-Per-Minute", String(config.limits.perMinute.responses));
+    }
     const tokenHash = await sha256Hex(token);
     if (typeof reserve !== "number") {
       const denied = await ledger.checkHostedAccess({ tokenHash, now: now() });

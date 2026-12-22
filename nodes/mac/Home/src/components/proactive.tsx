@@ -97,7 +97,7 @@ function MailActions({ s, className, onChat }: { s: Suggestion; className?: stri
   )
 }
 
-function Feedback({ s }: { s: Suggestion }) {
+export function Feedback({ s }: { s: Suggestion }) {
   const client = useClient()
   const { features } = useRemyState()
   const less = () => {
@@ -231,8 +231,8 @@ export function ScanStatus() {
 }
 
 /** What Remy noticed or offers; each row or card opens its evidence. Every offer is reachable: the header counts them and Show more opens the rest. */
-export function Proactive({ limit = 3, cards, onChat, ready }: { limit?: number; cards?: boolean; onChat: () => void; ready?: ReactNode }) {
-  const { suggestions: sourced } = inboxItems(useRemyState())
+export function Proactive({ limit = 3, cards, onChat, ready, skip = () => false }: { limit?: number; cards?: boolean; onChat: () => void; ready?: ReactNode; skip?: (s: Suggestion) => boolean }) {
+  const sourced = inboxItems(useRemyState()).suggestions.filter((s) => !skip(s))
   const [all, setAll] = useState(false)
   if (!sourced.length && !ready) return null
   const shown = all ? sourced : sourced.slice(0, limit)

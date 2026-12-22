@@ -5,6 +5,7 @@ import { MockBrain, scanScenes, type MockMode } from "@/bridge/mock"
 import { withBotFixtures } from "@/bridge/mock-bots"
 import { withContactFixtures } from "@/bridge/mock-contacts"
 import { mailScenes, mockMailOffers } from "@/bridge/mock-mail"
+import { phoneScenes, withPhoneFixtures } from "@/bridge/mock-phone"
 import { RemyProvider } from "@/state"
 import { Shell } from "@/shell"
 import { NotificationPreview, PreviewBar } from "@/preview"
@@ -41,6 +42,10 @@ function TodayPreview() {
     const scene = params.get("scan")
     return scanScenes.some(([id]) => id === scene) ? scene! : ""
   })
+  const [phone, setPhone] = useState(() => {
+    const scene = params.get("phone")
+    return phoneScenes.some(([id]) => id === scene) ? scene! : ""
+  })
   const [epoch, setEpoch] = useState(0)
   const client = useClientFor(() => {
     if (DayPreview) setClockHour(14, 0)
@@ -48,7 +53,7 @@ function TodayPreview() {
     mock.setMode(mode, mail, scan)
     const scene = params.get("contacts")
     const contacts = withContactFixtures(mock, scene === "denied" || scene === "unavailable" ? scene : mode === "worst" ? "long" : mode === "empty" ? "empty" : "default")
-    return new RemyClient(withBotFixtures(contacts, mode === "empty", params.get("schedules") !== "off"))
+    return new RemyClient(withPhoneFixtures(withBotFixtures(contacts, mode === "empty", params.get("schedules") !== "off"), phone, () => mock.failWrites))
   }, [epoch])
   const changeHour = (next: string) => {
     setHourState(next)
@@ -76,6 +81,15 @@ function TodayPreview() {
     setScan(scene)
     setEpoch((e) => e + 1)
   }
+  const changePhone = (scene: string) => {
+    const url = new URL(location.href)
+    if (scene) url.searchParams.set("phone", scene)
+    else url.searchParams.delete("phone")
+    history.replaceState(null, "", url)
+    openDetail(null)
+    setPhone(scene)
+    setEpoch((e) => e + 1)
+  }
   if (params.get("still") === "dither") return <div className="relative isolate w-[2400px]" style={{ height: Number(params.get("h") ?? 340) }}><HomeDither still theme={params.get("theme") === "dark" ? "dark" : "light"} scale={Number(params.get("scale") ?? 3.2)} /></div>
   if (params.get("still") === "menubar") return <RemyProvider client={client}><MenuBarStill /></RemyProvider>
   if (params.get("gallery") === "notes") return (
@@ -91,7 +105,7 @@ function TodayPreview() {
             const offer = mockMailOffers(alert, clockNow())[0]
             return offer && <NotificationPreview scene={alert} title={offer.title} detail={offer.detail} onClose={() => setAlert("")} onOpen={() => { setAlert(""); openDetail({ kind: "suggestion", id: offer.id }) }} />
           })()}
-          <PreviewBar mock={mock} mode={mode} setMode={change} reduce={reduce} setReduce={setReduce} hour={hour} setHour={changeHour} mail={mail} setMail={changeMail} scan={scan} setScan={changeScan} />
+          <PreviewBar mock={mock} mode={mode} setMode={change} reduce={reduce} setReduce={setReduce} hour={hour} setHour={changeHour} mail={mail} setMail={changeMail} scan={scan} setScan={changeScan} phone={phone} setPhone={changePhone} />
           <div className="h-[min(720px,calc(100dvh-120px))] min-h-[560px] w-full max-w-[1080px] overflow-hidden rounded-[12px] shadow-[var(--window-shadow)]" key={epoch}>
             <Shell native={false} />
           </div>
