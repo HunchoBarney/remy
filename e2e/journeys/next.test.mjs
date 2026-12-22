@@ -72,7 +72,7 @@ test("an email he answered in Mail is no longer waiting on him", async () => {
   const me = await person(rig)
   try {
     await me.sees("Design review", 20_000)
-    await me.page.getByRole("button", { name: "Open Inbox" }).click()
+    await me.page.getByRole("button", { name: "See all" }).click()
     await me.page.getByRole("button", { name: /^Jordan Lee: Dinner/ }).first().waitFor()
     await me.page.getByRole("button", { name: /^Dana Wu: Contract redlines/ }).first().waitFor({ state: "detached", timeout: 15_000 })
   } finally { await me.close() }
