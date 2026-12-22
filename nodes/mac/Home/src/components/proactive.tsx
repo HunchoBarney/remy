@@ -97,7 +97,7 @@ function MailActions({ s, className, onChat }: { s: Suggestion; className?: stri
   )
 }
 
-function Feedback({ s }: { s: Suggestion }) {
+export function Feedback({ s }: { s: Suggestion }) {
   const client = useClient()
   const { features } = useRemyState()
   const less = () => {
@@ -209,8 +209,10 @@ export function scanCopy(scan: ScanFrame, waiting = false): { title: string; det
 /** Where the connection scan stands, at the top of Home right after an app connects, with a retry when it can run again. */
 export function ScanStatus() {
   const client = useClient()
-  const { errors, scan, proactive, feed, mail } = useRemyState()
+  const { errors, scan, proactive, apps, feed, mail } = useRemyState()
   if ((proactive && !proactive.on) || !scanShown(scan, clock())) return null
+  const app = apps.find((one) => one.slug === scan.source)
+  if (((scan.connection_key && app?.accounts?.find((one) => one.key === scan.connection_key)) || app)?.status === "needs_auth") return null
   const waiting = scan.source !== "googlecalendar" && (feed.some((item) => item.kind === "reply") || (mail ?? []).some((row) => row.matters && !row.answered))
   const { title, detail } = scanCopy(scan, waiting)
   return (
@@ -231,8 +233,8 @@ export function ScanStatus() {
 }
 
 /** What Remy noticed or offers; each row or card opens its evidence. Every offer is reachable: the header counts them and Show more opens the rest. */
-export function Proactive({ limit = 3, cards, onChat, ready }: { limit?: number; cards?: boolean; onChat: () => void; ready?: ReactNode }) {
-  const { suggestions: sourced } = inboxItems(useRemyState())
+export function Proactive({ limit = 3, cards, onChat, ready, skip = () => false }: { limit?: number; cards?: boolean; onChat: () => void; ready?: ReactNode; skip?: (s: Suggestion) => boolean }) {
+  const sourced = inboxItems(useRemyState()).suggestions.filter((s) => !skip(s))
   const [all, setAll] = useState(false)
   if (!sourced.length && !ready) return null
   const shown = all ? sourced : sourced.slice(0, limit)

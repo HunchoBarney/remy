@@ -9,6 +9,7 @@ export const RUNNER = "runner.v1";
 export const MAX_DEPTH = 3;
 const MAX_REPORTS = 200;
 const FETCH_MS = 15_000;
+const ASKED = "Waiting for your OK.";
 
 const key = z.string().regex(/^[\w.-]{1,36}$/);
 const name = z.string().min(1).max(80);
@@ -65,6 +66,7 @@ export interface Devices {
 }
 interface Hub {
   store: CoreStore;
+  work: Work;
   devices: Devices;
   agents?: Agents;
   change<T>(run: (work: Work) => T): Changed & { value: T };
@@ -125,6 +127,7 @@ export class Runners {
       const known = store.get("runner", runner);
       if (known) store.set("runner", known, about);
       else store.add("runner", { id: runner, ...about });
+      for (const folder of folders) if (store.firstSeen(runner, folder.folder)) work.placeFolder(runner, folder);
       for (const run of work.activeRuns()) {
         if (run.runner !== runner || !run.sent) continue;
         const waiting = store.ordersFor(run.id);
@@ -159,6 +162,28 @@ export class Runners {
     });
   }
 
+  /** A computer joined that only runs work. False when it was known already. */
+  added(runner: string, name: string, kind: Runner["kind"]): boolean {
+    const { store } = this.hub;
+    if (store.get("runner", runner)) return false;
+    this.hub.change(() => store.add("runner", { id: runner, name, kind, engines: [], parallel: 1, online: false }));
+    return true;
+  }
+
+  /** He took it away for good, so nothing will come back from it. */
+  removed(runner: string): void {
+    const { store } = this.hub;
+    const known = store.get("runner", runner);
+    if (!known) return;
+    this.hub.change((work) => {
+      // What he said last is in the thread. Nothing is left to start it on.
+      store.dropOrdersTo(runner);
+      for (const run of work.activeRuns()) if (run.runner === runner) work.moveRun(run.id, "failed", { reason: run.stopping ? `${known.name} was removed before it said that this had stopped.` : `${known.name} was removed.` });
+      work.dropFolders(runner);
+      store.remove("runner", runner);
+    });
+  }
+
   private accept(runner: string, { command: id, waiting, error }: Extract<Sent, { type: "runner.accept" }>): void {
     const { store } = this.hub;
     this.hub.change((work) => {
@@ -171,7 +196,7 @@ export class Runners {
       }
       if (command.op === "start") work.moveRun(run.id, "failed", { reason: error });
       else if (command.op === "stop") store.set("run", run, { reason: error });
-      else if (command.op === "message" && !run.stopping && run.state !== "stopped") work.startRun(run.thread, { text: command.text, runner, owed: true });
+      else if (command.op === "message" && !run.stopping && run.state !== "stopped") work.startRun(run.thread, { text: command.text, runner, owed: [id] });
       else store.append(run.thread, { type: "step", step: id, title: "That didn't reach the work in progress.", state: "failed", detail: error }, run.id);
     });
   }
@@ -308,7 +333,7 @@ export class Runners {
       const threads = new Set<string>();
       for (const run of active) if (run.sent) {
         threads.add(run.thread);
-        if (run.runner === BRAIN_RUNNER && !this.hub.agents?.busy(run)) continue;
+        if (run.runner === BRAIN_RUNNER ? !this.hub.agents?.busy(run) : run.state === "needs_you" && !run.stopping) continue;
         busy.set(run.runner!, (busy.get(run.runner!) ?? 0) + 1);
       }
       for (const [runner, began] of this.began) {
@@ -319,14 +344,19 @@ export class Runners {
         const runner = store.get("runner", run.runner!);
         const taken = busy.get(run.runner!) ?? 0;
         const agent = store.need("agent", run.agent);
-        const wait = threads.has(run.thread) ? "Waiting for the work before it in this thread." : agent.paused ? `${agent.name} is paused.` : !runner ? "Waiting for a device to run it."
+        const start = this.hub.work.start(run);
+        const wait = threads.has(run.thread) ? "Waiting for the work before it in this thread." : agent.paused ? `${agent.name} is paused.` : start !== "yes" ? ASKED : !runner ? "Waiting for a device to run it."
           : !runner.online ? `Waiting for ${runner.name} to come online.` : taken >= runner.parallel ? `Waiting for other work on ${runner.name} to finish.` : undefined;
         threads.add(run.thread);
         if (!wait) busy.set(run.runner!, taken + 1);
-        return { run, wait };
-      }).filter(({ run, wait }) => !wait || wait !== run.reason);
+        return { run, wait, ask: wait === ASKED && start === "ask" };
+      }).filter(({ run, wait, ask }) => !wait || ask || wait !== run.reason);
       if (plans.length) this.hub.change((work) => {
-        for (const { run, wait } of plans) if (wait) store.set("run", run, { reason: wait }); else work.dispatch(run);
+        for (const { run, wait, ask } of plans) {
+          if (!wait) { work.dropStart(run); work.dispatch(run); continue; }
+          if (ask) work.askToStart(run);
+          store.set("run", run, { reason: wait });
+        }
       });
     }
     for (const [runner, last] of this.sent) {

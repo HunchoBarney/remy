@@ -52,6 +52,7 @@ await me.ask("What's on my calendar tomorrow?")
 await me.sees("Lunch with Jordan")
 await me.shot("tomorrow")                          // e2e/shots/01-tomorrow.png
 
+await startRig({ owner: true })                    // in the owner's home instead of an invited person's
 rig.fault("GMAIL_FETCH_EMAILS", { delay: 8000 })   // slow, by any part of the address or tool name
 rig.fault("backend.composio.dev", { status: 503, times: 1 })
 await startRig({ mailbox: "huge" })                // more old mail than Remy reads in one go; the usual is about 13 a day
@@ -60,6 +61,8 @@ await startRig({ talk: true })                     // the talk button; press it,
 await rig.mac.speak("What's on tomorrow?")         // what he says out loud, and what would be read back
 rig.mac.setOnline(false)                           // Wi-Fi off, then true
 await rig.restart(); await me.reopen()             // quit and open again, same state
+Object.assign(rig.services.signedIn, { mailbox: "quiet", email: "sam@riverastudio.dev" }) // whose Gmail the next sign-in is: "quiet", "newsletters", "busy", or undefined for the usual
+await rig.cloud.crash()                            // the Brain and jarvis-keys die where they stand and start again on what they had stored
 await me.click("Connect Gmail"); await me.signInPage("allow")
 await startRig({ code: { signedIn: true } })       // the real Code engine; true alone starts signed out of ChatGPT
 rig.panel.folder = "/path/to/repo"                 // what the folder panel returns; null cancels. A small project by default
@@ -76,6 +79,8 @@ The Brain runs with the variables in `brain/wrangler.toml`, plus sign-out and th
 With `startRig({ core: true })` or `REMY_RIG_CORE=on` the Brain's `CORE` is on. `startRig({ next: true })` or `REMY_RIG_NEXT=on` also turns on the Mail view and mail judging, and passes `mail.*` to the Brain. `rig.mac.ask({ type: "core.get", query: { op: "open" } })` sends a message as the page would and returns the frame that answers it (`docs/core-protocol.md`).
 
 With `core`, `rig.mac.runner = new Runner(rig.mac)` (`lib/runner.mjs`) makes the Mac a device that takes coding runs, before it connects.
+
+With `startRig({ phone: true })` Remy has a phone number: he is signed in as the owner, the phone and its storage are there for that run, and Twilio and the voice are stand-ins (`lib/phone.mjs`). `rig.phone.twilio.dial(number)` calls Remy, `rig.phone.live.next()` is the voice that answers, and `storeModel(rig, steps)` scripts a call to a store. Journeys that call a store skip themselves outside 9 to 8 in San Francisco, because Remy does too.
 
 Code options (`editing`, `slowSeconds`, `idleExitSeconds`, `folder`...) and the words that steer its fake Codex are in `code/README.md`. The first run with `code` takes a few minutes to build it; without `code` nothing of it is built or started.
 

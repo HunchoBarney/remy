@@ -80,6 +80,20 @@ test("a refused change leaves no part of itself behind", () => {
   assert.equal(get({ op: "list", kind: "thread" }).changes!.length, 0);
 });
 
+test("an issue someone is working on can't be started again, and says where the work is", () => {
+  const { change, refused, core, object } = harness();
+  const issue = change({ op: "issue.create", issue: { title: "Fix the login" } }).made!;
+  const thread = change({ op: "thread.create", issue, text: "Work on this issue." }).made!;
+  const run = core.store.all("run", { issue })[0];
+  assert.equal(run.title, "Fix the login");
+  const error = refused({ op: "thread.create", issue, text: "Work on this issue." });
+  assert.deepEqual([error.code, error.current], ["conflict", { kind: "thread", object: object("thread", thread) }]);
+  assert.equal(core.store.all("thread").length, 1);
+  change({ op: "run.stop", thread });
+  change({ op: "thread.create", issue, text: "Try again." });
+  assert.equal(core.store.all("run", { issue }).length, 2);
+});
+
 test("a client catches up from its revision, hears deletions, and is told to open again when it can't", () => {
   const { change, get, core } = harness();
   const kept = change({ op: "issue.create", issue: { title: "Kept" } });
@@ -344,7 +358,7 @@ test("reopening the store runs no migration twice and keeps the revision", () =>
   assert.equal(harness(data).core.store.revision, revision);
 });
 
-function homeHarness(env: Record<string, unknown>, capabilities: string[], extra: Record<string, unknown> = {}) {
+function homeHarness(env: Record<string, unknown>, capabilities: string[], extra: Record<string, unknown> = {}, name = "owner") {
   const data = database();
   const stored = new Map<string, unknown>();
   const sent: any[] = [], work: Promise<unknown>[] = [];
@@ -355,13 +369,14 @@ function homeHarness(env: Record<string, unknown>, capabilities: string[], extra
     send: (message: string) => sent.push(JSON.parse(message)),
   };
   const home = new Home({
+    id: { equals: (other: unknown) => other === name },
     getWebSockets: () => [ws],
     storage: {
       sql: data.sql, transactionSync: data.transaction, setAlarm: async () => {}, delete: async () => true,
       get: async (key: string) => stored.get(key), put: async (key: string | object, value?: unknown) => { typeof key === "string" ? stored.set(key, value) : Object.entries(key).forEach(([k, v]) => stored.set(k, v)); },
     },
     waitUntil: (p: Promise<unknown>) => work.push(p.catch(() => {})),
-  } as never, { DIRECTORY: { idFromName: String, get: () => ({ milestone: async () => {}, homeInstalls: async () => [] }) }, ...env } as never);
+  } as never, { DIRECTORY: { idFromName: String, get: () => ({ milestone: async () => {}, homeInstalls: async () => [] }) }, HOME: { idFromName: String }, ...env } as never);
   const tables = () => data.sql.exec("SELECT name FROM sqlite_master WHERE name LIKE 'core_%'").toArray().length;
   const say = async (message: object) => { await home.webSocketMessage(ws as never, JSON.stringify(message)); };
   return { home, sent, say, tables, hello: () => say({ type: "hello", device: "mac", tools: [], appOnly: true, capabilities }), logs: () => attachment.coreLogs };
@@ -378,6 +393,16 @@ test("0.2.0 never sees the core: not offered, not answered, no frames and no tab
     assert.deepEqual(sent.find((message) => message.id === "q"), { type: "error", id: "q", error: "Update Remy to use this.", code: "refused" });
     assert.equal(sent.some((message) => message.type.startsWith("core.")), false);
     assert.equal(tables(), 0);
+  }
+});
+
+test("with `CORE` set to `owner`, only the owner's home has the core", async () => {
+  for (const name of ["owner", "acct_other"]) {
+    const { hello, say, sent, tables } = homeHarness({ CORE: "owner" }, ["core.v1"], { home: name }, name);
+    await hello();
+    assert.equal(sent.find((message) => message.type === "features").types.includes("core.v1"), name === "owner");
+    await say({ type: "core.get", id: "q", query: { op: "open" } });
+    assert.deepEqual([sent.find((message) => message.id === "q").type, tables() > 0], name === "owner" ? ["core", true] : ["error", false]);
   }
 });
 

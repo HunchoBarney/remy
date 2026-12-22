@@ -11,10 +11,11 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 const TO_BRAIN = new Set(["core.get", "core.change", "core.watch", "core.fetch", "bots.get", "bots.change", "history.get", "history.delete", "memory.list", "memory.update", "memory.forget", "memory.learning",
   "apps.list", "apps.connect", "apps.remove", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send", "feed.mutes", "feed.unmute", "quick.pin", "quick.remove",
   "place.set", "suggestions.get", "suggestion.act", "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "event.rsvp",
-  "run.review", "usage.get", "devices.link", "devices.list", "device.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry"])
+  "run.review", "usage.get", "devices.link", "devices.list", "device.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry",
+  "phone.get", "phone.set", "phone.ring", "phone.call.shown", "phone.call.get", "phone.call.answer", "phone.call.stop", "phone.call.delete", "phone.call.reply", "phone.request.answer"])
 /** A change to the shared core that sets an agent going, which a paused Mac refuses. */
 const startsCoreWork = ({ type, command }) => type === "core.change" && ((command?.op === "thread.create" && command.text != null) || command?.op === "thread.send" || (command?.op === "request.answer" && command.yes !== false))
-const LOADS = new Set(["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get"])
+const LOADS = new Set(["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get", "phone.get"])
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json", ".woff2": "font/woff2", ".wasm": "application/wasm" }
 
 const INJECTED = `(() => {
@@ -86,7 +87,7 @@ export class Mac {
 
   reset() {
     Object.assign(this, { connected: false, features: undefined, place: undefined, runs: new Map(), activity: [], confirms: new Map(), typed: new Map(), asked: new Map(), sessionChat: [],
-      sent: new Map(), receipts: new Map(), localOf: new Map(), reviewable: [], held: new Map(), epoch: randomUUID(), account: undefined, retryAt: undefined })
+      sent: new Map(), receipts: new Map(), localOf: new Map(), missing: new Map(), reviewable: [], held: new Map(), epoch: randomUUID(), account: undefined, retryAt: undefined })
   }
 
   async token() {
@@ -495,6 +496,7 @@ export class Mac {
   settle(id, text, state = "error") {
     if (!this.sent.delete(id)) return
     this.held.delete(id)
+    this.missing.delete(id)
     this.forget(id)
     if (this.asked.has(id)) this.asked.get(id).noHistory = true
     this.replied(id, text, state)
@@ -544,6 +546,18 @@ export class Mac {
     setTimeout(() => this.receipts.get(id) === receipt && receipt.lost && this.settle(id, this.uncertain(receipt)), 60_000).unref()
   }
 
+  miss(id) {
+    if (this.missing.has(id)) return
+    const missed = { stopping: false }
+    this.missing.set(id, missed)
+    setTimeout(() => this.missing.get(id) === missed && this.giveUp(id, missed), 60_000).unref()
+  }
+
+  giveUp(id, missed) {
+    this.settle(id, missed.stopping ? "Remy stopped anything more from happening, but a step may already have gone out. Check what happened."
+      : "Remy lost its connection before it could confirm the result. Check what happened before trying again.")
+  }
+
   uncertain(receipt) {
     if (!receipt.sent) return receipt.dropped ? "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment." : "Remy couldn’t take that request just now, so it wasn’t sent. Try again in a moment."
     return receipt.dropped ? "Remy lost its connection before it could confirm the result. Check what happened before trying again." : "Remy couldn’t confirm whether that request ran. Check what happened before trying again."
@@ -553,7 +567,7 @@ export class Mac {
     for (const id of run ? [run] : [...new Set([...this.sent.keys(), ...this.receipts.keys()])]) {
       if (this.held.delete(id)) { this.settle(id, "Okay, I stopped.", "done"); if (run) return; continue }
       const receipt = this.receipts.get(id)
-      if (!receipt) continue
+      if (!receipt) { if (this.missing.has(id)) this.missing.get(id).stopping = true; continue }
       receipt.stopping = true
       if (this.connected) this.write({ type: "request.stop", request: receipt.request })
       else if (!receipt.lost) this.lose(id)
@@ -619,7 +633,7 @@ export class Mac {
       if (this.sent.has(id) || (receipt.run && receipt.stopping)) this.lose(id)
       else if (!receipt.run) this.forget(id)
     }
-    for (const id of [...this.sent.keys()]) if (!this.receipts.has(id) && !this.held.has(id)) this.settle(id, "Remy lost its connection before it could confirm the result. Check what happened before trying again.")
+    for (const id of [...this.sent.keys()]) if (!this.receipts.has(id) && !this.held.has(id)) this.miss(id)
     if (was) for (const id of this.confirms.keys()) this.send({ type: "confirm.cleared", id, outcome: "expired" })
     this.confirms.clear()
   }
@@ -632,7 +646,7 @@ export class Mac {
     socket.on("unexpected-response", (_, reply) => { refused = reply.statusCode; socket.terminate() })
     socket.on("open", () => this.write({
       type: "hello", device: "mac", appOnly: true, runs: true, time_zone: this.timeZone, remote_requester: false, screen: false, tools: [], phone: false, tv: false, tv_paired: false, onboarded: true,
-      capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress", "reply.partial.v1", "core.v1", ...(this.runner ? ["runner.v1"] : []), ...(this.offersTalk ? ["app-only.voice.v1", "request.receipts.pipeline.v1"] : [])],
+      capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress", "reply.partial.v1", "core.v1", "core.alerts.v1", ...(this.runner ? ["runner.v1"] : []), ...(this.offersTalk ? ["app-only.voice.v1", "request.receipts.pipeline.v1"] : [])],
     }))
     socket.on("message", (data) => {
       const message = JSON.parse(data)
@@ -667,17 +681,29 @@ export class Mac {
           this.forget(message.id)
         }
         this.sent.delete(message.id)
+        this.missing.delete(message.id)
         if (message.history === false && this.asked.has(message.id)) this.asked.get(message.id).noHistory = true
         return this.replied(message.id, message.text ?? "", message.state ?? "done")
       }
-      case "ended": this.sent.delete(message.id); this.forget(message.id); if (this.runs.has(message.id)) this.update(message.id, { state: "stopped", step: "Replaced", stuck: null }); return
+      case "ended": this.sent.delete(message.id); this.missing.delete(message.id); this.forget(message.id); if (this.runs.has(message.id)) this.update(message.id, { state: "stopped", step: "Replaced", stuck: null }); return
       case "run.stopped": return
       case "request.receipt": return this.receipt(message)
+      case "request.resumed": {
+        const missed = this.missing.get(message.id)
+        if (missed && message.state !== "running") this.giveUp(message.id, missed)
+        else if (missed && !missed.stopping) this.missing.delete(message.id)
+        return
+      }
       case "features":
         this.features = message.types
         this.fromBrain(message)
         this.send({ type: "settings", settings: this.settings() })
         for (const [, receipt] of this.receipts) if (receipt.lost) this.write({ type: receipt.stopping ? "request.stop" : "request.status", request: receipt.request })
+        for (const [id, missed] of [...this.missing]) {
+          if (!message.types.includes("request.resume.v1")) { this.giveUp(id, missed); continue }
+          if (missed.stopping) this.write({ type: "stop", run: id })
+          this.write({ type: "request.resume", id })
+        }
         for (const [id, held] of [...this.held]) { this.held.delete(id); this.submit(id, held) }
         if (message.types.includes("scan.connect")) this.write({ type: "scan.status", id: "scan-" + randomUUID() })
         return

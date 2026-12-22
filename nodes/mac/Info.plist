@@ -23,11 +23,11 @@
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>Remy uses your approximate location to answer local questions, like weather and what's nearby.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Remy hears what you ask it when you press its microphone button.</string>
+    <string>Remy hears what you ask it when you press its microphone button, or say “Hey Remy” if you turn that on.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Remy hears short commands like “open Safari” on this Mac, so they run at once without going online.</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Remy plays music, writes notes and changes settings like dark mode when you ask.</string>
+    <string>Remy reads and writes email in Mail, plays music, writes notes and changes settings like dark mode when you ask.</string>
     <key>NSCalendarsFullAccessUsageDescription</key>
     <string>Remy reads your calendar and adds, moves or deletes events when you ask.</string>
     <key>NSBluetoothAlwaysUsageDescription</key>

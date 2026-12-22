@@ -53,6 +53,39 @@ test("the words of an answer reach the page as they are written, then its turn r
   assert.ok(frames.findLastIndex(({ type }) => type === "reply.partial") < frames.findIndex((one) => one.turn?.id === turn.id))
 })
 
+test("Wi-Fi dropping for two seconds doesn't lose the answer", async () => {
+  rig.model.thinks = 4_000
+  try {
+    const answer = me.ask("Plan tomorrow", { wait: 60_000 })
+    await settle(2_500)
+    rig.mac.setOnline(false)
+    await settle(2_000)
+    rig.mac.setOnline(true)
+    assert.match((await answer).text, /Lunch with Jordan/)
+  } finally { rig.model.thinks = 900; await settle(6_000) }
+})
+
+for (const [when, off] of [["while Wi-Fi was off", 4_000], ["after Wi-Fi came back", 500]]) {
+  test("an answer finished " + when + " is in Chat, and nobody is said to have stopped it", async () => {
+    const said = "Board call at four, " + when + "."
+    const question = "When is the board call, " + when + "?"
+    rig.model.override = () => said
+    rig.model.thinks = 2_500
+    try {
+      const asked = me.ask(question, { wait: 60_000 })
+      await settle(1_000)
+      rig.mac.setOnline(false)
+      await settle(off)
+      rig.mac.setOnline(true)
+      assert.equal((await asked).text, said)
+      await me.sees(said, 15_000)
+      assert.equal((await conversation()).split(said).length, 2, "the answer is there once")
+      assert.equal((await conversation()).split(question).length, 2, "the question is there once")
+      assert.doesNotMatch(await conversation(), /I stopped|lost its connection/)
+    } finally { rig.model.override = undefined; rig.model.thinks = 900 }
+  })
+}
+
 test("asking six things at once gets six answers, the last ones after waiting their turn", async () => {
   const from = rig.mac.frames.length
   const box = me.page.getByRole("textbox", { name: "Ask Remy" }).or(me.page.getByPlaceholder("Ask Remy")).first()
@@ -78,18 +111,6 @@ test("asking six things at once gets six answers, the last ones after waiting th
   } finally { Object.assign(rig.model, { respond, thinks: 900, override: undefined }) }
 })
 
-test("Wi-Fi dropping for two seconds doesn't lose the answer", { todo: "The Brain stops a Mac's request as soon as its connection closes" }, async () => {
-  rig.model.thinks = 4_000
-  try {
-    const answer = me.ask("Plan tomorrow", { wait: 60_000 })
-    await settle(2_500)
-    rig.mac.setOnline(false)
-    await settle(2_000)
-    rig.mac.setOnline(true)
-    assert.match((await answer).text, /Lunch with Jordan/)
-  } finally { rig.model.thinks = 900; await settle(6_000) }
-})
-
 test("nothing in the page broke", () => assert.deepEqual(me.errors, []))
 
 test("a question about an app that isn't connected offers to connect it, then goes on by itself", async () => {
@@ -104,4 +125,40 @@ test("a question about an app that isn't connected offers to connect it, then go
   await me.signInPage()
   await me.sees("I connected Google Calendar. Go on with what I asked: “What's on my calendar tomorrow?”", 20_000)
   await me.sees(/Lunch with Jordan/, 20_000)
+})
+
+test("with receipts on, a dropped connection costs neither the answer nor a second question", async () => {
+  await me.close()
+  await rig.stop()
+  rig = await startRig({ connected: ["gmail", "googlecalendar"], brainVars: { REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" } })
+  me = await person(rig)
+  await me.go("Chat")
+  assert.ok(rig.mac.features.includes("request.receipts.v1"))
+  rig.model.override = () => "Board call at four."
+  rig.model.thinks = 1_500
+  const answer = me.ask("When is the board call?", { wait: 60_000 })
+  await settle(700)
+  rig.mac.setOnline(false)
+  await settle(4_000)
+  rig.mac.setOnline(true)
+  assert.equal((await answer).text, "Board call at four.")
+  await me.sees("Board call at four.")
+  const said = await conversation()
+  assert.equal(said.split("When is the board call?").length, 2, "the question is there once")
+  assert.equal(said.split("Board call at four.").length, 2, "the answer is there once")
+  assert.doesNotMatch(said, /I stopped|lost its connection/)
+})
+
+test("a card left alone past a minute, when an idle Brain would have slept, still sends once he presses it", async () => {
+  await me.close()
+  await rig.stop()
+  rig = await startRig({ connected: ["gmail"], talk: true })
+  me = await person(rig)
+  await me.go("Chat")
+  await me.ask("Reply to Dana saying Both changes are fine, please send it")
+  await settle(80_000)
+  assert.equal(rig.services.outbox.length, 0)
+  await me.page.locator("[data-live]").filter({ hasText: "Needs your yes" }).getByRole("button", { name: "Send" }).click()
+  await me.sees("Done.")
+  assert.deepEqual(rig.services.outbox.map(({ to }) => to), ["dana@acme.co"])
 })

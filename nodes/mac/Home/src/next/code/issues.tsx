@@ -3,7 +3,7 @@ import { Calendar, Columns3, List, Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { dayLabel } from "@/lib/format"
-import { live, issueThread, type Issue, type IssuePatch, type IssueState } from "@/work/model"
+import { blocked, closed, live, issueThread, type Issue, type IssuePatch, type IssueState } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, issueStates, Pick, priorities, Priority, useMinute } from "../bits"
 import { keptChoice, projectChoice } from "../nav"
@@ -11,20 +11,21 @@ import { PullIcon } from "../pane"
 import { useAreaPlace, type Route } from "../route"
 import { IssueCard } from "./issue-card"
 import { useProject } from "./side"
+import { TodosSide } from "./todos-side"
 
 type Show = "all" | "mine" | "bots" | "done"
 const shows: { show: Show; label: string }[] = [{ show: "all", label: "Open" }, { show: "mine", label: "Yours" }, { show: "bots", label: "With bots" }, { show: "done", label: "Done" }]
 const todoShows = shows.filter((s) => s.show === "mine" || s.show === "done")
 const showChoice = keptChoice<Show>("remy.issues.show", "all", (v): v is Show => shows.some((s) => s.show === v))
 const boardChoice = keptChoice<boolean>("remy.issues.board", false, (v): v is boolean => typeof v === "boolean")
-const order: IssueState[] = ["review", "doing", "todo", "backlog", "done"]
+const order: IssueState[] = ["review", "doing", "todo", "backlog", "done", "canceled"]
 
 /** His to-dos are everything on his own plate; Code's issues are the ones that belong to a project. */
 export function matching(issues: Issue[], show: Show, project?: string, todos?: boolean) {
   return issues.filter((i) => {
     if (todos ? i.project && i.assignee !== "me" : !i.project || (project && i.project !== project)) return false
-    if (show === "done") return i.state === "done"
-    if (i.state === "done") return false
+    if (closed(i)) return show === "done"
+    if (show === "done") return false
     return show === "mine" ? i.assignee === "me" : show === "bots" ? Boolean(i.assignee) && i.assignee !== "me" : true
   }).sort((a, b) => (todos ? (a.due ?? Infinity) - (b.due ?? Infinity) || 0 : 0) || order.indexOf(a.state) - order.indexOf(b.state) || b.priority - a.priority || b.at - a.at)
 }
@@ -62,7 +63,7 @@ function Row({ issue, on, menu, setMenu, open, hover }: { issue: Issue; on: bool
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => { if (on) ref.current?.scrollIntoView({ block: "nearest" }) }, [on])
   const set = (patch: IssuePatch) => void run({ type: "issue.update", issue: issue.id, patch })
-  const blocked = issue.blocked_by?.some((id) => work.issues.find((x) => x.id === id)?.state !== "done")
+  const held = blocked(work, issue)
   return (
     <div ref={ref} role="option" aria-selected={on} data-morph={"issue-" + issue.id} onClick={open} onMouseMove={on ? undefined : hover} className={cn("group flex h-9 items-center gap-2.5 rounded-lg px-3 text-body", on && "bg-muted/80")}>
       <Pick label="Priority" value={String(issue.priority)} open={menu === "priority"} onOpenChange={(o) => setMenu(o ? "priority" : undefined)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}>
@@ -73,7 +74,7 @@ function Row({ issue, on, menu, setMenu, open, hover }: { issue: Issue; on: bool
       </Pick>
       <span className="w-[62px] shrink-0 truncate text-small text-muted-foreground tabular">{issue.key || (issue.source && <span className="flex items-center gap-1.5"><AppMark slug={issue.source} className="size-3.5" /> To-do</span>)}</span>
       <span className={cn("min-w-0 shrink truncate font-medium", issue.state === "done" && "font-normal text-muted-foreground")}>{issue.title}</span>
-      {blocked && <span className="shrink-0 text-small text-muted-foreground">Blocked</span>}
+      {held && <span className="shrink-0 text-small text-muted-foreground">Blocked</span>}
       <span className="flex-1" />
       <Live issue={issue} />
       {issue.labels.map((l) => <span key={l} className="shrink-0 rounded-full border px-1.5 text-meta text-muted-foreground @max-[760px]/issues:hidden">{l}</span>)}
@@ -88,7 +89,7 @@ function Board({ issues, open }: { issues: Issue[]; open: (id: string) => void }
   const [over, setOver] = useState<IssueState>()
   return (
     <div className="flex h-full gap-3 overflow-x-auto px-4 pb-4">
-      {issueStates.map(({ state, label }) => {
+      {issueStates.filter((s) => s.state !== "canceled").map(({ state, label }) => {
         const cards = issues.filter((i) => i.state === state)
         return (
           <section key={state} aria-label={label} onDragOver={(e) => { e.preventDefault(); if (over !== state) setOver(state) }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(undefined) }}
@@ -172,7 +173,8 @@ export function Issues({ route, container, todos }: { route: Route; container: H
           <Button size="xs" disabled={!title.trim()} className="rounded-full px-3">Add</Button>
         </form>
       )}
-      <div className="min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1">
+        <div className="min-w-0 flex-1">
         {board ? <Board issues={show === "done" ? issues : [...issues, ...matching(work.issues, "done", project?.id, todos).filter((i) => show !== "mine" || todos || i.assignee === "me")]} open={open} /> : (
           <div role="listbox" aria-label={todos ? "To-dos" : "Issues"} className="h-full overflow-y-auto px-2 pb-8">
             {issues.map((i, n) => {
@@ -187,6 +189,8 @@ export function Issues({ route, container, todos }: { route: Route; container: H
             {!issues.length && <p className="px-3 py-2 text-body text-muted-foreground">{todos ? "Nothing on your list" : "No issues"}{project && <Button size="xs" variant="ghost" className="ml-2" onClick={() => projectChoice.set("")}>All projects</Button>}</p>}
           </div>
         )}
+        </div>
+        {todos && !board && <TodosSide done={show === "done" ? [] : matching(work.issues, "done", undefined, true)} route={route} />}
       </div>
       <IssueCard id={place.page === page ? place.id : undefined} route={route} container={container} />
     </div>

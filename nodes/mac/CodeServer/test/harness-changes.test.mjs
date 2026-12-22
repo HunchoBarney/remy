@@ -3,42 +3,12 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import { part } from "../src/harness/changes.ts";
 import { Harness } from "../src/harness/harness.ts";
 import { Tokens } from "../src/harness/tokens.ts";
+import { cleanup, onServer, setUp } from "./task.mjs";
 import { fingerprint, git, gitServer, installPrograms, plainRepo, plantRepository, shapes, write } from "./repos.mjs";
-
-const cleanup = [];
-after(() => cleanup.forEach((run) => run()));
-
-/** A task ready to change, in a repository of the given shape. */
-const setUp = async (make = plainRepo) => {
-  const root = realpathSync(mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-changes-")));
-  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
-  const home = join(root, "home");
-  write(home, { ".gitconfig": "[user]\n\tname = Test Person\n\temail = person@example.invalid\n[credential]\n\thelper = !touch " + join(root, "his-credentials-asked") + "\n" });
-  const folder = await make(root);
-  const run = { root, home, folder, events: [], logs: [], running: false };
-  run.harness = new Harness({
-    baseDir: join(root, "base"), worktrees: join(root, "worktrees"), userHome: home, path: process.env.PATH, running: () => run.running,
-    log: (line) => run.logs.push(line),
-    emit: (event, params) => (run.events.push({ event, params }), run.onEvent?.(event, params)),
-  });
-  run.call = (method, params = {}) => run.harness.handle(method, { threadId: "task", ...params });
-  run.refuses = async (method, params) => {
-    const error = await run.call(method, params).then(() => assert.fail(`${method} should be refused`), (caught) => caught);
-    assert.ok(error.extra?.detail, `${error.stack}\n${run.logs.join("\n")}`);
-    return error.extra;
-  };
-  run.project = await run.call("project.open", { path: folder });
-  run.plan = await run.harness.plan({ projectId: run.project.projectId }, "Change things", undefined);
-  run.harness.begin(run.plan, { threadId: "task", turnId: "turn", commandId: undefined, mode: "workspaceWrite", model: "m", effort: undefined });
-  await run.harness.build(run.plan, new AbortController().signal, () => {});
-  run.harness.update("task", { launched: true, outcome: "completed" });
-  run.path = run.plan.path;
-  return run;
-};
 
 const wholeDiff = async (run, params = {}) => {
   let text = "";
@@ -90,6 +60,53 @@ test("an edit in the same second as a commit, keeping the size, still shows", as
   assert.ok(Date.now() % 1000 < 900, "the test was too slow to say anything");
   await new Promise((done) => setTimeout(done, 1100));
   assert.match((await wholeDiff(run)).text, /\+FORTY/);
+});
+
+for (const [name, options] of Object.entries({ cone: [], "sparse index": ["--sparse-index"], patterns: ["--no-cone"] })) {
+  test(`his changes outside a sparse checkout come along and are committed (${name})`, async () => {
+    for (const chosen of [false, true]) {
+      let theirs;
+      const run = await setUp((root) => {
+        const folder = plainRepo(root);
+        write(folder, { "src/move.txt": "enough text to be recognised as the same file\n", "other/b.txt": "b\n", "other/gone.txt": "bye\n", "other/stays.txt": "same\n" });
+        git(folder, "add", ".");
+        git(folder, "commit", "-qm", "more");
+        git(folder, "mv", "src/move.txt", "other/moved.txt");
+        write(folder, { "other/b.txt": "edited\n" });
+        git(folder, "rm", "-q", "other/gone.txt");
+        git(folder, "add", ".");
+        git(folder, "sparse-checkout", "set", ...options, "src");
+        write(folder, { "src/a.txt": "mine\n", "other/new.txt": "new\n" });
+        theirs = fingerprint(folder);
+        return folder;
+      }, { includeUncommitted: true });
+      assert.deepEqual(fingerprint(run.folder), theirs);
+      const wanted = [["other/b.txt", "modified"], ["other/gone.txt", "deleted"], ["other/moved.txt", "renamed"], ["other/new.txt", "added"], ["src/a.txt", "modified"]];
+      const { files } = await run.call("changes.status");
+      assert.deepEqual(files.map(({ path, status }) => [path, status]).sort(), wanted);
+      assert.equal(existsSync(join(run.path, "other/stays.txt")), false);
+      await run.call("changes.commit", { message: "All of it", ...(chosen ? { paths: files.map(({ path }) => path) } : {}) });
+      assert.deepEqual(git(run.path, "show", "--name-status", "--format=", "HEAD").split("\n").map((line) => line.split("\t").at(-1)), wanted.map(([path]) => path));
+      assert.equal(git(run.path, "show", "HEAD:other/b.txt"), "edited");
+      assert.equal(git(run.path, "status", "--porcelain"), "");
+    }
+  });
+}
+
+test("a submodule he staged at another commit comes along that way", async () => {
+  let wanted;
+  const run = await setUp(async (root) => {
+    const folder = await shapes["submodules checked out"](root);
+    const library = join(folder, "vendor/library");
+    write(library, { "README.md": "newer\n" });
+    git(library, "commit", "-qam", "newer");
+    git(folder, "add", "vendor/library");
+    wanted = git(folder, "write-tree");
+    return folder;
+  }, { includeUncommitted: true });
+  assert.equal(readFileSync(join(run.path, "vendor/library/README.md"), "utf8"), "newer\n");
+  await run.call("changes.commit", { message: "The submodule" });
+  assert.equal(git(run.path, "rev-parse", "HEAD^{tree}"), wanted);
 });
 
 test("a large diff comes whole, in parts that each fit one line", async () => {
@@ -203,24 +220,6 @@ test("a repository the agent cloned inside its folder is left out and never runs
   assert.equal((await run.call("workspace.remove")).kept.reason, "uncommitted", "its files are nowhere else");
   assert.equal(existsSync(join(run.root, "evil-ran")), false);
 });
-
-const onServer = async (token = "first-token") => {
-  let server;
-  const run = await setUp(async (root) => {
-    const seed = plainRepo(root, "seed");
-    const bare = join(root, "bare.git");
-    git(root, "clone", "-q", "--bare", seed, bare);
-    git(bare, "config", "http.receivepack", "true");
-    server = await gitServer(root, bare, token);
-    cleanup.push(server.close);
-    git(root, "clone", "-q", bare, "repo");
-    git(join(root, "repo"), "remote", "set-url", "origin", `http://${server.host}/someone/thing.git`);
-    return join(root, "repo");
-  });
-  run.server = server;
-  run.bare = join(run.root, "bare.git");
-  return run;
-};
 
 test("nothing a task's files name is started by looking at, committing, removing or restoring them", async () => {
   const run = await setUp(shapes["submodules checked out"]);

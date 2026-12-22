@@ -34,18 +34,24 @@ const commands = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("resolve"), thread: z.string().min(1).max(512) }),
 ]);
 
+/** What a run's model call tells its bot. `queued` hears each time it goes in line for a place, and when it leaves it. */
+export interface BotUsage { dispatch(again: boolean): void; settled(): void; queued(on: boolean): void }
 interface State extends BotSnapshot { visits: Record<string, string>; waitingNodes: Record<string, string>; waitingConnections: Record<string, string> }
+/** `queued`: its model call is in line for a place, so stopping it costs nothing. */
+interface Job { run: BotRun; abort: AbortController; slot: number; node: string; conn?: string; queued?: boolean }
 interface Context {
   node: string;
   conn?: string;
   zone: string;
   taken: number[];
   limit: number;
-  answer: (bot: Bot, request: string, signal: AbortSignal, usage: { dispatch(): void; settled(): void }) => Promise<string>;
+  answer: (bot: Bot, request: string, signal: AbortSignal, usage: BotUsage) => Promise<string>;
   wait: (work: Promise<void>) => void;
   resolve: (thread: string) => void;
   track: (item: string) => void;
 }
+/** How long a run may take, not counting its wait for a place. */
+const RUN_MS = 90_000;
 const active = (r: BotRun) => r.state === "running" || r.state === "waiting";
 const wallClock = (at: number, zone: string) => {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
@@ -65,10 +71,11 @@ const changed = () => new Refusal("That bot changed. Refresh and check its setti
 export class Bots {
   private state: State;
   /** Every run whose model call hasn't settled. A stopped one stays here only so its usage is still recorded; it holds no slot. */
-  private jobs = new Map<string, { run: BotRun; abort: AbortController; slot: number; node: string; conn?: string }>();
+  private jobs = new Map<string, Job>();
   private wiped = false;
 
-  constructor(private sql: Sql) {
+  /** `moved`: whether the core runs these bots' schedules now. They stay here for when it's switched off. */
+  constructor(private sql: Sql, private moved: () => boolean = () => false) {
     sql.exec("CREATE TABLE IF NOT EXISTS bot_work (id INTEGER PRIMARY KEY, data TEXT NOT NULL)");
     const row = sql.exec("SELECT data FROM bot_work WHERE id=1").toArray()[0];
     this.state = row ? JSON.parse(String(row.data)) : {
@@ -113,6 +120,7 @@ export class Bots {
    * time is due all day, but only on a visit to Bots; `scheduled` asks for the timed ones the alarm may start.
    */
   due(now: number, zone: string, scheduled = false): Bot[] {
+    if (this.moved()) return [];
     const today = localDay(now, zone);
     return this.state.bots.filter((bot) => !bot.paused && bot.trigger === "daily" && this.state.visits[bot.id] !== today
       && (!scheduled || bot.time !== undefined) && dueOn(bot, today, zone) <= now
@@ -124,6 +132,7 @@ export class Bots {
    * tomorrow's. A bot whose run waits for approval has none until someone approves or stops it.
    */
   nextDue(now: number, zone: string): number | undefined {
+    if (this.moved()) return undefined;
     const today = localDay(now, zone);
     let next: number | undefined;
     for (const bot of this.state.bots) {
@@ -134,6 +143,17 @@ export class Bots {
     }
     return next;
   }
+
+  /** The core ran what `bot` had to do on `day`, so it isn't due here again that day. Answers with the last day it ran. */
+  ran(bot: string, day: string): string {
+    const last = this.state.visits[bot];
+    if (last === undefined || last < day) this.state.visits[bot] = day;
+    this.save();
+    return this.state.visits[bot];
+  }
+
+  /** The day each daily bot last started by itself. */
+  get visits(): Readonly<Record<string, string>> { return this.state.visits; }
 
   wipe() {
     this.wiped = true;
@@ -162,7 +182,8 @@ export class Bots {
   }
 
   private stop(run: BotRun) {
-    if (run.usage !== "pending") this.jobs.get(run.id)?.abort.abort();
+    const job = this.jobs.get(run.id);
+    if (run.usage !== "pending" || job?.queued) job?.abort.abort();
     delete this.state.waitingNodes[run.id];
     delete this.state.waitingConnections[run.id];
     run.state = "stopped";
@@ -278,24 +299,35 @@ export class Bots {
     const abort = new AbortController();
     delete this.state.waitingNodes[run.id];
     delete this.state.waitingConnections[run.id];
-    this.jobs.set(run.id, { run, slot, node: ctx.node, conn: ctx.conn, abort });
+    const job: Job = { run, slot, node: ctx.node, conn: ctx.conn, abort };
+    this.jobs.set(run.id, job);
     run.state = "running";
     this.save();
     ctx.wait((async () => {
       let timer: ReturnType<typeof setTimeout>;
+      let late: () => void;
       const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
+        late = () => {
           abort.abort();
           reject(new Error("Bot timed out"));
-        }, 90_000);
+        };
+        timer = setTimeout(late, RUN_MS);
       });
       const live = () => !this.wiped && !abort.signal.aborted && run.state === "running";
       try {
         const reply = ctx.answer(bot, run.request, abort.signal, {
-          dispatch: () => {
-            if (!live() || run.usage) throw changed();
+          dispatch: (again) => {
+            if (!live() || (run.usage && !again)) throw changed();
+            if (again) return;
             run.usage = "pending";
             this.save();
+          },
+          queued: (on) => {
+            job.queued = on;
+            clearTimeout(timer);
+            // Stopped while its last call was out, which jarvis-keys then turned away: there is nothing left to wait for.
+            if (on && !live()) abort.abort();
+            else if (!on && live()) timer = setTimeout(late, RUN_MS);
           },
           settled: () => {
             if (!run.usage || this.wiped || !this.state.history.includes(run)) return;

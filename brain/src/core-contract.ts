@@ -40,7 +40,15 @@ export interface Agent extends Row {
   schedule?: Schedule;
   /** Ask before each run it starts by itself. */
   ask_first?: true;
+  /** Ask before every run, whoever starts it. */
+  ask_always?: true;
+  /** It may look but change nothing, whatever its tools and connections. */
+  read_only?: true;
+  /** Of his to-dos and calendars it sees only what is open and what is on until the end of tomorrow, and of those only titles and times. */
+  glance?: true;
   paused?: true;
+  /** Its id in `bots.get`, where the runs it had before the core are. */
+  old_bot?: string;
 }
 
 export type RunState = "queued" | "running" | "needs_you" | "done" | "failed" | "stopped";
@@ -235,7 +243,7 @@ export type CoreQuery =
   /** A log's events, newest last: the last page, the page before `before`, or what came after `after`. */
   | { op: "events"; log: string; run?: string; before?: number; after?: number; limit?: number };
 
-export type AgentDraft = Pick<Agent, "name" | "instructions"> & Partial<Pick<Agent, "avatar" | "tools" | "connections" | "model" | "effort" | "project" | "runner" | "schedule" | "ask_first">>;
+export type AgentDraft = Pick<Agent, "name" | "instructions"> & Partial<Pick<Agent, "avatar" | "tools" | "connections" | "model" | "effort" | "project" | "runner" | "schedule" | "ask_first" | "ask_always" | "read_only" | "glance">>;
 export type ProjectDraft = Pick<Project, "name"> & Partial<Pick<Project, "prefix" | "repos" | "folders">>;
 export type IssueDraft = Pick<Issue, "title"> & { body?: string } & Partial<Pick<Issue, "state" | "priority" | "labels" | "assignee" | "project" | "parent" | "blocked_by" | "links" | "due">>;
 /**
@@ -285,7 +293,9 @@ export type CoreInbound =
   | { type: "core.get"; id: string; query: CoreQuery }
   | { type: "core.change"; id: string; key: string; command: CoreCommand }
   /** The logs whose events this window shows, replacing the last ones; objects always arrive. */
-  | { type: "core.watch"; id: string; logs: string[] }
+  | { type: "core.watch"; id: string; logs: string[];
+      /** Where what he says goes: the thread he is looking at, what a new one is about, or null for a new one. Left out, it goes to Chat. */
+      talk?: string | About | null }
   /** All of a `full` result, read from its runner now, one part at a time: `next` in the answer is the next `offset`. */
   | { type: "core.fetch"; id: string; result: string; offset?: number };
 
@@ -308,7 +318,15 @@ export type CoreOutbound =
   | { type: "core.changed"; revision: number; changes: CoreChange[]; events: CoreEvent[] }
   /** What a run is doing this moment, never stored. `step` is one short line, for every window; `text` adds words to the message being written, for windows watching `log`, and its `message` event then replaces them. */
   | { type: "core.live"; log: string; run: string; step?: string; text?: string }
+  /**
+   * For a device that lists `core.alerts.v1`: everything that waits for him, oldest first, when it connects and each time
+   * that changes. It notifies him once for each new `id` and takes away the notifications of those that are gone.
+   */
+  | { type: "core.alerts"; open: CoreAlert[] }
   | { type: "error"; id: string; error: string; code: CoreErrorCode; current?: CoreChange };
+
+/** One open request, by its `id`. `agent` is the bot's id. `text` names the bot and never what the request is about, so it may show on a locked screen. */
+export interface CoreAlert { id: string; thread?: string; agent?: string; text: string; at: number }
 
 /**
  * The runner protocol (`runner.v1`, docs/core-protocol.md): how a device that executes runs, such as the Mac's coding

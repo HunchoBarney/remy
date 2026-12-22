@@ -25,12 +25,13 @@ export interface Ask {
 }
 /** What a tool did. `ask` stops for him; what he answers comes back to the agent later. */
 export type Done = { text: string; failed?: true; ask?: Ask };
-/** `model` and `effort`: what he chose for this thread, or its agent's own. `readOnly`: he said this thread may change nothing. */
-export interface Job { run: Run; agent: Agent; text: string; readOnly: boolean; model?: string; effort?: Effort }
+/** `model` and `effort`: what he chose for this thread, or its agent's own. `readOnly`: he said this thread or agent may change nothing. `scheduled`: a schedule started it, or the run it helps. */
+export interface Job { run: Run; agent: Agent; text: string; scheduled: boolean; readOnly: boolean; model?: string; effort?: Effort }
 
 /** What the home lends the agents it runs: a model, their tools, and the actions he said yes to. */
 export interface Body {
-  think(job: Job, input: unknown[], signal: AbortSignal): Promise<Reply>;
+  /** One model call. `waiting` hears when it has to wait for a place, and when it gets one. */
+  think(job: Job, input: unknown[], signal: AbortSignal, waiting: (on: boolean) => void): Promise<Reply>;
   /** Runs one tool call. It checks what this agent may use, now. */
   use(job: Job, call: ToolCall, signal: AbortSignal): Promise<Done>;
   /** Whether a call that was cut off may simply run again. */
@@ -44,6 +45,8 @@ export interface Body {
   failure(error: unknown): { reason: string; again: boolean };
   /** Keeps the home awake until `work` ends. */
   wait(work: Promise<void>): void;
+  /** `agent`'s schedule came due `at` this time, and it runs or asks to. */
+  due(agent: Agent, at: number): void;
   /** A run ended: what was kept in memory for it can go. */
   over(run: string): void;
   /** Calls `tick` at this time or before. */
@@ -65,6 +68,15 @@ interface Call extends ToolCall { state: CallState; request?: string; action?: A
 
 const developer = (content: string) => ({ role: "developer", content });
 const START = "start:";
+const SCHEDULED = "It's time for your scheduled run. Do what your instructions say.";
+const WAITING = "Waiting for its turn";
+
+/** The thread a bot's scheduled runs go in: a new one if he gave the last to another agent. */
+export function scheduleThread(store: CoreStore, agent: string): string {
+  let id = `thr_${agent}`;
+  for (let n = 2; (store.get("thread", id)?.agent ?? agent) !== agent; n++) id = `thr_${agent}_${n}`;
+  return id;
+}
 
 /**
  * Runs Remy and the bots on the Brain. Everything a run needs to go on is in storage after each step, so it survives a
@@ -72,6 +84,8 @@ const START = "start:";
  */
 export class Agents {
   private readonly going = new Map<string, AbortController>();
+  /** Runs whose next model call waits for a place. */
+  private readonly waiting = new Map<string, { log: string; run: string; step: string }>();
   private stopped = false;
 
   constructor(private readonly hub: Hub, private readonly body: Body) {}
@@ -91,7 +105,7 @@ export class Agents {
         if (run.stopping) going.abort();
       } else if (this.hasWork(run)) this.go(run.id);
     }
-    if (this.going.size || changes.some((change) => change.kind === "agent")) this.plan();
+    if (this.going.size || changes.some(({ kind }) => kind === "agent" || kind === "request")) this.plan();
     for (const change of changes) if (change.kind === "request" && "object" in change && change.object.state === "approved" && change.object.id.startsWith(START)) this.begin(change.object);
   }
 
@@ -138,7 +152,7 @@ export class Agents {
         return void this.hub.change((work) => { this.close(id); work.moveRun(id, "stopped"); });
       }
       const agent = store.need("agent", run.agent), thread = store.need("thread", run.thread);
-      const job: Job = { run, agent, text: store.body(id), readOnly: Boolean(thread.read_only), model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort };
+      const job: Job = { run, agent, text: store.body(id), scheduled: store.body(run.root) === SCHEDULED, readOnly: Boolean(thread.read_only || agent.read_only), model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort };
       if (!this.notes(id)) this.takeIn(job);
       const calls = this.calls(id).filter((call) => this.settled(call));
       if (calls.length) {
@@ -167,11 +181,22 @@ export class Agents {
     this.hub.runners.settle();
   }
 
+  /** What runs do this moment that a window which just opened hasn't heard. */
+  doing() {
+    return [...this.waiting.values()];
+  }
+
+  private waits(run: Run, on: boolean): void {
+    if (on) this.waiting.set(run.id, { log: run.thread, run: run.id, step: WAITING });
+    else this.waiting.delete(run.id);
+    this.hub.live({ log: run.thread, run: run.id, step: on ? WAITING : "Thinking" });
+  }
+
   private async think(job: Job, notes: Notes, signal: AbortSignal): Promise<boolean> {
     const { run } = job;
     for (let attempt = 0; ; attempt++) {
       try {
-        const reply = await this.body.think(job, fit([developer(this.body.guide(job)), ...this.items(run.id)]), signal);
+        const reply = await this.body.think(job, fit([developer(this.body.guide(job)), ...this.items(run.id)]), signal, (on) => this.waits(run, on));
         if (this.stopped || !this.hub.store.get("run", run.id)) return false;
         this.hub.change((work) => {
           this.add(run.id, reply.items);
@@ -339,12 +364,13 @@ export class Agents {
       : result.ok ? `He said yes to "${request.title}" and it's done.\n${quoted(result.text)}` : `He said yes to "${request.title}", but it failed and nothing changed.\n${quoted(result.text)}`;
   }
 
-  /** The alarm: picks up runs a restart left behind, and starts what is due. */
+  /** The alarm: picks up runs a restart left behind, closes requests that expired, and starts what is due. */
   tick(): void {
     if (this.stopped) return;
     this.pump();
     const { store } = this.hub;
     const now = store.now;
+    if (this.expiries().some((at) => at <= now)) this.hub.change((work) => work.expire());
     for (const agent of store.all("agent")) {
       if (!agent.schedule || agent.paused) continue;
       const due = lastDue(agent.schedule, now);
@@ -352,7 +378,8 @@ export class Agents {
       this.hub.change((work) => {
         store.setFired(agent.id, due);
         if (now - due > CATCHUP_MS) return;
-        if (!agent.ask_first) return void this.scheduled(work, agent);
+        this.body.due(agent, due);
+        if (!agent.ask_first || agent.ask_always) return void this.scheduled(work, agent);
         for (const old of store.all("request", { state: ["open"], agent: agent.id })) if (old.id.startsWith(START)) work.withdraw(old.id);
         work.ask({ id: `${START}${agent.id}:${due}`, kind: "approval", title: `Run ${agent.name} now?`, yes: "Run", details: [{ label: "What it does", value: agent.instructions }], agent: agent.id });
       });
@@ -365,10 +392,14 @@ export class Agents {
     if (Number.isFinite(at)) this.body.wake(at);
   }
 
-  /** When `tick` is needed next: for the next schedule, or to pick work up again after a restart. */
+  private expiries(): number[] {
+    return this.hub.store.all("request", { state: ["open"] }).flatMap(({ expires_at }) => expires_at ?? []);
+  }
+
+  /** When `tick` is needed next: for the next schedule, a request that expires, or to pick work up again after a restart. */
   next(): number {
     const { store } = this.hub;
-    return Math.min(this.going.size ? store.now + HEARTBEAT_MS : Infinity, ...store.all("agent").map((agent) => (agent.schedule && !agent.paused ? nextRun(agent.schedule, store.now) : Infinity)));
+    return Math.min(this.going.size ? store.now + HEARTBEAT_MS : Infinity, ...this.expiries(), ...store.all("agent").map((agent) => (agent.schedule && !agent.paused ? nextRun(agent.schedule, store.now) : Infinity)));
   }
 
   private begin(request: Request): void {
@@ -378,10 +409,14 @@ export class Agents {
 
   /** A bot's scheduled runs share one thread, one after another. */
   private scheduled(work: Work, agent: Agent): void {
-    const id = `thr_${agent.id}`;
-    const thread = this.hub.store.get("thread", id) ?? work.createThread({ id, title: agent.name, agent: agent.id, project: agent.project });
-    if (work.activeRuns(id).some((run) => run.state === "queued")) return;
-    work.startRun(thread.id, { title: agent.name, text: "It's time for your scheduled run. Do what your instructions say." });
+    const { store } = this.hub;
+    const id = scheduleThread(store, agent.id);
+    if (!store.get("thread", id)) work.createThread({ id, title: agent.name, agent: agent.id, project: agent.project });
+    const queued = work.activeRuns(id).filter((run) => run.state === "queued");
+    const unanswered = queued.filter((run) => store.body(run.id) === SCHEDULED && work.startRequest(run)?.state === "open");
+    work.stopRuns(unanswered.map((run) => run.id));
+    if (queued.length > unanswered.length) return;
+    work.startRun(id, { title: agent.name, text: SCHEDULED });
   }
 
   // What a run keeps while it goes. All of it is dropped when the run ends: the thread's log has what matters.

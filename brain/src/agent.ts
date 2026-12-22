@@ -11,6 +11,7 @@ import type { Memory } from "./memory.ts";
 import type { MailScope } from "./mail-actions.ts";
 import { confirmedPlayback, findTrack, trackURI, type SpotifyEnv } from "./spotify.ts";
 import { MEMORY_GUIDE, memoryTools } from "./tools/memory.ts";
+import { appsOf, appToolsGuide } from "./app-tools.ts";
 import { CHAT_WORK_GUIDE } from "./tools/work.ts";
 import { ERRAND_GUIDE, WEB_SEARCH_GUIDE, webSearch } from "./tools/web-search.ts";
 import { calendarTool } from "./tools/calendar.ts";
@@ -19,8 +20,9 @@ import { messagesTool } from "./tools/messages.ts";
 import { remindersTool } from "./tools/reminders.ts";
 import { shortcutTool } from "./tools/shortcuts.ts";
 import { APPS_GUIDE, appsTool } from "./tools/apps.ts";
-import { type Plans, planTools } from "./tools/plans.ts";
+import { type Plans, planReads, planTools } from "./tools/plans.ts";
 import { type Cleanup, INBOX_GUIDE, inboxTool } from "./tools/inbox.ts";
+import { type Calls, CALLS_GUIDE, callTools } from "./tools/calls.ts";
 import { masked, PHONE_GUIDE, phoneTool } from "./tools/phone.ts";
 import { appOf, errorClass, type Step } from "./requests.ts";
 import { TV_GUIDE, tvTool } from "./tools/tv.ts";
@@ -81,6 +83,8 @@ export interface NodeLink {
   prefix?: string;
   tools: NodeTool[];
   appOnly?: boolean;
+  /** The only tools an app-only Mac runs for typed Chat (src/app-tools.ts); empty or unset for none. */
+  appTools?: readonly string[];
   /** Whether the node can take screenshots (Screen Recording is allowed). */
   screen: boolean;
   windowLayout?: boolean;
@@ -259,6 +263,8 @@ export class Turn {
   others: NodeLink[] = [];
   /** The screens tool, offered only when his own words ask to see, resize or close a screen (src/screens.ts). */
   screens?: Tool;
+  /** Remy's phone line, when it's on. */
+  calls?: Calls;
   /** The node's error from the last screenshot or screen action that failed, until a screenshot works again. */
   screenFailed?: string;
   /** The screen can't be used this turn, so the agent is built without the computer tool or cua-driver's tools. */
@@ -308,7 +314,7 @@ export class Turn {
 
   async call(tool: string, args: Record<string, unknown>, step: string, node: NodeLink = this.node, final = false, draftForSend?: boolean): Promise<NodeResult> {
     if (this.abort.signal.aborted) throw new Error("stopped");
-    if (this.node.appOnly || node.appOnly) return { ok: false, error: "Device control is unavailable in app-only mode." };
+    if ((this.node.appOnly || node.appOnly) && !(node === this.node && node.appTools?.includes(tool))) return { ok: false, error: "Device control is unavailable in app-only mode." };
     if (this.mailScope?.app === "outlook" && (!this.outlookSource?.stillLinked() || this.canDispatch?.() === false || tool === "new_event")) {
       return { ok: false, error: "That Outlook action is no longer available. Nothing was changed." };
     }
@@ -377,7 +383,7 @@ export class Turn {
     if (result.consent) {
       this.consent = result.consent;
       this.consentToken = result.consent_token;
-      this.consentTier = result.consent_tier;
+      this.consentTier = this.node.appOnly ? "tap" : result.consent_tier;
       this.consentAction = macAction(tool, args, step, final || !!heldPress);
       if (heldPress) this.consentAction.arguments.heldPress = heldPress;
       if (tool === "messages_send") this.consentApp = "Messages";
@@ -538,6 +544,36 @@ const CUA_TOOLS = new Set([
   "list_windows", "get_window_state", "click", "type_focused", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "run_steps",
 ]);
 
+export function windowApp(text: string, apps: string[]): string | undefined {
+  const said = text.trim().toLowerCase().replace(/[.!]$/, "").replace(/^please /, "");
+  const name = /^in ([^,?]+?)(?:['’]s? sidebar)?,? (?:press|click|tap|select|toggle|go to|switch to|(?:open settings and )?turn (?:on|off)) [^?]+$/.exec(said)?.[1]
+    ?? /^(?:press|click|tap|select|toggle) [^?]+ in ([^,?]+)$/.exec(said)?.[1]
+    ?? /^turn (?:on|off) ([^,?]+?)['’]s [^?]+$/.exec(said)?.[1];
+  if (!name || name.length < 2 || !/^[\p{L}\p{N}][\p{L}\p{N} .-]*$/u.test(name)) return;
+  const matches = apps.filter((app) => app.toLowerCase().includes(name));
+  if (matches.length === 1 && matches[0].toLowerCase() === name) return matches[0];
+}
+
+export async function windowHint(turn: Turn): Promise<string> {
+  const { node, request, openApps } = turn;
+  if (node.kind !== "mac" || turn.private || turn.agent || turn.abort.signal.aborted
+    || !node.tools.some((t) => t.name === "get_window_state")) return "";
+  const schema = node.tools.find((t) => t.name === "list_windows")?.input_schema;
+  const filters = schema?.properties as Record<string, { type?: string }> | undefined;
+  if (filters?.app?.type !== "string" || filters.on_screen_only?.type !== "boolean") return "";
+  const app = windowApp(request, openApps);
+  if (!app) return "";
+  const start = Date.now();
+  const result = await node.call("list_windows", { app, on_screen_only: true, private: true }).catch(() => undefined);
+  const ms = Date.now() - start;
+  turn.toolMs += ms;
+  turn.steps.push({ tool: "list_windows", ms, ok: !!result?.ok });
+  if (!result?.ok || result.unsure || turn.abort.signal.aborted) return "";
+  const match = /^Found 1 window\(s\)\.\n- (.+?) \(pid ([1-9]\d*)\) (?:"[^"\r\n]*"|\(no title\)) \[window_id: ([1-9]\d*)\]$/.exec(result.text ?? "");
+  if (!match || match[1] !== app || !Number.isSafeInteger(+match[2]) || !Number.isSafeInteger(+match[3])) return "";
+  return `Use the requested app's one visible window from list_windows; don't list again unless it changes: pid ${match[2]}, window_id: ${match[3]}.`;
+}
+
 export const object = (properties: Record<string, unknown>, required: string[] = []): any =>
   ({ type: "object", properties, required, additionalProperties: false });
 
@@ -589,7 +625,7 @@ ${screen
 
 Do the work; don't hand it to him. Try another route when one fails. For a step only he can do, say what you tried and why. Check known facts before asking what only he knows, then remember his answer.
 
-Verify before you say done: a direct report is enough if it confirms the exact result. A click or key only says it was sent. To verify it, read the exact pid and window_id with get_window_state after it returns, without since. If you can't verify, say what you tried and that you couldn't confirm it. Never retry a write whose outcome is unknown. If he says it didn't work or corrects the target, believe him and fix the last action.
+Verify before you say done: a direct report is enough if it confirms the exact result. A click or key only says it was sent. On the Mac, when a press or key is the last step, don't read the window again just to check it: say what you did, and the brain reads that window back and checks it before your words reach him. Read it with get_window_state (the exact pid and window_id, without since) only when you need to see the result to choose the next step. If you can't verify, say what you tried and that you couldn't confirm it. Never retry a write whose outcome is unknown. If he says it didn't work or corrects the target, believe him and fix the last action.
 
 Safety: never send, post, buy, pay, share or delete anything unless the person asked for exactly that. Opening and arranging apps, playing media, adding calendar events, reminders or tasks, and typing into a clear field need no approval. Email, texts and posts can take a spoken yes. Paying, deleting or cancelling events or tasks, and account or security changes need a tap, never a spoken yes. Never sign in or out, change account or privacy settings, or answer a permission prompt. Never type passwords. If a change is ambiguous in a way that matters, ask one short question instead of guessing; a read never waits on a question. If something fails and no other route works, say plainly what happened and what you tried.
 
@@ -868,6 +904,9 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   ];
   const appOnly = turn.node.appOnly;
   const mac = !appOnly && (turn.node.kind ?? "mac") === "mac";
+  /** In app-only mode, the few Mac tools typed Chat may use, when this Mac offered them. */
+  const appApps = appOnly && turn.node.appTools?.length ? turn.node.appTools : undefined;
+  const reaches = new Set(appApps ? appsOf(appApps) : mac ? ["Calendar", "Reminders", "Mail", "Messages"] : []);
   const deviceTool = (node: NodeLink, t: NodeTool, name: string) => tool({
     name,
     description: node === turn.node ? t.description.slice(0, 1000) : `On the ${node.label ?? node.device}: ${plain(t.description, DEVICE_TOOL_DESCRIPTION)}`,
@@ -896,11 +935,12 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
   const core = [
     ...(mac ? fixed : fixed.filter((t) => t.name === "confirm_pending")),
     webSearch(timeZone, turn.location), ...memoryTools(memory, turn),
-    ...(mac ? [shortcutTool(direct), calendarTool(direct, turn), remindersTool(direct, turn)] : []),
-    ...(plans ? planTools(plans, turn, mac ? direct : undefined) : []),
-    ...(mac ? [mailTool(direct, turn), messagesTool(direct)] : []),
+    ...(mac ? [shortcutTool(direct)] : []),
+    ...(reaches.has("Calendar") ? [calendarTool(direct, turn, appApps)] : []), ...(reaches.has("Reminders") ? [remindersTool(direct, turn, appApps)] : []),
+    ...(plans ? [...planTools(plans, turn, mac || appApps?.includes("new_event") ? direct : undefined), ...(mac ? [] : planReads(plans, turn))] : []),
+    ...(reaches.has("Mail") ? [mailTool(direct, turn, appApps)] : []), ...(reaches.has("Messages") ? [messagesTool(direct, appApps)] : []),
     ...(apps ? [appsTool(apps, turn, appOnly ? undefined : direct, cleanup ? (app) => cleanup.undo(app) : undefined)] : []),
-    ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...work,
+    ...(cleanup ? [inboxTool(cleanup, turn)] : []), ...work, ...(turn.calls ? callTools(turn.calls, turn) : []),
     ...(phone ? [phone] : []), ...(tv ? [tv] : []), ...(screens ? [screens] : []),
   ];
   const tools = [...core, ...passthrough, ...elsewhere];
@@ -937,11 +977,12 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
     instructions: mail
       ? `You are Remy. ${mailRead} Do only the selected email action, using the exact facts in the email. Use the calendar or reminders tool when available. His press of the action's button is his yes for that one change: make it with the tool and don't ask him again. Be brief.\n\n` + UNTRUSTED_GUIDE
       : appOnly ? [
-        "You are Remy in the app's Chat. Use only the available tools. You cannot see or control devices or open apps or links. For an unconnected account, direct the person to Settings. For public facts use web_search, name the source and keep private details out of searches.",
+        `You are Remy in the app's Chat. Use only the available tools. ${appApps ? "You cannot see or control the screen, or open apps or links." : "You cannot see or control devices or open apps or links."} For an unconnected account, direct the person to Settings. For public facts use web_search, name the source and keep private details out of searches.`,
         "Read before changing anything. Resolve ambiguous recipients and targets with the person first. Only make changes they explicitly requested. Use confirm_pending for a clear yes to a pending action. Never bypass approval, retry an uncertain change or report an unverified result as done. Never handle passwords, sign in or out, change account or privacy settings, or answer permission prompts.",
-        UNTRUSTED_GUIDE, MEMORY_GUIDE, cleanup ? INBOX_GUIDE : "", work.length ? CHAT_WORK_GUIDE : "",
+        appApps ? appToolsGuide(appApps) : "",
+        UNTRUSTED_GUIDE, MEMORY_GUIDE, cleanup ? INBOX_GUIDE : "", work.length ? CHAT_WORK_GUIDE : "", turn.calls ? CALLS_GUIDE : "",
       ].filter(Boolean).join("\n\n")
-      : [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", work.length ? CHAT_WORK_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
+      : [instructions(turn.node.screen && !turn.screenless, windowLayout), DATA_GUIDE, UNTRUSTED_GUIDE, WEB_SEARCH_GUIDE, ERRAND_GUIDE, MEMORY_GUIDE, apps ? APPS_GUIDE : "", cleanup ? INBOX_GUIDE : "", work.length ? CHAT_WORK_GUIDE : "", turn.calls ? CALLS_GUIDE : "", phone && offeredTools.includes(phone) ? PHONE_GUIDE : "", tv && offeredTools.includes(tv) ? TV_GUIDE : ""].filter(Boolean).join("\n\n"),
     model: new OpenAIResponsesModel(client as any, model),
     modelSettings: {
       reasoning: { effort: "low" },

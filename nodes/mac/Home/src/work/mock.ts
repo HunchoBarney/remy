@@ -1,5 +1,6 @@
 import { clock } from "@/lib/clock"
-import { live, type About, type Answer, type Command, type Entry, type Issue, type NewAgent, type Request, type Thread, type Work, type Workspace } from "./model"
+import { every, weekdays } from "@/lib/schedule"
+import { live, type About, type Answer, type Command, type Computer, type Entry, type Issue, type NewAgent, type Request, type Thread, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR
@@ -63,24 +64,26 @@ function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
   /** This morning's plan, or an hour ago when it is still earlier than that. */
   const planned = morning < now ? now - morning : HOUR
   const work: Work = {
+    adds: "now",
+    computers: [{ id: "rnr_studio", name: "STUDIO-PC", kind: "pc", online: true, engines: ["codex"], parallel: 4, seen_at: now, added_at: at(3 * DAY) }],
     projects: [
-      { id: "remy", name: "remy", key: "REM", repo: "HunchoBarney/remy", path: "~/Code/Remy", branch: "main" },
-      { id: "site", name: "remy-site", key: "SITE", repo: "HunchoBarney/remy-site", path: "~/Code/remy-site", branch: "main" },
-      { id: "gaze", name: "gaze-voice", key: "GAZE", repo: "HunchoBarney/gaze-voice", path: "~/Code/gaze-voice", branch: "main" },
+      { id: "remy", name: "remy", key: "REM", repo: "HunchoBarney/remy", path: "~/Code/Remy", folders: [{ runner: "dev_mac", name: "~/Code/Remy" }, { runner: "dev_pc", name: "C:\\Code\\remy" }], branch: "main" },
+      { id: "site", name: "remy-site", key: "SITE", repo: "HunchoBarney/remy-site", path: "~/Code/remy-site", folders: [{ runner: "dev_mac", name: "~/Code/remy-site" }], branch: "main" },
+      { id: "gaze", name: "gaze-voice", key: "GAZE", repo: "HunchoBarney/gaze-voice", path: "~/Code/gaze-voice", folders: [{ runner: "dev_mac", name: "~/Code/gaze-voice" }], branch: "main" },
     ],
     agents: [
       { id: "remy", name: "Remy", face: -1, kind: "lead", role: "Runs everything with you", instructions: "" },
       { id: "patch", name: "Patch", face: 3, kind: "code", role: "Fixes and ships in remy", project: "remy", runner: "MacBook Pro", instructions: "Take issues labelled bug, one branch each. Run the tests before you open a pull request. Ask before merging." },
-      { id: "juno", name: "Juno", face: 0, kind: "mail", role: "Reads your mail, drafts what deserves a reply", schedule: "All day", instructions: "Draft replies in my voice for people I know. Never answer newsletters or cold sales. Tell me about money, travel and anything due." },
-      { id: "atlas", name: "Atlas", face: 1, kind: "plan", role: "Keeps your day possible", schedule: "Every day at 7:30 AM", next_at: morning + DAY, instructions: "Look at my calendar, to-dos and mail. Plan the day, flag clashes, and tell me when to leave." },
+      { id: "juno", name: "Juno", face: 0, kind: "mail", role: "Reads your mail, drafts what deserves a reply", schedule: every(8 * 60), instructions: "Draft replies in my voice for people I know. Never answer newsletters or cold sales. Tell me about money, travel and anything due." },
+      { id: "atlas", name: "Atlas", face: 1, kind: "plan", role: "Keeps your day possible", sees: "titles", asks: "scheduled", schedule: every(7 * 60 + 30), instructions: "Look at my calendar, to-dos and mail. Plan the day, flag clashes, and tell me when to leave." },
       { id: "scout", name: "Scout", face: 2, kind: "research", role: "Finds things out, calls if it has to", instructions: "Check at least two sources. Give me the answer first, then the links." },
-      { id: "pixel", name: "Pixel", face: 5, kind: "code", role: "Looks after the website", project: "site", schedule: "Weekdays at 6 PM", next_at: now + 5 * HOUR, runner: "MacBook Pro", paused: true, instructions: "Keep remy-site fast and its links working. Open small pull requests." },
+      { id: "pixel", name: "Pixel", face: 5, kind: "code", role: "Looks after the website", project: "site", schedule: every(18 * 60, weekdays), runner: "MacBook Pro", paused: true, instructions: "Keep remy-site fast and its links working. Open small pull requests." },
     ],
     threads: [
       { id: "ship", title: "Get reconnecting solid before Friday", agent: "remy", at: at(2 * MIN), state: "running", step: "Waiting on Patch and two others", started_at: at(26 * MIN), project: "remy", issue: "i214" },
-      { id: "reconnect", title: "Reconnect at once when the network returns", agent: "patch", at: at(MIN), state: "running", step: "Running 19 link tests", started_at: at(18 * MIN), parent: "ship", project: "remy", branch: "rem-214/reconnect", issue: "i214", added: 17, removed: 2, runner: "MacBook Pro",
+      { id: "reconnect", title: "Reconnect at once when the network returns", agent: "patch", at: at(MIN), state: "running", step: "Running 19 link tests", started_at: at(18 * MIN), parent: "ship", project: "remy", branch: "rem-214/reconnect", issue: "i214", added: 17, removed: 2, runner: "MacBook Pro", runner_id: "dev_mac",
         pull: { number: 512, title: "Reconnect at once when the network returns", state: "open", url: "https://github.com/HunchoBarney/remy/pull/512", body: "The link waited a fixed 5 seconds after every drop. It now backs off from half a second, and tries straight away when the Mac says the network is back.", checks: [{ name: "brain", state: "pass", detail: "3m 12s" }, { name: "home", state: "pass", detail: "2m 41s" }, { name: "swift", state: "running", detail: "11m so far" }], comments: [{ by: "Capy review", file: "brain/src/link.ts:47", text: "Clear the timer in close() too, or a closed link can reopen itself." }] } },
-      { id: "reconnect-ui", title: "Say Connecting, not Offline, while it retries", agent: "patch", at: at(4 * MIN), state: "needs_you", step: "Asks which wording to use", started_at: at(17 * MIN), parent: "ship", project: "remy", branch: "rem-215/connecting-copy", issue: "i215", added: 12, removed: 9, runner: "MacBook Pro" },
+      { id: "reconnect-ui", title: "Say Connecting, not Offline, while it retries", agent: "patch", at: at(4 * MIN), state: "needs_you", step: "Asks which wording to use", started_at: at(17 * MIN), parent: "ship", project: "remy", branch: "rem-215/connecting-copy", issue: "i215", added: 12, removed: 9, runner: "MacBook Pro", runner_id: "dev_mac" },
       { id: "reconnect-logs", title: "Find why 3 sockets dropped yesterday", agent: "scout", at: at(9 * MIN), state: "done", step: "Laptop slept; not our bug", started_at: at(17 * MIN), parent: "ship", project: "remy" },
       { id: "kitchen", title: "Kitchen quote from Mike", agent: "juno", at: at(12 * MIN), state: "needs_you", step: "Draft ready to send" },
       { id: "store", title: "Does Best Buy have the 27-inch LG?", agent: "scout", at: at(34 * MIN), state: "running", step: "Checking the Emeryville store", started_at: at(3 * MIN) },
@@ -91,7 +94,7 @@ function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
       { id: "trip", title: "Flights home for New Year", agent: "scout", at: at(2 * DAY), state: "done" },
     ],
     requests: [
-      { id: "r-words", agent: "patch", kind: "question", title: "What should it say while it retries?", detail: "Today it says Offline after 5 seconds, even on a normal launch.", yes: "Answer", options: ["Connecting…", "Reconnecting…"], at: at(4 * MIN), thread: "reconnect-ui", issue: "i215" },
+      { id: "r-words", agent: "patch", kind: "question", title: "What should it say while it retries?", detail: "Today it says Offline after 5 seconds, even on a normal launch.", yes: "Answer", questions: [{ id: "words", text: "What should it say while it retries?", options: ["Connecting…", "Reconnecting…"], open: true }], at: at(4 * MIN), thread: "reconnect-ui", issue: "i215" },
       { id: "r-mike", agent: "juno", kind: "send", title: "Send to Mike Alvarez", detail: "Thanks Mike. $4,180 works if it includes the backsplash. Can you start the week of January 5?", yes: "Send", at: at(12 * MIN), thread: "kitchen" },
       { id: "r-merge", agent: "patch", kind: "merge", title: "Merge remy#509 into main", detail: "Accept worktrees and detached folders · +214 −61 · all checks passed", yes: "Merge", at: at(5 * HOUR), thread: "folders", issue: "i209" },
     ],
@@ -204,7 +207,7 @@ export class MockWork implements WorkSource {
   constructor(mode: "live" | "empty" | "offline" = "live", private act?: (about: About, text: string) => { say: string; did?: { text: string; app: string }; todo?: string } | undefined) {
     const { work, entries } = seed(clock())
     this.log = entries
-    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [] } : { ...work, offline: mode === "offline" }
+    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], adds: "now" } : { ...work, offline: mode === "offline" }
     if (mode === "live") this.drift()
   }
 
@@ -221,6 +224,22 @@ export class MockWork implements WorkSource {
     const t = this.work.threads.find((x) => x.id === thread)
     return t?.added ? { patch, terminal } : {}
   }
+  /** The preview's PC runs the setup a few seconds after the code shows, and connects a little later. */
+  private inviting?: Promise<void>
+  invite = (another = false): Promise<void> => this.inviting ??= this.newCode(another).finally(() => { this.inviting = undefined })
+  private async newCode(another: boolean) {
+    if (!another && this.work.invite && this.work.invite.until > Date.now()) return
+    await this.wait()
+    if (this.work.offline) throw new Error("Remy is offline. Nothing was sent.")
+    if (this.joins) this.later(this.joins, () => {
+      const pc: Computer = { id: this.id("rnr"), name: "KARANVIR-PC", kind: "pc", online: false, engines: [], parallel: 1, added_at: clock() }
+      this.set({ computers: [...this.work.computers, pc], invite: undefined, joined: pc.id })
+      this.later(this.joins!, () => this.set({ computers: this.work.computers.map((c) => (c.id === pc.id ? { ...c, online: true, engines: ["codex"], parallel: 4 } : c)) }))
+    })
+    this.set({ invite: { code: "K7Q2-XPM4-9TRD", command: "irm https://brain.remy.example/pc | iex", until: Date.now() + 10 * MIN } })
+  }
+  /** How long the preview's PC takes to join; it never does without this. */
+  joins?: number
   dispose() { this.timers.forEach(clearTimeout) }
   setOffline(offline: boolean) { this.set({ offline }) }
 
@@ -275,7 +294,7 @@ export class MockWork implements WorkSource {
         const title = line.charAt(0).toUpperCase() + line.slice(1)
         this.log.set(id, [{ id: this.id("e"), at: now, kind: "you", text: command.text }])
         this.set({
-          threads: [{ id, title: issue?.title ?? title, agent: agent.id, at: now, state: "running", step: code ? "Making a branch" : "Thinking", started_at: now, ...(!command.about && { project }), about: command.about, issue: issue?.id, ...(code && { branch: (issue?.key.toLowerCase() ?? "task") + "/" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24), runner: "MacBook Pro" }) }, ...this.work.threads],
+          threads: [{ id, title: issue?.title ?? title, agent: agent.id, at: now, state: "running", step: code ? "Making a branch" : "Thinking", started_at: now, ...(!command.about && { project }), about: command.about, issue: issue?.id, ...(code && { branch: (issue?.key.toLowerCase() ?? "task") + "/" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24), runner: "MacBook Pro", runner_id: "dev_mac" }) }, ...this.work.threads],
           issues: issue ? this.work.issues.map((i) => (i.id === issue.id ? { ...i, state: "doing", assignee: agent.id, threads: [id, ...i.threads] } : i)) : this.work.issues,
         })
         if (command.about) this.help(id, command.about, command.text)
@@ -308,14 +327,15 @@ export class MockWork implements WorkSource {
         if (!request) return {}
         this.set({ requests: this.work.requests.filter((r) => r !== request) })
         if (!request.thread) return {}
-        const no = command.answer === "no"
+        const no = "yes" in command && !command.yes
+        const answer = "answers" in command ? Object.values(command.answers).flat().join(", ") : "yes"
         if (!no) this.answered?.(request)
-        this.add(request.thread, { kind: "notice", text: no ? "You said no: " + request.title : request.kind === "question" ? "You chose “" + command.answer + "”" : "You said yes: " + request.title })
+        this.add(request.thread, { kind: "notice", text: no ? "You said no: " + request.title : request.kind === "question" ? "You chose “" + answer + "”" : "You said yes: " + request.title })
         if (request.kind === "merge" && !no) {
           this.thread(request.thread, { state: "done", pull: { ...this.work.threads.find((t) => t.id === request.thread)!.pull!, state: "merged" } })
           this.set({ issues: this.work.issues.map((i) => (i.id === request.issue ? { ...i, state: "done" } : i)) })
         } else if (request.kind === "question") {
-          this.thread(request.thread, { state: "running", step: "Using “" + command.answer + "”" })
+          this.thread(request.thread, { state: "running", step: "Using “" + answer + "”" })
           this.later(5000, () => this.thread(request.thread!, { state: "done", step: undefined }))
         } else this.thread(request.thread, { state: "done", step: undefined })
         if (request.kind === "send" && !no) this.set({ did: [{ id: this.id("d"), at: now, agent: request.agent, app: "gmail", text: request.title.replace("Send to", "Sent your reply to"), about: request.detail, thread: request.thread }, ...this.work.did] })
@@ -335,7 +355,7 @@ export class MockWork implements WorkSource {
         const { assignee } = command.patch
         const busy = this.work.threads.some((t) => (t.issue === before.id || before.threads.includes(t.id)) && live(t.state))
         if (assignee && assignee !== "me" && (assignee !== before.assignee || command.patch.state === "doing") && before.state !== "done" && !busy) {
-          const { id } = await this.run({ type: "thread.start", text: before.title, agent: assignee, project: before.project, issue: before.id })
+          const { id } = await this.run({ type: "thread.start", text: "Work on this issue.", agent: assignee, project: before.project, issue: before.id })
           return { id }
         }
         return {}
@@ -362,6 +382,7 @@ export class MockWork implements WorkSource {
           return { ...c, allowed: command.access ? { ...rest, [command.agent]: command.access } : rest }
         }) })
         return {}
+      case "computer.remove": this.set({ computers: this.work.computers.filter((c) => c.id !== command.computer) }); return {}
       case "did.undo":
         this.set({ did: this.work.did.map((d) => (d.id === command.did ? { ...d, undone: true } : d)) })
         return {}
@@ -381,7 +402,7 @@ export class MockWork implements WorkSource {
   }
   private helped(about: About, text: string): { say: string; did?: { text: string; app: string }; todo?: string } {
     if (about.kind === "agent" && /weekday/i.test(text)) {
-      void this.run({ type: "agent.update", agent: about.id, patch: { schedule: "Weekdays at 9 AM" } })
+      void this.run({ type: "agent.update", agent: about.id, patch: { schedule: every(9 * 60, weekdays) } })
       return { say: about.label + " now starts on weekdays at 9 AM." }
     }
     if (about.kind === "agent") {

@@ -1,3 +1,6 @@
+import type { Question, Schedule } from "../../../../../brain/src/core-contract"
+export type { Question, Schedule } from "../../../../../brain/src/core-contract"
+
 /** The one shape every screen reads: a conversation, who is working in it, what it needs and what it made. */
 export type RunState = "queued" | "running" | "needs_you" | "done" | "failed" | "stopped"
 export type Access = "read" | "act"
@@ -13,11 +16,16 @@ export interface Agent {
   role: string
   instructions: string
   project?: string
-  /** When it starts by itself, in words. */
-  schedule?: string
-  next_at?: number
+  /** When it starts by itself. */
+  schedule?: Schedule
   runner?: string
   paused?: boolean
+  /** Which of its runs wait for his yes before they start. */
+  asks?: "always" | "scheduled"
+  /** It may look but change nothing, whatever its accounts allow. */
+  read_only?: boolean
+  /** How much of his to-dos and events it sees, if it sees them at all. */
+  sees?: "all" | "titles"
 }
 export interface Check { name: string; state: "pass" | "fail" | "running"; detail?: string }
 export interface Pull {
@@ -47,6 +55,8 @@ export interface Thread {
   added?: number
   removed?: number
   runner?: string
+  /** The computer `runner` names. */
+  runner_id?: string
   unread?: boolean
   about?: About
 }
@@ -54,10 +64,14 @@ type Base = { id: string; at: number }
 export type Entry = Base & (
   | { kind: "you"; text: string }
   | { kind: "say"; agent: string; text: string }
-  | { kind: "steps"; agent: string; label: string; items: { text: string; output?: string }[] }
+  | { kind: "steps"; agent: string; label: string; items: { text: string; output?: string; failed?: boolean }[] }
   | { kind: "team"; text: string; threads: string[] }
   | { kind: "request"; request: string }
   | { kind: "notice"; text: string }
+  /** Someone outside, such as a store on the phone. Never his words, and never Remy's. */
+  | { kind: "other"; name: string; text: string }
+  /** Something it made: a draft, a file, a pull request. */
+  | { kind: "made"; title: string; text?: string; url?: string }
 )
 export type RequestKind = "send" | "merge" | "spend" | "delete" | "access" | "command" | "call" | "question"
 /** One "needs you". Answered once, from anywhere it shows. */
@@ -67,15 +81,17 @@ export interface Request {
   kind: RequestKind
   title: string
   detail?: string
+  /** The exact scope of a yes, a line each. */
+  facts?: { label: string; value: string }[]
   yes: string
-  /** A question's answers, when a yes or no isn't enough. */
-  options?: string[]
+  /** What a question asks, answered all at once. */
+  questions?: Question[]
   at: number
   expires_at?: number
   thread?: string
   issue?: string
 }
-export type IssueState = "backlog" | "todo" | "doing" | "review" | "done"
+export type IssueState = "backlog" | "todo" | "doing" | "review" | "done" | "canceled"
 export interface Issue {
   id: string
   key: string
@@ -95,12 +111,31 @@ export interface Issue {
   at: number
   /** Where a personal to-do lives, such as todoist. Its own app stays the owner. */
   source?: string
-  comments?: { id: string; by: string; at: number; text: string }[]
+  /** `name` is what another app called whoever wrote it. */
+  comments?: { id: string; by?: string; name?: string; at: number; text: string }[]
 }
-export interface Project { id: string; name: string; key: string; repo?: string; path?: string; branch: string }
+export interface Project { id: string; name: string; key: string; repo?: string; path?: string; branch: string; /** Where it is on each computer that has it. */ folders?: { runner: string; name: string }[] }
+/** A computer that only does coding work. His own devices aren't among these. */
+export interface Computer {
+  id: string
+  name: string
+  /** A rented machine is `cloud`. */
+  kind: "pc" | "cloud"
+  online: boolean
+  /** Coding engines it can start. Empty until it has connected once. */
+  engines: string[]
+  /** How many tasks it does at once. */
+  parallel: number
+  seen_at?: number
+  added_at: number
+}
+/** What he types on a computer to add it, until `until`. */
+export interface Invite { code: string; command: string; until: number }
 export interface Connection {
   id: string
   slug: string
+  /** Which of that app's accounts, in the brain's words. */
+  account_key?: string
   app: string
   account: string
   status: "connected" | "needs_auth" | "error"
@@ -118,19 +153,30 @@ export interface Work {
   projects: Project[]
   connections: Connection[]
   did: Did[]
+  computers: Computer[]
+  /** Whether he can add and remove computers here: `soon` until the list is current. Left out where the brain doesn't offer it. */
+  adds?: "soon" | "now"
+  /** The last code, until a computer used it. */
+  invite?: Invite
+  /** The computer that used the last code. */
+  joined?: string
   offline?: boolean
+  /** Nothing has arrived yet, so empty lists say nothing. */
+  loading?: boolean
 }
-export const emptyWork: Work = { agents: [], threads: [], requests: [], issues: [], projects: [], connections: [], did: [] }
+export const emptyWork: Work = { agents: [], threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [] }
 
 export type IssuePatch = Partial<Pick<Issue, "title" | "body" | "state" | "priority" | "labels" | "assignee" | "project" | "due" | "parent">>
 export type NewAgent = Omit<Agent, "id"> & { connections: Record<string, Access> }
 /** What was on screen when he asked, so "this" means something. */
-export interface About { kind: "mail" | "thread" | "issue" | "agent" | "event"; id: string; label: string }
+export interface About { kind: "mail" | "thread" | "issue" | "agent" | "event" | "area"; id: string; label: string; account?: string }
 export type Command =
-  | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; about?: About }
-  | { type: "thread.say"; thread: string; text: string }
+  /** The same `key` again is the same press, so trying again never does it twice. */
+  | { type: "thread.start"; text: string; agent: string; project?: string; issue?: string; about?: About; key?: string }
+  | { type: "thread.say"; thread: string; text: string; key?: string }
   | { type: "stop"; thread?: string }
-  | { type: "request.answer"; request: string; answer: string }
+  | { type: "request.answer"; request: string; yes: boolean }
+  | { type: "request.answer"; request: string; answers: Record<string, string[]> }
   | { type: "issue.create"; title: string; patch?: IssuePatch }
   | { type: "issue.update"; issue: string; patch: IssuePatch }
   | { type: "issue.comment"; issue: string; text: string }
@@ -138,12 +184,17 @@ export type Command =
   | { type: "agent.update"; agent: string; patch: Partial<Omit<Agent, "id">> }
   | { type: "connection.allow"; connection: string; agent: string; access?: Access }
   | { type: "did.undo"; did: string }
+  | { type: "computer.remove"; computer: string }
 /** What a command came back with. `unconfirmed` names anything Stop couldn't confirm. */
 export interface Answer { id?: string; unconfirmed?: string[] }
 /** What stays where the work runs and is fetched only when looked at. */
 export interface Workspace { patch?: string; terminal?: string }
 
 export const live = (state?: RunState) => state === "running" || state === "queued" || state === "needs_you"
+/** Nothing left to do on it. */
+export const closed = (issue: Pick<Issue, "state">) => issue.state === "done" || issue.state === "canceled"
+/** Waiting for another issue. One that isn't here has been closed for a while. */
+export const blocked = (work: Work, issue: Issue) => Boolean(issue.blocked_by?.some((id) => { const other = work.issues.find((i) => i.id === id); return other && !closed(other) }))
 export const checksState = (pull: Pull): Check["state"] => pull.checks.some((c) => c.state === "fail") ? "fail" : pull.checks.some((c) => c.state === "running") ? "running" : "pass"
 export const childrenOf = (work: Work, thread: string) => work.threads.filter((t) => t.parent === thread)
 /** The thread that says most about an issue now: one that is live, or the latest. */

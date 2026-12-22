@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, renameSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { agentTools, codexFrames, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
+import { agentTools, codexFrames, descendants, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
 import { plainRepo } from "./repos.mjs";
 
 const RUNS_ON = "[replay:turn_interrupt] Run sleep 30, then answer.";
@@ -218,6 +218,108 @@ describe("only as many turns as the computer can hold", { timeout: 300_000 }, ()
     assert.deepEqual(inputs(run), [RUNS_ON, "Second."]);
     assert.equal(readdirSync(join(run.worktrees, readdirSync(run.worktrees)[0])).length, 2);
   });
+
+  for (const [how, end] of [["was closed", (helper) => helper.ok("shutdown", {}, 60_000)], ["crashed", (helper) => helper.child.kill("SIGKILL")]]) {
+    test(`a task Remy ${how} on while making its folder goes on, and one he stopped first doesn't`, async () => {
+      const run = scratch();
+      let helper = await start(run);
+      const stopped = await helper.task("Not this.", { commandId: "first" });
+      helper.request("turn.stop", { turnId: stopped.turnId }, 60_000).catch(() => {});
+      await helper.ok("thread.list", {});
+      const commandId = "press";
+      const task = await helper.task("Do this.", { commandId });
+      await end(helper);
+      await helper.exited;
+
+      helper = await start(run);
+      assert.deepEqual(await helper.task("Do this.", { commandId }), task, "the same press is the same task");
+      assert.deepEqual(await helper.task("Not this.", { commandId: "first" }), stopped, "also for the one he stopped");
+      const { threads } = await helper.ok("thread.list", {});
+      assert.deepEqual(threads.map(({ threadId, title, status, queue, workspaceMissing }) => ({ threadId, title, status, queue, workspaceMissing })), [
+        { threadId: task.threadId, title: "Do this.", status: "queued", queue: [{ turnId: task.turnId, text: "Do this." }], workspaceMissing: false },
+      ]);
+      assert.equal(await helper.ended(task.turnId), "completed");
+      assert.deepEqual(inputs(run), ["Do this."]);
+      const [project] = readdirSync(run.worktrees);
+      assert.equal(readdirSync(join(run.worktrees, project)).length, 1);
+    });
+  }
+});
+
+test("a helper started while an earlier one still ends waits for it, and then takes over its tasks", { timeout: 180_000 }, async () => {
+  const run = scratch();
+  const earlier = await start(run);
+  const { turnId, threadId } = await earlier.task("Do this.");
+  earlier.child.kill("SIGSTOP");
+  earlier.child.stdin.end();
+  const unwanted = startHelper(run, { args: ["--worktrees", run.worktrees] });
+  unwanted.request("hello", { protocol: 1 }, 60_000).catch(() => {});
+  let answered = false;
+  const starting = start(run).then((helper) => ((answered = true), helper));
+  await sleep(2_000);
+  unwanted.child.stdin.end();
+  assert.deepEqual(await unwanted.exited, { code: 0, signal: null }, "one nobody waits for any more ends");
+  assert.deepEqual([answered, unwanted.lines], [false, []]);
+  earlier.child.kill("SIGCONT");
+  const helper = await starting;
+  assert.notEqual(earlier.child.exitCode, null);
+  assert.deepEqual((await helper.ok("thread.list", {})).threads.map((thread) => [thread.threadId, thread.status]), [[threadId, "queued"]]);
+  assert.equal(await helper.ended(turnId), "completed");
+  assert.deepEqual(inputs(run), ["Do this."]);
+});
+
+test("a helper started while a crashed one's engine still ends waits for that too", { timeout: 180_000 }, async () => {
+  const run = scratch();
+  const earlier = await start(run);
+  const engine = descendants(earlier.pid).filter((pid) => pid !== earlier.pid);
+  assert.ok(engine.length > 0);
+  engine.forEach((pid) => process.kill(pid, "SIGSTOP"));
+  earlier.child.kill("SIGKILL");
+  await earlier.exited;
+  const helper = startHelper(run, { args: ["--worktrees", run.worktrees] });
+  helpers.push(helper);
+  const greeting = helper.ok("hello", { protocol: 1 }, 60_000);
+  await until(() => helper.stderr.includes("already owns"), "the engine to be refused");
+  for (const pid of engine) {
+    try {
+      process.kill(pid, "SIGCONT");
+    } catch {}
+  }
+  assert.equal((await greeting).protocol, 1);
+});
+
+test("a Stop that comes with a later helper's first list counts", { timeout: 180_000 }, async () => {
+  for (const [stop, answer] of [["turn.stop", "stopped"], ["thread.stop", "stopped"], ["turn.unqueue", "removed"]]) {
+    const run = scratch();
+    let helper = await start(run);
+    const { turnId, threadId } = await helper.task("Not this.");
+    helper.child.kill("SIGKILL");
+    await helper.exited;
+    helper = await start(run);
+    const id = helper.nextId;
+    helper.nextId += 2;
+    const params = { turnId, threadId };
+    helper.send(`${JSON.stringify({ id, method: "thread.list", params: {} })}\n${JSON.stringify({ id: id + 1, method: stop, params })}`);
+    const [listed, stopped] = await Promise.all([id, id + 1].map((wanted) => helper.waitFor((line) => line.id === wanted, `reply ${wanted}`, 60_000)));
+    assert.equal(stopped.result?.[answer], true, stop);
+    assert.deepEqual(listed.result.threads.filter(({ queue }) => queue), [], stop);
+    await helper.ok("thread.list", {});
+    await sleep(2_000);
+    assert.deepEqual(inputs(run), [], stop);
+  }
+});
+
+test("a message sent with the Stop of a task that never began is refused", { timeout: 60_000 }, async () => {
+  const run = scratch();
+  const helper = await start(run);
+  for (const stop of ["turn.stop", "thread.stop"]) {
+    const { turnId, threadId } = await helper.task("Not this.");
+    const [stopped, said] = await Promise.all([helper.ok(stop, { turnId, threadId }, 60_000), helper.request("turn.message", { threadId, text: "But this.", delivery: "steer" }, 60_000)]);
+    assert.equal(stopped.stopped, true);
+    assert.equal(said.error?.code, "stale");
+  }
+  assert.deepEqual((await helper.ok("thread.list", {})).threads, []);
+  assert.deepEqual(inputs(run), []);
 });
 
 describe("agents a task starts", { timeout: 300_000 }, () => {
@@ -261,6 +363,29 @@ describe("agents a task starts", { timeout: 300_000 }, () => {
     assert.equal((await helper.thread(params.threadId)).status, "stopped");
   });
 
+  for (const stop of ["turn.stop", "thread.stop"]) {
+    test(`what he writes while ${stop} still ends agents begins after it, and keeps its own agents`, async () => {
+      const run = scratch();
+      const helper = await start(run, [], { server: serverAllowing(run, ["create_threads"]) });
+      const { turnId, threadId } = await helper.task(APPROVAL);
+      await helper.asked(turnId);
+      const tools = await agentTools(run);
+      assert.ok((await tools.call("create_threads", { threads: [{ prompt: RUNS_ON, target: { options: { remySandbox: "workspaceWrite" } } }] })).result);
+      await until(() => received(run, "turn/start").length === 2, "the agent to start");
+      let answered = false;
+      const stopping = helper.ok(stop, { turnId, threadId }, 60_000).finally(() => (answered = true));
+      assert.equal(await helper.ended(turnId), "stopped");
+      const next = await helper.say(threadId, "[replay:subagent_v2_approval] Start one that asks.", "steer");
+      assert.equal(answered, false, "written while Stop still ran");
+      await until(() => answered || inputs(run).some((text) => text.includes("Start one that asks.")), "Stop, or the next turn");
+      assert.equal(answered, true, "the next turn began before Stop was done");
+      assert.equal((await stopping).stopped, true);
+      const { approvalId } = await helper.asked(next.turnId);
+      assert.deepEqual(await helper.ok("turn.answer", { turnId: next.turnId, approvalId, allow: true }), { accepted: true });
+      assert.equal(await helper.ended(next.turnId), "completed");
+    });
+  }
+
   test("a task's folder stays while an agent it started still works in it", async () => {
     const run = scratch();
     const helper = await start(run, [], { server: serverAllowing(run, ["create_threads"]) });
@@ -278,5 +403,32 @@ describe("agents a task starts", { timeout: 300_000 }, () => {
     }
     assert.deepEqual(await helper.ok("thread.stop", { threadId }, 60_000), { stopped: true, unconfirmed: [] });
     assert.equal((await helper.ok("workspace.remove", { threadId, discard: true }, 60_000)).removed, true);
+  });
+});
+
+describe("a project's own commands", { timeout: 300_000 }, () => {
+  test("a failed install is told to the agent and not shown as his words, and his tests run in the task", async () => {
+    const run = scratch();
+    const helper = await start(run);
+    const { projectId } = await helper.ok("project.open", { path: run.repo });
+    await helper.ok("project.setup.set", { projectId, install: "echo no registry; exit 7", test: "pwd; exit 1" });
+    const { turnId, threadId } = await helper.task("Fix it.");
+    assert.equal(await helper.ended(turnId), "completed");
+    assert.deepEqual(helper.events("turn.setup", turnId).map(({ params }) => [params.stage, params.status]), [["worktree", "running"], ["worktree", "done"], ["install", "running"], ["install", "failed"]]);
+    const [asked] = inputs(run);
+    assert.match(asked, /exit code 7[\s\S]*no registry[\s\S]*\n\nFix it\.$/);
+    const { items } = await helper.ok("thread.read", { threadId });
+    assert.deepEqual(items.filter(({ kind }) => kind === "user").map(({ text }) => text), ["Fix it."]);
+
+    const { runId } = await helper.ok("checks.run", { threadId, scope: "all", commandId: "tests" });
+    const { params } = await helper.event("checks.finished", (event) => event.runId === runId, 60_000);
+    assert.deepEqual([params.outcome, params.exitCode], ["failed", 1]);
+    const { path } = await helper.thread(threadId);
+    assert.ok(helper.events("checks.output").map(({ params }) => params.text).join("").includes(path));
+
+    const next = await helper.say(threadId, "And this.", "steer");
+    assert.equal(await helper.ended(next.turnId), "completed");
+    assert.equal(inputs(run).at(-1), "And this.");
+    assert.deepEqual(helper.events("turn.setup", next.turnId), [], "nothing is installed again");
   });
 });

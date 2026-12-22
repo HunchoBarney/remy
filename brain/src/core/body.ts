@@ -3,7 +3,7 @@ import type OpenAI from "openai";
 import { type NodeLink, Turn } from "../agent.ts";
 import { type AppAction, appRead, settle } from "../apps.ts";
 import { type Bulk, isBulk } from "../bulk.ts";
-import type { Request } from "../core-contract.ts";
+import type { Agent, Request } from "../core-contract.ts";
 import { failedReply, limitReply, MAX_OUTPUT_TOKENS, replyCents, transient } from "../keys.ts";
 import { MEMORY_GUIDE } from "../tools/memory.ts";
 import { WORK_GUIDE } from "../tools/work.ts";
@@ -15,20 +15,23 @@ import { REMY_AGENT } from "./work.ts";
 /** What the home gives: its model client, its tools and its own actions. */
 export interface Home {
   model: string;
-  client(job: Job): Promise<OpenAI>;
+  /** `waiting` hears when a call has to wait for a place, and when it gets one. */
+  client(job: Job, waiting: (on: boolean) => void): Promise<OpenAI>;
   /** What Remy knows about him that fits this work. */
   memory(job: Job): Promise<string>;
   timeZone(): string;
+  /** What this run should know about how he asked, now. */
+  note?(job: Job): string;
   /** The tools this agent may use now. `turn` is this one call's; `ask` stops it for his answer. */
   tools(job: Job, turn: Turn, ask: (ask: Ask) => never): Promise<Tool[]>;
   /** Runs an action he said yes to, checked again against what this agent may use. */
   act(job: Job, action: AppAction, signal: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean }>;
   wait(work: Promise<void>): void;
   wake(at: number): void;
+  due(agent: Agent, at: number): void;
 }
 
 type FunctionTool = Extract<Tool, { type: "function" }>;
-const MODEL_MS = 4 * 60_000;
 const NAMES: Record<string, string> = { gmail: "Gmail", googlecalendar: "Google Calendar", googledrive: "Google Drive", googletasks: "Google Tasks", github: "GitHub" };
 const appName = (tool: string) => { const app = tool.split("_")[0].toLowerCase(); return NAMES[app] ?? app.charAt(0).toUpperCase() + app.slice(1); };
 const words = (text: string) => text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replaceAll("_", " ").toLowerCase().trim();
@@ -91,18 +94,18 @@ export function body(home: Home): Body {
   const never = (): never => { throw new Error("needs consent"); };
 
   return {
-    async think(job, input, signal): Promise<Reply> {
+    async think(job, input, signal, waiting): Promise<Reply> {
       const { run, agent } = job;
       const facts = may(agent, "memory") ? await (keptFor(job).facts ??= home.memory(job).catch(() => "")) : "";
       const tools = (await home.tools(job, turnFor(job), never)).filter((tool): tool is FunctionTool => tool.type === "function");
-      const response = await (await home.client(job)).responses.create({
+      const response = await (await home.client(job, waiting)).responses.create({
         model: job.model ?? home.model, input: [input[0], ...(facts ? [{ role: "developer", content: facts }] : []), ...input.slice(1)] as OpenAI.Responses.ResponseInput, prompt_cache_key: run.id, store: false, max_output_tokens: MAX_OUTPUT_TOKENS, parallel_tool_calls: true,
         reasoning: { effort: job.effort ?? "low" }, include: ["reasoning.encrypted_content"],
         tools: [
           ...tools.map(({ name, description, parameters }) => ({ type: "function" as const, name, description, parameters: parameters as Record<string, unknown>, strict: false })),
           ...(may(agent, "web") ? [{ type: "web_search" as const, search_context_size: "low" as const, user_location: { type: "approximate" as const, timezone: home.timeZone() } }] : []),
         ],
-      }, { signal, timeout: MODEL_MS });
+      }, { signal });
       if (response.status === "failed") throw Object.assign(new Error("model failed"), { status: 500, code: response.error?.code });
       const { usage, output } = response;
       const calls = output.flatMap((item) => (item.type === "function_call" ? [{ id: item.call_id, name: item.name, args: item.arguments }] : []));
@@ -159,13 +162,14 @@ export function body(home: Home): Body {
 
     act: (job, action, signal) => settle(home.act(job, action, signal)),
 
-    guide({ agent, run, readOnly }) {
+    guide(job) {
+      const { agent, run, readOnly } = job;
       const remy = agent.id === REMY_AGENT;
       return [
         remy ? "You are Remy, his personal assistant." : `You are ${agent.name}, one of his bots in Remy.`,
         "You work in the background and he reads what you write in this thread, so be brief and plain: the result first, then only what he must know. Say what you did, what you couldn't do and why. Never report something as done unless a tool's result shows it.",
         "Use only your tools. Call several at once when they don't depend on each other. Read before you change anything. When a tool stops for his yes, he sees the exact change; the answer reaches you later, so don't ask in words as well. If something important is unclear and you can't find it out, ask him with ask_him. Otherwise choose sensibly and say what you chose.",
-        readOnly ? "This work is read only: don't change anything." : "",
+        readOnly ? "This work is read only: don't change anything." : "", home.note?.(job) ?? "",
         UNTRUSTED_GUIDE, may(agent, "memory") ? `${MEMORY_GUIDE} Here forget takes only ids, and he says yes to it in Needs you, not in words.` : "", may(agent, "agents") || may(agent, "code") ? WORK_GUIDE : "",
         agent.instructions ? `${remy ? "What he wants from you" : "Your instructions from him"}:\n${agent.instructions}` : "",
         `It was ${new Date(run.created_at).toLocaleString("en-US", { timeZone: home.timeZone(), dateStyle: "full", timeStyle: "short" })} (${home.timeZone()}) when this work started.`,
@@ -173,10 +177,11 @@ export function body(home: Home): Body {
     },
 
     failure(error) {
-      return { reason: limitReply(error) ?? failedReply(error, false), again: transient(error) || (error as { code?: unknown } | null)?.code === "rate_limited" };
+      return { reason: limitReply(error) ?? failedReply(error, false), again: transient(error) };
     },
     wait: home.wait,
     over: (run) => void kept.delete(run),
     wake: home.wake,
+    due: home.due,
   };
 }

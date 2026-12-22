@@ -42,6 +42,7 @@ final class AppBridgeTests: XCTestCase {
             XCTAssertTrue(capabilities.contains(BrainLink.receiptsCapability))
             XCTAssertTrue(capabilities.contains("bots.v1"))
             XCTAssertTrue(capabilities.contains(BrainLink.coreCapability))
+            XCTAssertTrue(capabilities.contains(BrainLink.coreAlertsCapability))
             XCTAssertTrue(Set(capabilities).isDisjoint(with: BrainLink.localSpeechCapabilities + [BrainLink.windowLayoutCapability, BrainLink.typingVerifyCapability, BrainLink.offerAlertsCapability, SpokenConfirmations.capability]))
             brain.handle(.object(["type": .string("ready")]))
             brain.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1")])]))
@@ -142,6 +143,29 @@ final class AppBridgeTests: XCTestCase {
         unready.frames = { sent.append($0["id"] as? String ?? "") }
         for message in [start, yes, no, stop, edit] { unready.forward(message) {} }
         XCTAssertEqual(sent, ["no", "stop", "edit"])
+    }
+
+    func testAddingAndRemovingAComputerReachesTheBrain() {
+        var relayed: [String] = []
+        let home = HomeLink(brain: BrainLink(), forward: { message, _ in relayed.append(message["id"] as? String ?? "") })
+        home.window.onMessage?(["type": "runners.invite", "id": "code"])
+        home.window.onMessage?(["type": "runners.remove", "id": "gone", "runner": "rnr_1"])
+        XCTAssertEqual(relayed, ["code", "gone"])
+    }
+
+    func testStoppingFromTheMenuReachesSharedWorkWhenTheBrainHasIt() {
+        var relayed: [[String: Any]] = []
+        let home = HomeLink(brain: BrainLink(), forward: { message, _ in relayed.append(message) })
+        home.stopSharedWork()
+        home.fromBrain(.object(["type": .string("features"), "types": .array([.string("bots.v1")])]))
+        home.stopSharedWork()
+        XCTAssertTrue(relayed.isEmpty)
+        home.fromBrain(.object(["type": .string("features"), "types": .array([.string(BrainLink.coreCapability)])]))
+        home.stopSharedWork()
+        XCTAssertEqual(relayed.count, 1)
+        XCTAssertEqual(relayed[0]["type"] as? String, "core.change")
+        XCTAssertGreaterThanOrEqual((relayed[0]["key"] as? String ?? "").count, 8)
+        XCTAssertEqual(relayed[0]["command"] as? NSDictionary, ["op": "run.stop", "all": true])
     }
 
     func testUnacknowledgedReconnectCanCheckReceiptsButCannotReplayThem() throws {

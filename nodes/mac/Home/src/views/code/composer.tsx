@@ -169,7 +169,9 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
             onClick={e => { if (e.detail < 2) void actions.run(stopKey, { type: "stop", threadId }) }}><Square /> {stopping ? "Stopping…" : "Stop"}</Button>}
           {!thread.readOnly && (codex === "signedOut" ? <SignIn client={client} /> : active ? <>
             <Button variant="outline" title="Send when this finishes (⌘↩)" disabled={!ready || !text.trim()} onClick={() => send("queue")}>Queue</Button>
-            {started && <Button title="Send now (↩)" disabled={!ready || !text.trim()} onClick={() => send("steer")}>Steer</Button>}
+            {started ? <Button title="Send now (↩)" disabled={!ready || !text.trim()} onClick={() => send("steer")}>Steer</Button> :
+              /* Keeps its place, so Stop doesn't move from under the pointer when the task starts. */
+              <Button asChild className="invisible"><span aria-hidden>Steer</span></Button>}
           </> : <Button aria-label="Send" title="Send" size="icon-lg" className="rounded-full" disabled={!ready || !text.trim()}
             onClick={() => send(usual)}><ArrowUp /></Button>)}
         </span>

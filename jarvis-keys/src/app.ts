@@ -717,7 +717,9 @@ export function createApp(deps: Deps) {
    * returns for the request, before the handler runs, then settles to what
    * the handler recorded in `spentCents`. A call that fails or is refused is
    * refunded in full. A Responses call also holds an in-flight slot until it
-   * settles. The call and its settlement run under `waitUntil`, so a client
+   * settles, and its answer names the install's limits and, for an owner with
+   * a monthly cap, how much of it is used, so the Brain can warn him and keep
+   * calls waiting instead of sending more than fit. The call and its settlement run under `waitUntil`, so a client
    * that hangs up mid-call doesn't skip settlement; if the runtime ends it
    * anyway, the ledger keeps the whole reserve. A metered Live call also takes
    * a session slot, which the refund frees unless the handler opened its
@@ -728,6 +730,10 @@ export function createApp(deps: Deps) {
   }>)): MiddlewareHandler<Env> => async (c, next) => {
     const token = bearer(c);
     if (!TOKEN.test(token)) return fail(c, UNKNOWN_INSTALL);
+    if (route === "responses") {
+      c.header("X-Remy-Places", String(config.limits.inFlight.perInstall));
+      c.header("X-Remy-Per-Minute", String(config.limits.perMinute.responses));
+    }
     const tokenHash = await sha256Hex(token);
     if (typeof reserve !== "number") {
       const denied = await ledger.checkHostedAccess({ tokenHash, now: now() });
@@ -743,10 +749,20 @@ export function createApp(deps: Deps) {
     const slot = live
       ? { id, perInstall: config.metering.sessionsPerInstall, global: config.metering.sessionsGlobal }
       : undefined;
+    const work = /^[\w-]{1,64}$/.exec(c.req.header("X-Remy-Work") ?? "")?.[0];
     const result = await ledger.admit({
-      tokenHash, route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight, slot, comparisonHash,
+      tokenHash, route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight, slot, comparisonHash, work,
       reservationID: slot ? undefined : id,
     });
+    const { owner } = config.limits;
+    if (route === "responses" && result.owner) {
+      if (owner?.inFlight !== undefined) c.header("X-Remy-Places", String(owner.inFlight));
+      if (owner?.responsesPerMinute !== undefined) c.header("X-Remy-Per-Minute", String(owner.responsesPerMinute));
+    }
+    if (route === "responses" && result.monthPercent !== undefined) {
+      c.header("X-Remy-Month-Percent", String(result.monthPercent));
+      c.header("X-Remy-Month-Limit", String(owner?.monthlyCents));
+    }
     if ("status" in result) return fail(c, result);
     c.set("installID", result.installID);
     c.set("spentCents", 0);

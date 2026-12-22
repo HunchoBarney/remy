@@ -43,6 +43,17 @@ new_sqlite_classes = ["Home"]
 tag = "v2"
 new_sqlite_classes = ["Directory"]
 
+# Remy's phone has no storage here until scripts/phone-setup.mjs adds it (docs/phone.md): Cloudflare can't roll back past a migration.
+# Neither has the sign-in of a computer that only runs work (src/runner-gate.ts). To switch it on, add this with
+# RUNNERS = "on", after every other migration here:
+#   [[migrations]]
+#   tag = "runner-v1"
+#   new_sqlite_classes = ["RunnerGate"]
+#
+#   [[durable_objects.bindings]]
+#   name = "RUNNER_GATE"
+#   class_name = "RunnerGate"
+
 [[services]]
 binding = "KEYS"
 service = "jarvis-keys"
@@ -74,6 +85,8 @@ SIMPLE_MODEL = "gpt-6.2-sol"
 SIMPLE_EFFORT = "low"
 # The soft landing's model once a paid home's budget is used (src/plans.ts LIGHT_MODEL, gpt-6-luna, while it's unset).
 # LIGHT_MODEL = "gpt-6-luna"
+# Typed Chat's own Mac tools (src/app-tools.ts): Calendar, Reminders, Mail and reading Messages on a Mac in app-only mode that offers them. "off" turns them off at each Mac's next connection and stops calls at once.
+# APP_TOOLS = "off"
 # Screens (src/screens.ts): one device's screen on another, view-only, each session after a yes on the sending device.
 # Unset is off. "staging" works only where ENVIRONMENT is "staging" (remy-brain-staging: --var SCREENS:staging --var ENVIRONMENT:staging);
 # production needs SCREENS = "on", which stays off until the device PRs are approved. Away
@@ -86,6 +99,8 @@ BETA_HOME_DAILY_CENTS = "200"
 BETA_DAILY_CENTS = "2500"
 # Where the browser lands after connecting an app (/v1/apps/connected), so the Home window updates.
 BRAIN_URL = "https://remy-brain.gokayakusa.workers.dev"
+# Remy's phone number is off. scripts/phone-setup.mjs turns it on by setting PHONE, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN,
+# TWILIO_NUMBER and PHONE_SECRET as secrets. Don't add PHONE here: deploying a var deletes the secret of the same name.
 # "on" makes a web search return the pages it read, and lets him open one as a source. It has been on in production since 2026-11-30, set by a
 # `--var` on each deploy; a deploy without it would have turned sources off.
 WEB_SEARCH_SOURCES = "on"

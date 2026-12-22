@@ -20,11 +20,13 @@ final class HomeLink {
         "apps.list", "apps.connect", "apps.remove", "apps.catalog", "feed.get", "feed.act", "feed.draft", "feed.send",
         "feed.mutes", "feed.unmute", "quick.pin", "quick.remove", "place.set", "suggestions.get", "suggestion.act",
         "suggestions.settings", "suggestion.feedback", "catchup.get", "task.errand", "task.help", "feed.detail", "event.rsvp", "run.review", "usage.get",
-        "devices.link", "devices.list", "device.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry",
+        "devices.link", "devices.list", "device.remove", "runners.invite", "runners.remove", "billing.open", "weather.get", "activity.undo", "scan.status", "scan.retry",
+        "phone.get", "phone.set", "phone.ring", "phone.call.shown", "phone.call.get", "phone.call.answer", "phone.call.stop", "phone.call.delete",
+        "phone.call.reply", "phone.request.answer",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
-    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get"]
+    private static let loads: Set<String> = ["history.get", "memory.list", "apps.list", "feed.get", "feed.mutes", "feed.detail", "suggestions.get", "calendar.get", "tasks.get", "usage.get", "devices.list", "weather.get", "phone.get"]
 
     let window: HomeWindow
     /// `card`: the waiting card he was looking at as he typed.
@@ -36,7 +38,7 @@ final class HomeLink {
     var stop: ((String?) -> Void)?
     var listen: (() -> String?)?
     /// The app window's talk button (`AppVoice`), nil unless this Mac offers it: whether it shows, and pressing it on or off.
-    var talk: (available: () -> Bool, press: (_ on: Bool) async -> String?)?
+    var talk: (available: () -> Bool, press: (_ on: Bool) async -> String?, wake: () -> (on: Bool, listening: Bool), setWake: (_ on: Bool) async -> String?)?
     private var talking = AppVoice.Shown()
     var permissionsChanged: (() -> Void)?
     var pause: ((Bool) -> Void)?
@@ -75,7 +77,7 @@ final class HomeLink {
     private enum TypedRequest { case home, mailOffer }
     private var typed: [String: TypedRequest] = [:]
     private var asked: [String: (text: String, at: Int, noHistory: Bool)] = [:]
-    private var sessionChat: [(conversation: String, turns: [[String: Any]])] = []
+    private(set) var sessionChat: [(conversation: String, turns: [[String: Any]])] = []
     /// The brain's open question, and the run it holds up.
     private var question: (id: String, run: String, title: String)?
     private var confirmations: [String: [String: Any]] = [:]
@@ -357,7 +359,7 @@ final class HomeLink {
     }
 
     func replyWithoutHistory(id: String) {
-        if isTyped(id) { asked[id]?.noHistory = true }
+        if isTyped(id) || brain.appOnly { asked[id]?.noHistory = true }
     }
 
     func replied(id: String, text: String, state: String, onMac: Bool = false) {
@@ -365,10 +367,11 @@ final class HomeLink {
         let request = asked.removeValue(forKey: id)
         let ended = state == "error" ? "failed" : state == "confirm" ? "waiting" : "done"
         if runs[id] != nil { update(run: id, ["state": ended, "stuck": NSNull()]) }
-        if wasTyped, let request, onMac || request.noHistory {
+        /// He may have stopped talking since, so what went wrong with something he said is in the chat too.
+        if let request, wasTyped ? onMac || request.noHistory : request.noHistory && state == "error" {
             let conversation = "mac-local-" + id
             let turns = [
-                turn(id: id, who: "you", text: request.text, at: request.at, via: "typed", conversation: conversation),
+                turn(id: id, who: "you", text: request.text, at: request.at, via: wasTyped ? "typed" : "voice", conversation: conversation),
                 turn(id: id + ".remy", who: "remy", text: text, at: now, conversation: conversation),
             ]
             if sessionChat.count == 100 {
@@ -426,6 +429,8 @@ final class HomeLink {
     private func receive(_ message: [String: Any]) {
         guard let type = message["type"] as? String else { return }
         let id = message["id"] as? String ?? ""
+        /// The run a card's yes continues when the brain keeps the same one (docs/node-protocol.md, request receipts).
+        var answering: String?
         if brain.appOnly {
             guard held?() != true else { return }
             let allowed: Bool
@@ -437,23 +442,27 @@ final class HomeLink {
                     return window.send(["type": "confirm.cleared", "id": id, "outcome": "expired"])
                 }
                 retiredConfirmations[id] = expiry.intValue
+                answering = card["run"] as? String
                 allowed = true
-            case "voice.start", "voice.stop":
-                guard let talk, type == "voice.stop" || talk.available() else {
+            case "voice.start", "voice.stop", "wake.settings":
+                let on = type == "wake.settings" ? Self.wakeSetting(message["on"]) : type == "voice.start"
+                guard let talk, let on, !on || talk.available() else {
                     allowed = false
                     break
                 }
                 let page = window.page
                 Task {
-                    guard type == "voice.stop" || window.page == page else { return }
-                    if let reason = await talk.press(type == "voice.start") {
+                    guard !on || window.page == page else { return }
+                    let reason = type == "wake.settings" ? await talk.setWake(on) : await talk.press(on)
+                    if type == "wake.settings" { settingsChanged() }
+                    if let reason {
                         window.send(["type": "error", "id": id, "error": reason])
                     } else {
                         ok(id)
                     }
                 }
                 return
-            case "wake.settings", "eyes.settings", "eyes.calibrate": allowed = false
+            case "eyes.settings", "eyes.calibrate": allowed = false
             case "settings.set": allowed = ["login", "crash_reports"].contains(message["key"] as? String ?? "")
             case "permission.request": allowed = ["Calendar", "Reminders"].contains(message["app"] as? String ?? "")
             default: allowed = true
@@ -488,8 +497,13 @@ final class HomeLink {
                 message["signature"] = nil
                 let request = "home-" + UUID().uuidString
                 message["request"] = request
-                if !brain.appOnly {
-                    if message["yes"] as? Bool == true { LocalConsent.shared.tapped(run: request) } else { LocalConsent.shared.clear() }
+                let yes = message["yes"] as? Bool == true
+                if brain.appOnly {
+                    brain.chatTools?.answered(id, yes: yes, run: answering ?? request)
+                } else if yes {
+                    LocalConsent.shared.tapped(run: request)
+                } else {
+                    LocalConsent.shared.clear()
                 }
             }
             return forward(message) { [weak self] in
@@ -526,6 +540,9 @@ final class HomeLink {
         case "hello":
             showingContacts = false
             hello()
+        case "reconnect":
+            brain.reconnect(.asked)
+            if brain.connected { window.send(connection(true)) }
         case "pause":
             pause?(message["on"] as? Bool ?? !paused)
             ok(id)
@@ -818,11 +835,13 @@ final class HomeLink {
         var apps = brain.appOnly ? [] : Permission.allCases.map { ["app": $0.title, "granted": $0.granted] as [String: Any] }
         apps.append(["app": "Calendar", "granted": eventKit.calendarAllowed])
         apps.append(["app": "Reminders", "granted": eventKit.remindersAllowed])
+        let app = talk?.wake() ?? (on: false, listening: false)
+        let listens = brain.appOnly ? ["on": app.on, "listening": app.listening] : ["on": wake?() ?? true]
         var settings: [String: Any] = [
             "appOnly": brain.appOnly,
             "hotkey": brain.appOnly ? "" : "⌃⌥Space",
             "apps": apps,
-            "wake": ["on": !brain.appOnly && (wake?() ?? true)],
+            "wake": listens,
             "epoch": homeEpoch,
             "account_key": accountKey ?? "",
         ]
@@ -937,6 +956,13 @@ final class HomeLink {
             return false
         }
         return true
+    }
+
+    /// Stops what Remy and his bots are doing in every conversation, whichever device started it.
+    func stopSharedWork() {
+        guard features?.contains(BrainLink.coreCapability) == true else { return }
+        let id = "core-menu-" + UUID().uuidString
+        forward(["type": "core.change", "id": id, "key": id, "command": ["op": "run.stop", "all": true]]) {}
     }
 
     private func forwardRead(_ message: [String: Any]) {

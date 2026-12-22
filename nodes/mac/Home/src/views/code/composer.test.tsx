@@ -33,6 +33,16 @@ it("offers only Queue while a task is still waiting to start", async () => {
   expect(v.asked()).toEqual([{ type: "message", threadId: "cart", text: "Next", delivery: "queue" }])
 })
 
+it("keeps Stop where it is when the task starts and Steer appears", async () => {
+  mount({ status: "starting" })
+  const row = () => [...v.button("Stop").parentElement!.children].map(({ textContent }) => textContent?.trim())
+  const before = row()
+  expect(v.find("Steer")).toBeUndefined()
+  await act(async () => v.change(running))
+  expect(v.button("Steer")).toBeDefined()
+  expect(row()).toEqual(before)
+})
+
 it("sends once for a double press, and never on a line break, a held key or while composing", async () => {
   mount()
   await v.type("Message", "Again")

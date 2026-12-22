@@ -10,7 +10,7 @@ import { quarantined } from "./quarantine.mjs"
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 /** A change to any of these can change what every check does. */
-const COMMON = ["scripts/check", "scripts/ci/check.mjs", "scripts/ci/checks.mjs", "scripts/ci/node-tests.mjs", "scripts/ci/node-tests-hook.mjs", "scripts/ci/node-tests-reporter.mjs",
+const COMMON = ["scripts/check", "scripts/ci/check.mjs", "scripts/ci/node-tests.mjs", "scripts/ci/node-tests-hook.mjs", "scripts/ci/node-tests-reporter.mjs",
   "scripts/ci/quarantine.mjs", "scripts/ci/quarantine.json", ".github/workflows/ci.yml"]
 
 function git(args, options = {}) {
@@ -51,14 +51,19 @@ const foldersOf = (cwd = "") => ["", ...cwd.split("/").filter(Boolean).map((_, i
  */
 export function reads(check, path) {
   if (COMMON.includes(path)) return true
-  if (!path.endsWith(".md") && foldersOf(check.cwd).includes(path.slice(0, path.lastIndexOf("/") + 1))) return true
+  if (!path.endsWith(".md") && [check, ...(check.uses ?? []).map((other) => checks[other])].some(({ cwd }) => foldersOf(cwd).includes(path.slice(0, path.lastIndexOf("/") + 1)))) return true
   if (path.endsWith("/.gitattributes") && check.inputs.some((i) => i.startsWith(path.slice(0, -".gitattributes".length)))) return true
   return check.inputs.some((i) => !i.startsWith("!") && covers(i, path)) && !check.inputs.some((i) => i.startsWith("!") && covers(i.slice(1), path))
 }
-/** One hash of everything a check reads: the same hash means the same result. */
-export const inputHash = (check, files) => sha256(files.filter(([path]) => reads(check, path)).map((f) => f.join("\0")).join("\n")).slice(0, 20)
+/** What a check is, with the checks whose packages it uses. */
+const definition = (check) => JSON.stringify([check, ...(check.uses ?? []).map((other) => checks[other])])
+/** One hash of a check's definition and everything it reads: the same hash means the same result. */
+export const inputHash = (check, files) => sha256([definition(check), ...files.filter(([path]) => reads(check, path)).map((f) => f.join("\0"))].join("\n")).slice(0, 20)
 
+/** The checks a change needs. When the list of checks changed, the old one isn't known here, so all are, and stored results sort out the rest. */
 export function affected(before, after) {
+  const list = (files) => files.find(([path]) => path === "scripts/ci/checks.mjs")?.[1]
+  if (list(before) !== list(after)) return Object.keys(checks)
   return Object.keys(checks).filter((id) => inputHash(checks[id], before) !== inputHash(checks[id], after))
 }
 
@@ -90,16 +95,20 @@ for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => {
 })
 
 const PACKAGES = ["package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc"]
-/** Runs the install only when the package files, their settings or Node changed since the last one that worked. */
-async function install(check, cwd, io) {
-  if (!check.install) return 0
-  const stamp = join(cwd, "node_modules/.remy-install")
-  const settings = foldersOf(check.cwd).flatMap((folder) => PACKAGES.map((f) => folder + f)).filter((f) => existsSync(join(ROOT, f)))
-  const want = sha256([process.version, check.install.run, ...settings.map((f) => f + "\0" + readFileSync(join(ROOT, f), "utf8"))].join("\0"))
-  if (!process.argv.includes("--force") && existsSync(stamp) && readFileSync(stamp, "utf8") === want) return 0
-  const code = await shell(check.install.run, io)
-  if (code === 0) writeFileSync(stamp, want)
-  return code
+const installs = new Map()
+/** Installs one folder's packages, once however many checks share it, and only when the package files, their settings or Node changed. */
+function install(check, io) {
+  const cwd = join(ROOT, check.cwd)
+  if (!installs.has(cwd)) installs.set(cwd, (async () => {
+    const stamp = join(cwd, "node_modules/.remy-install")
+    const settings = foldersOf(check.cwd).flatMap((folder) => PACKAGES.map((f) => folder + f)).filter((f) => existsSync(join(ROOT, f)))
+    const want = sha256([process.version, check.install.run, ...settings.map((f) => f + "\0" + readFileSync(join(ROOT, f), "utf8"))].join("\0"))
+    if (!process.argv.includes("--force") && existsSync(stamp) && readFileSync(stamp, "utf8") === want) return 0
+    const code = await shell(check.install.run, { ...io, cwd })
+    if (code === 0) writeFileSync(stamp, want)
+    return code
+  })())
+  return installs.get(cwd)
 }
 
 /**
@@ -110,7 +119,9 @@ async function runSteps(id, { base, out }) {
   const check = checks[id]
   const cwd = join(ROOT, check.cwd ?? "")
   const io = { cwd, out, env: { CHECK_BASE: base ?? "", CI: process.env.CI ?? "" } }
-  if (await install(check, cwd, io)) return check.install.run
+  for (const needed of [check, ...(check.uses ?? []).map((other) => checks[other])]) {
+    if (needed.install && await install(needed, io)) return `${needed.install.run} in ${needed.cwd}`
+  }
   for (const step of check.steps) {
     const commands = step.map((s) => commandOf(id, s))
     const codes = await Promise.all(commands.map(async (command) => {
@@ -221,11 +232,13 @@ const recordName = (id, hash) => `passed-${id}-${hash}`
 /**
  * Whether a run is proof that a check passed on the files behind `record`. An artifact's name isn't: any job in the
  * repository can upload one, and so can a package that a job installs. A job's name, its result and its steps' names come
- * from GitHub and the workflow. Runs of forks and bots, whose code nobody here has read yet, never count.
+ * from GitHub and the workflow. Runs of forks and bots, whose code nobody here has read yet, never count. A run on main does,
+ * whoever pressed merge, and so does a rerun, whoever asked for it: neither changes whose code it is.
  */
 export function proves(run, jobs, id, record) {
   if (run.path !== ".github/workflows/ci.yml" || !run.repository?.id || run.head_repository?.id !== run.repository.id) return false
-  if ([run.actor, run.triggering_actor].some((who) => who?.type !== "User") || run.head_branch?.startsWith("dependabot/")) return false
+  const landed = run.head_branch === "main" && run.event !== "pull_request"
+  if (!landed && (run.actor?.type !== "User" || run.head_branch?.startsWith("dependabot/"))) return false
   return jobs.some((job) => job.name === id && job.conclusion === "success" && job.steps?.some((step) => step.name === `Record ${record}` && step.conclusion === "success"))
 }
 

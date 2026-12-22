@@ -21,8 +21,7 @@ new_sqlite_classes = ["LedgerObject"]
 tag = "v2"
 new_sqlite_classes = ["LiveMeter"]
 
-# Phone calls have no storage here until Remy's phone is set up, which adds the PHONE_CALLS binding and PhoneLive's
-# migration: Cloudflare can't roll back past a migration.
+# Phone calls have no storage here until brain/scripts/phone-setup.mjs adds it (docs/phone.md): Cloudflare can't roll back past a migration.
 
 # Crash reports (KAR-110). Create the bucket and its 90-day expiry before deploying:
 #   wrangler r2 bucket create remy-crash-reports
@@ -54,7 +53,7 @@ crons = ["*/5 * * * *"]
 [vars]
 PAUSED = "0"
 LIVE_MODEL = "gpt-live-1.1"
-# Phone calls at GET /v1/live/phone are off (404) until Remy's phone is set up, which sets PHONE_LIVE to "on" as a secret.
+# Phone calls at GET /v1/live/phone are off (404) until brain/scripts/phone-setup.mjs sets PHONE_LIVE to "on" as a secret.
 # Don't add PHONE_LIVE here: deploying a var deletes the secret of the same name.
 RESPONSES_MODELS = "gpt-6.1-terra,gpt-6.2-sol,gpt-6-luna"
 JEV_MODELS = "jev-latest,jev-1.14.0"
@@ -62,6 +61,8 @@ INSTALL_DAILY_CENTS = "100"
 # Set by Remy CEO for about 20 member testers, the owner and his ~$15 eval runs.
 # A member install (tier set by the brain) on no plan, a free beta tester, may
 # spend 300¢ a day and 4,000¢ a month; the owner's developer install has no per-install cap, only the global one.
+# He can be given limits of his own, off until set here (README): OWNER_RESPONSES_IN_FLIGHT, OWNER_RESPONSES_PER_MINUTE
+# and OWNER_MONTHLY_CENTS.
 MEMBER_DAILY_CENTS = "300"
 MEMBER_MONTHLY_CENTS = "4000"
 # A member on a plan instead gets that plan's caps (Remy CEO, provisional until

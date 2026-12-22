@@ -10,12 +10,26 @@ import { firstOnPath } from "./harness/tools.ts";
 
 const READY_TIMEOUT_MS = 60_000;
 const STOP_GRACE_MS = 10_000;
+/** How T3 exits when another one works in its folder. */
+const OWNED = 78;
+const OWNER_ENDS_MS = 30_000;
 
 export interface ServerOptions {
   readonly baseDir: string;
   readonly serverEntry: string | undefined;
   readonly diagnostics: Diagnostics;
   readonly environment: NodeJS.ProcessEnv;
+  /** Whether to wait for a T3 that an earlier helper left behind, which ends by itself. Asked again before each try. */
+  readonly waits: () => boolean;
+}
+
+class StartupExit extends Error {
+  readonly code: number | null;
+
+  constructor(code: number | null, signal: NodeJS.Signals | null) {
+    super(`T3 exited during startup (${code ?? signal})`);
+    this.code = code;
+  }
 }
 
 export type ExitInfo = { readonly code: number | null; readonly signal: NodeJS.Signals | null };
@@ -68,6 +82,13 @@ export const bundledCodex = (execPath: string): string | undefined => {
   } catch {
     return undefined;
   }
+};
+
+/** The Codex T3 runs. The shipped helper only ever has its own; in development it is the first on `path`. */
+export const findCodex = (shipped: boolean, path: string | undefined): string | undefined => {
+  const bin = bundledCodex(process.execPath);
+  if (bin) return join(bin, "codex");
+  return shipped ? undefined : firstOnPath("codex", path);
 };
 
 /**
@@ -123,6 +144,17 @@ export class T3Server {
   }
 
   static async start(options: ServerOptions): Promise<T3Server> {
+    for (const end = Date.now() + OWNER_ENDS_MS; ; ) {
+      try {
+        return await this.launch(options);
+      } catch (error) {
+        if (!(error instanceof StartupExit) || error.code !== OWNED || Date.now() > end || !options.waits()) throw error;
+        await new Promise((done) => setTimeout(done, 250));
+      }
+    }
+  }
+
+  private static async launch(options: ServerOptions): Promise<T3Server> {
     const port = await freePort();
     const bootstrap = randomBytes(32).toString("base64url");
     options.diagnostics.redact(bootstrap);
@@ -166,7 +198,7 @@ export class T3Server {
       child.stdout!.on("data", watch);
       child.stderr!.on("data", watch);
       child.once("error", (error) => settle(new Error(`T3 could not start: ${error.message}`)));
-      child.once("exit", (code, signal) => settle(new Error(`T3 exited during startup (${code ?? signal})`)));
+      child.once("exit", (code, signal) => settle(new StartupExit(code, signal)));
     });
     options.diagnostics.pipe(child.stdout!, "t3");
     options.diagnostics.pipe(child.stderr!, "t3");

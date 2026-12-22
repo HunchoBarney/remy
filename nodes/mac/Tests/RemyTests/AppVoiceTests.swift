@@ -8,7 +8,11 @@ final class AppVoiceTests: XCTestCase {
     private final class Engine: TalkEngine {
         var wakes = true
         var instructions = ""
+        var inApp = false
         var armed = false
+        var hearsWake = true
+        var onHearsWake: (() -> Void)?
+        var hears = true
         var onRequest: ((String, String, String, SpeechTrust) -> Void)?
         var onState: ((RemyState) -> Void)?
         var onHeard: ((LiveTranscriptDelta, Bool) -> Void)?
@@ -21,7 +25,12 @@ final class AppVoiceTests: XCTestCase {
             if fails { throw VoiceError("fixture") }
             armed = true
         }
-        func listenNow() -> Bool { armed }
+        func listenNow() -> Bool {
+            guard armed, hears else { return false }
+            onState?(.listening)
+            return true
+        }
+        func hush() { onState?(.idle) }
         func disarm() { armed = false }
         func reply(to id: String, text: String, quiet: Bool, brain: [BrainCallTiming]) { if !quiet { said.append(text) } }
         func timeSent(_ id: String) {}
@@ -38,18 +47,22 @@ final class AppVoiceTests: XCTestCase {
         let engine = Engine()
         let talk: AppVoice
         let sent = Box()
-        final class Box { var frames: [[String: Any]] = []; var shown: [AppVoice.Shown] = [] }
+        let defaults = UserDefaults(suiteName: "AppVoiceTests-\(UUID())")!
+        final class Box { var frames: [[String: Any]] = []; var shown: [AppVoice.Shown] = []; var waiting: [AppVoice.Waiting] = [] }
 
         init(offer: Bool = true) {
             let engine = engine, sent = sent
             brain.offerVoice = offer
-            talk = AppVoice(brain: brain) { engine }
+            talk = AppVoice(brain: brain, defaults: defaults) { engine }
             talk.microphone = { true }
+            talk.allowed = { true }
+            talk.onWaiting = { sent.waiting.append($0) }
             talk.settleAfter = .milliseconds(20)
             talk.onShown = { sent.shown.append($0) }
             brain.frames = { sent.frames.append($0) }
             let talk = talk
-            brain.onFeatures = { _ in talk.brainChanged() }
+            brain.onFeatures = { _ in talk.listen() }
+            brain.onConnected = { if !$0 { talk.listen() } }
             brain.onReply = { id, text, state, _, quiet, brain in talk.replied(id, text: text, state: state, quiet: quiet, brain: brain) }
         }
 
@@ -204,6 +217,171 @@ final class AppVoiceTests: XCTestCase {
         XCTAssertEqual(turns, [[["who": "you", "text": "How are you?"], ["who": "remy", "text": "Good, thanks."]]])
     }
 
+    func testHeyRemyIsOffUntilHeTurnsItOnHereWhateverAnOlderVersionSaved() async {
+        let rig = Rig()
+        rig.defaults.set(true, forKey: ListenForWake.key)
+        rig.connect()
+        rig.talk.listen()
+        XCTAssertFalse(rig.talk.wake)
+        XCTAssertFalse(rig.engine.armed)
+        rig.talk.microphone = { false }
+        let denied = await rig.talk.setWake(true)
+        XCTAssertEqual(denied, AppVoice.allowMicrophone)
+        XCTAssertFalse(rig.talk.wake)
+        rig.talk.microphone = { true }
+        let on = await rig.talk.setWake(true)
+        XCTAssertNil(on)
+        XCTAssertTrue(rig.engine.armed && rig.engine.wakes)
+        XCTAssertEqual(rig.sent.waiting, [.on])
+        XCTAssertEqual(rig.talk.shown.phase, .standby)
+        _ = await rig.talk.setWake(false)
+        XCTAssertFalse(rig.engine.armed)
+        XCTAssertEqual(rig.sent.waiting, [.on, .off])
+    }
+
+    func testHeyRemyKeepsListeningAfterATalkAndStopsForPauseAndSignOut() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.setWake(true)
+        rig.engine.onState?(.listening)
+        XCTAssertEqual(rig.talk.shown.phase, .listening)
+        rig.talk.stop()
+        XCTAssertEqual(rig.talk.shown.phase, .standby)
+        XCTAssertTrue(rig.engine.armed, "only the talk ended")
+        let pressed = await rig.talk.start()
+        XCTAssertNil(pressed)
+        XCTAssertEqual(rig.talk.shown.phase, .listening)
+        rig.talk.blocked = { "Resume Remy to talk." }
+        rig.talk.listen()
+        XCTAssertFalse(rig.engine.armed)
+        XCTAssertEqual(rig.talk.shown.phase, .standby)
+        rig.talk.blocked = { nil }
+        rig.talk.listen()
+        XCTAssertTrue(rig.engine.armed && rig.engine.wakes, "back on by itself, as he left it")
+        XCTAssertEqual(rig.sent.waiting, [.on, .off, .on])
+        rig.talk.close()
+        XCTAssertFalse(rig.engine.armed)
+    }
+
+    func testHeyRemyWaitsOnlyWhileTheBrainCanAnswer() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.setWake(true)
+        rig.brain.disconnect(message: "lost", reconnecting: true)
+        XCTAssertFalse(rig.engine.armed)
+        rig.talk.listen()
+        XCTAssertFalse(rig.engine.armed, "the last connection's answer doesn't open the microphone")
+        rig.connect()
+        XCTAssertTrue(rig.engine.armed)
+        _ = await rig.talk.start()
+        rig.brain.disconnect(message: "lost", reconnecting: true)
+        XCTAssertTrue(rig.engine.armed, "a talk already open outlasts a short drop")
+        XCTAssertEqual(rig.talk.shown.phase, .listening)
+        rig.talk.stop()
+        XCTAssertFalse(rig.engine.armed)
+        XCTAssertEqual(rig.sent.waiting, [.on, .off, .on, .off])
+        rig.brain.stop()
+    }
+
+    func testAfterATalkItSaysItListensOnlyOnceItDoes() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.setWake(true)
+        _ = await rig.talk.start()
+        rig.engine.hearsWake = false
+        rig.talk.stop()
+        XCTAssertEqual(rig.talk.waiting, .starting)
+        rig.engine.hearsWake = true
+        rig.engine.onHearsWake?()
+        XCTAssertEqual(rig.talk.waiting, .on)
+    }
+
+    func testATalkThatFailsWithTheBrainGoneDoesNotGoBackToWaiting() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.setWake(true)
+        _ = await rig.talk.start()
+        rig.brain.disconnect(message: "lost", reconnecting: true)
+        XCTAssertTrue(rig.engine.armed)
+        rig.engine.onState?(.error("Remy's voice dropped."))
+        XCTAssertFalse(rig.engine.armed)
+        XCTAssertEqual(rig.talk.waiting, .off)
+        XCTAssertEqual(rig.talk.shown, AppVoice.Shown(error: "Remy's voice dropped."))
+        rig.brain.stop()
+    }
+
+    func testAMicrophoneThatFailsWhileWaitingIsNotSaidToListen() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.setWake(true)
+        rig.engine.hearsWake = false
+        rig.engine.onState?(.error("The microphone stopped."))
+        XCTAssertEqual(rig.talk.waiting, .starting)
+        XCTAssertEqual(rig.talk.shown.error, "The microphone stopped.")
+        rig.engine.hears = false
+        let pressed = await rig.talk.start()
+        XCTAssertEqual(pressed, "The microphone isn't ready. Try again.")
+        XCTAssertEqual(rig.talk.shown.phase, .standby)
+        XCTAssertTrue(rig.engine.armed, "it is still being started again")
+        rig.engine.hearsWake = true
+        rig.engine.onState?(.idle)
+        XCTAssertEqual(rig.talk.waiting, .on)
+        XCTAssertNil(rig.talk.shown.error)
+    }
+
+    func testAPressStillTalksWhenAllowingTheMicrophoneTurnsHeyRemyBackOn() async {
+        let rig = Rig()
+        rig.connect()
+        rig.defaults.set(true, forKey: AppVoice.wakeKey)
+        rig.talk.allowed = { false }
+        rig.talk.listen()
+        XCTAssertFalse(rig.engine.armed)
+        rig.talk.microphone = {
+            rig.talk.allowed = { true }
+            rig.talk.listen()
+            return true
+        }
+        let refused = await rig.talk.start()
+        XCTAssertNil(refused)
+        XCTAssertEqual(rig.talk.shown.phase, .listening)
+    }
+
+    func testOnlyATalkThatNeedsNoWindowBringsItForwardForATap() async {
+        let rig = Rig()
+        rig.connect()
+        var raised = 0
+        rig.talk.onNeedsTap = { raised += 1 }
+        for wake in [false, true] {
+            _ = await rig.talk.setWake(wake)
+            _ = await rig.talk.start()
+            rig.engine.onRequest?("send-\(wake)", "Send it", "", clear)
+            rig.talk.replied("send-\(wake)", text: "Send it?", state: "confirm", quiet: false, brain: [])
+            XCTAssertEqual(raised, wake ? 1 : 0)
+            rig.talk.stop()
+        }
+    }
+
+    func testHeyRemyComesBackAfterATalkThatFailed() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.start()
+        _ = await rig.talk.setWake(true)
+        rig.engine.disarm()
+        rig.engine.onState?(.error("The microphone stopped."))
+        XCTAssertTrue(rig.engine.armed && rig.engine.wakes)
+        XCTAssertEqual(rig.talk.shown, AppVoice.Shown(error: "The microphone stopped."), "and what went wrong stays on screen")
+    }
+
+    func testTurningHeyRemyOnMidTalkTakesOverWhenTheTalkEnds() async {
+        let rig = Rig()
+        rig.connect()
+        _ = await rig.talk.start()
+        _ = await rig.talk.setWake(true)
+        XCTAssertFalse(rig.engine.wakes)
+        rig.talk.stop()
+        XCTAssertTrue(rig.engine.armed && rig.engine.wakes)
+    }
+
     func testRequestsAndTheirAnswersStayOutOfTheExchange() {
         var exchange = SpokenExchange()
         XCTAssertNil(exchange.heard(delta("What's on today?", 0, 800)))
@@ -240,6 +418,28 @@ final class AppVoiceTests: XCTestCase {
         XCTAssertFalse(rig.sent.frames.contains { $0["type"] as? String == "voice.turns" })
     }
 
+    func testASpokenRequestWhoseAnswerWasLostSaysSoInTheChatOnceTheTalkIsOver() async {
+        let rig = Rig()
+        rig.connect()
+        let home = HomeLink(brain: rig.brain), talk = rig.talk
+        rig.talk.onRequested = { home.requested(id: $0, text: $1) }
+        rig.brain.onReplyWithoutHistory = { home.replyWithoutHistory(id: $0) }
+        rig.brain.onReply = { id, text, state, _, quiet, brain in
+            talk.replied(id, text: text, state: state, quiet: quiet, brain: brain)
+            home.replied(id: id, text: text, state: state)
+        }
+        _ = await rig.talk.start()
+        rig.engine.onRequest?("d1", "Research desks", "", clear)
+        rig.brain.disconnect(message: "gone", closeSocket: false, reconnecting: true)
+        rig.talk.stop()
+        rig.connect()
+        let turns = home.sessionChat.flatMap(\.turns)
+        XCTAssertEqual(turns.compactMap { $0["who"] as? String }, ["you", "remy"])
+        XCTAssertEqual(turns.first?["text"] as? String, "Research desks")
+        XCTAssertEqual((turns.last?["text"] as? String)?.hasPrefix("Remy lost its connection"), true)
+        XCTAssertTrue(rig.engine.said.isEmpty)
+    }
+
     func testACrashedPageClosesTheMicrophone() {
         let home = HomeLink(brain: BrainLink())
         var closed = 0
@@ -274,7 +474,7 @@ final class AppVoiceTests: XCTestCase {
         home.talk = (available: { true }, press: { on in
             pressed.append(on)
             return nil
-        })
+        }, wake: { (on: false, listening: false) }, setWake: { _ in nil })
         home.window.onMessage?(["type": "voice.start", "id": "1"])
         home.window.windowWillClose(Notification(name: NSWindow.willCloseNotification))
         for _ in 0..<20 { await Task.yield() }
@@ -292,7 +492,7 @@ final class AppVoiceTests: XCTestCase {
         home.talk = (available: { available }, press: { on in
             pressed.append(on)
             return nil
-        })
+        }, wake: { (on: false, listening: false) }, setWake: { _ in nil })
         home.window.onMessage?(["type": "voice.start", "id": "1"])
         await Task.yield()
         XCTAssertEqual(pressed, [])
@@ -326,7 +526,7 @@ final class AppVoiceTests: XCTestCase {
               case .error(let button?) = Voice.stateAfterLiveClosed(.connectionLost, listening: true, wakes: false) else { return XCTFail("no error") }
         XCTAssertTrue(wake.contains("Hey Remy"))
         XCTAssertFalse(button.contains("Hey Remy"))
-        XCTAssertFalse(AppVoice.instructions.contains("Hey Remy"))
+        XCTAssertFalse(AppVoice.instructions(wakes: false).contains("Hey Remy"))
         guard case .error = Voice.stateAfterLiveClosed(.connectionLost, listening: true, working: true, wakes: false) else {
             return XCTFail("a drop while Remy works is still said")
         }
@@ -346,5 +546,17 @@ final class AppVoiceTests: XCTestCase {
         quiet.answered(at: 138)
         XCTAssertFalse(quiet.over(at: 150, waiting: false))
         XCTAssertTrue(quiet.over(at: 159, waiting: false))
+    }
+
+    func testATVThatSetOffHeyRemyCannotHoldTheMicrophoneOpen() {
+        var quiet = TalkQuiet(since: 100)
+        for now in stride(from: 105.0, through: 155, by: 5) { quiet.said("and now the weather", at: now, toRemy: false) }
+        XCTAssertFalse(quiet.over(at: 159, waiting: false), "a long request isn't cut off")
+        quiet.said("back to the studio", at: 160, toRemy: false)
+        XCTAssertTrue(quiet.over(at: 161, waiting: false))
+        quiet.asked(at: 160)
+        XCTAssertFalse(quiet.over(at: 179, waiting: false))
+        XCTAssertFalse(quiet.over(at: 219, waiting: true))
+        XCTAssertTrue(quiet.over(at: 221, waiting: true))
     }
 }

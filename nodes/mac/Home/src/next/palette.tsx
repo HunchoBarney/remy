@@ -5,7 +5,8 @@ import { PaletteGroup } from "@/components/palette-group"
 import { matchingNotes, noteTitle, useNotebook } from "@/bridge/notes"
 import { ago, clock as timeOf } from "@/lib/format"
 import { openDetail } from "@/lib/detail"
-import { useRemyState } from "@/state"
+import { useTheme } from "next-themes"
+import { useClient, useRemyState } from "@/state"
 import { useRun, useWork } from "@/work/store"
 import { agentOf, Face, IssueGlyph } from "./bits"
 import { areas, arrange, layoutChoice, projectChoice, settingsArea } from "./nav"
@@ -13,10 +14,12 @@ import { issuePlace, threadPlace, type Route } from "./route"
 
 export interface Found { id: string; title: string; hint: string; open: () => void }
 /** One search over everything, and every command. */
-export function Palette({ open, onOpenChange, route, stop, dock, mail }: { open: boolean; onOpenChange: (open: boolean) => void; route: Route; stop: () => void; dock: () => void; mail?: (query: string) => Found[] }) {
+export function Palette({ open, onOpenChange, route, stop, dock, feedback, mail }: { open: boolean; onOpenChange: (open: boolean) => void; route: Route; stop: () => void; dock: () => void; feedback: () => void; mail?: (query: string) => Found[] }) {
   const work = useWork()
   const run = useRun()
-  const { facts, agenda, feed } = useRemyState()
+  const client = useClient()
+  const { resolvedTheme, setTheme } = useTheme()
+  const { facts, agenda, feed, turns, learning, appOnly, paused, settings } = useRemyState()
   const { notes } = useNotebook()
   const [query, setQuery] = useState("")
   useEffect(() => { if (!open) setQuery("") }, [open])
@@ -45,6 +48,11 @@ export function Palette({ open, onOpenChange, route, stop, dock, mail }: { open:
             <CommandItem value="New chat task" onSelect={() => then(() => route.go({ area: "home", page: "new" }))}><SquarePen /> New chat<CommandShortcut>⌘N</CommandShortcut></CommandItem>
             <CommandItem value="Issues list" onSelect={() => then(() => route.go({ area: "code", page: "issues" }))}><CircleDot /> Issues</CommandItem>
             <CommandItem value="Ask Remy about this" onSelect={() => then(dock)}><MessageCircle /> Ask Remy about this<CommandShortcut>⌘J</CommandShortcut></CommandItem>
+            {(appOnly ? settings?.talk : settings) && <CommandItem value="Talk to Remy" disabled={paused || (!appOnly && settings?.wake?.on === false)} onSelect={() => then(() => client.send({ type: "voice.start" }, "composer"))}>Talk to Remy</CommandItem>}
+            {turns.length > 0 && <CommandItem value="Earlier chats" onSelect={() => then(() => route.go({ area: "home", page: "earlier" }))}>Earlier chats</CommandItem>}
+            <CommandItem value={learning ? "Pause learning" : "Resume learning"} onSelect={() => then(() => client.send({ type: "memory.learning", on: !learning }, "learning"))}>{learning ? "Pause learning" : "Resume learning"}</CommandItem>
+            <CommandItem value="Toggle appearance dark light" onSelect={() => then(() => setTheme(resolvedTheme === "dark" ? "light" : "dark"))}>Switch to {resolvedTheme === "dark" ? "light" : "dark"} appearance</CommandItem>
+            <CommandItem value="Send feedback" onSelect={() => then(feedback)}>Send feedback</CommandItem>
             <CommandItem value="Stop everything" onSelect={() => then(stop)}>Stop everything<CommandShortcut>⌘.</CommandShortcut></CommandItem>
           </CommandGroup>
         </CommandList>

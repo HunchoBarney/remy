@@ -5,10 +5,11 @@ import { createServer as createSocket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { cache, from, install, repo, startCloud } from "./lib/cloud.mjs"
+import { cache, from, install, repo, startCloud, wranglerRequire } from "./lib/cloud.mjs"
 import { ME, macPlanner } from "./lib/life.mjs"
 import { Mac } from "./lib/mac.mjs"
 import { makeModel } from "./lib/model.mjs"
+import { makeLive, makeTwilio } from "./lib/phone.mjs"
 import { makeServices } from "./lib/services.mjs"
 
 const freePort = () => new Promise((done) => { const server = createSocket().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => done(port)) }) })
@@ -19,6 +20,19 @@ export function buildHome() {
   const done = spawnSync(process.execPath, ["node_modules/vite/bin/vite.js", "build", "--outDir", out, "--emptyOutDir", "--logLevel", "error"], { cwd: root, encoding: "utf8" })
   if (done.status !== 0) throw new Error("Home didn't build\n" + done.stdout + done.stderr)
   return out
+}
+
+async function startPhone(brain, options, log) {
+  const require = wranglerRequire()
+  const { WebSocketServer, WebSocket } = require("ws")
+  const { fetch } = require("miniflare")
+  const live = makeLive({ WebSocketServer })
+  await live.ready
+  const twilio = makeTwilio({ brain: () => brain, WebSocket, log, ...options })
+  return {
+    live, twilio, brainVars: { PHONE: "on", TWILIO_ACCOUNT_SID: twilio.account.sid, TWILIO_AUTH_TOKEN: twilio.account.token, TWILIO_NUMBER: twilio.account.number, PHONE_SECRET: "rig-phone-secret-".repeat(3) },
+    liveSocket: () => fetch(live.url() + "/v1/live/sessions", { headers: { upgrade: "websocket" } }),
+  }
 }
 
 /** The real Mac Code stack and a project for the folder panel. Built only for someone who asks for Code. */
@@ -35,20 +49,22 @@ async function prepareCode({ folder, ...options }, dir) {
 const NEXT = { CORE: "on", MAIL_VIEW: "on", MAIL_JUDGE: "on" }
 
 /** Remy, whole: the real Brain and jarvis-keys, the real Home page, a stand-in for the Mac around it, and invented accounts. */
-export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, next = process.env.REMY_RIG_NEXT === "on", core = next || process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, talk = false, model: modelOptions, brainVars, keysVars, owner = false } = {}) {
+export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")), connected = [], signIn = true, home, port = 0, next = process.env.REMY_RIG_NEXT === "on", core = next || process.env.REMY_RIG_CORE === "on", log = () => {}, code, mailbox, talk = false, model: modelOptions, phone: phoneOptions, brainVars, keysVars, owner = Boolean(phoneOptions) } = {}) {
   install()
   mkdirSync(dir, { recursive: true })
   const pages = home ?? (existsSync(join(cache, "home/index.html")) && process.env.REMY_RIG_NO_BUILD ? join(cache, "home") : buildHome())
   const model = makeModel({ file: join(dir, "model.jsonl"), ...modelOptions })
-  const services = await makeServices({ model, mailbox, file: join(dir, "services.json"), log: (line) => log("net " + line) })
   const cloudPort = await freePort()
   const cloudURL = "http://127.0.0.1:" + cloudPort
-  const cloud = await startCloud({ dir: join(dir, "cloud"), port: cloudPort, outbound: services.outbound, log: (line) => log("worker " + line), brainVars: { BRAIN_URL: cloudURL, ...(core ? { CORE: "on" } : {}), ...(next ? NEXT : {}), ...brainVars }, keysVars })
+  const phone = phoneOptions && await startPhone(cloudURL, phoneOptions === true ? {} : phoneOptions, log)
+  const services = await makeServices({ model, phone, mailbox, file: join(dir, "services.json"), log: (line) => log("net " + line) })
+  const cloud = await startCloud({ dir: join(dir, "cloud"), port: cloudPort, outbound: services.outbound, log: (line) => log("worker " + line), brainVars: { BRAIN_URL: cloudURL, ...(core ? { CORE: "on" } : {}), ...(next ? NEXT : {}), ...phone?.brainVars, ...brainVars }, keysVars: { ...(phone ? { PHONE_LIVE: "on", LIVE_PER_MINUTE: "60" } : {}), ...keysVars }, phone: Boolean(phone) })
   const web = createServer(services.browser)
   await new Promise((done) => web.listen(0, "127.0.0.1", done))
   const webURL = "http://127.0.0.1:" + web.address().port
   const opened = []
   const listeners = new Set()
+  const quitting = new Set()
   const open = (target) => {
     const url = String(target).replace("https://connect.composio.dev", webURL)
     opened.push(url)
@@ -69,11 +85,13 @@ export async function startRig({ dir = mkdtempSync(join(tmpdir(), "remy-rig-")),
   }
   let mac = makeMac("mac", { port })
   const rig = {
-    dir, cloud, services, model, opened, panel, invite, makeMac, get mac() { return mac }, get url() { return mac.url },
+    dir, cloud, services, model, opened, panel, invite, phone, makeMac, get mac() { return mac }, get url() { return mac.url },
     onOpen: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
     fault: (match, options) => { const one = { match, ...options }; services.faults.push(one); return () => services.faults.splice(services.faults.indexOf(one), 1) },
-    async restart() { await mac.stop(); mac = await makeMac("mac", { port: mac.port }).start(); return mac },
-    async stop() { await mac.stop(); web.closeAllConnections(); web.close(); await cloud.stop(); services.save() },
+    /** Called before the Mac app quits, which takes its window with it. */
+    onQuit: (listener) => { quitting.add(listener) },
+    async restart() { await Promise.all([...quitting].map((listener) => listener())); await mac.stop(); mac = await makeMac("mac", { port: mac.port }).start(); return mac },
+    async stop() { await mac.stop(); web.closeAllConnections(); web.close(); await cloud.stop(); services.save(); phone?.live.stop() },
   }
   if (signIn && !mac.saved.signedIn) {
     const { code: ticket, account } = await invite()

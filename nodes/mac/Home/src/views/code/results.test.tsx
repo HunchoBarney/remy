@@ -51,6 +51,24 @@ it("says why a task waits", () => {
   expect(taskState({ ...task, status: "starting", waitingFor: { position: 11, why: "limit" } }).why).toBe("Other tasks are running · 11th in line")
 })
 
+it("shows only icons where the bar is narrow, still with their names, but keeps the words of a failure", () => {
+  const chips = () => [...v.el.querySelectorAll<HTMLElement>("[data-pane]")].map(chip => {
+    const seen = chip.cloneNode(true) as HTMLElement
+    seen.querySelectorAll("[class*=':sr-only']").forEach(words => words.remove())
+    return [chip.title, chip.textContent, seen.textContent]
+  })
+  mount("NextStepBar", { changes: pushed, tests: { runId: "r", state: "passed" }, pullRequest: pr() })
+  expect(chips()).toEqual([
+    ["Changes · 3 files", expect.stringContaining("3 files"), ""], ["Tests passed", "Tests passed", ""],
+    ["Pull request #128 · Checks passed", "#128 · Checks passed", ""], ["Terminal", "Terminal", ""],
+  ])
+  v.unmount()
+  mount("NextStepBar", { changes: pushed, tests: { runId: "r", state: "failed" }, pullRequest: pr({ checks: failing }) })
+  expect(chips().slice(1, 3)).toEqual([
+    ["Tests failed", "Tests failed", "Tests failed"], ["Pull request #128 · Checks failed", "#128 · Checks failed", "Checks failed"],
+  ])
+})
+
 it("commits everything, or only the files he leaves ticked, and keeps his message if it fails", async () => {
   mount("Changes")
   expect(v.text()).toContain("pre-commit")
@@ -216,6 +234,31 @@ it("shows checks and open comments, and turns on fixing", async () => {
   expect(v.asked()).toEqual([{ type: "watch", threadId: "cart", autoFix: true }])
   await v.click("Show 1 resolved comment")
   expect(v.text()).toContain("Settled")
+})
+
+it("reads the comments again when the pull request changes or another takes its place, and not otherwise", async () => {
+  mount("PullRequest", { changes: pushed, watching: { autoFix: false }, comments: [], pullRequest: pr({ updatedAt: "2026-12-21T10:00:00Z" }) })
+  const reads = () => v.send.mock.calls.filter(([command]) => command.type === "comments").length
+  expect(reads()).toBe(1)
+  await act(async () => v.change({ pullRequest: pr({ updatedAt: "2026-12-21T10:05:00Z" }) }))
+  expect(reads()).toBe(2)
+  await act(async () => v.change({ pullRequest: pr({ updatedAt: "2026-12-21T10:05:00Z", url: "https://github.com/example/store/pull/129" }) }))
+  expect(reads()).toBe(3)
+  await act(async () => v.change({ comments: [], pullRequest: pr({ updatedAt: "2026-12-21T10:05:00Z", url: "https://github.com/example/store/pull/129" }) }))
+  expect(reads()).toBe(3)
+})
+
+it("reads the comments once more when a reply arrives while they are being read", async () => {
+  mount("PullRequest", { changes: pushed, watching: { autoFix: false }, comments: [], pullRequest: pr({ updatedAt: "2026-12-21T10:00:00Z" }) })
+  const reads = () => v.send.mock.calls.filter(([command]) => command.type === "comments").length
+  const slow = held()
+  v.on("comments", () => slow.promise)
+  await act(async () => v.change({ pullRequest: pr({ updatedAt: "2026-12-21T10:05:00Z" }) }))
+  await act(async () => v.change({ pullRequest: pr({ updatedAt: "2026-12-21T10:06:00Z" }) }))
+  await act(async () => v.change({ pullRequest: pr({ updatedAt: "2026-12-21T10:07:00Z" }) }))
+  expect(reads()).toBe(2)
+  await act(async () => slow.resolve())
+  expect(reads()).toBe(3)
 })
 
 it("merges after one confirm that names the pull request and its commit", async () => {

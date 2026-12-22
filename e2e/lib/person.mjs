@@ -17,8 +17,38 @@ export async function person(rig, { width = 1080, height = 720, shots = join(rep
     return page
   }
   let page = attach(await context.newPage())
+  rig.onQuit(() => page.close())
   await page.goto(rig.url)
   let count = 0
+  /** With the shared core on, Home opens as the new app, once it hears so from the Brain. */
+  const newApp = async () => {
+    const shell = page.locator("[data-shell=next]")
+    for (const until = Date.now() + 10_000; rig.mac.online && !rig.mac.features && Date.now() < until;) await page.waitForTimeout(50)
+    if (rig.mac.features?.includes("core.v1")) await shell.waitFor()
+    return (await shell.count()) > 0
+  }
+  /** Where the new app keeps what today's app has in its sidebar: an area, then a page inside it. */
+  const moved = { Chat: ["Home", "New chat"], Tasks: ["Home", "To-dos"], Activity: ["Home", "What Remy did"], Inbox: ["Mail"], Contacts: ["People"] }
+  const area = (name) => page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name, exact: true })
+  /** The new app starts a conversation in the shared record, and the answer is its first message from Remy. */
+  const askShared = async (text, wait) => {
+    const box = page.getByRole("main").getByRole("textbox").first()
+    const from = rig.mac.pageFrames.length, started = Date.now()
+    await box.fill(text)
+    await page.keyboard.press("Enter")
+    while (Date.now() - started < wait) {
+      const frames = rig.mac.pageFrames.slice(from)
+      const sent = frames.find(({ to, message }) => to === "mac" && message.type === "core.change" && message.command.text === text)?.message
+      const answer = sent && frames.find(({ to, message }) => to === "page" && message.id === sent.id)
+      if (answer?.message.type === "error") return { text: answer.message.error, refused: true, ms: answer.at - started }
+      const log = sent?.command.thread ?? answer?.message.made
+      const said = log && frames.flatMap(({ to, at, message }) => to === "page" && Array.isArray(message.events) ? message.events.map((event) => ({ at, event })) : [])
+        .find(({ event }) => event.log === log && event.body.type === "message" && event.body.from === "agent")
+      if (said) return { text: said.event.body.text, ms: said.at - started }
+      await page.waitForTimeout(50)
+    }
+    throw new Error("Remy didn't answer “" + text + "” within " + wait / 1000 + " s")
+  }
   const me = {
     browser, context, errors, get page() { return page },
     async shot(name) { mkdirSync(shots, { recursive: true }); const path = join(shots, String(++count).padStart(2, "0") + "-" + name + ".png"); await page.screenshot({ path }); return path },
@@ -27,6 +57,7 @@ export async function person(rig, { width = 1080, height = 720, shots = join(rep
     async click(name) { await page.getByRole("button", { name }).or(page.getByRole("link", { name })).first().click() },
     /** Types a request and waits until Remy has answered it; returns the answer and how long it took. */
     async ask(text, { wait = 30_000 } = {}) {
+      if (await newApp()) return askShared(text, wait)
       const box = page.getByPlaceholder("Ask Remy").or(page.getByRole("textbox", { name: "Ask Remy" })).first()
       const from = rig.mac.pageFrames.length
       const started = Date.now()
@@ -46,7 +77,13 @@ export async function person(rig, { width = 1080, height = 720, shots = join(rep
       }
       throw new Error("Remy didn't answer “" + text + "” within " + wait / 1000 + " s")
     },
-    async go(name) { await page.getByRole("navigation").getByText(name, { exact: true }).first().click() },
+    /** Goes to a place by its name in today's app, in whichever app is open. */
+    async go(name) {
+      if (!(await newApp())) return page.getByRole("navigation").getByText(name, { exact: true }).first().click()
+      const [first, inside] = moved[name] ?? [name]
+      await area(first).click()
+      if (inside) await page.getByRole("button", { name: inside }).first().click()
+    },
     async reopen() { await page.close(); page = attach(await context.newPage()); await page.goto(rig.url) },
     /** What the person does on the sign-in page Remy opened: allow it, cancel it, or just look. */
     async signInPage(answer = "allow") {
