@@ -257,6 +257,13 @@ test("T3 and Codex find the helper's Git first, whatever was in its place, or do
     engineEnvironment(bin, "/usr/bin:/bin", undefined);
     assert.equal(spawnSync(join(bin, "git"), ["--version"]).status, 127);
     assert.throws(() => engineEnvironment(join(root, "a:b"), "/usr/bin:/bin", his), /another Git/);
+
+    const env = engineEnvironment(bin, "/usr/bin:/bin", his);
+    const tools = join(root, "tools");
+    mkdirSync(tools);
+    assert.equal(found(t3Environment(env, tools)).stdout.split("\n")[0], join(bin, "git"));
+    writeFileSync(join(tools, "git"), "#!/bin/sh\n", { mode: 0o755 });
+    assert.throws(() => t3Environment(env, `${root}/odd:${tools}`), /another Git/, "a colon in where the app is");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

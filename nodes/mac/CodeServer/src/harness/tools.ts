@@ -12,7 +12,7 @@ export interface Tools {
   readonly list: () => ReadonlyArray<{ readonly name: ToolName; readonly path?: string }>;
 }
 
-export const executable = (path: string) => {
+const executable = (path: string) => {
   try {
     accessSync(path, constants.X_OK);
     return statSync(path).isFile();
@@ -20,6 +20,10 @@ export const executable = (path: string) => {
     return false;
   }
 };
+
+/** The program a `PATH` finds first, as a shell looks for it. */
+export const firstOnPath = (name: string, path = ""): string | undefined =>
+  path.split(delimiter).filter(Boolean).map((folder) => join(folder, name)).find(executable);
 
 const numbers = (version: string) => version.replace(/^v/, "").split(/[.+-]/).map((part) => Number.parseInt(part, 10) || 0);
 

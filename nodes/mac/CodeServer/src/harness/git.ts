@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve, sep } from "node:path";
 import type { Programs } from "./programs.ts";
-import { executable } from "./tools.ts";
+import { firstOnPath } from "./tools.ts";
 
 export class GitError extends Error {
   readonly exitCode: number | null;
@@ -91,7 +91,7 @@ export const engineEnvironment = (bin: string, path: string, git: string | undef
   chmodSync(fresh, 0o700);
   renameSync(fresh, file);
   const engines = `${bin}${delimiter}${path}`;
-  if (engines.split(delimiter).map((folder) => join(folder, "git")).find(executable) !== file) throw new Error("T3 and Codex would find another Git first.");
+  if (firstOnPath("git", engines) !== file) throw new Error("T3 and Codex would find another Git first.");
   return { PATH: engines, REMY_AGENT_PATH: path };
 };
 
