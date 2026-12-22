@@ -93,7 +93,7 @@ export function createCodeFixture(scenario: Scenario = "approval") {
     if (cmd.type === "mode") return push({ folders: state.folders.map(f => f.id === cmd.folderId ? { ...f, mode: cmd.mode } : f) })
     if (cmd.type === "stopAll") return push({ threads: state.threads.map(t =>
       ["starting", "running", "waiting", "stopping"].includes(t.status) ? { ...t, status: "interrupted" as const, approval: undefined } : t) })
-    const thread = state.threads.find(t => t.id === cmd.threadId)
+    const thread = "threadId" in cmd ? state.threads.find(t => t.id === cmd.threadId) : undefined
     if (cmd.type === "send") {
       const turnId = `turn-${++id}`
       const started: CodeThread = {
@@ -122,7 +122,7 @@ export function createCodeFixture(scenario: Scenario = "approval") {
       }, 600)
       return
     }
-    if (cmd.approvalId !== thread.approval?.id) throw new Error("Request expired")
+    if (cmd.type !== "answer" || cmd.approvalId !== thread.approval?.id) throw new Error("Request expired")
     update({ ...thread, status: cmd.allow ? "completed" : "interrupted", approval: undefined,
       steps: [...thread.steps, { kind: "notice", text: cmd.allow ? "Command finished · exit 0" : "Command denied" }] })
   }
