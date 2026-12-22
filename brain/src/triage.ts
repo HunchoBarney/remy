@@ -41,7 +41,7 @@ const BOUGHT = "(?:purchase|charge|payment|transaction|transfer|withdrawal)";
 const FRAUD = new RegExp(String.raw`\b(?:did you (?:just )?(?:make|authori[sz]e|attempt|try to make)|do you recogni[sz]e) (?:this|these|a|an)\b[^\n]{0,40}\b${BOUGHT}|\bwe(?:['’]ve| have)? (?:just )?(?:paused|blocked|stopped|held|declined) (?:an?|some) (?:${ODD} )?${BOUGHT}s?\b|\bwe(?:['’]ve| have)? (?:just )?(?:noticed|detected|flagged|spotted) (?:an?|some) ${ODD} ${BOUGHT}s?\b|\b(?:an?|some) (?:${ODD} )?${BOUGHT}s?\b[^\n]{0,60}\b(?:was|were|has been|have been|is) (?:just )?(?:paused|blocked|stopped|held|flagged|on hold)\b`, "i");
 const LEAKED = new RegExp(String.raw`\b${LOST}\b[^\n]{0,40}\b(?:found in|exposed|leaked|detected in|committed to|pushed to|published)\b|\b(?:found|detected|exposed|leaked)\b[^\n]{0,20}\b${LOST}\b[^\n]{0,40}\b(?:repositor|repo\b|commit|public)`, "i");
 const TRIAL_ENDS = /\byour (?:[\w'’.-]+ ){0,5}trial (?:period )?(?:ends|is ending|will end|expires|is expiring|will expire)\b/i;
-const CHARGES = /\b(?:we['’]?ll|we will|you['’]?ll be|you will be|will be|automatically) (?:automatically )?(?:charged?|billed?|renew(?:ed|s)?|convert(?:ed|s)?)\b|\bunless you cancel\b|(?<!\bno need to )\bcancel (?:before|by)\b/i;
+const CHARGES = /\b(?:we['’]?ll|we will|you['’]?ll be|you will be|will be|automatically) (?:automatically )?(?:(?:charged?|billed?|renew(?:ed|s)?)\b|convert(?:ed|s)?\b(?![^\n]{0,40}\bfree\b)(?=[^\n]{0,60}(?:\bpaid\b|\bsubscription\b|\bmembership\b|[$€£]\d)))|\bunless you cancel\b|(?<!\bno need to )\bcancel (?:before|by)\b/i;
 const NOT_CHARGED = /\b(?:won['’]?t|will not|haven['’]?t|have not|not) (?:be |been )?(?:charged?|billed?)\b|\b(?:start|claim|begin|try|get) (?:your |a |my )?(?:\d+[- ]day )?free trial\b|\b(?:get|enjoy|try|claim) [^\n]{0,30}\bfree\b|\bfree for \d+\b|\bonly if\b|\b(?:if|when|once) you (?:(?:choose|decide|want) to )?(?:upgrade|subscribe|continue|keep|switch)\b|\bno (?:payment method|card)\b/i;
 /** Words before a claim that make it a condition, a denial or advice: "if you notice a suspicious charge", "no keys were found", "how to keep keys from being exposed". */
 const HEDGED = /\b(?:if|when|once|after|whenever|no|not|never|without|how|why|avoid|prevent\w*|protect\w*|keep|stop|tips?)\b/i;
@@ -56,13 +56,19 @@ const states = (sentences: string[], claim: RegExp) => sentences.some((one) => {
   return found !== null && !HEDGED.test(one.slice(0, found.index)) && !DENIED.test(found[0]) && !/: ?0\b/.test(one);
 });
 
+/** Whether a sentence says he will be charged, not that he won't: "it won't automatically renew". */
+const charges = (one: string) => {
+  const found = CHARGES.exec(one);
+  return found !== null && !/(?:\b(?:not|never|no longer)|n['’]?t)(?: \w+){0,2} ?$/i.test(one.slice(0, found.index));
+};
+
 /** Notices that cost him if he misses them, though they come worded like routine ones. */
 function harm(subject: string, own: string, kind: MailKind): Pick<Triage, "kind" | "why"> | undefined {
   if (kind === "newsletter" || DIGEST.test(subject)) return undefined;
   const all = subject + "\n" + own;
   const sentences = all.split(/(?<=[.!?])\s+|\n+/);
   if (sentences.some((one) => HARVEST.test(one) && !/\b(?:never|won['’]?t|will not|do(?:es)? not|don['’]?t) (?:ever )?(?:ask|request|share|give|send|enter|reply|provide)\b/i.test(one))) return undefined;
-  if (states(sentences, TRIAL_ENDS) && CHARGES.test(all) && !NOT_CHARGED.test(all)) return { kind: "renewal", why: "Your trial is about to charge you" };
+  if (states(sentences, TRIAL_ENDS) && sentences.some(charges) && !NOT_CHARGED.test(all)) return { kind: "renewal", why: "Your trial is about to charge you" };
   if (kind === "promotion") return undefined;
   if (states(sentences, FRAUD)) return { kind: "account", why: "Asks about a purchase on your card" };
   if (states(sentences, LEAKED)) return { kind: "account", why: "A key of yours may be public" };
