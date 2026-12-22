@@ -242,11 +242,15 @@ export class Turn {
   }
 
   private onMessage(message: Message) {
-    if (message.role !== "assistant") return;
-    const sent = this.spoken.get(message.id) ?? 0;
-    if (message.text.length <= sent) return;
-    this.spoken.set(message.id, message.text.length);
-    this.send("turn.delta", { text: message.text.slice(sent) });
+    if (message.role === "assistant") this.speak(message.id, message.text);
+  }
+
+  /** Passes on what a message has beyond what was already passed on. */
+  private speak(messageId: string, text: string) {
+    const sent = this.spoken.get(messageId) ?? 0;
+    if (text.length <= sent) return;
+    this.spoken.set(messageId, text.length);
+    this.send("turn.delta", { text: text.slice(sent) });
   }
 
   private stepOnce(key: string, text: string) {
@@ -258,6 +262,10 @@ export class Turn {
 
   private onTurnItem(item: OrchestrationV2TurnItem) {
     switch (item.type) {
+      case "assistant_message":
+        // While Codex still writes, only this has the text; the message comes once it is whole.
+        this.speak(item.messageId, item.text);
+        return;
       case "reasoning":
         if (item.status === "completed") this.stepOnce(item.id, item.text);
         return;

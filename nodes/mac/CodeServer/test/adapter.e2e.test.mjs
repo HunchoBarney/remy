@@ -50,6 +50,20 @@ const assertAllGone = async (pids) => {
 
 const lineIndex = (helper, predicate) => helper.lines.findIndex(predicate);
 
+describe("an answer as it is written", { timeout: 120_000 }, () => {
+  test("arrives in parts while Codex writes it, and whole at the end", async () => {
+    const run = scratch();
+    const helper = start(run, { env: { FAKE_CODEX_SCENARIOS: "command_output_streaming", FAKE_CODEX_DELTA_MS: "150" } });
+    await greet(helper);
+    const { turnId } = await helper.ok("turn.start", { cwd: run.workspace, prompt: "x", mode: "readOnly" }, 60_000);
+    await helper.event("turn.finished", (event) => event.turnId === turnId, 60_000);
+    const parts = helper.events("turn.delta", turnId).map(({ params }) => params.text);
+    assert.equal(parts.join(""), "I’ll run the command in the foreground and wait for it to finish.command output fixture complete");
+    assert.ok(parts.length >= 5, `came in ${parts.length} parts`);
+    assert.ok(parts[0].length < 40, "the first part didn't wait for the sentence");
+  });
+});
+
 describe("a Swift session against the real T3 server and replayed Codex", { timeout: 240_000 }, () => {
   let run;
   let helper;
