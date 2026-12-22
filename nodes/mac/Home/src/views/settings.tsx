@@ -22,6 +22,8 @@ import { PLANS, TRIAL, accessUntil, daysLeft, isPaused, planName, planPercent, r
 import { clock } from "@/lib/clock"
 import { setDither, useDither } from "@/lib/dither"
 import { cn } from "@/lib/utils"
+import { PHONE_FEATURE } from "@/bridge/phone"
+import { PhoneSettings } from "./phone-settings"
 import { spring, useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
 
@@ -46,12 +48,13 @@ export function Row({ label, hint, morph, children }: { label: string; hint?: Re
   )
 }
 
-export type SettingsSection = "account" | "plan" | "voice" | "permissions" | "apps" | "devices" | "privacy" | "general" | "about"
+export type SettingsSection = "account" | "plan" | "voice" | "phone" | "permissions" | "apps" | "devices" | "privacy" | "general" | "about"
 
 const sections: { id: SettingsSection; label: string; group: number; blurb: string }[] = [
   { id: "account", label: "Account", group: 0, blurb: "Who's signed in on this Mac, and which home it belongs to." },
   { id: "plan", label: "Plan and usage", group: 0, blurb: "Your plan, what you've used this month, and when it resets." },
   { id: "voice", label: "Voice", group: 1, blurb: "How you talk to Remy." },
+  { id: "phone", label: "Phone", group: 1, blurb: "Remy's own number, and the calls it may make." },
   { id: "permissions", label: "Permissions", group: 1, blurb: "What macOS lets Remy use on this Mac." },
   { id: "apps", label: "Apps", group: 1, blurb: "Accounts Remy can read and act in." },
   { id: "devices", label: "Devices", group: 1, blurb: "Your other computers, your phone and your TV." },
@@ -562,7 +565,7 @@ export function SettingsView({ go, section, personal, apps }: { go?: (view: View
     setCurrent(id)
     root.current?.closest(".overflow-y-auto")?.scrollTo({ top: 0 })
   }
-  const visible = appOnly ? sections.filter((s) => s.id !== "voice") : sections
+  const visible = sections.filter((s) => (s.id !== "voice" || !appOnly) && (s.id !== "phone" || features.includes(PHONE_FEATURE)))
   const meta = visible.find((s) => s.id === selected) ?? visible[0]
   const current = meta.id
   return (
@@ -597,6 +600,7 @@ export function SettingsView({ go, section, personal, apps }: { go?: (view: View
               {current === "account" && <Account />}
               {current === "plan" && <Plan />}
               {current === "voice" && <Voice />}
+              {current === "phone" && <PhoneSettings />}
               {current === "permissions" && <Permissions />}
               {current === "devices" && <Devices go={go} />}
               {current === "privacy" && <Privacy go={go} />}
