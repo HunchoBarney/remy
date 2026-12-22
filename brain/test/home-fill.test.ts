@@ -278,6 +278,52 @@ for (const [how, status] of [["whose sign-in ends", "needs_auth"], ["he removes"
   assert.equal(pushed(sent).length, 1, "told once");
 });
 
+test("a mailbox whose sign-in ended leaves every window when one only asks for the connected apps, or only opens an email", async (t) => {
+  for (const ask of ["apps.list", "feed.detail"]) {
+    const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [mail("ask", "Priya Shah <priya@studio.test>", "Contract question", "Can you confirm the start date by Friday?", 2 * HOUR)] },
+      { app: "gmail", id: "ca_work", mail: [mail("omar", "Omar <omar@studio.test>", "Quick question", "Are you free tomorrow?", HOUR)] }];
+    const { inside, say, sent, settle, feeds } = await digest(t, accounts);
+    await say({ type: "apps.list", id: "apps" });
+    const lost = feeds().at(-1).mail.find((row: any) => row.title === "Contract question");
+    accounts[0].delay = 3 * WAIT;
+    const opening = say({ type: "feed.detail", id: "slow", item: lost.id });
+    await new Promise((resolve) => setTimeout(resolve, WAIT));
+    const calendar = inside.feed.current();
+    accounts[0].status = "EXPIRED";
+    await say({ type: ask, id: "asked", item: lost.id });
+    await opening;
+    await settle();
+    assert.deepEqual(sent.filter(({ id }: any) => id === "slow").map(({ type }: any) => type), ["error"], ask);
+    assert.deepEqual(sent.filter(({ type, id }: any) => type === "apps" && !id).map(({ apps }: any) => apps[0].accounts.map(({ status }: any) => status)), [["needs_auth", "connected"]], ask);
+    assert.deepEqual([titles(feeds().at(-1)), feeds().at(-1).mail.map((row: any) => row.title)], [["Quick question"], ["Quick question"]], ask);
+    assert.equal(calendar(), true, "a read of anything else carries on");
+    t.mock.restoreAll();
+  }
+});
+
+test("an Outlook mailbox whose sign-in ended leaves every window the same way, and one that couldn't be checked stays", async (t) => {
+  const { inside, say, sent, settle } = await window(t, []);
+  let valid: boolean | Error = true;
+  inside.outlookMailEnabled = () => true;
+  inside.outlookLinks.list = () => [{ id: "link" }];
+  inside.outlookReader = async () => ({ run: async () => ({ value: [{ id: "one" }] }), allowed: () => true, verify: async () => { if (valid instanceof Error) throw valid; return valid; } });
+  await say({ type: "feed.get", id: "first" });
+  await inside.lookForMail("owner");
+  await settle();
+  const [{ key }] = await inside.outlookSources("owner");
+  const reading = inside.feed.current();
+  const told = () => sent.filter(({ type, items }) => type === "feed" && items).length;
+  const before = told();
+  valid = new Error("no answer");
+  await inside.outlookSources("owner");
+  await settle();
+  assert.deepEqual([told(), reading(`outlook:${key}:one`)], [before, true]);
+  valid = false;
+  await inside.outlookSources("owner");
+  await settle();
+  assert.deepEqual([told(), reading(`outlook:${key}:one`)], [before + 1, false]);
+});
+
 /** Home after a whole scan of this mailbox, listed again. */
 const scanned = async (t: TestContext, accounts: FakeAccount[], change: (home: Awaited<ReturnType<typeof digest>>) => unknown = () => {}) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });

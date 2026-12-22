@@ -189,8 +189,8 @@ export function withGitHub(apps: ComposioApps, github: GitHubApp, guard?: GitHub
     activeAccount: async (...args: Parameters<ComposioApps["activeAccount"]>) => github.active && args[0].app === "github" ? connectedNow() && args[0].id === ACCOUNT : activeAccount.apply(apps, args),
     connectedAccount: async (...args: Parameters<ComposioApps["connectedAccount"]>) => github.active && args[0] === "github" ? (connectedNow() ? ACCOUNT : undefined) : connectedAccount.apply(apps, args),
     list: async (...args: Parameters<ComposioApps["list"]>) => shownAs(await list.apply(apps, args), args[0] === "accounts"),
-    removalInventory: async () => {
-      const inventory = await removalInventory.call(apps);
+    removalInventory: async (...args: Parameters<ComposioApps["removalInventory"]>) => {
+      const inventory = await removalInventory.apply(apps, args);
       return { ...inventory, apps: await shownAs(inventory.apps) };
     },
     remove: async (...args: Parameters<ComposioApps["remove"]>) => {

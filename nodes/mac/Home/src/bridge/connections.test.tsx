@@ -552,6 +552,42 @@ describe("verified removal", () => {
     expect(titles().slice(0, 2)).toEqual([["Work", "Personal"], ["Work", "Personal"]])
   })
 
+  it("keeps out a mailbox that left the list before it showed any mail, and asks for the apps when the only one is back", () => {
+    const { client, sent, push, list, last } = harness()
+    list([both])
+    const items = [work, personal].map(({ key, account }) => ({ id: `gmail:${key}:1`, app: "gmail", kind: "reply", connection_key: key, title: account, at: Date.now() }))
+    const titles = () => client.state.feed.map(row => row.title)
+    push({ type: "suggestions", suggestions: [{ ...items[0], kind: "offer" }] })
+    push({ type: "apps", apps: [{ ...gmail, accounts: [personal] }] })
+    expect(client.state.suggestions).toEqual([])
+    push({ type: "feed", items })
+    expect(titles()).toEqual(["Personal"])
+    for (let n = 0; n < 2; n++) {
+      client.loadApps()
+      list([])
+    }
+    expect(titles()).toEqual([])
+    const asked = sent.filter(m => m.type === "apps.list").length
+    push({ type: "feed", items, checks: [{ slug: "gmail", key: personal.key, status: "ok", checked_at: Date.now() }] })
+    expect(sent.filter(m => m.type === "apps.list").length).toBe(asked + 1)
+    list([both])
+    push({ type: "feed", id: last("feed.get").id, items })
+    expect(titles()).toEqual(["Work", "Personal"])
+  })
+
+  it("takes a lost mailbox's mail out of a morning brief that was already open, and out of the saved Home", () => {
+    const { client, push, list } = harness()
+    list([both])
+    const items = [work, personal].map(({ key, account }) => ({ id: `gmail:${key}:1`, app: "gmail", kind: "reply", connection_key: key, title: account, at: Date.now() }))
+    push({ type: "suggestions", suggestions: [{ id: "brief", kind: "brief", title: "Your morning", at: Date.now(), items }] })
+    act(() => { vi.advanceTimersByTime(5_000) })
+    const brief = (from: typeof client) => from.state.suggestions[0]?.items?.map(item => item.title)
+    expect(brief(client)).toEqual(["Work", "Personal"])
+    push({ type: "apps", apps: [{ ...gmail, accounts: [personal, { ...work, status: "needs_auth" }] }] })
+    expect(brief(client)).toEqual(["Personal"])
+    expect(brief(harness().client)).toEqual(["Personal"])
+  })
+
   it("doesn't bring back a lost mailbox's mail from the saved Home when only the Mail list had any", () => {
     const { push, list } = harness()
     list([both])

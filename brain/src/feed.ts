@@ -707,6 +707,8 @@ export class Feed {
   private readonly readingMail = new Map<string, { work: Promise<boolean>; recentOnly: boolean }>();
   private readonly removals = new Map<string, number>();
   private revision = 0;
+  /** How many of those revisions were only a mailbox that stopped working, which leaves every other read as it was. */
+  private stopped = 0;
 
   /** The app reads running now. */
   running(): Promise<unknown>[] { return [...this.reading.values()]; }
@@ -723,9 +725,10 @@ export class Feed {
 
   current(): (item?: string) => boolean {
     const revision = this.revision;
+    const stopped = this.stopped;
     return (item) => {
       if (revision === this.revision) return true;
-      if (!item) return false;
+      if (!item) return this.revision - revision === this.stopped - stopped;
       const [app, key] = item.split(":", 2);
       return (this.removals.get("") ?? 0) <= revision && (this.removals.get(app) ?? 0) <= revision
         && (this.removals.get(`${app}:${key}`) ?? 0) <= revision;
@@ -1204,17 +1207,13 @@ export class Feed {
     this.sql.exec("INSERT OR REPLACE INTO feed_drafts (item, at, draft) VALUES (?, ?, ?)", item.id, item.at, draft);
   }
 
-  invalidateGmail(key: string): void {
-    this.reading.delete(feedKey("gmail", key));
-    const prefix = `gmail:${key}:`;
-    try { this.sql.exec("DELETE FROM feed_cache WHERE key IN (?, ?) OR substr(key, 1, ?) = ?", feedKey("gmail", key), mailScanKey(key), prefix.length, prefix); }
-    catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app: "gmail", stage: "invalidate", ...feedFailure(error) })); }
-  }
-
-  /** A detail found this mailbox inactive: reads already running for it can't publish and its cache goes; kept drafts stay. */
-  retireGmail(key: string): void {
-    this.retire("gmail", key);
-    this.invalidateGmail(key);
+  /** A mailbox stopped working: reads already running for it can't publish and its cache goes; kept drafts stay. */
+  retireMailbox(app: "gmail" | "outlook", key: string): void {
+    this.retire(app, key);
+    this.stopped++;
+    const prefix = `${app}:${key}:`;
+    try { this.sql.exec("DELETE FROM feed_cache WHERE key IN (?, ?) OR substr(key, 1, ?) = ?", feedKey(app, key), app === "gmail" ? mailScanKey(key) : "", prefix.length, prefix); }
+    catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app, stage: "invalidate", ...feedFailure(error) })); }
   }
 
   async invalidateGmailAfterRead(): Promise<void> {

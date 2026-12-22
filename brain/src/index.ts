@@ -6,7 +6,7 @@ import type { ContactWork } from "./contacts.ts";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
-import { type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, unknownOutcome } from "./apps.ts";
+import { type AccountRoute, type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, unknownOutcome } from "./apps.ts";
 import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
@@ -769,6 +769,7 @@ const SCREEN_TURN = "screenTurn";
 /** A session as storage keeps it. */
 interface ScreenRecord { started: number; expires: number; turn: string[]; ended?: boolean }
 /** A device as screen setup names it: the first 16 hex characters of its install's SHA-256. */
+const sameKeys = (one: ReadonlySet<string>, other: ReadonlySet<string>) => one.size === other.size && [...one].every((key) => other.has(key));
 const deviceId = (node: string) => node.slice(0, 16);
 /** How long a usage read waits for jarvis-keys' Live minutes before going on without them. */
 const LIVE_MS = 2000;
@@ -1683,7 +1684,7 @@ export class Home extends DurableObject<Env> {
     this.pushGitHub({ type: "github", ...status });
     this.feed.invalidate("github");
     const revision = ++this.connectionRevision;
-    const [listed, outlook] = await Promise.all([this.apps(home).then((apps) => apps?.list("accounts")), this.outlookAccounts(home)]);
+    const [listed, outlook] = await Promise.all([this.apps(home).then((apps) => apps?.list("accounts", this.mailboxCheck(home))), this.outlookAccounts(home)]);
     if (!listed || this.wiped || revision !== this.connectionRevision) return;
     for (const ws of this.ctx.getWebSockets()) {
       if (attached(ws).home === home) this.pushToSocket(ws, JSON.stringify({ type: "apps", apps: this.withOutlookMailStatus(ws, listed, outlook) }));
@@ -1728,7 +1729,7 @@ export class Home extends DurableObject<Env> {
     if (!home) return;
     const apps = await this.apps(home);
     if (!apps) return;
-    const listed = await apps.list("accounts").catch(() => {
+    const listed = await apps.list("accounts", this.mailboxCheck(home)).catch(() => {
       console.warn(JSON.stringify({ event: "apps_callback_refresh_failed" }));
       return undefined;
     });
@@ -1753,7 +1754,7 @@ export class Home extends DurableObject<Env> {
   /** Sends every window the apps as they are now, so a sign-in that ended while Home was open doesn't pass for a working one. */
   private async pushApps(home: string | undefined): Promise<void> {
     const revision = this.connectionRevision;
-    const listed = await (await this.apps(home))?.list("accounts");
+    const listed = await (await this.apps(home))?.list("accounts", this.mailboxCheck(home));
     const outlook = await this.outlookAccounts(home);
     if (!listed || this.wiped || revision !== this.connectionRevision) return;
     for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home) this.pushToSocket(ws, JSON.stringify({ type: "apps", apps: this.withOutlookMailStatus(ws, listed, outlook) }));
@@ -2064,11 +2065,15 @@ export class Home extends DurableObject<Env> {
   private async outlookSources(home: string | undefined, signal?: AbortSignal, canDispatch?: () => boolean, withSuspended = false): Promise<MailSource[]> {
     if (!home || !this.outlookMailEnabled()) return [];
     const suspended = this.removals.unresolved(home).links;
+    const kept = new Set<string>();
     const links = await Promise.all(this.outlookLinks.list().filter(({ id }) => withSuspended || !suspended.has(id)).map(async ({ id }) => {
+      const key = await sha256(id);
       const reader = await this.outlookReader(home, id, signal, canDispatch);
-      if (!reader || !await reader.verify().catch(() => false)) return;
-      return { app: "outlook" as const, account: id, key: await sha256(id), run: reader.run, allowed: reader.allowed };
+      const valid = await reader?.verify().catch(() => undefined);
+      if (valid !== false || !reader?.allowed()) kept.add(key);
+      return reader && valid ? { app: "outlook" as const, account: id, key, run: reader.run, allowed: reader.allowed } : undefined;
     }));
+    this.retireMailboxes(home, "outlook", kept);
     const active = links.filter((link) => link?.allowed());
     return active.flatMap((link) => link ? [{ ...link, multi: active.length > 1 }] : []);
   }
@@ -2145,8 +2150,8 @@ export class Home extends DurableObject<Env> {
     const unfinished = this.removals.list(home).filter(({ state, target }) => (state === "pending" || state === "absent") && target);
     const pending = unfinished.filter(({ state }) => state === "pending");
     const managed = unfinished.some(({ target }) => target?.link);
-    const inventory = pending.some(({ target }) => !target?.link) ? await apps.removalInventory() : undefined;
-    const listed = inventory?.apps ?? await apps.list("accounts");
+    const inventory = pending.some(({ target }) => !target?.link) ? await apps.removalInventory(this.mailboxCheck(home)) : undefined;
+    const listed = inventory?.apps ?? await apps.list("accounts", this.mailboxCheck(home));
     const enrolled = pending.some(({ target }) => target?.link) && await this.ctx.storage.get<string>(OUTLOOK_ENROLLED);
     const isolated = enrolled && this.outlookMailEnabled() && enrolled === await sha256(this.env.OUTLOOK_MAIL_COMPOSIO_API_KEY!)
       ? await this.outlookApps(home) : undefined;
@@ -4725,9 +4730,7 @@ export class Home extends DurableObject<Env> {
               throw error instanceof Refusal ? error : new Refusal("Couldn't check the Gmail connection. Try again.");
             });
             if (!active) {
-              const key = await sha256(route.id);
-              try { this.feed.retireGmail(key); }
-              catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app: "gmail", stage: "invalidate", ...feedFailure(error) })); }
+              await this.cloudReads(home, false).catch((error) => console.warn(JSON.stringify({ event: "apps_check_failed", ...feedFailure(error) })));
               console.log(JSON.stringify({ event: "feed_detail_unavailable", app: item.app, reason: "mailbox_not_active" }));
               throw new Refusal(GMAIL_GONE);
             }
@@ -5531,7 +5534,8 @@ export class Home extends DurableObject<Env> {
   }> {
     const current = this.feed.current();
     const unchanged = () => current();
-    const read = ++this.gmailInventoryRead;
+    const check = this.mailboxCheck(home);
+    const read = this.gmailInventoryRead;
     const generation = this.updateGeneration;
     const client = await this.apps(home, true, canDispatch);
     if (!client) return { apps: [], feedApps: [], gmail: [], gmailCurrent: () => generation === this.updateGeneration && read >= (this.gmailInventory?.read ?? 0) };
@@ -5550,15 +5554,9 @@ export class Home extends DurableObject<Env> {
       return source;
     }));
     const keys = new Set(gmail.map((source) => source.key));
-    const previous = this.gmailInventory?.keys;
-    const revision = previous && keys.size === previous.size && [...keys].every((key) => previous.has(key)) ? previous : keys;
-    if (generation === this.updateGeneration && !this.gmailUnlinks && read > (this.gmailInventory?.read ?? 0)) {
-      const gone = [...this.gmailInventory?.keys ?? []].filter((old) => !keys.has(old));
-      const lost = this.mailNews.lost("gmail", gmail) || gone.length > 0;
-      for (const old of gone) this.feed.invalidateGmail(old);
-      this.gmailInventory = { read, keys: revision };
-      if (lost) this.ctx.waitUntil(this.mailboxLost(home));
-    }
+    await check(active);
+    const known = this.gmailInventory?.keys;
+    const revision = known && sameKeys(known, keys) ? known : keys;
     const gmailCurrent = () => !this.gmailUnlinks && generation === this.updateGeneration && this.gmailInventory?.keys === revision;
     for (const source of gmail) source.allowed = () => gmailCurrent() && !this.wiped && current(`gmail:${source.key}:`);
     const defaultId = checkCalendar && calendars.length
@@ -6276,7 +6274,6 @@ export class Home extends DurableObject<Env> {
    */
   private async lookForMail(home: string | undefined, sent = false): Promise<void> {
     const { gmail, outlook = [] } = await this.cloudReads(home, false);
-    if (this.mailNews.lost("outlook", outlook)) await this.mailboxLost(home);
     const moved = async (source: MailSource) => {
       await Promise.all([this.recentMail.moved(source), source.app === "gmail" ? this.feed.moved("gmail", source.key) : undefined]);
     };
@@ -6297,6 +6294,29 @@ export class Home extends DurableObject<Env> {
   private async replaceFeed(ws: WebSocket, since: number): Promise<void> {
     const feed = await this.pushFeed(ws, since);
     if (feed?.reading) await this.lateFeed(ws, async () => await this.pushFeed(ws, since) ?? {});
+  }
+
+  /**
+   * Every read of the connected accounts tells this which Gmail accounts work now, and it alone decides which are gone.
+   * It counts from when it is made, so an older read never brings a mailbox back.
+   */
+  private mailboxCheck(home: string | undefined): (active: AccountRoute[]) => Promise<void> {
+    const read = ++this.gmailInventoryRead;
+    const generation = this.updateGeneration;
+    return async (active) => {
+      const keys = new Set(await Promise.all(active.filter(({ app }) => app === "gmail").map(({ id }) => sha256(id))));
+      if (generation !== this.updateGeneration || this.gmailUnlinks || read <= (this.gmailInventory?.read ?? 0)) return;
+      const known = this.gmailInventory?.keys;
+      this.gmailInventory = { read, keys: known && sameKeys(known, keys) ? known : keys };
+      this.retireMailboxes(home, "gmail", keys, known);
+    };
+  }
+
+  /** Stops every read of the mailboxes of `app` that aren't among `kept`, and tells the windows when there are any. */
+  private retireMailboxes(home: string | undefined, app: "gmail" | "outlook", kept: ReadonlySet<string>, known: ReadonlySet<string> = new Set()): void {
+    const gone = new Set([...this.mailNews.lost(app, kept), ...known].filter((key) => !kept.has(key)));
+    for (const key of gone) this.feed.retireMailbox(app, key);
+    if (gone.size) this.ctx.waitUntil(this.mailboxLost(home));
   }
 
   /** A mailbox's sign-in ended or it was removed: every window hears which, and gets a list without its mail. */
