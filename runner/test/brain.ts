@@ -169,7 +169,7 @@ export class Brain extends EventEmitter {
         if (event.seq === stored.length + 1) stored.push(event);
         ws.send(JSON.stringify({ type: "seen", runId: event.runId, seq: stored.length }));
         this.emit("event");
-      } else {
+      } else if (message.type === "reply") {
         this.waiting.get(message.key)?.settle(message);
         this.waiting.delete(message.key);
       }

@@ -383,6 +383,8 @@ export type RunnerCommand = { command: string; run: string } & (
       access: "read" | "write";
       project?: { id: string; name: string; repos: Project["repos"] };
       folder?: string;
+      /** The repository he sent it for, or its workspace's, also when that has left the project since. Work never starts in a folder of another one. `null` when it was sent for none. Only a Brain from before this leaves it out. */
+      repo?: string | null;
       /** The thread's own copy to go on in, from an earlier run; otherwise a new one, from `base`. */
       workspace?: Workspace;
       base?: string;

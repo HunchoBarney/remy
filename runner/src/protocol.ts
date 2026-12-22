@@ -53,21 +53,46 @@ export interface RunSpec {
   minutes?: number;
 }
 
+/** A run on his own computer. It works in one of the folders he chose there, and the device makes the copy and its branch itself. */
+export interface FolderSpec extends Omit<RunSpec, "repo" | "base" | "branch"> {
+  /** The conversation it is in, and what this run is called. */
+  thread: string;
+  title: string;
+  /** The device's own id for the folder. Left out with a `workspace`, which has its place already. */
+  folder?: string;
+  repo?: string;
+  /** Left out, it starts from what he has checked out. */
+  base?: string;
+  branch?: string;
+  /** Copy his uncommitted changes in. Refuse when `base` isn't what he has checked out. */
+  includeUncommitted?: true;
+}
+
+/** A folder he chose on this device. `folder` is an id that stays the same, never a path; `repo` is `owner/name` on GitHub. */
+export interface Folder { folder: string; name: string; repo?: string; branch?: string }
+
+/** One part of a question. With `options` he picks one, `several` lets him pick more, and `open` lets him write his own. Without, he writes. */
+export interface QuestionPart { text: string; options?: string[]; several?: boolean; open?: boolean }
+
 export type EventKind = "state" | "text" | "step" | "request" | "answered" | "check" | "commit" | "push" | "usage";
 
 /**
  * One entry of a run's append-only log. `seq` counts from 1 with no gaps. Events are summaries: diffs, file
  * contents and command output stay on the runner until `run.read` asks for them, and nothing here is a credential.
+ *
+ * A `request` with `questions` (`QuestionPart[]`) asks those instead of for a yes. A `text` with `from: "me"` is what he
+ * typed on the device itself.
  */
 export interface RunEvent { runId: string; seq: number; at: number; kind: EventKind; data: Record<string, unknown> }
 
 /** Every command is safe to repeat: the same `key` gets the first answer again and does nothing twice. */
 export interface Commands {
-  "run.start": { params: RunSpec; result: { state: RunState } };
+  "run.start": { params: RunSpec | FolderSpec; result: { state: RunState } };
   /** `stopped` is true only when every process of the run and its children is confirmed gone. */
   "run.stop": { params: { runId: string }; result: { stopped: boolean; unconfirmed: string[] } };
   "run.say": { params: { runId: string; text: string }; result: { accepted: boolean } };
-  "run.answer": { params: { runId: string; requestId: string; allow: boolean }; result: { accepted: boolean } };
+  /** `answers` has what he chose or wrote for each part of a question, in the order asked. `allow: false` declines one. */
+  "run.answer": { params: { runId: string; requestId: string } & ({ allow: boolean } | { answers: string[][] }); result: { accepted: boolean } };
   "run.read": { params: { runId: string; what: "diff" | "log"; name?: string; offset?: number }; result: { text: string; truncated: boolean } };
   /** Pushes a finished run's branch again, for one whose push failed. */
   "run.push": { params: { runId: string }; result: { pushed: boolean; reason?: string } };
@@ -88,13 +113,25 @@ export type Down =
    * answers to `commands` go before any of it: a run's end mustn't arrive before the news that it took his message.
    */
   | { type: "welcome"; protocol: number; seen: Record<string, number>; commands?: Command[] }
+  /** Also answers `begin`, with 0 or more. Nothing else does: a welcome's `seen` has a 0 for a run the Brain doesn't know. */
   | { type: "seen"; runId: string; seq: number }
   /** Say hello again. */
   | { type: "again" }
   | Command;
 
 export type Up =
-  | { type: "hello"; protocol: number; runner: RunnerInfo; runs: { runId: string; state: RunState; seq: number; seen: number }[] }
+  /** `folders`: only from his own computer, also when it has none. `begun`: the run's thread, while its `begin` is unanswered. */
+  | { type: "hello"; protocol: number; runner: RunnerInfo; folders?: Folder[]; runs: { runId: string; state: RunState; seq: number; seen: number; begun?: string }[] }
+  /**
+   * A run that began on the device: one he started there (`by: "me"`, with his words as `prompt`), or one its own work
+   * started (`parentRunId`). It goes after a welcome's commands and before the run's events, until `seen` or a
+   * `run.stop` answers it. Repeating it changes nothing. The Brain takes only `run_` and a UUID as `runId`, and `thr_`
+   * and a UUID as `thread`.
+   */
+  | {
+      type: "begin"; runId: string; thread: string; title: string; parentRunId?: string; reason?: string;
+      by?: "me"; prompt?: string; folder?: string; access?: RunSpec["access"]; model?: string; effort?: string;
+    }
   | { type: "event"; event: RunEvent }
   | { type: "reply"; key: string; result: unknown }
   | { type: "reply"; key: string; error: { code: ErrorCode; message: string } };

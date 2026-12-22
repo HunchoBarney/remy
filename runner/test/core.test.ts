@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Codex } from "../src/codex.ts";
 import { CoreWire } from "../src/core-wire.ts";
 import type { Engine } from "../src/engine.ts";
-import type { RunEvent, RunSpec } from "../src/protocol.ts";
+import type { Command, Folder, FolderSpec, QuestionPart, RunEvent, RunSpec, Up } from "../src/protocol.ts";
 import { coreBrain, hasCore } from "./core-brain.ts";
 import { fix, git, env, setUp } from "./harness.ts";
 import { Model } from "./model.ts";
@@ -189,6 +189,146 @@ test("the next message in a thread goes on in the same Codex conversation", { sk
   assert.equal(last.split("The sum is wrong").length, 2, "the issue is there once");
   assert.match(last, /"effort":"high"/);
   assert.match(git(remote, "show", `${core.get("thread", thread).workspace.branch}:sum.js`), /a \+ b/);
+});
+
+/** His own computer, as far as its messages go: it has folders, takes what the Brain sends and says what a test tells it to. */
+async function hisComputer(t: { after(run: () => unknown): void }, folders: Folder[]) {
+  const core = await coreBrain();
+  const got: Command[] = [];
+  const seen: { runId: string; seq: number }[] = [];
+  const specs = new Map<string, RunSpec | FolderSpec>();
+  const runs = new Map<string, { runId: string; state: "running" | "done"; seq: number; seen: number; begun?: string }>();
+  const wire = new CoreWire({ engine: "codex", spec: (runId) => specs.get(runId) });
+  const socket = new WebSocket(core.url);
+  const send = (message: Up) => wire.up(message).forEach((one) => socket.send(JSON.stringify(one)));
+  const hello = () => send({ type: "hello", protocol: 1, runner: { id: "x", kind: "mac", name: "Studio Mac", os: "", arch: "", cpus: 1, memoryMb: 1, parallel: 9, engines: ["codex"] }, folders, runs: [...runs.values()] });
+  const take = (command: Command) => {
+    got.push(command);
+    if (command.method === "run.start") {
+      specs.set(command.params.runId, command.params);
+      runs.set(command.params.runId, { runId: command.params.runId, state: "running", seq: 0, seen: 0 });
+    }
+    send({ type: "reply", key: command.key, result: { accepted: true, stopped: true } });
+  };
+  socket.onmessage = ({ data }) => {
+    const { down, up } = wire.down(JSON.parse(String(data)));
+    up.forEach((one) => socket.send(JSON.stringify(one)));
+    for (const one of down) {
+      if (one.type === "welcome") one.commands?.forEach(take);
+      else if (one.type === "seen") seen.push({ runId: one.runId, seq: one.seq });
+      else if (one.type === "command") take(one);
+    }
+  };
+  await new Promise((open) => { socket.onopen = open; });
+  t.after(() => { socket.close(); return core.down(); });
+  const event = (runId: string, kind: RunEvent["kind"], data: RunEvent["data"]) => send({ type: "event", event: { runId, seq: ++runs.get(runId)!.seq, at: 0, kind, data } });
+  hello();
+  await core.online();
+  return { core, got, seen, runs, send, hello, event, starts: () => got.flatMap((command) => (command.method === "run.start" ? [command.params as FolderSpec] : [])) };
+}
+
+const api = { folder: "f-api", name: "api", repo: "owner/api" }, web: Folder = { folder: "f-web", name: "web", repo: "owner/web", branch: "main" };
+const placed = (...folders: Folder[]) => ({ folders: folders.map(({ folder, name }) => ({ runner: "dev_test", folder, name })) });
+const both = (core: Awaited<ReturnType<typeof coreBrain>>, ...folders: Folder[]): string => core.change({ op: "project.create", project: { name: "App", repos: [{ repo: "owner/api", setup: "npm ci" }, { repo: "owner/web" }], ...placed(...folders) } }).made;
+
+test("work from the Brain's core starts in the folder of its repository, with his uncommitted changes, and in no other", { skip }, async (t) => {
+  const folders = [web];
+  const { core, starts, hello, event } = await hisComputer(t, folders);
+  const project = both(core, web);
+  const refused = core.thread(project, "Fix it");
+  assert.equal((await core.ended(core.runs(refused)[0]!.id)).reason, "owner/api isn't one of the projects on this computer.");
+  assert.deepEqual(starts(), []);
+
+  folders.push(api);
+  hello();
+  await core.wait("both folders", () => core.get("runner", "dev_test").folders.length === 2);
+  core.change({ op: "project.update", project, set: placed(web, api) });
+  const thread = core.thread(project, "Fix it", { include_uncommitted: true });
+  const [run] = core.runs(thread);
+  await core.wait("a start", () => starts().length);
+  assert.deepEqual(starts()[0], {
+    runId: run!.id, engine: "codex", prompt: "Fix it", access: "write", setup: "npm ci",
+    thread, title: "Fix it", folder: "f-api", repo: "owner/api", includeUncommitted: true,
+  });
+  event(run!.id, "state", { state: "queued" });
+  event(run!.id, "state", { state: "done" });
+  await core.ended(run!.id);
+  core.change({ op: "project.update", project, set: { repos: [{ repo: "owner/web" }] } });
+  core.change({ op: "thread.send", thread, text: "Go on" });
+  await core.wait("the next run", () => starts()[1]);
+  const { workspace, folder, repo } = starts()[1]!;
+  assert.deepEqual([workspace, folder, repo], [run!.id, undefined, "owner/api"], "it goes on in its own copy");
+});
+
+test("a question in several parts reaches him whole, and his answers come back in the order they were asked", { skip }, async (t) => {
+  const { core, got, starts, event } = await hisComputer(t, [api]);
+  const thread = core.thread(both(core, api), "Fix it");
+  const [run] = core.runs(thread);
+  await core.wait("a start", () => starts().length);
+  const long = `Which of these? ${"And why? ".repeat(80)}`;
+  const questions: QuestionPart[] = [...Array.from({ length: 8 }, (_, at) => ({ text: `Part ${at + 1}?` })), { text: long, options: ["Red", "Blue"], several: true }, { text: "How big?", options: ["Small", "Large"], open: true }];
+  event(run!.id, "request", { requestId: `${run!.id}.1`, title: "Two things", questions });
+  const request = await core.wait("a question", () => core.requests()[0]);
+  assert.deepEqual([request.kind, request.title, request.questions.length], ["question", "Two things", 10]);
+  assert.deepEqual(request.questions.at(-1), { id: "10", text: "How big?", options: ["Small", "Large"], open: true });
+  assert.equal(request.details[0].value, long, "a part too long for its place is there in full");
+  const answers = Object.fromEntries(Array.from({ length: 8 }, (_, at) => [String(at + 1), [`Answer ${at + 1}`]]));
+  core.change({ op: "request.answer", request: request.id, answers: { "10": ["Huge"], "9": ["Red", "Blue"], ...answers } });
+  const answer = await core.wait("his answers", () => got.find((command) => command.method === "run.answer"));
+  assert.deepEqual(answer.params, { runId: run!.id, requestId: `${run!.id}.1`, answers: [...Object.values(answers), ["Red", "Blue"], ["Huge"]] });
+
+  event(run!.id, "request", { requestId: `${run!.id}.2`, title: "Too many", questions: Array.from({ length: 11 }, () => ({ text: "And?" })) });
+  const no = await core.wait("a no", () => got.find((command) => command.method === "run.answer" && command !== answer));
+  assert.deepEqual(no.params, { runId: run!.id, requestId: `${run!.id}.2`, allow: false });
+});
+
+test("work he began on the computer arrives once, whatever its fields, and stays unanswered until the Brain says so", { skip }, async (t) => {
+  const { core, got, seen, runs, send, hello, event } = await hisComputer(t, [api]);
+  const project = both(core, api);
+  const runId = `run_${crypto.randomUUID()}`, thread = `thr_${crypto.randomUUID()}`;
+  runs.set(runId, { runId, state: "running", seq: 0, seen: 0, begun: thread });
+  hello();
+  await core.wait("the hello", () => core.heard.findLast((message) => message.type === "runner.hello")!.runs[0]?.begun === thread);
+  assert.equal(seen.length, 0, "the welcome doesn't answer it");
+  const begin: Up = { type: "begin", runId, thread, title: `  ${"Fix the header. ".repeat(60)}`, by: "me", prompt: "Fix the header", folder: "f-api", access: "write", model: "m".repeat(90), effort: "xhigh" };
+  send(begin);
+  send(begin);
+  event(runId, "text", { text: "And the footer", from: "me" });
+  event(runId, "state", { state: "done" });
+  await core.wait("it", () => core.runs(thread)[0]?.state === "done");
+  assert.deepEqual(seen.slice(0, 2), [{ runId, seq: 0 }, { runId, seq: 0 }]);
+  assert.equal(core.get("thread", thread).project, project);
+  assert.deepEqual(core.log(thread).filter((body) => body.type === "message").map(({ from, text }) => [from, text]), [["me", "Fix the header"], ["me", "And the footer"]]);
+  assert.ok(!got.some((command) => "runId" in command.params && command.params.runId === runId), "it never comes back as a start");
+
+  const unwanted = `run_${crypto.randomUUID()}`;
+  runs.set(unwanted, { runId: unwanted, state: "running", seq: 0, seen: 0, begun: `thr_${crypto.randomUUID()}` });
+  send({ type: "begin", runId: unwanted, thread: runs.get(unwanted)!.begun!, title: "A helper", parentRunId: runId });
+  await core.wait("a stop", () => got.find((command) => command.method === "run.stop" && command.params.runId === unwanted));
+  assert.ok(!seen.some((one) => one.runId === unwanted));
+});
+
+test("a start is refused in a folder that isn't the one it is for, but one it has already goes on", () => {
+  const specs = new Map<string, FolderSpec>();
+  const wire = new CoreWire({ engine: "codex", spec: (runId) => specs.get(runId) });
+  const info = { id: "x", kind: "mac" as const, name: "Mac", os: "", arch: "", cpus: 1, memoryMb: 1, parallel: 1, engines: [] };
+  const hello = (...folders: Folder[]) => wire.up({ type: "hello", protocol: 1, runner: info, folders, runs: [] })[0] as any;
+  const start = (more: object) => {
+    const { down, up } = wire.down({ type: "runner.command", command: { command: "c", run: "run_1", op: "start", thread: "thr_1", title: "Fix it", text: "", access: "write", agent: {}, project: { repos: [{ repo: "owner/api" }, { repo: "owner/web" }] }, ...more } }) as any;
+    return up[0]?.error ?? down[0].params;
+  };
+  assert.deepEqual(hello(api, { ...web, name: " " }).folders, [api, { ...web, name: "f-web" }]);
+  assert.equal(start({ folder: "f-web", repo: "owner/api" }), "This work is for owner/api, but f-web is owner/web.");
+  assert.equal(start({ folder: "f-api", repo: "Owner/API" }).folder, "f-api");
+  assert.match(start({ folder: "f-web", project: { repos: [{ repo: "owner/web" }] } }), /needs an update/, "a Brain from before `repo` doesn't say that he sent it for one that left the project");
+  assert.equal(start({ folder: "f-web", repo: null }).repo, "owner/web", "sent for none, it is the folder's");
+  hello(web);
+  assert.equal(start({ folder: "f-api", repo: "owner/api" }), "That folder isn't in Remy on this computer any more.");
+  assert.equal(start({ project: undefined, repo: null }), "This work has no folder on this computer.");
+  assert.equal(start({ workspace: { id: "run_0" } }).repo, undefined, "its copy has no known repository, so none is made up");
+  specs.set("run_1", start({ folder: "f-web", repo: "owner/web" }));
+  hello();
+  assert.equal(start({ folder: "f-web", repo: "owner/web" }).folder, "f-web");
 });
 
 test("the core's messages are translated without the core", () => {
