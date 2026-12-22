@@ -35,6 +35,8 @@ export interface RunSpec {
   branch: string;
   engine: string;
   prompt: string;
+  /** What the task is about, such as an issue. It isn't something he said. */
+  context?: string;
   /** How the agent should work, apart from this task. */
   instructions?: string;
   model?: string;
@@ -145,6 +147,7 @@ export function checkSpec(input: unknown): RunSpec {
     branch: spec.branch as string,
     engine: text(spec.engine, "engine", 64),
     prompt: text(spec.prompt, "prompt", 200_000),
+    ...(spec.context !== undefined && { context: text(spec.context, "context", 400_000) }),
     ...(spec.instructions !== undefined && { instructions: text(spec.instructions, "instructions", 100_000) }),
     ...(spec.model !== undefined && { model: text(spec.model, "model", 100) }),
     ...(spec.effort !== undefined && { effort: ["low", "medium", "high"].includes(spec.effort as string) ? (spec.effort as RunSpec["effort"]) : bad("effort") }),

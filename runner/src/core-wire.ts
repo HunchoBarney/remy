@@ -117,7 +117,8 @@ export class CoreWire {
     if (start.include_uncommitted) return "Uncommitted changes are only on his own computer.";
     const words = String(start.title).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 40).replace(/-+$/, "") || "work";
     return {
-      runId: start.run, repo, engine: this.options.engine, prompt: start.text, access: start.access,
+      runId: start.run, repo, engine: this.options.engine, prompt: start.text || start.title, access: start.access,
+      ...(start.context && { context: start.context }),
       base: workspace?.base ?? start.base ?? known?.default_branch ?? "main",
       branch: workspace?.branch ?? `remy/${words}-${String(start.thread).slice(-6)}`,
       ...(workspace && { workspace: workspace.id }),
