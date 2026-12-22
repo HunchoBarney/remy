@@ -25,6 +25,7 @@ const RECORDED_CWD = "/home/replay-user/t3code/packages/effect-codex-app-server"
 const fixtures = process.env.FAKE_CODEX_FIXTURES ?? "";
 const scenarios = (process.env.FAKE_CODEX_SCENARIOS ?? "").split(",").filter(Boolean);
 const log = process.env.FAKE_CODEX_LOG;
+const DELTA_MS = Number(process.env.FAKE_CODEX_DELTA_MS ?? 0);
 const trace = (direction, frame) => {
   if (log) appendFileSync(log, `${JSON.stringify({ pid: process.pid, direction, frame })}\n`);
 };
@@ -104,6 +105,8 @@ const play = async (thread, requestId) => {
       }
       continue;
     }
+    // Recordings keep no times; a real answer takes a while to write.
+    if (DELTA_MS > 0 && frame.method === "item/agentMessage/delta") await new Promise((done) => setTimeout(done, DELTA_MS));
     send(frame);
   }
 };
