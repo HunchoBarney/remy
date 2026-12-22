@@ -4,7 +4,7 @@ import { PIN_TONE, RIGHT_TONE, WRONG_TONE } from "./audio.ts";
 import { OPEN, type Call, type Line as Said, type Outcome, type PhoneRequest, PhoneStore, type Row, type Settings, shownCall } from "./store.ts";
 import { CALL_SID, connect, hangup, pause, pressKey, reject, say, type Twilio, type TwilioAccount, TwilioError, twiml } from "./twilio.ts";
 import { PhoneError, Voice, type Socket } from "./voice.ts";
-import { closing, disclosure, errandStart, farewell, ownerStart } from "./words.ts";
+import { closing, digits, disclosure, errandStart, farewell, ownerStart } from "./words.ts";
 import type { Report, Step } from "./errand.ts";
 import type { Sql } from "../memory.ts";
 
@@ -63,14 +63,14 @@ export interface Errand {
   asked: boolean;
   /** The request that asks for it, which makes at most one call. */
   request?: string;
-  /** He asked on a call with Remy, so he hears who it is instead of seeing it. */
-  heard?: boolean;
 }
 
 /** How long he sees who Remy is about to call, and why, before it dials. */
 export const SHOWN_MS = 8_000;
-/** On a call it is said to him instead, which takes a moment longer. */
+/** On a call Remy tells him instead. This starts when its words are written, a moment before he hears them. */
 const HEARD_MS = 14_000;
+/** How long Remy has to tell him. Otherwise the call waits for his tap. */
+const TELL_MS = 20_000;
 /** How long a window has to say it shows the call. Without one, the call waits for his tap. */
 const SEEN_MS = 2_500;
 const ASK_MS = 10 * 60_000;
@@ -92,7 +92,7 @@ const LIMIT_CHECK_S = 5;
 const STRANGER = "Hi, this is Remy, an AI assistant. I can't take calls from this number. Goodbye.";
 
 type Link = { socket: Socket; waiting: Map<string, { delegation: string; timer: ReturnType<typeof setInterval> }>; confirm?: { id: string; prompt: string; app?: string; kind: PhoneRequest["kind"]; expires_at: number }; open: Set<string> };
-interface Active { id: string; ws: Socket; voice: Voice; pin: string; verified: boolean; since: number; timers: Set<ReturnType<typeof setTimeout>>; link?: Promise<Link>; thinking?: boolean; again?: { delegation: string }; bye?: boolean; closed?: boolean }
+interface Active { id: string; ws: Socket; voice: Voice; pin: string; verified: boolean; since: number; timers: Set<ReturnType<typeof setTimeout>>; link?: Promise<Link>; requests: Set<string>; telling?: { call: string; who: string; purpose: string; said: string }; thinking?: boolean; again?: { delegation: string }; bye?: boolean; closed?: boolean }
 
 const text = (value: unknown, most: number) => typeof value === "string" ? value.replace(/[\p{Cc}\s]+/gu, " ").trim().slice(0, most) : "";
 
@@ -103,6 +103,10 @@ export class Line {
   private readonly links = new Set<Link>();
   private readonly questions = new Map<string, { call: string; delegation: string; timer: ReturnType<typeof setTimeout> }>();
   private readonly dialing = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Calls whose number is being looked up, which a stop reaches before there is a row for them. */
+  private readonly looking = new Set<{ who: string; request?: string; stopped?: boolean }>();
+  /** Calls being written up now. */
+  private readonly writing = new Set<string>();
   /** Calls waiting for a window to say it shows them. */
   private readonly unseen = new Map<string, () => void>();
   /** What to do next on a call, while it's still being decided. */
@@ -309,7 +313,7 @@ export class Line {
       lost: () => this.finish(call, { say: you ? "Sorry, I lost my voice connection. Call me again in a moment." : undefined }, "dropped"),
       log: (event, fields) => this.log(event, { call: row.id.slice(0, 8), ...fields }),
     }, this.now);
-    const call: Active = { id: row.id, ws, voice, pin: "", verified: !you || row.inner.verified === true, since: this.now(), timers: new Set() };
+    const call: Active = { id: row.id, ws, voice, pin: "", verified: !you || row.inner.verified === true, since: this.now(), timers: new Set(), requests: new Set() };
     this.active.set(row.id, call);
     // Two calls at once use up the day's minutes twice as fast, so this looks again instead of counting down once.
     const limit = () => this.later(call, Math.min(own(), this.left, LIMIT_CHECK_S) * 1000, () => {
@@ -420,6 +424,12 @@ export class Line {
       call.bye = true;
       call.voice.afterSpeech(() => { if (call.bye) this.finish(call, {}); }, 4_000);
     } else if (call && who === "caller") call.bye = false;
+    const told = who === "remy" ? call?.telling : undefined;
+    if (told) told.said += ` ${words}`;
+    if (told && named(told)) {
+      call!.telling = undefined;
+      this.starts(told.call, HEARD_MS);
+    }
   }
 
   // ---- What he asks for, through his home
@@ -460,6 +470,7 @@ export class Line {
     }
     if (call.closed) return;
     const id = crypto.randomUUID();
+    call.requests.add(id);
     let beats = 0;
     const timer = setInterval(() => {
       beats += 1;
@@ -488,7 +499,9 @@ export class Line {
     const delegation = waiting?.delegation ?? null;
     const confirm = frame.state === "confirm" ? link.confirm : undefined;
     // It still counts as waiting here, so hanging up now doesn't close the connection its answer needs.
+    const { era } = this;
     const how = confirm && await this.deps.home.consent(confirm.id).catch(() => undefined);
+    if (era !== this.era) return;
     link.waiting.delete(frame.id);
     if (confirm && how === "app") {
       this.store.ask({ id: confirm.id, call: call.id, prompt: confirm.prompt, ...(confirm.app ? { app: confirm.app } : {}), kind: confirm.kind, expires_at: confirm.expires_at });
@@ -523,13 +536,13 @@ export class Line {
   }
 
   /** They don't want calls like this: Remy never calls the number again, whether or not they're still on the line. */
-  private decline(id: string): void {
-    const row = this.update(id, (now) => {
+  private decline({ id, number }: Row): void {
+    this.store.block(number, this.now());
+    if (this.store.get(id)) this.update(id, (now) => {
       now.outcome = "declined";
       now.summary = "";
       now.follow_ups = [];
     });
-    this.store.block(row.number, this.now());
   }
 
   private async step(call: Active, delegation: string): Promise<void> {
@@ -539,17 +552,17 @@ export class Line {
     }
     call.thinking = true;
     let step: Step;
+    const row = this.store.get(call.id)!;
     try {
-      step = await this.deps.next(this.store.get(call.id)!, this.store.lines(call.id));
+      step = await this.deps.next(row, this.store.lines(call.id));
     } catch (error) {
       this.log("phone_step_failed", { error: error instanceof Error ? error.name : "error" });
       step = { do: "say", text: "Say you didn't catch that, and ask them to repeat it." };
     }
     call.thinking = false;
-    if (!this.store.get(call.id)) return;
     const declined = step.do === "finish" && step.outcome === "declined";
-    if (declined) this.decline(call.id);
-    if (call.closed) return;
+    if (declined) this.decline(row);
+    if (call.closed || !this.store.get(call.id)) return;
     const { voice } = call;
     const newer = call.again;
     call.again = undefined;
@@ -596,6 +609,7 @@ export class Line {
     const now = this.now(), recent = (at: number) => at > now - DAY_MS;
     if (!settings.calls_for_you || !settings.owner_name || !settings.callback_number) return "Calling other people is off. It's in Settings, under Phone.";
     if (this.store.blocked(number)) return "They asked not to be called by Remy, so it won't call this number again.";
+    if (this.store.unsettled().some((row) => row.number === number)) return "Remy is still writing up its last call to this number. Try again in a minute.";
     if (this.store.open().some((row) => row.kind !== "you")) return "Remy is already on a call to someone. Wait until that one ends.";
     if (this.left < 60) return "Today's phone minutes are used up.";
     if (!decentHour(number, now, settings.time_zone)) return "It's outside 9 in the morning to 8 in the evening where that number is, so Remy won't call now.";
@@ -619,17 +633,20 @@ export class Line {
     }
     const { number } = target;
     const key = errand.request && `call:${errand.request}`;
+    const lookup: { who: string; request?: string; stopped?: boolean } = { who, request: errand.request };
     const check = (daily?: number) => {
       if (era !== this.era) refuse("The phone was reset.");
+      if (lookup.stopped) refuse("He stopped it before it dialed.");
       if (key && this.store.asked(key) !== undefined) refuse("One request makes one call, and this one already did or was stopped. He can ask again.");
       const why = this.refusal(number, daily);
       if (why) refuse(why);
     };
     check();
     let type: string | undefined;
+    this.looking.add(lookup);
     try { type = await this.deps.twilio.lineType(number); } catch (error) {
       this.log("phone_lookup_failed", { status: error instanceof TwilioError ? error.status : 0 });
-    }
+    } finally { this.looking.delete(lookup); }
     if (!type || !["landline", "fixedVoip", "mobile", "nonFixedVoip", "tollFree"].includes(type)) refuse(`Remy couldn't confirm what kind of number ${shown(number)} is, so it won't call it. Give him the number instead.`);
     const cell = type === "mobile" || type === "nonFixedVoip";
     const daily = cell || errand.kind === "contact" ? 1 : 2;
@@ -642,22 +659,53 @@ export class Line {
       : type === "tollFree" ? "The rules on AI calls to toll-free numbers aren't settled. Only go ahead if they give this number to customers." : undefined;
     const starts = errand.asked && !warning && errand.kind === "business";
     const now = this.now();
+    const on = errand.request ? [...this.active.values()].find((call) => call.verified && !call.closed && call.requests.has(errand.request!)) : undefined;
     const row: Row = {
       id: crypto.randomUUID(), direction: "out", kind: errand.kind, who, number, purpose, find_out: text(errand.find_out, 600) || undefined, may_share: text(errand.may_share, 300) || undefined, ...(source ? { source_url: source } : {}),
-      state: starts ? "starting" : "asking", ...(starts && errand.heard ? { starts_at: now + HEARD_MS } : {}), at: now, ...(warning ? { warning } : {}), ...(consent ? { consent } : {}),
-      action: crypto.randomUUID(), inner: { daily },
+      state: starts ? "starting" : "asking", at: now, ...(warning ? { warning } : {}), ...(consent ? { consent } : {}),
+      action: crypto.randomUUID(), inner: { daily, ...(starts ? { see_by: now + (on ? TELL_MS : SEEN_MS) } : {}) },
     };
     for (const other of this.store.waiting()) this.cancel(other);
     this.store.add(row);
     if (key) this.store.askOnce(key, row.id, now);
-    this.deps.alarm(now + (starts ? HEARD_MS : CHECK_MS));
-    const seen = starts && !errand.heard ? this.seen(row.id) : undefined;
+    this.deps.alarm(row.inner.see_by ?? now + CHECK_MS);
+    const seen = starts && !on ? this.seen(row.id) : undefined;
     this.changed(row);
-    if (row.starts_at) this.countDown(row.id, HEARD_MS);
+    if (starts && on) this.tellFirst(on, row);
     await seen;
     const placed = this.store.get(row.id);
     if (!placed) throw new PhoneError("The phone was reset.");
     return shownCall(placed);
+  }
+
+  /** Has Remy tell him on their call what it is about to do. The countdown starts once Remy has named who it calls. */
+  private tellFirst(call: Active, row: Row): void {
+    if (call.telling) this.wait(call.telling.call);
+    call.telling = { call: row.id, who: row.who, purpose: row.purpose ?? "", said: "" };
+    call.voice.tell(`Tell him now, before anything else: you're about to call ${row.who} at ${digits(row.number)}, to ${row.purpose}.${row.may_share ? ` You may tell them: ${row.may_share}.` : ""} He can say stop.`);
+    this.later(call, TELL_MS, () => {
+      if (call.telling?.call !== row.id) return;
+      call.telling = undefined;
+      if (this.wait(row.id)) call.voice.tell(`The call to ${row.who} hasn't started. It waits for his tap in the Remy app.`);
+    });
+  }
+
+  /** Nobody saw or heard about this call in time, so it waits for his tap. */
+  private wait(id: string): boolean {
+    const row = this.store.get(id);
+    if (row?.state !== "starting" || row.starts_at) return false;
+    this.update(id, (now) => { now.state = "asking"; });
+    return true;
+  }
+
+  /** He knows about this call: it dials in `ms` unless he stops it. */
+  private starts(id: string, ms: number): void {
+    const row = this.store.get(id);
+    if (row?.state !== "starting" || row.starts_at) return;
+    if (this.now() > (row.inner.see_by ?? 0)) return void this.wait(id);
+    this.update(id, (now) => { now.starts_at = this.now() + ms; });
+    this.countDown(id, ms);
+    this.deps.alarm(this.now() + ms);
   }
 
   /** Waits for a window to say it shows this call, which starts the countdown. When none does, the call waits for his tap. */
@@ -669,7 +717,7 @@ export class Line {
         resolve();
       };
       const timer = setTimeout(() => {
-        if (this.store.get(id)?.state === "starting") this.update(id, (row) => { row.state = "asking"; });
+        this.wait(id);
         done();
       }, SEEN_MS);
       this.unseen.set(id, done);
@@ -728,17 +776,21 @@ export class Line {
    * calls to him that were set for later. One Twilio can't be told about now is ended by `tick`.
    */
   async stopCalls({ request, undialed, later }: { request?: string; undialed?: boolean; later?: boolean } = {}): Promise<{ who: string; dialed: boolean; at?: number }[]> {
-    const only = request && this.store.asked(`call:${request}`);
-    if (request) this.store.askOnce(`call:${request}`, "", this.now());
-    const rows = [...this.store.waiting(), ...(undialed ? [] : this.store.open())].filter((row) => row.kind !== "you" && (!request || row.id === only));
+    const only = request && this.store.asked(`call:${request}`), him = request && this.store.asked(`him:${request}`);
+    if (request) for (const kind of ["call", "him"]) this.store.askOnce(`${kind}:${request}`, "", this.now());
+    const looked = [...this.looking].filter((one) => !one.stopped && (!request || one.request === request));
+    for (const one of looked) one.stopped = true;
+    const rows = [...this.store.waiting(), ...(undialed ? [] : this.store.open())].filter((row) => row.kind === "you" ? him === row.id && row.state === "dialing" : !request || row.id === only);
+    const rings = later || request ? this.store.dropRings(request && `him:${request}`) : [];
     await Promise.all(rows.map((row) => this.stop(row).catch(() => this.log("phone_stop_failed"))));
-    return [...rows.map(({ who, state }) => ({ who, dialed: OPEN.includes(state) })), ...(later ? this.store.dropRings().map((at) => ({ who: "you", dialed: false, at })) : [])];
+    return [...looked.map(({ who }) => ({ who, dialed: false })), ...rows.map(({ who, state }) => ({ who, dialed: OPEN.includes(state) })), ...rings.map((at) => ({ who: "you", dialed: false, at }))];
   }
 
   /** Calls his own number. `ask`: nobody asked for it now, so his settings and quiet hours decide. */
   async callHim(brief: string | undefined, asked: boolean, key?: string): Promise<Call> {
     const settings = this.store.settings();
     const now = this.now();
+    if (key && this.store.asked(key) !== undefined) throw new PhoneError("This request already called him, or was stopped.");
     if (!settings.owner_number || !settings.pin) throw new PhoneError("Add his phone number and a PIN in Settings, under Phone, first.");
     if (this.store.blocked(settings.owner_number)) throw new PhoneError("Someone at that number asked not to be called by Remy.");
     if (!asked && (!settings.call_me || quietAt(settings.quiet, now, settings.time_zone))) throw new PhoneError("He doesn't want calls now.");
@@ -787,6 +839,8 @@ export class Line {
 
   private shut(call: Active): void {
     if (call.closed) return;
+    if (call.telling) this.wait(call.telling.call);
+    call.telling = undefined;
     call.voice.close();
     call.closed = true;
     this.active.delete(call.id);
@@ -816,7 +870,6 @@ export class Line {
     const talked = row.answered_at !== undefined;
     row.state = failed ? "failed" : "done";
     row.ended_at = now;
-    const { era } = this;
     row.seconds = Number.isFinite(seconds) && seconds > 0 ? seconds : talked && !failed ? Math.round((now - row.answered_at!) / 1000) : 0;
     if (row.kind === "you" && talked && !row.inner.verified) row.outcome = "wrong_pin";
     row.outcome ??= outcome ?? (!talked ? "no_answer" : row.kind === "you" || row.inner.ending ? "answered" : "dropped");
@@ -827,19 +880,33 @@ export class Line {
     this.store.countUsed(row.seconds, row.at);
     this.changed(row);
     this.log("phone_call_over", { kind: row.kind, direction: row.direction, outcome: row.outcome, seconds: row.seconds, ...row.timing });
+    this.deps.alarm(now + CHECK_MS);
+    await this.writeUp(row);
+  }
+
+  /** Finds out how a call ended and puts it in his thread. Until it has, Remy doesn't call that number again. */
+  private async writeUp(row: Row): Promise<void> {
+    if (this.writing.has(row.id)) return;
+    this.writing.add(row.id);
+    try { await this.written(row); } finally { this.writing.delete(row.id); }
+  }
+
+  private async written(row: Row): Promise<void> {
+    const { id } = row, { era } = this;
     await this.deciding.get(id);
     if (era !== this.era || !this.store.get(id)) return;
     let lines = this.store.lines(id);
     if (!this.store.get(id)!.summary && this.store.get(id)!.outcome !== "declined" && lines.filter((line) => line.who === "them" || line.who === "you").length) {
       const found = await this.deps.report(row, lines).catch(() => undefined);
       if (era !== this.era || !this.store.get(id)) return;
-      if (found?.declined) this.decline(id);
+      if (found?.declined) this.decline(row);
       else if (found) this.update(id, (now) => { now.summary = found.summary; now.follow_ups = found.follow_ups; }, true);
     }
     if (this.store.get(id)!.outcome === "declined") {
       this.store.unsay(id);
       lines = [];
     }
+    if (this.store.get(id)!.inner.gone) return this.store.remove(id);
     const told = this.update(id, (now) => { now.summary ||= plain(now); });
     await this.deps.home.call(shownCall(told), lines).catch((error) => this.log("phone_record_failed", { error: error instanceof Error ? error.name : "error" }));
     if (told.kind === "you" || told.inner.stopped) return;
@@ -851,8 +918,8 @@ export class Line {
   async tick(): Promise<void> {
     const now = this.now();
     for (const row of this.store.waiting()) {
-      if (row.state === "starting" && (row.starts_at ?? row.at + SEEN_MS) <= now) {
-        if (!row.starts_at) this.update(row.id, (one) => { one.state = "asking"; });
+      if (row.state === "starting" && (row.starts_at ?? row.inner.see_by ?? 0) <= now) {
+        if (!row.starts_at) this.wait(row.id);
         else if (row.starts_at < now - 60_000) this.cancel(row);
         else await this.dial(row.id);
       } else if (row.state === "asking" && row.at + ASK_MS <= now) this.cancel(row);
@@ -867,20 +934,24 @@ export class Line {
       if (found === null) continue;
       if (!found || ["completed", "failed", "canceled", "busy", "no-answer"].includes(found.status)) {
         await this.over(row.id, found?.status === "busy" ? "busy" : found?.status === "no-answer" ? "no_answer" : undefined, 0, found?.status === "failed");
-      } else if (row.inner.stopped || now - (row.answered_at ?? row.at) > (row.kind === "you" ? OWNER_SECONDS : ERRAND_SECONDS) * 1000 + 60_000) await this.deps.twilio.end(row.inner.sid).catch(() => {});
+      } else if (row.inner.stopped || (row.state === "live" && this.left <= 0) || now - (row.answered_at ?? row.at) > (row.kind === "you" ? OWNER_SECONDS : ERRAND_SECONDS) * 1000 + 60_000) await this.deps.twilio.end(row.inner.sid).catch(() => {});
     }
+    for (const row of this.store.unsettled()) this.deps.wait(this.writeUp(row));
+    for (const sid of this.store.hangups()) await this.deps.twilio.end(sid).catch((error) => { if (!(error instanceof TwilioError) || error.status >= 500 || error.status === 429) throw error; }).then(() => this.store.hungUp(sid), () => {});
     for (const due of this.store.rings(now)) await this.callHim(due, true).catch((error) => this.log("phone_ring_skipped", { reason: error instanceof PhoneError ? "refused" : "failed" }));
     const next = this.store.nextRing();
-    if (this.store.open().length || this.store.waiting().length) this.deps.alarm(now + CHECK_MS);
+    if (this.store.open().length || this.store.waiting().length || this.store.unsettled().length || this.store.hangups().length) this.deps.alarm(now + CHECK_MS);
     else if (next !== undefined) this.deps.alarm(Math.max(next, now + 1_000));
   }
 
   /** Calls him at a time he asked for. */
-  ringAt(at: number, brief: string): void {
+  ringAt(at: number, brief: string, key?: string): void {
+    if (key && this.store.asked(key) !== undefined) throw new PhoneError("This request already set one, or was stopped.");
     if (!Number.isFinite(at) || at < this.now() - 60_000 || at > this.now() + 30 * DAY_MS) throw new PhoneError("Pick a time in the next 30 days.");
     const { owner_number, pin } = this.store.settings();
     if (!owner_number || !pin) throw new PhoneError("Add his phone number and a PIN in Settings, under Phone, first.");
-    this.store.addRing(at, text(brief, 900));
+    this.store.addRing(at, text(brief, 900), key);
+    if (key) this.store.askOnce(key, "", this.now());
     this.deps.alarm(at);
   }
 
@@ -964,7 +1035,8 @@ export class Line {
   /** Answers a window's `phone.*` message. The Home object has checked that this device may approve things. */
   async message(message: Record<string, any>): Promise<Record<string, unknown>> {
     const { id } = message;
-    const row = typeof message.call === "string" ? this.store.get(message.call) : undefined;
+    const found = typeof message.call === "string" ? this.store.get(message.call) : undefined;
+    const row = found?.inner.gone ? undefined : found;
     const need = () => { if (!row) throw new PhoneError("not_found"); return row; };
     const shows = (call: string) => ({ type: "phone.call", id, call: { ...shownCall(this.store.get(call)!), transcript: this.store.lines(call) } });
     try {
@@ -975,15 +1047,12 @@ export class Line {
           break;
         case "phone.ring": {
           const key = `ring:${id}`, made = this.store.asked(key);
-          return shows(made && this.store.get(made) ? made : (await this.callHim(undefined, true, key)).id);
+          if (made !== undefined && !this.store.get(made)) throw new PhoneError("gone");
+          return shows(made ?? (await this.callHim(undefined, true, key)).id);
         }
         case "phone.call.shown":
-          if (need().state === "starting" && !row!.starts_at) {
-            this.update(row!.id, (now) => { now.starts_at = this.now() + SHOWN_MS; });
-            this.countDown(row!.id, SHOWN_MS);
-            this.deps.alarm(this.now() + SHOWN_MS);
-            this.unseen.get(row!.id)?.();
-          }
+          this.starts(need().id, SHOWN_MS);
+          this.unseen.get(row!.id)?.();
           return shows(row!.id);
         case "phone.call.get": return shows(need().id);
         case "phone.call.answer": {
@@ -993,7 +1062,7 @@ export class Line {
             return shows(row!.id);
           }
           if (state !== "asking" && state !== "starting") throw new PhoneError("gone");
-          if (state === "asking" && need().at + ASK_MS <= this.now()) {
+          if (need().at + ASK_MS <= this.now()) {
             this.cancel(need());
             throw new PhoneError("gone");
           }
@@ -1016,7 +1085,8 @@ export class Line {
         }
         case "phone.call.delete":
           if (OPEN.includes(need().state)) throw new PhoneError("still_going");
-          this.store.remove(row!.id);
+          if (this.store.unsettled().some((one) => one.id === row!.id)) this.update(row!.id, (now) => { now.inner.gone = true; }, true);
+          else this.store.remove(row!.id);
           this.push();
           break;
         case "phone.call.reply": {
@@ -1055,16 +1125,28 @@ export class Line {
     this.dialing.clear();
     for (const done of this.unseen.values()) done();
     this.store.wipe();
+    for (const sid of going) this.store.owed(sid);
+    if (going.length) this.deps.alarm(this.now() + CHECK_MS);
     this.gate.right();
     await Promise.all(going.map(async (sid) => {
       for (let wait = 1_000; ; wait *= 2) {
-        try { return await this.deps.twilio.end(sid); } catch {
+        try {
+          await this.deps.twilio.end(sid);
+          return this.store.hungUp(sid);
+        } catch {
           if (wait > 4_000) return this.log("phone_wipe_hang_up_failed");
           await new Promise((resolve) => setTimeout(resolve, wait));
         }
       }
     }));
   }
+}
+
+/** Whether what Remy said names who the call is to and what it's about. */
+function named({ who, purpose, said }: { who: string; purpose: string; said: string }): boolean {
+  const words = (value: string, least: number): string[] => (value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => word.length >= least);
+  const heard = words(said, 1), about = words(purpose, 5);
+  return words(who, 3).some((word) => heard.includes(word)) && (!about.length || about.some((word) => heard.includes(word)));
 }
 
 /** What to tell him about a call nobody could sum up. */

@@ -120,7 +120,7 @@ export async function turnOff(put = secret) {
 }
 
 /** Everything the setup does, in an order that switches the phone on only once the rest is in place. */
-export async function setUp({ ask, say, base, send = fetch, put = secret, list = names }) {
+export async function setUp({ ask, say, base, send = fetch, put = secret, list = names, wait }) {
   const sid = await ask("Account SID (starts with AC): ", (text) => /^AC[0-9a-f]{32}$/.test(text) || "That isn't an Account SID. It's AC and 32 characters.");
   const token = await ask("Auth Token (hidden): ", (text) => /^[0-9a-f]{32}$/.test(text) || "That isn't an Auth Token. It's 32 characters.", true);
   const account = twilio({ sid, token, send });
@@ -145,12 +145,15 @@ export async function setUp({ ask, say, base, send = fetch, put = secret, list =
   try {
     await account.connect(id, base);
     await put("../jarvis-keys", "PHONE_LIVE", "on");
-    await put(".", "PHONE", "on");
+    // A new value each time, so nothing that was waiting to dial from before is dialed now.
+    await put(".", "PHONE", `on-${Date.now().toString(36)}`);
   } catch (error) {
     const off = await turnOff(put).then(() => true, () => false);
     throw new Error(`${error.message} ${off ? "The phone is off." : "Remy couldn't switch the phone off either: run this script with `off`."} Run this again when that's fixed.`);
   }
-  return finish({ base, token, number, send, say });
+  const result = await finish({ base, token, number, send, say, wait });
+  if (result.problems.length) say(await turnOff(put).then(() => "The phone is off. Run this again when that's fixed.", () => "Remy couldn't switch the phone off: run this script with `off`."));
+  return result;
 }
 
 async function finish({ base, token, number, send, say, tries = 6, wait = 5_000 }) {

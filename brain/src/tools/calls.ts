@@ -24,24 +24,40 @@ const REFUSED = new RegExp(`\\b(?:(?:do|does|did|ca|wo|should|could|would|is|are
 const NOTED = /\b(?:remind|reminder|to-?do|tasks?|calendar|schedule|draft|write|note|summari[sz]e)\b/i;
 /** "Call them tomorrow", but not "call them and ask for a table tomorrow". */
 const LATER = /^(?:(?!(?:and|to|about|for|ask|see)\b)\S+\s+){1,5}?(?:tomorrow|tonight|later|next\s|on\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day|in\s+(?:an?|\d+)\s|at\s+\d|when\b|after\b|once\b)/i;
-const POINTS = /^(?:this|that|these|the|them|him|her|it|a|an|any|my|our|one|nearest|closest|whoever|every|around)\b/i;
-const wordsOf = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
+/** Where the name of who to call ends: "the bakery on Main | and ask for a table". */
+const TARGET_END = /[.!?;:,]|\b(?:and|to|about|for|ask|see|if|whether|then|so|because|please|now|right)\b/i;
+/** Words that point at a place without saying which. */
+const PLAIN = new Set("this that these those the them him her it a an any my our your one near nearest closest here there by around me up on in at of from place places store shop restaurant business company office number again back".split(" "));
+const wordsOf = (text: string): string[] => text.toLowerCase().replace(/['’]s\b/g, "").replace(/['’]/g, "").match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** What he wrote himself, without links and quotes. */
+const own = (request: string) => request.replace(/https?:\/\/\S+/g, " ").replace(/"[^"]*"|“[^”]*”/g, " ");
 
 /**
  * Whether his own words ask for this one call now, so it can go ahead once he has seen it. Anything else, such as a
- * mention, a "don't", a plan for later or words from a link or a quote, waits for his tap.
+ * mention, a "don't", a plan for later, words from a link or a quote, or another name than `who`, waits for his tap.
  */
 export function asksForCall(request: string, who: string): boolean {
-  const said = request.replace(/https?:\/\/\S+/g, " ").replace(/"[^"]*"|“[^”]*”/g, " ");
+  const said = own(request);
   const found = REFUSED.test(said) ? null : COMMAND.exec(said);
   if (!found || NOTED.test(said.slice(0, found.index)) || LATER.test((found[1] ?? found[2]).trim())) return false;
   const target = (found[1] ?? found[2]).trim();
-  return POINTS.test(target) || wordsOf(who).some((word) => wordsOf(said).includes(word));
+  return wordsOf(target.split(TARGET_END)[0]).filter((word) => !PLAIN.has(word)).every((word) => wordsOf(who).includes(word));
 }
 
 /** Whether everything Remy may tell them is in what he said. */
-const hisWords = (share: string, request: string) => wordsOf(share).filter((word) => word.length > 3).every((word) => wordsOf(request).includes(word));
-const ASKED_HIM = /\b(?:call|ring|phone)\s+me\b/i;
+const GLUE = new Set("a an the is of and for to in on at it he him his that name".split(" "));
+const hisWords = (share: string, request: string) => wordsOf(share).every((word) => GLUE.has(word) || wordsOf(request).includes(word));
+
+const CALL_ME = String.raw`(?:(?:call|ring|phone)(?:ing)?\s+me|giv(?:e|ing)\s+me\s+a\s+(?:call|ring))\b`;
+const NOT_ME = new RegExp(String.raw`(?:n['’]?t|\b(?:not|never|stop|without|no need))\b(?!\s+forget)[^.!?;]{0,40}\b${CALL_ME}`, "i");
+/** Someone else's words or a question about a call, not a request for one. */
+const NOT_ASKED = /^\s*(?:did|does|do|who|why|how|has|have|is|was|were|should|what|where|tell|ask|reply|text|e-?mail|write|draft|say|send|message)\b/i;
+/** Whether he asks Remy to call him. */
+export function asksToBeCalled(request: string): boolean {
+  const said = own(request);
+  return !NOT_ME.test(said) && said.split(/[.!?;,]|\b(?:and|then)\b/i).some((part) => new RegExp(`\\b${CALL_ME}`, "i").test(part) && !NOT_ASKED.test(part));
+}
 const field = (description: string) => ({ type: "string" as const, description });
 
 export function callTools(calls: Calls, turn: Turn): Tool[] {
@@ -80,7 +96,7 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
           : `Not dialed yet: it needs his tap in the Remy app, where it shows ${line}.${call.consent === "needed" ? " He also has to confirm they agreed to calls from his AI assistant." : ""}${call.warning ? ` Tell him why: ${call.warning}` : ""}`;
       },
     }),
-    ...(ASKED_HIM.test(turn.request) ? [tool({
+    ...(asksToBeCalled(turn.request) ? [tool({
       name: "call_him",
       description: "Phone him on his own number, now or at a time he named. Only when he asked to be called.",
       parameters: {

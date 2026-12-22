@@ -337,6 +337,8 @@ export class MacScreenProof {
   }
 }
 
+/** What a bare yes hears when two questions were waiting on it, so Remy won't guess which one it approves. */
+export const CONTESTED_YES = "Two questions were waiting, so I didn't guess which one that yes was for. Tell me again what you'd like me to do.";
 export const MAC_UNCONFIRMED = "I attempted the action, but I couldn't confirm it worked.";
 
 export async function macWriteReply(turn: Turn, reply: string, check: Check): Promise<string> {

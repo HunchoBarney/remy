@@ -58,6 +58,10 @@ export interface Inner {
   sid?: string;
   /** The caller typed the right PIN on this call. */
   verified?: boolean;
+  /** Until when a window may say it shows this call, or Remy may have told him about it on the phone. */
+  see_by?: number;
+  /** He deleted it while Remy was still finding out how it ended, so it goes once that is known. */
+  gone?: boolean;
   /** One use, for the next audio connection of this call. */
   ticket?: { value: string; expires: number };
   /** Times the audio was connected again after it dropped. */
@@ -94,13 +98,23 @@ export class PhoneStore {
     sql.exec("CREATE TABLE IF NOT EXISTS phone_calls (id TEXT PRIMARY KEY, sid TEXT, state TEXT NOT NULL, at INTEGER NOT NULL, json TEXT NOT NULL)");
     sql.exec("CREATE INDEX IF NOT EXISTS phone_calls_sid ON phone_calls (sid)");
     sql.exec("CREATE TABLE IF NOT EXISTS phone_lines (seq INTEGER PRIMARY KEY AUTOINCREMENT, call TEXT NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)");
-    sql.exec("CREATE TABLE IF NOT EXISTS phone_rings (at INTEGER NOT NULL, brief TEXT NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS phone_rings (at INTEGER NOT NULL, brief TEXT NOT NULL, key TEXT)");
     sql.exec("CREATE TABLE IF NOT EXISTS phone_dialed (at INTEGER NOT NULL, number TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS phone_people (number TEXT PRIMARY KEY, blocked INTEGER, consent TEXT)");
     sql.exec("CREATE TABLE IF NOT EXISTS phone_rang (sid TEXT PRIMARY KEY, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS phone_asked (key TEXT PRIMARY KEY, call TEXT NOT NULL, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS phone_used (day TEXT PRIMARY KEY, seconds INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS phone_hangups (sid TEXT PRIMARY KEY)");
+    sql.exec("CREATE TABLE IF NOT EXISTS phone_switch (slot INTEGER PRIMARY KEY, value TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS phone_requests (id TEXT PRIMARY KEY, expires INTEGER NOT NULL, json TEXT NOT NULL)");
+  }
+
+  /** Whether the phone's switch changed since this was last asked. */
+  switched(value: string): boolean {
+    const before = this.sql.exec("SELECT value FROM phone_switch WHERE slot = 1").toArray()[0]?.value;
+    if (before === value) return false;
+    this.sql.exec("INSERT OR REPLACE INTO phone_switch (slot, value) VALUES (1, ?)", value);
+    return true;
   }
 
   settings(): Settings {
@@ -154,11 +168,27 @@ export class PhoneStore {
   }
 
   recent(limit = 30): Row[] {
-    return this.sql.exec("SELECT json FROM phone_calls ORDER BY at DESC, rowid DESC LIMIT ?", limit).toArray().map((row) => JSON.parse(String(row.json)) as Row);
+    return this.sql.exec("SELECT json FROM phone_calls ORDER BY at DESC, rowid DESC").toArray().map((row) => JSON.parse(String(row.json)) as Row).filter((row) => !row.inner.gone).slice(0, limit);
   }
 
   open(): Row[] {
     return this.sql.exec("SELECT json FROM phone_calls WHERE state IN ('dialing', 'live')").toArray().map((row) => JSON.parse(String(row.json)) as Row);
+  }
+
+  /** Calls that ended without a write-up yet, so whether they asked not to be called isn't known. */
+  unsettled(): Row[] {
+    return this.sql.exec("SELECT json FROM phone_calls WHERE state IN ('done', 'failed')").toArray().map((row) => JSON.parse(String(row.json)) as Row).filter((row) => row.inner.told && !row.summary);
+  }
+
+  /** Calls Twilio couldn't be told to end when everything else about them was wiped. */
+  hangups(): string[] {
+    return this.sql.exec("SELECT sid FROM phone_hangups").toArray().map((row) => String(row.sid));
+  }
+  owed(sid: string): void {
+    this.sql.exec("INSERT OR IGNORE INTO phone_hangups (sid) VALUES (?)", sid);
+  }
+  hungUp(sid: string): void {
+    this.sql.exec("DELETE FROM phone_hangups WHERE sid = ?", sid);
   }
 
   /** Calls shown to him that haven't been dialed. */
@@ -166,8 +196,8 @@ export class PhoneStore {
     return this.sql.exec("SELECT json FROM phone_calls WHERE state IN ('asking', 'starting')").toArray().map((row) => JSON.parse(String(row.json)) as Row);
   }
 
-  addRing(at: number, brief: string): void {
-    this.sql.exec("INSERT INTO phone_rings (at, brief) VALUES (?, ?)", at, brief);
+  addRing(at: number, brief: string, key?: string): void {
+    this.sql.exec("INSERT INTO phone_rings (at, brief, key) VALUES (?, ?, ?)", at, brief, key ?? null);
   }
   /** Takes the calls to him that are due. One more than ten minutes late is dropped: the moment has passed. */
   rings(now: number): string[] {
@@ -175,10 +205,10 @@ export class PhoneStore {
     this.sql.exec("DELETE FROM phone_rings WHERE at <= ?", now);
     return due.filter((row) => Number(row.at) > now - 10 * 60_000).map((row) => String(row.brief));
   }
-  /** Drops the calls to him that were set for later. */
-  dropRings(): number[] {
-    const at = this.sql.exec("SELECT at FROM phone_rings ORDER BY at").toArray().map((row) => Number(row.at));
-    this.sql.exec("DELETE FROM phone_rings");
+  /** Drops the calls to him that were set for later: all of them, or the one a request set. */
+  dropRings(key?: string): number[] {
+    const at = this.sql.exec("SELECT at FROM phone_rings WHERE ? IS NULL OR key = ? ORDER BY at", key ?? null, key ?? null).toArray().map((row) => Number(row.at));
+    this.sql.exec("DELETE FROM phone_rings WHERE ? IS NULL OR key = ?", key ?? null, key ?? null);
     return at;
   }
   nextRing(): number | undefined {
