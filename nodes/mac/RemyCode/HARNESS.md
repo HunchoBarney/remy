@@ -7,7 +7,7 @@ Off for everyone. `defaults write <bundle id> code.harness -bool true` turns it 
 - `HarnessStore` keeps `harness.json` beside the old `sessions.json`: folders, modes and task ids. Titles and conversations stay with the helper and are read back from it. His words are there only from the moment he sends them until they are safe with the helper, or while they wait for him because it refused them. The file is readable only by him.
 - `HarnessSnapshot` is what the page sees, sent whole on `refresh` and otherwise as only what changed.
 
-**Repeats.** Each action has one command id. If the link breaks or goes quiet before a reply, the request runs once more on the next helper with the same id. After an error, which means nothing happened, a new try gets a new id.
+**Repeats.** Each action has one command id. If the link breaks or goes quiet before a reply, the request runs once more on the next helper with the same id. After an error, which means nothing happened, a new try gets a new id. Taking back a waiting message has no id: when the repeat gets a no, it counts as taken back only if the helper's list doesn't have the message and it never began.
 
 **Restarts.** A new helper opens every saved project and lists its tasks, and that list decides what is running. A list that was cut off (`more`) is followed by one for each project, and a task missing from a project's cut-off list counts as neither ended nor deleted. If a helper dies with tasks running, up to three new ones are started; an idle exit starts none until there is a need.
 
