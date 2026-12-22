@@ -6,7 +6,7 @@ What Code needs to be a full coding agent: tasks in their own worktree and branc
 
 ## Harness (feature `harness`)
 
-Off unless Swift starts the helper with `--worktrees <dir>`. `hello` then adds `features:["harness"]` to its result; without it every method here replies `unsupported` and the added `turn.start` fields reply `invalid`. Swift also passes `--user-home <dir>`, the person's real home, which the helper reads only to find tools and Git's name, email, ignore rules and LFS setup. It never reads `~/.codex`, `~/.claude`, the values in a shell profile, or any credential there.
+Off unless Swift starts the helper with `--worktrees <dir>`. `hello` then adds `features:["harness"]` to its result; without it every method here replies `unsupported` and the added `turn.start` fields reply `invalid`. Swift also passes `--user-home <dir>`, the person's real home, which the helper reads only to find tools and Git's name, email, ignore rules and LFS setup. It never reads `~/.codex`, `~/.claude`, the values in a shell profile, or any credential there. Only one such helper works in a `--base-dir` at a time: one started while an earlier one is still ending answers nothing, `hello` included, until that one is gone. If its input ends first, it exits.
 
 Ids: `threadId` is T3's thread id, `projectId` the helper's stable id for a repository. `commandId` is a string Swift makes once per person action. Repeating one never does the action twice; it returns the first reply, also after the helper restarted, so when the link breaks before a reply Swift repeats the call once with the same id. Only successes are remembered: an `error` means nothing happened, and a new try uses a new id.
 

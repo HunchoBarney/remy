@@ -86,7 +86,7 @@ export const snapshotUncommitted = async (git: Git, root: string, commit: string
     const env = await copyIndex(git, root, scratch);
     const options = { env, timeoutMs: 300_000, ...(signal ? { signal } : {}) };
     const submodules = await git.submodules(root);
-    await git.run(root, [...ignores, "add", "--all", "--", ".", ...submodules.map((path) => `:(exclude,literal)${path}`)], options);
+    await git.run(root, [...ignores, "add", "--all", "--sparse", "--", ".", ...submodules.map((path) => `:(exclude,literal)${path}`)], options);
     const tree = await git.line(root, ["write-tree"], options);
     await checkCommit();
     return tree === (await git.line(root, ["rev-parse", `${commit}^{tree}`])) ? undefined : tree;
@@ -95,22 +95,16 @@ export const snapshotUncommitted = async (git: Git, root: string, commit: string
   }
 };
 
-/** Puts a snapshot into a fresh worktree as uncommitted changes. */
-export const applyUncommitted = async (git: Git, path: string, tree: string) => {
-  await git.run(path, ["read-tree", "-m", "-u", "HEAD", tree], { timeoutMs: 300_000 });
-  await git.run(path, ["read-tree", "--reset", "HEAD"]);
-  await git.run(path, ["update-index", "-q", "--refresh"], { allow: [1] });
-};
-
 const notReady = (names: readonly string[]) =>
   names.length === 0 ? undefined : `${names.length === 1 ? "The submodule" : "The submodules"} ${names.join(", ")} couldn't be copied and ${names.length === 1 ? "is" : "are"} empty.`;
 
 /** Fills submodules from the copies already in the person's repository, so nothing is downloaded. */
-const fillSubmodules = async (git: Git, commonDir: string, path: string, signal?: AbortSignal): Promise<string | undefined> => {
+const fillSubmodules = async (git: Git, commonDir: string, path: string, signal?: AbortSignal, only?: ReadonlySet<string>): Promise<string | undefined> => {
   const listed = await git.run(path, ["config", "--file", ".gitmodules", "--null", "--get-regexp", "^submodule\\..*\\.path$"], { allow: [1, 128] });
   const missing: string[] = [];
   for (const record of zeroSplit(listed.text)) {
     const [key = "", folder = ""] = record.split("\n");
+    if (only && !only.has(folder)) continue;
     const name = key.slice("submodule.".length, -".path".length);
     const source = join(commonDir, "modules", name);
     signal?.throwIfAborted();
@@ -130,6 +124,32 @@ const fillSubmodules = async (git: Git, commonDir: string, path: string, signal?
     }
   }
   return notReady(missing);
+};
+
+/** Puts a snapshot into a fresh worktree as uncommitted changes. The answer is one sentence when something is incomplete. */
+export const applyUncommitted = async (git: Git, path: string, tree: string, commonDir: string): Promise<string | undefined> => {
+  const changes = zeroSplit((await git.run(path, ["diff-tree", "-r", "-z", "--raw", "--no-renames", "HEAD", tree])).text);
+  const names = (wanted: (record: string) => boolean) => new Set(changes.flatMap((record, at) => (at % 2 === 0 && wanted(record) ? [changes[at + 1]!] : [])));
+  await git.run(path, ["read-tree", "-m", "-u", "HEAD", tree], { timeoutMs: 300_000 });
+  // Git leaves out what is outside a sparse checkout, his changes there too.
+  const show = async (which: ReadonlySet<string>) => {
+    const skipped = zeroSplit((await git.run(path, ["ls-files", "-z", "-t"])).text).flatMap((entry) => (entry.startsWith("S ") && which.has(entry.slice(2)) ? [entry.slice(2)] : []));
+    if (skipped.length > 0) await git.run(path, ["update-index", "-z", "--no-skip-worktree", "--stdin"], { input: skipped.join("\0") });
+    return skipped;
+  };
+  const hidden = await show(names(() => true));
+  if (hidden.length > 0) await git.run(path, ["checkout-index", "-z", "--stdin"], { input: hidden.join("\0"), timeoutMs: 300_000 });
+  // Nor does it touch a submodule's folder.
+  for (const name of names((record) => /^:160000 (?!160000)/.test(record))) if (lstatSync(join(path, name), { throwIfNoEntry: false })?.isDirectory()) rmSync(join(path, name), { recursive: true });
+  const moved = names((record) => /^:\d+ 160000 /.test(record));
+  const note = moved.size > 0 ? await fillSubmodules(git, commonDir, path, undefined, moved) : undefined;
+  await git.run(path, ["read-tree", "--reset", "HEAD"]);
+  await show(names((record) => !record.startsWith(":000000 ")));
+  // Outside the index, a new submodule would be taken for a repository the agent cloned there.
+  const fresh = changes.flatMap((record, at) => (record.startsWith(":000000 160000 ") ? [`160000 ${record.split(" ")[3]}\t${changes[at + 1]}`] : []));
+  if (fresh.length > 0) await git.run(path, ["update-index", "-z", "--index-info"], { input: `${fresh.join("\0")}\0` });
+  await git.run(path, ["update-index", "-q", "--refresh"], { allow: [1] });
+  return note;
 };
 
 /**

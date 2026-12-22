@@ -246,6 +246,28 @@ describe("only as many turns as the computer can hold", { timeout: 300_000 }, ()
   }
 });
 
+test("a helper started while an earlier one still ends waits for it, and then takes over its tasks", { timeout: 180_000 }, async () => {
+  const run = scratch();
+  const earlier = await start(run);
+  const { turnId, threadId } = await earlier.task("Do this.");
+  earlier.child.kill("SIGSTOP");
+  earlier.child.stdin.end();
+  const unwanted = startHelper(run, { args: ["--worktrees", run.worktrees] });
+  unwanted.request("hello", { protocol: 1 }, 60_000).catch(() => {});
+  let answered = false;
+  const starting = start(run).then((helper) => ((answered = true), helper));
+  await sleep(2_000);
+  unwanted.child.stdin.end();
+  assert.deepEqual(await unwanted.exited, { code: 0, signal: null }, "one nobody waits for any more ends");
+  assert.deepEqual([answered, unwanted.lines], [false, []]);
+  earlier.child.kill("SIGCONT");
+  const helper = await starting;
+  assert.notEqual(earlier.child.exitCode, null);
+  assert.deepEqual((await helper.ok("thread.list", {})).threads.map((thread) => [thread.threadId, thread.status]), [[threadId, "queued"]]);
+  assert.equal(await helper.ended(turnId), "completed");
+  assert.deepEqual(inputs(run), ["Do this."]);
+});
+
 test("a Stop that comes with a later helper's first list counts", { timeout: 180_000 }, async () => {
   for (const [stop, answer] of [["turn.stop", "stopped"], ["thread.stop", "stopped"], ["turn.unqueue", "removed"]]) {
     const run = scratch();

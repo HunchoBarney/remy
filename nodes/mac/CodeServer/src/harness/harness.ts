@@ -691,8 +691,9 @@ export class Harness {
         return commit;
       }
       signal.throwIfAborted();
-      await applyUncommitted(this.git, plan.path, tree);
-      stage("uncommitted", "done", plan.again && plan.includeUncommitted ? "Remy closed before it had copied them, so these are your changes as they were when it opened again." : undefined);
+      const absent = await applyUncommitted(this.git, plan.path, tree, plan.commonDir);
+      const late = plan.again && plan.includeUncommitted ? "Remy closed before it had copied them, so these are your changes as they were when it opened again." : undefined;
+      stage("uncommitted", "done", [late, absent].filter((note) => note !== undefined).join(" ") || undefined);
       return commit;
     } catch (error) {
       if (error instanceof GitError) this.log(`${at}: ${error.message}`);
