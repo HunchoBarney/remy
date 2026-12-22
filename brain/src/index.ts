@@ -72,7 +72,7 @@ import { SupermemoryMemory } from "./supermemory.ts";
 import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { appsTool } from "./tools/apps.ts";
 import { askHimTool } from "./tools/ask-him.ts";
-import { asksToStopCalls, callTools } from "./tools/calls.ts";
+import { callTools } from "./tools/calls.ts";
 import { gmailTool, MAIL_SEND, type MailGiven, sendApproved } from "./tools/gmail.ts";
 import { forgetIn, forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.ts";
 import { actOnCore, type Asker, REMY_CORE, workTools } from "./tools/work.ts";
@@ -100,7 +100,7 @@ import { appCorrection, OpenExchanges, openItemNote, openRequest, type OpenReque
 import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
-import { type Addressable, changedMailHold, composingRoles, type Control, control, declines, draftAddressees, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, startsAnswer, sendBody, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopsCalls, stopsEverything, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
+import { type Addressable, callsOff, changedMailHold, composingRoles, type Control, control, declines, draftAddressees, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, startsAnswer, sendBody, sendMailboxes, sendRoles, steeringTask, type StopAction, stopAction, stopRecipient, stopsCalls, stopsEverything, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
 import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, retrying, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
 import { APP_TOOLS_CAPABILITY, appTools } from "./app-tools.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
@@ -4355,7 +4355,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       callHim: (brief, at) => line.callHim(brief, at, request),
       stop: async () => { await line.stopCalls({ request }); },
       // Only the last thing he wrote, so a correction takes an earlier "stop" back.
-      ...(asksToStopCalls(more.at(-1) ?? (his ? text : "")) ? { stopAll: () => line.stopCalls({ later: true }) } : {}),
+      ...(callsOff(more.at(-1) ?? (his ? text : "")) ? { stopAll: () => line.stopCalls({ later: true }) } : {}),
     };
     return callTools(turn.calls, turn).filter(({ name }) => name !== "call_him" || !turn.tapOnly);
   }

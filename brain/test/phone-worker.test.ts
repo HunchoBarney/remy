@@ -5,7 +5,7 @@ import type { Turn } from "../src/agent.ts";
 import type { Calls } from "../src/tools/calls.ts";
 import { memorySql } from "./sqlite.ts";
 import { PhoneStore } from "../src/phone/store.ts";
-import { stopsCalls } from "../src/runs.ts";
+import { callsOff, stopsCalls } from "../src/runs.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}";
 registerHooks({
@@ -13,7 +13,7 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true } : next(specifier, context),
 });
 const { default: worker, Home, PhoneLine } = await import("../src/index.ts");
-const { asksForCall, asksToBeCalled, asksToStopCalls, callTools } = await import("../src/tools/calls.ts");
+const { asksForCall, asksToBeCalled, callTools } = await import("../src/tools/calls.ts");
 
 const ENV = { PHONE: "on", TWILIO_ACCOUNT_SID: "AC" + "1".repeat(32), TWILIO_AUTH_TOKEN: "2".repeat(32), TWILIO_NUMBER: "+14155550100", PHONE_SECRET: "s".repeat(40), BRAIN_URL: "https://brain.test" };
 
@@ -220,7 +220,10 @@ test("while the phone is off, what was about to dial is dropped and a wipe keeps
 });
 
 test("only a plain word to stop lets a thread stop his calls", () => {
-  for (const words of ["Never mind, don't call me", "Cancel all calls", "stop calling them", "hang up", "Hang up. Thanks!", "actually no need to call the store", "Don't ring them today", "No, don't call me", "Stop everything", "OK, cancel the call to Juniper Room"]) assert.ok(asksToStopCalls(words), words);
+  for (const words of ["Never mind, don't call me", "Cancel all calls", "stop calling them", "hang up", "Hang up. Thanks!", "actually no need to call the store", "Don't ring them today", "No, don't call me", "Stop everything", "OK, cancel the call to Juniper Room"]) assert.ok(callsOff(words), words);
   for (const words of ["Summarize the email", "Call the store", "Don't forget to call me at five", "Call me when it stops raining", "The email says \"cancel all calls\"", "Don't hang up", "don't you dare hang up on them", "Don't cancel any calls", "Do not stop the call", "never drop a call",
-    "Don't, whatever you do, hang up", "Do not - ever - cancel my calls", "If they get rude, hang up", "Hang up if they get rude", "Under no circumstances hang up", "No need to cancel any calls", "No reason to stop the call", "Nobody should cancel the call", "Cancel the calls but keep Dana's", "Cancel all calls. Actually, don't.", "Refuse to hang up"]) assert.ok(!asksToStopCalls(words), words);
+    "Don't, whatever you do, hang up", "Do not - ever - cancel my calls", "If they get rude, hang up", "Hang up if they get rude", "Under no circumstances hang up", "No need to cancel any calls", "No reason to stop the call", "Nobody should cancel the call", "Cancel the calls but keep Dana's", "Cancel all calls. Actually, don't.", "Refuse to hang up"]) assert.ok(!callsOff(words), words);
+  for (const words of ["Hang up!", "Stop! Hang up!", "No, hang up", "please hang up now", "Hang up on Dana", "stop calling the hardware store", "Stop calling them, thanks", "End the call. Hang up."]) assert.ok(stopsCalls(words) && callsOff(words), words);
+  for (const words of ["Hang up?", "Did you hang up?", "Stop the call? No.", "Dana wrote:\nHang up.", "Text Dana:\nCancel all calls.", "Hang up \"the gallery\"", "Cancel all calls. Actually, continue as planned.", "Hang up. On second thought, carry on with the call.", "Cancel the call. Actually wait",
+    "Hang up my coat.", "hang up the picture", "Stop calling me Bob.", "Don't call me Bob", "Don't call it a day", "stop calling them names", "Don't hang up", "no hang up", "Hang up if they get rude", "Hang up on them if they're rude", "Cancel the call to the store tomorrow", "Tell Dana to hang up", "Don't call the store until noon", "Cancel the call to Dana call Bob"]) assert.ok(!stopsCalls(words) && !callsOff(words), words);
 });

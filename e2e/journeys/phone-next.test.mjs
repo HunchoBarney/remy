@@ -32,6 +32,8 @@ async function asks(text) {
   await page.keyboard.press("Meta+n")
   const box = page.getByRole("textbox", { name: "Ask Remy" }).last()
   await box.fill(text)
+  // Right after launch the box is there before Remy is, and nothing can be sent.
+  await page.getByRole("main").getByRole("button", { name: "Remy" }).waitFor()
   await box.press("Enter")
 }
 

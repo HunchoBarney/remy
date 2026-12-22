@@ -3,7 +3,6 @@ import type { Turn } from "../agent.ts";
 import { shown } from "../phone/numbers.ts";
 import type { Errand } from "../phone/line.ts";
 import type { Call, Stopped } from "../phone/store.ts";
-import { stopsCalls } from "../runs.ts";
 
 /** What the home's phone line does for a run. Each answers with what happened or why not, in a sentence. */
 export interface Calls {
@@ -66,17 +65,6 @@ const NOT_ME = new RegExp(String.raw`(?:n['’]?t|\b(?:not|never|stop|without|no
 export function asksToBeCalled(request: string): boolean {
   const said = own(request);
   return !NOT_ME.test(said) && said.split(/[.!?;,]|\b(?:and|then)\b/i).some((part) => ASKED.test(part));
-}
-const LEAD = /^(?:(?:never\s?mind|no(?=,)|ok(?:ay)?|hey|remy|please|actually|just|and|so|well)[, ]+)+/i;
-const NO_CALL = /^(?:(?:don['’]?t|do\s+not)\s+(?:call|phone|ring)\s+me|no\s+need\s+to\s+(?:call|phone|ring))\b/i;
-/** "Hang up if they're rude", "cancel the calls but keep Dana's". */
-const SOMETIMES = /\b(?:if|unless|when|whenever|once|after|before|until|keep|leave|except|but|only)\b/i;
-const NEGATED = /\b(?:no|not|never(?!\s?mind))\b|n['’]?t\b/i;
-/** Whether he plainly tells Remy to stop calling, in a sentence of its own, as Chat reads it. Doubt leaves it to Cancel, Hang up and Stop. */
-export function asksToStopCalls(request: string): boolean {
-  const said = own(request).split(/[.!?;\n]+/).map((part) => part.trim().replace(LEAD, "")).filter(Boolean);
-  const stops = (part: string) => stopsCalls(part) || NO_CALL.test(part);
-  return said.some(stops) && !said.some((part) => SOMETIMES.test(part) || (!stops(part) && NEGATED.test(part)));
 }
 const field = (description: string) => ({ type: "string" as const, description });
 

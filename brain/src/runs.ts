@@ -199,13 +199,30 @@ export const stopsEverything = (text: string) => {
   const rest = stop && (stop[1] ?? stop[2] ?? "").trim().replace(/^(?:the|my|your)\s+/i, "");
   return Boolean(rest) && EVERY_WORD.test(rest!) && EVERY.test(rest!);
 };
-const HANG_UP = /^(?:(?:ok(?:ay)?|hey remy|remy|please|wait|no|actually)[, ]+)*(?:hang up\b.*|(?:stop|cancel|end|kill|abort|drop)\s+(?:(?:the|that|this|my|your|all)\s+)*(?:phone\s+)?calls?(?:\s+(?:now|please|right now|to\s.+))?|(?:stop|quit)\s+calling\b.*|(?:don['’]?t|do\s+not)\s+(?:call|phone|ring|dial)\s+(?!me\b).+)$/i;
-/** Whether this could mean a phone call Remy is making for him: "hang up", "stop the call to the store", "stop everything" or, with nothing else going, `alone`, just "stop". */
+/** Who a call is with: "them", "Dana", "the hardware store". A pronoun is never followed by more, so "stop calling me Bob" names nobody. */
+const NAMED = String.raw`(?!(?:a|an|the|this|that|me|it|you|if|unless|when|once|until|till|after|before|at|on|in|for|to|and|or|but|then|not|no|about|today|tomorrow|tonight|later|yet|now|right|please|thanks|names?|call|phone|ring|dial|tell|ask|text|keep|wait|actually|instead|first)\b)[\p{L}\d][\p{L}\d'’&-]*`;
+const WITH = String.raw`(?:them|him|her|(?:the|that|this)\s+${NAMED}(?:\s+${NAMED}){0,2}|${NAMED})`;
+const HANGS_UP = [
+  String.raw`hang\s+up(?:\s+(?:(?:on|with)\s+${WITH}|(?:the|that|this)\s+(?:phone|(?:phone\s+)?call)))?`,
+  String.raw`(?:stop|cancel|end|kill|abort|drop)\s+(?:(?:the|that|this|your|all)\s+)*(?:phone\s+)?calls?(?:\s+to\s+(?:${WITH}|${NAMED}(?:\s+${NAMED}){1,3}))?`,
+  String.raw`(?:stop|quit)\s+calling(?:\s+${WITH})?`,
+  String.raw`(?:don['’]?t|do\s+not)\s+(?:call|phone|ring|dial)\s+${WITH}(?:\s+(?:today|again|any\s?more))?`,
+].join("|");
+/** In a thread he can also call off the calls to him. */
+const NOT_ME = String.raw`stop\s+calling\s+me|(?:don['’]?t|do\s+not)\s+(?:call|phone|ring)\s+me(?:\s+(?:today|again|any\s?more))?|no\s+need\s+to\s+(?:call|phone|ring)\s+(?:me|${WITH})`;
+/** The whole message is the command, said once or more, with nothing but courtesy around it. A question, a quote, a condition or a change of mind is more than that. */
+const only = (command: string) => new RegExp(String.raw`^(?:(?:ok(?:ay)?|hey|remy|please|wait|actually|just|never\s?mind)[\s,.!]+|(?:no|stop)\s?[,.!]+\s*)*(?:${command})(?:[\s,.!]+(?:${command}|now|right\s+now|please|thanks|thank\s+you|remy))*[\s.!]*$`, "iu");
+const HANG_UP = only(HANGS_UP);
+const CALLS_OFF = only(`${HANGS_UP}|${NOT_ME}`);
+/** Whether this could mean a phone call Remy is making for him: "hang up", "stop the call to the store", "stop everything" or, with nothing else going, `alone`, just "stop". Doubt leaves it to Cancel, Hang up and Stop. */
 export const stopsCalls = (text: string, alone = false) => {
-  const said = text.trim().replace(/[.!?]+$/, "");
+  const said = text.trim().replace(/[.!]+$/, "");
+  if (said.length > 200 || said.includes("?")) return false;
   const stop = STOP.exec(said);
   return HANG_UP.test(said) || stopsEverything(said) || (alone && stop !== null && THIS.test((stop[1] ?? stop[2] ?? "").replace(/^[\s,]+/, "")));
 };
+/** Whether his message in a thread tells Remy to stop calling, the calls to him included. */
+export const callsOff = (text: string) => stopsCalls(text) || (text.length <= 200 && CALLS_OFF.test(text.trim()));
 const THIS = /^(?:it|that|this|that one|this one|the agent|the task|what you'?re doing|what you are doing|now|please|right now)?$/i;
 const REDIRECT = /^(?:no|nope|not that|wrong|actually|wait|i meant|instead)\b[,.!]?\s+(?=\S)/i;
 const NEGATED = /^(?:don['’]?t|do\s+not)\s+(.+)/i;
