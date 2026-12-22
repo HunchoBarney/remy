@@ -57,6 +57,35 @@ const sizeOf = (path: string) => {
   }
 };
 
+/** The folders a `.gitmodules` file names, each with its submodule's name. */
+const namedSubmodules = async (git: Git, cwd: string, from: readonly string[]): Promise<Map<string, string>> => {
+  const { text } = await git.run(cwd, ["config", ...from, "--null", "--get-regexp", "^submodule\\..*\\.path$"], { allow: [1, 128] });
+  return new Map(zeroSplit(text).map((record) => {
+    const at = record.indexOf("\n");
+    return [record.slice(at + 1), record.slice("submodule.".length, at - ".path".length)] as const;
+  }));
+};
+
+/** A repository inside his that he added, removed or replaced since `commit`, of which Git copies only a part or nothing. */
+const changedRepository = async (git: Git, root: string, commit: string, changed: readonly string[]): Promise<string | undefined> => {
+  const [index, tree, now, before] = await Promise.all([
+    git.run(root, ["ls-files", "--stage", "-t", "-z"]).then(({ text }) => zeroSplit(text)),
+    git.run(root, ["ls-tree", "-r", "-z", commit]).then(({ text }) => zeroSplit(text)),
+    namedSubmodules(git, root, ["--file", join(root, ".gitmodules")]),
+    namedSubmodules(git, root, ["--blob", `${commit}:.gitmodules`]),
+  ]);
+  const paths = (entries: readonly string[], start: string) => entries.filter((entry) => entry.startsWith(start)).map((entry) => entry.slice(entry.indexOf("\t") + 1));
+  const [there, out, committed] = [paths(index, "H 160000 "), paths(index, "S 160000 "), paths(tree, "160000 ")];
+  const known = new Set([...there, ...out]);
+  const folders = new Set(changed.flatMap((path) => path.split("/").slice(0, -1).map((_, depth, parts) => parts.slice(0, depth + 1).join("/"))));
+  return (
+    committed.find((path) => !known.has(path) || now.get(path) !== before.get(path)) ??
+    [...known].find((path) => !committed.includes(path)) ??
+    there.find((path) => !lstatSync(join(root, path), { throwIfNoEntry: false })?.isDirectory()) ??
+    [...folders].find((path) => !known.has(path) && existsSync(join(root, path, ".git")))
+  );
+};
+
 /**
  * The person's uncommitted work as a tree, made through a copy of his index: his folder, index and
  * stash are only read. Undefined when there is nothing. Refused when his folder isn't on `commit` any more.
@@ -71,6 +100,8 @@ export const snapshotUncommitted = async (git: Git, root: string, commit: string
     git.run(root, ["ls-files", "-z", "--unmerged"]).then(({ text }) => text !== ""),
   ]);
   if (conflicts) return refuse("unfinishedMerge", "A merge is unfinished in your folder. Finish it, or start the task without your uncommitted changes.");
+  const repository = await changedRepository(git, root, commit, changed);
+  if (repository !== undefined) return refuse("uncommittedSubmodule", `You added, removed or replaced ${repository}, a repository inside this one. Commit that, or start the task without your uncommitted changes.`);
   // Without its program, a file meant to be stored encrypted would be copied readable.
   const [filtered] = await git.filtered(root, changed);
   if (filtered !== undefined) {
@@ -89,11 +120,7 @@ export const snapshotUncommitted = async (git: Git, root: string, commit: string
     await git.run(root, [...ignores, "add", "--all", "--sparse", "--", ".", ...submodules.map((path) => `:(exclude,literal)${path}`)], options);
     const tree = await git.line(root, ["write-tree"], options);
     await checkCommit();
-    if (tree === (await git.line(root, ["rev-parse", `${commit}^{tree}`]))) return undefined;
-    const changes = zeroSplit((await git.run(root, ["diff-tree", "-r", "-z", "--raw", "--no-renames", commit, tree])).text);
-    const at = changes.findIndex((record, index) => index % 2 === 0 && record.startsWith(":160000 ") !== (record.split(" ")[1] === "160000"));
-    if (at >= 0) return refuse("uncommittedSubmodule", `You added, removed or replaced ${changes[at + 1]}, a repository inside this one. Commit that, or start the task without your uncommitted changes.`);
-    return tree;
+    return tree === (await git.line(root, ["rev-parse", `${commit}^{tree}`])) ? undefined : tree;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

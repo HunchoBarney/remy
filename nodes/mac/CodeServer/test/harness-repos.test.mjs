@@ -129,7 +129,19 @@ test("a repository inside his that he added, removed or replaced doesn't come al
   for (const change of [
     (folder, root) => git(folder, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", join(root, "library"), "vendor/another"),
     (folder) => plainRepo(folder, "vendor/another"),
+    (folder) => (mkdirSync(join(folder, "vendor/another")), git(join(folder, "vendor/another"), "init", "-q")),
+    (folder) => {
+      write(folder, { "vendor/another/old.txt": "old\n" });
+      git(folder, "add", ".");
+      git(folder, "commit", "-qm", "old");
+      rmSync(join(folder, "vendor/another"), { recursive: true });
+      plainRepo(folder, "vendor/another");
+    },
     removed,
+    (folder) => git(folder, "rm", "-q", "--cached", "vendor/library"),
+    (folder) => rmSync(join(folder, "vendor/library"), { recursive: true }),
+    (folder) => (rmSync(join(folder, "vendor/library"), { recursive: true }), write(folder, { "vendor/library": "his\n" })),
+    (folder, root) => (removed(folder), git(folder, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "--name", "other", plainRepo(root, "different"), "vendor/library")),
     (folder) => (removed(folder), write(folder, { "vendor/library/own.txt": "his\n" }), git(folder, "add", ".")),
     (folder) => (removed(folder), write(folder, { "vendor/library": "his\n" }), git(folder, "add", ".")),
   ]) {
