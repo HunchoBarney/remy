@@ -9,7 +9,8 @@ import { spring, useRemyState } from "@/state"
 import { Empty, Section, ShowMore } from "./cards"
 import { topNeeds } from "./needs-you"
 import { PersonAvatar } from "./person"
-import { PressRow } from "./press-row"
+import { PressRow, RowActions } from "./press-row"
+import { TeachMail } from "./teach-mail"
 
 const SHOWN = 8
 const mailApps = new Set(["gmail", "outlook"])
@@ -35,6 +36,9 @@ function Row({ row }: { row: MailRow }) {
         {row.snippet && <span className="text-muted-foreground"> {row.snippet}</span>}
       </span>
       {tag && <span className="shrink-0 text-small text-muted-foreground">{tag}</span>}
+      {!row.answered && !row.needed && (
+        <RowActions className="-my-1 w-0 overflow-hidden opacity-0 transition-opacity duration-150 group-hover:w-auto group-hover:opacity-100 group-focus-within:w-auto group-focus-within:opacity-100"><TeachMail item={row} needs /></RowActions>
+      )}
       <span className="min-w-[52px] shrink-0 text-right text-small whitespace-nowrap text-muted-foreground tabular">{when(row.at)}</span>
     </PressRow>
   )
