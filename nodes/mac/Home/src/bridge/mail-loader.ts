@@ -45,6 +45,7 @@ export class MailLoader {
   receive(message: Inbound) { return this.desk ? this.desk.receive(message) : message.type.startsWith("mail.") }
   removed(slug: string, key?: string) { this.desk?.removed(slug, key) }
   clear() { this.cleared = true; this.desk?.clear() }
+  dispose() { this.desk?.dispose() }
 
   find: MailDesk["find"] = async (query, limit) => (await this.load()).find(query, limit)
 }

@@ -16,6 +16,28 @@ export function dayLabel(ms: number, now = currentTime()) {
   return short.format(ms)
 }
 
+/** A time with its day when it isn't today: "12:07 AM" or "Tomorrow 12:07 AM". */
+export function whenOf(ms: number, now = currentTime()) {
+  const day = dayLabel(ms, now)
+  return day === "Today" ? clock(ms) : day === "Tomorrow" ? `Tomorrow ${clock(ms)}` : `${day} ${clock(ms)}`
+}
+
+/** The same inside a phrase: "at 12:07 AM" or "tomorrow at 12:07 AM". */
+export function atTime(ms: number, now = currentTime()) {
+  const day = dayLabel(ms, now)
+  return day === "Today" ? `at ${clock(ms)}` : day === "Tomorrow" ? `tomorrow at ${clock(ms)}` : `on ${day} at ${clock(ms)}`
+}
+
+/** A start and end, naming the day once when both are on it. */
+export function whenRange(start: number, end: number, now = currentTime()) {
+  return dayLabel(start, now) === dayLabel(end, now) ? `${whenOf(start, now)} – ${clock(end)}` : `${whenOf(start, now)} – ${whenOf(end, now)}`
+}
+
+/** When to leave, with "tomorrow" only when it falls after midnight. */
+export function leaveTime(ms: number, now = currentTime()) {
+  return dayLabel(ms, now) === "Tomorrow" ? `tomorrow at ${clock(ms)}` : clock(ms)
+}
+
 export const isoDay = (day: Date) => [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((n) => String(n).padStart(2, "0")).join("-")
 /** A to-do's due from the date and time fields. With no time it is the last second of its day, as the brain keeps a Linear due day. */
 export const dueAt = (date: string, time: string) => new Date(`${date}T${time || "23:59:59"}`).getTime()

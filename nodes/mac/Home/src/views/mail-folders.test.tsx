@@ -57,6 +57,7 @@ test("one list of folders: five he uses, the rest under More, and hidden it's on
 
 test("with nothing open, every row beside the list opens its conversation or draft, and none is a promotion", async () => {
   await open()
+  await vi.waitFor(() => act(async () => { expect(page.querySelector('section[aria-label="Needs you"] [aria-expanded]')).toBeTruthy() }), 5_000)
   const part = (name: string) => page.querySelector(`section[aria-label="${name}"]`)!
   const all = part("Needs you").querySelector<HTMLElement>("[aria-expanded]")
   if (all) await act(async () => all.click())

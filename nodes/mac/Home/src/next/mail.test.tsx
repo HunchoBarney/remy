@@ -8,7 +8,7 @@ import { withMailDesk } from "@/bridge/mock-mail-desk"
 import type { Inbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { openCompose, takeMailIntent } from "@/lib/mail"
-import { unanswered } from "@/lib/mail-needs"
+import { unansweredAt } from "@/lib/mail-needs"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
@@ -64,7 +64,7 @@ it("counts one less waiting as soon as he answers", async () => {
   await press("Mail")
   const reply = () => Number(document.querySelector('[title="Needs reply"]')?.getAttribute("aria-label")?.match(/\d+/)?.[0])
   await until(() => expect(reply()).toBe(before))
-  const row = desk.waiting().find(unanswered)!
+  const row = desk.waiting().find((one) => unansweredAt(one, Date.now(), desk.fallback()))!
   const thread = (await act(() => desk.thread(row.account, row.id)))!
   await act(async () => { const key = desk.answer(thread, "reply")!; desk.composer(key, { text: "Yes." }); desk.submit(key) })
   await until(() => { expect(count()).toBe(before - 1); expect(reply()).toBe(before - 1) })

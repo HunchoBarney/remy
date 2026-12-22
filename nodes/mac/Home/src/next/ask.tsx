@@ -217,7 +217,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
                 {cannot === NO_CODER && onAddDevice && <Button variant="outline" size="xs" className="rounded-full font-normal text-foreground" onClick={onAddDevice}>Add a device</Button>}
               </span>
             )}
-            {project && (!codes || coder) && !cannot && <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground"><GitBranch className="size-3" /> New branch from {project.branch}</span>}
+            {project && codes && coder && !cannot && <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground"><GitBranch className="size-3" /> New branch from {project.branch}</span>}
             {issue && <Button variant="ghost" size="xs" className="max-w-52 rounded-full font-normal" onClick={() => edit({ issue: undefined })} aria-label={"Remove " + issue.title}><CircleDot /> <span className="truncate">{issue.key || issue.title}</span> <X /></Button>}
             {guess && !project && (
               <Button variant="ghost" size="xs" onClick={() => { edit({ project: guess.id }); area.current?.focus() }} className="rounded-full border border-dashed border-foreground/25 font-normal text-muted-foreground">

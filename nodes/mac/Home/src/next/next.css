@@ -8,14 +8,10 @@
 :root[data-asleep] .face-work { animation-play-state: paused; }
 @media (prefers-reduced-motion: reduce) { .face-work { animation: none; } }
 
-/* A conversation, and the workspace beside it when the thread has one. */
+/* A conversation or its workspace. */
 .talk { container: talk / inline-size; }
 .talk-grid { display: grid; flex: 1; min-height: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-.talk-grid[data-pane] { grid-template-columns: minmax(320px, 1fr) minmax(320px, 46%); }
-@container talk (width < 720px) {
-  .talk-grid[data-pane] { grid-template-columns: minmax(0, 1fr); }
-  .talk-grid[data-pane] > .talk-main { display: none; }
-}
+.talk-grid[data-pane] > .talk-main { display: none; }
 
 .home-wide { height: 100%; }
 .home-wide > div { display: grid; height: 100%; grid-template-columns: minmax(0, 1fr); }

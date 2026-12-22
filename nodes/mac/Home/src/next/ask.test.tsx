@@ -247,6 +247,6 @@ it("asks for a repository when the project is only a folder on another computer"
   expect(button("Send")!.disabled).toBe(false)
   await press("Runs on")
   await choose("STUDIO-PC")
-  expect(el.textContent).toContain("That computer needs a repository for this project. Add one in Code.")
+  expect(el.textContent).toContain("That computer needs a repository for this project. Add one in Create.")
   expect(button("Send")!.disabled).toBe(true)
 })

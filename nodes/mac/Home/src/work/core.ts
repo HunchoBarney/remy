@@ -71,6 +71,7 @@ export class CoreSource implements WorkSource {
   private revision?: number
   /** Where the conversations that aren't here yet go on from. */
   private past?: { cursor?: string }
+  private history: Partial<Record<"run" | "result", string>> = {}
   /** The last code, until a computer joins: it is used then, by `joined`. */
   private code?: Invite
   /** He was given a code that no computer is known to have used. It outlives `code` when the next one is refused. */
@@ -158,6 +159,10 @@ export class CoreSource implements WorkSource {
       const cursor = await this.list({ op: "list", kind: "thread", limit: 200, ...past })
       this.past = cursor ? { cursor } : undefined
       this.changed()
+      if (this.copy.all("project").length) await Promise.all((["run", "result"] as const).map((kind) => {
+        const cursor = this.history[kind]
+        return cursor && this.list({ op: "list", kind, limit: 200, cursor })
+      }))
     } : undefined
   }
 
@@ -295,6 +300,10 @@ export class CoreSource implements WorkSource {
         // The list is replaced whole, so a change made meanwhile is read before this one is added to it. One to this same account is his to look at again.
         await allow().catch((error) => { if (error instanceof Refused && error.code === "conflict" && access() === before) return allow(); throw error })
         return {}
+      }
+      case "project.create": {
+        const { made } = await this.change({ op: "project.create", project: { name: command.name } }, command.key)
+        return { id: made }
       }
       case "project.repo": {
         const entry = () => JSON.stringify(copy.get("project", command.project)?.repos.find((r) => r.repo.toLowerCase() === command.repo.toLowerCase()))
@@ -505,7 +514,10 @@ export class CoreSource implements WorkSource {
       }
       if (turn !== this.starting) return
       if (fresh) this.copy.clear()
-      if (fresh) this.past = reply.more ? {} : undefined
+      if (fresh) {
+        this.past = reply.more ? {} : undefined
+        this.history = {}
+      }
       this.spend(reply.changes, (id) => had.has(id))
       // After this long nothing says whether a computer came and went.
       if (fresh) this.code = undefined
@@ -515,6 +527,7 @@ export class CoreSource implements WorkSource {
       for (const late of this.early.splice(0)) this.receive(late as unknown as Inbound)
       this.seen.begin(this.copy.all("thread").map((t) => t.last_at))
       this.changed()
+      if (fresh && this.copy.all("project").length) void this.list({ op: "list", kind: "run", limit: 200 }).catch(() => undefined)
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
       for (const log of this.shown.keys()) void this.load(log)
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 }),
@@ -526,7 +539,9 @@ export class CoreSource implements WorkSource {
   }
 
   private async list(query: CoreQuery) {
+    const history = this.history
     const { changes, cursor } = await this.get(query)
+    if (query.op === "list" && (query.kind === "run" || query.kind === "result")) history[query.kind] = cursor
     this.copy.apply(changes)
     this.changed()
     return cursor

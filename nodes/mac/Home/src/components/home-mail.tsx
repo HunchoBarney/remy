@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "motion/react"
 import type { MailRow } from "@/bridge/types"
 import { Skeleton } from "@/components/ui/skeleton"
 import { clock } from "@/lib/clock"
+import { useMailFallback } from "@/lib/mail-fallback"
 import { clock as timeOf, dayLabel } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { spring, useRemyState } from "@/state"
@@ -45,12 +46,13 @@ function Row({ row }: { row: MailRow }) {
 }
 
 /** His newest mail: what matters first, the rest one press away with what it is, and nothing left out. */
-export function HomeMail({ needs }: { needs: number }) {
+export function HomeMail({ needs, judged }: { needs: number; judged?: boolean }) {
   const state = useRemyState()
+  useMailFallback()
   const { mail, mailMore, reading, apps, checks, connection, partial, errors, loaded } = state
   const [open, setOpen] = useState(false)
   if (!apps.some((app) => mailApps.has(app.slug) && app.status === "connected")) return null
-  const shownAbove = new Set(topNeeds(state, needs).map(({ id }) => id))
+  const shownAbove = new Set(topNeeds(state, needs, judged).map(({ id }) => id))
   const all = (mail ?? []).filter((row) => !shownAbove.has(row.id))
   const first = [...all.filter((row) => row.matters), ...all.filter((row) => !row.matters)].slice(0, SHOWN)
   const lead = new Set(first)
