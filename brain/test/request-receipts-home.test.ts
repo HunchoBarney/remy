@@ -11052,10 +11052,74 @@ for (const how of ["a tap", "a yes"]) test(`a send a restart cut off after ${how
   await dispatched.promise;
   assert.deepEqual(f.sent, ["Ada@example.test"]);
   kill(t, f);
-  assert.deepEqual(cutOff(f), [{ text: "I restarted while I was working on “Email Ada”. A change may already have gone through, so check before asking again.", again: questionOf(f, "Email Ada") }]);
+  assert.deepEqual(cutOff(f), [{ text: "I restarted while I was working on “Email Ada”. A change may already have gone through, so check before asking again.", again: undefined }]);
   if (how === "a yes") return;
   await f.frame(f.ws, "confirm.answer", { id: card, source: "tap", yes: true });
   assert.equal(f.access().transcript.page({ limit: 20 }).turns.some((turn: any) => /did nothing/.test(turn.text)), false, "a second press isn't told it did nothing");
+});
+
+const macModel = (f: { hooks: any; models(): number }, ...steps: [name: string, args: Record<string, unknown>][]) => {
+  f.hooks.model = async () => {
+    const n = f.models(), [name, args] = steps[Math.min(n, steps.length) - 1];
+    return name === "apps" ? appsCall(args, n) : modelReply([{ type: "function_call", id: `tool-${n}`, call_id: `call-${n}`, name, status: "completed", arguments: JSON.stringify(args) }], n);
+  };
+};
+const macAnswers = (f: { ws: any; frame: any }, answer: (args: any) => Record<string, unknown> | undefined) => {
+  const send = f.ws.send.bind(f.ws);
+  f.ws.send = (raw: string) => {
+    send(raw);
+    const call = JSON.parse(raw);
+    const result = call.type === "call" && answer(call.args);
+    if (result) queueMicrotask(() => void f.frame(f.ws, "result", { id: call.id, ...result }));
+  };
+};
+const sendToAda = { ok: false, consent: "Send the email to Ada?", consent_tier: "spoken", consent_token: "ada" };
+
+for (const how of ["a tap", "a typed yes"]) test(`a Mac card approved by ${how} is never told as lost or not approved`, async (t) => {
+  const f = await mailFixture(t), approved = Promise.withResolvers<void>();
+  macModel(f, ["mail", { action: "send", draft_id: 1 }]);
+  macAnswers(f, (args) => {
+    if (args.approval !== "ada") return sendToAda;
+    approved.resolve();
+  });
+  await f.say("a", "Send the draft to Ada");
+  const card = f.ws.last("confirm")!.id;
+  void (how === "a tap" ? f.frame(f.ws, "confirm.answer", { id: card, yes: true, source: "tap" }) : f.frame(f.ws, "request", { id: "approve", text: "Yes", via: "typed" }));
+  await approved.promise;
+  kill(t, f);
+  assert.deepEqual(cutOff(f), [{ text: "I restarted while I was working on “Send the draft to Ada”. A change may already have gone through, so check before asking again.", again: undefined }]);
+});
+
+test("a Mac card he never answered is told as lost, with nothing sent", async (t) => {
+  const f = await mailFixture(t);
+  macModel(f, ["mail", { action: "send", draft_id: 1 }]);
+  macAnswers(f, () => sendToAda);
+  await f.say("a", "Send the draft to Ada");
+  kill(t, f);
+  assert.deepEqual(cutOff(f), [{ text: "I lost the card for “Send the draft to Ada”. It wasn’t approved, so nothing on it was sent or changed.", again: questionOf(f, "Send the draft to Ada") }]);
+});
+
+test("a lost card says so when something before it may already have gone through, and offers nothing to press", async (t) => {
+  const text = (asked: string) => [{ text: `I lost the card for “${asked}”. It wasn’t approved, so nothing on it was sent or changed. Something I did before it may already have gone through, so check before asking again.`, again: undefined }];
+  await t.test("a reminder, then an email", async (t) => {
+    const f = await mailFixture(t);
+    macModel(f, ["reminders", { action: "add", title: "milk" }], ["apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "ada@example.test", body: "Hi" } }]);
+    macAnswers(f, () => ({ ok: true, text: "Added." }));
+    await f.say("a", "Remind me to get milk and email Ada");
+    assert.equal(f.ws.last("reply")!.state, "confirm");
+    kill(t, f);
+    assert.deepEqual(cutOff(f), text("Remind me to get milk and email Ada"));
+  });
+  await t.test("one email approved, then a second card", async (t) => {
+    const f = await mailFixture(t);
+    macModel(f, ["mail", { action: "send", draft_id: 1 }], ["mail", { action: "send", draft_id: 2 }]);
+    macAnswers(f, (args) => args.approval === "ada" ? { ok: true, text: "Sent." } : args.draft_id === 2 || args.draft === 2 ? { ok: false, consent: "Send the email to Bea?", consent_tier: "spoken", consent_token: "bea" } : sendToAda);
+    await f.say("a", "Send the draft to Ada and then the one to Bea");
+    await f.say("approve", "Yes");
+    assert.match(f.ws.last("reply")!.text, /Bea/);
+    kill(t, f);
+    assert.deepEqual(cutOff(f), text("Send the draft to Ada and then the one to Bea"));
+  });
 });
 
 test("a card he declined or that ran leaves nothing for a restart to say", async (t) => {

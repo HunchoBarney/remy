@@ -87,7 +87,7 @@ import { forecastSource, sourcesOf } from "./sources.ts";
 import { asksLocal, checkedPlace, edgePlace, locationNote, requestLocation, timeZoneOf } from "./location.ts";
 import { simpleAnswer, simpleLane } from "./simple.ts";
 import { appOf, errorClass, isRequestId, type Milestone, recording, RequestStats, type TurnFilter, TurnLog, type TurnRow, turnRow, type TurnSummary } from "./requests.ts";
-import { cutOffReply, OpenChats, type OpenState } from "./open-chat.ts";
+import { cutOffReply, type OpenChat, OpenChats } from "./open-chat.ts";
 import { REQUEST_RECEIPTS_CAPABILITY, REQUEST_RECEIPTS_PIPELINE_CAPABILITY, REQUEST_RECEIPTS_REQUIRED_CAPABILITY, RequestReceipts, isReceiptRun, validReceiptID, type ReceiptOutcome, type ReceiptView } from "./request-receipts.ts";
 import { REMY_SHOW_VIEW, REMY_VIEW_FALLBACK, REMY_VIEWS_CAPABILITY, remyViewRequest, remyViewTitle } from "./remy-views.ts";
 import { GitHubApp, type GitHubMessage, type GitHubStatus, type GitHubStep } from "./github.ts";
@@ -674,7 +674,7 @@ type SavedCleanup = {
   node: string;
   prompt: string;
   action: AppAction;
-  run: { id: string; label: string; slot: number; budget?: RunBudget; /** What he asked, for a restart that loses the card. */ asked?: { turn: string; repeats: boolean } };
+  run: { id: string; label: string; slot: number; budget?: RunBudget; /** What he asked, for a restart that loses the card. */ asked?: Pick<OpenChat, "turn" | "repeats" | "changed"> };
   confirm: { id: string; at: number; sent: Record<string, unknown> };
   contested: boolean;
 };
@@ -5077,7 +5077,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const approved = this.pendingRun;
         this.approvedCards.add(message.id);
         this.clearConfirm(true);
-        if (approved?.asked && node) this.openChats.put({ run: approved.id, node, ...approved.asked, state: "changing", at: Date.now(), card: message.id });
+        if (approved?.asked && node) this.openChats.put({ run: approved.id, node, ...approved.asked, changed: true, state: "working", at: Date.now(), card: message.id });
         const remoteAllowed = () => !cloud || remoteYesHome(this.env.REMOTE_YES_HOMES, cloud.step.home);
         const canDispatch = cloud || receiptRun
           ? () => !stop?.signal.aborted && remoteAllowed() && (!receiptRun || this.receiptDispatch(receiptRun)) : localWrite?.live;
@@ -5941,12 +5941,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   /** Says which requests were cut off, in the chat and to the install that asked: one still connected sees it now, and one that comes back finds it when it asks what became of them. */
   private tellCutOff(): void {
     const now = Date.now();
-    for (const { run, node, turn, repeats, state, at, card } of this.openChats.take(this.savedCleanup ? this.pendingRun?.id : undefined)) {
+    for (const { run, node, turn, repeats, changed, state, at, card } of this.openChats.take(this.savedCleanup ? this.pendingRun?.id : undefined)) {
       const asked = this.transcript.get(turn);
       if (!asked || (state === "card" && now - at > CONFIRM_TTL_MS)) continue;
-      const text = cutOffReply(asked.text, state);
-      const answer = this.transcript.add({ who: "remy", text, ...(repeats ? { again: asked.id } : {}) });
-      if (state !== "changing") this.receiptDone(run, "error");
+      const text = cutOffReply(asked.text, { state, changed });
+      const answer = this.transcript.add({ who: "remy", text, ...(repeats && !changed ? { again: asked.id } : {}) });
+      if (!changed) this.receiptDone(run, "error");
       const frames = [{ type: "turn", turn: answer }, { type: "reply", id: run, text, state: "error", ms: 0, actions: [] }].map((frame) => JSON.stringify(frame));
       this.unheard.set(`${node}:${run}`, { node, at: now, turns: [asked.id, answer.id], asks: false, frames });
       if (card) this.lostCards.add(card);
@@ -5970,7 +5970,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (!continueReceipt && !this.wiped && this.pendingRun && isReceiptRun(this.pendingRun.id)) this.requestReceipts.stop(this.pendingRun.id);
     if (!continueReceipt && this.pendingRun) this.toldRun.delete(this.pendingRun.id);
     this.forgetCleanup();
-    if (this.pendingRun) this.openChats.end(this.pendingRun.id, "card");
+    if (this.pendingRun) this.openChats.endCard(this.pendingRun.id);
     this.pending = this.pendingToken = this.pendingAction = this.pendingRun = this.pendingConfirm = undefined;
     this.pendingContested = false;
     this.stayAwake();
@@ -7298,7 +7298,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       if (!read && going?.turn.uncertain) return resolve({ ok: false, unsure: true, error: going.turn.unconfirmed && TYPING_COPIES.has(going.turn.unconfirmed)
         ? `${going.turn.unconfirmed} Don't run any more changes.`
         : "A previous change's outcome is unknown. Don't run any more changes; tell the person to check before trying again." });
-      if (!read) this.openChats.changing(id);
+      const unchanged = read ? undefined : this.openChats.changing(id);
       const verifiesTyping = attachment.typingVerify === true && tool === "type_focused";
       const unanswered = (error: string, code?: string): NodeResult => {
         if (read) return { ok: false, error };
@@ -7422,6 +7422,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             return settle(unanswered(`${tool} didn't confirm its outcome`, result.result_code));
           }
           const { unsure: _ignored, ...answered } = result;
+          if (result.consent) unchanged?.();
           settle(answered);
         },
         asking: (message) => {
@@ -8272,16 +8273,22 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       else if (cleanupPending) this.clearConfirm(resuming);
       else if (outcome === "expired" || this.pendingConfirm.cloud) this.pending = this.pendingToken = this.pendingAction = undefined;
       this.pendingConfirm = undefined;
-      if (this.pendingRun) this.openChats.end(this.pendingRun.id, "card");
+      if (this.pendingRun) this.openChats.endCard(this.pendingRun.id);
       this.stayAwake();
       ws.send(JSON.stringify({ type: "confirm.cleared", id: answered, outcome }));
     }
     const deletions = this.deletions;
     const said = this.transcript.add({ who: "you", via, text: mailScope?.label ?? text });
     /** The question a restart would cut off: for a yes, the one its card came from. */
-    const question = approvedFor ?? { turn: said.id, repeats: !settles && !mailScope && !fresh && task === undefined };
-    const openChat = (state: OpenState, card?: string) => { if (install) this.openChats.put({ run: id, node: install, ...question, state, at: Date.now(), card }); };
-    openChat("working");
+    const question = approvedFor ?? { turn: said.id, repeats: !settles && !mailScope && !fresh && !aside && !gazeNote(text, lookingAt) && !desktopOpen?.item && task === undefined, changed: false };
+    /** The card goes on as this run, so the one row left is this run's until it ends or the card stays up. */
+    if (replay && this.pendingRun) this.openChats.end(this.pendingRun.id);
+    if (install) this.openChats.put({ run: id, node: install, ...question, state: "working", at: Date.now() });
+    const cardWaits = (changed: boolean) => {
+      if (!install || !this.pendingRun || !this.pendingConfirm) return;
+      this.pendingRun.asked = { ...question, changed };
+      this.openChats.put({ run: this.pendingRun.id, node: install, ...this.pendingRun.asked, state: "card", at: this.pendingConfirm.at, card: this.pendingConfirm.id });
+    };
     ws.send(JSON.stringify({ type: "turn", turn: said }));
     const changes: { app: string; text: string; activity: string }[] = [];
     const noted = (item: ActivityItem) => {
@@ -8295,7 +8302,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     };
     const turn = new Turn(link, text, work?.abort, mailScope);
     const own = this.usesCore(ws) ? workTools(this.core(), this.remy(),
-      ({ title, details, action }) => turn.ask(`${title}${details.length ? ` (${details.map(({ label, value }) => `${label}: ${value}`).join("; ")})` : ""}. Should I go ahead?`, action!, "Remy")) : [];
+      ({ title, details, action }) => turn.ask(`${title}${details.length ? ` (${details.map(({ label, value }) => `${label}: ${value}`).join("; ")})` : ""}. Should I go ahead?`, action!, "Remy"), () => this.openChats.changing(id)) : [];
     const spent = mailScope?.offer;
     if (spent) turn.onMailWrite = () => this.mail.wrote(spent, mailScope!.kind);
     const canDispatch = (read = false) => {
@@ -8304,7 +8311,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       if (may && !read) this.openChats.changing(id);
       return may;
     };
-    turn.abort.signal.addEventListener("abort", () => this.openChats.end(id, "working"), { once: true });
+    turn.abort.signal.addEventListener("abort", () => { if (!turn.consent && !this.openChats.changed(id)) this.openChats.end(id); }, { once: true });
     turn.canDispatch = canDispatch;
     if (work) work.close = link.close;
     turn.passportPrivate = passportPrivate;
@@ -8856,8 +8863,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (state === "confirm") while (run.checks?.size || run.approval?.checks.size) await Promise.all([...(run.checks ?? []), ...(run.approval?.checks ?? [])]);
     clearTimeout(run.alone);
     if (run.replaced) {
+      const changed = this.openChats.changed(id);
       this.openChats.end(id);
-      if (replay && this.pendingConfirm === replay) replay.busy = false;
+      if (replay && this.pendingConfirm === replay) {
+        replay.busy = false;
+        cardWaits(changed);
+      }
       this.recordTurn(attachment.home, turnRow(id, started, turn.steps, "stopped", "replaced", cents));
       return;
     }
@@ -8968,6 +8979,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const isolatedOpen = turn.openItem && (turn.openItem.app || !turn.openItem.verified);
     items.push(assistant(told));
     const deleted = this.deletions !== deletions;
+    const changed = this.openChats.changed(id);
     this.openChats.end(id);
     let sentTurn: { id: string } | undefined;
     if (this.transcript.get(said.id)) {
@@ -8989,7 +9001,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       if (forgotten.exchanges.length) memory.unlearn(forgotten.exchanges);
       ws.send(JSON.stringify({ type: "history.deleted", turns: forgotten.turns.map((gone) => gone.id) }));
     }
-    if (keepConfirm && this.pendingRun?.id === id) openChat("card", keepConfirm.id);
+    if (keepConfirm && this.pendingConfirm === keepConfirm) cardWaits(changed);
     if (state === "confirm" && !keepConfirm) {
       this.noteQuestion(attached(ws).node, confirm);
       const contested = this.waiting(ws);
@@ -9000,9 +9012,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       this.pendingNode = attached(ws).node;
       this.pendingToken = turn.consentToken;
       this.pendingAction = turn.consentAction;
-      const runTag = this.pendingRun = { ...tag, id, budget: progress, asked: question };
+      const runTag = this.pendingRun = { ...tag, id, budget: progress };
       this.pendingConfirm = confirm;
-      openChat("card", confirm.id);
+      cardWaits(changed);
       this.stayAwake();
       const tool = this.pendingAction?.tool ?? "";
       const nodeTool = tool === REMY_MAC ? String(this.pendingAction?.arguments.tool ?? "").toUpperCase() : tool;

@@ -161,6 +161,16 @@ test("Chat starts work and tracks an issue, and a client without the core gets t
   assert.ok(!it.asks[count].tools.some((tool) => ["start_work", "issues", "manage", "look"].includes(tool.name)));
 });
 
+test("a restart after Chat started work says a change may have gone through, not that nothing did", async (t) => {
+  const it = lab(t, (ask) => ask.all.includes("Started") || last(ask.input).includes("Find flights") ? new Promise(() => {}) : start({ title: "Flights", text: "Find flights" }));
+  const ws = await it.open();
+  await it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "r1", text: "Sort out my trip to Rome", via: "typed" }));
+  await it.until(() => it.list("thread").length === 1, "the thread");
+  it.restart();
+  const { text, again } = it.home.transcript.page({ limit: 1 }).turns.at(-1);
+  assert.deepEqual([text, again], ["I restarted while I was working on “Sort out my trip to Rome”. A change may already have gone through, so check before asking again.", undefined]);
+});
+
 test("Stop everything in Chat stops the work in every thread", async (t) => {
   let hold = false;
   const it = lab(t, () => hold ? new Promise(() => {}) : say("ok"));
