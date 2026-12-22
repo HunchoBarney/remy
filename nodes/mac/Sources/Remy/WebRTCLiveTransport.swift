@@ -25,6 +25,7 @@ final class WebRTCLiveTransport: NSObject, LiveTransport, @unchecked Sendable {
     private var channel: LKRTCDataChannel?
     private var remote: LKRTCAudioTrack?
     private var voice: LiveVoiceOutput?
+    private var microphone: LKRTCAudioTrack?
     private let meter: LiveVoiceMeter?
     private var plays = true
     private var gathered: CheckedContinuation<Void, Never>?
@@ -59,7 +60,7 @@ final class WebRTCLiveTransport: NSObject, LiveTransport, @unchecked Sendable {
         channel.delegate = self
         let closed = lock.withLock { () -> Bool in
             if finished { return true }
-            self.peer = peer; self.channel = channel
+            self.peer = peer; self.channel = channel; self.microphone = microphone
             return false
         }
         if closed {
@@ -100,7 +101,11 @@ final class WebRTCLiveTransport: NSObject, LiveTransport, @unchecked Sendable {
         }
     }
 
-    func silence() { playsAudio = false }
+    /// Closing waits for the final usage, and the next talk may start meanwhile: this call mustn't hear it.
+    func silence() {
+        playsAudio = false
+        lock.withLock { microphone }?.isEnabled = false
+    }
 
     /// Takes Live's incoming voice, muted when replies aren't spoken.
     func adopt(_ output: LiveVoiceOutput) {
@@ -125,7 +130,7 @@ final class WebRTCLiveTransport: NSObject, LiveTransport, @unchecked Sendable {
 
     func close() {
         let (peer, channel) = lock.withLock { () -> (LKRTCPeerConnection?, LKRTCDataChannel?) in
-            defer { self.peer = nil; self.channel = nil }
+            defer { self.peer = nil; self.channel = nil; self.microphone = nil }
             return (self.peer, self.channel)
         }
         channel?.close()
