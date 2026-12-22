@@ -4460,6 +4460,53 @@ test("a wait for a place outlasts any limit on the call itself, holds none of hi
   await late;
 });
 
+test("a call turned away gives its hold back while it waits, runs on what the budget says when its turn comes, and is over when that is no", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-21T10:00:00Z") });
+  let held = 0, full = true, says: Record<string, unknown> = {}, settled = 0, dispatched = 0;
+  const models: unknown[] = [];
+  const KEYS = { fetch: async (request: Request) => {
+    models.push((await request.json() as { model: string }).model);
+    return full ? Response.json({ error: { code: "rate_limited", message: "Try again in a moment." } }, { status: 429, headers: { "retry-after": "45" } })
+      : Response.json({ id: "r1", object: "response", status: "completed", output: [], usage: { input_tokens: 1, output_tokens: 1 } });
+  } };
+  const budget = {
+    check: async (hold: number) => says.refused ? { refused: "plan_big_job" } : (held += hold, { held: hold, ...says }),
+    charge: (_cents: number, hold: number) => { held -= hold; },
+  };
+  const stats: ModelStats = { calls: 0, ms: 0, tiered: 0, usage: [] };
+  const client = keysClient({ KEYS: KEYS as any, KEYS_URL: "https://keys", KEYS_TOKEN: "t" }, "t", stats, undefined, budget as any, undefined,
+    { retry: false, dispatch: () => { dispatched++; }, settled: () => { settled++; } });
+  const settle = async () => { for (let i = 0; i < 50; i++) await new Promise((done) => setImmediate(done)); };
+  const ask = { model: "gpt-6.2-sol", input: "hi" };
+  const answered = client.responses.create(ask);
+  await settle();
+  assert.deepEqual([models.length, held, settled], [1, 0, 0]);
+  full = false;
+  says = { model: "gpt-6-luna" };
+  t.mock.timers.tick(45_000);
+  await answered;
+  assert.deepEqual([models, held, dispatched, settled, stats.calls], [["gpt-6.2-sol", "gpt-6-luna"], 0, 1, 1, 1]);
+
+  full = true;
+  says = {};
+  const refused = assert.rejects(client.responses.create(ask));
+  await settle();
+  says = { refused: true };
+  t.mock.timers.tick(45_000);
+  await refused;
+  assert.deepEqual([models.length, held, dispatched, settled], [3, 0, 2, 2]);
+
+  says = {};
+  const stop = new AbortController();
+  const stopped = assert.rejects(client.responses.create(ask, { signal: stop.signal }));
+  await settle();
+  t.mock.timers.tick(45_000);
+  await settle();
+  stop.abort();
+  await stopped;
+  assert.deepEqual([held, dispatched, settled], [0, 3, 3]);
+});
+
 test("JARA-139-07: calls that find a home's allowance empty at once share one take from the Directory", async () => {
   const original = globalThis.fetch;
   globalThis.fetch = (async () => Response.json({})) as typeof fetch;
