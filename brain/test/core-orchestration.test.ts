@@ -311,3 +311,20 @@ test("writing to other work keeps to the same rules as starting it", async (t) =
   assert.match(answers.deep, /can't go deeper/);
   assert.equal(it.object("run", deep.id).depth, 3);
 });
+
+for (const via of ["typed", "voice"]) for (const core of ["on", undefined]) test(`"stop everything" ${via} while an email waits in Chat turns it down${core ? " and stops the threads too" : ", with the core off"}`, async (t) => {
+  const it = lab(t, (ask) => last(ask.input).includes("Email Ada")
+    ? use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "ada@example.com", subject: "Hi", body: "Hello" } })
+    : new Promise(() => {}), { CORE: core });
+  const ws = await it.open(["core.v1", "app-only.voice.v1"]);
+  const thread = core && (await it.change({ op: "thread.create", text: "Plan the trip" })).made;
+  if (thread) await it.until(() => it.asks.length === 1, "the work to start");
+  void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "card", text: "Email Ada", via: "typed", card: null }));
+  await it.until(() => it.home.pendingConfirm, "the card");
+  void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "stop", text: "Stop everything", via, ...(via === "voice" ? { final: true } : { card: it.home.pendingConfirm.id }) }));
+  const reply = () => ws.sent.find((message: any) => message.type === "reply" && message.id === "stop");
+  await it.until(reply, "the answer");
+  assert.match(reply().text, core ? /^Okay, I won't do that\. Stopp(ing|ed) “Plan the trip”\.$/ : /^Okay, I won't do that\.$/);
+  if (thread) await it.ended(thread);
+  assert.deepEqual([it.home.pendingConfirm, it.ran], [undefined, []]);
+});
