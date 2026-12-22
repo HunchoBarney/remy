@@ -113,7 +113,7 @@ const command = z.union([
   z.strictObject({ op: z.literal("run.stop"), run: id }),
   z.strictObject({ op: z.literal("run.stop"), thread: id }),
   z.strictObject({ op: z.literal("run.stop"), all: on }),
-  z.strictObject({ op: z.literal("request.answer"), request: id, yes: z.boolean() }),
+  z.strictObject({ op: z.literal("request.answer"), request: id, yes: z.boolean(), text: z.string().max(MAX_WORDS).regex(/\S/).optional() }),
   z.strictObject({ op: z.literal("request.answer"), request: id, answers: z.record(id, z.array(words).max(20)) }),
 ]);
 
@@ -173,7 +173,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "issue.comment": work.comment(command.issue, command.text, from, run); return { made: command.issue };
     case "issue.import": return { imported: command.issues.map((issue) => work.importIssue(issue)) };
     case "issue.delete": work.deleteIssue(command.issue, command.expect); return {};
-    case "request.answer": return { made: work.answer(command.request, "yes" in command ? { yes: command.yes } : { answers: command.answers }).id };
+    case "request.answer": return { made: work.answer(command.request, "yes" in command ? { yes: command.yes, text: command.text } : { answers: command.answers }).id };
     case "agent.create": return { made: work.createAgent(command.agent).id };
     case "agent.update": return { made: work.updateAgent(command.agent, command.set, command.expect).id };
     case "agent.delete": work.deleteAgent(command.agent); return {};

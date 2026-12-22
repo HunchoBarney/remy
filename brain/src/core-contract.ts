@@ -165,6 +165,15 @@ export interface Issue extends Row {
 
 /** One question of a request. It takes one of `options`, or `several`, or his own words when it has none or is `open`. */
 export interface Question { id: string; text: string; options?: string[]; several?: true; open?: true }
+/** What `details` doesn't say of an email that waits for his yes. */
+export interface RequestMail {
+  /** The label in `details` of the words he may change: a yes with `text` sends that instead, and `details` then has it. */
+  edit?: string;
+  /** The conversation it answers. The label is its subject, empty when it couldn't be read. */
+  about?: About;
+  /** What that conversation calls the people this goes to, by address in lower case. */
+  names?: Record<string, string>;
+}
 export type RequestState = "open" | "approved" | "declined" | "answered" | "expired" | "canceled";
 /** One "needs you" record, answered once from anywhere. */
 export interface Request extends Row {
@@ -173,6 +182,8 @@ export interface Request extends Row {
   title: string;
   /** The exact scope of a yes: who, what, how much. */
   details: { label: string; value: string }[];
+  /** On an approval that sends an email. */
+  mail?: RequestMail;
   /** The word on an approval's yes, such as Send or Merge. */
   yes?: string;
   /** At least one when it is a question. */
@@ -299,7 +310,8 @@ export type CoreCommand =
   /** All or none. One that is already here from the same `source` is left as it is, so an import can always be sent again. */
   | { op: "issue.import"; issues: ImportedIssue[] }
   | { op: "issue.delete"; issue: string; expect?: number }
-  | { op: "request.answer"; request: string; yes: boolean }
+  /** `text`, only with a yes: exactly what to send instead of the words that request's `mail.edit` names. */
+  | { op: "request.answer"; request: string; yes: boolean; text?: string }
   | { op: "request.answer"; request: string; answers: Record<string, string[]> }
   | { op: "agent.create"; agent: AgentDraft }
   | { op: "agent.update"; agent: string; expect?: number; set: Patch<AgentDraft & { paused: true }> }

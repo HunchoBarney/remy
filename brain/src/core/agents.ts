@@ -21,7 +21,9 @@ export interface ToolCall { id: string; name: string; args: string }
 /** One answer from the model. `items` go back to it as they are; `searches` are what it looked up on the web by itself. */
 export interface Reply { items: unknown[]; calls: ToolCall[]; text: string; searches: string[]; usage: Usage }
 export interface Ask {
-  title: string; details: Request["details"]; yes?: string; action?: AppAction; questions?: Request["questions"];
+  title: string; details: Request["details"]; mail?: Request["mail"]; yes?: string; action?: AppAction; questions?: Request["questions"];
+  /** The argument of `action` that holds the words `mail.edit` lets him change. */
+  words?: string;
 }
 /** What a tool did. `ask` stops for him; what he answers comes back to the agent later. */
 export type Done = { text: string; failed?: true; ask?: Ask };
@@ -64,7 +66,7 @@ interface Hub {
 /** A run's own notes: model calls made, whether the model has something new to read, and the helpers it heard back from. */
 interface Notes { turns: number; due: boolean; heard: string[] }
 type CallState = "ready" | "started" | "asked" | "approved";
-interface Call extends ToolCall { state: CallState; request?: string; action?: AppAction }
+interface Call extends ToolCall { state: CallState; request?: string; action?: AppAction; words?: string }
 
 const developer = (content: string) => ({ role: "developer", content });
 const START = "start:";
@@ -315,8 +317,8 @@ export class Agents {
       const now = store.need("run", run.id);
       let text = done.text;
       if (done.ask && !now.stopping) {
-        const request = work.ask({ id: `${run.id}:${call.id.slice(-36)}`, kind: done.ask.questions ? "question" : "approval", title: done.ask.title, details: done.ask.details, yes: done.ask.yes, questions: done.ask.questions, run: run.id });
-        this.setCall(run.id, { ...call, state: "asked", request: request.id, action: done.ask.action });
+        const request = work.ask({ id: `${run.id}:${call.id.slice(-36)}`, kind: done.ask.questions ? "question" : "approval", title: done.ask.title, details: done.ask.details, mail: done.ask.mail, yes: done.ask.yes, questions: done.ask.questions, run: run.id });
+        this.setCall(run.id, { ...call, state: "asked", request: request.id, action: done.ask.action, words: done.ask.words });
         text = "He has been asked. His answer comes to you later. Go on with anything else, or end your turn. Don't ask again.";
       } else this.dropCall(run.id, call.id);
       this.add(run.id, [{ type: "function_call_output", call_id: call.id, output: text }]);
@@ -338,8 +340,12 @@ export class Agents {
       this.hub.change(() => store.append(run.thread, { type: "step", step, title, state: "failed", tool: call.action!.tool, detail: UNCONFIRMED }, run.id));
       news = unconfirmed(title, UNKNOWN);
     } else if (request?.state === "approved" && call.action) {
-      this.hub.change(() => this.setCall(run.id, { ...call, state: "approved" }));
-      news = await this.act(job, call, request, signal);
+      const { words, action } = call;
+      const sent = words && request.details.find(({ label }) => label === request.mail?.edit)?.value;
+      const his = sent !== undefined && sent !== "" && sent !== action.arguments[words!];
+      const now: Call = { ...call, state: "approved", ...(his ? { action: { ...action, arguments: { ...action.arguments, [words!]: sent } } } : {}) };
+      this.hub.change(() => this.setCall(run.id, now));
+      news = `${await this.act(job, now, request, signal)}${his ? `\nHe changed the message before he said yes. It now reads:\n${quoted(sent)}` : ""}`;
     }
     if (this.stopped || !store.get("run", run.id)) return;
     this.hub.change(() => {

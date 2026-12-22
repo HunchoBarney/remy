@@ -15,7 +15,7 @@ export interface Alert { id: string; title: string; detail: string; place: Place
 export function news(before: Work, after: Work): Alert[] {
   const alerts: Alert[] = []
   for (const request of after.requests) {
-    if (before.requests.some((r) => r.id === request.id)) continue
+    if (request.closed || before.requests.some((r) => r.id === request.id)) continue
     const thread = after.threads.find((t) => t.id === request.thread)
     alerts.push({ id: "request:" + request.id, title: nameOf(after, request.agent) + " needs you", detail: request.title, place: thread ? threadPlace(thread) : { area: "home", page: "needs" } })
   }

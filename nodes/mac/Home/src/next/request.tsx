@@ -1,10 +1,12 @@
 import { useState, type ReactNode } from "react"
+import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { ago } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import type { Question, Request } from "@/work/model"
-import { useRun, useWork } from "@/work/store"
+import { useStore, useWork } from "@/work/store"
 import { agentOf, Face, useMinute } from "./bits"
+import { RequestMail } from "./request-mail"
 import { threadPlace, type Route } from "./route"
 
 const field = "h-7 min-w-32 flex-1 rounded-full bg-muted/60 px-3 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
@@ -45,11 +47,11 @@ function Questions({ questions, only, answer }: { questions: Question[]; only?: 
 /** One "needs you", the same card in Inbox, Home and the conversation that asked. */
 export function RequestCard({ request, route, inThread }: { request: Request; route: Route; inThread?: boolean }) {
   const work = useWork()
-  const run = useRun()
+  const { run, edit } = useStore()
   const now = useMinute()
   const agent = agentOf(work, request.agent)
   const thread = work.threads.find((t) => t.id === request.thread)
-  const say = (yes: boolean) => void run({ type: "request.answer", request: request.id, yes })
+  const say = (yes: boolean) => void run({ type: "request.answer", request: request.id, yes, ...(yes && request.edited !== undefined && { text: request.edited }) })
   const open: ReactNode = !inThread && thread && <Button size="sm" variant="ghost" className="ml-auto rounded-full px-3 text-muted-foreground" onClick={() => route.go(threadPlace(thread))}>Open</Button>
   return (
     <article aria-label={request.title} className="rounded-[14px] border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
@@ -61,11 +63,18 @@ export function RequestCard({ request, route, inThread }: { request: Request; ro
       </div>
       <p className="mt-1.5 text-body font-medium text-pretty">{request.title}</p>
       {request.detail && <p className={cn("mt-1 text-body text-pretty text-muted-foreground", request.kind === "send" && "rounded-lg bg-muted/60 px-2.5 py-1.5 text-foreground/85", request.kind === "command" && "font-mono text-small wrap-anywhere")}>{request.detail}</p>}
-      {!!request.facts?.length && <dl className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg bg-muted/60 px-2.5 py-2 text-body">{request.facts.map((f, i) => <div key={i} className="contents"><dt className="text-muted-foreground">{f.label}</dt><dd className={cn("max-h-48 overflow-y-auto whitespace-pre-wrap wrap-anywhere", request.kind === "command" && "font-mono text-small")}>{f.value}</dd></div>)}</dl>}
-      {request.questions ? <><Questions questions={request.questions} only={request.title} answer={(answers) => void run({ type: "request.answer", request: request.id, answers })} />{open && <div className="mt-1.5 flex">{open}</div>}</> : (
+      {request.mail ? <RequestMail request={request} /> : !!request.facts?.length && <dl className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg bg-muted/60 px-2.5 py-2 text-body">{request.facts.map((f, i) => <div key={i} className="contents"><dt className="text-muted-foreground">{f.label}</dt><dd className={cn("max-h-48 overflow-y-auto whitespace-pre-wrap wrap-anywhere", request.kind === "command" && "font-mono text-small")}>{f.value}</dd></div>)}</dl>}
+      {request.questions ? <><Questions questions={request.questions} only={request.title} answer={(answers) => void run({ type: "request.answer", request: request.id, answers })} />{open && <div className="mt-1.5 flex">{open}</div>}</> : request.closed ? (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-          <Button size="sm" variant={request.kind === "delete" ? "destructive" : "default"} className="rounded-full px-3.5" onClick={() => say(true)}>{request.yes}</Button>
-          <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => say(false)}>Not now</Button>
+          <Button size="sm" className="rounded-full px-3.5" onClick={() => void navigator.clipboard?.writeText(request.edited ?? "").then(() => toast("Copied"), () => toast.error("Couldn’t copy that"))}>Copy</Button>
+          <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => edit(request)}>Dismiss</Button>
+          <span className="text-small text-muted-foreground">{request.closed}</span>
+          {open}
+        </div>
+      ) : (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          <Button size="sm" variant={request.kind === "delete" ? "destructive" : "default"} disabled={request.edited?.trim() === ""} className="rounded-full px-3.5" onClick={(e) => { if (e.detail < 2) say(true) }}>{request.yes}</Button>
+          <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={(e) => { if (e.detail < 2) say(false) }}>Not now</Button>
           {open}
         </div>
       )}
