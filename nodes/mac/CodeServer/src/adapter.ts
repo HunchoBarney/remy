@@ -145,6 +145,8 @@ export class Adapter {
   private readonly ending = new Map<string, Promise<unknown>>();
   /** The T3 that a message into a running turn was given to, by message. While it runs, it still delivers it. */
   private readonly given = new Map<string, T3Client>();
+  /** Turns that run a message once more. When T3 ends under one of them too, the next waits for him. */
+  private readonly again = new Set<string>();
   private queuesResumed = false;
 
   constructor(input: {
@@ -705,7 +707,7 @@ export class Adapter {
       this.harness?.update(threadId, { outcome }, kept ? undefined : turn.messageId);
       void this.harness?.announceSize(threadId);
       this.pruneTurns();
-      if (this.harness) void this.goOn(this.harness, threadId, outcome);
+      if (this.harness) void this.goOn(this.harness, turn, outcome);
       this.armIdle();
     });
     return turn;
@@ -888,7 +890,8 @@ export class Adapter {
   }
 
   /** After a turn: the queue when it ended well, and a message its agent hadn't read however it ended. */
-  private async goOn(harness: Harness, threadId: string, outcome: TurnOutcome) {
+  private async goOn(harness: Harness, { threadId, turnId }: Turn, outcome: TurnOutcome) {
+    if (this.again.delete(turnId) && outcome === "crashed") return;
     // A turn hears of T3's end before the connection is given up.
     if (outcome === "crashed" && this.connection) await within(this.connection.server.exited, T3_END_MS);
     if (!this.shutdownResult && (outcome === "completed" || harness.task(threadId)?.sent)) await this.advance(harness, threadId);
@@ -1047,6 +1050,8 @@ export class Adapter {
         return { ...message, ...(read ? {} : { next: { turnId: newTurnId(), text: message.text, ...(id === undefined ? {} : { messageId: id }) } }) };
       }));
       for (const { messageId } of sent) this.given.delete(messageId);
+      const next = harness.task(threadId)?.queue?.[0];
+      if (waits && next) this.again.add(next.turnId);
       return waits ? "waits" : undefined;
     }
     return undefined;
