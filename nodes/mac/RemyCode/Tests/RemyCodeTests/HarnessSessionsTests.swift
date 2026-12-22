@@ -120,6 +120,7 @@ import Testing
     let state = try await sessions.run(["type": "send", "folderId": folder, "text": "Task"])
     let task = try #require(state.threads.first)
     #expect(task.status == .starting)
+    try await eventually { trial.world.calls("turn.start").count == 1 }
     try await sessions.run(["type": "stop", "threadId": task.id], turnId: task.turnId)
     #expect(await sessions.snapshot.threads.map(\.status) == [.interrupted])
     #expect(trial.world.calls("turn.stop").count == 1)

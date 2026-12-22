@@ -1,7 +1,8 @@
 import Foundation
 
 /// What the harness keeps between launches: folders and task ids, never
-/// titles, prompts or conversations, which come back from the helper. The
+/// titles or conversations, which come back from the helper. His own words are
+/// here only until the helper has taken them. The
 /// index before it (`SessionStore`) is only ever read, so turning the switch
 /// off again finds everything as it was.
 struct HarnessStore {
@@ -23,15 +24,43 @@ struct HarnessStore {
         var status: CodeThread.Status
     }
 
+    /// Something he sent that isn't safe with the helper yet: a message until it is answered, and a new task until it
+    /// has its folder, since a helper that ends before that undoes it. Sent again under the same command, it is never done twice.
+    struct Start: Codable, Sendable {
+        var commandId = UUID().uuidString
+        /// The page's id for the task, also before the helper has one.
+        let taskId: String
+        let folderId: String
+        var at = HarnessSessions.now()
+        let text: String
+        var context: String?
+        /// What starts a turn, or nil for a message, which has its delivery instead.
+        var request: HarnessStart?
+        var steer: Bool?
+        /// He stopped it, or was told it failed: it is shown and never sent again.
+        var ended: CodeThread.Status?
+        var error: String?
+
+        /// It makes the task.
+        var begins: Bool { request != nil && request?.threadId == nil }
+    }
+
     private struct Index: Codable {
         var version = 1
         var folders: [Folder] = []
         var tasks: [Task] = []
+        var starts: [Start]?
+        /// What he stopped or took back while the helper might have it, by command, with its task: until the helper says
+        /// that nothing of it runs.
+        var revoked: [String: String]?
     }
 
     let old: SessionStore
     private let file: URL
     private var index: Index
+    /// What the file says. It is behind when it couldn't be written.
+    private var written: Index
+    private(set) var behind = false
 
     init(directory: URL, account: UUID) throws {
         old = try SessionStore(directory: directory, account: account)
@@ -44,6 +73,7 @@ struct HarnessStore {
         } else {
             index = Index()
         }
+        written = index
         var next = index.folders
         for folder in old.folders where !next.contains(where: { $0.id == folder.id || $0.aliases.contains(folder.id) }) {
             if let same = next.firstIndex(where: { $0.path == folder.path }) {
@@ -63,13 +93,34 @@ struct HarnessStore {
         change(&next)
         do {
             try JSONEncoder().encode(next).write(to: file, options: .atomic)
+            // From here on the file has it, whatever follows.
+            (written, behind) = (next, true)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         } catch { throw CodeError.storage }
-        index = next
+        (index, behind) = (next, false)
+    }
+
+    /// Something is over, whether that can be saved now or not. `keep` tries again.
+    private mutating func note(_ change: (inout Index) -> Void) {
+        change(&index)
+        behind = true
+        try? keep()
+    }
+
+    mutating func keep() throws { try commit { _ in } }
+
+    /// Whether the file still has something of a task, or of any, that is over by now and that the next launch would send again.
+    func wouldRepeat(_ id: String?) -> Bool {
+        written.starts?.contains { old in
+            old.ended == nil && (id == nil || old.taskId == id) && start(old.commandId).map { $0.ended != nil } != false
+        } == true
     }
 
     var folders: [Folder] { index.folders.filter { !$0.removed } }
     var tasks: [Task] { index.tasks }
+    var starts: [Start] { index.starts ?? [] }
+    var revoked: [String: String] { index.revoked ?? [:] }
+    func start(_ commandId: String) -> Start? { starts.first { $0.commandId == commandId } }
 
     func folder(_ id: String) -> Folder? { index.folders.first { $0.id == id || $0.aliases.contains(id) } }
     func folder(project: String) -> Folder? { index.folders.first { $0.projectId == project } }
@@ -124,7 +175,45 @@ struct HarnessStore {
     }
 
     mutating func forget(_ id: String) throws {
-        guard task(id) != nil else { return }
-        try commit { $0.tasks.removeAll { $0.id == id } }
+        guard task(id) != nil || starts.contains(where: { $0.taskId == id }) else { return }
+        try commit {
+            $0.tasks.removeAll { $0.id == id }
+            $0.starts?.removeAll { $0.taskId == id }
+        }
+    }
+
+    mutating func put(_ start: Start) throws {
+        try commit { $0.starts = ($0.starts ?? []).filter { $0.commandId != start.commandId } + [start] }
+    }
+
+    /// He stopped these: they are never sent again, and the helper is told. That holds here even when it can't be saved.
+    mutating func revoke(_ gone: (Start) -> Bool) {
+        let mine = starts.filter(gone)
+        guard !mine.isEmpty else { return }
+        note { index in
+            for start in mine {
+                if let i = index.starts?.firstIndex(where: { $0.commandId == start.commandId }) { index.starts?[i].ended = .interrupted }
+                index.revoked = (index.revoked ?? [:]).merging([start.commandId: start.taskId]) { $1 }
+            }
+        }
+    }
+
+    /// It came to nothing, and is only shown from now on.
+    mutating func end(_ start: Start) { note { $0.starts = ($0.starts ?? []).filter { $0.commandId != start.commandId } + [start] } }
+
+    /// The helper said that nothing of these runs.
+    mutating func settled(_ commands: Set<String>) {
+        guard !commands.isDisjoint(with: revoked.keys) else { return }
+        note { $0.revoked = $0.revoked?.filter { !commands.contains($0.key) } }
+    }
+
+    /// The helper's id for a task that is started again says nothing any more.
+    mutating func release(_ id: String) throws {
+        if task(id) != nil { try commit { $0.tasks.removeAll { $0.id == id } } }
+    }
+
+    mutating func drop(starts gone: (Start) -> Bool) {
+        guard starts.contains(where: gone) else { return }
+        note { $0.starts?.removeAll(where: gone) }
     }
 }

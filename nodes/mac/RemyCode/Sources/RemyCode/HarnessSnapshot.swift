@@ -23,6 +23,8 @@ struct HarnessStep: Sendable, Equatable, Encodable {
     var text: String
     /// The helper's item while it streams. The page doesn't need it.
     var item: String?
+    /// When it was said, or for words of his that no conversation has yet, a time no earlier turn reaches.
+    var at: String?
 
     private enum CodingKeys: CodingKey { case id, kind, text }
 }
@@ -92,14 +94,16 @@ struct HarnessThread: Sendable {
     /// The number of what it does now, or did last.
     var work = 0
     var stop = HarnessStop()
+    /// It was at work, or was to be, when Remy closed. What became of it is known once a helper lists it.
+    var restored = false
     /// How many steps stay in memory. Reading older ones makes room for them.
     var room = 400
 
-    mutating func append(_ kind: CodeThread.Step.Kind, _ text: String, id: String? = nil, continuing: Bool = false) {
+    mutating func append(_ kind: CodeThread.Step.Kind, _ text: String, id: String? = nil, at: String? = nil, continuing: Bool = false) {
         if continuing, steps.last?.kind == kind {
             steps[steps.count - 1].text.append(text)
         } else {
-            steps.append(HarnessStep(id: id, kind: kind, text: text))
+            steps.append(HarnessStep(id: id, kind: kind, text: text, at: at))
         }
         shorten(steps.count - 1)
         if steps.count > room {
@@ -161,7 +165,7 @@ struct HarnessThread: Sendable {
     static func steps(_ items: [HarnessItem]) -> [HarnessStep] {
         var thread = HarnessThread(id: "", folderId: "", title: "", status: .completed, room: .max)
         for item in items {
-            if item.kind == .output { thread.append(output: item.text, id: item.id) } else { thread.append(item.kind.page, item.text, id: item.id) }
+            if item.kind == .output { thread.append(output: item.text, id: item.id) } else { thread.append(item.kind.page, item.text, id: item.id, at: item.at) }
         }
         return thread.steps
     }
@@ -201,7 +205,7 @@ struct HarnessThread: Sendable {
 
 extension HarnessThread {
     /// Codex or a test run is at work, or may still be.
-    var working: Bool { status.active || tests?.state == .running || stop.state != .settled }
+    var working: Bool { (status.active && !restored) || tests?.state == .running || stop.state != .settled }
 }
 
 public struct HarnessSnapshot: CodePayload {

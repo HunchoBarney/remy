@@ -20,7 +20,8 @@ import Testing
     let again = try trial.sessions()
     let before = await again.snapshot
     #expect(before.folders.map(\.id) == [folder] && Set(before.threads.map(\.id)) == [done.id, cut.id])
-    #expect(before.threads.allSatisfy { !$0.status.active }, "nothing is claimed to run before the helper says so")
+    #expect(before.thread(cut.id)?.status == .starting, "what became of it isn’t known yet")
+    #expect(before.working.isEmpty, "nothing is claimed to run before the helper says so")
     try await again.run(["type": "wake"])
     let state = await again.snapshot
     #expect(state.codex == .ready && state.codexAccount == "Plus" && state.models?.first?.id == "gpt-5.5" && state.github.login == "sam")

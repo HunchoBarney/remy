@@ -142,7 +142,7 @@ enum HarnessEvent: Sendable, Equatable {
 }
 
 /// What starts or continues a task.
-struct HarnessStart: Sendable {
+struct HarnessStart: Codable, Sendable {
     var prompt: String
     var mode: Permission
     var threadId: String?
@@ -222,6 +222,10 @@ extension CodeHelper {
     func message(thread: String, text: String, steer: Bool, commandId: String) async throws -> Started {
         try await ask("turn.message", ["threadId": .string(thread), "text": .string(text),
                                        "delivery": .string(steer ? "steer" : "queue"), "commandId": .string(commandId)])
+    }
+
+    func revoke(_ commands: some Sequence<String>) async throws -> Bool {
+        (try await ask("turn.revoke", ["commandIds": .array(commands.sorted().map(JSON.string))]) as Halted).stopped
     }
 
     func unqueue(turn: String) async throws -> Bool { (try await ask("turn.unqueue", ["turnId": .string(turn)]) as Removed).removed }

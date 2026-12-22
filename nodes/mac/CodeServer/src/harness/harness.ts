@@ -4,7 +4,7 @@ import { Diffs, changedFiles, changesSize, changesStatus, commit, keptBecause, r
 import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
 import { Git, GitError, engineEnvironment, inside, isWorktree, real } from "./git.ts";
 import { Programs } from "./programs.ts";
-import { currentBranch, inspect, pushRemote, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
+import { currentBranch, inspect, locate, pushRemote, refuse, type Ignores, type ProjectInfo } from "./projects.ts";
 import { fetchBranch, push } from "./push.ts";
 import { planTests } from "./affected.ts";
 import { Checks } from "./checks.ts";
@@ -168,6 +168,7 @@ export class Harness {
     if (typeof commandId !== "string" || commandId === "" || commandId.length > 200) return fail("invalid", "commandId must be a short string.");
     await this.recover();
     const known = this.state.command(commandId);
+    if (known?.revoked) return fail("stale", "This was stopped before it began.", { reason: "revoked" });
     if (known) return { result: known, after: () => this.toldAgain(known.runId) };
     const running = this.inFlight.get(commandId);
     if (running) return { result: await running };
@@ -182,6 +183,33 @@ export class Harness {
     } finally {
       this.inFlight.delete(commandId);
     }
+  }
+
+  /** A message that was given to the engine and has no answer for him yet. */
+  private unanswered(commandId: string): { threadId: string; turnId: string } | undefined {
+    for (const { threadId, sent } of this.state.tasks) {
+      const message = sent?.find((one) => one.commandId === commandId);
+      if (message) return { threadId, turnId: message.turnId };
+    }
+    return undefined;
+  }
+
+  /** The turns these commands began. One that never came is noted, so it does nothing when it still does. */
+  async revoke(commandIds: readonly string[]): Promise<{ threadId: string; turnId: string }[]> {
+    await this.recover();
+    const turns = await Promise.all(
+      commandIds.map(async (commandId) => {
+        const had = () => this.state.command(commandId) ?? this.unanswered(commandId);
+        const running = this.inFlight.get(commandId);
+        // One under way may wait for the very turn that is to be stopped, so only what isn't noted yet is waited for.
+        if (running && !had()) await running.catch(() => {});
+        const known = had();
+        // With its turn, so that one cut off here still finds it when it is repeated.
+        if (!this.state.command(commandId)) this.state.saveCommand(commandId, { ...known, revoked: true });
+        return typeof known?.turnId === "string" && typeof known.threadId === "string" ? [{ threadId: known.threadId, turnId: known.turnId }] : [];
+      }),
+    );
+    return turns.flat();
   }
 
   /**
@@ -642,6 +670,16 @@ export class Harness {
     };
   }
 
+  /** A plan made earlier, for the project it was made for: his folder may hold another one by now. */
+  async stillThere(plan: Plan): Promise<Plan> {
+    const now = await locate(this.git, plan.root).catch(() => undefined);
+    if (now?.commonDir === plan.commonDir) return plan;
+    if (plan.includeUncommitted || !existsSync(plan.commonDir)) {
+      return refuse("notFound", "The project folder of this task was moved or replaced. Put it back, or start a new task.");
+    }
+    return { ...plan, root: plan.commonDir };
+  }
+
   /** The newest commit of the branch a task starts from. Undefined when the remote can't be asked. */
   private async freshBase(plan: Plan, branch: string, signal: AbortSignal): Promise<string | undefined> {
     const stopped = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new Error("Stopped.")), { once: true }));
@@ -730,15 +768,17 @@ export class Harness {
 
   /**
    * Removes a task nothing ever ran in, with its worktree and branch. One whose folder holds anything
-   * but what was put there stays, as a stopped task. A repeated start is still told its ids, unless `receipt` is false.
+   * but what was put there stays, as a stopped task. So does one with messages behind the first, which wait until he does
+   * something. A repeated start is still told its ids, unless `receipt` is false.
    */
   async abandon(threadId: string, receipt = true) {
     const task = this.state.task(threadId);
     if (!task || task.launched) return;
-    if (await this.undo(task)) return this.state.dropTask(threadId, receipt);
+    const undone = await this.undo(task);
     const { queue, ...kept } = this.state.task(threadId) ?? task;
     const later = queue?.filter(({ turnId }) => turnId !== task.turnId);
-    this.state.saveTask({ ...kept, ...(later?.length ? { queue: later } : {}), ready: true, launched: true, outcome: "stopped", updatedAt: new Date().toISOString() });
+    if (undone && !later?.length) return this.state.dropTask(threadId, receipt);
+    this.state.saveTask({ ...kept, ...(later?.length ? { queue: later } : {}), ready: !undone, launched: !undone, outcome: "stopped", updatedAt: new Date().toISOString() });
   }
 
   /** `read` is a message that needs nothing more. */
@@ -889,8 +929,9 @@ export class Harness {
         ...(now !== undefined || waits(task) ? { turnId: now?.turnId ?? task.turnId } : {}),
         ...(task.queue?.length ? { queue: task.queue.map(({ turnId, text }) => ({ turnId, text })) } : {}),
         ...(task.watching ? { watching: { autoFix: task.watching.autoFix } } : {}),
+        ...(task.commandId === undefined ? {} : { commandId: task.commandId }),
       };
-      const { turnId: _, queue: __, watching: ___, ...shared } = own as typeof own & { turnId?: string; queue?: unknown; watching?: unknown };
+      const { turnId: _, queue: __, watching: ___, commandId: ____, ...shared } = own as typeof own & { turnId?: string; queue?: unknown; watching?: unknown; commandId?: string };
       const children = this.state.children(task.threadId).map(([threadId, child]) => ({
         ...shared,
         threadId,

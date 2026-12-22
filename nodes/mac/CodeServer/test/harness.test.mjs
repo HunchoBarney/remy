@@ -206,6 +206,30 @@ test("a message taken back while its turn waits for an earlier helper's command 
   }
 });
 
+test("a revoke cut off after its first write still stops the message when it is repeated", async () => {
+  const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-revoke-"));
+  try {
+    const next = () => {
+      const adapter = new harness.Adapter({
+        options: { baseDir: join(root, "base"), worktrees: join(root, "worktrees"), allowedRoots: [root], serverEntry: "unused", idleExitSeconds: 0 },
+        diagnostics: { log: () => {}, redact: () => {} }, write: () => {}, exit: () => {},
+      });
+      adapter.isOver = async () => true;
+      return adapter;
+    };
+    const first = next();
+    first.harness.state.saveTask({ threadId: "task", projectId: "p", root, commonDir: root, path: root, branch: "b", base: "main", baseCommit: "0", title: "t", createdAt: "0", updatedAt: "0", turnId: "now", firstTurnId: "now", mode: "readOnly", model: "m", launched: true, sent: [{ messageId: "m", turnId: "now", text: "steer", commandId: "steer" }] });
+    first.harness.overSent = () => { throw new Error("the disk is full"); };
+    await assert.rejects(first.revoke(first.harness, ["steer"]), /disk is full/);
+    const second = next();
+    assert.equal(second.harness.task("task").sent[0].over, undefined);
+    assert.equal(await second.revoke(second.harness, ["steer"]), true);
+    assert.equal(second.harness.task("task").sent[0].over, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("his Stop forgets the message at once, also while it is on its way to the engine", async () => {
   const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-stop-"));
   try {

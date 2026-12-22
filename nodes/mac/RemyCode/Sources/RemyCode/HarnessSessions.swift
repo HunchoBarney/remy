@@ -9,11 +9,14 @@ public actor HarnessSessions: CodeServing {
     /// A message handed to a running task that hasn't begun its own turn yet.
     struct Message {
         let id: String
-        let text: String
+        var text: String
         let steer: Bool
         /// The number of the work it will be.
         let work: Int
         var turn: String?
+        let at: String
+        /// From before Remy closed, and sent again: the helper may show it already.
+        var again = false
     }
 
     /// A test run, its number, and the latest Stop of it.
@@ -31,6 +34,12 @@ public actor HarnessSessions: CodeServing {
         var turn: String?
         /// The call that starts a turn, until it settles.
         var begin: Task<Void, Never>?
+        /// His words in the turn it does now, or did last: the engine's conversation has them only once it began.
+        var said: [HarnessStep] = []
+        /// The agent did something in that turn, so the conversation has them.
+        var begun = false
+        /// When its last turn ended.
+        var ended: String?
         /// What it does has no turn of the helper's yet: the next one named is it, and any other is work of its own.
         var unnamed = false
         var run: Run?
@@ -60,11 +69,13 @@ public actor HarnessSessions: CodeServing {
     var byThread: [String: String] = [:]
     var byTurn: [String: String] = [:]
     /// Turns that ended lately: a late event never revives one.
-    private var ended: [String] = []
+    var ended: [String] = []
     /// Events that arrived before the reply that says whose they are.
     private var early: [String: [HarnessEvent]] = [:]
     /// A new helper's tasks are still being read: news of a turn waits until its task is known.
     private var listing = false
+    /// A helper said what its tasks are since launch. Until then one may have messages waiting that nothing here knows of.
+    var listed = false
     var checks: [String: String] = [:]
     private var earlyChecks: [String: [HarnessEvent]] = [:]
     /// Conversations in memory, the one opened last at the end.
@@ -72,6 +83,10 @@ public actor HarnessSessions: CodeServing {
 
     var current: CodeHelper?
     var attaching: Task<Void, Never>?
+    /// The helper before, while its end isn't confirmed.
+    var loose: CodeHelper?
+    /// What is over couldn't be written down, and is being tried again.
+    var saving = false
     private var relist = false
     private var restarts = 0
     var closed = false
@@ -79,9 +94,14 @@ public actor HarnessSessions: CodeServing {
     var kept = false
     var picking = false
     /// Counts everything that begins and every Stop, to tell what was there when he pressed it.
-    var counted = 0
-    /// Numbers for what a new helper brings along: all of it began before anything he presses while it is being read.
+    var counted = 1 << 20
+    /// Numbers for what a new helper brings along: all of it began before anything he presses while it is being read,
+    /// and what the first one brings before anything he presses at all.
     private var brought = 0
+    /// When the helper of now was found: what it does itself, it began after that.
+    private var attached: String?
+    /// What he sent before Remy closed and the helper never answered, until there is a helper to send it to.
+    var unsent: [HarnessStore.Start] = []
     var authChanging = false
     var signingIn = false
     let signedInSink: AsyncStream<Void>.Continuation
@@ -110,6 +130,7 @@ public actor HarnessSessions: CodeServing {
         open: @escaping @Sendable (URL) async -> Void = { _ in }, log: @escaping CodeLog = systemCodeLog
     ) throws {
         store = try HarnessStore(directory: directory, account: account)
+        let left = Self.left(&store)
         self.link = link
         self.github = github
         self.pick = pick
@@ -125,12 +146,19 @@ public actor HarnessSessions: CodeServing {
             return Self.old(task, in: folder.id, resumable: store.old.session(task.id)?.providerId != nil)
         } + store.tasks.compactMap { [store] task in
             guard let folder = store.folder(task.folderId), !folder.removed else { return nil }
-            return HarnessThread(id: task.id, folderId: folder.id, title: "Task · \(task.id.prefix(8))",
-                                 status: task.status.active ? .interrupted : task.status)
+            var thread = HarnessThread(id: task.id, folderId: folder.id, title: "Task · \(task.id.prefix(8))",
+                                       status: task.status.active ? .starting : task.status)
+            thread.restored = task.status.active
+            return thread
         }
         for task in store.tasks {
             lives[task.id] = Live(thread: task.threadId)
             byThread[task.threadId] = task.id
+        }
+        unsent = left.unsent
+        for task in left.tasks {
+            snapshot.threads.append(task)
+            lives[task.id] = Live()
         }
         Task { [weak self, link] in
             for await auth in link.authUpdates { await self?.follow(auth) }
@@ -165,9 +193,12 @@ public actor HarnessSessions: CodeServing {
     func publish() {
         snapshot.revision += 1
         changes.yield(snapshot)
+        saveLater()
     }
 
     func position(_ id: String) -> Int? { snapshot.threads.firstIndex { $0.id == id } }
+
+    func thread(_ id: String) -> HarnessThread? { position(id).map { snapshot.threads[$0] } }
 
     func edit(_ id: String, _ change: (inout HarnessThread) -> Void) {
         if let i = position(id) { change(&snapshot.threads[i]) }
@@ -210,9 +241,13 @@ public actor HarnessSessions: CodeServing {
     }
 
     private func attach(_ helper: CodeHelper) async {
+        loose = nil
         endStops()
-        brought = counted
-        counted += 1 << 20
+        if attached != nil {
+            brought = counted
+            counted += 1 << 20
+        }
+        attached = Self.now()
         guard await helper.harness else { return }
         let events = await helper.harnessEvents()
         Task {
@@ -220,12 +255,17 @@ public actor HarnessSessions: CodeServing {
             await lost(helper)
         }
         if let auth = await helper.auth { follow(auth) }
+        guard await revokeSaved(on: helper) else { return }
+        beginUnsent()
         await openProjects(on: helper)
         await loadModels(on: helper)
         guard current === helper else { return }
         listing = true
         await list(on: helper, fresh: true)
-        if current === helper { heard() }
+        if current === helper {
+            heard()
+            sendUnsent()
+        }
         publish()
         await followGitHub(on: helper)
     }
@@ -301,6 +341,10 @@ public actor HarnessSessions: CodeServing {
         let starting = lives.values.contains { $0.begin != nil && $0.thread == nil }
         // Parents first, so a child finds the folder and the task it belongs to.
         for record in records.sorted(by: { ($0.parentThreadId == nil ? 0 : 1, $0.createdAt) < ($1.parentThreadId == nil ? 0 : 1, $1.createdAt) }) {
+            // One he started, whose answer never came.
+            if let start = record.commandId.flatMap(store.start), start.begins, lives[start.taskId].map({ $0.thread == nil }) == true {
+                bind(start.taskId, to: record.threadId)
+            }
             if byThread[record.threadId] == nil, starting {
                 // One of these may be the task whose start is still being repeated.
                 relist = true
@@ -311,9 +355,10 @@ public actor HarnessSessions: CodeServing {
             }
         }
         guard fresh else { return }
-        let listed = Set(records.map(\.threadId))
+        listed = true
+        let there = Set(records.map(\.threadId))
         func gone(_ thread: String, in folder: String?) -> Bool {
-            guard !listed.contains(thread) else { return false }
+            guard !there.contains(thread) else { return false }
             guard all.more else { return true }
             return folder.flatMap { store.folder($0)?.projectId }.map { whole.contains($0) } ?? false
         }
@@ -321,16 +366,30 @@ public actor HarnessSessions: CodeServing {
             guard let thread = lives[id]?.thread else { settle(id, .crashed); continue }
             if gone(thread, in: position(id).map { snapshot.threads[$0].folderId }) {
                 settle(id, .crashed)
-            } else if !listed.contains(thread) {
+            } else if !there.contains(thread) {
                 // Nobody said what became of it. Its old turn means nothing to this helper, so Stop has to name the task.
                 lives[id]?.turn = nil
+                edit(id) { $0.restored = false }
             }
         }
         // A task that ended before its agent began is gone at the helper. One made since this start keeps its words on screen.
         for task in store.tasks where gone(task.threadId, in: task.folderId) {
-            if let i = position(task.id), snapshot.threads[i].createdAt == nil { try? drop(task.id) }
+            guard let i = position(task.id), snapshot.threads[i].createdAt == nil else { continue }
+            // So does one with words that are only here, until he goes on or forgets it.
+            if let words = store.starts.first(where: { $0.taskId == task.id && $0.ended != nil && !$0.begins }) {
+                (snapshot.threads[i].title, snapshot.threads[i].createdAt) = (String(words.text.prefix(80)), words.at)
+            } else {
+                try? drop(task.id)
+            }
         }
         snapshot.threads.sort { ($0.createdAt ?? "") < ($1.createdAt ?? "") }
+    }
+
+    /// Reads the tasks again on the same helper. News meanwhile counts after the list, which may be older.
+    func relist(on helper: CodeHelper) async {
+        listing = true
+        await list(on: helper, fresh: false)
+        if current === helper { heard() }
     }
 
     /// Tasks shown as running whose start isn't still being made.
@@ -338,7 +397,8 @@ public actor HarnessSessions: CodeServing {
 
     private func adopt(_ record: HarnessRecord, fresh: Bool) {
         let id = byThread[record.threadId] ?? record.threadId
-        guard let folder = store.folder(project: record.projectId), !folder.removed else { return }
+        // The folder may be another project by now. A task known from before stays where it was.
+        guard let folder = store.folder(project: record.projectId) ?? thread(id).flatMap({ store.folder($0.folderId) }), !folder.removed else { return }
         var thread = position(id).map { snapshot.threads[$0] }
             ?? HarnessThread(id: id, folderId: folder.id, title: record.title, status: record.status.page)
         guard thread.readOnly != true else { return }
@@ -367,9 +427,12 @@ public actor HarnessSessions: CodeServing {
             brought += 1
             return brought
         }
+        func since(_ turn: String) -> String { had.messages.first { $0.turn == turn }?.at ?? attached ?? Self.now() }
         if fresh, live.begin == nil {
-            let queue = (record.queue ?? []).map { Message(id: $0.turnId, text: $0.text, steer: false, work: work($0.turnId), turn: $0.turnId) }
-            if record.status.page.active { thread.work = queue.first { $0.turn == record.turnId }?.work ?? work(record.turnId) }
+            let queue = (record.queue ?? []).map { Message(id: $0.turnId, text: $0.text, steer: false, work: work($0.turnId), turn: $0.turnId, at: since($0.turnId)) }
+            // Right after a restart a waiting task may come without its turn, which is the first in its queue.
+            let turn = record.turnId ?? (record.status == .queued ? queue.first?.turn : nil)
+            if record.status.page.active { thread.work = queue.first { $0.turn == turn }?.work ?? work(turn) }
             live.turn = nil
             live.unnamed = false
             live.requests = []
@@ -377,25 +440,34 @@ public actor HarnessSessions: CodeServing {
             live.messages = queue + live.messages.filter { $0.turn == nil }
             for message in live.messages { if let turn = message.turn { byTurn[turn] = id } }
             // A turn that had no place yet when the helper ended was called stopped, and begins again under the same id.
-            let known = Set(live.messages.compactMap(\.turn) + [record.turnId].compactMap(\.self))
+            let known = Set(live.messages.compactMap(\.turn) + [turn].compactMap(\.self))
             ended.removeAll(where: known.contains)
             thread.approval = nil
             thread.questions = nil
-            thread.queue = Self.waiting(live.messages)
+            thread.queue = Self.waiting(live.messages, behind: thread.steps)
             thread.status = record.status.page
+            thread.restored = false
             thread.error = nil
             if record.status.page.active {
                 // A turn without its place yet shows as waiting, and begins like any other queued one.
-                if let first = record.queue?.first, first.turnId == record.turnId {
+                if let first = record.queue?.first, first.turnId == turn {
                     if let last = thread.steps.last, last.kind == .user, first.text.hasPrefix(last.text) { thread.steps.removeLast() }
+                    live.said.removeAll { first.text.hasPrefix($0.text) }
                 } else {
-                    live.turn = record.turnId
+                    live.turn = turn
                 }
                 live.mixed = thread.loaded
-                thread.turnId = record.turnId ?? ""
-                if let turn = record.turnId { byTurn[turn] = id }
+                thread.turnId = turn ?? ""
+                if let turn { byTurn[turn] = id }
             } else if wasActive, record.status == .stopped {
                 thread.finish(.crashed)
+            }
+            if !record.status.page.active {
+                if let start = store.starts.first(where: { $0.taskId == id && $0.begins && $0.ended == .interrupted }) {
+                    live.said = [HarnessStep(kind: .user, text: start.text, at: start.at)]
+                    keepShown(start)
+                }
+                store.drop { $0.taskId == id && $0.begins }
             }
             if wasActive, thread.loaded { Task { try? await read(id, quietly: true) } }
         }
@@ -414,7 +486,7 @@ public actor HarnessSessions: CodeServing {
         current = nil
         attaching = nil
         part()
-        if gone { endStops() }
+        if gone { endStops() } else { loose = helper }
         let running = unclaimed
         publish()
         guard !running.isEmpty else { return }
@@ -536,6 +608,10 @@ public actor HarnessSessions: CodeServing {
         live.unnamed = false
         let message = !begun ? live.messages.firstIndex { $0.turn == turn } ?? live.messages.firstIndex { $0.turn == nil } : nil
         let next = message.map { live.messages.remove(at: $0) }
+        // An earlier turn may have said the very same, so these count from its end.
+        let words = next.map { HarnessStep(kind: .user, text: $0.text, at: max($0.at, live.ended ?? "")) }
+        if !begun { live.said = words.map { [$0] } ?? [] }
+        live.begun = false
         lives[id] = live
         edit(id) {
             $0.status = .starting
@@ -544,18 +620,23 @@ public actor HarnessSessions: CodeServing {
             $0.questions = nil
             if live.begin == nil || !begun { $0.turnId = next?.id ?? turn }
             if !begun { $0.work = next?.work ?? count() }
-            if let next, $0.loaded { $0.append(.user, next.text) }
+            if let words, $0.loaded { $0.append(.user, words.text, at: words.at) }
         }
         showQueue(id)
     }
 
     func showQueue(_ id: String) {
-        let waiting = Self.waiting(lives[id]?.messages ?? [])
-        edit(id) { $0.queue = waiting }
+        let messages = lives[id]?.messages ?? []
+        edit(id) { $0.queue = Self.waiting(messages, behind: $0.steps) }
     }
 
-    private static func waiting(_ messages: [Message]) -> [HarnessQueued]? {
-        let waiting = messages.filter { !$0.steer }.map { HarnessQueued(turnId: $0.id, text: $0.text) }
+    private static func waiting(_ messages: [Message], behind steps: [HarnessStep]) -> [HarnessQueued]? {
+        let now = steps.last { $0.kind == .user }?.text
+        let waiting = messages.filter { message in
+            if message.steer { return false }
+            // Until its answer says which one it is, the same words in the helper's queue or in its turn are taken for it.
+            return !message.again || message.turn != nil || (now != message.text && !messages.contains { $0.turn != nil && $0.text == message.text })
+        }.map { HarnessQueued(turnId: $0.id, text: $0.text) }
         return waiting.isEmpty ? nil : waiting
     }
 
@@ -575,6 +656,7 @@ public actor HarnessSessions: CodeServing {
             guard live.turn == nil || event.streams else { return }
             promote(turn, on: id)
         }
+        if event.streams { lives[id]?.begun = true }
         guard let i = position(id) else { return }
         let stopping = snapshot.threads[i].status == .stopping
         if case .turn(_, .finished(let outcome)) = event {
@@ -610,6 +692,7 @@ public actor HarnessSessions: CodeServing {
             snapshot.threads[i].branch = place.branch
             snapshot.threads[i].base = place.base ?? snapshot.threads[i].base
             snapshot.threads[i].baseline = String(place.baseCommit.prefix(8))
+            store.drop { $0.taskId == id && $0.begins }
         case .setup(_, let stage):
             var stages = snapshot.threads[i].setup ?? []
             if let known = stages.firstIndex(where: { $0.stage == stage.stage }) { stages[known] = stage } else { stages.append(stage) }
@@ -657,10 +740,14 @@ public actor HarnessSessions: CodeServing {
             lives[id]?.unnamed = false
         }
         lives[id]?.requests = []
+        lives[id]?.ended = Self.now()
+        // Closing undoes what has no folder yet, and that is no end he asked for.
+        if !closed { store.drop { $0.taskId == id && $0.begins } }
+        snapshot.threads[i].restored = false
         let fixing = snapshot.threads[i].fixing
         snapshot.threads[i].finish(outcome)
         // The helper said no: that this turn is over doesn't say its agents are.
-        if snapshot.threads[i].stop.state == .refused, snapshot.threads[i].stop.work == snapshot.threads[i].work { snapshot.threads[i].finish(.stopUnconfirmed) }
+        if [.refused, .unsaved].contains(snapshot.threads[i].stop.state), snapshot.threads[i].stop.work == snapshot.threads[i].work { snapshot.threads[i].finish(.stopUnconfirmed) }
         if let fixing, byTurn[fixing.turnId] != nil || !ended.contains(fixing.turnId) { snapshot.threads[i].fixing = fixing }
         snapshot.threads[i].updatedAt = Self.now()
         if outcome == .authenticationRequired { snapshot.codex = .signedOut }
@@ -674,7 +761,7 @@ public actor HarnessSessions: CodeServing {
         }
     }
 
-    static func now() -> String { Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(.now) }
+    static func now(_ later: TimeInterval = 0) -> String { Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(.now + later) }
 
     private func follow(_ child: HarnessChild) {
         let id = byThread[child.threadId] ?? child.threadId
@@ -769,8 +856,10 @@ public actor HarnessSessions: CodeServing {
     /// Confirmed only when the helper says every turn stopped and is seen to exit.
     public func close() async -> Bool {
         closed = true
+        if store.behind { try? store.keep() }
         guard await link.shutdown() else {
             closed = false
+            saving = false
             kept = true
             return false
         }
@@ -782,11 +871,12 @@ public actor HarnessSessions: CodeServing {
     }
 
     /// A start settled: tasks that were held back while it was open can be listed now.
-    func settled(_ id: String) async {
+    func settled(_ id: String, again: Bool) async {
         lives[id]?.begin = nil
+        if again { relist = true }
         guard relist, !lives.values.contains(where: { $0.begin != nil && $0.thread == nil }) else { return }
         relist = false
-        if let current { await list(on: current, fresh: false) }
+        if let current { await relist(on: current) }
         publish()
     }
 }

@@ -131,8 +131,7 @@ extension HarnessSessions {
     }
 
     func once<T: Sendable>(_ body: @escaping @Sendable (CodeHelper, String) async throws -> T,
-                           while wanted: () -> Bool = { true }) async throws -> T {
-        let commandId = UUID().uuidString
+                           commandId: String = UUID().uuidString, while wanted: () -> Bool = { true }) async throws -> T {
         return try await act({ try await body($0, commandId) }, while: wanted)
     }
 
