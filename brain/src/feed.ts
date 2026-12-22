@@ -2,11 +2,11 @@ import { ComposioError, connectionKey } from "./apps.ts";
 import type { Sql } from "./memory.ts";
 import { type Extract, Promises, SAID } from "./promises.ts";
 import { bulkHeaders, clutterCategories, gmailAddresses, gmailHeaders, gmailLabels, mailHint, marketingAddress } from "./gmail-metadata.ts";
-import { gmailMailKind, type MailKind, mailKind, personLike } from "./mail-kind.ts";
+import { gmailMailKind, type MailKind, personLike } from "./mail-kind.ts";
 import { MAIL_HISTORY_DAYS, scanHomeMail } from "./mail-scan.ts";
 import { humanMailSender, type IncomingMail, mailBody, type MailProvider, type MailSource, mailSettled, ownMail } from "./mail-source.ts";
 import { contactWork, type ContactWork } from "./contacts.ts";
-import { gist, recentItem } from "./recent-mail.ts";
+import { gist, recentItem, scannedTriage } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 import { MailFactsStore, WholeMail } from "./mail-facts.ts";
 
@@ -365,9 +365,6 @@ function unanswered(messages: Record<string, any>[], now: number): Kept[] {
     }];
   }).sort((a, b) => b.at - a.at).slice(0, WAITING_MAX);
 }
-
-/** What a scanned email is; scans kept from before kinds were saved are sorted again. */
-export const scannedKind = (mail: IncomingMail): MailKind => mail.kind ?? mailKind(mail).kind;
 
 /** A message's own words, without the quoted conversation under them. */
 export const own = ownMail;
@@ -1115,7 +1112,7 @@ export class Feed {
     const found = recentItem(this.sql, id);
     if (found || app !== "gmail") return found;
     const mail = this.cachedMailScan(key)?.value.mail?.find((one) => one.id === id && one.account);
-    const shown = mail && { mail_kind: scannedKind(mail), ...(personLike(mail) ? { can_reply: true as const } : {}) };
+    const shown = mail && { mail_kind: scannedTriage(mail).kind, ...(personLike(mail) ? { can_reply: true as const } : {}) };
     return mail && { ...shown, id, app, kind: "reply", from: mail.from, title: mail.subject, snippet: gist(mail.body ?? mail.text) || undefined, at: mail.at, ...(mail.multi ? {} : { url: `https://mail.google.com/mail/u/0/#inbox/${mail.thread}` }),
       ref: { message: id.split(":")[2], thread: mail.thread }, gmailAccount: mail.account, ...(mail.multi ? { gmailMulti: true as const } : {}) };
   }

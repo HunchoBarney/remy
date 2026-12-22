@@ -1,5 +1,5 @@
 import type { FeedItem, Kept } from "./feed.ts";
-import { feedFailure, line, person as parsePerson, scannedKind, time } from "./feed.ts";
+import { feedFailure, line, person as parsePerson, time } from "./feed.ts";
 import { connectionKey } from "./apps.ts";
 import { zonedInstant } from "./itinerary.ts";
 import { gmailAddresses, gmailHeaders, gmailLabels } from "./gmail-metadata.ts";
@@ -122,6 +122,10 @@ async function readOutlook(source: MailSource, now: number): Promise<Page> {
   return { ...conversations([...inbox.map(read(false)), ...sent.map(read(true))], now), more: inbox.length >= ROWS };
 }
 
+/** What an email the two-week scan kept asks of him, the same in the list and when it is opened. */
+export const scannedTriage = ({ from, subject, body, text, labels, known, at }: IncomingMail, answered = false): Triage =>
+  triage({ from, subject, text: body ?? text, labels, known, at, answered });
+
 /** The kept row behind an id, with what opening it needs. */
 export function recentItem(sql: Sql, id: string): Kept | undefined {
   const [app, key] = id.split(":");
@@ -183,9 +187,9 @@ export class RecentMails {
     return found.flatMap((mail): Row[] => {
       const text = mail.body ?? mail.text;
       const answered = (value?.sent?.[mail.thread] ?? 0) >= mail.at;
-      const first = triage({ from: mail.from, subject: mail.subject, text, labels: mail.labels, known: mail.known, at: mail.at, answered });
+      const first = scannedTriage(mail, answered);
       if (!first.matters && !answered) return [];
-      return [{ id: mail.id, app, connection_key, kind: "reply", from: mail.from, title: mail.subject, snippet: gist(text) || undefined, at: mail.at, mail_kind: scannedKind(mail), matters: first.matters, first, ...(answered ? { answered: true as const } : {}), ...(personLike(mail) ? { can_reply: true as const } : {}),
+      return [{ id: mail.id, app, connection_key, kind: "reply", from: mail.from, title: mail.subject, snippet: gist(text) || undefined, at: mail.at, mail_kind: first.kind, matters: first.matters, first, ...(answered ? { answered: true as const } : {}), ...(personLike(mail) ? { can_reply: true as const } : {}),
         ...(first.sure ? {} : { text: text.slice(0, 1200), ...(app === "gmail" && !mail.body ? { cut: true as const } : {}), ...(mail.known ? { known: true as const } : {}), ...(mail.labels ? { labels: mail.labels } : {}) }), ...(mail.labels?.includes("UNREAD") ? { unread: true as const } : {}),
         ...(source.multi ? {} : { url: mail.url ?? (app === "gmail" ? "https://mail.google.com/mail/u/0/#inbox/" + mail.thread : undefined) }) }];
     });
