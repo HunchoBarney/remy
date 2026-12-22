@@ -330,7 +330,9 @@ export class CoreSource implements WorkSource {
     const started = { ...now().fields, ...was }
     const save = async () => {
       const { revision, fields } = now()
-      const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+      // Off is written as no, nothing or a missing field, and a schedule's parts in any order.
+      const plain = (value: unknown) => JSON.stringify(value || undefined, (_, part) => (part && typeof part === "object" && !Array.isArray(part) ? Object.fromEntries(Object.entries(part).sort()) : part))
+      const same = (a: unknown, b: unknown) => plain(a) === plain(b)
       if ((Object.keys(patch) as (keyof typeof patch)[]).some((key) => !same(fields[key], started[key]) && !same(fields[key], patch[key]))) {
         throw new Refused("That was changed somewhere else, so nothing was written over.", "conflict")
       }

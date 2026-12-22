@@ -35,7 +35,9 @@ export function nextAt({ minute, days, time_zone }: Schedule, now: number): numb
   for (let day = today; day <= today + 7; day++) {
     if (days?.length && !days.includes((day + 4) % 7)) continue
     const wall = day * DAY + minute * 60_000
-    const at = wall - ahead(wall - ahead(wall, time_zone), time_zone)
+    let at = wall - ahead(wall - ahead(wall, time_zone), time_zone)
+    // A time the clocks skip comes as late as the skip, as the brain has it.
+    at += Math.max(0, wall - at - ahead(at, time_zone))
     if (at > now) return at
   }
   return undefined

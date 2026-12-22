@@ -192,6 +192,7 @@ function useTyped(value: string, save: (text: string, was: string) => Promise<bo
   return {
     text: edit?.text ?? value,
     changed,
+    saving,
     type: (text: string) => setEdit({ text, was: edit?.was ?? value }),
     drop: () => setEdit(undefined),
     save: async (replace = false) => {
@@ -218,7 +219,7 @@ function Instructions({ agent }: { agent: Agent }) {
   const typed = useTyped(agent.instructions, async (instructions, was) => Boolean(await run({ type: "agent.update", agent: agent.id, patch: { instructions }, was: { instructions: was } })))
   return (
     <>
-      <textarea aria-label="Instructions" value={typed.text} rows={5} onChange={(e) => typed.type(e.target.value)} onBlur={() => void typed.save()} onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) e.currentTarget.blur() }} className="-mx-2 field-sizing-content w-[calc(100%+16px)] resize-none rounded-lg bg-transparent px-2 py-1.5 text-body leading-[19px] outline-none hover:bg-muted/50 focus:bg-muted/70" />
+      <textarea aria-label="Instructions" value={typed.text} readOnly={typed.saving} rows={5} onChange={(e) => typed.type(e.target.value)} onBlur={() => void typed.save()} onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) e.currentTarget.blur() }} className="-mx-2 field-sizing-content w-[calc(100%+16px)] resize-none rounded-lg bg-transparent px-2 py-1.5 text-body leading-[19px] outline-none hover:bg-muted/50 focus:bg-muted/70" />
       {typed.changed && <Elsewhere now={agent.instructions} onReplace={() => void typed.save(true)} onDrop={typed.drop} />}
     </>
   )
@@ -235,7 +236,8 @@ function When({ agent }: { agent: Agent }) {
   const set = async (next: Agent["schedule"], was?: Agent["schedule"]) => Boolean(await run({ type: "agent.update", agent: agent.id, patch: { schedule: next }, ...(was && { was: { schedule: was } }) }))
   const time = useTyped(schedule ? clockText(schedule.minute) : "", async (text) => {
     const [hour, minute] = text.split(":").map(Number)
-    return set({ ...schedule, ...every(hour * 60 + minute, schedule?.days) }, schedule)
+    // The time is read by the clock where the schedule was made, so that stays.
+    return set({ ...schedule!, minute: hour * 60 + minute }, schedule)
   })
   const days = (value?: number[]) => value?.join() ?? "daily"
   const choices = [
@@ -257,7 +259,7 @@ function When({ agent }: { agent: Agent }) {
         <CalendarClock className="size-4 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate text-body">When</span>
         <Pick label="When it runs" align="end" value={value} choices={choices} onPick={pick}><Button size="xs" variant="ghost" className="text-muted-foreground">{choices.find((c) => c.value === value)?.label}</Button></Pick>
-        {schedule && <input type="time" aria-label="Time" value={time.text} onChange={(e) => time.type(e.target.value)} onBlur={() => void time.save()} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur() }} className="rounded-md bg-transparent px-1 text-small text-muted-foreground tabular outline-none hover:bg-muted/60 focus:bg-muted/70" />}
+        {schedule && <input type="time" aria-label="Time" value={time.text} readOnly={time.saving} onChange={(e) => time.type(e.target.value)} onBlur={() => void time.save()} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur() }} className="rounded-md bg-transparent px-1 text-small text-muted-foreground tabular outline-none hover:bg-muted/60 focus:bg-muted/70" />}
       </div>
       <p className="text-small text-muted-foreground">
         {!schedule ? "Only runs when you ask."

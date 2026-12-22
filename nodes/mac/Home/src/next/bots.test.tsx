@@ -92,6 +92,19 @@ it("takes a new time and says when it runs next", async () => {
   vi.useRealTimers()
 })
 
+it("keeps a schedule's time zone when its time changes, and holds the field while that is saved", async () => {
+  const { source, bot, part, type, leave, el } = await open("juno")
+  await act(async () => { await source.run({ type: "agent.update", agent: "juno", patch: { schedule: { minute: 480, time_zone: "Europe/Paris" } } }) })
+  const time = el.querySelector<HTMLInputElement>('input[aria-label="Time"]')!
+  await type(time, "09:30")
+  await act(async () => { time.dispatchEvent(new FocusEvent("focusout", { bubbles: true })) })
+  expect(time.readOnly).toBe(true)
+  await leave(time)
+  expect(bot()?.schedule).toEqual({ minute: 570, time_zone: "Europe/Paris" })
+  expect(time.readOnly).toBe(false)
+  expect(part("Runs")).not.toBeNull()
+})
+
 it("promises no time while bot schedules are off", async () => {
   const { part } = await open("juno")
   expect(part("Runs")?.textContent).toContain("Bot schedules are off, so it only runs when you ask.")

@@ -932,6 +932,33 @@ it("makes two changes pressed one after the other on this device", async () => {
   expect(h.error).not.toHaveBeenCalled()
 })
 
+it("won't write over a schedule another device changed while his change waited its turn", async () => {
+  const h = await sharedBot()
+  const at = (minute: number) => ({ minute, time_zone: "UTC" })
+  h.elsewhere({ op: "agent.update", agent: h.id, set: { schedule: at(480) } })
+  await settle()
+  h.hold()
+  const saving = [{ paused: true }, { schedule: { ...at(480), days: [1] } }].map((patch) => h.store.run({ type: "agent.update", agent: h.id, patch }))
+  h.elsewhere({ op: "agent.update", agent: h.id, set: { schedule: at(600) } })
+  await settle()
+  h.release()
+  await Promise.all(saving)
+  await settle()
+  expect(h.bot().schedule).toEqual(at(600))
+  expect(h.error).toHaveBeenCalledWith("That was changed somewhere else, so nothing was written over.")
+})
+
+it("takes each of his own changes on top of the one still on its way", async () => {
+  const h = await sharedBot()
+  const run = (patches: Partial<ReturnType<typeof h.bot>>[]) => Promise.all(patches.map((patch) => h.store.run({ type: "agent.update", agent: h.id, patch })))
+  await run([{ paused: true }, { paused: false }, { paused: true }])
+  await settle()
+  await run([{ schedule: { time_zone: "UTC", minute: 480, days: [1] } }, { schedule: { days: [1], minute: 500, time_zone: "UTC" } }])
+  await settle()
+  expect(h.bot()).toMatchObject({ paused: true, schedule: { minute: 500, days: [1] } })
+  expect(h.error).not.toHaveBeenCalled()
+})
+
 it("runs a bot now once, and keeps a deleted one only to name it", async () => {
   const h = await sharedBot()
   const first = await h.store.run({ type: "agent.run", agent: h.id })
