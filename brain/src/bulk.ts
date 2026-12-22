@@ -58,6 +58,16 @@ const transient = (error: unknown) => (error instanceof ComposioError ? error.st
 
 export type ScanRead = (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
 
+/** `run` for reads only: one an app rate limits or can't serve is asked again after each of `waits`. */
+export const retrying = (run: ScanRead, waits: readonly number[]): ScanRead => async (tool, args, signal) => {
+  for (let attempt = 0; ; attempt++) {
+    try { return await run(tool, args, signal); } catch (error) {
+      if (!(error instanceof ComposioError) || !transient(error) || attempt >= waits.length) throw error;
+      await retryDelay(waits[attempt], signal);
+    }
+  }
+};
+
 function retryDelay(ms: number, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
   return new Promise((resolve) => {
@@ -73,16 +83,17 @@ function retryDelay(ms: number, signal?: AbortSignal): Promise<void> {
 
 /**
  * Every page `source` gives, following its cursor until there's none, without repeating an item `key` has seen.
- * A page that hits a rate limit or server error is tried twice more; any other failure ends the scan with what it
+ * A page that hits a rate limit or server error is tried again after each of `waits`; any other failure ends the scan with what it
  * read. A deadline keeps only completed pages; user cancellation throws instead.
  */
 export async function scanAll<T>(run: ScanRead, source: Source<T>, options: {
   signal?: AbortSignal; progress?: (scanned: number, total?: number) => void; limits?: { items: number; ms: number };
-  deadline?: AbortSignal; maxPages?: number; clock?: () => number; key?: (item: T) => string | undefined; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  deadline?: AbortSignal; maxPages?: number; waits?: readonly number[]; clock?: () => number; key?: (item: T) => string | undefined; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 } = {}): Promise<Scanned<T>> {
   const clock = options.clock ?? Date.now;
   const limits = options.limits ?? SCAN_LIMITS;
   const sleep = options.sleep ?? retryDelay;
+  const waits = options.waits ?? RETRY_MS;
   const { signal: cancel, deadline } = options;
   const signal = cancel && deadline ? AbortSignal.any([cancel, deadline]) : cancel ?? deadline;
   const started = clock();
@@ -107,8 +118,8 @@ export async function scanAll<T>(run: ScanRead, source: Source<T>, options: {
         break;
       } catch (error) {
         if (expired()) break;
-        if (transient(error) && attempt < RETRY_MS.length) {
-          await sleep(RETRY_MS[attempt], signal);
+        if (transient(error) && attempt < waits.length) {
+          await sleep(waits[attempt], signal);
           continue;
         }
         result.stopped = "error";
