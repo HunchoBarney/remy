@@ -646,11 +646,11 @@ test("once he says not to call him, how a call for him went only shows in the ap
   const NO = "Don't call me", MORE = "Only USB-C chargers, please", AGAIN = "OK, call me with the result";
   // `same`: said in the thread that asked. The rest is said in Chat or a new thread.
   for (const where of ["Chat", "a thread"]) for (const [first, then, rings] of [
-    [[], [], true], [[NO], [], false], [[], [NO], false], [["same " + NO], [], false], [[NO, "same " + MORE], [], false], [["same " + MORE, NO], [], false], [["same " + MORE], [NO], false], [["same " + MORE], [], true], [[NO, "same " + AGAIN], [], true],
+    [[], [], true], [[NO], [], false], [[], [NO], false], [["same " + NO], [], false], [[NO, "same " + MORE], [], false], [["same " + MORE, NO], [], false], [["same " + MORE], [NO], false], [["same " + MORE], [], true], [[NO, "same " + AGAIN], [], true], [[NO, "same Call me tomorrow morning instead"], [], false], [[NO, "same Call me if they have one"], [], false],
   ] as [string[], string[], boolean][]) {
     const held = gate(), name = JSON.stringify([where, first, then]);
     const { it, line, placed, dials, hook, away } = phone(t, async (ask) => {
-      const added = [MORE, AGAIN].includes(last(ask.input)) || /^Call Main/.test(last(ask.input));
+      const added = [MORE, AGAIN].includes(last(ask.input)) || /^Call (?:Main|me)/.test(last(ask.input));
       if (added) await held.until;
       if (last(ask.input) === NO && ask.input.at(-1)!.type !== "function_call_output") return use("stop_calls", {});
       return JSON.stringify(ask.input).includes("Not dialed yet") || !/Call Main/.test(words(ask.input)) ? say(`Remy: ${last(ask.input)}`) : use("call_for_him", FOR_HIM);
@@ -687,11 +687,12 @@ test("once he says not to call him, how a call for him went only shows in the ap
 
 test("after \"don't call me\", work he starts within the hour keeps its result in the app, and later work may ring him again", async (t) => {
   const { line } = phone(t), now = Date.now(), minutes = (n: number) => now + n * 60_000;
-  assert.equal(line.store.hushed({ began: now }), false);
+  await line.stopCalls({ later: true });
+  assert.deepEqual([line.store.hushed({ began: minutes(-1) }), line.store.hushed({ began: minutes(5) })], [true, false], "cancelling the calls that are on says nothing about new ones");
   await line.stopCalls({ mine: true, later: true });
   assert.deepEqual([{ began: minutes(-9_000) }, { began: minutes(50) }, { began: minutes(61) }, { began: minutes(5), wants: minutes(5) }, { began: minutes(-5), wants: minutes(-5) }].map((one) => line.store.hushed(one)), [true, true, false, false, true]);
   await line.stopCalls({ later: true });
-  assert.deepEqual([line.store.hushed({ began: minutes(-1) }), line.store.hushed({ began: minutes(5) })], [true, false], "cancelling the calls that are on says nothing about new ones");
+  assert.equal(line.store.hushed({ began: minutes(5) }), true, "and doesn't shorten the hour");
 });
 
 test("a hang-up is confirmed only once Twilio has the call to hang up", async (t) => {

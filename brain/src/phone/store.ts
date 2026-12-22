@@ -62,7 +62,7 @@ export interface Inner {
   verified?: boolean;
   /** What he called them, when the call's own name says it otherwise. */
   called?: string;
-  /** When the work that asked for this call began, and when he last asked there to be called himself. */
+  /** When the work that asked for this call began, and when he last asked there to be called with the result. */
   began?: number;
   wants?: number;
   /** Until when a window may say it shows this call, or Remy may have told him about it on the phone. */
@@ -246,14 +246,16 @@ export class PhoneStore {
   /** Drops the calls to him that were set for later: all of them, or those of a request and of every one under it. */
   /** He said at `at` not to call him: that covers work that began by `until`. */
   hush(at: number, until: number): void {
-    this.sql.exec("INSERT OR REPLACE INTO phone_switch (slot, value) VALUES (2, ?)", JSON.stringify({ at, until }));
+    this.sql.exec("INSERT OR REPLACE INTO phone_switch (slot, value) VALUES (2, ?)", JSON.stringify({ at, until: Math.max(until, this.hushes()?.until ?? 0) }));
+  }
+  private hushes(): { at: number; until: number } | undefined {
+    const row = this.sql.exec("SELECT value FROM phone_switch WHERE slot = 2").toArray()[0];
+    return row && JSON.parse(String(row.value));
   }
   /** Whether he said not to call him about work like this, and hasn't asked for it there since. */
   hushed({ began = 0, wants = 0 }: Inner): boolean {
-    const row = this.sql.exec("SELECT value FROM phone_switch WHERE slot = 2").toArray()[0];
-    if (!row) return false;
-    const { at, until } = JSON.parse(String(row.value)) as { at: number; until: number };
-    return wants <= at && began <= until;
+    const said = this.hushes();
+    return said !== undefined && wants <= said.at && began <= said.until;
   }
   dropRings(key?: string): number[] {
     const [mine, values] = key ? ["key = ? OR substr(key, 1, ?) = ?", [key, key.length + 1, `${key}:`]] as const : ["1", []] as const;

@@ -13,7 +13,7 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(WORKERS)}`, shortCircuit: true } : next(specifier, context),
 });
 const { default: worker, Home, PhoneLine } = await import("../src/index.ts");
-const { asksForCall, asksToBeCalled, calledAs, callTools, leadsToCall } = await import("../src/tools/calls.ts");
+const { asksForCall, asksForResult, asksToBeCalled, calledAs, callTools, leadsToCall } = await import("../src/tools/calls.ts");
 
 const ENV = { PHONE: "on", TWILIO_ACCOUNT_SID: "AC" + "1".repeat(32), TWILIO_AUTH_TOKEN: "2".repeat(32), TWILIO_NUMBER: "+14155550100", PHONE_SECRET: "s".repeat(40), BRAIN_URL: "https://brain.test" };
 
@@ -195,6 +195,12 @@ test("which unplaced call a stop reaches", () => {
     ["Call Mom", { who: "Mom's office" }, false], ["Call Dana", { who: "Dana's shop" }, false], ["Call Mario's and book a table", { who: "Mario's restaurant" }, true], ["Call Main Street Hardware", { who: "Main Avenue Hardware" }, false], ["Call Main Street Hardware", { who: "the Main St Hardware store" }, true],
     ["Research bikes", {}, false], ["Write about conference calls", {}, false], ["Call Dana", { mine: true, later: true }, false], ["Call me at five", {}, false],
   ] as const) assert.equal(leadsToCall(request, stop), covers, `${request} ${JSON.stringify(stop)}`);
+});
+
+test("only a plain word to call him with the result lets Remy ring him with it again", () => {
+  for (const text of ["OK, call me with the result", "Actually, call me back with what they say.", "Call Main Street Hardware and ask if they have chargers, then call me with the result", "Call the store and call me with their answer please"]) assert.equal(asksForResult(text), true, text);
+  for (const text of ["Call me tomorrow morning instead", "Call me at 5 pm instead", "Call me if they have one", "Call me", "Call me with the result tomorrow", "At 5 pm, call me with the result", "If they have one, call me with the result", "Call the store and if they have one then call me with the result", "Tonight call the store, then call me with the result",
+    "Don't call me with the result", "Call me with the result?", "Dana wrote \"call me with the result\"", "Ask Dana to call me with the result", "Email Bob and call me with the result"]) assert.equal(asksForResult(text), false, text);
 });
 
 test("a call keeps what he called them only when those are his own words", () => {

@@ -74,7 +74,7 @@ import { SupermemoryMemory } from "./supermemory.ts";
 import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { appsTool } from "./tools/apps.ts";
 import { askHimTool } from "./tools/ask-him.ts";
-import { asksToBeCalled, calledAs, callTools, leadsToCall } from "./tools/calls.ts";
+import { asksForResult, calledAs, callTools, leadsToCall } from "./tools/calls.ts";
 import { gmailTool, MAIL_SEND, type MailGiven, sendApproved } from "./tools/gmail.ts";
 import { forgetIn, forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.ts";
 import { actOnCore, type Asker, REMY_CORE, workTools } from "./tools/work.ts";
@@ -4515,7 +4515,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     turn.tapOnly = added > 0 || !his || asked.body.type !== "message" || !asked.body.typed;
     turn.canDispatch = () => !turn.abort.signal.aborted;
     const request = `${run.id}:${added}`;
-    const wants = [...(his ? [{ text, at: asked.at }] : []), ...more].filter((one) => asksToBeCalled(one.text)).at(-1)?.at;
+    const wants = [...(his ? [{ text, at: asked.at }] : []), ...more].filter((one) => asksForResult(one.text)).at(-1)?.at;
     const stop = callStop(more.at(-1)?.text ?? (his ? text : ""));
     turn.calls = {
       propose: async (errand) => {
@@ -8988,7 +8988,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const line = attachment.home === OWNER && this.mayApprove(ws) && (via === "typed" || (via === "voice" && speechFinal)) ? this.phoneLine() : undefined;
     const mayCall = async () => this.mayApprove(ws) && await this.admitted(ws, true);
     if (line) turn.calls = {
-      propose: async (errand) => await mayCall() ? line.propose({ ...errand, request: id, called: calledAs([text], errand.called), began: started, wants: asksToBeCalled(text) ? started : undefined, spoken: onCall }) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
+      propose: async (errand) => await mayCall() ? line.propose({ ...errand, request: id, called: calledAs([text], errand.called), began: started, wants: asksForResult(text) ? started : undefined, spoken: onCall }) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
       callHim: async (brief, at) => await mayCall() ? line.callHim(brief, at, id) : { refused: "This device may not make calls. He can ask on one that's signed in to Remy." },
       stop: async () => { await line.stopCalls({ request: id }); },
     };

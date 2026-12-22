@@ -57,7 +57,7 @@ export interface Errand {
   /** What he called them, when `who` says it otherwise. */
   called?: string;
   number: string;
-  /** When the work that asks for it began, and when he last asked there to be called himself. */
+  /** When the work that asks for it began, and when he last asked there to be called with the result. */
   began?: number;
   wants?: number;
   /** Finishes "I'm calling to …", said to the other side first. */
