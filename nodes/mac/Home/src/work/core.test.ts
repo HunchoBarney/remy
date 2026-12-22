@@ -317,7 +317,7 @@ it("adds and removes a project's repositories, keeping the rest and what another
   await vi.waitFor(() => expect(shown()).toMatchObject({ repo: "him/app", repos: [{ repo: "him/app" }] }))
   await h.store.run({ type: "project.repo", project, repo: "him/site" })
   expect(repos()).toMatchObject([first, { repo: "him/site" }])
-  expect(shown()!.repos).toEqual([{ repo: "him/app" }, { repo: "him/site" }])
+  expect(shown()!.repos).toEqual([{ repo: "him/app", branch: "trunk" }, { repo: "him/site" }])
 
   h.hold()
   const late = h.store.run({ type: "project.repo", project, repo: "him/docs" })
@@ -352,6 +352,58 @@ it("makes one edit to a project's repositories after the other, so a quick chang
   expect(await Promise.all(removed)).toEqual([{}, {}])
   expect(names()).toEqual(["him/app", "him/site"])
   expect(h.error).not.toHaveBeenCalled()
+})
+
+it("starts work once his edits to the project's repositories are made, and not at all when one fails", async () => {
+  const h = await open()
+  await h.connect()
+  h.core.change(() => { h.core.store.add("runner", { id: "dev_pc", name: "PC", kind: "pc", engines: ["codex"], parallel: 4, online: false }) })
+  const project = h.core.change((work) => work.createProject({ name: "App", repos: [{ repo: "him/old" }] })).value.id
+  const bare = h.core.change((work) => work.createProject({ name: "Bare" })).value.id
+  const issue = (await h.store.run({ type: "issue.create", title: "Fix reconnect", patch: { project: bare } }))!.id!
+  await vi.waitFor(() => { expect(h.read().coders).toHaveLength(1); expect(h.read().projects.map((p) => p.id)).toEqual(expect.arrayContaining([project, bare])) })
+  const edit = (repo: string, remove?: boolean, at = project) => h.store.run({ type: "project.repo", project: at, repo, remove })
+
+  h.hold()
+  const edits = [edit("him/new"), edit("him/old", true)]
+  const sent = h.start("Fix it", { project, runner: "dev_pc" })
+  h.release()
+  await Promise.all(edits)
+  expect(h.runOf(await sent).repo).toBe("him/new")
+
+  h.hold()
+  const added = edit("him/bare", undefined, bare)
+  const given = h.store.run({ type: "issue.update", issue, patch: { assignee: "remy", state: "doing" } })
+  h.release()
+  await added
+  expect(h.runOf((await given)!.id!)).toMatchObject({ runner: "dev_pc", repo: "him/bare" })
+  expect(h.error).not.toHaveBeenCalled()
+
+  h.hold()
+  const failed = edit("him/new", true)
+  const last = h.store.run({ type: "thread.start", text: "Again", agent: "remy", project, runner: "dev_pc" })
+  h.elsewhere({ op: "project.update", project, set: { repos: [{ repo: "him/new", setup: "npm i" }] } })
+  h.release()
+  expect([await failed, await last]).toEqual([undefined, undefined])
+  expect(h.error.mock.calls.map(([why]) => why)).toEqual(["That changed since you opened it. Check it and try again.", "The project’s repositories didn’t change, so this didn’t start."])
+  expect(h.core.store.all("thread")).toHaveLength(2)
+  expect(h.core.store.need("project", project).repos, "what another device changed in it stays").toMatchObject([{ repo: "him/new", setup: "npm i" }])
+  await edit("him/new", true)
+  expect(h.core.store.need("project", project).repos).toEqual([])
+})
+
+it("shows the branch of the repository that comes first while the old one is being removed", async () => {
+  const h = await open()
+  await h.connect()
+  const project = h.core.change((work) => work.createProject({ name: "App", repos: [{ repo: "him/app", default_branch: "trunk" }, { repo: "him/site" }] as { repo: string }[] })).value.id
+  const shown = () => h.read().projects.find((p) => p.id === project)
+  await vi.waitFor(() => expect(shown()).toMatchObject({ repo: "him/app", branch: "trunk" }))
+  h.hold()
+  const removed = h.store.run({ type: "project.repo", project, repo: "him/app", remove: true })
+  expect(shown()).toMatchObject({ repo: "him/site", branch: "main" })
+  h.release()
+  await removed
+  expect(shown()).toMatchObject({ repo: "him/site", branch: "main" })
 })
 
 it("tells Remy what was on screen, apart from his words", async () => {

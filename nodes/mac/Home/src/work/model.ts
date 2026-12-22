@@ -116,7 +116,8 @@ export interface Issue {
   /** `name` is what another app called whoever wrote it. */
   comments?: { id: string; by?: string; name?: string; at: number; text: string }[]
 }
-export interface Project { id: string; name: string; key: string; /** The first of `repos`, where a task starts. */ repo?: string; repos: { repo: string }[]; path?: string; branch: string; /** Where it is on each computer that has it. */ folders?: { runner: string; name: string }[] }
+export interface Repo { repo: string; /** Its main branch, when it isn't "main". */ branch?: string }
+export interface Project { id: string; name: string; key: string; /** The first of `repos`, where a task starts. */ repo?: string; repos: Repo[]; path?: string; /** Where a task's branch starts, in that first one. */ branch: string; /** Where it is on each computer that has it. */ folders?: { runner: string; name: string }[] }
 /** A computer that only does coding work. His own devices aren't among these. */
 export interface Computer {
   id: string
@@ -177,6 +178,11 @@ export type IssuePatch = Partial<Pick<Issue, "title" | "body" | "state" | "prior
 export const withRepo = <R extends { repo: string }>(repos: R[], repo: string, remove = false): (R | { repo: string })[] => {
   const same = (r: R) => r.repo.toLowerCase() === repo.toLowerCase()
   return remove ? repos.filter((r) => !same(r)) : repos.some(same) ? repos : [...repos, { repo }]
+}
+/** A project once a repository was added to it or removed. */
+export const editRepo = (p: Project, repo: string, remove?: boolean): Project => {
+  const repos: Repo[] = withRepo(p.repos, repo, remove)
+  return { ...p, repos, repo: repos[0]?.repo, branch: repos[0]?.branch ?? "main" }
 }
 export type NewAgent = Omit<Agent, "id"> & { connections: Record<string, Access> }
 /** What was on screen when he asked, so "this" means something. */

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest"
 import type { Runner } from "../../../../../brain/src/core-contract"
-import { coderFor, coders } from "./from-core"
+import { coderFor, coders, NO_CODER, NO_REPO, refusal } from "./from-core"
 import type { Agent, Project } from "./model"
 
 const runner = (id: string, created_at: number, more: Partial<Runner> = {}): Runner => ({ id, name: id, kind: "pc", engines: ["codex"], parallel: 1, online: true, revision: 1, created_at, updated_at: created_at, ...more })
@@ -23,8 +23,16 @@ it("starts on one that has the project, then one that's online, then the newest"
 })
 
 it("starts on the bot's own computer while that one can code", () => {
-  const bot = { runner_id: "away" } as Agent
+  const bot = { runner_id: "away" } as Agent, app = { ...project("old"), repo: "him/app" }
   const list = [runner("old", 1), runner("away", 2, { online: false })]
-  expect(pick(list, project("old"), bot)).toBe("away")
-  expect(pick(list.slice(0, 1), project("old"), bot)).toBe("old")
+  expect(pick(list, app, bot)).toBe("away")
+  expect(pick(list.slice(0, 1), app, bot)).toBe("old")
+})
+
+it("doesn't start on a computer with nothing of the project to work on", () => {
+  const [mac, pc] = [runner("mac", 1), runner("pc", 2)], folder = project("mac")
+  expect(pick([mac, pc], folder, { runner_id: "pc" } as Agent), "the bot's own can't").toBe("mac")
+  const [a, b] = coders([mac, pc])
+  expect([refusal(a, folder), refusal(b, folder), refusal(undefined, folder)]).toEqual([NO_REPO, undefined, NO_CODER])
+  expect(refusal(a, { ...folder, repo: "him/app" })).toBeUndefined()
 })

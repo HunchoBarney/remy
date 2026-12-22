@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ReactNode } from "react"
-import { emptyWork, withRepo, type About, type Answer, type Command, type Entry, type Issue, type Work, type Workspace } from "./model"
+import { editRepo, emptyWork, type About, type Answer, type Command, type Entry, type Issue, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
 export interface WorkSource {
@@ -52,11 +52,7 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
       const { [command.agent]: _, ...rest } = c.allowed
       return { ...c, allowed: command.access ? { ...rest, [command.agent]: command.access } : rest }
     }) }
-    case "project.repo": return { ...work, projects: work.projects.map((p) => {
-      if (p.id !== command.project) return p
-      const repos = withRepo(p.repos, command.repo, command.remove)
-      return { ...p, repos, repo: repos[0]?.repo }
-    }) }
+    case "project.repo": return { ...work, projects: work.projects.map((p) => (p.id === command.project ? editRepo(p, command.repo, command.remove) : p)) }
     case "did.undo": return { ...work, did: work.did.map((d) => (d.id === command.did ? { ...d, undone: true } : d)) }
     default: return work
   }

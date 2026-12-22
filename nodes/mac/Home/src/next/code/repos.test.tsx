@@ -21,16 +21,17 @@ async function open() {
   await act(async () => root!.render(<WorkProvider store={new WorkStore(source, () => {})}><Shown /></WorkProvider>))
   const button = (name: string) => [...el.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent!.trim()) === name)
   const press = (name: string) => act(async () => button(name)!.click())
+  const fill = (text: string) => act(async () => {
+    const input = el.querySelector("input")!
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text)
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
   const add = async (text: string) => {
-    await act(async () => {
-      const input = el.querySelector("input")!
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text)
-      input.dispatchEvent(new Event("input", { bubbles: true }))
-    })
+    await fill(text)
     await act(async () => { el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) })
   }
   const names = () => [...el.querySelectorAll("[title*='/']")].map((s) => s.textContent)
-  return { el, run, button, press, add, names }
+  return { el, run, button, press, fill, add, names }
 }
 
 it("reads owner/name, and the address of a repository, and nothing else", () => {
@@ -60,6 +61,28 @@ it("keeps what he typed when it couldn't be added", async () => {
   await add("him/app")
   expect(el.querySelector("input")!.value).toBe("him/app")
   expect(names()).toEqual(["HunchoBarney/remy", "HunchoBarney/remy-skills"])
+})
+
+it("says so when no computer could work in a repository of that name", async () => {
+  const { el, run, press, add } = await open()
+  await press("Add a repository")
+  for (const name of ["him/..", "bad_owner/app", "him/.github", "him/" + "a".repeat(101)]) {
+    await add(name)
+    expect(el.querySelector("[role=alert]")!.textContent, name).toBe("Remy can’t use that name. Check it on GitHub.")
+  }
+  expect(run).not.toHaveBeenCalled()
+})
+
+it("leaves what he typed since alone when an earlier one couldn't be added", async () => {
+  const { el, run, press, add, fill } = await open()
+  let fail = (_: Error) => {}
+  run.mockReturnValueOnce(new Promise((_, no) => { fail = no }))
+  await press("Add a repository")
+  await add("him/app")
+  await press("Add a repository")
+  await fill("him/site")
+  await act(async () => fail(new Error("Remy is offline.")))
+  expect(el.querySelector("input")!.value).toBe("him/site")
 })
 
 it("asks before it removes one", async () => {

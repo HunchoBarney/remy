@@ -21,8 +21,13 @@ beforeEach(() => { source = new MockWork("live") })
 afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; source.dispose() })
 
 async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Partial<Work> = {}) {
-  const work = { ...source.read(), ...change }
-  vi.spyOn(source, "read").mockReturnValue(work)
+  let tell = () => {}
+  const subscribe = source.subscribe
+  source.subscribe = (listener) => { tell = listener; return subscribe(listener) }
+  const read = vi.spyOn(source, "read")
+  /** What changes on another device. */
+  const now = (change: Partial<Work>) => act(async () => { read.mockReturnValue({ ...source.read(), ...change }); tell() })
+  await now(change)
   const run = vi.spyOn(source, "run").mockResolvedValue({ id: "made" })
   const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
   const el = document.body.appendChild(document.createElement("div"))
@@ -30,14 +35,18 @@ async function open(props: Partial<Parameters<typeof Ask>[0]> = {}, change: Part
   await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}><Ask place="test" {...props} /></WorkProvider></RemyProvider></TooltipProvider>))
   const button = (name: string) => [...document.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent!.trim()).startsWith(name))
   const press = (name: string) => act(async () => button(name)!.click())
-  const choose = (name: string) => act(async () => [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].find((o) => o.textContent!.startsWith(name))!.click())
+  /** Focus goes back to the button a moment after its list closes, which would close the next one. */
+  const choose = (name: string) => act(async () => {
+    [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].find((o) => o.textContent!.startsWith(name))!.click()
+    await new Promise((done) => setTimeout(done, 10))
+  })
   const type = (text: string) => act(async () => {
     const area = el.querySelector("textarea")!
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text)
     area.dispatchEvent(new Event("input", { bubbles: true }))
   })
   const enter = () => act(async () => { el.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
-  return { el, run, button, press, choose, type, enter }
+  return { el, run, now, button, press, choose, type, enter }
 }
 
 it("shows the computer a coding task will run on, and runs it on the one he picks", async () => {
@@ -94,4 +103,77 @@ it("is a new press when he picks another computer after one that got no answer",
   const [first, second] = run.mock.calls.map(([command]) => command as { key: string; runner: string })
   expect([first.runner, second.runner]).toEqual(["dev_mac", "rnr_studio"])
   expect(second.key).not.toBe(first.key)
+})
+
+type Sent = { key: string; agent: string; project?: string; issue?: string; runner?: string }
+/** Sends once and gets no answer, so what he typed comes back. */
+async function unanswered(change: Partial<Work> = {}) {
+  const h = await open({ project: "site" }, change)
+  h.run.mockRejectedValueOnce(new Error("No answer"))
+  await h.type("Fix the footer")
+  await h.press("Send")
+  return { ...h, sent: () => h.run.mock.calls.map(([command]) => command as unknown as Sent) }
+}
+
+it("is the same press when he picks the computer that was already chosen", async () => {
+  const { press, choose, sent } = await unanswered()
+  await press("Runs on")
+  await choose("MacBook Pro")
+  await press("Send")
+  const [first, second] = sent()
+  expect(second).toEqual(first)
+})
+
+it("sends it again to the same computer, though another would be the default by then", async () => {
+  const h = await unanswered()
+  await h.now({ projects: source.read().projects.map((p) => (p.id === "site" ? { ...p, folders: [{ runner: "rnr_studio", name: "site" }] } : p)) })
+  expect(h.button("Runs on")!.textContent!.trim()).toBe("MacBook Pro")
+  await h.press("Send")
+  const [first, second] = h.sent()
+  expect(second).toEqual(first)
+})
+
+it("asks him to choose again when the computer it was sent to is gone", async () => {
+  const h = await unanswered()
+  await h.now({ coders: source.read().coders.filter((c) => c.id !== "dev_mac") })
+  expect(h.button("Send")!.disabled).toBe(true)
+  await h.press("Choose a computer")
+  await h.choose("STUDIO-PC")
+  await h.press("Send")
+  expect(h.sent().at(-1)).toMatchObject({ runner: "rnr_studio" })
+})
+
+it("keeps a picked computer for that project alone", async () => {
+  const { button, press, choose } = await open({ project: "site" })
+  await press("Runs on")
+  await choose("STUDIO-PC")
+  expect(button("Runs on")!.textContent!.trim()).toBe("STUDIO-PC")
+  await press("remy-site")
+  await choose("remy")
+  expect(button("Runs on")!.textContent!.trim()).toBe("MacBook Pro")
+})
+
+it("drops an issue when he leaves its project", async () => {
+  const { el, run, button, press, choose, type } = await open()
+  const issue = source.read().issues.find((i) => i.project === "remy" && i.state === "todo")!
+  await type("@" + issue.title.split(" ")[0])
+  await act(async () => [...el.querySelectorAll("[role=option]")].find((o) => o.textContent!.includes(issue.title))!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })))
+  expect(button("Remove " + issue.title)).toBeDefined()
+  await press("remy")
+  await choose("No project")
+  expect(button("Remove " + issue.title)).toBeUndefined()
+  await type("Look at this")
+  await press("Send")
+  expect(run.mock.lastCall![0]).toMatchObject({ project: undefined, issue: undefined, runner: undefined })
+})
+
+it("asks for a repository when the project is only a folder on another computer", async () => {
+  const projects = source.read().projects.map((p) => (p.id === "site" ? { ...p, repo: undefined, repos: [], folders: [{ runner: "dev_mac", name: "site" }] } : p))
+  const { el, button, press, choose, type } = await open({ project: "site" }, { projects })
+  await type("Fix the footer")
+  expect(button("Send")!.disabled).toBe(false)
+  await press("Runs on")
+  await choose("STUDIO-PC")
+  expect(el.textContent).toContain("That computer needs a repository for this project. Add one in Code.")
+  expect(button("Send")!.disabled).toBe(true)
 })

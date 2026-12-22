@@ -13,7 +13,7 @@ export const coreState = Object.fromEntries(Object.entries(states).map(([core, s
 export const corePriority: IssuePriority[] = ["none", "low", "medium", "high", "urgent"]
 export const active = (run: Run) => run.state === "queued" || run.state === "running" || run.state === "needs_you"
 
-export const project = (p: CoreProject): Project => ({ id: p.id, name: p.name, key: p.prefix, repo: p.repos[0]?.repo, repos: p.repos.map(({ repo }) => ({ repo })), path: p.folders[0]?.name, folders: p.folders, branch: p.repos[0]?.default_branch ?? "main" })
+export const project = (p: CoreProject): Project => ({ id: p.id, name: p.name, key: p.prefix, repo: p.repos[0]?.repo, repos: p.repos.map(({ repo, default_branch: branch }) => ({ repo, ...(branch && { branch }) })), path: p.folders[0]?.name, folders: p.folders, branch: p.repos[0]?.default_branch ?? "main" })
 
 /** The start of the id of a computer that signed in for work alone. Every other one is a device of his, or the brain. */
 const ADDED = "rnr_"
@@ -26,10 +26,16 @@ export const coders = (runners: Runner[]): Coder[] => runners.flatMap((r) => (r.
 export const codes = (project?: Project, agent?: Agent) => Boolean(project?.repo || project?.folders?.length) && (agent?.kind === "lead" || agent?.kind === "code")
 /** Said when coding work has no computer to run on. Wherever it shows, Add a device is beside it. */
 export const NO_CODER = "None of your computers is set up for coding yet."
+/** Whether this computer has something to work on in this project: a repository it can copy, or the project's own folder. */
+export const takes = (coder: Coder, project?: Project) => Boolean(project?.repo || project?.folders?.some((f) => f.runner === coder.id))
+/** Said when the project is only a folder on another computer. */
+export const NO_REPO = "That computer needs a repository for this project. Add one in Code."
+/** Why coding work can't start on this computer, if it can't. */
+export const refusal = (coder?: Coder, project?: Project) => (!coder ? NO_CODER : takes(coder, project) ? undefined : NO_REPO)
 /** Where coding work goes until he picks: the bot's own computer, else one that has the project, else one that's online. After the bot's own, this is the order of `device()` in the brain, so Chat picks the same one. */
 export function coderFor(coders: Coder[], project?: Project, agent?: Agent): Coder | undefined {
   const has = (c: Coder) => Number(project?.folders?.some((f) => f.runner === c.id) ?? false)
-  return coders.find((c) => c.id === agent?.runner_id) ?? [...coders].sort((a, b) => has(b) - has(a) || Number(b.online) - Number(a.online))[0]
+  return coders.find((c) => c.id === agent?.runner_id && takes(c, project)) ?? [...coders].sort((a, b) => has(b) - has(a) || Number(b.online) - Number(a.online))[0]
 }
 
 export function agent(a: CoreAgent, from: Lookup): Agent {

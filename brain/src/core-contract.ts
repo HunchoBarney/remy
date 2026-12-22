@@ -104,6 +104,8 @@ export interface Run extends Row {
   state: RunState;
   /** Where it executes; a queued run with none waits for one. */
   runner?: string;
+  /** The repository it was started for, so a change to the project's list while it waits can't send it to another. */
+  repo?: string;
   /** The run that started it, the top of that tree, and how deep it is (0 for one a person started). */
   parent?: string;
   root: string;

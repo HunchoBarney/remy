@@ -4,14 +4,14 @@ import { Button } from "@/components/ui/button"
 import { homeCache } from "@/lib/home-cache"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
-import { coderFor, codes as isCoding, NO_CODER } from "@/work/from-core"
+import { coderFor, codes as isCoding, NO_CODER, refusal } from "@/work/from-core"
 import { closed, type About, type Agent, type Thread, type Work } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { agentChoices, agentOf, Face, IssueGlyph, Pick } from "./bits"
 import { TalkButton } from "./talk"
 
-/** `key` is the press that got no answer, kept until he changes something, so sending it again can't do it twice. */
-type Kept = { text: string; agent?: string; project?: string | null; issue?: string; runner?: string; key?: string }
+/** `runner` is the computer he picked, for that project and bot alone. `key` is the press that got no answer, kept until he changes something, so sending it again can't do it twice. */
+type Kept = { text: string; agent?: string; project?: string | null; issue?: string; runner?: { id: string; project?: string; agent?: string }; key?: string }
 /** Unsent words by where they were typed, so moving around never loses them. Another home starts with none. */
 const drafts = homeCache(() => new Map<string, Kept>())
 
@@ -54,12 +54,20 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
   const agent = agentOf(work, draft.agent ?? given) ?? taker(work, project?.id)
   const issue = work.issues.find((i) => i.id === draft.issue)
   const codes = !thread && !about && isCoding(project, agent)
-  const coder = codes ? work.coders.find((c) => c.id === draft.runner) ?? coderFor(work.coders, project, agent) : undefined
+  const on = (id: string) => ({ id, project: project?.id, agent: agent?.id })
+  const picked = codes && draft.runner?.project === project?.id && draft.runner?.agent === agent?.id ? draft.runner : undefined
+  // One he picked that is gone since is his to replace.
+  const coder = picked ? work.coders.find((c) => c.id === picked.id) : codes ? coderFor(work.coders, project, agent) : undefined
+  const cannot = !codes || (!coder && work.coders.length > 0) ? undefined : refusal(coder, project)
   const edit = (patch: Partial<Kept>) => setDraft((d) => ({ ...d, key: undefined, ...patch }))
+  /** Picking what is already there leaves the press as it was. */
+  const pick = (patch: Partial<Kept>, same: boolean) => (same ? setDraft((d) => ({ ...d, ...patch })) : edit(patch))
+  /** An issue brings its own project, so it doesn't stay in another. */
+  const into = (id: string | null): Partial<Kept> => ({ project: id, ...(issue?.project && issue.project !== id && { issue: undefined }) })
 
   const matches = mention && !thread ? [
     ...work.agents.map((a) => ({ key: "a" + a.id, label: a.name, hint: a.role, icon: <Face agent={a} size={18} />, pick: { agent: a.id } as Partial<Kept> })),
-    ...work.projects.map((p) => ({ key: "p" + p.id, label: p.name, hint: p.repo, icon: <Folder className="size-4" />, pick: { project: p.id } as Partial<Kept> })),
+    ...work.projects.map((p) => ({ key: "p" + p.id, label: p.name, hint: p.repo, icon: <Folder className="size-4" />, pick: into(p.id) })),
     ...work.issues.filter((i) => !closed(i)).map((i) => ({ key: "i" + i.id, label: i.title, hint: i.key, icon: <IssueGlyph state={i.state} />, pick: { issue: i.id, ...(i.project && { project: i.project }) } as Partial<Kept> })),
   ].filter((m) => (m.label + " " + m.hint).toLowerCase().includes(mention.query.toLowerCase())).slice(0, 7) : []
   const choose = (pick: Partial<Kept>) => {
@@ -71,9 +79,10 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
 
   const send = async () => {
     const words = text.trim()
-    if (!words || sending || !agent && !thread || codes && !coder) return
+    if (!words || sending || !agent && !thread || codes && !coder || cannot) return
     const key = draft.key ?? crypto.randomUUID()
-    const before = { ...draft, key }
+    // Sending it again sends the same thing, whatever the defaults are by then.
+    const before: Kept = { ...draft, key, ...(!thread && { agent: agent!.id, project: project?.id ?? null, runner: coder && on(coder.id) }) }
     setSending(true)
     setDraft({ text: "" })
     const answer = await run(thread ? { type: "thread.say", thread, text: words, key } : { type: "thread.start", text: words, agent: agent!.id, project: project?.id, issue: issue?.id, runner: coder?.id, about, key })
@@ -123,32 +132,32 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
           <TalkButton />
           {running && !text.trim() && onStop
             ? <Button size="icon-sm" aria-label="Stop" title="Stop (⌘.)" onClick={onStop} className="rounded-full"><Square className="size-3! fill-current" /></Button>
-            : <Button size="icon-sm" aria-label="Send" disabled={!text.trim() || sending || work.offline || Boolean(codes && !coder)} onClick={send} className="rounded-full"><ArrowUp /></Button>}
+            : <Button size="icon-sm" aria-label="Send" disabled={!text.trim() || sending || work.offline || Boolean(codes && !coder || cannot)} onClick={send} className="rounded-full"><ArrowUp /></Button>}
         </div>
         {!thread && !about && (
           <div className={cn("flex flex-wrap items-center gap-1 px-2 pb-2", quiet && !text && draft.project === undefined && !draft.agent && "hidden group-focus-within/ask:flex")}>
             {!given && (
-              <Pick label="Who takes it" value={agent?.id} choices={agentChoices(work)} onPick={(id) => edit({ agent: id })}>
+              <Pick label="Who takes it" value={agent?.id} choices={agentChoices(work)} onPick={(id) => pick({ agent: id }, id === agent?.id)}>
                 <Button variant="ghost" size="xs" className="rounded-full pl-1 font-normal"><Face agent={agent} size={16} /> {agent?.name}</Button>
               </Pick>
             )}
-            <Pick label="Project" value={project?.id ?? ""} onPick={(id) => edit({ project: id || null })} choices={[{ value: "", label: "No project" }, ...work.projects.map((p) => ({ value: p.id, label: p.name, icon: <Folder className="size-3.5" />, hint: p.repo?.split("/")[0] }))]}>
+            <Pick label="Project" value={project?.id ?? ""} onPick={(id) => pick(into(id || null), id === (project?.id ?? ""))} choices={[{ value: "", label: "No project" }, ...work.projects.map((p) => ({ value: p.id, label: p.name, icon: <Folder className="size-3.5" />, hint: p.repo?.split("/")[0] }))]}>
               <Button variant="ghost" size="xs" className={cn("rounded-full font-normal", !project && "text-muted-foreground")}><Folder /> {project?.name ?? "Project"}</Button>
             </Pick>
-            {coder && (
-              <Pick label="Computer" value={coder.id} onPick={(id) => edit({ runner: id })} choices={work.coders.map((c) => ({ value: c.id, label: c.name, icon: c.kind === "cloud" ? <Cloud className="size-3.5" /> : <Monitor className="size-3.5" />, hint: c.online ? undefined : "Offline" }))}>
-                <Button variant="ghost" size="xs" className="max-w-60 rounded-full font-normal" aria-label={"Runs on " + coder.name + (coder.online ? "" : ", offline")}>
-                  {coder.kind === "cloud" ? <Cloud /> : <Monitor />} <span className="truncate">{coder.name}</span>{!coder.online && <span className="text-muted-foreground">Offline</span>}
+            {codes && work.coders.length > 0 && (
+              <Pick label="Computer" value={coder?.id} onPick={(id) => pick({ runner: on(id) }, id === coder?.id)} choices={work.coders.map((c) => ({ value: c.id, label: c.name, icon: c.kind === "cloud" ? <Cloud className="size-3.5" /> : <Monitor className="size-3.5" />, hint: c.online ? undefined : "Offline" }))}>
+                <Button variant="ghost" size="xs" className="max-w-60 rounded-full font-normal" aria-label={coder && "Runs on " + coder.name + (coder.online ? "" : ", offline")}>
+                  {coder?.kind === "cloud" ? <Cloud /> : <Monitor />} <span className="truncate">{coder?.name ?? "Choose a computer"}</span>{coder && !coder.online && <span className="text-muted-foreground">Offline</span>}
                 </Button>
               </Pick>
             )}
-            {codes && !coder && !work.loading && (
+            {cannot && !work.loading && (
               <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground">
-                {NO_CODER}
-                {onAddDevice && <Button variant="outline" size="xs" className="rounded-full font-normal text-foreground" onClick={onAddDevice}>Add a device</Button>}
+                {cannot}
+                {cannot === NO_CODER && onAddDevice && <Button variant="outline" size="xs" className="rounded-full font-normal text-foreground" onClick={onAddDevice}>Add a device</Button>}
               </span>
             )}
-            {project && (!codes || coder) && <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground"><GitBranch className="size-3" /> New branch from {project.branch}</span>}
+            {project && (!codes || coder) && !cannot && <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground"><GitBranch className="size-3" /> New branch from {project.branch}</span>}
             {issue && <Button variant="ghost" size="xs" className="max-w-52 rounded-full font-normal" onClick={() => edit({ issue: undefined })} aria-label={"Remove " + issue.title}><CircleDot /> <span className="truncate">{issue.key || issue.title}</span> <X /></Button>}
             {guess && !project && (
               <Button variant="ghost" size="xs" onClick={() => { edit({ project: guess.id }); area.current?.focus() }} className="rounded-full border border-dashed border-foreground/25 font-normal text-muted-foreground">
