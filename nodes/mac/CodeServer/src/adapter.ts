@@ -30,7 +30,7 @@ import {
   type TurnMode,
 } from "./protocol.ts";
 import { T3Client } from "./t3client.ts";
-import { authFrom, isUnknownThread, turnDiffText } from "./t3results.ts";
+import { authFrom, unchecked, isUnknownThread, turnDiffText } from "./t3results.ts";
 import { T3Server } from "./t3server.ts";
 import { WorkingThreads } from "./workingThreads.ts";
 import { Turn, isTerminalRun } from "./turns.ts";
@@ -44,6 +44,8 @@ const THREAD_WATCH_RETRY_MS = 1_000;
 const CHECKPOINT_WAIT_MS = 10_000;
 const SIGN_IN_URL_WAIT_MS = 30_000;
 const SIGN_IN_HOLD_MS = 10 * 60_000;
+/** How long T3 may take to look at Codex for the first time. */
+const AUTH_LOOK_MS = 20_000;
 const SIGN_IN_IN_PROGRESS: ReadonlySet<string> = new Set(["starting", "waiting", "verifying"]);
 const KEPT_FINISHED_TURNS = 256;
 const STOP_REASON = "Stopped in Remy";
@@ -456,13 +458,13 @@ export class Adapter {
   // ---- auth
 
   private async readAuth(fresh = false): Promise<AuthState> {
-    const providers = await this.call(
-      async (client) =>
-        fresh
-          ? (await client.call(client.rpc["server.refreshProviders"]({ instanceId: CODEX }))).providers
-          : (await client.call(client.rpc["server.getConfig"]({}))).providers,
-      "Could not read the sign-in state.",
-    );
+    const providers = await this.call(async (client) => {
+      const known = async () => (await client.call(client.rpc["server.getConfig"]({}))).providers;
+      let read = fresh ? (await client.call(client.rpc["server.refreshProviders"]({ instanceId: CODEX }))).providers : await known();
+      // T3 starts Codex's side anew after a sign-out, and answers before it has looked at it.
+      for (const end = Date.now() + AUTH_LOOK_MS; unchecked(read) && Date.now() < end; read = await known()) await new Promise((resolve) => setTimeout(resolve, 100));
+      return read;
+    }, "Could not read the sign-in state.");
     return authFrom(providers);
   }
 

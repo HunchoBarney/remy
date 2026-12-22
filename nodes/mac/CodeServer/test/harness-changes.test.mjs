@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -457,4 +457,23 @@ test("one token request serves everyone waiting, and silence ends it", async () 
   const again = tokens.get(remote);
   tokens.give({ host: "github.com", repository: "a/b", token: "new\nline" });
   await assert.rejects(again, { code: "authRequired" });
+});
+
+test("a task never works in another folder that took its folder's place", async () => {
+  const run = await setUp();
+  const his = fingerprint(run.folder);
+  renameSync(run.path, `${run.path}-moved`);
+  for (const put of [() => symlinkSync(run.folder, run.path), () => symlinkSync(`${run.path}-moved`, run.path), () => git(run.root, "clone", "-q", run.folder, run.path)]) {
+    put();
+    write(run.folder, { "his.txt": "his\n" });
+    for (const method of ["changes.status", "changes.commit"]) assert.equal((await run.refuses(method, { message: "x" })).reason, "workspaceMissing");
+    assert.throws(() => run.harness.folder(run.harness.task("task")), { code: "stale" });
+    assert.equal((await run.call("workspace.remove", { discard: true })).removed, false);
+    assert.equal((await run.refuses("workspace.restore")).reason, "folderInTheWay");
+    rmSync(join(run.folder, "his.txt"));
+    rmSync(run.path, { recursive: true, force: true });
+  }
+  assert.deepEqual(fingerprint(run.folder), his);
+  renameSync(`${run.path}-moved`, run.path);
+  assert.equal((await run.call("changes.status")).uncommitted, 0);
 });

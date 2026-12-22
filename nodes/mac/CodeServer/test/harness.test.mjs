@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -97,7 +97,7 @@ test("a message taken back while its turn is being readied never runs, and the n
       diagnostics: { log: () => {}, redact: () => {} }, write: () => {}, exit: () => {},
     });
     const path = join(root, "task");
-    mkdirSync(join(path, ".git"), { recursive: true });
+    adapter.harness.folder = () => path;
     const queue = ["first", "second"].map((turnId) => ({ turnId, text: turnId }));
     adapter.harness.state.saveTask({ threadId: "task", projectId: "p", root, commonDir: root, path, branch: "b", base: "main", baseCommit: "0", title: "t", createdAt: "0", updatedAt: "0", turnId: "done", firstTurnId: "done", mode: "readOnly", model: "m", launched: true, outcome: "completed", queue });
     const lookups = [];

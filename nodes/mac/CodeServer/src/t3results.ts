@@ -20,6 +20,10 @@ export const authFrom = (providers: ServerConfig["providers"]): AuthState => {
   }
 };
 
+/** T3 hasn't looked at Codex yet. A Codex it looked for and couldn't start is an error instead. */
+export const unchecked = (providers: ServerConfig["providers"]): boolean =>
+  providers.some(({ instanceId, enabled, installed, status, auth }) => instanceId === "codex" && enabled && !installed && status === "warning" && auth.status === "unknown");
+
 /** Paths in one file header of a Git patch, rewritten under `prefix` (`a/x` becomes `a/<prefix>x`). */
 const prefixHeader = (line: string, prefix: string): string => {
   if (line.startsWith("diff --git ")) {
