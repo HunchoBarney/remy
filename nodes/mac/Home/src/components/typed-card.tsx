@@ -14,7 +14,7 @@ import { useClient, useRemyState } from "@/state"
 import { appName } from "./evidence"
 import { PressRow, RowActions } from "./press-row"
 
-const TYPES: Record<CardType, { label: string; Icon: typeof Plane }> = {
+export const TYPES: Record<CardType, { label: string; Icon: typeof Plane }> = {
   trip: { label: "Trip", Icon: Plane }, flight: { label: "Flight", Icon: Plane }, car: { label: "Rental car", Icon: Car },
   hotel: { label: "Hotel", Icon: BedDouble }, event: { label: "Tickets", Icon: Ticket }, appointment: { label: "Appointment", Icon: CalendarClock },
   bill: { label: "Bill", Icon: Receipt }, renewal: { label: "Renewal", Icon: RefreshCw },
