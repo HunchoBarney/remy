@@ -446,6 +446,7 @@ test("new mail that couldn't be read at first shows at the next look, in every w
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
   const { say, settle, feeds, calls, inside } = await digest(t, accounts);
+  inside.feed.wait = 10_000;
   const other: any[] = [];
   let link: unknown = { home: "owner", node: "other", conn: "other", kind: "mac", mailActions: true, fed: { at: Date.now(), contacts: false, mail: true } };
   inside.ctx.getWebSockets().push({ readyState: 1, serializeAttachment: (value: unknown) => { link = value; }, deserializeAttachment: () => link, send: (message: string) => { other.push(JSON.parse(message)); }, close() {} });
@@ -455,19 +456,17 @@ test("new mail that couldn't be read at first shows at the next look, in every w
   await look();
   assert.deepEqual([feeds().at(-1), other.at(-1)].map(titles), [["Contract question"], ["Contract question"]]);
   delete accounts[0].reads;
-  accounts[0].delay = 2 * WAIT;
   await look();
   for (const feed of [feeds().at(-1), other.at(-1)]) {
     assert.deepEqual(titles(feed), ["Contract question", "Quick question"]);
     assert.deepEqual(feed.mail.map((row: any) => row.title), ["Quick question", "Contract question"]);
   }
-  delete accounts[0].delay;
   const before = calls.length;
   await look();
   assert.equal(calls.length - before, 1, "once read, a look is one list of ids again");
 });
 
-test("mail whose reads failed still shows once Gmail works again, even when the window asked for its apps meanwhile", async (t) => {
+for (const recovers of [true, false]) test(`mail whose reads failed still shows once Gmail works again, when the window asked for its apps during a retry that ${recovers ? "worked" : "failed"}`, async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
   const { say, settle, feeds } = await digest(t, accounts);
@@ -476,6 +475,7 @@ test("mail whose reads failed still shows once Gmail works again, even when the 
   accounts[0].reads = false;
   await look();
   accounts[0].delay = 2 * WAIT;
+  if (recovers) delete accounts[0].reads;
   await look(async () => { await new Promise((resolve) => setTimeout(resolve, 3 * WAIT)); await say({ type: "apps.list", id: "apps" }); });
   delete accounts[0].delay;
   delete accounts[0].reads;

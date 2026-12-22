@@ -42,8 +42,13 @@ export class MailNews {
     return row && { at: Number(row.at), ids: String(row.value) };
   }
 
-  /** Looks at each mailbox not looked at just now, telling `moved` about the ones that changed or whose last read `failed`; returns when any of them last did. */
-  async look(sources: readonly MailSource[], moved: (source: MailSource) => Promise<unknown>, failed: (source: MailSource) => boolean): Promise<number> {
+  /** Counts a mailbox as changed at the next look, because reading what the last one found failed. */
+  forget(source: MailSource): void {
+    this.sql.exec("DELETE FROM feed_cache WHERE key = ?", cacheKey(source));
+  }
+
+  /** Looks at each mailbox not looked at just now, telling `moved` about the ones that changed; returns when any of them last did. */
+  async look(sources: readonly MailSource[], moved: (source: MailSource) => Promise<unknown>): Promise<number> {
     const wanted = sources.filter((source) => source.allowed?.() !== false);
     await Promise.all(wanted.map((source) => {
       const key = cacheKey(source);
@@ -54,7 +59,7 @@ export class MailNews {
         this.looked.set(key, this.now());
         const newest = JSON.stringify(found);
         const last = this.saved(key);
-        if ((last?.ids === newest && !failed(source)) || source.allowed?.() === false) return;
+        if (last?.ids === newest || source.allowed?.() === false) return;
         await moved(source);
         if (source.allowed?.() === false) return;
         this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, this.now(), newest);
