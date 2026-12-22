@@ -3,6 +3,7 @@ import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import { memorySql } from "./sqlite.ts";
 import { CONTESTED_YES, MAC_UNCONFIRMED, screenWrite } from "../src/done.ts";
+import { TAP_TO_APPROVE } from "../src/app-voice.ts";
 import { runLabel } from "../src/runs.ts";
 
 const WORKERS = "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }";
@@ -300,7 +301,7 @@ test("app voice: when a spoken request replaces a card, a typed yes approves nei
     await speak("first");
     await frame({ type: "request", id: "yes", via: "typed", text: "yes" });
     await settle(() => replies(sent).some((item) => item.id === "yes"));
-    assert.equal(replies(sent).find((item) => item.id === "yes").text, CONTESTED_YES);
+    assert.equal(replies(sent).find((item) => item.id === "yes").text, TAP_TO_APPROVE);
     assert.deepEqual(writes, []);
     const card = await speak("second");
     await frame({ type: "confirm.answer", id: card, yes: true, final: true, source: "tap" });
@@ -347,6 +348,47 @@ for (const [first, turns] of [
       assert.equal((home as any).pendingConfirm.id, card);
       await ask("typed", "Yes", { card });
       assert.deepEqual(writes.map((call) => call.arguments.recipient_email), ["bea@example.test"]);
+    } finally { await done(); }
+  });
+}
+
+for (const [first, between] of [["was replaced", "replaced"], ["expired", "expired"], ["was sent", "yes"], ["was long ago", "old"], ["never was", undefined]] as const) {
+  const sends = between === "old" || !between;
+  test(`0.2.0, which names no card: a typed yes ${sends ? "sends" : "sends nothing, and asks for a tap,"} when an earlier question ${first}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 22) });
+    const to = (name: string) => ({ tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: `${name}@example.test`, subject: "Hi", body: "Hi" } });
+    const { ctx, home, ws, sent, settle, done } = scriptedMac((body, n) => {
+      const last = JSON.stringify(body.input.at(-1));
+      return /Email ada/.test(last) ? toolCall(n, "apps", { action: "run", ...to("ada") })
+        : /Email bea/.test(last) ? toolCall(n, "apps", { action: "run", ...to("bea") }) : /"yes"/.test(last) ? toolCall(n, "confirm_pending", {}) : modelSays("Done.");
+    });
+    ctx.getWebSockets = () => [ws];
+    Object.assign(ws, { readyState: 1 });
+    const writes: string[] = [];
+    let asked = 0;
+    const ask = async (text: string) => {
+      const id = `ask-${++asked}`;
+      await home.webSocketMessage(ws as never, JSON.stringify({ type: "request", id, via: "typed", receipt: true, text }));
+      await settle(() => replies(sent).some((item) => item.id === id));
+      return replies(sent).find((item) => item.id === id).text;
+    };
+    try {
+      Object.assign(home, { apps: async () => ({ appOf: async () => ({ name: "Gmail", slug: "gmail" }), activeAccounts: async () => [],
+        run: async (call: any) => { writes.push(call.arguments.recipient_email); return { ok: true, text: "Sent." }; } }) });
+      await home.webSocketMessage(ws as never, JSON.stringify(appHello));
+      if (between) await ask("Email ada");
+      if (between === "yes") await ask("yes");
+      if (between === "expired") t.mock.timers.tick(5.5 * 60_000);
+      if (between === "old") t.mock.timers.tick(11 * 60_000);
+      writes.length = 0;
+      await ask("Email bea");
+      const said = await ask("yes");
+      if (sends) return assert.deepEqual(writes, ["bea@example.test"]);
+      assert.equal(said, TAP_TO_APPROVE);
+      assert.deepEqual(writes, []);
+      await home.webSocketMessage(ws as never, JSON.stringify({ type: "confirm.answer", id: (home as any).pendingConfirm.id, yes: true, source: "tap" }));
+      await settle(() => writes.length > 0);
+      assert.deepEqual(writes, ["bea@example.test"]);
     } finally { await done(); }
   });
 }

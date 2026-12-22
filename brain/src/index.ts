@@ -215,7 +215,7 @@ type RequestContext = {
   botLive?: () => boolean;
   clarificationScope: ClarificationScope | null; prompt?: ClarificationPrompt; confirmation?: string;
   voiceConfirmation?: string | null;
-  /** The card he was looking at as he typed, by id (`request.card`); null when there wasn't exactly one, undefined from a Mac that doesn't say. */
+  /** The card he was looking at as he typed, by id (`request.card`); null when there wasn't exactly one. */
   card?: string | null;
   withdrawal?: {
     send?: SendApproval; remotes?: RemoteHold[]; jobs: Run[]; targets: SendApproval[];
@@ -531,6 +531,9 @@ function retireBusyProposal(job?: Run) {
 
 /** Where an action the home runs itself reports: whose apps it uses, the run card's step, its receipt, and the run's stop. */
 interface Local { home?: string; /** The request's own apps, so its calls are noted as its steps. */ apps?: ComposioApps; status?: (step: string) => void; receipt?: (item: ActivityItem) => void; signal?: AbortSignal; canDispatch?: () => boolean; approval?: SendApproval; /** Updates a receipt the window already shows, such as one now undone. */ updated?: (item: ActivityItem) => void; /** Where he said yes. */ window?: WebSocket }
+
+/** The last question on one device: when it went up, and when the one before it did. */
+interface Question { id: string; at: number; before?: number }
 
 /** What a yes to forgetting covers. */
 const forgetTarget = ({ arguments: { all, ids, about } }: AppAction): ForgetTarget | "all" => all === true ? "all"
@@ -3498,7 +3501,8 @@ export class Home extends DurableObject<Env> {
         const start = pipelined && attachment.conn ? this.receiptsHandled(attachment.conn) : Promise.resolve();
         ingress.started = true;
         if (message.card !== undefined) ingress.card = typeof message.card === "string" ? message.card : null;
-        this.ctx.waitUntil(start.then(() => this.answer(ws, id, message.text, apps, message.via, message.looking_at, aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true, undefined, undefined, undefined, desktopOpen, ingress, chosenPrompt)).then((outcome) => {
+        const unnamed = attachment.appOnly === true && message.via === "typed" && message.card === undefined;
+        this.ctx.waitUntil((unnamed ? start.then(async () => { ingress.card = await this.loneQuestion(attachment.node); }) : start).then(() => this.answer(ws, id, message.text, apps, message.via, message.looking_at, aside, trustedSpeech(message), devicePlace, undefined, work, message.final === true, undefined, undefined, undefined, desktopOpen, ingress, chosenPrompt)).then((outcome) => {
           if (!answering || !outcome || outcome.state === "error" || outcome.deleted) return;
           const before = JSON.stringify(this.quick.items());
           this.quick.record(message.text, outcome.state === "confirm");
@@ -5363,6 +5367,29 @@ export class Home extends DurableObject<Env> {
   }
 
   /** Asks the person before a delete, with the same confirm a run that stops for consent sends. */
+  /** Saving which question went up last, one after another. */
+  private noting: Promise<unknown> = Promise.resolve();
+
+  /** Remembers when this question went up and when the one before it did, for a Mac whose typed yes names no card. */
+  private noteQuestion(): void {
+    const key = `question:${this.pendingNode}`;
+    const { id, at } = this.pendingConfirm!;
+    this.noting = this.noting.then(async () => {
+      const last = await this.ctx.storage.get<Question>(key);
+      await this.ctx.storage.put(key, { id, at, ...(last && last.id !== id ? { before: last.at } : {}) } satisfies Question);
+    }).catch((error) => console.warn(JSON.stringify({ event: "question_not_noted", error_class: errorClass(error, "failed") })));
+    this.ctx.waitUntil(this.noting);
+  }
+
+  /** The waiting card, when no other was up in the last few minutes: his yes could mean that one. Null otherwise. */
+  private async loneQuestion(node: string | undefined): Promise<string | null> {
+    await this.noting;
+    const last = await this.ctx.storage.get<Question>(`question:${node}`);
+    const card = this.pendingConfirm;
+    if (!card || this.pendingContested || (last && last.id !== card.id)) return null;
+    return last?.before !== undefined && last.at - last.before <= 2 * CONFIRM_TTL_MS ? null : card.id;
+  }
+
   private ask(ws: WebSocket, ask: Ask): void {
     const contested = this.waiting(ws);
     this.clearConfirm();
@@ -5373,6 +5400,7 @@ export class Home extends DurableObject<Env> {
     this.pendingAction = ask.action;
     this.receipts.set(ask.action, ask.receipt);
     this.pendingConfirm = { id: crypto.randomUUID(), at: Date.now() };
+    this.noteQuestion();
     this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, app: ask.app, kind: ask.kind ?? "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS };
     ws.send(JSON.stringify(this.pendingConfirm.sent));
   }
@@ -8138,6 +8166,7 @@ export class Home extends DurableObject<Env> {
       this.pendingAction = turn.consentAction;
       const runTag = this.pendingRun = { ...tag, id, budget: progress };
       this.pendingConfirm = confirm;
+      this.noteQuestion();
       const tool = this.pendingAction?.tool ?? "";
       const nodeTool = tool === REMY_MAC ? String(this.pendingAction?.arguments.tool ?? "").toUpperCase() : tool;
       if (!confirm.cloud && attachment.registered === "ios") this.ctx.waitUntil(this.notify({ ...attachment, node: this.pendingNode }, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
