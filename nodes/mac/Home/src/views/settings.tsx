@@ -271,7 +271,7 @@ function Permissions() {
 
 function Apps({ personal }: { personal?: PersonalApp }) {
   const client = useClient()
-  const { apps, mutes, connection } = useRemyState()
+  const { apps, mutes, taught, connection } = useRemyState()
   const [adding, setAdding] = useState(false)
   return (
     <>
@@ -289,6 +289,16 @@ function Apps({ personal }: { personal?: PersonalApp }) {
             <Row key={m.app + m.id} label={m.name} hint={m.id}>
               <span className="-order-1"><AppLogo src={apps.find((a) => a.slug === m.app)?.logo ?? "https://logos.composio.dev/api/" + m.app} name={m.app} className="size-6" /></span>
               <Button size="xs" variant="ghost" className="shrink-0 rounded-full px-2.5 text-muted-foreground" onClick={() => client.send({ type: "feed.unmute", app: m.app, sender: m.id }, "settings")}>Unmute</Button>
+            </Row>
+          ))}
+        </Group>
+      )}
+      {taught.length > 0 && (
+        <Group title="What you taught Remy about mail">
+          {taught.map((t) => (
+            <Row key={t.app + t.id} label={t.name} hint={t.needs ? "New mail goes to Needs you" : "Stays out of Needs you unless it asks you something"}>
+              <span className="-order-1"><AppLogo src={apps.find((a) => a.slug === t.app)?.logo ?? "https://logos.composio.dev/api/" + t.app} name={t.app} className="size-6" /></span>
+              <Button size="xs" variant="ghost" className="shrink-0 rounded-full px-2.5 text-muted-foreground" onClick={() => client.send({ type: "feed.unmute", app: t.app, sender: t.id, taught: true }, "settings")}>Forget</Button>
             </Row>
           ))}
         </Group>

@@ -1093,6 +1093,10 @@ export class Feed {
     return this.sql.exec("SELECT 1 FROM feed_hidden WHERE id = ? AND until > ?", id, this.now()).toArray().length > 0;
   }
 
+  unhide(id: string): void {
+    this.sql.exec("DELETE FROM feed_hidden WHERE id = ?", id);
+  }
+
   /** Hides `id` until `until`, or for good. */
   hide(id: string, until = Number.MAX_SAFE_INTEGER): void {
     this.sql.exec("DELETE FROM feed_hidden WHERE until <= ?", this.now());

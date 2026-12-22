@@ -415,6 +415,36 @@ test("disconnecting Gmail altogether leaves nothing Remy worked out from its mai
   assert.doesNotMatch(stored(inside), /AS 1121|Wants your start date/);
 });
 
+test("he can say what needs him from any row: it moves at once, holds through the next read, and is undone the same way", async (t) => {
+  const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask(), newsletter(1, HOUR), newsletter(2, 2 * HOUR), { ...newsletter(3, 3 * HOUR), labels: ["INBOX", "UNREAD", "CATEGORY_PROMOTIONS"] }] }];
+  const { say, settle, sent, feeds, mail: rows } = await digest(t, accounts);
+  const needs = () => feeds().at(-1).items.map((item: any) => item.title);
+  const idOf = (title: string) => rows().find((row) => row.title.startsWith(title)).id;
+  const teach = async (title: string, value: boolean | null) => { await say({ type: "feed.act", id: "teach", item: idOf(title), action: "teach", needs: value }); await settle(); return feeds().at(-1); };
+  assert.deepEqual(needs(), ["Contract question"]);
+  await teach("Contract question", false);
+  assert.deepEqual(needs(), []);
+  await say({ type: "feed.get", id: "again", mail: true });
+  await settle();
+  assert.deepEqual([needs(), rows().find((row) => row.title === "Contract question").matters], [[], false]);
+  await teach("Contract question", null);
+  assert.deepEqual(needs(), ["Contract question"]);
+  await teach("Issue #1", true);
+  assert.deepEqual(needs().sort(), ["Contract question", "Issue #1: top stories"]);
+  assert.equal(feeds().at(-1).items.find((item: any) => item.title.startsWith("Issue")).why, "You said this needs you");
+  const taught = await teach("Issue #2", true);
+  assert.deepEqual([taught.taught?.name, taught.taught?.needs, needs().length], ["Morning Brew", true, 4]);
+  await say({ type: "feed.act", id: "done", item: idOf("Issue #1"), action: "done" });
+  await settle();
+  assert.ok(!needs().includes("Issue #1: top stories"), "done stays done");
+  await say({ type: "feed.mutes", id: "mutes" });
+  const list = sent.findLast(({ type }) => type === "feed.mutes");
+  assert.deepEqual(list.taught.map(({ name }: any) => name), ["Morning Brew"]);
+  await say({ type: "feed.unmute", id: "forget", app: "gmail", sender: list.taught[0].id, taught: true });
+  await settle();
+  assert.deepEqual(needs(), ["Contract question"]);
+});
+
 const looks = (calls: { tool: string; arguments: any }[]) => calls.filter(({ arguments: args }) => args.ids_only === true).length;
 const titles = (feed: any) => feed.items.map((item: any) => item.title).sort();
 

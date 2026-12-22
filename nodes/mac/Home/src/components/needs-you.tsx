@@ -27,6 +27,7 @@ import { openDetail } from "@/lib/detail"
 import { logoOf, PersonAvatar } from "./person"
 import { appName } from "./evidence"
 import { AddToDo, asksForAToDo } from "./add-todo"
+import { TeachMail, teachable } from "./teach-mail"
 import { homeCache } from "@/lib/home-cache"
 
 const verb: Record<FeedItem["kind"], string> = { reply: "Waiting on your reply", mention: "Mentioned you", review: "Review requested", assigned: "Assigned to you", due: "Due", invite: "Invite", waiting: "No reply yet", promised: "You said you would" }
@@ -75,8 +76,9 @@ function Line({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
         <span className="truncate text-muted-foreground">{item.title}</span>
       </p>
       <span className={cn("shrink-0 text-small tabular", urgent(item) || item.kind === "waiting" ? "text-coral" : "text-faint")}>{when(item)}</span>
-      {(main || asksForAToDo(item)) && (
+      {(main || asksForAToDo(item) || teachable(item)) && (
         <RowActions className="-my-1 w-0 overflow-hidden opacity-0 transition-opacity duration-150 group-hover:w-auto group-hover:opacity-100 group-focus-within:w-auto group-focus-within:opacity-100">
+          <TeachMail item={item} needs={false} />
           {asksForAToDo(item) && <AddToDo item={item} look="icon" />}
           {main && <Button data-live={main.action !== "rsvp" || undefined} size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>}
         </RowActions>
@@ -129,8 +131,9 @@ export function FeedRow({ item, app, stream }: { item: FeedItem; app?: Connected
           !said && (item.ask ?? item.snippet) && <p className="truncate text-small text-muted-foreground">{item.ask ?? item.snippet}</p>}
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
       </div>
-      {(main || asksForAToDo(item)) && (
+      {(main || asksForAToDo(item) || teachable(item)) && (
         <RowActions className="pt-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+          <TeachMail item={item} needs={false} />
           {asksForAToDo(item) && <AddToDo item={item} look="icon" />}
           {main && (
             <Button
