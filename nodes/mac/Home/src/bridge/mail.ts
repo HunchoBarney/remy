@@ -179,7 +179,9 @@ export class MailDesk {
   private heard = false
   private sends = new Set<string>()
   private local = new Map<string, MailOut>()
-  private saves = new Map<string, { next?: MailCompose; running: Promise<string | undefined> }>()
+  /** The last count, the same list until a count in it changes. */
+  private sorted?: { revision: number; parts: { id: Sorted; count: number }[] }
+  private saves = new Map<string, { account: string; next?: MailCompose; running: Promise<string | undefined> }>()
   /** Where he had scrolled each list to, by its key. */
   readonly scroll = new Map<string, number>()
   /** Senders whose pictures he asked for, until Home closes. */
@@ -686,8 +688,14 @@ export class MailDesk {
 
   /** How much of the inbox each part of Remy's sorting holds. */
   sorting() {
-    const rows = this.inbox(), waiting = this.waiting()
-    return (Object.keys(kinds) as Sorted[]).map((id) => ({ id, count: (id === "reply" ? waiting : rows).filter(kinds[id]).length })).filter((entry) => entry.count)
+    const { revision } = this.state
+    if (this.sorted?.revision !== revision) {
+      const rows = this.inbox(), waiting = this.waiting()
+      const parts = (Object.keys(kinds) as Sorted[]).map((id) => ({ id, count: (id === "reply" ? waiting : rows).filter(kinds[id]).length })).filter((entry) => entry.count)
+      const was = this.sorted?.parts
+      this.sorted = { revision, parts: was && JSON.stringify(was) === JSON.stringify(parts) ? was : parts }
+    }
+    return this.sorted.parts
   }
 
   /** The drafts waiting in Gmail, as far as they've been read; `more` when there are others. */
@@ -1252,7 +1260,7 @@ export class MailDesk {
       held.next = compose
       return held.running
     }
-    const entry: { next?: MailCompose; running: Promise<string | undefined> } = { running: Promise.resolve(undefined) }
+    const entry: { account: string; next?: MailCompose; running: Promise<string | undefined> } = { account: compose.account, running: Promise.resolve(undefined) }
     const run = async () => {
       let draft = compose.draft
       let next: MailCompose | undefined = compose
@@ -1264,9 +1272,15 @@ export class MailDesk {
           const answer: Answer<"mail.draft"> = await this.ask({ type: "mail.draft.save", compose: { ...next, draft: old ? undefined : draft } }, "mail.draft")
           draft = answer.draft || (old ? undefined : draft)
           if (old) void this.discardDraft(next.account, old)
-          if (draft) this.draftFiles.set(draft, next.files ?? [])
-          this.composer(compose.key, { draft, saved: "saved" })
+          if (next.account !== entry.account) {
+            if (draft) void this.discardDraft(next.account, draft)
+            draft = undefined
+          } else {
+            if (draft) this.draftFiles.set(draft, next.files ?? [])
+            this.composer(compose.key, { draft, saved: "saved" })
+          }
         } catch (error) {
+          if (draft && next.account !== entry.account) void this.discardDraft(next.account, draft)
           this.saves.delete(compose.key)
           this.composer(compose.key, { saved: "failed" })
           throw error
@@ -1280,6 +1294,16 @@ export class MailDesk {
     this.saves.set(compose.key, entry)
     entry.running = run().catch(() => undefined)
     return entry.running
+  }
+
+  /** Writes it from another mailbox. The draft in the old one goes, also one still being saved there. */
+  from(key: string, account: string) {
+    const composer = this.state.composers[key]
+    if (!composer || composer.account === account) return
+    const saving = this.saves.get(key)
+    if (saving) Object.assign(saving, { account, next: undefined })
+    else if (composer.draft) void this.discardDraft(composer.account, composer.draft)
+    this.composer(key, { account, draft: undefined, saved: undefined, touched: true })
   }
 
   // Writing

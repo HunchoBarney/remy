@@ -1,0 +1,106 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { afterEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import { MockBrain } from "@/bridge/mock"
+import { withMailDesk } from "@/bridge/mock-mail-desk"
+import type { Inbound } from "@/bridge/types"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { openCompose, takeMailIntent } from "@/lib/mail"
+import { unanswered } from "@/lib/mail-needs"
+import { RemyProvider } from "@/state"
+import { MockWork } from "@/work/mock"
+import { WorkProvider, WorkStore } from "@/work/store"
+import { mailSlot } from "./mail"
+import { Route } from "./route"
+import { NextShell } from "./shell"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
+vi.mock("@/lib/dither", () => ({ useDither: () => false }))
+vi.mock("@/components/details", () => ({ DetailHost: () => null }))
+vi.mock("@/views/home", () => ({ Home: ({ go }: { go: (view: "inbox") => void }) => <button onClick={() => go("inbox")}>Open Inbox</button> }))
+vi.mock("@/views/inbox", () => ({ Inbox: () => <p>Today’s Inbox</p> }))
+
+const cleanup: (() => void)[] = []
+afterEach(() => { cleanup.splice(0).forEach((fn) => fn()); takeMailIntent({ kind: "show" }); document.body.innerHTML = "" })
+
+async function open(offered = true) {
+  const mock = new MockBrain()
+  mock.setMode("live", "", "")
+  const bridge = withMailDesk(mock, "busy", true)
+  let say: (message: Inbound) => void = () => {}
+  const client = new RemyClient({ send: (message) => bridge.send(message), subscribe: (listener) => { say = listener; return bridge.subscribe((message) => listener(!offered && message.type === "features" ? { ...message, types: message.types.filter((type) => type !== "mail.v1") } : message)) } })
+  client.start()
+  const route = new Route(), el = document.body.appendChild(document.createElement("div")), root = createRoot(el)
+  await act(async () => root.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(new MockWork("live"))}><NextShell native={false} mail={mailSlot} route={route} /></WorkProvider></RemyProvider></TooltipProvider>))
+  cleanup.push(() => { act(() => root.unmount()); client.dispose() })
+  const until = (check: () => void) => vi.waitFor(async () => { await act(async () => {}); check() }, 3_000)
+  const button = (name: string | RegExp) => [...document.querySelectorAll("button")].find((b) => { const said = b.getAttribute("aria-label") ?? b.textContent ?? ""; return typeof name === "string" ? said === name : name.test(said) })
+  const press = (name: string | RegExp) => act(async () => { const found = button(name); if (!found) throw new Error("no button " + name); found.click() })
+  return { el, route, client, button, press, until, say: (message: Inbound) => act(async () => say(message)) }
+}
+const folders = () => document.querySelector("nav[aria-label=Mail]")
+
+it("reads his Gmail in the Mail area, with its folders in the sidebar the whole app shares", async () => {
+  const { el, press, until, button } = await open()
+  await until(() => expect(button(/^Mail$/)!.getAttribute("aria-description")).toMatch(/^\d+ new$/))
+  await press("Mail")
+  await until(() => { expect(folders()?.textContent).toContain("Sent"); expect(el.querySelectorAll("[aria-label=Conversations] [role=listitem]").length).toBeGreaterThan(3) })
+  expect(button("Hide folders")).toBeUndefined()
+  expect(el.textContent).not.toContain("Today’s Inbox")
+  await press("Hide sidebar")
+  await until(() => expect(el.querySelector("main [data-shell=mail]")!.textContent).toMatch(/^Inbox/))
+  expect(button("Folders")).toBeUndefined()
+  expect(button("Compose")).toBeDefined()
+}, 15_000)
+
+it("counts one less waiting as soon as he answers", async () => {
+  const { client, until, button, press } = await open()
+  const count = () => Number(/\d+/.exec(button(/^Mail$/)!.getAttribute("aria-description") ?? "")?.[0] ?? 0)
+  await until(() => expect(count()).toBeGreaterThan(1))
+  const before = count(), desk = client.mail.desk!
+  await press("Mail")
+  const reply = () => Number(document.querySelector('[title="Needs reply"]')?.getAttribute("aria-label")?.match(/\d+/)?.[0])
+  await until(() => expect(reply()).toBe(before))
+  const row = desk.waiting().find(unanswered)!
+  const thread = (await act(() => desk.thread(row.account, row.id)))!
+  await act(async () => { const key = desk.answer(thread, "reply")!; desk.composer(key, { text: "Yes." }); desk.submit(key) })
+  await until(() => { expect(count()).toBe(before - 1); expect(reply()).toBe(before - 1) })
+}, 15_000)
+
+it("keeps what isn't email one press from Home, and brings Mail forward to write to someone", async () => {
+  const { el, route, press, until } = await open()
+  await until(() => expect(folders()).toBeNull())
+  await press("Open Inbox")
+  expect(route.read()).toEqual({ area: "home", page: "needs" })
+  expect(el.textContent).toContain("Today’s Inbox")
+  await act(async () => openCompose({ to: "ana@example.com" }))
+  expect(route.read()).toEqual({ area: "mail" })
+  await until(() => expect(document.querySelector("[role=dialog]")?.textContent).toContain("ana@example.com"))
+})
+
+it("finds a person from the search over everything, and opens their page", async () => {
+  const { el, route, client, until } = await open()
+  await act(async () => client.contacts.set({ status: "ready", mac: [{ id: "m", name: "Zoë Marsh", organization: "", emails: ["zoe@example.com"], phones: [] }] }))
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true })) })
+  const input = document.querySelector<HTMLInputElement>("[role=dialog] input")!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "zoe")
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const option = () => [...document.querySelectorAll<HTMLElement>("[role=dialog] [role=option]")].find((one) => one.textContent!.includes("Zoë Marsh"))
+  await until(() => expect(option()).toBeDefined())
+  await act(async () => option()!.click())
+  expect(route.read()).toEqual({ area: "contacts" })
+  await until(() => expect(el.querySelector("[aria-label='Contact details'] h2")?.textContent).toBe("Zoë Marsh"))
+})
+
+it("shows today's Inbox there until the brain offers Mail", async () => {
+  const { el, route, press } = await open(false)
+  await press("Mail")
+  expect(route.read()).toEqual({ area: "mail" })
+  expect(el.textContent).toContain("Today’s Inbox")
+  expect(folders()).toBeNull()
+})
