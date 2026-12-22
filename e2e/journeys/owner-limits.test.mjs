@@ -46,13 +46,15 @@ test(`with limits of the owner's own, ${TASKS} tasks run more at once than every
 test("near the owner's monthly limit he is warned, an answer that has begun finishes past it, and the next question is told why not", { timeout: 120_000 }, async () => {
   await start({ OWNER_MONTHLY_CENTS: "300" })
   const { respond } = rig.model
-  let asked = 0, first = 0
+  let asked = 0, first = 0, question
   rig.model.respond = async (body) => {
     const [status, reply] = await respond(body)
-    return [status, { ...reply, usage: { ...reply.usage, input_tokens: 0, output_tokens: asked++ ? 0 : first } }]
+    // Home's own calls, such as sorting mail, cost nothing here and don't count.
+    const his = JSON.stringify(body.input).includes(question)
+    return [status, { ...reply, usage: { ...reply.usage, input_tokens: 0, output_tokens: his && !asked++ ? first : 0 } }]
   }
   /** Costs `cents` in its first call. He waits on it, so it runs on Ultrafast, at three times the Standard price. */
-  const ask = (text, cents) => { asked = 0; first = cents * 1_000 / 3; return me.ask(text, { wait: 60_000 }) }
+  const ask = (text, cents) => { asked = 0; question = text; first = cents * 1_000 / 3; return me.ask(text, { wait: 60_000 }) }
   assert.match((await ask("What's on my calendar tomorrow?", 250)).text, /Lunch with Jordan/)
   assert.ok(asked > 1, "the answer took one call")
   await me.sees(/Remy has used 8\d% of your spending limit for this month/)
@@ -66,13 +68,15 @@ test("near the owner's monthly limit he is warned, an answer that has begun fini
 test("in the shared core, work that has begun finishes past the owner's monthly limit, he is told, and new work says why it didn't start", { timeout: 120_000 }, async () => {
   await start({ OWNER_MONTHLY_CENTS: "300" }, true)
   const { respond } = rig.model
-  let asked = 0
+  let asked = 0, question
   rig.model.respond = async (body) => {
     const [status, reply] = await respond(body)
-    return [status, { ...reply, usage: { ...reply.usage, input_tokens: 0, output_tokens: asked++ ? 0 : 400_000 } }]
+    const his = JSON.stringify(body.input).includes(question)
+    return [status, { ...reply, usage: { ...reply.usage, input_tokens: 0, output_tokens: his && !asked++ ? 400_000 : 0 } }]
   }
   const run = async (text) => {
     asked = 0
+    question = text
     const { made } = await rig.mac.ask({ type: "core.change", key: randomUUID(), command: { op: "thread.create", title: text, text } })
     for (let tries = 0; tries < 200; tries++, await wait(100)) {
       const { changes } = await rig.mac.ask({ type: "core.get", query: { op: "list", kind: "run", thread: made } })
