@@ -22,6 +22,7 @@ interface Store {
   add<K extends keyof CoreObjects>(kind: K, object: object): CoreObjects[K]
   remove(kind: keyof CoreObjects, id: string): void
   append(log: string, body: object, run?: string): void
+  body(issue: string): string
 }
 interface Core {
   store: Store
@@ -766,4 +767,41 @@ it("removes a computer once the brain says so, and never calls it done when the 
   const again = h.store.run({ type: "computer.remove", computer: "rnr_1" })
   h.push({ type: "ok", id: h.mac.runners.at(-1)!.id })
   expect(await again).toEqual({})
+})
+
+it("never writes over words another device changed, and removes an issue only once he leaves it removed", async () => {
+  const h = await open()
+  await h.connect()
+  const issue = (await h.store.run({ type: "issue.create", title: "Fix reconect", patch: { body: "Seen Monday." } }))!.id!
+  h.elsewhere({ op: "issue.update", issue, set: { priority: "high" } })
+  await h.store.run({ type: "issue.update", issue, patch: { title: "Fix reconnect" }, was: { title: "Fix reconect" } })
+  expect(h.core.store.need("issue", issue)).toMatchObject({ title: "Fix reconnect", priority: "high" })
+  h.elsewhere({ op: "issue.update", issue, set: { body: "Seen Monday and today." } })
+  await h.store.run({ type: "issue.update", issue, patch: { body: "Seen last week." }, was: { body: "Seen Monday." } })
+  expect(h.core.store.body(issue)).toBe("Seen Monday and today.")
+  expect(h.error).toHaveBeenCalledWith("That was changed somewhere else, so nothing was written over.")
+  await vi.waitFor(() => expect(h.read().issues[0].body).toBe("Seen Monday and today."))
+
+  let answer!: (back: boolean) => void
+  const taken = h.store.run({ type: "issue.delete", issue, undone: new Promise<boolean>((resolve) => { answer = resolve }) })
+  expect(h.read().issues).toEqual([])
+  answer(true)
+  await taken
+  expect(h.read().issues).toHaveLength(1)
+  await h.store.run({ type: "issue.delete", issue, undone: Promise.resolve(false) })
+  expect(h.core.store.all("issue")).toEqual([])
+  expect(h.read().issues).toEqual([])
+})
+
+it("says which bots can't code, and starts none of them on a project's issue", async () => {
+  const h = await coding()
+  const bot = (await h.store.run({ type: "agent.create", agent: { name: "Day planner", face: 1, kind: "plan", role: "", instructions: "Plan", connections: {} } }))!.id!
+  await vi.waitFor(() => expect(h.read().agents.find((a) => a.id === bot)).toMatchObject({ no_code: true }))
+  expect(h.read().agents.find((a) => a.id === "remy")?.no_code).toBeUndefined()
+  const issue = (await h.store.run({ type: "issue.create", title: "Fix it", patch: { project: h.project } }))!.id!
+  await h.store.run({ type: "issue.update", issue, patch: { assignee: bot, state: "doing" } })
+  expect(h.said()).toEqual([`Day planner can’t write code, so it can’t take ${issue}. Give it to Remy or a coding bot.`])
+  expect(h.core.store.all("run")).toEqual([])
+  expect(h.core.store.need("issue", issue).state).toBe("todo")
+  expect(h.core.store.need("issue", issue).assignee).toBeUndefined()
 })
