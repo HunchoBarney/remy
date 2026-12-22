@@ -4,6 +4,7 @@ import { toast } from "sonner"
 import { MockBrain } from "@/bridge/mock"
 import { withBotFixtures } from "@/bridge/mock-bots"
 import { withContactFixtures } from "@/bridge/mock-contacts"
+import { withPhoneFixtures } from "@/bridge/mock-phone"
 import { RemyClient } from "@/bridge/client"
 import type { Bridge } from "@/bridge/types"
 import { setHour } from "@/lib/clock"
@@ -59,7 +60,7 @@ export default function NextPreview() {
   const client = useClientFor(() => {
     const mock = new MockBrain()
     mock.setMode(state === "empty" ? "empty" : state === "offline" ? "offline" : "live")
-    return new RemyClient(withoutWork(withBotFixtures(withContactFixtures(mock, state === "empty" ? "empty" : "default"), state === "empty")))
+    return new RemyClient(withPhoneFixtures(withoutWork(withBotFixtures(withContactFixtures(mock, state === "empty" ? "empty" : "default"), state === "empty")), params.get("phone") ?? ""))
   }, [])
   return (
     <MotionConfig reducedMotion="user">

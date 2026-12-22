@@ -52,6 +52,8 @@ export interface Call {
   follow_ups?: string[];
   questions?: Question[];
   timing?: { answer_ms?: number; stop_ms?: number; reconnects?: number };
+  /** The run in the shared record that asked for it, which hears how it went. */
+  run?: string;
 }
 /** What only the phone needs to know about a call; the window never sees it. */
 export interface Inner {

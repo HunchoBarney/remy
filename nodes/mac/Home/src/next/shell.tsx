@@ -3,6 +3,7 @@ import { motion, useReducedMotionConfig } from "motion/react"
 import { ChevronLeft, ChevronRight, PanelLeft } from "lucide-react"
 import { toast } from "sonner"
 import { ConnectionProgress } from "@/components/connection-progress"
+import { LiveCalls } from "@/components/live-calls"
 import { BrokenApps, OfflineNotice } from "@/components/connection-notice"
 import { DetailHost } from "@/components/details"
 import { FeedbackDialog } from "@/components/feedback"
@@ -33,7 +34,7 @@ import { areaInfo, areas, arrange, keptChoice, layoutChoice } from "./nav"
 import { useNativeViews } from "./native"
 import { Palette, type Found } from "./palette"
 import { Rail } from "./rail"
-import { Route, useAreaPlace, usePlace, type Area } from "./route"
+import { Route, useAreaPlace, usePlace, type Area, type Place } from "./route"
 import { unstopped } from "./stop"
 import { ThreadView } from "./thread"
 import "./next.css"
@@ -47,6 +48,9 @@ const SettingsView = retryableLazy<{ go?: (view: View) => void; apps?: ReactNode
 
 /** What the mail area brings: its sidebar, its view, what it has open, and its search. */
 export interface MailSlot { Side: ComponentType; Main: ComponentType<{ active: () => boolean }>; useOpen: () => { id: string; label: string } | undefined; find: (query: string, go: () => void) => Found[]; useUnread: () => number }
+
+/** Home, Needs you and every conversation show a call's own card, so the line under the bar is for the rest. */
+const showsCalls = ({ area, page }: Place) => page === "chat" || (area === "home" && (!page || page === "needs" || page === "earlier"))
 
 const SIDE = 236
 const sideChoice = keptChoice<boolean>("remy.side", true, (v): v is boolean => typeof v === "boolean")
@@ -183,6 +187,7 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
       </header>
       <OfflineNotice />
       <ConnectionProgress />
+      {!showsCalls(place) && <LiveCalls view={place.page ?? place.area} />}
       {(place.area === "home" || place.area === "mail") && <BrokenApps />}
       <div className="flex min-h-0 flex-1">
         <Rail route={route} unread={{ mail: unread, home: confirms.length + work.requests.filter((r) => !work.threads.find((t) => t.id === r.thread)?.project).length, code: work.requests.filter((r) => work.threads.find((t) => t.id === r.thread)?.project).length }} />

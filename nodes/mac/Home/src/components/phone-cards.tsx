@@ -10,7 +10,7 @@ import { usePhone, useSecond } from "@/hooks/use-phone"
 import { cardRef } from "@/lib/card-apply"
 import { morphId, openDetail } from "@/lib/detail"
 import { countdown } from "@/lib/format"
-import { duration, onLine, openCalls, outcomeText, over, phoneNeeds, says, showNumber, sourceSite, talked } from "@/lib/phone"
+import { callOf, duration, onLine, openCalls, outcomeText, over, phoneNeeds, says, showNumber, sourceSite, talked } from "@/lib/phone"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
 import { toDoList } from "./add-todo"
@@ -278,8 +278,8 @@ export function PhoneCards() {
   )
 }
 
-/** Chat's calls, above the composer: any not over yet, and the result of one that ended while he watched. */
-export function ChatCalls() {
+/** A conversation's calls, above the composer: any not over yet, and the result of one that ended while he watched, unless this is that call's own `thread`, which has it. */
+export function ChatCalls({ thread }: { thread?: string }) {
   const { phone, dismissed } = usePhone()
   const now = useSecond(Boolean(phone?.calls.some((c) => c.state === "starting" || c.state === "live")))
   const watched = useRef(new Set<string>())
@@ -287,7 +287,7 @@ export function ChatCalls() {
   for (const c of calls) if (!over(c)) watched.current.add(c.id)
   return (
     <AnimatePresence initial={false} mode="popLayout">
-      {calls.filter((c) => watched.current.has(c.id)).map((c) => <motion.div key={c.id} className="pb-2" {...enter}><CallCard call={c} now={now} /></motion.div>)}
+      {calls.filter((c) => watched.current.has(c.id) && !(over(c) && c.id === callOf(thread))).map((c) => <motion.div key={c.id} className="pb-2" {...enter}><CallCard call={c} now={now} /></motion.div>)}
     </AnimatePresence>
   )
 }

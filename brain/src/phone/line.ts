@@ -65,6 +65,8 @@ export interface Errand {
   asked: boolean;
   /** The request that asks for it, which makes at most one call. */
   request?: string;
+  /** The run in the shared record that asks for it. */
+  run?: string;
   /** He asked on a call with Remy, so Remy has to tell him about it there, whatever a window shows. */
   spoken?: boolean;
 }
@@ -670,7 +672,7 @@ export class Line {
     const starts = errand.asked && !warning && errand.kind === "business" && (!errand.spoken || on !== undefined);
     const now = this.now();
     const row: Row = {
-      id: crypto.randomUUID(), direction: "out", kind: errand.kind, who, number, purpose, find_out: text(errand.find_out, 600) || undefined, may_share: text(errand.may_share, 300) || undefined, ...(source ? { source_url: source } : {}),
+      id: crypto.randomUUID(), direction: "out", kind: errand.kind, who, number, purpose, find_out: text(errand.find_out, 600) || undefined, may_share: text(errand.may_share, 300) || undefined, ...(source ? { source_url: source } : {}), ...(errand.run ? { run: errand.run } : {}),
       state: starts ? "starting" : "asking", at: now, ...(warning ? { warning } : {}), ...(consent ? { consent } : {}),
       action: crypto.randomUUID(), inner: { daily, ...(errand.spoken ? { spoken: true } : {}), ...(starts ? { see_by: now + (on ? TELL_MS + HEAR_MS : SEEN_MS) } : {}) },
     };

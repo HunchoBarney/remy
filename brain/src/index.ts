@@ -4,7 +4,7 @@ import { botAnswer, botInput, Bots, type BotUsage } from "./bots.ts";
 import { BotFollowups, type Followup } from "./bot-followups.ts";
 import type { ContactWork } from "./contacts.ts";
 import type OpenAI from "openai";
-import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, user } from "@openai/agents";
+import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, type Tool, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn } from "./agent.ts";
 import { type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, unknownOutcome } from "./apps.ts";
 import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
@@ -70,6 +70,7 @@ import { SupermemoryMemory } from "./supermemory.ts";
 import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { appsTool } from "./tools/apps.ts";
 import { askHimTool } from "./tools/ask-him.ts";
+import { callTools } from "./tools/calls.ts";
 import { gmailTool, MAIL_SEND, type MailGiven, sendApproved } from "./tools/gmail.ts";
 import { forgetIn, forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.ts";
 import { actOnCore, type Asker, REMY_CORE, workTools } from "./tools/work.ts";
@@ -4140,6 +4141,7 @@ export class Home extends DurableObject<Env> {
         const facts = await this.memoryFor((await this.coreSeat()).home).context(text);
         return facts && untrusted("memory", facts);
       },
+      calls: (job) => this.callsFor(job) !== undefined,
       tools: async (job, turn, ask) => {
         const { agent, readOnly } = job;
         const { home, timeZone } = await this.coreSeat();
@@ -4162,6 +4164,7 @@ export class Home extends DurableObject<Env> {
           ...[...(readOnly ? [] : planTools(plans, turn)), ...planReads(plans, turn, readOnly)].filter(({ name }) => may(agent, name === "add_event" || name === "agenda" ? "calendar" : "tasks")),
           ...(apps ? [appsTool(apps, turn, undefined)] : []),
           ...(mail ? [mail] : []),
+          ...this.agentCalls(job, turn),
           ...workTools(this.core(), job, ask),
         ];
       },
@@ -4202,6 +4205,29 @@ export class Home extends DurableObject<Env> {
         })());
       },
     };
+  }
+
+  /** Remy's phone, for work Remy itself does and he can see: not a bot's, a schedule's, a helper's or read-only work. */
+  private callsFor({ agent, run, scheduled, readOnly }: Parameters<AgentHome["client"]>[0]) {
+    return agent.id === REMY_AGENT && !run.parent && !scheduled && !readOnly && this.seat?.home === OWNER ? this.phoneLine() : undefined;
+  }
+
+  private agentCalls(job: Parameters<AgentHome["client"]>[0], turn: Turn): Tool[] {
+    const line = this.callsFor(job);
+    if (!line) return [];
+    const { run, text } = job;
+    const said = this.core().store.events(run.thread, { limit: 200 }).events.flatMap(({ body, run: to }) => (body.type === "message" ? [{ ...body, to }] : []));
+    const added = said.filter(({ from, to }) => from === "me" && to === run.id).length;
+    // What Chat or an agent wrote for this run isn't his word for a call, and neither is what he asked before he added something.
+    turn.tapOnly = added > 0 || said.filter((one) => one.text === text).at(-1)?.from !== "me";
+    turn.canDispatch = () => !turn.abort.signal.aborted;
+    const request = `${run.id}:${added}`;
+    turn.calls = {
+      propose: (errand) => line.propose({ ...errand, request, run: run.id }),
+      callHim: (brief, at) => line.callHim(brief, at, request),
+      stop: async () => { await line.stopCalls({ request }); },
+    };
+    return callTools(turn.calls, turn).filter(({ name }) => name !== "call_him" || !turn.tapOnly);
   }
 
   /** The email conversations he handed to whoever does this run: the one its thread is about, then those linked to its issue. */

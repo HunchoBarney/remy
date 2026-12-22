@@ -19,8 +19,9 @@ const FROM: Partial<Record<Said["who"], "me" | "agent" | "other">> = { them: "ot
 
 /**
  * Keeps each call Remy makes for him in the shared record: a thread with one run, his yes and what the other side asks
- * as requests, then what was said and a result. The phone line stays in charge of the call; this follows it and passes
- * back what he answers or stops anywhere in the app.
+ * as requests, then what was said and a result. The run that asked for the call waits for it as for a helper, so the
+ * result reaches his thread. The phone line stays in charge of the call; this follows it and passes back what he answers
+ * or stops anywhere in the app.
  */
 export class CallRecord implements Listener {
   constructor(private readonly core: Core, private readonly line: RecordLine, private readonly wait: (work: Promise<unknown>) => void) {
@@ -43,8 +44,10 @@ export class CallRecord implements Listener {
     core.change((work) => {
       if (!store.get("thread", thread)) {
         const title = `Call ${call.who}`;
-        work.createThread({ id: thread, title });
-        const { id } = work.startRun(thread, { title, text: call.purpose });
+        const asking = call.run ? store.get("run", call.run) : undefined;
+        const above = asking && isActive(asking) && !asking.stopping ? asking : undefined;
+        work.createThread({ id: thread, title, parent: above?.thread });
+        const { id } = work.startRun(thread, { title, text: call.purpose, parent: above?.id });
         const run = work.moveRun(id, "running")!;
         work.say(thread, `Call ${call.who} at ${shown(call.number)}, to ${call.purpose}.`, "agent", run);
       }

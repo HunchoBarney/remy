@@ -1,8 +1,11 @@
 import { Fragment, useLayoutEffect, useRef, useState } from "react"
 import { ArrowDown, ChevronRight, FileDiff, Folder, GitBranch, Phone, SquareTerminal } from "lucide-react"
+import { LiveCalls } from "@/components/live-calls"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
+import { usePhone } from "@/hooks/use-phone"
+import { onCard } from "@/lib/phone"
 import { cn } from "@/lib/utils"
 import { checksState, childrenOf, live, type Entry, type Thread } from "@/work/model"
 import { useEntries, useStore, useWork } from "@/work/store"
@@ -88,6 +91,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const entries = useEntries(id)
   const { source } = useStore()
   const thread = work.threads.find((t) => t.id === id)
+  const { on, phone } = usePhone()
   const [pane, setPane] = useState<Pane | undefined>(() => (thread?.added && !matchMedia("(max-width: 1100px)").matches ? "changes" : undefined))
   const log = useRef<HTMLDivElement>(null)
   const following = useRef(true)
@@ -138,6 +142,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
               <div className="mx-auto w-full max-w-[720px] space-y-3.5 px-6 pt-3 pb-4">
                 {earlier && <Button size="xs" variant="ghost" className="mx-auto flex rounded-full text-muted-foreground" onClick={() => void back()}>Earlier</Button>}
                 {!entries ? <><Skeleton className="ml-auto h-9 w-56 rounded-2xl" /><Skeleton className="h-14 w-96" /></> : entries.map((entry, i) => {
+                  if (entry.kind === "request" && on && onCard(phone, id)) return null
                   const before = entries[i - 1]
                   const mine = "agent" in entry ? entry.agent : undefined
                   return <Fragment key={entry.id}><Line entry={entry} route={route} lead={!before || !("agent" in before) || before.agent !== mine} /></Fragment>
@@ -147,6 +152,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
             </div>
             {below && <Button size="sm" variant="outline" className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full shadow-sm" onClick={latest}><ArrowDown /> Latest</Button>}
           </div>
+          <div className="mx-auto max-h-1/2 w-full max-w-[720px] shrink-0 overflow-y-auto px-6 pt-1 empty:hidden"><LiveCalls view="chat" thread={id} /></div>
           <div className="mx-auto w-full max-w-[720px] shrink-0 px-6 pt-1 pb-4">
             <Ask key={id} place={"thread:" + id} thread={id} running={busy} onStop={() => void stop(id)} placeholder={busy ? "Add something while " + (agent?.name ?? "it") + " works" : last?.kind === "request" ? "Or say it in your own words" : "Reply to " + (agent?.name ?? "Remy")} />
           </div>

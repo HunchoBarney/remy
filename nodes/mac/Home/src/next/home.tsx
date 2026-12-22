@@ -2,6 +2,7 @@ import { ArrowRight, AudioLines, BellDot, History, ListTodo, Search, SquarePen, 
 import { useEffect, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { ConfirmCard } from "@/components/cards"
+import { later } from "@/components/later"
 import { useRemyState } from "@/state"
 import { Chat } from "@/views/chat"
 import { TextShimmer } from "@/components/ui/text-shimmer"
@@ -12,11 +13,14 @@ import { live } from "@/work/model"
 import { Ask } from "./ask"
 import { Issues, matching } from "./code/issues"
 import { agentOf, Dot, Face, Since } from "./bits"
+import { useNeeds } from "./calls"
 import { DidRow, DidView } from "./did"
 import { RequestCard } from "./request"
 import { threadPlace, useAreaPlace, type Place, type Route } from "./route"
 import { Older, Side, SideGroup, SideItem, ThreadTree } from "./side"
 import { ThreadView } from "./thread"
+
+const PhoneCards = later(() => import("@/components/phone-cards").then((m) => m.PhoneCards))
 
 export function HomeSide({ route }: { route: Route }) {
   const work = useWork()
@@ -69,13 +73,14 @@ function NewChat({ route }: { route: Route }) {
 }
 
 function NeedsPage({ route }: { route: Route }) {
-  const work = useWork()
   const { confirms } = useRemyState()
+  const { requests, calls } = useNeeds()
   return (
     <div className="h-full overflow-y-auto px-6 pb-10"><div className="mx-auto max-w-[680px] space-y-2.5">
       {confirms.map((c) => <ConfirmCard key={c.id} confirm={c} />)}
-      {work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}
-      {!work.requests.length && !confirms.length && <p className="text-body text-muted-foreground">Nothing needs you</p>}
+      {calls && <div className="-mx-3"><PhoneCards /></div>}
+      {requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}
+      {!requests.length && !confirms.length && !calls && <p className="text-body text-muted-foreground">Nothing needs you</p>}
     </div></div>
   )
 }
@@ -86,6 +91,7 @@ export const placeFor = (view: View): Place => ({ home: { area: "home" }, chat: 
 export function HomeArea({ route, preview, container }: { route: Route; preview?: ReactNode; container: HTMLElement | null }) {
   const work = useWork()
   const place = useAreaPlace(route, "home")
+  const { requests } = useNeeds()
   if (place.page === "chat" && place.id) return <ThreadView key={place.id} id={place.id} route={route} />
   if (place.page === "new") return <NewChat route={route} />
   if (place.page === "earlier") return <div className="flex h-full flex-col"><Chat openCode={() => route.go({ area: "code" })} /></div>
@@ -96,7 +102,7 @@ export function HomeArea({ route, preview, container }: { route: Route; preview?
   return (
     <div className="home-wide"><div>
       <div className="@container/view min-w-0"><Home preview={preview} go={(view) => route.go(placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} />}
-        decisions={work.requests.length ? <div className="space-y-2 pb-1">{work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
+        decisions={requests.length ? <div className="space-y-2 pb-1">{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
         working={running.length ? running.map((t) => (
           <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
             <Face agent={agentOf(work, t.agent)} size={26} className="face-work" />
