@@ -4866,7 +4866,7 @@ export class Home extends DurableObject<Env> {
         const expired = () => {
           if (this.waiting(ws) && this.pendingConfirm?.id !== message.id) return send({ type: "error", id: message.id, error: "confirmation_changed" });
           const elsewhere = this.pendingConfirm?.id === message.id && this.cleanupLive();
-          if (message.yes === true && !this.wiped && !elsewhere && !this.approvedCards.has(message.id)) send({ type: "turn", turn: this.transcript.add({ who: "remy", text: CARD_GONE }) });
+          if (message.yes === true && !this.wiped && CARD_ID.test(message.id) && !elsewhere && !this.approvedCards.has(message.id)) send({ type: "turn", turn: this.transcript.add({ who: "remy", text: CARD_GONE }) });
           send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
         };
         if (decline) {
@@ -8747,6 +8747,7 @@ export class Home extends DurableObject<Env> {
       if (keepConfirm?.mac && state === "confirm") {
         reply = keepConfirm.mac.reminded ? "It's still waiting for your approval." : keepConfirm.mac.reminder;
         keepConfirm.mac.reminded = true;
+        this.approvedCards.delete(keepConfirm.id);
       } else {
         this.clearConfirm(true);
         if (!legacyRearmed) ws.send(JSON.stringify({ type: "confirm.cleared", id: replay.id, outcome: "yes" }));
@@ -8913,8 +8914,10 @@ export class Home extends DurableObject<Env> {
   }
 }
 
-/** What a run says when its device's connection ended it: he didn't stop it, so it never says he did. */
+/** Every card's id is a crypto.randomUUID(); an answer naming anything else was never about a card. */
+const CARD_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const CARD_GONE = "That card had already gone when you pressed it, so this press did nothing. If you still want it, ask me again.";
+/** What a run says when its device's connection ended it: he didn't stop it, so it never says he did. */
 const leftReply = (kind?: Kind) => `Your ${KIND[kind ?? "mac"].label} lost its connection to Remy, so I didn't finish that. Check what already happened before asking again.`;
 
 /**
