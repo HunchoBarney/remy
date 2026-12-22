@@ -178,6 +178,7 @@ export type BrainIn =
   | { type: "suggestions"; id?: string; suggestions: Suggestion[]; used?: number }
   | { type: "features"; types: string[] }
   | { type: "feed.detail"; id?: string; item: FeedItem }
+  | { type: "feed.found"; id: string; items: MailRow[]; failed?: true }
   | ({ type: "catchup"; id?: string; suggestion: string } & Catchup)
   | ({ type: "errand"; id?: string; task: string } & Errand)
   | ({ type: "suggestions.settings"; id?: string } & ProactiveSettings)
@@ -251,6 +252,7 @@ export type BrainOut =
   | { type: "apps.catalog"; id: string; query?: string; category?: string; ready?: boolean; cursor?: string; limit?: number }
   | { type: "suggestions.get"; id: string; shape?: 2 }
   | { type: "feed.detail"; id: string; item: string }
+  | { type: "feed.find"; id: string; query: string }
   | { type: "catchup.get"; id: string; suggestion: string }
   | { type: "task.errand"; id: string; task: TaskRef }
   | { type: "task.help"; id: string; task: TaskRef; step?: boolean }
