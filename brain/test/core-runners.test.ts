@@ -105,6 +105,27 @@ test("a Mac's summary of work on an issue is kept as one line", () => {
   assert.equal(it.object("issue", issue).state, "in_review");
 });
 
+test("work on an issue that waited is checked again, and takes every comment however long the issue's history is", () => {
+  const it = online();
+  const project = it.change({ op: "project.create", project: { name: "App", repos: [{ repo: "a/b" }], folders: [{ runner: MAC, folder: "f1", name: "app" }] } }).made!;
+  const agent = it.change({ op: "agent.create", agent: { name: "Fixer", instructions: "Fix.", tools: "all" } }).made!;
+  const issue = it.change({ op: "issue.create", issue: { title: "Login fails", project } }).made!;
+  it.change({ op: "issue.comment", issue, text: "Keep the header." });
+  for (let i = 0; i < 205; i++) it.change({ op: "issue.update", issue, set: { body: `Try ${i}` } });
+  const first = start(it, "Fix it", { issue });
+  assert.match(it.mac.started[0].context!, /He commented:\nKeep the header\./);
+  it.mac.report(first.run, { type: "result", key: "changes", result: { kind: "diff", title: "3 files changed" } }, { type: "state", state: "done" });
+  it.run();
+  assert.equal(it.runs(first.thread)[0].reason, "3 files changed");
+  it.drop();
+  const { thread } = start(it, "Again", { issue, agent });
+  it.change({ op: "agent.update", agent, set: { read_only: true } });
+  it.connect();
+  it.run();
+  assert.match(it.runs(thread)[0].reason!, /Fixer can't write code/);
+  assert.equal(it.mac.started.length, 1);
+});
+
 test("only what fits runs at once, one at a time in a thread, and each waiting run says why", () => {
   const it = pair(new RunnerStandIn("Studio Mac", 2));
   assert.throws(() => start(it), /gone/);

@@ -45,7 +45,7 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
   const remove = () => {
     if (running) return void toast.error("Stop the work on this issue before removing it.")
     const undone = new Promise<boolean>((resolve) => {
-      const notice = toast(`Removed ${issue.key || issue.title}`, { duration: Infinity, action: { label: "Undo", onClick: () => { clearTimeout(timer); resolve(true) } }, onDismiss: () => resolve(false) })
+      const notice = toast(`Removing ${issue.key || issue.title}`, { duration: Infinity, action: { label: "Undo", onClick: () => { clearTimeout(timer); resolve(true) } }, onDismiss: () => resolve(false) })
       const timer = setTimeout(() => { resolve(false); toast.dismiss(notice) }, UNDO_MS)
     })
     close()
@@ -106,22 +106,25 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
 /** Words of an issue that he presses to change. One that changed elsewhere meanwhile is shown to him before his can replace it. */
 function Words({ label, value, long, disabled, onSave }: { label: string; value: string; long?: boolean; disabled?: boolean; onSave: (text: string, was: string) => Promise<boolean> }) {
   const [edit, setEdit] = useState<{ text: string; was: string }>()
+  const [saving, setSaving] = useState(false)
   if (!edit) return (
     <button type="button" aria-label={"Edit " + label} disabled={disabled} onClick={() => setEdit({ text: value, was: value })}
       className={cn("-mx-1.5 block w-[calc(100%+12px)] rounded-md px-1.5 text-left whitespace-pre-wrap wrap-anywhere outline-none enabled:hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring/50", long && "py-0.5 text-body leading-5", long && !value && "text-muted-foreground")}>
       {value || "Add a description"}
     </button>
   )
-  const changed = value !== edit.was
+  // While it is on its way `value` is already his, and his words stay here until they are taken.
+  const changed = !saving && value !== edit.was
   const save = async () => {
+    if (saving) return
     const text = edit.text.trim()
     if (text === value || text === edit.was || (!long && !text)) return setEdit(undefined)
-    const mine = { text: edit.text, was: changed ? value : edit.was }
-    setEdit(undefined)
-    if (!await onSave(text, mine.was)) setEdit(mine)
+    setSaving(true)
+    if (await onSave(text, changed ? value : edit.was)) setEdit(undefined)
+    setSaving(false)
   }
   const props = {
-    "aria-label": long ? "Description" : "Title", autoFocus: true, value: edit.text,
+    "aria-label": long ? "Description" : "Title", autoFocus: true, value: edit.text, readOnly: saving,
     onChange: (e: { target: { value: string } }) => setEdit({ ...edit, text: e.target.value }),
     onKeyDown: (e: KeyboardEvent) => {
       if (e.key === "Escape") setEdit(undefined)
@@ -134,7 +137,7 @@ function Words({ label, value, long, disabled, onSave }: { label: string; value:
       {long ? <textarea {...props} rows={5} /> : <input {...props} />}
       {changed && <p role="status" className="text-muted-foreground wrap-anywhere">Changed somewhere else. It now says: “{value}”</p>}
       <span className="flex gap-1.5">
-        <Button type="submit" size="xs" className="rounded-full px-3">{changed ? "Replace it" : "Save"}</Button>
+        <Button type="submit" size="xs" disabled={saving} className="rounded-full px-3">{changed ? "Replace it" : "Save"}</Button>
         <Button type="button" size="xs" variant="ghost" className="rounded-full px-3" onClick={() => setEdit(undefined)}>Cancel</Button>
       </span>
     </form>

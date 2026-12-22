@@ -510,6 +510,8 @@ test("an issue of a project with code is never given to an agent that can't code
   const agent = (await it.change({ op: "agent.create", agent: { name: "Day planner", instructions: "Plan.", tools: ["calendar"] } })).made!;
   await it.change({ op: "issue.create", issue: { title: "Fix it", project } });
   await assert.rejects(it.change({ op: "thread.create", issue: "APP-1", agent, text: "Work on this issue." }), /Day planner can't write code, so it can't take APP-1/);
+  const quiet = (await it.change({ op: "thread.create", issue: "APP-1", agent })).made!;
+  await assert.rejects(it.change({ op: "thread.send", thread: quiet, text: "Do it" }), /can't write code/);
   const thread = (await it.change({ op: "thread.create", text: "Have Day planner do APP-1" })).made!;
   await it.ended(thread);
   assert.match(it.said(thread).at(-1)!, /can't write code/);

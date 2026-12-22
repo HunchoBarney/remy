@@ -793,6 +793,30 @@ it("never writes over words another device changed, and removes an issue only on
   expect(h.read().issues).toEqual([])
 })
 
+it("keeps an issue someone added to before the Undo ran out, and starts nothing while his edit is on its way", async () => {
+  const h = await coding()
+  const issue = (await h.store.run({ type: "issue.create", title: "Fix it", patch: { body: "Old words.", project: h.project } }))!.id!
+  let answer!: (back: boolean) => void
+  const taken = h.store.run({ type: "issue.delete", issue, undone: new Promise<boolean>((resolve) => { answer = resolve }) })
+  h.elsewhere({ op: "issue.comment", issue, text: "Wait, this one is real." })
+  await settle()
+  answer(false)
+  await taken
+  expect(h.core.store.need("issue", issue).title).toBe("Fix it")
+  expect(h.said()).toEqual(["That changed since you opened it. Check it and try again."])
+
+  h.hold()
+  const saving = h.store.run({ type: "issue.update", issue, patch: { body: "New words." }, was: { body: "Old words." } })
+  await h.store.run({ type: "issue.update", issue, patch: { assignee: "remy", state: "doing" } })
+  await h.store.run({ type: "thread.start", text: "Fix it", agent: "remy", issue })
+  const still = "Your edit to this issue is still being saved. Try again in a moment."
+  expect(h.said().slice(1)).toEqual([still, still])
+  expect(h.core.store.all("run")).toEqual([])
+  h.release()
+  await saving
+  expect(h.core.store.body(issue)).toBe("New words.")
+})
+
 it("says which bots can't code, and starts none of them on a project's issue", async () => {
   const h = await coding()
   const bot = (await h.store.run({ type: "agent.create", agent: { name: "Day planner", face: 1, kind: "plan", role: "", instructions: "Plan", connections: {} } }))!.id!

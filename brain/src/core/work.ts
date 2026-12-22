@@ -44,12 +44,14 @@ export const speaker = ({ from, name }: { from: "me" | "agent" | "other"; name?:
   from === "me" ? "He" : `${from === "agent" ? "Agent" : "Someone else"}${name ? ` (${name.replace(/\s+/g, " ")})` : ""}`;
 /** A pull request that is still to be merged: the issue follows that instead. */
 const underReview = (issue: Issue) => issue.links.some((link) => link.kind === "pull_request" && (link.state === "open" || link.state === "draft"));
+/** An address or id another app may have given. Anything that could read as more than one word is marked as data. */
+const word = (text: string, app: string) => (/^[^\s\u0085]+$/.test(text) ? text : untrusted(app, text));
 /** A link in words an agent can use. Threads and runs are ids of Remy's own, which say nothing to it. */
 const linked = (link: Issue["links"][number], app: string) => {
   if ("id" in link) return "";
   const title = link.title ? `\n${untrusted(app, link.title)}` : "";
-  if (link.kind === "mail") return `An email conversation is linked: thread_id "${link.thread}", account "${link.account}".${title}`;
-  return `Linked ${link.kind === "url" ? "page" : `pull request${link.state ? ` (${link.state})` : ""}`}: ${link.url}${title}`;
+  if (link.kind === "mail") return `An email conversation is linked: thread_id "${word(link.thread, app)}", account "${word(link.account, app)}".${title}`;
+  return `Linked ${link.kind === "url" ? "page" : `pull request${link.state ? ` (${link.state})` : ""}`}: ${word(link.url, app)}${title}`;
 };
 export const isActive = (run: Run) => (ACTIVE as readonly RunState[]).includes(run.state);
 const isOpen = (issue: Issue) => (OPEN_ISSUE as readonly IssueState[]).includes(issue.state);
@@ -190,12 +192,14 @@ export class Work {
     if (access === "write" && who.read_only) throw new CoreError("refused", `${who.name} may not change anything.`);
     const where = runner ?? thread.runner ?? thread.workspace?.runner ?? who.runner ?? BRAIN_RUNNER;
     store.need("runner", where);
+    const on = issue ?? thread.issue;
+    if (on && !begun && !owed) this.expectCoder(on, who.id);
     const run = begun ?? id("run");
     const repo = !begun && where !== BRAIN_RUNNER && thread.workspace?.runner !== where && thread.project ? store.get("project", thread.project)?.repos[0]?.repo : undefined;
     const may = access ?? (thread.read_only || who.read_only || above?.access === "read" || (who.tools !== "all" && !who.tools.includes("code")) ? "read" : "write");
     const started = store.add("run", {
       id: run, thread: name, agent: who.id, title: firstLine(title ?? text, 80) || thread.title, state: "queued", runner: where, repo, access: may, sent: begun ? true : undefined,
-      parent, root: above?.root ?? run, depth: above ? above.depth + 1 : 0, issue: issue ?? thread.issue,
+      parent, root: above?.root ?? run, depth: above ? above.depth + 1 : 0, issue: on,
     });
     store.setBody(run, text);
     for (const command of owed ?? []) store.keep(`took:${command}`, "run", run);
@@ -212,18 +216,22 @@ export class Work {
     const [mine, theirs] = [false, true].map((other) => parts.filter(([part]) => Boolean(issue.others?.includes(part === "title" ? "title" : "body")) === other));
     const comments: string[] = [];
     let size = 0;
-    const said = this.store.events(issue.id, { limit: MAX_PAGE });
-    for (const { body } of said.events.reverse()) {
-      if (body.type !== "message") continue;
-      const comment = body.from === "me" ? `He commented:\n${body.text}` : untrusted(app, `${speaker(body)} commented:\n${body.text}`);
-      if ((size += comment.length) > MAX_COMMENTS) { comments.unshift("Earlier comments are left out."); break; }
-      comments.unshift(comment);
-    }
+    let before: number | undefined;
+    read: do {
+      const page = this.store.events(issue.id, { limit: MAX_PAGE, before });
+      before = page.more ? page.events[0].seq : undefined;
+      for (const { body } of page.events.reverse()) {
+        if (body.type !== "message") continue;
+        const comment = body.from === "me" ? `He commented:\n${body.text}` : untrusted(app, `${speaker(body)} commented:\n${body.text}`);
+        if ((size += comment.length) > MAX_COMMENTS) { comments.unshift("Earlier comments are left out."); break read; }
+        comments.unshift(comment);
+      }
+    } while (before !== undefined);
     return [
       `This work is for issue ${issue.id}:`,
       theirs.length ? untrusted(app, theirs.map(([, text]) => text).join("\n")) : "",
       mine.length ? `${mine.map(([, text]) => text).join("\n")}\n(He wrote the ${mine.map(([part]) => part).join(" and ")} above.)` : "",
-      issue.source?.url ?? "",
+      issue.source?.url ? word(issue.source.url, app) : "",
       ...comments,
       ...issue.links.map((link) => linked(link, app)),
     ].filter(Boolean).join("\n");
@@ -231,11 +239,16 @@ export class Work {
 
   /** Refuses to put an agent that can't change code on an issue of a project that has some. */
   expectCoder(issue: string, agent = REMY_AGENT): void {
+    const why = this.noCoder(issue, agent);
+    if (why) throw new CoreError("refused", why);
+  }
+
+  private noCoder(issue: string, agent: string): string | undefined {
     const { project: at } = this.store.need("issue", issue);
     const project = at ? this.store.need("project", at) : undefined;
     if (!project?.repos.length && !project?.folders.length) return;
     const who = this.store.need("agent", agent);
-    if (who.read_only || (who.tools !== "all" && !who.tools.includes("code"))) throw new CoreError("refused", `${who.name} can't write code, so it can't take ${issue}. Give it to Remy or a coding bot.`);
+    if (who.read_only || (who.tools !== "all" && !who.tools.includes("code"))) return `${who.name} can't write code, so it can't take ${issue}. Give it to Remy or a coding bot.`;
   }
 
   /** Where `project` is on `runner`: a folder it lists now, or else one it had, which it can say is gone. */
@@ -256,6 +269,9 @@ export class Work {
     const settled = thread.workspace?.runner === run.runner;
     const asked = project?.repos.find(({ repo }) => repo.toLowerCase() === run.repo?.toLowerCase());
     if (run.repo && !asked && !folder && !settled) return void this.moveRun(run.id, "failed", { reason: `${run.repo} is no longer in ${project?.name ?? "its project"}, so this didn't start.` });
+    // The agent or the issue may have changed while this waited.
+    const no = issue && this.noCoder(issue.id, run.agent);
+    if (no) return void this.moveRun(run.id, "failed", { reason: no });
     const repos = asked ? [asked, ...project!.repos.filter((one) => one !== asked)] : project?.repos;
     this.order(store.set("run", run, { sent: true, reason: undefined }), {
       op: "start", thread: thread.id, title: run.title, text: store.body(run.id), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
@@ -549,7 +565,7 @@ export class Work {
       Object.assign(changed, { excerpt: firstLine(body ?? "", 200), body_at: store.now });
       store.append(name, { type: "changed", what: "Description" });
     }
-    if (others.size !== (issue.others?.length ?? 0)) changed.others = others.size ? [...others] : undefined;
+    if (others.size !== (issue.others?.length ?? 0) || issue.others?.some((part) => !others.has(part))) changed.others = others.size ? [...others] : undefined;
     const moved = changed.state !== undefined && changed.state !== issue.state;
     if (moved) {
       changed.closed_at = isOpen({ state: changed.state } as Issue) ? undefined : issue.closed_at ?? store.now;
@@ -581,8 +597,11 @@ export class Work {
 
   /** One line of what came out of a run: the start of its runner's summary, or else of the last thing its agent said. */
   private outcome(run: Run, summary?: string): string | undefined {
-    const said = this.store.events(run.thread, { run: run.id, limit: MAX_PAGE }).events.flatMap(({ body }) => (body.type === "message" && body.from === "agent" ? [body.text] : []));
-    return firstLine(summary ?? said.at(-1) ?? "", 160) || undefined;
+    const { events } = this.store.events(run.thread, { run: run.id, limit: MAX_PAGE });
+    const said = events.flatMap(({ body }) => (body.type === "message" && body.from === "agent" ? [body.text] : []));
+    const made = events.flatMap(({ body }) => (body.type === "result" ? [body.result] : [])).at(-1);
+    const result = made ? this.store.get("result", made) : undefined;
+    return firstLine(summary ?? said.at(-1) ?? result?.summary ?? result?.title ?? "", 160) || undefined;
   }
 
   /** An issue follows its pull requests: in review while one is open, and done once none is and one was merged. */
@@ -604,9 +623,9 @@ export class Work {
       : issue.links.map((other, n) => (n === at ? { ...other, ...link } as Issue["links"][number] : other)) });
   }
 
-  deleteIssue(name: string): void {
+  deleteIssue(name: string, expect?: number): void {
     const { store } = this;
-    const issue = store.need("issue", name);
+    const issue = this.current("issue", name, expect);
     if (this.activeRuns().some((run) => run.issue === name)) throw new CoreError("refused", "Stop the work on this issue before deleting it.");
     store.setBlockers(name, [], issue.blocked_by);
     for (const held of store.blocks(name)) {

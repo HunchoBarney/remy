@@ -298,7 +298,7 @@ export type CoreCommand =
   | { op: "issue.comment"; issue: string; text: string }
   /** All or none. One that is already here from the same `source` is left as it is, so an import can always be sent again. */
   | { op: "issue.import"; issues: ImportedIssue[] }
-  | { op: "issue.delete"; issue: string }
+  | { op: "issue.delete"; issue: string; expect?: number }
   | { op: "request.answer"; request: string; yes: boolean }
   | { op: "request.answer"; request: string; answers: Record<string, string[]> }
   | { op: "agent.create"; agent: AgentDraft }
