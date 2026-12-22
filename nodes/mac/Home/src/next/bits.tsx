@@ -29,12 +29,12 @@ export function Dot({ state, className }: { state: RunState; className?: string 
 }
 
 export const issueStates: { state: IssueState; label: string }[] = [
-  { state: "backlog", label: "Backlog" }, { state: "todo", label: "To do" }, { state: "doing", label: "In progress" }, { state: "review", label: "In review" }, { state: "done", label: "Done" },
+  { state: "backlog", label: "Backlog" }, { state: "todo", label: "To do" }, { state: "doing", label: "In progress" }, { state: "review", label: "In review" }, { state: "done", label: "Done" }, { state: "canceled", label: "Canceled" },
 ]
 export const stateLabel = (state: IssueState) => issueStates.find((s) => s.state === state)!.label
 const petals = ["M8,7 L4.6,3.6 A4.9,4.9 0 0 1 11.4,3.6 Z", "M9,8 L12.4,4.6 A4.9,4.9 0 0 1 12.4,11.4 Z", "M8,9 L11.4,12.4 A4.9,4.9 0 0 1 4.6,12.4 Z", "M7,8 L3.6,11.4 A4.9,4.9 0 0 1 3.6,4.6 Z"]
-const filled: Record<IssueState, number> = { backlog: 0, todo: 0, doing: 2, review: 3, done: 4 }
-const tint: Record<IssueState, string> = { backlog: "text-faint", todo: "text-muted-foreground", doing: "text-blue", review: "text-[#c98a12] dark:text-[#f4b242]", done: "text-lime-600 dark:text-lime-500" }
+const filled: Record<IssueState, number> = { backlog: 0, todo: 0, doing: 2, review: 3, done: 4, canceled: 0 }
+const tint: Record<IssueState, string> = { backlog: "text-faint", todo: "text-muted-foreground", doing: "text-blue", review: "text-[#c98a12] dark:text-[#f4b242]", done: "text-lime-600 dark:text-lime-500", canceled: "text-faint" }
 /** How far an issue is, as the petals of Remy's mark filling in. */
 export function IssueGlyph({ state, size = 15 }: { state: IssueState; size?: number }) {
   return (

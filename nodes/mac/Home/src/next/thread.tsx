@@ -1,11 +1,11 @@
 import { Fragment, useLayoutEffect, useRef, useState } from "react"
-import { ArrowDown, ChevronRight, FileDiff, Folder, GitBranch, SquareTerminal } from "lucide-react"
+import { ArrowDown, ChevronRight, FileDiff, Folder, GitBranch, Phone, SquareTerminal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { cn } from "@/lib/utils"
 import { checksState, childrenOf, live, type Entry, type Thread } from "@/work/model"
-import { useEntries, useRun, useWork } from "@/work/store"
+import { useEntries, useRun, useStore, useWork } from "@/work/store"
 import { Ask } from "./ask"
 import { agentOf, Dot, Face, IssueGlyph, lasted, stateWords, useMinute } from "./bits"
 import { CheckMark, PullIcon, WorkPane, type Pane } from "./pane"
@@ -17,7 +17,7 @@ function Steps({ entry }: { entry: Extract<Entry, { kind: "steps" }> }) {
     <details className="group/steps text-small text-muted-foreground">
       <summary className="flex w-fit cursor-default list-none items-center gap-1 rounded-md py-0.5 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">{entry.label}<ChevronRight className="size-3.5 transition-transform duration-150 group-open/steps:rotate-90" /></summary>
       <ul className="mt-1 mb-1 space-y-1 border-l pl-3 font-mono text-meta">
-        {entry.items.map((s, i) => <li key={i} className="wrap-anywhere">{s.text}{s.output && <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap text-faint">{s.output}</pre>}</li>)}
+        {entry.items.map((s, i) => <li key={i} className={cn("wrap-anywhere", s.failed && "text-destructive")}>{s.text}{s.output && <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap text-faint">{s.output}</pre>}</li>)}
       </ul>
     </details>
   )
@@ -50,6 +50,8 @@ function Team({ threads, route }: { threads: Thread[]; route: Route }) {
 export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead: boolean }) {
   const work = useWork()
   if (entry.kind === "you") return <p className="ml-auto w-fit max-w-[82%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere">{entry.text}</p>
+  if (entry.kind === "other") return <div className="flex gap-2.5"><span className="w-[22px] shrink-0"><Phone className="mt-1 ml-1 size-3.5 text-muted-foreground" /></span><p className="min-w-0 flex-1 border-l-2 pl-2.5 text-[13.5px] leading-[20px] whitespace-pre-wrap text-pretty wrap-anywhere"><span className="block text-small font-medium text-muted-foreground">{entry.name}</span>{entry.text}</p></div>
+  if (entry.kind === "made") return <div className="ml-8 rounded-card border bg-card px-3 py-2 text-body"><p className="font-medium wrap-anywhere">{entry.url ? <a href={entry.url} target="_blank" rel="noreferrer" className="rounded outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">{entry.title}</a> : entry.title}</p>{entry.text && <p className="mt-0.5 whitespace-pre-wrap text-pretty text-muted-foreground wrap-anywhere">{entry.text}</p>}</div>
   if (entry.kind === "notice") return <p className="text-center text-small text-muted-foreground">{entry.text}</p>
   const request = entry.kind === "request" && work.requests.find((r) => r.id === entry.request)
   if (entry.kind === "request" && !request) return null
@@ -71,6 +73,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const work = useWork()
   const run = useRun()
   const entries = useEntries(id)
+  const { source } = useStore()
   const now = useMinute()
   const thread = work.threads.find((t) => t.id === id)
   const [pane, setPane] = useState<Pane | undefined>(() => (thread?.added && !matchMedia("(max-width: 1100px)").matches ? "changes" : undefined))
@@ -90,6 +93,15 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const toggle = (next: Pane) => setPane(pane === next ? undefined : next)
   const chip = "flex h-6 min-w-0 items-center gap-1 rounded-full px-2 text-small text-muted-foreground"
   const last = entries?.at(-1)
+  const earlier = source.earlier?.(id)
+  /** Keeps what he is reading where it is while older lines arrive above it. */
+  const back = async () => {
+    const el = log.current!
+    const from = el.scrollHeight - el.scrollTop
+    following.current = false
+    await earlier!().catch(() => undefined)
+    requestAnimationFrame(() => { el.scrollTop = el.scrollHeight - from })
+  }
   return (
     <div className="talk h-full">
       <div className="talk-grid" data-pane={pane}>
@@ -112,6 +124,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
           <div className="relative min-h-0 flex-1">
             <div ref={log} role="log" aria-label="Conversation" tabIndex={0} onScroll={({ currentTarget: el }) => { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; if (following.current) setBelow(false) }} className="h-full overflow-y-auto outline-none [overflow-anchor:none]">
               <div className="mx-auto w-full max-w-[720px] space-y-3.5 px-6 pt-3 pb-4">
+                {earlier && <Button size="xs" variant="ghost" className="mx-auto flex rounded-full text-muted-foreground" onClick={() => void back()}>Earlier</Button>}
                 {!entries ? <><Skeleton className="ml-auto h-9 w-56 rounded-2xl" /><Skeleton className="h-14 w-96" /></> : entries.map((entry, i) => {
                   const before = entries[i - 1]
                   const mine = "agent" in entry ? entry.agent : undefined
