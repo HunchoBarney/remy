@@ -56,7 +56,7 @@ const FeedbackDialog = later(() => import("@/components/feedback").then((m) => m
 
 export type View = "home" | "calendar" | "tasks" | "inbox" | "mail" | "chat" | "code" | "bots" | "contacts" | "devices" | "memory" | "activity" | "settings"
 
-const all: { view: View; label: string; icon: LucideIcon }[] = [
+const today: { view: View; label: string; icon: LucideIcon }[] = [
   { view: "home", label: "Home", icon: House },
   { view: "chat", label: "Chat", icon: MessageCircle },
   { view: "code", label: "Code", icon: CodeXml },
@@ -66,15 +66,15 @@ const all: { view: View; label: string; icon: LucideIcon }[] = [
   { view: "contacts", label: "Contacts", icon: BookUser },
   { view: "tasks", label: "Tasks", icon: ListChecks },
   { view: "inbox", label: "Inbox", icon: Inbox },
-  { view: "mail", label: "Mail", icon: Mail },
   { view: "activity", label: "Activity", icon: History },
   { view: "devices", label: "Devices", icon: MonitorSmartphone },
   { view: "settings", label: "Settings", icon: Settings2 },
 ]
 
-const withoutMail = all.filter(({ view }) => view !== "mail")
-/** Mail is listed once the brain offers it. */
-const useNav = () => useRemyState().features.includes(MAIL_CAPABILITY) ? all : withoutMail
+const inboxEntry = today.find(({ view }) => view === "inbox")!
+/** Once the brain offers Mail it takes Inbox's place. Inbox, with what isn't email, stays a step from Home and in search. */
+const withMail = today.map((entry) => entry === inboxEntry ? { view: "mail" as const, label: "Mail", icon: Mail } : entry)
+const useNav = () => useRemyState().features.includes(MAIL_CAPABILITY) ? withMail : today
 
 function Unavailable({ name, back }: { name: string; back: () => void }) {
   return (
@@ -172,7 +172,7 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
       </div>
       <nav className="flex min-h-0 flex-col gap-0.5 overflow-y-auto px-2" aria-label="Sections">
         {nav.map(({ view: v, label: name, icon: Icon }, i) => {
-          const count = v === "inbox" ? decisions : 0
+          const count = v === (nav === withMail ? "home" : "inbox") ? decisions : 0
           const shortcut = i < 9 ? `⌘${i + 1}` : ""
           const item = (
             <button
@@ -211,7 +211,7 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
   )
 }
 
-const titles = Object.fromEntries(all.map(({ view, label }) => [view, label]))
+const titles = Object.fromEntries([...today, ...withMail].map(({ view, label }) => [view, label]))
 
 function NoteResults({ query, select }: { query: string; select: (id: string) => void }) {
   const { notes } = useNotebook()
@@ -226,7 +226,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   const client = useClient()
   const { learning, link, quick, settings, paused, facts, turns, feed, stale, appOnly, homeGeneration } = useRemyState()
   const nav = useNav()
-  const mail = nav === all
+  const mail = nav === withMail
   const { resolvedTheme, setTheme } = useTheme()
   const [view, setView] = useState<View>(() => !native && new URLSearchParams(location.search).get("gallery") === "notes" ? "memory" : "home")
   const [memoryTarget, setMemoryTarget] = useState<{ tab?: "notes"; id: string; query?: string }>()
@@ -300,7 +300,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
       const { detail } = event as CustomEvent<{ type: "navigate"; view: View; section?: string; offer?: string; revision?: number }>
       if (detail?.type !== "navigate") return
       if (detail.view === "settings") openSettings(detail.section as SettingsSection | undefined)
-      else if (nav.some(item => item.view === detail.view)) setView(detail.view)
+      else if (detail.view === "inbox" || nav.some(item => item.view === detail.view)) setView(detail.view)
       else return
       if (detail.view === "home" && typeof detail.offer === "string") openDetail({ kind: "suggestion", id: detail.offer })
       setNativeViewRevision(detail.revision)
@@ -463,6 +463,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
                 <Icon /> {label} {i < 9 && <CommandShortcut>⌘{i + 1}</CommandShortcut>}
               </CommandItem>
             ))}
+            {mail && <CommandItem value="Inbox" onSelect={() => run(() => setView("inbox"))}><Inbox /> Inbox</CommandItem>}
           </CommandGroup>
           {quick.length > 0 && (
             <CommandGroup heading="You ask often">
