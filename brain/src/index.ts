@@ -748,12 +748,12 @@ const PARTIAL_MS = 100;
 const RATES = { window: { burst: 60, perMinute: 60 }, core: { burst: 240, perMinute: 600 }, runner: { burst: 2000, perMinute: 6000 }, request: { burst: 10, perMinute: 12 }, mail: { burst: 120, perMinute: 240 } };
 /** Every home's runners share this one (src/runner-gate.ts). */
 const everyRunner = (env: Env) => env.RUNNER_GATE?.get(env.RUNNER_GATE.idFromName("runners"));
-/** What he types in PowerShell on a PC, and the script it gets: the runner's setup from GitHub, told which Brain his code is for. */
+/** What he types in PowerShell on a PC, and the script it gets: the runner's setup from GitHub, told which Brain his code is for and leaving his window as it was. */
 function pcSetup(env: Env): { command: string; script: string } | undefined {
   if (!env.BRAIN_URL || !URL.canParse(env.BRAIN_URL)) return undefined;
   const { origin, protocol } = new URL(env.BRAIN_URL);
   if (protocol !== "https:" && protocol !== "http:") return undefined;
-  return { command: `irm ${origin}/pc | iex`, script: `$env:REMY_BRAIN = '${origin}'\nirm https://raw.githubusercontent.com/HunchoBarney/remy/main/runner/pc/get.ps1 | iex\n` };
+  return { command: `irm ${origin}/pc | iex`, script: `& {\n  $was = $env:REMY_BRAIN\n  try {\n    $env:REMY_BRAIN = '${origin}'\n    irm https://raw.githubusercontent.com/HunchoBarney/remy/main/runner/pc/get.ps1 | iex\n  } finally { $env:REMY_BRAIN = $was }\n}\n` };
 }
 const runnerGate = (env: Env) => (env.RUNNERS === "on" && env.CORE === "on" ? everyRunner(env) : undefined);
 /** What a node hears when it sends faster than RATES. */

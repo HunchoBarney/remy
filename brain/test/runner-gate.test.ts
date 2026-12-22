@@ -211,7 +211,7 @@ test("codes and removals need a device that proved its key, and all of it needs 
   assert.deepEqual(invited, { type: "runners.invite", id: "1", code: "AAAA-BBBB-CCCC", expires: 1 });
   const on = { RUNNERS: "on", CORE: "on", RUNNER_GATE: { idFromName: String, get: () => ({}) }, DIRECTORY: { idFromName: String, get: () => ({}) } };
   const typed = (method: string, url = "https://brain/") => worker.fetch(new Request(/^irm (\S+) \| iex$/.exec(command)![1]!, { method }), { ...on, BRAIN_URL: url } as never);
-  assert.equal(await (await typed("GET")).text(), "$env:REMY_BRAIN = 'https://brain'\nirm https://raw.githubusercontent.com/HunchoBarney/remy/main/runner/pc/get.ps1 | iex\n");
+  assert.equal(await (await typed("GET")).text(), "& {\n  $was = $env:REMY_BRAIN\n  try {\n    $env:REMY_BRAIN = 'https://brain'\n    irm https://raw.githubusercontent.com/HunchoBarney/remy/main/runner/pc/get.ps1 | iex\n  } finally { $env:REMY_BRAIN = $was }\n}\n");
   assert.deepEqual([(await typed("POST")).status, (await typed("GET", "")).status], [405, 404]);
   for (const url of [undefined, "", "brain", "localhost:8787"]) assert.equal((await home({ BRAIN_URL: url }).say({ type: "runners.invite", id: "1" })).error, "unavailable", "no code without a command that works");
   it.keyed = false;
