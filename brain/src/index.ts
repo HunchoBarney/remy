@@ -1892,7 +1892,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** Whether this callback added an account already connected. If so it is gone again, and every window is told. */
   private async repeatedAccount(source: GoogleConnectSource, callback: ConnectCallback): Promise<boolean> {
-    if (!callback.account || !await this.ctx.storage.delete(connectAdd(source, callback.account))) return false;
+    if (!this.coreOn || !callback.account || !await this.ctx.storage.delete(connectAdd(source, callback.account))) return false;
     if (callback.status !== "success") return false;
     const home = await this.ctx.storage.get<string>("homeName");
     const account = await (await this.apps(home, false))?.dropRepeat(source, callback.account).catch(() => undefined);
@@ -5080,7 +5080,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           }
           await this.ctx.storage.put(connectPending(slug), { ...attempt, account: connection.account } satisfies ConnectAttempt);
         }
-        if (message.add === true && this.coreOn && googleConnectSource(slug) && !("refused" in connection) && connection.account) {
+        if (message.add === true && this.coreOn && link.core && googleConnectSource(slug) && !("refused" in connection) && connection.account) {
           await this.ctx.storage.put(connectAdd(slug, connection.account), true);
         }
         return send("refused" in connection

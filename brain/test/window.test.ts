@@ -4285,10 +4285,14 @@ test("Home connections: scoped browser returns distinguish verified, failed and 
 });
 
 test("Home connections: Add another account never leaves a second copy of an address, and says so or that it failed", async (t) => {
-  const { say, sent, instance, stored } = home({ COMPOSIO_API_KEY: "fixture", BRAIN_URL: "https://brain.test", CORE: "on" });
+  const { say, sent, instance, stored, ws } = home({ COMPOSIO_API_KEY: "fixture", BRAIN_URL: "https://brain.test", CORE: "on" });
   stored.set("appsKey", "fixture-key");
   stored.set("homeName", "owner");
-  let rows = [connectionFixture("ca_had")];
+  ws.serializeAttachment({ home: "owner", core: true });
+  const made = (id: string, status = "ACTIVE", address = "same@example.test") =>
+    ({ ...connectionFixture(id, status), created_at: new Date(Date.UTC(2026, 11, 1, 0, 0, ++age)).toISOString(), state: { val: { displayName: address } } });
+  let age = 0;
+  let rows = [made("ca_had")];
   let next = { id: "", address: "", had: "ACTIVE" };
   const deleted: string[] = [];
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
@@ -4301,15 +4305,16 @@ test("Home connections: Add another account never leaves a second copy of an add
     if (path.endsWith("/session")) return Response.json({ session_id: "s" });
     if (path.endsWith("/link")) return Response.json({ redirect_url: "https://connect.test", connected_account_id: next.id });
     if (path.endsWith("/connected_accounts")) return Response.json({ items: rows });
+    if (path.includes("/connected_accounts/")) return Response.json(rows.find((row) => path.endsWith("/" + row.id)) ?? {});
     return Response.json({ items: [{ slug: "gmail", name: "Gmail", composio_managed_auth_schemes: ["OAUTH2"] }] });
   });
   const signIn = async (id: string, { address = "same@example.test", had = "ACTIVE", add = true, status = "success" } = {}) => {
-    rows = [connectionFixture("ca_had", had)];
+    rows = [made("ca_had", had)];
     next = { id, address, had };
     deleted.length = 0;
     sent.length = 0;
     await say({ type: "apps.connect", id: "link", slug: "gmail", ...(add ? { add: true } : {}) });
-    rows.push({ ...connectionFixture(id, status === "success" ? "ACTIVE" : "FAILED"), state: { val: { displayName: address } } });
+    rows.push(made(id, status === "success" ? "ACTIVE" : "FAILED", address));
     const reply = await worker.fetch(new Request(`https://brain.test/v1/apps/connected?home=owner&key=fixture-key&app=gmail&status=${status}&connected_account_id=${id}`),
       { HOME: { idFromName: () => "owner", get: () => instance } } as never);
     return { page: await reply.text(), notice: sent.find((frame: any) => frame.signin)?.signin };
@@ -4337,13 +4342,12 @@ test("Home connections: Add another account never leaves a second copy of an add
   const start = async (id: string, address: string) => {
     next = { id, address, had: "ACTIVE" };
     await say({ type: "apps.connect", id: "link-" + id, slug: "gmail", add: true });
-    rows.push({ ...connectionFixture(id), state: { val: { displayName: address } } });
+    rows.push(made(id, "ACTIVE", address));
   };
   const back = async (id: string) => (await worker.fetch(new Request(`https://brain.test/v1/apps/connected?home=owner&key=fixture-key&app=gmail&status=success&connected_account_id=${id}`),
     { HOME: { idFromName: () => "owner", get: () => instance } } as never)).text();
   for (const [address, ids, gone] of [["new@example.test", ["ca_a", "ca_b"], 1], ["same@example.test", ["ca_c", "ca_d"], 2]] as const) {
-    rows = [connectionFixture("ca_had")];
-    rows[0].state = { val: { displayName: "same@example.test" } };
+    rows = [made("ca_had")];
     deleted.length = 0;
     for (const id of ids) await start(id, address);
     await Promise.all(ids.map(back));
@@ -4364,6 +4368,121 @@ test("Home connections: Add another account never leaves a second copy of an add
     assert.deepEqual(deleted, [], id);
     assert.equal(off.notice, undefined, "today's app hears no more than before: " + id);
   }
+});
+
+test("Home connections: a repeat sign-in loses only its newer copy, and only while the older is known to work", async (t) => {
+  const { say, instance, stored, ws, connect } = home({ COMPOSIO_API_KEY: "fixture", BRAIN_URL: "https://brain.test", CORE: "on" });
+  stored.set("appsKey", "fixture-key");
+  stored.set("homeName", "owner");
+  ws.serializeAttachment({ home: "owner", core: true });
+  const second = connect();
+  second.ws.serializeAttachment({ home: "owner", core: true });
+  const at = (second: number) => `2026-12-01T00:00:0${second}Z`;
+  const row = (id: string, created_at?: string, status = "ACTIVE") => ({ ...connectionFixture(id, status), created_at });
+  let listed: ReturnType<typeof row>[] = [];
+  let read = (found: ReturnType<typeof row>): Response => Response.json(found);
+  let stale = false;
+  let next = "";
+  const deleted: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    const path = new URL(url).pathname;
+    const id = path.split("/").at(-1)!;
+    if (init?.method === "DELETE") {
+      deleted.push(id);
+      if (!stale) listed = listed.filter((entry) => entry.id !== id);
+      return Response.json({ success: true });
+    }
+    if (path.endsWith("/session")) return Response.json({ session_id: "s" });
+    if (path.endsWith("/link")) return Response.json({ redirect_url: "https://connect.test", connected_account_id: next });
+    if (path.endsWith("/connected_accounts")) return Response.json({ items: listed });
+    if (path.includes("/connected_accounts/")) {
+      const found = listed.find((entry) => entry.id === id);
+      return found && !deleted.includes(id) ? read(found) : Response.json({}, { status: 404 });
+    }
+    return Response.json({ items: [{ slug: "gmail", name: "Gmail", composio_managed_auth_schemes: ["OAUTH2"] }] });
+  });
+  const reset = (...had: ReturnType<typeof row>[]) => {
+    listed = had;
+    read = (found) => Response.json(found);
+    stale = false;
+    deleted.length = 0;
+  };
+  const add = async (entry: ReturnType<typeof row>, window = say) => {
+    next = entry.id;
+    await window({ type: "apps.connect", id: "link-" + entry.id, slug: "gmail", add: true });
+    listed.push(entry);
+  };
+  const back = async (id: string) => (await worker.fetch(new Request(`https://brain.test/v1/apps/connected?home=owner&key=fixture-key&app=gmail&status=success&connected_account_id=${id}`),
+    { HOME: { idFromName: () => "owner", get: () => instance } } as never)).text();
+
+  for (const order of [["ca_first", "ca_second"], ["ca_second", "ca_first"]]) {
+    reset();
+    await add(row("ca_first", at(1)));
+    await add(row("ca_second", at(2)), second.say);
+    for (const id of order) await back(id);
+    assert.deepEqual(deleted, ["ca_second"], "one after the other: " + order.join());
+
+    reset();
+    await add(row("ca_first", at(1)));
+    await add(row("ca_second", at(2)), second.say);
+    await Promise.all(order.map(back));
+    assert.deepEqual(deleted, ["ca_second"], "two windows finishing together: " + order.join());
+
+    reset();
+    stale = true;
+    await add(row("ca_first", at(1)));
+    await add(row("ca_second", at(2)), second.say);
+    await Promise.all(order.map(back));
+    assert.deepEqual(deleted, ["ca_second"], "a list that still shows the deleted one: " + order.join());
+  }
+
+  reset();
+  await add(row("ca_first", at(1), "INITIATED"));
+  await add(row("ca_second", at(2)), second.say);
+  await back("ca_second");
+  listed[0].status = "ACTIVE";
+  await back("ca_first");
+  assert.deepEqual(deleted, [], "the older finished last, so both stay");
+
+  for (const [older, newer] of [[at(1), at(1)], [undefined, at(2)], [at(1), undefined], ["soon", at(2)]]) {
+    reset();
+    await add(row("ca_first", older));
+    await add(row("ca_second", newer));
+    await Promise.all([back("ca_first"), back("ca_second")]);
+    assert.deepEqual(deleted, [], `times ${older} and ${newer}`);
+  }
+
+  const removals = (instance as any).removals;
+  const doubts: [string, (found: ReturnType<typeof row>) => Response][] = [
+    ["gone", () => Response.json({}, { status: 404 })],
+    ["expired", (found) => Response.json({ ...found, status: "EXPIRED" })],
+    ["unreadable", () => Response.json({}, { status: 500 })],
+    ["being removed", (found) => {
+      removals.journal("owner", "gmail", "a".repeat(64)).begin({ account: found.id, project: "p" });
+      return Response.json(found);
+    }],
+  ];
+  for (const [doubt, answer] of doubts) {
+    reset(row("ca_had", at(1)));
+    read = answer;
+    await add(row("ca_new", at(2)));
+    assert.match(await back("ca_new"), /verified/i, doubt);
+    assert.deepEqual(deleted, [], doubt);
+  }
+  removals.notRemoved("owner", "a".repeat(64));
+
+  reset(row("ca_had", at(1)));
+  await add(row("ca_new", at(2)));
+  (instance as any).env.CORE = "off";
+  await back("ca_new");
+  assert.deepEqual(deleted, [], "CORE turned off while the sign-in was out");
+  (instance as any).env.CORE = "on";
+
+  ws.serializeAttachment({ home: "owner" });
+  reset(row("ca_had", at(1)));
+  await add(row("ca_old_window", at(2)));
+  await back("ca_old_window");
+  assert.deepEqual(deleted, [], "a window without the new app marks nothing");
 });
 
 test("Home disconnect logs neither client text nor provider errors while reloading apps", async (t) => {

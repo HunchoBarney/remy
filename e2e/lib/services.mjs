@@ -176,6 +176,7 @@ export async function makeServices({ model, phone, file, now = Date.now(), mailb
       const mine = rows.filter((row) => row.user_id === query.get("user_ids") && (!query.get("toolkit_slugs") || row.toolkit.slug === query.get("toolkit_slugs")) && (!query.get("connected_account_ids") || row.id === query.get("connected_account_ids")))
       return [200, { items: mine, next_cursor: null, total_items: mine.length, total_pages: mine.length ? 1 : 0 }]
     }
+    if (method === "GET" && path.startsWith("/connected_accounts/")) { const row = rows.find((row) => row.id === path.split("/")[2]); return row ? [200, row] : [404, {}] }
     if (method === "DELETE" && path.startsWith("/connected_accounts/")) { const at = rows.findIndex((row) => row.id === path.split("/")[2]); if (at < 0) return [404, {}]; rows.splice(at, 1); return [200, { success: true }] }
     if (path === "/toolkits/categories") return [200, { items: [{ id: "email", name: "Email" }, { id: "productivity", name: "Productivity" }, { id: "developer-tools", name: "Developer tools" }] }]
     if (path === "/toolkits") {
