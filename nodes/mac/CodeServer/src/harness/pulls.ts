@@ -18,6 +18,8 @@ export interface PullRequest {
   readonly checks: { readonly state: "none" | CheckState; readonly items: ReadonlyArray<{ readonly name: string; readonly state: CheckState; readonly url?: string }> };
   readonly review: "none" | "approved" | "changesRequested" | "pending";
   readonly unresolved: number;
+  /** Moves on with anything new, such as a comment, that nothing else here shows. */
+  readonly updatedAt: string;
 }
 
 export interface Comment {
@@ -53,6 +55,7 @@ interface PullNode {
   mergeStateStatus: string;
   reviewDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
   reviewRequests: { totalCount: number };
+  updatedAt: string;
   reviewThreads: Threads;
   commits: { nodes: Array<{ commit: { statusCheckRollup: { state: string; contexts: { nodes: ContextNode[] } } | null } }> };
 }
@@ -85,7 +88,7 @@ const MAX_PAGES = 20;
 /** Together they must fit in one line to Swift, where a character can take six bytes. */
 const MAX_COMMENTS_BYTES = 768 * 1024;
 
-const PULL = `number url title state isDraft isCrossRepository headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision
+const PULL = `number url title state isDraft isCrossRepository headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision updatedAt
   reviewRequests { totalCount } reviewThreads(first: 100) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename
     ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } } } } } }`;
@@ -136,6 +139,7 @@ export const pullRequestOf = (node: PullNode): PullRequest => {
     checks: { state: rollup ? (whole[rollup.state] ?? "failing") : "none", items },
     review: node.reviewDecision ? REVIEW[node.reviewDecision] : node.reviewRequests.totalCount > 0 ? "pending" : "none",
     unresolved: node.reviewThreads.nodes.filter(({ isResolved }) => !isResolved).length,
+    updatedAt: node.updatedAt,
   };
 };
 

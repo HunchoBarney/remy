@@ -110,7 +110,8 @@ export class Watches {
           this.stop(threadId);
           return this.ended(threadId);
         }
-        watch.pending = pullRequest.checks.state === "pending";
+        // One can have failed while others still run.
+        watch.pending = pullRequest.checks.state === "pending" || pullRequest.checks.items.some(({ state }) => state === "pending");
         if (watch.pending || pullRequest.mergeable === "unknown") next = SOON_MS;
       }
     } catch (error) {
