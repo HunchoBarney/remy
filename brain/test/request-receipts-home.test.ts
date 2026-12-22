@@ -6230,6 +6230,35 @@ test("a second status check with receipts on never repeats a reply its connectio
   });
 });
 
+test("a short answer given while the Mac reconnects reaches the new connection, once", async (t) => {
+  const { frame, drain, mac, request, ask, drop, access } = droppedMac(t);
+  const ws = await mac();
+  const run = await ask(ws);
+  drop(ws);
+  const back = await mac();
+  await frame(back, "request.status", { request });
+  await access().say(ws, run, "Never mind", "typed", "Okay, I won't do that.");
+  for (let n = 0; n < 2; n++) await frame(back, "request.status", { request });
+  assert.deepEqual(back.sent.filter((message) => message.type === "reply").map(({ id, text }) => ({ id, text })), [{ id: run, text: "Okay, I won't do that." }]);
+  assert.deepEqual(back.sent.filter((message) => message.type === "turn").map(({ turn }) => turn.text), ["Never mind", "Okay, I won't do that."]);
+  await frame(back, "stop");
+  await drain();
+});
+
+test("a late Stop everything reaches a send approved on its own connection before it goes out", async (t) => {
+  const { ws, frame, ask, mac, holdDispatch, drain, sent } = await mailFixture(t);
+  const card = await ask();
+  const hold = holdDispatch();
+  const approved = frame(ws, "confirm.answer", { id: card, source: "tap", yes: true });
+  await hold.preparing;
+  await mac();
+  await frame(ws, "stop");
+  hold.release();
+  await approved;
+  await drain();
+  assert.deepEqual(sent, []);
+});
+
 test("a request that hadn't started yet ends with the words for what ended it", async (t) => {
   for (const [how, expected] of [["a late Stop everything from its own connection", "Okay, I stopped."],
     ["its device's key was reset", "Your Mac lost its connection to Remy, so I didn't finish that. Check what already happened before asking again."]] as const) await t.test(how, async (t) => {
