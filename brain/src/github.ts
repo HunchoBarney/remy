@@ -539,6 +539,8 @@ export class GitHubApp {
       this.note("remy", "sign_out", undefined, "ok");
       this.deps.changed(this.status());
     }
+    // What an install was given ends with the sign-in, so GitHub can say so now.
+    this.sql.exec("UPDATE github_revoke SET next = ? WHERE kind IN ('given', 'refused')", this.now());
     await this.sweep();
     if (last) this.sql.exec("DELETE FROM github_revoke WHERE kind = 'refused'");
     if (!this.sql.exec("SELECT 1 FROM github_revoke WHERE kind = 'grant'").toArray().length) return this.status();
@@ -600,6 +602,7 @@ export class GitHubApp {
   private async revokeGiven(id: string, client: string, kept: string): Promise<boolean> {
     const { sealed, expires } = JSON.parse(kept) as { sealed: string; expires: number };
     if (expires <= this.now()) return true;
+    this.sql.exec("UPDATE github_revoke SET kind = 'given' WHERE id = ?", id);
     const app = await this.credentials().catch(() => undefined);
     const status = app?.id === client ? await this.endAt(app, "token", await this.vault.open<string>(`token:${id}`, sealed)) : 401;
     if (status === 401 || status === 422) this.sql.exec("UPDATE github_revoke SET kind = 'refused' WHERE id = ?", id);
@@ -619,10 +622,7 @@ export class GitHubApp {
       held = { ...held, ...next.sealed, accessExpires: next.accessExpires };
       this.sql.exec("UPDATE github_revoke SET sealed = ? WHERE id = ?", await this.vault.seal("revoke", held), id);
     }
-    const status = await this.endAt(app, kind, held.access);
-    // Every token he was given came from that sign-in and ended with it.
-    if (kind === "grant" && (status === 204 || status === 404)) this.sql.exec("DELETE FROM github_revoke WHERE app = ? AND kind IN ('given', 'refused')", app.id);
-    return [204, 401, 404, 422].includes(status);
+    return [204, 401, 404, 422].includes(await this.endAt(app, kind, held.access));
   }
 
   /** GitHub's answer to ending a token, or the whole sign-in it belongs to. */

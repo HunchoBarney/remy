@@ -182,7 +182,6 @@ test("disconnecting GitHub forgets a removed computer's token only once GitHub e
     await it.say({ type: "runners.remove", id: "1", runner: RUNNER });
     await it.github.disconnect();
     assert.ok(it.github.nextSweep(), `still owed after ${status}`);
-    it.hub.now += 10 * 60_000;
     await it.github.disconnect(true);
     assert.equal(it.github.nextSweep() === undefined, status !== 500, "a home being deleted waits for a GitHub that is away, not for one that refuses");
     if (status !== 500) continue;
@@ -200,6 +199,33 @@ test("disconnecting GitHub forgets a removed computer's token only once GitHub e
   it.hub.now += 10 * 60_000;
   await it.github.sweep();
   assert.deepEqual([it.hub.tokens.has(token), it.github.nextSweep()], [false, undefined]);
+
+  // A refusal, and then a GitHub that is away.
+  const away = await setup();
+  await away.ask();
+  let answer = 422;
+  away.hub.fault = (method) => (method === "DELETE" ? { status: answer } : undefined);
+  await away.say({ type: "runners.remove", id: "1", runner: RUNNER });
+  answer = 500;
+  await away.github.disconnect(true);
+  assert.ok(away.github.nextSweep(), "the last answer counts, not the one before");
+
+  // Someone else signed in and was turned away, which ends their sign-in and not his.
+  const mixed = await setup();
+  const his = (await mixed.ask()).token;
+  mixed.hub.fault = (method) => (method === "DELETE" ? { status: 422 } : undefined);
+  await mixed.say({ type: "runners.remove", id: "1", runner: RUNNER });
+  await mixed.github.disconnect();
+  mixed.hub.fault = (_, path) => (path.endsWith("/token") ? { status: 422 } : undefined);
+  const browser = "c".repeat(43);
+  const step = await mixed.github.start(new URL(await mixed.github.connect()).searchParams.get("ticket")!, browser) as any;
+  await mixed.github.callback(mixed.hub.allow(step.go, 202), browser);
+  assert.ok(mixed.hub.calls.some(({ method, path }) => method === "DELETE" && path.endsWith("/grant")));
+  assert.ok(mixed.hub.tokens.has(his) && mixed.github.nextSweep(), "his is still owed");
+  mixed.hub.fault = () => undefined;
+  mixed.hub.now += 60 * 60_000;
+  await mixed.github.sweep();
+  assert.deepEqual([mixed.hub.tokens.has(his), mixed.github.nextSweep()], [false, undefined]);
 
   const expired = await setup();
   await expired.ask();
