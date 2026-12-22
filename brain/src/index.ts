@@ -1311,6 +1311,10 @@ export class Home extends DurableObject<Env> {
     recipient?: string[]; requestedTo?: string; display?: string; mailbox?: string; continued?: boolean; following?: StopAction["following"]; draftRecipient?: string[]; group?: ReturnType<typeof intendedGroup>;
     stopAction?: StopAction; send?: SendApproval; possibleRecipients?: string[][]; editSpan?: StopAction["editSpan"];
     mac?: { request: string; reminder: string; reminded: boolean; tier?: NodeResult["consent_tier"]; consentTiers?: boolean; mailScope?: MailScope; outlookSource?: string } };
+  /** Runs for as long as a card waits. Cloudflare drops an idle home from memory, and the card with it, unless a timer is pending. */
+  private cardAwake?: ReturnType<typeof setTimeout>;
+  /** Cards he said yes to: a second press on one did nothing, but what he approved went ahead, so it isn't told as gone. */
+  private readonly approvedCards = new Set<string>();
   private pendingRecipient?: RecipientQuestion;
   private readonly clarifications = new WeakMap<WebSocket, ClarificationPrompt>();
   /** Handles already said on a socket: a new question never reuses one, so a late reply can't name it. */
@@ -4479,9 +4483,12 @@ export class Home extends DurableObject<Env> {
         }
         if (hold) return this.remoteAnswer(ws, message, hold);
         const decline = withdrawal?.send;
-        const expired = () => send(this.waiting(ws) && this.pendingConfirm?.id !== message.id
-          ? { type: "error", id: message.id, error: "confirmation_changed" }
-          : { type: "confirm.cleared", id: message.id, outcome: "expired" });
+        const expired = () => {
+          if (this.waiting(ws) && this.pendingConfirm?.id !== message.id) return send({ type: "error", id: message.id, error: "confirmation_changed" });
+          const elsewhere = this.pendingConfirm?.id === message.id && this.cleanupLive();
+          if (message.yes === true && !this.wiped && CARD_ID.test(message.id) && !elsewhere && !this.approvedCards.has(message.id)) send({ type: "turn", turn: this.transcript.add({ who: "remy", text: CARD_GONE }) });
+          send({ type: "confirm.cleared", id: message.id, outcome: "expired" });
+        };
         if (decline) {
           const admitted = decline.receipt ? await this.receiptAdmission(ws) : await this.admitted(ws, true);
           if (!admitted || this.wiped || attached(ws).node !== decline.node || ws.readyState >= 2 || !this.ctx.getWebSockets().includes(ws)) return;
@@ -4590,6 +4597,7 @@ export class Home extends DurableObject<Env> {
         const approval = this.pendingSend(ws);
         if (this.outlives(ws)) ws = this.outliving(ws);
         if (approval) this.tappedSends.add(approval);
+        this.approvedCards.add(message.id);
         this.clearConfirm(true);
         const remoteAllowed = () => !cloud || remoteYesHome(this.env.REMOTE_YES_HOMES, cloud.step.home);
         const canDispatch = cloud || receiptRun
@@ -5425,6 +5433,15 @@ export class Home extends DurableObject<Env> {
     this.forgetCleanup();
     this.pending = this.pendingToken = this.pendingAction = this.pendingRun = this.pendingConfirm = undefined;
     this.pendingContested = false;
+    this.stayAwake();
+  }
+
+  /** Keeps the home in memory until the waiting card is answered or runs out; called whenever that card changes. */
+  private stayAwake(): void {
+    clearTimeout(this.cardAwake);
+    this.cardAwake = this.pendingConfirm && setTimeout(() => {}, this.pendingConfirm.at + CONFIRM_TTL_MS - Date.now());
+    // Does nothing on Cloudflare; under Node it lets a test end with a card still up.
+    this.cardAwake?.unref();
   }
 
   private trackLocal(node?: string, run?: string) {
@@ -5503,6 +5520,7 @@ export class Home extends DurableObject<Env> {
     this.pendingAction = ask.action;
     this.receipts.set(ask.action, ask.receipt);
     this.pendingConfirm = confirm;
+    this.stayAwake();
     this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, app: ask.app, kind: ask.kind ?? "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS };
     ws.send(JSON.stringify(this.pendingConfirm.sent));
   }
@@ -6740,6 +6758,7 @@ export class Home extends DurableObject<Env> {
         const held = confirm && this.remoteHolds.get(confirm);
         if (!held) return;
         this.remoteHolds.delete(held.step.confirm);
+        if (outcome === "yes") this.approvedCards.add(held.step.confirm);
         if (outcome !== "yes" && held.checks.size) closing = held.checks;
         try { origin && origin.send(JSON.stringify({ type: "confirm.cleared", id: confirm, outcome })); } catch {}
       };
@@ -7632,7 +7651,10 @@ export class Home extends DurableObject<Env> {
     const matched = !tapOnly && liveApproval() && admittedCard?.mac ? admittedCard : undefined;
     const freshScreen = matched && legacyRepeat && heldMac && screenWrite(heldMac.tool, heldMac.args);
     const replay = matched && !freshScreen && (affirmative(text) || legacyRepeat) ? matched : undefined;
-    if (replay) replay.busy = true;
+    if (replay) {
+      replay.busy = true;
+      this.approvedCards.add(replay.id);
+    }
     mailScope ??= replay?.mac?.mailScope;
     let approvedBudget = replay ? this.pendingRun?.budget : undefined;
     const original = this.pendingRun && !isReceiptRun(this.pendingRun.id) ? this.pendingRun.id : undefined;
@@ -7643,6 +7665,7 @@ export class Home extends DurableObject<Env> {
       const outcome = expired || freshScreen ? "expired" : cleanupPending ? approvedCleanup ? "yes" : "no" : !affirmative(text) ? "no" : unkeyed ? "refused" : "yes";
       const answered = this.pendingConfirm.id;
       if (outcome === "yes") {
+        this.approvedCards.add(answered);
         approvedBudget = this.pendingRun?.budget;
         if (this.pendingAction) approvalFor = original;
         if (this.pendingConfirm === admittedCard && admittedAction === this.pendingAction) approval = this.pendingSend(requester);
@@ -7651,6 +7674,7 @@ export class Home extends DurableObject<Env> {
       else if (cleanupPending) this.clearConfirm(resuming);
       else if (outcome === "expired" || this.pendingConfirm.cloud) this.pending = this.pendingToken = this.pendingAction = undefined;
       this.pendingConfirm = undefined;
+      this.stayAwake();
       ws.send(JSON.stringify({ type: "confirm.cleared", id: answered, outcome }));
     }
     const deletions = this.deletions;
@@ -8255,6 +8279,7 @@ export class Home extends DurableObject<Env> {
       if (keepConfirm?.mac && state === "confirm") {
         reply = keepConfirm.mac.reminded ? "It's still waiting for your approval." : keepConfirm.mac.reminder;
         keepConfirm.mac.reminded = true;
+        this.approvedCards.delete(keepConfirm.id);
       } else {
         this.clearConfirm(true);
         if (!legacyRearmed) ws.send(JSON.stringify({ type: "confirm.cleared", id: replay.id, outcome: "yes" }));
@@ -8355,6 +8380,7 @@ export class Home extends DurableObject<Env> {
       this.pendingAction = turn.consentAction;
       const runTag = this.pendingRun = { ...tag, id, budget: progress };
       this.pendingConfirm = confirm;
+      this.stayAwake();
       const tool = this.pendingAction?.tool ?? "";
       const nodeTool = tool === REMY_MAC ? String(this.pendingAction?.arguments.tool ?? "").toUpperCase() : tool;
       if (!confirm.cloud && attachment.registered === "ios") this.ctx.waitUntil(this.notify({ ...attachment, node: this.pendingNode }, confirmPush(this.pendingConfirm.id, turn.private ? PRIVATE_CONFIRM : reply, this.pendingConfirm.at + CONFIRM_TTL_MS)));
@@ -8418,6 +8444,9 @@ export class Home extends DurableObject<Env> {
   }
 }
 
+/** Every card's id is a crypto.randomUUID(); an answer naming anything else was never about a card. */
+const CARD_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const CARD_GONE = "That card had already gone when you pressed it, so this press did nothing. If you still want it, ask me again.";
 /** What a run says when its device's connection ended it: he didn't stop it, so it never says he did. */
 const leftReply = (kind?: Kind) => `Your ${KIND[kind ?? "mac"].label} lost its connection to Remy, so I didn't finish that. Check what already happened before asking again.`;
 
