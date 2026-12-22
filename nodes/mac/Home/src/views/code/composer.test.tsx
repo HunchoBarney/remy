@@ -85,6 +85,32 @@ it("removes one queued message and keeps the rest", async () => {
   expect(v.asked()).toEqual([{ type: "unqueue", threadId: "cart", turnId: "t3" }])
 })
 
+it("says what is queued is held after a stop, and sends what he writes ahead of it", async () => {
+  mount({ status: "interrupted", queue: [{ turnId: "t2", text: "Second" }] })
+  expect(v.text()).toContain("Waiting messages go after your next one")
+  expect(v.el.querySelector("[aria-label='Queued messages']")!.textContent).toContain("Held")
+  await v.type("Message", "Use blue")
+  await v.click("Send")
+  await v.type("Message", "And ship it")
+  await v.key("Message", { key: "Enter", metaKey: true })
+  expect(v.asked()).toEqual([
+    { type: "message", threadId: "cart", text: "Use blue", delivery: "steer" },
+    { type: "message", threadId: "cart", text: "And ship it", delivery: "queue" },
+  ])
+  await act(async () => v.change({ status: "completed" }))
+  expect(v.text()).not.toContain("Waiting messages")
+  expect(v.text()).toContain("Next")
+})
+
+it("lets him answer an agent a task started, but not write to it or stop it", async () => {
+  mount({ parentId: "main", status: "waiting", approval })
+  expect(v.field("Message")).toBeNull()
+  expect(v.find("Stop")).toBeUndefined()
+  expect(v.text()).toContain("Write to it or stop it there.")
+  await v.click("Allow once")
+  expect(v.asked()).toEqual([{ type: "answer", threadId: "cart", approvalId: "a1", allow: true }])
+})
+
 it("keeps Stop when offline, but sends nothing", async () => {
   mount(running, { offline: true })
   await v.type("Message", "Hello")

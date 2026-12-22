@@ -101,6 +101,32 @@ it("reads a file's diff when opened and a very large one in parts, drawing only 
   } finally { vi.unstubAllGlobals() }
 })
 
+it("reads a diff again from its start when the file changed before the next part, and says so", async () => {
+  mount("Changes", { diffs: { "src/cart.ts": { diff: "@@ -1 +1 @@\n+old part", next: 40 } } })
+  const offsets: (number | undefined)[] = []
+  v.on("diff", ({ offset }) => {
+    offsets.push(offset)
+    if (offset) throw new Error("This task changed. Review it again.")
+    v.change({ diffs: { "src/cart.ts": { diff: "@@ -1 +1 @@\n+new part" } } })
+  })
+  await act(async () => { v.el.querySelector<HTMLElement>("li [aria-expanded]")!.click() })
+  await v.click("Show more")
+  expect(offsets).toEqual([40, undefined])
+  expect(v.el.querySelector(".diff-add")?.textContent).toContain("new part")
+  expect(v.text()).toContain("This file changed, so it’s shown from the top again")
+  expect(v.el.querySelector("[role=alert]")).toBeNull()
+})
+
+it("keeps the part it has when the rest can't be read at all", async () => {
+  mount("Changes", { diffs: { "src/cart.ts": { diff: "@@ -1 +1 @@\n+first part", next: 40 } } })
+  v.on("diff", () => { throw new Error("No reply.") })
+  await act(async () => { v.el.querySelector<HTMLElement>("li [aria-expanded]")!.click() })
+  await v.click("Show more")
+  expect(v.el.querySelector(".diff-add")?.textContent).toContain("first part")
+  expect(v.el.querySelector("[role=alert]")?.textContent).toContain("No reply.")
+  expect(v.text()).not.toContain("from the top again")
+})
+
 it("numbers changed lines from both sides", () => {
   const rows = diffRows("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -3,2 +3,2 @@ f()\n same\n--- gone\n+++ here\n\\ No newline at end of file\n")
   expect(rows).toEqual([

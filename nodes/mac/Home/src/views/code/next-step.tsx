@@ -30,9 +30,9 @@ export function NextStepBar({ client, threadId, pane, show }: {
   const key = `${threadId}:work`
   const active = !!thread && isActive(thread)
   useRequest(client, `${threadId}:changes`, { type: "changes", threadId }, {
-    needed: !!thread && !active && !thread.workspaceMissing && !thread.readOnly, have: Boolean(thread?.changes), about: `${thread?.turnId}:${thread?.status}`,
+    needed: !!thread && !active && !thread.workspaceMissing && !thread.readOnly && !thread.parentId, have: Boolean(thread?.changes), about: `${thread?.turnId}:${thread?.status}`,
   })
-  if (!thread) return null
+  if (!thread || thread.parentId) return null
   const { changes, tests, pullRequest: pr } = thread
   const files = changes?.files ?? []
   const size = thread.size ?? (changes && {

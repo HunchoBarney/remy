@@ -155,6 +155,9 @@ export function useKeepFocus(box: RefObject<HTMLElement | null>, next: string) {
 
 export const isActive = (thread: CodeThread) => ["starting", "running", "waiting", "stopping"].includes(thread.status)
 
+/** A task that was stopped or failed keeps what is queued until he writes again or takes it back. */
+export const isHeld = (thread: CodeThread) => ["interrupted", "failed"].includes(thread.status) && Boolean(thread.queue?.length)
+
 const ordinal = (n: number) => `${n}${["th", "st", "nd", "rd"][n % 100 > 10 && n % 100 < 14 ? 0 : n % 10] ?? "th"}`
 
 export type TaskState = { label: string; tone: "needsYou" | "active" | "queued" | "done" | "failed" | "stopped"; why?: string }

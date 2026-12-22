@@ -3,7 +3,7 @@ import { ArrowUp, ShieldQuestion, Square, X } from "lucide-react"
 import type { CodeClient, CodeCommand, CodeQuestion, CodeThread } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
 import { EngineControl, Offline, SignIn } from "./engine-control"
-import { draftsFor, isActive, useActions, useCode, useDraft, useKeepFocus, useOffline, useThread } from "./parts"
+import { draftsFor, isActive, isHeld, useActions, useCode, useDraft, useKeepFocus, useOffline, useThread } from "./parts"
 import "./harness.css"
 
 type Approval = NonNullable<CodeThread["approval"]>
@@ -92,13 +92,15 @@ function Queue({ client, thread }: { client: CodeClient; thread: CodeThread }) {
   const offline = useOffline(client)
   const actions = useActions(client)
   if (!thread.queue?.length) return null
-  return (
+  const held = isHeld(thread)
+  return <>
+    {held && <p className="mb-1 text-small text-muted-foreground">Waiting messages go after your next one</p>}
     <ul className="mb-2 max-h-24 overflow-y-auto" aria-label="Queued messages">
       {thread.queue.map(({ turnId, text }) => {
         const key = `${thread.id}:queue:${turnId}`
         return (
           <li key={turnId} className="flex items-center gap-2 text-small">
-            <span className="shrink-0 text-muted-foreground">Next</span>
+            <span className="shrink-0 text-muted-foreground">{held ? "Held" : "Next"}</span>
             <span className="min-w-0 flex-1 truncate" title={text}>{text}</span>
             {actions.error(key) && <span role="alert" className="truncate text-destructive">{actions.error(key)}</span>}
             <Button size="icon-xs" variant="ghost" aria-label={`Remove “${text.slice(0, 60)}”`} title="Remove" disabled={offline || actions.pending(key)}
@@ -107,7 +109,7 @@ function Queue({ client, thread }: { client: CodeClient; thread: CodeThread }) {
         )
       })}
     </ul>
-  )
+  </>
 }
 
 /** Always here while a task is open: write to it, steer it, queue for later, stop it, and answer what it asks. */
@@ -123,6 +125,13 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
   useKeepFocus(box, "textarea")
   useLayoutEffect(() => { if (focus) box.current?.querySelector("textarea")?.focus({ preventScroll: true }) }, [focus])
   if (!thread) return null
+  if (thread.parentId) return (
+    <div ref={box} className="code-controls">
+      <Offline client={client} />
+      <NeedsYou client={client} threadId={threadId} />
+      <p className="text-small text-muted-foreground">Part of the main task. Write to it or stop it there.</p>
+    </div>
+  )
   const active = isActive(thread)
   const started = active && thread.status !== "starting" && !thread.waitingFor
   const key = `${threadId}:message`, stopKey = `${threadId}:stop`
@@ -135,7 +144,7 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
     if (!taken) return
     void actions.run(key, { type: "message", threadId, text: taken, delivery }).then(done => { if (!done) drafts.restore(draft, taken) })
   }
-  const usual = started ? "steer" : "queue"
+  const usual = started || isHeld(thread) ? "steer" : "queue"
   const error = actions.error(key) ?? actions.error(stopKey)
   return (
     <div ref={box} className="code-controls">
@@ -162,7 +171,7 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
             <Button variant="outline" title="Send when this finishes (⌘↩)" disabled={!ready || !text.trim()} onClick={() => send("queue")}>Queue</Button>
             {started && <Button title="Send now (↩)" disabled={!ready || !text.trim()} onClick={() => send("steer")}>Steer</Button>}
           </> : <Button aria-label="Send" title="Send" size="icon-lg" className="rounded-full" disabled={!ready || !text.trim()}
-            onClick={() => send("queue")}><ArrowUp /></Button>)}
+            onClick={() => send(usual)}><ArrowUp /></Button>)}
         </span>
       </div>
     </div>

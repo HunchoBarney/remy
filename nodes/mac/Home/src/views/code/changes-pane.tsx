@@ -26,6 +26,7 @@ function FileChange({ client, threadId, file, chosen, choose }: {
   client: CodeClient; threadId: string; file: CodeFile; chosen?: boolean; choose?: (on: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
+  const [restarted, setRestarted] = useState(false)
   const diff = useThread(client, threadId)?.diffs?.[file.path]
   const offline = useOffline(client)
   const actions = useActions(client)
@@ -33,6 +34,13 @@ function FileChange({ client, threadId, file, chosen, choose }: {
   useRequest(client, key, { type: "diff", threadId, path: file.path }, { needed: open && !file.binary && !diff, have: Boolean(diff) })
   const cut = file.path.lastIndexOf("/") + 1
   const error = actions.error(key)
+  /** The rest of a diff that has changed since can't follow what is shown, so then it is read again from its start. */
+  const read = async () => {
+    setRestarted(false)
+    const command = { type: "diff", threadId, path: file.path } as const
+    if (diff?.next == null) return void actions.run(key, command)
+    if (!await actions.run(key, { ...command, offset: diff.next })) setRestarted(await actions.run(key, command))
+  }
   return (
     <li className="border-b last:border-0">
       <div className="flex items-center gap-1">
@@ -51,12 +59,12 @@ function FileChange({ client, threadId, file, chosen, choose }: {
       {open && <div className="pb-2">
         {file.oldPath && <p className="px-1 text-small wrap-anywhere text-muted-foreground">From {file.oldPath}</p>}
         {file.binary ? <p className="px-1 text-small text-muted-foreground">Can’t show a binary file</p> :
-          diff ? <DiffView diff={diff.diff} loading={actions.pending(key)}
-            more={diff.next == null || offline ? undefined : () => void actions.run(key, { type: "diff", threadId, path: file.path, offset: diff.next! })} /> :
+          diff ? <>{restarted && <p role="status" className="px-1 pb-1 text-small text-muted-foreground">This file changed, so it’s shown from the top again</p>}
+            <DiffView diff={diff.diff} loading={actions.pending(key)}
+            more={diff.next == null || offline ? undefined : () => void read()} /></> :
           actions.pending(key) && <p role="status" className="px-1 text-small text-muted-foreground">Loading…</p>}
         {error && <p role="alert" className="flex flex-wrap items-center gap-2 px-1 text-small text-destructive">{error}
-          <Button size="xs" variant="ghost" disabled={offline}
-            onClick={() => void actions.run(key, { type: "diff", threadId, path: file.path, ...(diff?.next != null && { offset: diff.next }) })}>Try again</Button></p>}
+          <Button size="xs" variant="ghost" disabled={offline} onClick={() => void read()}>Try again</Button></p>}
       </div>}
     </li>
   )

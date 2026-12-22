@@ -113,7 +113,7 @@ export function Harness({ client }: { client: CodeClient }) {
             <h2 className="min-w-0 flex-1 truncate text-display font-semibold" title={thread?.title}>
               {thread?.title ?? (place.threadId ? "Task unavailable" : "New task")}</h2>
             {place.threadId && <Button variant="ghost" size="icon-lg" aria-label="New task" title="New task" onClick={() => go({ folderId })}><SquarePen /></Button>}
-            {thread && <TaskMenu key={thread.id} client={client} threadId={thread.id} forgotten={() => go({ folderId })} />}
+            {thread && !parent && <TaskMenu key={thread.id} client={client} threadId={thread.id} forgotten={() => go({ folderId })} />}
           </div>
           {thread && <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-small text-muted-foreground">
             <span className="flex min-w-0 max-w-full items-center gap-1.5" title={folder?.path}><Folder className="size-4 shrink-0" /><span className="truncate">{folder?.name}</span></span>

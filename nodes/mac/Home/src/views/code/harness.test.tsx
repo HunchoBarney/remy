@@ -96,6 +96,8 @@ it("lists a task's agents with it, not among the projects, and comes back from o
   expect(v.el.querySelector("nav")?.textContent).not.toContain("Write the tests")
   await act(async () => { [...v.el.querySelectorAll<HTMLElement>("[aria-label=Agents] button")][0].click() })
   expect(heading()).toBe("Write the tests")
+  expect(v.find("Task options")).toBeUndefined()
+  expect(v.el.querySelector("[aria-label=Results]")).toBeNull()
   await v.click("Back to the main task")
   expect(heading()).toBe(task.title)
 })
