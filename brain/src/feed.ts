@@ -1074,7 +1074,7 @@ export class Feed {
     const key = scoped && /^[0-9a-f]{64}$/.test(account ?? "") ? account : undefined;
     if (requireAccount && scoped && !key) return undefined;
     const cached = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey(app, key)).toArray()[0];
-    if (!cached) return key ? recentItem(this.sql, id) : undefined;
+    if (!cached) return key ? recentItem(this.sql, id, this.now()) : undefined;
     const read = JSON.parse(String(cached.value)) as AppRead;
     const item = readItems(read).find((item) => item.id === id);
     if (item || !key || app === "googlecalendar") return item;
@@ -1082,7 +1082,7 @@ export class Feed {
     if (mail?.message && mail.account) return { id, app, kind: "reply", from: mail.from, title: mail.subject, snippet: mail.text, at: mail.at,
       ...(mail.url ? { url: mail.url } : {}), ref: { message: mail.message, thread: mail.thread }, outlookAccount: mail.account,
       ...(mail.multi ? { outlookMulti: true as const } : {}) };
-    return recentItem(this.sql, id);
+    return recentItem(this.sql, id, this.now());
   }
 
   /** Has the next Gmail read start over if mail came in after the last one. */
@@ -1095,7 +1095,7 @@ export class Feed {
 
   /** The email behind a row of Home's mail list, which keeps what he marked done or snoozed; for reading only. */
   listed(id: string): Kept | undefined {
-    return recentItem(this.sql, id);
+    return recentItem(this.sql, id, this.now());
   }
 
   /** Whether he marked `id` done or snoozed it. */
