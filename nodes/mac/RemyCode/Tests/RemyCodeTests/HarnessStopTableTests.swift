@@ -191,6 +191,31 @@ private func onlyTheLatestStopCountsAndOnlyForWhatWasThere(_ first: Kind, _ new:
     #expect(await sessions.close())
 }
 
+@Test func whatWaitedGoesWithItsStopEverythingWhateverHeStoppedLater() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let sessions = try trial.sessions()
+    let folder = try await trial.ready(sessions)
+    let task = try await trial.start(sessions, folder, "Fix the cart")
+    let helper = trial.world.helper, asked = Held()
+    try await sessions.run(["type": "message", "threadId": task.id, "text": "Then docs", "delivery": "queue"])
+    asked.hold(helper, "thread.stop")
+    let stopping = Task { await sessions.stopAll() }
+    try await eventually { asked.ids.count == 1 }
+    helper.finish(task.thread, "stopped")
+    try await sessions.until { $0.thread(task.id)?.status == .interrupted }
+    try await sessions.run(["type": "message", "threadId": task.id, "text": "First this", "delivery": "steer"])
+    try await sessions.run(["type": "message", "threadId": task.id, "text": "Then lint", "delivery": "queue"])
+    trial.world.record(task.thread, ["status": "running", "turnId": try #require(await sessions.lives[task.id]?.turn)])
+    try await sessions.run(["type": "stop", "threadId": task.id], turnId: await sessions.snapshot.thread(task.id)?.turnId)
+    #expect(await sessions.snapshot.thread(task.id)?.queue?.map(\.text) == ["Then docs", "Then lint"])
+    helper.reply(asked.ids[0], ["stopped": true, "unconfirmed": [String]()])
+    #expect(await stopping.value == false, "what he sent since still waits")
+    #expect(await sessions.snapshot.thread(task.id)?.queue?.map(\.text) == ["Then lint"])
+    #expect(await sessions.snapshot.working.isEmpty)
+    #expect(await sessions.close())
+}
+
 @Test func aStopOfATestRunNeverReachesTheNextOne() async throws {
     let trial = try HarnessTrial()
     defer { trial.remove() }
