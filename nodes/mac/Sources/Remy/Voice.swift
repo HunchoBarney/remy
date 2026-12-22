@@ -973,12 +973,16 @@ final class Voice {
             guard let self, self.armLifetime.accepts(generation) else { return }
             guard self.session == nil, !self.reopening else {
                 // He pressed Talk meanwhile. The closed call stopped the microphone, and the new one may not run it yet.
-                if self.inApp, !self.sessionReady { try? self.microphone.start() }
+                guard self.inApp, !self.sessionReady else { return }
+                do { try self.microphone.start() } catch {
+                    self.ended(closing: self.session, state: .error("The microphone stopped. Try again."))
+                }
                 return
             }
             do {
                 try self.microphone.start()
-                try self.listenForWake()
+                // A talk that ended later can have closed first, and starting again would lose what he is saying now.
+                if !self.inApp || !self.wakeWord.isListening { try self.listenForWake() }
             } catch {
                 self.microphoneFailed(error)
             }
