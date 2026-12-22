@@ -32,6 +32,31 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
     return { id: messageId, threadId: threadId ?? messageId, labelIds: ["SENT"] }
   }
 
+  const refile = () => { for (const [box, label] of [["inbox", "INBOX"], ["spam", "SPAM"]]) world.gmail[box] = world.gmail.all.filter((one) => one.labelIds.includes(label)) }
+  const relabel = (thread, add = [], remove = []) => {
+    const ones = world.gmail.all.filter((one) => one.threadId === thread)
+    if (!ones.length) throw Object.assign(new Error("No such conversation"), { status: 404 })
+    for (const one of ones) one.labelIds = [...new Set([...one.labelIds.filter((label) => !remove.includes(label)), ...add])]
+    refile()
+    return { id: thread }
+  }
+  const drafts = kept?.drafts ?? {}
+  const writeDraft = (id, args) => {
+    const messageId = "19draft" + (++made).toString(16).padStart(5, "0")
+    const at = Date.now()
+    const threadId = args.thread_id ?? messageId
+    const subject = args.subject ?? "Re: " + (world.gmail.all.find((one) => one.threadId === threadId)?.subject ?? "").replace(/^Re: /, "")
+    world.gmail.all.unshift({ messageId, threadId, sender: ME.name + " <" + ME.email + ">", to: args.recipient_email ?? "", subject, labelIds: ["DRAFT"], messageTimestamp: new Date(at).toISOString(), at, body: args.body ?? "", from: ME.email, curated: true })
+    drafts[id] = messageId
+    return { id, message: { id: messageId, threadId } }
+  }
+  const dropDraft = (id) => {
+    const at = world.gmail.all.findIndex((one) => one.messageId === drafts[id])
+    if (at < 0) throw Object.assign(new Error("No such draft"), { status: 404 })
+    delete drafts[id]
+    return world.gmail.all.splice(at, 1)[0]
+  }
+
   /** A new email arriving now. */
   state.deliver = ({ from, subject, body, labels = ["INBOX", "UNREAD", "IMPORTANT", "CATEGORY_PERSONAL"] }) => {
     const messageId = "19new" + (++made).toString(16).padStart(6, "0")
@@ -73,6 +98,20 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
       const first = world.gmail.all.find((one) => one.threadId === args.thread_id)
       return deliver(args.recipient_email ?? first?.sender, "Re: " + (first?.subject ?? "").replace(/^Re: /, ""), args.message_body ?? args.body, args.thread_id)
     },
+    GMAIL_FORWARD_MESSAGE: (args) => {
+      const of = world.gmail.all.find((one) => one.messageId === args.message_id)
+      return deliver([args.recipients].flat().join(", "), "Fwd: " + (of?.subject ?? ""), (args.additional_text ?? "") + "\n\n" + (of?.body ?? ""))
+    },
+    GMAIL_LIST_SEND_AS: () => ({ sendAs: [{ sendAsEmail: ME.email, displayName: ME.name, isPrimary: true, isDefault: true, signature: "" }] }),
+    GMAIL_GET_PROFILE: () => ({ emailAddress: ME.email }),
+    GMAIL_MODIFY_THREAD_LABELS: ({ thread_id, add_label_ids, remove_label_ids }) => relabel(thread_id, add_label_ids, remove_label_ids),
+    GMAIL_MOVE_THREAD_TO_TRASH: ({ thread_id }) => relabel(thread_id, ["TRASH"], ["INBOX"]),
+    GMAIL_UNTRASH_THREAD: ({ thread_id }) => relabel(thread_id, [], ["TRASH"]),
+    GMAIL_LIST_DRAFTS: () => ({ drafts: Object.entries(drafts).map(([id, message]) => ({ id, message: { id: message } })) }),
+    GMAIL_CREATE_EMAIL_DRAFT: (args) => writeDraft("r-" + ++made, args),
+    GMAIL_UPDATE_DRAFT: (args) => { dropDraft(args.draft_id); return writeDraft(args.draft_id, args) },
+    GMAIL_DELETE_DRAFT: ({ draft_id }) => { dropDraft(draft_id); return {} },
+    GMAIL_SEND_DRAFT: ({ draft_id }) => { const one = dropDraft(draft_id); return deliver(one.to, one.subject, one.body, one.threadId === one.messageId ? undefined : one.threadId) },
   }
 
   async function execute(user, slug, args) {
@@ -80,7 +119,12 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
     const app = def?.app ?? slug.split("_")[0].toLowerCase()
     calls.push({ at: Date.now(), tool: slug, args })
     if (!active(user, app)) return [400, { error: { message: "No connected account found for user " + user + " for toolkit " + app } }]
-    if (own[slug]) return [200, { result_type: "completed", data: await own[slug](args), error: null }]
+    if (own[slug]) {
+      try { return [200, { result_type: "completed", data: await own[slug](args), error: null }] } catch (error) {
+        if (error.status) return [error.status, { error: { message: error.message } }]
+        throw error
+      }
+    }
     const reply = await world.fetch("https://backend.composio.dev/api/v3.1/tool_router/session/x/execute", { method: "POST", body: JSON.stringify({ tool_slug: slug, arguments: args }) })
     const body = await reply.json()
     for (const one of body.data?.messages ?? (body.data?.messageId ? [body.data] : [])) {
@@ -97,7 +141,7 @@ export async function makeServices({ model, file, now = Date.now(), mailbox, log
     saving = undefined
     if (!file) return
     const { fetch, calls, faults, ...things } = world
-    writeFileSync(file, JSON.stringify({ now, made, rows, said, outbox: state.outbox, links: [...links], sessions: [...sessions], world: { ...things, gmail: { all: world.gmail.all } } }))
+    writeFileSync(file, JSON.stringify({ now, made, rows, said, drafts, outbox: state.outbox, links: [...links], sessions: [...sessions], world: { ...things, gmail: { all: world.gmail.all } } }))
   }
   const changed = () => { saving ??= setTimeout(save, 300) }
   async function composio(method, path, query, body) {
