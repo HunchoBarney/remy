@@ -137,6 +137,8 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
               </span>}
             </div>
           </header>
+          {/* At the top, where no notice can cover Cancel or Hang up. */}
+          <div className="mx-auto max-h-1/2 w-full max-w-[720px] shrink-0 overflow-y-auto px-6 empty:hidden"><LiveCalls view="thread" /></div>
           <div className="relative min-h-0 flex-1">
             <div ref={log} role="log" aria-label="Conversation" tabIndex={0} onScroll={({ currentTarget: el }) => { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; if (following.current) setBelow(false) }} className="h-full overflow-y-auto outline-none [overflow-anchor:none]">
               <div className="mx-auto w-full max-w-[720px] space-y-3.5 px-6 pt-3 pb-4">
@@ -152,7 +154,6 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
             </div>
             {below && <Button size="sm" variant="outline" className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full shadow-sm" onClick={latest}><ArrowDown /> Latest</Button>}
           </div>
-          <div className="mx-auto max-h-1/2 w-full max-w-[720px] shrink-0 overflow-y-auto px-6 pt-1 empty:hidden"><LiveCalls view="chat" thread={id} /></div>
           <div className="mx-auto w-full max-w-[720px] shrink-0 px-6 pt-1 pb-4">
             <Ask key={id} place={"thread:" + id} thread={id} running={busy} onStop={() => void stop(id)} placeholder={busy ? "Add something while " + (agent?.name ?? "it") + " works" : last?.kind === "request" ? "Or say it in your own words" : "Reply to " + (agent?.name ?? "Remy")} />
           </div>

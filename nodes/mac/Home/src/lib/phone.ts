@@ -73,10 +73,8 @@ const urgency: PhoneCall["state"][] = ["live", "dialing", "starting", "asking"]
 /** The calls that aren't over, the one he may need to stop first. */
 export const openCalls = (phone: Phone | null) => (phone?.calls ?? []).filter((c) => !over(c)).sort((a, b) => urgency.indexOf(a.state) - urgency.indexOf(b.state))
 
-/** The thread the shared record keeps a call in, which this names the call of. */
-export const callOf = (thread?: string) => (thread?.startsWith("thr_call_") ? thread.slice(9) : undefined)
-/** Whether a request in the shared record is one that its call's own card already asks, wherever that card shows. */
-export const onCard = (phone: Phone | null, thread?: string) => openCalls(phone).some((c) => c.id === callOf(thread))
+/** Whether what `thread` of the shared record asks is on its call's own card already. */
+export const onCard = (phone: Phone | null, thread?: string) => openCalls(phone).some((c) => thread === "thr_call_" + c.id)
 
 const FRESH_MS = 24 * 3_600_000
 /** How many finished calls Home keeps up at once; the rest are in Settings. */
