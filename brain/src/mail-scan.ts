@@ -1,6 +1,6 @@
 import { scanAll, type ScanRead } from "./bulk.ts";
 import { gmailLabels } from "./gmail-metadata.ts";
-import { MAIL_HISTORY_DAYS, MAIL_SCAN_MS, MAIL_WINDOW_DAYS } from "./mail-source.ts";
+import { MAIL_HISTORY_DAYS, MAIL_RETRY_MS, MAIL_SCAN_MS, MAIL_WINDOW_DAYS } from "./mail-source.ts";
 
 export { MAIL_HISTORY_DAYS, MAIL_SCAN_MS, MAIL_WINDOW_DAYS } from "./mail-source.ts";
 const DAY = 86_400_000;
@@ -22,6 +22,8 @@ export interface MailScan {
   pages: number;
   requests: number;
   partial: boolean;
+  /** Partial only because the mailbox holds more than one scan reads, so reading again finds no more. */
+  capped: boolean;
   ms: number;
 }
 
@@ -42,6 +44,7 @@ export async function scanHomeMail(run: ScanRead, now: number,
   const read = async (query: string, maxPages: number, progress?: (read: number) => void, more: () => boolean = () => true) => {
     const seen = new Set<string>();
     let invalid = false;
+    let full = false;
     const found = await scanAll(async (tool, args, signal) => {
       requests++;
       const page = await run(tool, args, signal) as GmailPage | null | undefined;
@@ -56,12 +59,14 @@ export async function scanHomeMail(run: ScanRead, now: number,
       items: rows,
       next: (page) => {
         const next = cursor(page);
-        if (next && (!more() || seen.has(next))) { invalid = true; return undefined; }
+        if (next && !more()) { full = true; return undefined; }
+        if (next && seen.has(next)) { invalid = true; return undefined; }
         if (next) seen.add(next);
         return next;
       },
-    }, { deadline, signal: options.cancel, maxPages, limits: { items: PAGE * maxPages, ms: MAIL_SCAN_MS }, key: id, progress });
-    return { ...found, partial: invalid || found.stopped !== undefined };
+    }, { deadline, signal: options.cancel, maxPages, waits: MAIL_RETRY_MS, limits: { items: PAGE * maxPages, ms: MAIL_SCAN_MS }, key: id, progress });
+    const capped = !invalid && (full || found.stopped === "limit");
+    return { ...found, partial: invalid || full || found.stopped !== undefined, capped };
   };
 
   const olderFrom = Math.floor((now - MAIL_HISTORY_DAYS * DAY) / 1000);
@@ -80,7 +85,8 @@ export async function scanHomeMail(run: ScanRead, now: number,
         progress(Math.max(first.scanned, counts.reduce((sum, one) => sum + one, 0)));
       }, () => ++pages <= RECENT_PAGES - STRETCHES)));
     const items = [...new Map([first, ...stretches].flatMap((one) => one.items).map((row) => [id(row), row])).values()];
-    return { ...first, items, scanned: items.length, pages: stretches.reduce((sum, { pages }) => sum + pages, first.pages), partial: stretches.some(({ partial }) => partial) };
+    return { ...first, items, scanned: items.length, pages: stretches.reduce((sum, { pages }) => sum + pages, first.pages),
+      partial: stretches.some(({ partial }) => partial), capped: stretches.some(({ capped }) => capped) && stretches.every(({ partial, capped }) => !partial || capped) };
   };
   const [recent, older] = await Promise.all([
     (options.recentOnly ? readAtOnce : readRecent)((count) => {
@@ -107,5 +113,6 @@ export async function scanHomeMail(run: ScanRead, now: number,
   return { messages: [...unique.values()], cutoff, olderRepliesVerified: olderSent?.partial === false && !recent.partial,
     read: recent.scanned + (older?.scanned ?? 0) + (olderSent?.scanned ?? 0),
     pages: recent.pages + (older?.pages ?? 0) + (olderSent?.pages ?? 0), requests,
-    partial: recent.partial || (older?.partial ?? false) || (olderSent?.partial ?? false), ms: Date.now() - started };
+    partial: recent.partial || (older?.partial ?? false) || (olderSent?.partial ?? false),
+    capped: recent.capped && !older?.partial && !olderSent?.partial, ms: Date.now() - started };
 }

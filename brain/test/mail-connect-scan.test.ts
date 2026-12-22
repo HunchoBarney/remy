@@ -47,11 +47,14 @@ test("a running scan says how much it has read, and nothing after it settles", a
 
 test("a scan distinguishes a partial result, a first-read failure, and an empty successful mailbox", async () => {
   const scan = new MailConnectScan(store());
-  const run = async (read: number, incomplete: boolean) => {
-    await scan.start("outlook", 1, async () => ({ read, found: 0, incomplete }), () => {}).work;
+  const run = async (read: number, incomplete: boolean, capped = false) => {
+    await scan.start("outlook", 1, async () => ({ read, found: 0, incomplete, capped }), () => {}).work;
     return scan.status();
   };
   assert.equal((await run(3, true))?.state, "partial");
+  assert.equal((await run(3, true))?.retry, true);
+  const capped = await run(2_000, true, true);
+  assert.deepEqual([capped?.state, capped?.retry], ["partial", undefined], "reading again would find no more");
   const failed = await run(0, true);
   assert.equal(failed?.state, "failed");
   assert.equal(failed?.retry, true);
