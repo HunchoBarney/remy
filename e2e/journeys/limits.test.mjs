@@ -23,7 +23,11 @@ test(`${TASKS} tasks and a question in Chat, on the limits jarvis-keys sets: Cha
   rig.model.respond = async (body) => {
     asked.push(JSON.stringify(body.input))
     most = Math.max(most, ++running)
-    try { return await respond(body) } finally { running-- }
+    try {
+      // A task takes longer than one step of an answer. Otherwise all of them fit in while he waits, when a new minute, with its new calls, begins.
+      if (asked.at(-1).includes("Job number")) await wait(4_000)
+      return await respond(body)
+    } finally { running-- }
   }
   rig.model.thinks = 2_000
   rig.model.override = (body) => JSON.stringify(body.input).includes("Job number") ? "Finished" : undefined
