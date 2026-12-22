@@ -65,7 +65,7 @@ These follow an engineer's reading of the US rules, not legal advice. Two points
 
 ## Messages
 
-Once his home uses the shared threads, each call for him is also one of them (docs/core-protocol.md, "Phone calls").
+Once his home uses the shared threads, each call for him is also one of them (docs/core-protocol.md, "Phone calls"). Deleting the call deletes its thread; deleting only the thread leaves the call in Settings, under Phone.
 
 `features.types` includes `phone.v1` in the owner's home while the phone is on. Types are in `brain/src/phone/store.ts`.
 

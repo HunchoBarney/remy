@@ -65,7 +65,7 @@ export class CallRecord implements Listener {
       if (asked?.state === "open" && !over && call.state !== "asking") work.answer(approval, { yes: true });
       if (!over) for (const { id, text, answer, expires_at } of call.questions ?? []) {
         const known = store.get("request", QUESTION + id);
-        if (!known && answer === undefined && expires_at > store.now && !run.stopping) work.ask({ id: QUESTION + id, kind: "question", title: `${call.who} asks: ${text}`, run: run.id, questions: [{ id, text, open: true }], expires_at });
+        if (!known && answer === undefined && expires_at > store.now && !run.stopping) work.ask({ id: QUESTION + id, kind: "question", title: `${call.who} has a question`, run: run.id, questions: [{ id, text, open: true }], expires_at });
         else if (known?.state === "open" && answer !== undefined) work.answer(known.id, { answers: { [id]: [answer] } });
       }
       if ((call.state === "dialing" || call.state === "live") && !began) step("started");
@@ -78,7 +78,24 @@ export class CallRecord implements Listener {
       store.append(thread, { type: "result", result: result.id }, run.id);
       if (call.summary) work.say(thread, result.summary!, "agent", run);
       work.moveRun(run.id, run.stopping ? "stopped" : failed ? "failed" : "done", failed || run.stopping ? { reason: call.summary } : {});
+      // They said no, so nothing they said is kept.
+      if (call.outcome === "declined") for (const request of store.all("request", { thread })) if (request.id.startsWith(QUESTION)) {
+        store.set("request", request, { questions: request.questions!.map((question) => ({ ...question, text: "Deleted, because they didn't want this call." })), answers: undefined });
+      }
     });
+  }
+
+  /** He deleted the call, so its thread goes. False while Remy still works in it. */
+  gone(call: string): boolean {
+    const thread = THREAD + call;
+    if (!this.core.store.get("thread", thread)) return true;
+    return this.core.change((work) => {
+      const run = this.run(thread);
+      if (run && isActive(run)) work.moveRun(run.id, "stopped");
+      if (work.activeRuns(thread).length) return false;
+      work.deleteThread(thread);
+      return true;
+    }).value;
   }
 
   settled(request: Request): void {
@@ -88,7 +105,7 @@ export class CallRecord implements Listener {
     if (id.startsWith(QUESTION)) {
       const question = id.slice(QUESTION.length), text = request.answers?.[question]?.join(", ");
       if (state === "answered" && text) this.wait(this.line.reply(call, question, text));
-    } else if (id.startsWith(`${APPROVAL}${call}_`)) {
+    } else if (id.startsWith(`${APPROVAL}${call}_`) && (state === "approved" || state === "declined")) {
       this.wait(this.line.answer(call, state === "approved", id.slice(APPROVAL.length + call.length + 1)).then(async (refused) => {
         if (refused === undefined) return;
         await this.line.stop(call);

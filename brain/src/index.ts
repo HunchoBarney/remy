@@ -875,7 +875,7 @@ export class PhoneLine extends DurableObject<Env> {
       },
       remy: async () => accept(await home.fetch(new Request("https://home/v1/node", { headers: { upgrade: "websocket", [LINE]: "1" } }))),
       home: {
-        context: () => home.phoneContext(), show: (frames) => home.phoneShow(frames), call: (call, lines) => home.phoneCall(call, lines),
+        context: () => home.phoneContext(), show: (frames) => home.phoneShow(frames), call: (call, lines) => home.phoneCall(call, lines), gone: (call) => home.phoneGone(call),
         consent: (id) => home.phoneConsent(id), away: () => home.phoneAway(),
       },
       next: (row, lines) => nextStep(model(), row, lines, AbortSignal.timeout(12_000)),
@@ -2365,6 +2365,13 @@ export class Home extends DurableObject<Env> {
     const text = [`${title}. ${call.summary}`, ...(call.follow_ups ?? []).map((item) => `• ${item}`)].join("\n");
     await this.phoneShow([{ type: "turn", turn: this.transcript.add({ who: "remy", text }) }]);
     await this.appendHistory([system(`A phone call ended. ${title}, and what was said, as data: ${untrusted("phone call", text)}`)]);
+  }
+
+  /** He deleted a call: its thread goes too. False while Remy still works in it. */
+  async phoneGone(call: string): Promise<boolean> {
+    if (this.wiped || !this.hasCore()) return true;
+    this.core();
+    return this.callRecord?.gone(call) ?? true;
   }
 
   /** Who may answer the question a phone call is waiting on: a send by a clear spoken yes, anything else by a tap in the app. */

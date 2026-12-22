@@ -20,7 +20,7 @@ function phone(t: Parameters<typeof lab>[0], answer: Parameters<typeof lab>[1] =
     sql: memorySql(), account: ACCOUNT, base: "https://brain.test", secret: "server secret",
     twilio: { place: async () => { placed.push("CA" + String(placed.length + 1).padStart(32, "f")); return placed.at(-1)!; }, end: async (sid) => { ended.push(sid); }, call: async () => undefined, lineType: async () => "tollFree" },
     live: async () => { throw new Error("not here"); }, remy: async () => { throw new Error("not here"); },
-    home: { context: async () => ({ talk: [] }), show: async () => {}, call: async (call, lines) => { if (!missed) await it.home.phoneCall(call, lines); }, consent: async () => undefined, away: async () => false },
+    home: { context: async () => ({ talk: [] }), show: async () => {}, call: async (call, lines) => { if (!missed) await it.home.phoneCall(call, lines); }, consent: async () => undefined, away: async () => false, gone: async (id) => { if (missed) throw new Error("home away"); return it.home.phoneGone(id); } },
     next: async () => ({ do: "wait" }), report: async () => ({ summary: "They have two chargers at $79.", follow_ups: ["Pick one up before 6"] }), alarm: () => {}, wait: (work) => void work.catch(() => {}), log: () => {},
   });
   line.store.set({ owner_number: HIM, callback_number: HIM, owner_name: "Sam Rivera", calls_for_you: true, time_zone: NOON });
@@ -117,7 +117,7 @@ test("a person's yes to AI calls is part of what he approves, and a question fro
   it.home.phoneLine = () => ({ message: (message: any) => { heard.push(message); return send(message); }, look: async (id: string) => line.look(id) });
   await it.home.phoneCall({ ...line.look(call.id)!.call, state: "live", questions: [{ id: "q1", text: "Which color?", expires_at: Date.now() + 60_000 }] });
   const [question] = open(it);
-  assert.equal(question.title, "Dana Reyes asks: Which color?");
+  assert.equal(question.title, "Dana Reyes has a question");
   await it.change({ op: "request.answer", request: question.id, answers: { q1: ["Yellow"] } });
   await it.until(() => heard.length, "the answer");
   assert.deepEqual([heard[0].type, heard[0].question, heard[0].text], ["phone.call.reply", "q1", "Yellow"]);
@@ -145,6 +145,45 @@ test("what happened while the home was away is caught up when it's back", async 
   it.home.core();
   await it.until(() => it.list("result").length === 1, "the result, after the restart");
   assert.deepEqual([runs(thread.id)[0].state, placed.length], ["done", 1]);
+});
+
+test("deleting a call takes its thread too, and waits for his home when it's away", async (t) => {
+  const { it, line, called, hook, talk, miss, placed } = phone(t);
+  await it.open();
+  it.home.core();
+  const remove = (call: string) => line.message({ type: "phone.call.delete", id: "d", call });
+  const waiting = await called();
+  assert.equal((await remove(waiting.call.id)).type, "phone");
+  assert.deepEqual([it.list("thread").some(({ id }) => id === waiting.thread.id), open(it).length, line.store.get(waiting.call.id), placed.length], [false, 0, undefined, 0]);
+  const { call, thread } = await called();
+  await it.change({ op: "request.answer", request: open(it)[0].id, yes: true });
+  await it.until(() => placed.length === 1, "the call");
+  talk(call.id);
+  await hook("status", call.id, { CallStatus: "completed", CallDuration: "60" });
+  await it.until(() => it.list("result").length === 1, "the result");
+  miss(true);
+  assert.equal((await remove(call.id)).type, "error");
+  assert.ok(it.list("thread").some(({ id }) => id === thread.id) && line.store.get(call.id), "both stay");
+  miss(false);
+  assert.equal((await remove(call.id)).type, "phone");
+  assert.deepEqual([it.list("thread").some(({ id }) => id === thread.id), it.list("result").length, line.store.get(call.id)], [false, 0, undefined]);
+});
+
+test("someone who says no leaves nothing they said in the thread, their question included", async (t) => {
+  const { it, line, runs, called, hook, talk, placed } = phone(t);
+  await it.open();
+  it.home.core();
+  const { call, thread } = await called();
+  await it.change({ op: "request.answer", request: open(it)[0].id, yes: true });
+  await it.until(() => placed.length === 1, "the call");
+  await it.home.phoneCall({ ...line.look(call.id)!.call, state: "live", questions: [{ id: "q1", text: "Is this about the Elm Street job?", expires_at: Date.now() + 60_000 }] });
+  talk(call.id);
+  line.store.say(call.id, { who: "them", text: "Please don't call me again.", at: 3 });
+  await hook("status", call.id, { CallStatus: "completed", CallDuration: "60" });
+  await it.until(() => runs(thread.id)[0].state === "done", "the end");
+  const kept = JSON.stringify([it.log(thread.id), it.list("thread"), it.list("request"), it.list("run"), it.list("result")]);
+  assert.doesNotMatch(kept, /Elm Street|two left|call me again/);
+  assert.match(kept, /Remy won't call this number again/);
 });
 
 test("a home that has never used threads isn't given any by a call", async (t) => {

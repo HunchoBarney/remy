@@ -22,6 +22,8 @@ export interface HomeSide {
   show(frames: Record<string, unknown>[]): Promise<void>;
   /** A call moved on. `lines` comes once, when it's over and written up. */
   call(call: Call, lines?: Said[]): Promise<void>;
+  /** He deleted a call, so its thread goes too. False while Remy still works in that thread. */
+  gone(call: string): Promise<boolean>;
   /** How the question waiting on the phone may be answered: by voice, only in the app, or not at all any more. */
   consent(id: string): Promise<"voice" | "app" | undefined>;
   /** No window of his is open, so a result would wait unseen. */
@@ -941,12 +943,19 @@ export class Line {
       this.store.unsay(id);
       lines = [];
     }
-    if (this.store.get(id)!.inner.gone) return this.store.remove(id);
+    if (this.store.get(id)!.inner.gone) return void await this.forget(id);
     const told = this.update(id, (now) => { now.summary ||= plain(now); });
     await this.deps.home.call(shownCall(told), lines).catch((error) => this.log("phone_record_failed", { error: error instanceof Error ? error.name : "error" }));
     if (told.kind === "you" || told.inner.stopped) return;
     if (this.beside(`The call to ${told.who} is finished. Tell him: ${told.summary}`)) return;
     if (this.store.settings().call_me && await this.deps.home.away().catch(() => false)) await this.callHim(`The call to ${told.who} is finished. ${told.summary}`, false).catch(() => {});
+  }
+
+  /** Deletes a call and its thread. When the thread can't go yet, the call stays too. */
+  private async forget(id: string): Promise<boolean> {
+    if (!await this.deps.home.gone(id)) return false;
+    this.store.remove(id);
+    return true;
   }
 
   /** Looks after what a timer or a lost webhook could leave behind; returns when to look again. */
@@ -1120,8 +1129,9 @@ export class Line {
         }
         case "phone.call.delete":
           if (OPEN.includes(need().state)) throw new PhoneError("still_going");
+          if (this.store.waiting().some((one) => one.id === row!.id)) this.cancel(row!);
           if (this.store.unsettled().some((one) => one.id === row!.id)) this.update(row!.id, (now) => { now.inner.gone = true; }, true);
-          else this.store.remove(row!.id);
+          else if (!await this.forget(row!.id)) throw new PhoneError("still_going");
           this.push();
           break;
         case "phone.call.reply": {
