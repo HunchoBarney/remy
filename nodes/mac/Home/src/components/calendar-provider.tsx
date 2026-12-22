@@ -334,6 +334,8 @@ interface CalendarEventDraftValue {
   updateEventDraft: (event: CalendarEvent) => void;
   /** Closes the event's details popover: `closeEventPopover` */
   closePopover: (eventId: string) => void;
+  /** Its details are showing: a held draft stays on the calendar without them */
+  isOpen: boolean;
 }
 
 /**
@@ -388,6 +390,11 @@ interface EventDraftState {
   isEvent: boolean;
   /** Whether a drag is still drawing it */
   isDrawing: boolean;
+  /**
+   * A save of it was held back (`holdDrafts`): it stays on the calendar with
+   * what was typed until he saves or deletes it
+   */
+  held?: boolean;
 }
 
 /** A message for the live region; `id` changes so a repeated text is read again */
@@ -524,6 +531,7 @@ const NO_EVENT_DRAFT: CalendarEventDraftValue = {
   updateEvent: () => {},
   updateEventDraft: () => {},
   closePopover: () => {},
+  isOpen: false,
 };
 
 const CalendarEventDraftContext =
@@ -935,6 +943,7 @@ function CalendarStateProvider({
   onVisibleRangeChange,
   loading = false,
   holdDrafts = false,
+  heldDraft,
   renderEventContent,
   renderEventDetails,
   children,
@@ -1062,8 +1071,20 @@ function CalendarStateProvider({
    * behind.
    */
   const [draftState, setDraftState] = React.useState<EventDraftState | null>(
-    null,
+    () =>
+      heldDraft?.current
+        ? { ...heldDraft.current, isDrawing: false, held: true }
+        : null,
   );
+  React.useEffect(() => {
+    if (!heldDraft) return;
+    heldDraft.current =
+      draftState &&
+      (draftState.held ||
+        (holdDrafts && isEventDraftEdited(draftState.event, draftState.base)))
+        ? draftState
+        : null;
+  }, [heldDraft, draftState, holdDrafts]);
   /**
    * ID of the latest draft, kept after it is saved. While that event stays
    * selected the views' draft layer keeps hosting its details popover, so
@@ -1104,7 +1125,7 @@ function CalendarStateProvider({
   }
   /** The draft while it is the selected event: the one being created */
   const activeDraftState =
-    draftState !== null && draftState.event.id === selectedEventId
+    draftState !== null && (draftState.held || draftState.event.id === selectedEventId)
       ? draftState
       : null;
   /** The draft as it is kept: instants, like the stored events */
@@ -1278,7 +1299,7 @@ function CalendarStateProvider({
   // the change. As stored, for the series math
   const storedSelectedEvent = React.useMemo(() => {
     if (selectedEventId === null) return null;
-    if (storedDraft) return storedDraft;
+    if (storedDraft?.id === selectedEventId) return storedDraft;
     if (
       pendingSeriesChange?.action === "update" &&
       pendingSeriesChange.before.id === selectedEventId
@@ -1383,7 +1404,7 @@ function CalendarStateProvider({
     (event: CalendarEvent) => {
       const held = draftStateRef.current;
       if (holdDrafts && held) {
-        const next = { ...held, event };
+        const next = { ...held, event, held: true };
         draftStateRef.current = next;
         setDraftState(next);
         return;
@@ -1423,13 +1444,15 @@ function CalendarStateProvider({
   const settleEventDraft = React.useCallback((): boolean => {
     const draft = draftStateRef.current;
     if (!draft) return false;
+    // A held one saves only from its own details, never as a side effect
+    if (draft.held && selectedEventId !== draft.event.id) return true;
     if (isEventDraftEdited(draft.event, draft.base)) {
       saveEventDraft({ ...draft.event, title: draft.event.title.trim() });
       return true;
     }
     closeEventDraft();
     return false;
-  }, [saveEventDraft, closeEventDraft]);
+  }, [selectedEventId, saveEventDraft, closeEventDraft]);
 
   const selectedEventIds = React.useMemo(() => {
     if (groupSelection) return groupSelection;
@@ -1465,6 +1488,9 @@ function CalendarStateProvider({
         }
         setGroupSelection(null);
         setSelectedEventId(selected ?? null);
+        // A held draft opened again shows the draft's details
+        if (selected !== undefined && selected === draftStateRef.current?.event.id)
+          setDraftOriginId(selected);
         if (selected !== undefined) onEventSelect?.(selected);
       };
       // Selecting anything but the date a change waits for leaves that
@@ -1956,6 +1982,13 @@ function CalendarStateProvider({
   const openEventDraft = React.useCallback(
     (draft: CalendarEvent | null, isEvent: boolean, isDrawing: boolean) => {
       settleEventDraft();
+      // A held draft is still waiting: show it instead of replacing its words
+      const held = draftStateRef.current?.held && draftStateRef.current.event.id;
+      if (held) {
+        setDraftOriginId(held);
+        setSelectedEventId(held);
+        return;
+      }
       const next = draft
         ? { event: draft, base: draft, isEvent, isDrawing }
         : null;
@@ -2026,7 +2059,7 @@ function CalendarStateProvider({
         return;
       }
       const current = draftStateRef.current;
-      if (!current) return;
+      if (!current || current.held) return;
       const { start, end } = toStoredRange(range);
       const draft = { ...current.event, start, end };
       // Drawing isn't an edit: the draft is still untouched
@@ -3362,8 +3395,10 @@ function CalendarStateProvider({
       updateEvent: editEvent,
       updateEventDraft,
       closePopover: closeEventPopover,
+      isOpen: createdEvent !== null && createdEvent.id === selectedEventId,
     }),
     [
+      selectedEventId,
       createdEvent,
       activeDraft,
       isDraftAnEvent,

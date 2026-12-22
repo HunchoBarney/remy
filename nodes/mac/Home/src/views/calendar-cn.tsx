@@ -151,6 +151,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         eventColors={NO_EVENT_COLORS}
         defaultView="week"
         holdDrafts={offline}
+        heldDraft={client.heldEvent}
         onVisibleRangeChange={setRange}
         onEventCreate={(e) => client.send({ type: "calendar.create", event: draftEvent(e, fallback) }, "calendar-edit")}
         onEventUpdate={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit") }}

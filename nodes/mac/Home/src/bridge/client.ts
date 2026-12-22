@@ -7,6 +7,7 @@ import { MailLoader } from "./mail-loader"
 import { PHONE_FEATURE, PhoneLine } from "./phone"
 import { toast } from "sonner"
 import type { SourceCheck, TaughtSender } from "./types"
+import type { HeldEventDraft } from "@/components/calendar-types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
 import { clearSnapshot, freshParts, homeKey, readSnapshot, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
 import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
@@ -303,6 +304,8 @@ export class RemyClient {
   /** Calendar and tasks arrive in two halves, the Mac's and the brain's; Home shows them merged. */
   private calParts: Partial<Record<Part, { calendars: CalendarSource[]; events: CalEvent[] }>> = {}
   private gridParts: typeof this.calParts = {}
+  /** A new event typed offline and not saved yet, kept while the calendar is closed. */
+  readonly heldEvent: { current: HeldEventDraft | null } = { current: null }
   /** The days he has seen, kept while the app runs so they stay readable offline. */
   private seenDays = { spans: [] as [number, number][], calendars: [] as CalendarSource[], events: [] as CalEvent[] }
   private todayRead?: { id: string; mac: boolean; brain: boolean; incomplete?: string[]; observed: CalEvent[] }
@@ -437,6 +440,7 @@ export class RemyClient {
     this.refreshOnSignIn = true
     this.closeCalendarGrid()
     this.seenDays = { spans: [], calendars: [], events: [] }
+    this.heldEvent.current = null
     this.todayRead = undefined
     this.resetConnections()
     this.contacts.clear(true)

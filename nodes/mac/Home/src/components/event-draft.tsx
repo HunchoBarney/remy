@@ -191,11 +191,12 @@ export function EventDraftPopover({ onExpand }: EventDraftPopoverProps) {
     updateEvent,
     updateEventDraft,
     closePopover,
+    isOpen,
   } = useCalendarEventDraft();
   const { boundary, view, boundaryRight, headerBottom } =
     useCalendarPopoverBoundary();
 
-  if (!event || isDrawing || !boundary) return null;
+  if (!event || !isOpen || isDrawing || !boundary) return null;
 
   const isDayView = view === "day";
 
