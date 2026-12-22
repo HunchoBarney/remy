@@ -116,8 +116,8 @@ export async function makeServices({ model, phone, file, now = Date.now(), mailb
       const of = world.gmail.all.find((one) => one.messageId === args.message_id)
       return deliver([args.recipients].flat().join(", "), "Fwd: " + (of?.subject ?? ""), (args.additional_text ?? "") + "\n\n" + (of?.body ?? ""))
     },
-    GMAIL_LIST_SEND_AS: () => ({ sendAs: [{ sendAsEmail: ME.email, displayName: ME.name, isPrimary: true, isDefault: true, signature: "" }] }),
-    GMAIL_GET_PROFILE: () => ({ emailAddress: ME.email }),
+    GMAIL_LIST_SEND_AS: (_, address) => ({ sendAs: [{ sendAsEmail: address, displayName: ME.name, isPrimary: true, isDefault: true, signature: "" }] }),
+    GMAIL_GET_PROFILE: (_, address) => ({ emailAddress: address }),
     GMAIL_MODIFY_THREAD_LABELS: ({ thread_id, add_label_ids, remove_label_ids }) => relabel(thread_id, add_label_ids, remove_label_ids),
     GMAIL_MOVE_THREAD_TO_TRASH: ({ thread_id }) => relabel(thread_id, ["TRASH"], ["INBOX"]),
     GMAIL_UNTRASH_THREAD: ({ thread_id }) => relabel(thread_id, [], ["TRASH"]),
@@ -144,7 +144,8 @@ export async function makeServices({ model, phone, file, now = Date.now(), mailb
         const from = Number(args.page_token ?? 0), to = from + (args.max_results ?? 10)
         return [200, { result_type: "completed", data: { messages: found.slice(from, to).map(mail), nextPageToken: to < found.length ? String(to) : "", resultSizeEstimate: found.length }, error: null }]
       }
-      answer = own[slug] ? own[slug](args) : world.fetch("https://backend.composio.dev/api/v3.1/tool_router/session/x/execute", { method: "POST", body: JSON.stringify({ tool_slug: slug, arguments: args }) })
+      const address = row.state.val.displayName?.includes("@") ? row.state.val.displayName : ME.email
+      answer = own[slug] ? own[slug](args, address) : world.fetch("https://backend.composio.dev/api/v3.1/tool_router/session/x/execute", { method: "POST", body: JSON.stringify({ tool_slug: slug, arguments: args }) })
     } catch (error) {
       if (error.status) return [error.status, { error: { message: error.message } }]
       throw error
