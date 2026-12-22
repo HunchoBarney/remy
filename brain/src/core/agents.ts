@@ -304,16 +304,14 @@ export class Agents {
   /** What a run starts with: the conversation so far, the issue it is for, and what was asked. */
   private opening({ run, text }: Job): unknown[] {
     const { store } = this.hub;
-    const said = store.events(run.thread, { limit: 200 }).events.flatMap(({ body, run: from }) => (body.type === "message" && from !== run.id ? [body] : []));
-    const own = said.map((body) => body.text === text).lastIndexOf(true);
-    if (own >= 0) said.splice(own, 1);
+    const said = this.heard(run, run.thread, 200, [run]);
     const before = said.slice(-HISTORY).map(({ from, name, text }) => from === "agent" ? { role: "assistant", content: short(text) }
       : from === "me" ? { role: "user", content: short(text) } : developer(`Someone else said:\n${quoted(`${name ? `${name}: ` : ""}${short(text)}`)}`));
     const issue = run.issue ? store.get("issue", run.issue) : undefined;
     const project = issue?.project ?? store.need("thread", run.thread).project;
     const { about: open } = store.need("thread", run.thread);
     const about = [
-      open ? this.looking(open) : "",
+      open ? this.looking(run, open) : "",
       issue ? this.hub.work.brief(issue) : "",
       project ? `Project: ${store.get("project", project)?.name} (${project})` : "",
       run.parent ? "You are a helper. Another agent gave you this job and reads your last message, so end with the full result." : "",
@@ -321,11 +319,17 @@ export class Agents {
     return [...before, ...(about ? [developer(about)] : []), { role: "user", content: text || run.title }];
   }
 
+  /** The last things said in `thread` that `run` may see, without what `others` were asked. */
+  private heard(run: Run, thread: string, limit: number, others: Run[] = []) {
+    const { store, work } = this.hub;
+    return work.without(store.events(thread, { limit }).events, [...work.withheld(thread, run), ...others]).flatMap(({ body }) => (body.type === "message" ? [body] : []));
+  }
+
   /** What "this" means: the item he had open. Its words are other people's. */
-  private looking({ kind, id, label, account }: About): string {
+  private looking(run: Run, { kind, id, label, account }: About): string {
     const { store } = this.hub;
     const thread = kind === "thread" ? store.get("thread", id) : undefined;
-    const said = thread ? store.events(id, { limit: 20 }).events.flatMap(({ body }) => (body.type === "message" ? [`${speaker(body)}: ${short(body.text)}`] : [])).join("\n") : "";
+    const said = thread ? this.heard(run, id, 20).map((body) => `${speaker(body)}: ${short(body.text)}`).join("\n") : "";
     const how = kind === "mail" ? `an email conversation. Read it with ${account ? "the gmail tool, as given:1. Without that tool, use " : ""}the apps tool: run GMAIL_FETCH_MESSAGE_BY_THREAD_ID with thread_id "${id}"${account ? ` and account "${account}"` : ""}`
       : kind === "event" ? `a calendar event, id "${id}"` : `${kind === "agent" ? "a bot" : kind === "issue" ? "an issue" : "a thread"}, id "${id}"`;
     return `He has this open, so "this" means it: ${how}.\n${quoted([label, said, kind === "issue" && store.get("issue", id) ? store.body(id) : ""].filter(Boolean).join("\n"))}`;

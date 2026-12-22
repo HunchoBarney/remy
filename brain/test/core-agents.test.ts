@@ -5,7 +5,7 @@ import { RunContext } from "@openai/agents";
 import { ComposioApps, connectionKey } from "../src/apps.ts";
 import { nextRun } from "../src/core/schedule.ts";
 import { workTools } from "../src/tools/work.ts";
-import { type Item, lab, last, say, tools, use } from "./agent-lab.ts";
+import { type Item, lab, last, say, tools, use, words } from "./agent-lab.ts";
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -89,6 +89,100 @@ test("a yes runs exactly what he saw, once, long after the app closed and the Br
   await it.ended(thread);
   assert.deepEqual(it.ran, [{ tool: "GMAIL_SEND_EMAIL", args: { ...email, include_signature: false }, account: undefined }]);
   assert.equal(it.said(thread).at(-1), "Sent to Priya.");
+});
+
+/** An `ask_always` bot, what its model calls read after the instructions, and his answer to what waits. */
+async function careful(it: ReturnType<typeof lab>) {
+  await it.open();
+  const agent: string = (await it.change({ op: "agent.create", agent: { name: "Bills", instructions: "Do bills.", tools: "all", connections: "all", ask_always: true } })).made;
+  return {
+    agent,
+    heard: (n: number) => it.asks[n].input.slice(1).map((item) => item.output ?? words([item])),
+    async answer(yes: boolean) {
+      const asks = () => it.list("request", { state: ["open"] }).find(({ id }) => id.includes(":start"));
+      await it.until(asks, "his turn");
+      await it.change({ op: "request.answer", request: asks()!.id, yes });
+    },
+  };
+}
+
+test("a run reads only what was handed over to it or before it, not what still waits for his yes", async (t) => {
+  const it = lab(t, (ask) => say(`Did ${last(ask.input)}`));
+  const { agent, heard, answer } = await careful(it);
+  const thread = (await it.change({ op: "thread.create", agent, text: "Go" })).made;
+  await it.asked();
+  await it.change({ op: "thread.send", thread, text: "Second", queue: true });
+  await answer(true);
+  await it.until(() => it.list("run", { thread, state: ["done"] }).length === 1);
+  assert.deepEqual(heard(0), ["Go"]);
+  await answer(true);
+  await it.ended(thread);
+  assert.deepEqual(heard(1), ["Go", "Did Go", "Second"]);
+  await it.change({ op: "thread.send", thread, text: "Go" });
+  await it.asked();
+  await it.change({ op: "thread.send", thread, text: "And stop" });
+  await answer(true);
+  await it.ended(thread);
+  // What he said and got back, in the order it was said, and his words for this run once.
+  assert.deepEqual(heard(2), ["Go", "Second", "Did Go", "Did Second", "Go\n\nAnd stop"]);
+  await it.change({ op: "thread.send", thread, text: "Last" });
+  await answer(true);
+  await it.ended(thread);
+  assert.deepEqual(heard(3), ["Go", "Second", "Did Go", "Did Second", "Go", "And stop", "Did Go\n\nAnd stop", "Last"]);
+});
+
+test("what he turned down or stopped before it started, and what was added to it, never reaches a later run", async (t) => {
+  let look = "";
+  const it = lab(t, (ask) => look && !ask.all.includes('"log"') ? use("look", { kind: "thread", id: look }) : say(`Did ${last(ask.input).slice(0, 20)}`));
+  const { agent, heard, answer } = await careful(it);
+  const thread = (await it.change({ op: "thread.create", agent, text: "Pay Ann" })).made;
+  await it.asked();
+  await it.change({ op: "thread.send", thread, text: "And pay Bob" });
+  await answer(false);
+  await it.ended(thread);
+  await it.change({ op: "thread.send", thread, text: "Pay Cat" });
+  await it.asked();
+  await it.change({ op: "run.stop", thread });
+  await it.ended(thread);
+  assert.equal(it.asks.length, 0);
+  await it.change({ op: "thread.send", thread, text: "List bills" });
+  look = thread;
+  await answer(true);
+  await it.ended(thread);
+  assert.deepEqual(heard(0), ["List bills"]);
+  assert.match(it.asks[1].all, /"log"[^]*List bills/);
+  assert.doesNotMatch(it.asks[1].all, /Ann|Bob|Cat/);
+  // The same bot in another thread can't read it either.
+  const other = (await it.change({ op: "thread.create", agent, text: "Look around" })).made;
+  await answer(true);
+  await it.ended(other);
+  assert.match(it.asks.at(-1)!.all, /"log"[^]*List bills/);
+  assert.doesNotMatch(it.asks.at(-1)!.all, /Ann|Bob|Cat/);
+});
+
+test("a run that goes on after his answer can't read what waits behind it, and still takes what he tells it", async (t) => {
+  let thread = "";
+  const it = lab(t, (ask) => ask.all.includes('"log"') ? say("Done")
+    : ask.all.includes("He answered") ? [use("look", { kind: "thread", id: thread }), use("look", { kind: "thread" }), use("look", { kind: "request" })]
+    : ask.all.includes("He has been asked") ? say("Waiting")
+    : use("ask_him", { questions: [{ text: "Which day?", options: ["Monday", "Tuesday"] }] }));
+  const { agent, answer } = await careful(it);
+  thread = (await it.change({ op: "thread.create", agent, text: "First" })).made;
+  await answer(true);
+  await it.until(() => it.said(thread).length === 1);
+  await it.change({ op: "thread.send", thread, text: "Second", queue: true });
+  const question = it.list("request", { state: ["open"] }).find(({ kind }) => kind === "question")!;
+  await it.change({ op: "request.answer", request: question.id, answers: { q1: ["Monday"] } });
+  await it.until(() => it.said(thread).includes("Done"));
+  assert.match(it.asks.at(-1)!.all, /He answered:\nWhich day\?\nMonday[^]*"log"[^]*First/);
+  for (const ask of it.asks) assert.doesNotMatch(ask.all, /Second/);
+  await answer(true);
+  await it.until(() => it.list("request", { state: ["open"] }).some(({ kind }) => kind === "question"));
+  assert.equal(last(it.asks.find((ask) => ask.all.includes("Second"))!.input), "Second");
+  await it.change({ op: "thread.send", thread, text: "Any day" });
+  await it.until(() => it.asks.some((ask) => last(ask.input) === "Any day"), "his words");
+  await it.change({ op: "run.stop", thread });
+  await it.ended(thread);
 });
 
 test("no means no, and writing instead of answering drops the question", async (t) => {

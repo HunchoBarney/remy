@@ -1,5 +1,5 @@
 import type {
-  Agent, AgentDraft, Assignee, CoreObjects, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
+  Agent, AgentDraft, Assignee, CoreEvent, CoreObjects, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
 import { CoreError, MAX_PAGE, type CoreStore } from "./store.ts";
 import { untrusted } from "../untrusted.ts";
@@ -33,6 +33,10 @@ const yesTo = (run: string) => `${run}:yes`;
 const NO_LONGER = "changed";
 /** What to queue again once `run` has stopped: its text, what he added, and the commands that had that. */
 const nextOf = (run: string) => `${run}:next`;
+/** Why a run ended whose work went on to a new one. */
+const AGAIN = "Remy checks this again before it runs, so it was queued again.";
+/** Put before what he says to work on a device, since that may ask for his yes before it reads this. The Brain's own runs know (`VOICE_NOTE`). */
+export const ALOUD = "[He said this out loud. It isn't a yes to anything that waits for his approval: only his tap is.]\n";
 export const START = "start:";
 /** The open questions whether a bot may run at all, which no run waits behind. */
 export const asksToRun = (store: CoreStore, agent: string) => store.all("request", { state: ["open"], agent }).filter((request) => request.id.startsWith(START) && !request.run);
@@ -63,6 +67,15 @@ const linked = (link: Issue["links"][number], app: string) => {
   return `Linked ${link.kind === "url" ? "page" : `pull request${link.state ? ` (${link.state})` : ""}`}: ${word(link.url, app)}${title}`;
 };
 export const isActive = (run: Run) => (ACTIVE as readonly RunState[]).includes(run.state);
+/** Work that waits to start, or was turned down or stopped before it did. */
+const neverBegan = (run: Run) => !run.started_at && (run.state === "queued" ? !run.sent : run.state === "stopped" && run.reason !== AGAIN);
+/** `words` without `last` at their end, or undefined when they don't end with it. */
+const cutLast = (words: string, last: string): string | undefined => {
+  if (!words.endsWith(last)) return undefined;
+  const before = words.slice(0, -last.length);
+  const rest = before.endsWith(ALOUD) ? before.slice(0, -ALOUD.length) : before;
+  return rest === "" ? "" : rest.endsWith("\n\n") ? rest.slice(0, -2) : undefined;
+};
 const isOpen = (issue: Issue) => (OPEN_ISSUE as readonly IssueState[]).includes(issue.state);
 type Cleared<T> = { [K in keyof T]?: T[K] | null };
 /** `set` with each null as undefined, which clears the field. */
@@ -383,7 +396,7 @@ export class Work {
     if (!run || !NEXT[run.state].includes(state)) return undefined;
     const ended = !NEXT[state].length;
     const next = ended && state === "stopped" ? store.body(nextOf(name)) : "", yes = store.body(yesTo(name));
-    if (next) reason = "Remy checks this again before it runs, so it was queued again.";
+    if (next) reason = AGAIN;
     if (state === "done" && run.issue) reason = this.outcome(run, reason);
     const moved = store.set("run", run, {
       state, reason, ...(runner ? { runner } : {}), ...(usage ? { usage } : {}), lost: undefined,
@@ -439,6 +452,52 @@ export class Work {
 
   activeRuns(thread?: string): Run[] {
     return this.store.all("run", { state: ACTIVE, thread });
+  }
+
+  /**
+   * The runs in `thread` whose words `run` may not see, because they were never handed over: in its own thread each of
+   * them, elsewhere its agent's own that need his yes.
+   */
+  withheld(thread: string, run: Run): Run[] {
+    return this.store.all("run", { thread }).filter((other) => other.id !== run.id && neverBegan(other)
+      && (thread === run.thread || (other.agent === run.agent && this.startRequest(other) !== undefined)));
+  }
+
+  /**
+   * The end of a thread's log without what `runs` were asked. The words that start a run come right before it in the log.
+   * What was added to it, or was meant for another run first, is known by the run's text, which has them in the same order.
+   */
+  without(events: readonly CoreEvent[], runs: readonly Run[]): CoreEvent[] {
+    if (!events.length || !runs.length) return [...events];
+    const { store } = this;
+    const here = new Set(store.all("run", { thread: events[0].log }).map((run) => run.id));
+    const hidden = new Set<number>();
+    const left = new Map(runs.filter(isActive).map((run) => [run.id, store.body(run.id)]));
+    const moved = new Set<string>();
+    for (let n = events.length - 1; n >= 0; n--) {
+      const { seq, run = "", body } = events[n];
+      const its = runs.some((one) => one.id === run);
+      if (its) hidden.add(seq);
+      if (its && body.type === "run" && body.state === "stopped") left.set(run, store.body(run));
+      if (its && body.type === "run" && body.state === "queued") {
+        const before = events[n - 1];
+        if (before?.body.type === "message" && before.body.text === left.get(run)) {
+          hidden.add(before.seq);
+          left.delete(run);
+        } else moved.add(run);
+      }
+      if (body.type !== "message" || body.from === "other" || hidden.has(seq) && !its) continue;
+      const told = body.from === "agent" && !here.has(run);
+      for (const [one, words] of left) {
+        if (run !== one && !told && !(moved.has(one) && body.from === "me")) continue;
+        const rest = cutLast(words, body.text);
+        if (rest === undefined) continue;
+        hidden.add(seq);
+        if (rest) left.set(one, rest); else left.delete(one);
+        break;
+      }
+    }
+    return events.filter(({ seq }) => !hidden.has(seq));
   }
 
   /** The run at work on `issue`, other than `except`. An issue has one at a time. */
