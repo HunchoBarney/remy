@@ -116,8 +116,9 @@ extension HarnessSessions {
     /// Runs a GitHub request with a command id, and once more after handing
     /// over a token when the helper had none it could use. The refused try did
     /// nothing, so the new one gets its own command id.
-    func withGitHub<T: Sendable>(_ id: String, _ body: @escaping @Sendable (CodeHelper, String) async throws -> T) async throws -> T {
-        do { return try await once(body) } catch let error as HelperError where error.code == "authRequired" && error.reason == "github" {
+    func withGitHub<T: Sendable>(_ id: String, _ body: @escaping @Sendable (CodeHelper, String) async throws -> T,
+                                 while wanted: () -> Bool = { true }) async throws -> T {
+        do { return try await once(body, while: wanted) } catch let error as HelperError where error.code == "authRequired" && error.reason == "github" {
             let refusal = CodeRefusal(error.detail ?? "Connect GitHub first.")
             guard let folder = position(id).map({ snapshot.threads[$0].folderId }),
                   let remote = snapshot.folders.first(where: { $0.id == folder })?.project?.remote else { throw refusal }
@@ -125,13 +126,14 @@ extension HarnessSessions {
             // The helper's own `github.needed` may have been answered already.
             let fresh = handed["\(request.host) \(request.repository)"].map { ContinuousClock.now - $0 < .seconds(10) } ?? false
             if !fresh { guard await hand(request) else { throw snapshot.github.detail.map(CodeRefusal.init) ?? refusal } }
-            return try await once(body)
+            return try await once(body, while: wanted)
         }
     }
 
-    func once<T: Sendable>(_ body: @escaping @Sendable (CodeHelper, String) async throws -> T) async throws -> T {
+    func once<T: Sendable>(_ body: @escaping @Sendable (CodeHelper, String) async throws -> T,
+                           while wanted: () -> Bool = { true }) async throws -> T {
         let commandId = UUID().uuidString
-        return try await act { try await body($0, commandId) }
+        return try await act({ try await body($0, commandId) }, while: wanted)
     }
 
     /// The id is the one the page showed, never the current one: another app's warning may have taken its place.

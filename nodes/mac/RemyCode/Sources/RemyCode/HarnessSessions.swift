@@ -41,6 +41,8 @@ public actor HarnessSessions: CodeServing {
         var mixed = false
         /// The latest read of the pull request's comments, until it is answered.
         var comments: UUID?
+        /// His latest choice about watching the pull request.
+        var watch: UUID?
     }
 
     static let openLimit = 8
@@ -180,6 +182,8 @@ public actor HarnessSessions: CodeServing {
         let helper = try await link.helper()
         guard !closed else { throw CodeError.unavailable }
         if helper !== current {
+            // This may be known before the old one's end is heard.
+            if current != nil { part() }
             current = helper
             attaching = Task { await attach(helper) }
         }
@@ -189,10 +193,13 @@ public actor HarnessSessions: CodeServing {
     }
 
     /// Runs a request, once more on the next helper when this one ended or
-    /// went quiet before replying. The command id makes that repeat safe.
-    func act<T: Sendable>(_ body: @Sendable (CodeHelper) async throws -> T) async throws -> T {
+    /// went quiet before replying. The command id makes that repeat safe. What has
+    /// none names a task as it was when he asked: `wanted` looks at it before every
+    /// send, once there is a helper to send to, and a request nobody wants any more is stale.
+    func act<T: Sendable>(_ body: @Sendable (CodeHelper) async throws -> T, while wanted: () -> Bool = { true }) async throws -> T {
         for attempt in 0..<2 {
             let helper = try await engine()
+            guard wanted() else { throw CodeError.stale }
             do { return try await body(helper) } catch let error as HelperError {
                 guard attempt == 0, error.code == "unavailable", !(await helper.isOpen) else { throw error }
             } catch let error as HelperFailure {
@@ -406,14 +413,7 @@ public actor HarnessSessions: CodeServing {
         guard current === helper, !closed else { return }
         current = nil
         attaching = nil
-        listing = false
-        early.removeAll()
-        earlyChecks.removeAll()
-        handed.removeAll()
-        for i in snapshot.threads.indices {
-            snapshot.threads[i].terminals = nil
-            if snapshot.threads[i].tests?.state == .running { snapshot.threads[i].tests?.state = .stopped }
-        }
+        part()
         if gone { endStops() }
         let running = unclaimed
         publish()
@@ -422,6 +422,18 @@ public actor HarnessSessions: CodeServing {
         if gone, restarts <= 3, (try? await engine()) != nil { return }
         for id in running where position(id).map({ snapshot.threads[$0].status.active }) == true { settle(id, gone ? .crashed : .stopUnconfirmed) }
         publish()
+    }
+
+    /// What only the old helper could still tell or do goes with it.
+    private func part() {
+        listing = false
+        early.removeAll()
+        earlyChecks.removeAll()
+        handed.removeAll()
+        for i in snapshot.threads.indices {
+            snapshot.threads[i].terminals = nil
+            if snapshot.threads[i].tests?.state == .running { snapshot.threads[i].tests?.state = .stopped }
+        }
     }
 
     // MARK: events

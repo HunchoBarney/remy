@@ -27,6 +27,8 @@ When GitHub never confirmed a sign-out and Remy can't check it, `github.unconfir
 
 One rule settles every Stop (`HarnessStops`). Each turn, waiting message, agent's run and test run takes the next number of one count as it begins, and so does each Stop. A Stop writes down what is there when he presses it. Before it asks, and before it believes an answer, it looks whether that is still what the task does and whether a later Stop has taken over; if not, it leaves the newer work and the newer result alone. The number never goes back.
 
+A request whose answer never came, because the helper took too long or ended, is sent once more (`act`). With a command id that is safe. A Stop has none, and neither have removing a task's folder, forgetting a task and watching a pull request. These look again before every send, once there is a helper to send to. When something new began, or he chose again, nothing is sent; for a Stop, the helper's `thread.list` then says what is left of what he pressed it for.
+
 Only a yes from the helper, or the helper's own end, confirms a Stop: a turn can end while agents it started still work. Until then the task counts as at work in the menu bar and for Stop everything, and after a no it shows "Stop not confirmed." unless something newer runs. `stopAll` is true only when nothing at all is left at work.
 
 **Approvals.** A command that leaves the sandbox asks once, in the page. `HarnessSessions` has no way to open a panel of its own; the older mode still asks in one.

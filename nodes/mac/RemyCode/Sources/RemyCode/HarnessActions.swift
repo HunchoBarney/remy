@@ -144,7 +144,7 @@ extension HarnessSessions {
         case .removeWorkspace(let id, let discard):
             edit(id) { $0.kept = nil }
             let done = try await acting(id, "removeWorkspace") { sessions, thread in
-                try await sessions.act { try await $0.removeWorkspace(thread: thread, discard: discard) }
+                try await sessions.act({ try await $0.removeWorkspace(thread: thread, discard: discard) }, while: sessions.unchanged(id))
             }
             edit(id) {
                 $0.kept = done.removed ? nil : done.kept
@@ -245,10 +245,23 @@ extension HarnessSessions {
         return (folder, project.projectId)
     }
 
-    /// One action at a time on a task; other tasks go on.
+    /// Whether nothing has begun on a task since now.
+    private func unchanged(_ id: String) -> () -> Bool {
+        func work() -> Int? { position(id).map { snapshot.threads[$0].work } }
+        let before = work()
+        return { work() == before }
+    }
+
+    /// Only his latest choice counts, and only that one is sent again.
     private func watch(_ id: String, autoFix: Bool) async throws {
-        let thread = try helperId(id)
-        let watching = try await withGitHub(id) { helper, _ in try await helper.watch(thread: thread, autoFix: autoFix) }
+        let thread = try helperId(id), choice = UUID()
+        lives[id]?.watch = choice
+        func latest() -> Bool { lives[id]?.watch == choice }
+        let watching: Bool
+        do {
+            watching = try await withGitHub(id, { helper, _ in try await helper.watch(thread: thread, autoFix: autoFix) }, while: latest)
+        } catch { if latest() { throw error } else { return } }
+        guard latest() else { return }
         edit(id) { $0.watching = watching ? HarnessWatch(autoFix: autoFix) : nil }
         publish()
     }
@@ -282,8 +295,9 @@ extension HarnessSessions {
         publish()
     }
 
+    /// One action at a time on a task; other tasks go on.
     private func acting<T: Sendable>(_ id: String, _ label: String,
-                                     _ body: (HarnessSessions, String) async throws -> T) async throws -> T {
+                                     _ body: (isolated HarnessSessions, String) async throws -> T) async throws -> T {
         let thread = try helperId(id)
         guard try task(id).busy == nil else { throw CodeRefusal("This task is still busy with the last step.") }
         edit(id) { $0.busy = label }
@@ -530,7 +544,7 @@ extension HarnessSessions {
     private func forget(_ id: String) async throws {
         guard !(try task(id).working) else { throw CodeError.stale }
         let thread = try helperId(id)
-        guard try await act({ try await $0.forget(threadId: thread) }) else { throw CodeError.unavailable }
+        guard try await act({ try await $0.forget(threadId: thread) }, while: unchanged(id)) else { throw CodeError.unavailable }
         try drop(id)
         publish()
     }

@@ -15,8 +15,9 @@ struct HarnessStop: Sendable {
 /// One Stop, written down when he pressed it.
 ///
 /// Everything that begins on a task (a turn, a waiting message, an agent's run, a test run) takes the next number of one
-/// count, and so does every Stop. A Stop is for what is written here and nothing else. Before it asks, and before it
-/// believes an answer, it looks whether that is still what the task does and whether a later Stop has taken over.
+/// count, and so does every Stop. A Stop is for what is written here and nothing else. Before each time it asks, a repeat
+/// included, and before it believes an answer, it looks whether that is still what the task does and whether a later Stop
+/// has taken over. When it doesn't ask, the helper's list says what is left.
 private struct Pressed: Sendable {
     let id: String
     let number: Int
@@ -68,7 +69,7 @@ extension HarnessSessions {
         func still() -> Bool { runningTests(id) == run.work && lives[id]?.run?.stop == number }
         // Its start may not be answered yet.
         guard let runId = try? await run.start.value, still() else { return true }
-        let stopped = (try? await act { try await $0.stopChecks(run: runId) }) == true
+        let stopped = (try? await act({ try await $0.stopChecks(run: runId) }, while: still)) == true
         guard still() else { return true }
         if stopped { edit(id) { $0.tests?.state = .stopped } }
         publish()
@@ -132,22 +133,33 @@ extension HarnessSessions {
         let turn = lives[id]?.turn ?? snapshot.threads[i].stop.turn
             ?? lives[id]?.messages.first { !$0.steer && $0.work == pressed.work }?.turn
         snapshot.threads[i].stop.turn = turn
+        func wanted() -> Bool { latest(pressed) != nil && remains(pressed) }
         // A turn nobody has a name for ends only with its task.
-        guard !pressed.everything, let turn else {
-            guard let key = lives[id]?.thread else { return answered(pressed, nil, whole: true) }
-            return answered(pressed, try? await act { try await $0.stop(thread: key) }, whole: true)
-        }
-        let stopped = try? await act { try await $0.halt(turn: turn) }
-        return answered(pressed, stopped.map { CodeHelper.Stopped(stopped: $0, unconfirmed: []) }, whole: false)
+        let whole = pressed.everything || turn == nil
+        var reply: CodeHelper.Stopped?
+        do {
+            if !whole, let turn {
+                reply = .init(stopped: try await act({ try await $0.halt(turn: turn) }, while: wanted), unconfirmed: [])
+            } else if let key = lives[id]?.thread {
+                reply = try await act({ try await $0.stop(thread: key) }, while: wanted)
+            }
+        } catch CodeError.stale {
+            return await look(pressed, whole: whole)
+        } catch {}
+        return answered(pressed, reply, whole: whole)
     }
 
     /// Whether there is still something it was for, and nothing newer that asking would end with it.
     private func remains(_ pressed: Pressed) -> Bool {
         guard let i = position(pressed.id), pressed.covers(snapshot.threads[i].work) else { return false }
-        if !pressed.everything { return snapshot.threads[i].status.active }
+        let active = snapshot.threads[i].status.active
+        if !pressed.everything { return active }
         let messages = lives[pressed.id]?.messages ?? []
         guard !messages.contains(where: { $0.work > pressed.number }) else { return false }
-        return snapshot.threads[i].status.active || !messages.isEmpty || pressed.before.state != .settled
+        // What a turn of its own starts goes with that turn. After it, an agent is work of its own.
+        guard active || !snapshot.threads.contains(where: { $0.status.active && $0.work > pressed.number && descends($0.id, from: pressed.id) })
+        else { return false }
+        return active || !messages.isEmpty || pressed.before.state != .settled
             || snapshot.threads.contains { $0.status.active && pressed.agents[$0.id] == $0.work }
     }
 
@@ -178,6 +190,37 @@ extension HarnessSessions {
             edit(agent.id) { $0.finish(.stopUnconfirmed) }
         }
         return false
+    }
+
+    /// It wasn't sent, or not again, so nobody answers for it: what is left of what he pressed it for is what the helper lists.
+    private func look(_ pressed: Pressed, whole: Bool) async -> Bool {
+        let id = pressed.id
+        guard let helper = current, let key = lives[id]?.thread, let folder = position(id).map({ snapshot.threads[$0].folderId }),
+              let all = try? await helper.threads(project: store.folder(folder)?.projectId) else { return answered(pressed, nil, whole: whole) }
+        func record(_ thread: String) -> HarnessRecord? { all.threads.first { $0.threadId == thread } }
+        guard let own = record(key) else { return answered(pressed, all.more ? nil : .init(stopped: true, unconfirmed: []), whole: whole) }
+        let running = own.status.page.active ? own.turnId : nil
+        let there = Set((own.queue ?? []).map(\.turnId) + [running].compactMap(\.self))
+        lives[id]?.messages.removeAll { pressed.waiting.contains($0.work) && $0.turn.map(there.contains) == false }
+        showQueue(id)
+        guard let i = latest(pressed) else { return true }
+        let task = snapshot.threads[i], covers = pressed.covers(task.work)
+        var left = covers && task.status.active && running != nil && running == lives[id]?.turn ?? task.stop.turn
+        if covers, task.status.active, !left { settle(id, .stopped) }
+        for agent in snapshot.threads where agent.status.active && pressed.agents[agent.id] == agent.work {
+            if record(lives[agent.id]?.thread ?? agent.id)?.status.page.active ?? all.more {
+                left = true
+                if whole { edit(agent.id) { $0.finish(.stopUnconfirmed) } }
+            } else {
+                settle(agent.id, .stopped)
+            }
+        }
+        snapshot.threads[i].stop.state = left ? .refused : .settled
+        if left, covers {
+            snapshot.threads[i].stop.work = task.work
+            snapshot.threads[i].finish(.stopUnconfirmed)
+        }
+        return !left && !(pressed.everything && lives[id]?.messages.contains { pressed.waiting.contains($0.work) } == true)
     }
 
     /// The task that started this one, or itself.
