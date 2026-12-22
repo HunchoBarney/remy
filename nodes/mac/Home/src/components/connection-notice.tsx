@@ -6,7 +6,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Skeleton } from "@/components/ui/skeleton"
 import { AppLogo } from "@/components/app-logo"
 import { InlineError } from "@/components/inline-error"
-import type { ConnectedApp } from "@/bridge/types"
+import type { ConnectedApp, TaughtSender } from "@/bridge/types"
 import { clock, dayLabel } from "@/lib/format"
 import { clock as currentTime } from "@/lib/clock"
 import { useClient, useRemyState } from "@/state"
@@ -41,6 +41,14 @@ export function stoppedConnections(apps: ConnectedApp[], hidden: string[] = []):
 
 const accountName = (row: Connection) => [row.account, row.number && `Connection ${row.number}`].filter(Boolean).join(" · ")
 const label = (row: Connection) => accountName(row) ? `${row.app.name} (${accountName(row)})` : row.app.name
+
+/** What he taught in mailboxes still on the list, each with its mailbox's name when the app has more than one. */
+export const taughtIn = (taught: TaughtSender[], apps: ConnectedApp[]): (TaughtSender & { mailbox?: string })[] => taught.flatMap((one) => {
+  const app = apps.find(({ slug }) => slug === one.app)
+  if (!app?.accounts || !one.connection_key) return [one]
+  const box = connections(app).find(({ key }) => key === one.connection_key)
+  return box ? [{ ...one, mailbox: app.accounts.length > 1 ? accountName(box) || undefined : undefined }] : []
+})
 
 /** "Gmail stopped at 9:08": when the provider ended it, or what happened when that isn't known. */
 export function stopped(s: Stopped, now = currentTime()): string {
@@ -172,14 +180,20 @@ export function AppConnections({ others = false }: { others?: boolean }) {
   )
 }
 
-export function BrokenApps() {
+/** The apps that stopped and that he hasn't hidden, once this is known to be current. */
+export function useStopped(): Stopped[] {
   const { apps, connection, hiddenNotices, stale, errors } = useRemyState()
-  if (connection !== "online" || stale.apps !== undefined || errors["load-apps"]) return null
-  const broken = stoppedConnections(apps, hiddenNotices)
+  return connection !== "online" || stale.apps !== undefined || errors["load-apps"] ? [] : stoppedConnections(apps, hiddenNotices)
+}
+
+export const StoppedRows = ({ rows }: { rows: Stopped[] }) => rows.map((row) => <ConnectionRow key={row.id} row={row} notice />)
+
+export function BrokenApps() {
+  const broken = useStopped()
   if (!broken.length) return null
   return (
     <section aria-label="Apps that stopped working" role="status" className="mx-5 mb-2 max-h-[28vh] divide-y overflow-y-auto rounded-xl bg-muted text-[12.5px]">
-      {broken.map((row) => <ConnectionRow key={row.id} row={row} notice />)}
+      <StoppedRows rows={broken} />
     </section>
   )
 }

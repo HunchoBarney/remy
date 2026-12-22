@@ -20,7 +20,7 @@ export function DidRow({ did, route }: { did: Did; route: Route }) {
       <div className="flex items-start gap-2.5 px-2 py-1.5">
         <Face agent={agentOf(work, did.agent)} size={22} className="mt-0.5" />
         <button disabled={!more} aria-expanded={more ? open : undefined} onClick={() => setOpen(!open)} className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-          <span className={cn("block truncate text-body font-medium", did.undone && "text-muted-foreground line-through decoration-faint")}>{did.text}</span>
+          <span className={cn("line-clamp-2 text-body font-medium text-pretty", did.undone && "text-muted-foreground line-through decoration-faint")}>{did.text}</span>
           {did.about && <span className="flex items-center gap-1.5 text-small text-muted-foreground">{did.app && <AppMark slug={did.app} className="size-3" />}<span className="truncate">{did.about}</span></span>}
         </button>
         <span className={cn("relative shrink-0 text-small text-faint tabular", did.undo && !did.undone && "@max-[420px]/did:group-hover:hidden @max-[420px]/did:group-focus-within:hidden")}>{timeOf(did.at)}</span>

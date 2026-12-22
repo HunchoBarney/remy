@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { CoreCommand, CoreInbound, CoreKind, CoreQuery, Run } from "../core-contract.ts";
 import { CoreError } from "./store.ts";
-import type { Work } from "./work.ts";
+import { MAX_FOLDERS, type Work } from "./work.ts";
 
 /** A request's or result's id is its run's and the runner's key for it. */
 const id = z.string().min(1).max(120);
@@ -24,6 +24,8 @@ const link = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("url"), url, title: line(300).optional() }),
 ]);
 const about = z.strictObject({ kind: z.enum(["mail", "event", "thread", "issue", "agent"]), id: line(800), label: z.string().trim().max(500), account: line(200).optional() });
+/** Where a window says his spoken words go. */
+const talk = z.union([id, about]).nullable().optional();
 const issue = z.strictObject({
   title: line(300),
   body: z.string().max(64_000).optional(),
@@ -61,11 +63,13 @@ const agent = z.strictObject({
   read_only: on.optional(),
   glance: on.optional(),
 });
+/** A folder's id or name as its device sent it (runners.ts). */
+const device = z.string().trim().min(1).max(500);
 const project = z.strictObject({
   name: line(80),
   prefix: z.string().regex(/^[A-Z][A-Z0-9]{1,9}$/).optional(),
   repos: z.array(z.strictObject({ repo, default_branch: line(200).optional(), setup: script.optional(), checks: z.array(z.strictObject({ name: line(80), command: script })).max(20).optional() })).max(50).optional(),
-  folders: z.array(z.strictObject({ runner: id, folder: line(200), name: line(200), repo: repo.optional() })).max(50).optional(),
+  folders: z.array(z.strictObject({ runner: id, folder: device, name: device, repo: repo.optional() })).max(MAX_FOLDERS).optional(),
 });
 const thread = z.strictObject({ title: line(200), agent: id, project: id, issue: id, runner: id, base: line(200), read_only: on, model: line(80), effort, pinned: on, archived: on });
 /** Every field optional, and null to clear it. */
@@ -118,7 +122,7 @@ const query = z.discriminatedUnion("op", [
 export const inbound = z.discriminatedUnion("type", [
   z.object({ type: z.literal("core.get"), id, query }),
   z.object({ type: z.literal("core.change"), id, key: z.string().min(8).max(80), command: command as unknown as z.ZodType<CoreCommand> }),
-  z.object({ type: z.literal("core.watch"), id, logs: z.array(id).max(8) }),
+  z.object({ type: z.literal("core.watch"), id, logs: z.array(id).max(8), talk }),
 ]) satisfies z.ZodType<Exclude<CoreInbound, { type: "core.fetch" }>>;
 
 /** What a command made or touched, and the runs its Stop is still waiting for. */

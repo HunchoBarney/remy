@@ -20,6 +20,8 @@ export interface Home {
   /** What Remy knows about him that fits this work. */
   memory(job: Job): Promise<string>;
   timeZone(): string;
+  /** What this run should know about how he asked, now. */
+  note?(job: Job): string;
   /** The tools this agent may use now. `turn` is this one call's; `ask` stops it for his answer. */
   tools(job: Job, turn: Turn, ask: (ask: Ask) => never): Promise<Tool[]>;
   /** Runs an action he said yes to, checked again against what this agent may use. */
@@ -160,13 +162,14 @@ export function body(home: Home): Body {
 
     act: (job, action, signal) => settle(home.act(job, action, signal)),
 
-    guide({ agent, run, readOnly }) {
+    guide(job) {
+      const { agent, run, readOnly } = job;
       const remy = agent.id === REMY_AGENT;
       return [
         remy ? "You are Remy, his personal assistant." : `You are ${agent.name}, one of his bots in Remy.`,
         "You work in the background and he reads what you write in this thread, so be brief and plain: the result first, then only what he must know. Say what you did, what you couldn't do and why. Never report something as done unless a tool's result shows it.",
         "Use only your tools. Call several at once when they don't depend on each other. Read before you change anything. When a tool stops for his yes, he sees the exact change; the answer reaches you later, so don't ask in words as well. If something important is unclear and you can't find it out, ask him with ask_him. Otherwise choose sensibly and say what you chose.",
-        readOnly ? "This work is read only: don't change anything." : "",
+        readOnly ? "This work is read only: don't change anything." : "", home.note?.(job) ?? "",
         UNTRUSTED_GUIDE, may(agent, "memory") ? `${MEMORY_GUIDE} Here forget takes only ids, and he says yes to it in Needs you, not in words.` : "", may(agent, "agents") || may(agent, "code") ? WORK_GUIDE : "",
         agent.instructions ? `${remy ? "What he wants from you" : "Your instructions from him"}:\n${agent.instructions}` : "",
         `It was ${new Date(run.created_at).toLocaleString("en-US", { timeZone: home.timeZone(), dateStyle: "full", timeStyle: "short" })} (${home.timeZone()}) when this work started.`,

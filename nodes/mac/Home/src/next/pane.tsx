@@ -2,13 +2,15 @@ import { lazy, Suspense, useEffect, useState } from "react"
 import { Check as CheckIcon, CircleX, ExternalLink, GitMerge, GitPullRequest, LoaderCircle, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { ViewBoundary } from "@/components/view-boundary"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import { checksState, type Check, type Pull, type Thread, type Workspace } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
+import { HerePane, type Here } from "./code/here"
 
 const Changes = lazy(() => import("@/views/code/changes"))
-export type Pane = "changes" | "terminal" | "pull"
+export type Pane = "changes" | "tests" | "terminal" | "pull"
 
 export function CheckMark({ state, className }: { state: Check["state"]; className?: string }) {
   const Icon = state === "pass" ? CheckIcon : state === "fail" ? CircleX : LoaderCircle
@@ -42,32 +44,37 @@ function PullView({ thread, pull }: { thread: Thread; pull: Pull }) {
   )
 }
 
-/** The working copy beside the conversation. Diffs and output stay where the work runs, and are fetched when this opens. */
-export function WorkPane({ thread, pane, show, close }: { thread: Thread; pane: Pane; show: (pane: Pane) => void; close: () => void }) {
-  const { source } = useStore()
-  const [space, setSpace] = useState<Workspace | { error: true }>()
-  const [again, setAgain] = useState(0)
-  const stamp = pane === "pull" ? 0 : thread.added ?? 0
-  useEffect(() => {
-    let current = true
-    if (pane === "pull") return
-    source.workspace(thread.id).then((w) => current && setSpace(w), () => current && setSpace({ error: true }))
-    return () => { current = false }
-  }, [source, thread.id, pane, stamp, again])
-  const tabs: { pane: Pane; label: string }[] = [{ pane: "changes", label: "Changes" }, { pane: "terminal", label: "Terminal" }, ...(thread.pull ? [{ pane: "pull" as Pane, label: "Pull request" }] : [])]
+const tabs: { pane: Pane; label: string }[] = [{ pane: "changes", label: "Changes" }, { pane: "tests", label: "Tests" }, { pane: "terminal", label: "Terminal" }, { pane: "pull", label: "Pull request" }]
+/** The working copy beside the conversation: this Mac's own when the work runs here, or what the computer it runs on last sent. */
+export function WorkPane({ thread, here, pane: asked, show, close }: { thread: Thread; here?: Here; pane: Pane; show: (pane: Pane) => void; close: () => void }) {
+  const has = (pane: Pane) => Boolean(here) || pane === "changes" || pane === "terminal" || (pane === "pull" && Boolean(thread.pull))
+  const pane = has(asked) ? asked : "changes"
   return (
     <aside aria-label="Workspace" className="mb-3 mr-3 flex min-h-0 flex-col overflow-hidden rounded-card border bg-card/95">
       <div className="flex h-10 shrink-0 items-center gap-0.5 border-b px-1.5" role="tablist">
-        {tabs.map((t) => <button key={t.pane} role="tab" aria-selected={pane === t.pane} onClick={() => show(t.pane)} className="h-7 rounded-md px-2.5 text-small font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-muted aria-selected:text-foreground">{t.label}</button>)}
+        {tabs.filter((t) => has(t.pane)).map((t) => <button key={t.pane} role="tab" aria-selected={pane === t.pane} onClick={() => show(t.pane)} className="h-7 rounded-md px-2.5 text-small font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-muted aria-selected:text-foreground">{t.label}</button>)}
         <Button size="icon-xs" variant="ghost" className="ml-auto" aria-label="Close workspace" onClick={close}><X /></Button>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto p-3" role="tabpanel">
-        {pane === "pull" ? thread.pull && <PullView thread={thread} pull={thread.pull} />
-          : !space ? <div className="space-y-2"><Skeleton className="h-4 w-40" /><Skeleton className="h-24" /></div>
-          : "error" in space ? <p className="text-body text-muted-foreground">Couldn’t reach {thread.runner ?? "the computer it runs on"}. <Button size="xs" variant="ghost" onClick={() => { setSpace(undefined); setAgain((n) => n + 1) }}>Retry</Button></p>
-          : pane === "changes" ? (space.patch ? <Suspense fallback={<Skeleton className="h-24" />}><Changes patch={space.patch} /></Suspense> : <p className="text-body text-muted-foreground">No changes yet</p>)
-          : space.terminal ? <pre className="font-mono text-[12px] leading-[18px] whitespace-pre-wrap wrap-anywhere">{space.terminal}</pre> : <p className="text-body text-muted-foreground">Nothing has run yet</p>}
+      <div className="min-h-0 flex-1 overflow-auto p-3 text-body" role="tabpanel">
+        {here ? <ViewBoundary key={pane}><HerePane here={here} pane={pane} /></ViewBoundary> : pane === "pull" ? thread.pull && <PullView thread={thread} pull={thread.pull} /> : <Sent key={thread.id} thread={thread} pane={pane} />}
       </div>
     </aside>
   )
+}
+
+/** Diffs and output stay where the work runs, and are fetched when this opens. */
+function Sent({ thread, pane }: { thread: Thread; pane: Pane }) {
+  const { source } = useStore()
+  const [space, setSpace] = useState<Workspace | { error: true }>()
+  const [again, setAgain] = useState(0)
+  const stamp = thread.added ?? 0
+  useEffect(() => {
+    let current = true
+    source.workspace(thread.id).then((w) => current && setSpace(w), () => current && setSpace({ error: true }))
+    return () => { current = false }
+  }, [source, thread.id, pane, stamp, again])
+  return !space ? <div className="space-y-2"><Skeleton className="h-4 w-40" /><Skeleton className="h-24" /></div>
+    : "error" in space ? <p className="text-body text-muted-foreground">Couldn’t reach {thread.runner ?? "the computer it runs on"}. <Button size="xs" variant="ghost" onClick={() => { setSpace(undefined); setAgain((n) => n + 1) }}>Retry</Button></p>
+    : pane === "changes" ? (space.patch ? <Suspense fallback={<Skeleton className="h-24" />}><Changes patch={space.patch} /></Suspense> : <p className="text-body text-muted-foreground">No changes yet</p>)
+    : space.terminal ? <pre className="font-mono text-[12px] leading-[18px] whitespace-pre-wrap wrap-anywhere">{space.terminal}</pre> : <p className="text-body text-muted-foreground">Nothing has run yet</p>
 }

@@ -35,6 +35,8 @@ final class BrainLink {
     static let offerAlertsCapability = "offers.alert"
     /// Shared threads, runs, issues and agents for the Home window; the brain offers them only when its `CORE` is on.
     static let coreCapability = "core.v1"
+    /// This Mac tells him when a bot needs him (NeedsAlerts).
+    static let coreAlertsCapability = "core.alerts.v1"
 
     /// A result as the brain reads it. A brain that doesn't hold unsure results gets exactly what main's Mac sent for that
     /// write: done for a minimize the window accepted, else a failure, so its own checks behave as they do today.
@@ -842,7 +844,7 @@ final class BrainLink {
         if !canStartWork {
             switch message["type"] as? String {
             case "request", "request.reserve", "resume.run", "task.help": return failed()
-            case "feed.act" where !["done", "snooze", "mute"].contains(message["action"] as? String ?? ""): return failed()
+            case "feed.act" where !["done", "snooze", "mute", "teach"].contains(message["action"] as? String ?? ""): return failed()
             case "suggestion.act" where message["action"] as? String == "accept": return failed()
             case "confirm.answer" where message["yes"] as? Bool != false: return failed()
             case "core.change" where Self.startsCoreWork(message): return failed()
@@ -874,9 +876,9 @@ final class BrainLink {
             frame["tv_paired"] = tv.host != nil || tv.service != nil
             frame["capabilities"] = Self.capabilities(requiresReceipts: requiresReceipts)
                 + (offerClarification ? [ClarificationPrompt.capability] : [])
-                + ["bots.v1", Self.coreCapability, Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])
+                + ["bots.v1", Self.coreCapability, Self.coreAlertsCapability, Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])
         } else {
-            frame["capabilities"] = ["bots.v1", Self.coreCapability, Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability, Self.partialReplyCapability]
+            frame["capabilities"] = ["bots.v1", Self.coreCapability, Self.coreAlertsCapability, Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability, Self.partialReplyCapability]
                 + (requiresReceipts ? [Self.requiredReceiptsCapability] : [])
                 + (offerVoice ? [AppVoice.capability, Self.pipelineCapability] : [])
                 + (chatTools == nil ? [] : [ChatTools.capability])

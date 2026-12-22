@@ -26,6 +26,9 @@ const REACH = ["ask_always", "instructions", "tools", "connections", "read_only"
 /** The first request for his yes before `run` starts. When the work changes, the next one gets a number. */
 export const startOf = (run: Run) => `${run.id}:start`;
 
+/** The most folders one project has. */
+export const MAX_FOLDERS = 50;
+const REPO = /^[\w.-]+\/[\w.-]+$/;
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
 const firstLine = (text: string, length: number) => {
   const line = text.replace(/\s+/g, " ").trim();
@@ -48,8 +51,11 @@ export interface NewRun { agent?: string; title?: string; text?: string; parent?
   begun?: string;
   /** What he chose on the device where he started it. */
   access?: Run["access"];
-  /** He already asked for this, so it waits while its agent is paused instead of being refused. */
-  owed?: true }
+  /** He already asked for this, so it waits while its agent is paused instead of being refused: the commands that never reached the run he said it to. */
+  owed?: string[] }
+
+/** The run that took what `command` told a run that ended or refused it first. */
+export const tookBy = (store: CoreStore, command: string): string | undefined => store.answered(`took:${command}`)?.answer;
 
 type Order = RunnerCommand extends infer C ? C extends unknown ? Omit<C, "command" | "run"> : never : never;
 
@@ -141,6 +147,7 @@ export class Work {
       parent, root: above?.root ?? run, depth: above ? above.depth + 1 : 0, issue: issue ?? thread.issue,
     });
     store.setBody(run, text);
+    for (const command of owed ?? []) store.keep(`took:${command}`, "run", run);
     store.append(name, { type: "run", state: "queued" }, run);
     if (above) store.append(above.thread, { type: "child", child: run, thread: name, title: started.title }, above.id);
     this.refresh(name);
@@ -153,6 +160,13 @@ export class Work {
     return [`This work is for issue ${issue.id}:`, issue.source ? untrusted(issue.source.app, words) : words, issue.source?.url ?? "", issue.links.length ? `Linked: ${JSON.stringify(issue.links)}` : ""].filter(Boolean).join("\n");
   }
 
+  /** Where `project` is on `runner`: a folder it lists now, or else one it had, which it can say is gone. */
+  private folderOn(runner: string, project?: Project): string | undefined {
+    const here = project?.folders.filter((folder) => folder.runner === runner) ?? [];
+    const listed = this.store.need("runner", runner).folders ?? [];
+    return (here.find(({ folder }) => listed.some((one) => one.folder === folder)) ?? here[0])?.folder;
+  }
+
   /** Hands a queued run to its device. */
   dispatch(run: Run): void {
     const { store } = this;
@@ -163,17 +177,20 @@ export class Work {
     this.order(store.set("run", run, { sent: true, reason: undefined }), {
       op: "start", thread: thread.id, title: run.title, text: store.body(run.id), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
       model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access: run.access,
-      project: project && { id: project.id, name: project.name, repos: project.repos }, folder: project?.folders.find((folder) => folder.runner === run.runner)?.folder,
+      project: project && { id: project.id, name: project.name, repos: project.repos }, folder: this.folderOn(run.runner!, project),
       ...(thread.workspace?.runner === run.runner ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, ...(issue ? { context: this.brief(issue) } : {}), parent: run.parent,
     });
   }
 
-  /** What he adds to a run that is going. One nothing has started takes it with the rest of its text. */
-  steer(run: Run, text: string): void {
+  /** What he adds to a run that is going, and the command that takes it there. One nothing has started takes it with the rest of its text. */
+  steer(run: Run, text: string): string | undefined {
     if (run.state === "queued" && !run.sent) this.store.setBody(run.id, [this.store.body(run.id), text].filter(Boolean).join("\n\n"));
     // A phone call takes no messages, so Remy goes on with it when the call ends.
-    else if (!run.sent && run.runner) this.store.order(run.runner, { command: crypto.randomUUID(), run: run.id, op: "message", text });
-    else this.order(run, { op: "message", text });
+    else if (!run.sent && run.runner) {
+      const command = crypto.randomUUID();
+      this.store.order(run.runner, { command, run: run.id, op: "message", text });
+      return command;
+    } else return this.order(run, { op: "message", text });
   }
 
   /** Says no to something a device asked that he was never shown. */
@@ -182,10 +199,11 @@ export class Work {
   }
 
   /** Asks whoever runs `run` to do something. The Brain's own runs take it from storage the same way (agents.ts). */
-  private order(run: Run, order: Order): void {
-    if (run.sent && run.runner) {
-      this.store.order(run.runner, { command: crypto.randomUUID(), run: run.id, ...order } as RunnerCommand);
-    }
+  private order(run: Run, order: Order): string | undefined {
+    if (!run.sent || !run.runner) return undefined;
+    const command = crypto.randomUUID();
+    this.store.order(run.runner, { command, run: run.id, ...order } as RunnerCommand);
+    return command;
   }
 
   /** Moves a run on. Undefined when it already ended or can't go there, so a late or repeated report changes nothing. */
@@ -201,9 +219,9 @@ export class Work {
     store.append(run.thread, { type: "run", state, ...(reason ? { reason } : {}) }, name);
     if (ended) {
       this.closeRequests(name);
-      const late = store.ordersFor(name).flatMap((command) => (command.op === "message" ? [command.text] : []));
+      const late = store.ordersFor(name).flatMap((command) => (command.op === "message" ? [command] : []));
       store.dropOrders(name);
-      if (late.length && state !== "stopped") this.startRun(run.thread, { agent: run.agent, text: late.join("\n\n"), runner: run.runner, owed: true });
+      if (late.length && state !== "stopped") this.startRun(run.thread, { agent: run.agent, text: late.map(({ text }) => text).join("\n\n"), runner: run.runner, owed: late.map(({ command }) => command) });
     }
     if (state === "running" && run.issue) this.taken(run.issue, run.agent);
     this.refresh(run.thread, state);
@@ -564,7 +582,39 @@ export class Work {
     store.remove("agent", name);
   }
 
+  /** A folder `runner` lists for the first time joins the project with its repository, or gets a project of its own. */
+  placeFolder(runner: string, { folder, name, repo }: { folder: string; name: string; repo?: string }): void {
+    const projects = this.store.all("project");
+    if (projects.some(({ folders }) => folders.some((known) => known.runner === runner && known.folder === folder))) return;
+    const at = repo && REPO.test(repo) ? repo : undefined;
+    const place = { runner, folder, name, ...(at ? { repo: at } : {}) };
+    const same = (one: string, other: string) => one.toLowerCase() === other.toLowerCase();
+    const found = projects.filter(({ repos }) => at && repos.some(({ repo }) => same(repo, at))).sort((a, b) => Number(Boolean(a.archived)) - Number(Boolean(b.archived)))[0];
+    if (found && found.folders.length >= MAX_FOLDERS) return;
+    if (found) this.store.set("project", found, { folders: [...found.folders, place] });
+    else this.createProject({ name: name.slice(0, 80), repos: at ? [{ repo: at }] : [], folders: [place] });
+  }
+
+  /** `runner` is gone for good, and its folders with it. */
+  dropFolders(runner: string): void {
+    this.store.forgetFolders(runner);
+    for (const project of this.store.all("project")) {
+      const left = project.folders.filter((folder) => folder.runner !== runner);
+      if (left.length < project.folders.length) this.store.set("project", project, { folders: left });
+    }
+  }
+
+  /** He decides where these folders are from now on. A folder is in one project: putting it in another takes it out of the one before. */
+  private moveFolders(to: string | undefined, folders: Project["folders"]): void {
+    for (const { runner, folder } of folders) this.store.firstSeen(runner, folder);
+    for (const project of folders.length ? this.store.all("project") : []) {
+      const left = project.folders.filter((known) => !folders.some(({ runner, folder }) => runner === known.runner && folder === known.folder));
+      if (project.id !== to && left.length < project.folders.length) this.store.set("project", project, { folders: left });
+    }
+  }
+
   createProject({ name, prefix, repos = [], folders = [] }: ProjectDraft): Project {
+    this.moveFolders(undefined, folders);
     return this.store.add("project", { id: id("prj"), name, prefix: this.prefix(prefix ?? name, prefix !== undefined), repos, folders });
   }
 
@@ -574,6 +624,8 @@ export class Work {
     if ("name" in changed && !changed.name) delete changed.name;
     if (changed.prefix && changed.prefix !== project.prefix) changed.prefix = this.prefix(changed.prefix, true);
     else delete changed.prefix;
+    this.moveFolders(name, changed.folders ?? []);
+    if (changed.folders) for (const { runner, folder } of project.folders) this.store.firstSeen(runner, folder);
     return this.store.set("project", project, changed);
   }
 
