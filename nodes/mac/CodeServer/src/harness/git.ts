@@ -67,42 +67,24 @@ export const configEnv = (entries: ReadonlyArray<readonly [string, string]>): No
 };
 
 /**
- * The Git that T3 and Codex find first. Under `folders`, where tasks work, it answers as if there
- * were no repository; anything else goes to the person's Git. Only the sandboxed agent and this
- * helper, with the settings above, use Git on a task's files.
+ * The Git that T3 and Codex find first. It gives its version and otherwise answers that there is
+ * no repository: only the sandboxed agent and this helper, with the settings above, use Git.
  */
-const engineGit = (folders: readonly string[], git: string | undefined): string => {
-  const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
-  const named = folders.map((folder) => quote(`${folder}/`));
-  return `#!/bin/sh
-under() (
-  while :; do
-    case "$(pwd -P)/" in ${named.map((folder) => `${folder}*`).join(" | ")}) exit 0 ;; esac
-    while [ "$#" -gt 0 ] && [ "$1" != -C ]; do
-      case "$1" in -c | --git-dir | --work-tree | --namespace | --exec-path | --config-env) shift ;; -*) ;; *) exit 1 ;; esac
-      [ "$#" -eq 0 ] || shift
-    done
-    [ "$#" -gt 1 ] || exit 1
-    cd -P -- "$2" 2>/dev/null || exit 0
-    shift 2
-  done
-)
-case "$* $GIT_DIR $GIT_WORK_TREE" in ${named.map((folder) => `*${folder}*`).join(" | ")}) named=1 ;; *) named= ;; esac
-if [ "$named" ] || under "$@"; then
-  echo "fatal: not a git repository (or any of the parent directories): .git" >&2
-  exit 128
+const engineGit = (git: string | undefined): string => `#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+  ${git === undefined ? "exit 127" : `exec '${git.replaceAll("'", "'\\''")}' --version`}
 fi
-${git === undefined ? "exit 127" : `exec ${quote(git)} "$@"`}
+echo "fatal: not a git repository (or any of the parent directories): .git" >&2
+exit 128
 `;
-};
 
 /**
  * The `PATH`s T3 and Codex run with: their own finds the Git above first, written into `bin`, and
  * the agent's sandboxed commands get `path` as it is.
  */
-export const engineEnvironment = (bin: string, folders: readonly string[], path: string, git: string | undefined): NodeJS.ProcessEnv => {
+export const engineEnvironment = (bin: string, path: string, git: string | undefined): NodeJS.ProcessEnv => {
   mkdirSync(bin, { recursive: true, mode: 0o700 });
-  writeFileSync(join(bin, "git"), engineGit(folders.map(real), git), { mode: 0o700 });
+  writeFileSync(join(bin, "git"), engineGit(git), { mode: 0o700 });
   return { PATH: `${bin}${delimiter}${path}`, REMY_AGENT_PATH: path };
 };
 

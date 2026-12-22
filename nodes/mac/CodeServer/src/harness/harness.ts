@@ -69,8 +69,6 @@ export class Harness {
   constructor(input: {
     baseDir: string;
     worktrees: string;
-    /** Where the older mode keeps its working copies. */
-    copies?: readonly string[];
     userHome: string | undefined;
     path: string;
     log: (message: string) => void;
@@ -95,12 +93,12 @@ export class Harness {
     const programs = new Programs(join(folder, "programs.gitconfig"), this.tools.find("git-lfs"));
     this.git = new Git({ path: this.tools.path, globalConfig: this.globalConfig, programs, home: input.baseDir });
     this.state = new State(join(folder, "state.json"));
-    this.enginePaths = engineEnvironment(join(folder, "bin"), [this.worktrees, ...(input.copies ?? [])], this.tools.path, this.tools.find("git"));
+    this.enginePaths = engineEnvironment(join(folder, "bin"), this.tools.path, this.tools.find("git"));
   }
 
   /**
    * What T3, Codex and its commands run with: the person's tools, and Git that starts nothing by
-   * itself. T3's and Codex's own Git stays out of task folders; the agent's commands get the person's.
+   * itself. T3 and Codex find no repository anywhere; the agent's commands get the person's Git.
    */
   get environment(): NodeJS.ProcessEnv {
     return {

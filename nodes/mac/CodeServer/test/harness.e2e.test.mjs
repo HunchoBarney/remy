@@ -231,7 +231,7 @@ describe("what a repository's settings and a long conversation can do", { timeou
     assert.equal(existsSync(ran), true, "a plain Git runs the agent's");
   });
 
-  test("the engine finds a Git that stays out of task folders, and the agent finds the person's", async () => {
+  test("the engine finds a Git that opens no repository, and the agent finds the person's", async () => {
     const run = scratch();
     const helper = await start(run, true, { FAKE_CODEX_SCENARIOS: "simple" });
     const { projectId } = await helper.ok("project.open", { path: run.repo });
@@ -251,13 +251,16 @@ describe("what a repository's settings and a long conversation can do", { timeou
       [run.root, ["-C", join(path, "not there yet"), "status"]],
       [run.root, [`--git-dir=${join(path, ".git")}`, "status"]],
       [run.root, ["status"], { GIT_DIR: join(path, ".git") }],
+      [run.root, ["--git-dir", join(path, ".git").toUpperCase(), "--version"]],
+      [run.root, ["status"], { GIT_DIR: "link/.git" }],
+      [run.repo, ["rev-parse", "HEAD"]],
+      [run.root, ["-C", run.repo, "log", "-1", "--format=%s"]],
     ]) {
       const { status, stderr } = answer(cwd, args, env);
       assert.equal(status, 128, args.join(" "));
       assert.match(stderr, /^fatal: not a git repository/);
     }
-    assert.equal(answer(run.repo, ["rev-parse", "HEAD"]).stdout.trim(), git(run.repo, "rev-parse", "HEAD"));
-    assert.equal(answer(run.root, ["-C", run.repo, "log", "-1", "--format=%s", "-C"]).status, 0, "only arguments before the command choose a folder");
+    assert.match(answer(run.repo, ["--version"]).stdout, /^git version /);
     const [begun] = codexFrames(run).filter(({ direction, frame }) => direction === "in" && frame.method === "thread/start");
     const agents = begun.frame.params.config["shell_environment_policy.set.PATH"].split(delimiter);
     assert.ok(agents.length > 0 && !agents.includes(join(run.base, "harness", "bin")));

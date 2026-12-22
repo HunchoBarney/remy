@@ -129,12 +129,11 @@ export class Adapter {
     this.diagnostics = input.diagnostics;
     this.write = input.write;
     this.exit = input.exit;
-    const { worktrees, allowedRoots, userHome, baseDir } = input.options;
+    const { worktrees, userHome, baseDir } = input.options;
     if (worktrees !== undefined) {
       this.harness = new Harness({
         baseDir,
         worktrees,
-        copies: allowedRoots,
         userHome,
         path: process.env.PATH ?? "",
         log: (message) => this.diagnostics.log(message),
@@ -341,11 +340,10 @@ export class Adapter {
     }
   }
 
-  /** T3's and Codex's own Git stays out of the working copies, whose repositories and settings are the agent's to edit. */
+  /** T3 and Codex run no Git of their own: a working copy's repositories and settings are the agent's to edit. */
   private enginePaths(): NodeJS.ProcessEnv {
-    const { baseDir, allowedRoots } = this.options;
     const tools = findTools(undefined, process.env.PATH ?? "");
-    return engineEnvironment(join(baseDir, "bin"), allowedRoots, tools.path, tools.find("git"));
+    return engineEnvironment(join(this.options.baseDir, "bin"), tools.path, tools.find("git"));
   }
 
   /** Follows every thread's activity; a stream that ends early is opened again, from a fresh snapshot. */
