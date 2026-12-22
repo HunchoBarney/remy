@@ -86,3 +86,5 @@ Everything else in the upstream repository (the web, desktop and mobile apps, ma
 - `0018-Agent-tools-a-task-can-use-only-the-T3-tools-Remy-s-.patch`
 - `0019-Child-sandbox-a-run-started-by-a-task-keeps-the-task.patch`
 - `0020-Sign-in-page-say-to-go-back-to-Remy-with-no-link-to-.patch`
+- `0021-Fixed-PATH-T3-keeps-the-PATH-Remy-started-it-with.patch`
+- `0022-Codex-plugins-off-so-Codex-never-updates-them-with-G.patch`
