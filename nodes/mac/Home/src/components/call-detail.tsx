@@ -11,7 +11,7 @@ import { callTitle, duration, outcomeText, over, says, talked } from "@/lib/phon
 import { Confirm } from "@/views/settings"
 import { DetailCard, Group } from "./detail-card"
 import { InlineError } from "./inline-error"
-import { CallActions, CallParty, FollowUps } from "./phone-cards"
+import { CallActions, CallParty, CallPlan, FollowUps } from "./phone-cards"
 
 /** What was said, as plain text whoever said it. */
 function Transcript({ call }: { call: PhoneCallDetail }) {
@@ -73,6 +73,7 @@ export function CallDetail({ id, container, open }: { id: string; container: HTM
       <p className="mt-3 text-lead text-pretty whitespace-pre-line wrap-anywhere tabular">{result || status}</p>
       {result && call.outcome && call.outcome !== "answered" && <p className="mt-0.5 text-small text-muted-foreground">{outcomeText(call)}</p>}
       {call.purpose && <p className="mt-1 text-body whitespace-pre-line text-muted-foreground wrap-anywhere"><bdi>{says(call)}</bdi></p>}
+      <CallPlan call={call} />
       {over(call) ? <InlineError message={errors[`delete-${id}`]} onDismiss={() => line.clearError(`delete-${id}`)} /> : <CallActions call={call} now={now} />}
       <div className="mt-5 space-y-5">
         {call.follow_ups?.length ? <Group title="Follow-ups"><FollowUps call={call} /></Group> : null}

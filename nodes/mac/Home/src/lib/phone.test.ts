@@ -39,6 +39,7 @@ it("says what happened in plain words, and never calls a stranger with a wrong P
   expect(outcomeText(call({ state: "cancelled", outcome: undefined }))).toBe("Cancelled")
   expect(outcomeText(call({ outcome: "something_new" as never }))).toBe("Ended")
   expect(callTitle(call({ kind: "you", direction: "in", outcome: "wrong_pin", number: "+12125550108" }))).toBe("Call from (212) 555-0108")
+  expect(callTitle(call({ kind: "you", direction: "out", outcome: "wrong_pin" }))).toBe("Remy called you")
   expect(callTitle(call({ kind: "you", direction: "in" }))).toBe("You called Remy")
 })
 

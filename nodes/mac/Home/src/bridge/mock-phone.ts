@@ -60,8 +60,8 @@ export function withPhoneFixtures(bridge: Bridge, scene: string, broken: () => b
   if (scene === "locked") phone.locked_until = clock() + 28 * MIN
   if (scene === "asking" || scene === "silent" || scene === "changed" || scene === "dropped") add(business({}))
   if (scene === "warning") add(business({ who: "Harbor Pharmacy", purpose: "ask if the refill is ready", warning: "It's 9:40 pm there, outside the hours businesses usually take calls." }))
-  if (scene === "person") add(business({ kind: "contact", who: "Jordan Lee", number: "+14155550161", purpose: "ask if lunch can move to 1:30", source_url: undefined, consent: "needed" }))
-  if (scene === "starting") add(business({ state: "starting", starts_at: clock() + 12_000 }))
+  if (scene === "person") add(business({ may_share: "That he's running late from the office", kind: "contact", who: "Jordan Lee", number: "+14155550161", purpose: "ask if lunch can move to 1:30", source_url: undefined, consent: "needed" }))
+  if (scene === "starting") add(business({ state: "starting", find_out: "Whether there's a table inside, and how long they hold it", may_share: "His name and that he's vegetarian" }))
   if (scene === "live") add(business({ state: "live", at: now - 50_000, answered_at: now - 44_000, questions: [question(75)] }))
   if (scene === "done") add(finished({}))
   if (scene === "declined") add(finished({ outcome: "declined", summary: undefined, follow_ups: undefined, seconds: 9 }))
@@ -74,7 +74,7 @@ export function withPhoneFixtures(bridge: Bridge, scene: string, broken: () => b
     phone.day_minutes = 240
     phone.requests.push(request({ prompt: `Send Aleksandra Wiśniewska-Kowalczyk: “${long}”`, app: "northwind-industries-holdings.example.com" }))
     add(
-      business({ who: "محمد عبد الرحمن", kind: "contact", number: "+13235550119", purpose: long, warning: "This number is on a mobile network, and calling it with an AI voice needs the person's own permission first.", consent: "needed", source_url: undefined }),
+      business({ who: "محمد عبد الرحمن", kind: "contact", number: "+13235550119", purpose: long, find_out: long, may_share: script, warning: "This number is on a mobile network, and calling it with an AI voice needs the person's own permission first.", consent: "needed", source_url: undefined }),
       business({ state: "live", who: "Featherstonehaugh-Vandersteen, Okonkwo-Lindqvist & Daughters Restoration-and-Reupholstery", number: "+15105550187", purpose: long, source_url: "https://northwind-industries-holdings-quarterly-reconciliation.example.com/contact", at: now - HOUR, answered_at: now - 62 * MIN, questions: [{ ...question(50), text: script }] }),
       finished({ who: script, summary: `${long} ${long}`, follow_ups: [long, script, "Call back"], seconds: 3725 }),
     )
@@ -104,7 +104,6 @@ export function withPhoneFixtures(bridge: Bridge, scene: string, broken: () => b
     Object.assign(call, done)
     push(call)
   }
-  for (const call of phone.calls) if (call.state === "starting") later((call.starts_at ?? clock()) - clock(), () => { if (call.state === "starting") { dial(call); push(call) } })
 
   return {
     subscribe(listener) {
@@ -145,6 +144,12 @@ export function withPhoneFixtures(bridge: Bridge, scene: string, broken: () => b
           dial(ring)
           return answer(ring)
         }
+        case "phone.call.shown":
+          if (call?.state === "starting" && !call.starts_at) {
+            call.starts_at = clock() + 8_000
+            later(8_000, () => { if (call.state === "starting") { dial(call); push(call) } })
+          }
+          return call ? answer(call) : fail("not_found")
         case "phone.call.get": return call ? answer({ ...call, transcript: said.get(call.id) ?? [] }) : fail("not_found")
         case "phone.call.answer": {
           if (!call || (call.state !== "asking" && call.state !== "starting")) return fail("gone")

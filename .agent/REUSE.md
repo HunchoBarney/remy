@@ -38,7 +38,7 @@ The synthetic gallery is Home's preview at `/?gallery=notes`. Use `&emptyNotes`,
 
 # Remy Home · Phone
 
-No new packages, icons or vendored code. Settings → Phone uses the existing `Group`, `Row`, `Confirm`, `Switch` and dialog; the call and request cards follow `ConfirmCard` and sit in Needs you; a call's details open in `DetailCard`. Cards and details load on their own, only once the server offers `phone.v1`. The synthetic gallery is Home's preview at `/?phone=<scene>`, with the scenes in `nodes/mac/Home/src/bridge/mock-phone.ts`.
+No new packages, icons or vendored code. Settings → Phone uses the existing `Group`, `Row`, `Confirm`, `Switch` and dialog; the call and request cards follow `ConfirmCard` and sit in Needs you; a call's details open in `DetailCard`. Cards and details load after Home, and show only once the server offers `phone.v1`. The synthetic gallery is Home's preview at `/?phone=<scene>`, with the scenes in `nodes/mac/Home/src/bridge/mock-phone.ts`.
 
 # Brain · bot templates (JARA-391 B2)
 

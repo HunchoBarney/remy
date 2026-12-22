@@ -93,6 +93,23 @@ describe("Home's phone cards", () => {
     expect(of("phone.call.stop")).toEqual([expect.objectContaining({ call: "c1" })])
   })
 
+  it("tells Remy once that a call is on screen, with all it may ask and tell, and only while he can see it", async () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true)
+    document.dispatchEvent(new Event("visibilitychange"))
+    const starting = call({ state: "starting", find_out: "Whether there's a table inside", may_share: "That he's vegetarian" })
+    const { text, of, push, reply } = mount(<PhoneCards />, phone({ calls: [starting] }))
+    for (const shown of ["To find out: Whether there's a table inside", "May tell them: That he's vegetarian"]) expect(text()).toContain(shown)
+    const before = of("phone.call.shown").length
+    hidden.mockRestore()
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")) })
+    expect(before).toBe(0)
+    expect(of("phone.call.shown")).toEqual([expect.objectContaining({ call: "c1" })])
+    await reply({ type: "phone.call", call: { ...starting, starts_at: AT + 8_000 } }, "phone.call.shown")
+    await push({ type: "phone.call", call: { ...starting, starts_at: AT + 8_000 } })
+    expect(text()).toContain("Calling in 0:08")
+    expect(of("phone.call.shown")).toHaveLength(1)
+  })
+
   it("counts down where he can see it, and Cancel stops the call", async () => {
     const { text, click, of, reply } = mount(<PhoneCards />, phone({ calls: [call({ state: "starting", starts_at: AT + 10_000 })] }))
     expect(text()).toContain("Calling in 0:10")

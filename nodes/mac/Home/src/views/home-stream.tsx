@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ReactNode, useState } from "react"
+import { Suspense, type ReactNode, useState } from "react"
 import { ChevronRight, Clock3, RotateCw } from "lucide-react"
 import type { RemyState } from "@/bridge/client"
 import { issues } from "@/bridge/connections"
@@ -6,6 +6,7 @@ import { ReviewCard, RunCard, Section } from "@/components/cards"
 import { HomeMail } from "@/components/home-mail"
 import { ConnectApps, FeedRow, NeedsYou } from "@/components/needs-you"
 import { PressRow } from "@/components/press-row"
+import { later } from "@/components/later"
 import { Proactive, ScanStatus } from "@/components/proactive"
 import { Fresh, StaleLine } from "@/components/stale"
 import { Button } from "@/components/ui/button"
@@ -16,7 +17,7 @@ import { agentColors, useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
 import { BotWork, CodeHome, type CodeSlot } from "./home-slots"
 
-const PhoneCards = lazy(async () => ({ default: (await import("@/components/phone-cards")).PhoneCards }))
+const PhoneCards = later(() => import("@/components/phone-cards").then((m) => m.PhoneCards))
 
 type Navigate = (view: View) => void
 type Tracked = { id: string; title: string; detail: string; at: number; item?: string }
@@ -98,7 +99,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, wor
         <StaleLine parts={["apps"]} />
         {needsEmail && <Fresh parts={["apps"]}><ConnectApps email /></Fresh>}
         <StaleLine parts={["feed"]} />
-        <Fresh parts={["feed"]}><NeedsYou stream decisions={hasPhone ? <><Suspense><PhoneCards /></Suspense>{asks}</> : asks} limit={limit} onMore={setAllNeeds} onSeeAll={() => go("inbox")} /></Fresh>
+        <Fresh parts={["feed"]}><NeedsYou stream decisions={hasPhone ? <><PhoneCards />{asks}</> : asks} limit={limit} onMore={setAllNeeds} onSeeAll={() => go("inbox")} /></Fresh>
         <Fresh parts={["feed"]}><HomeMail needs={allNeeds ? Infinity : limit} /></Fresh>
         {needsConnect && !needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
         {(live.length > 0 || (own ? working : CodeHome || BotWork)) && (

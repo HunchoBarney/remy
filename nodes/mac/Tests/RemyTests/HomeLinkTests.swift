@@ -104,7 +104,7 @@ struct HomeLinkTests {
         var forwarded: [[String: Any]] = []
         let home = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())), forward: { message, _ in forwarded.append(message) },
                             defaults: defaults)
-        let types = ["phone.get", "phone.set", "phone.ring", "phone.call.get", "phone.call.answer", "phone.call.stop", "phone.call.delete",
+        let types = ["phone.get", "phone.set", "phone.ring", "phone.call.shown", "phone.call.get", "phone.call.answer", "phone.call.stop", "phone.call.delete",
                      "phone.call.reply", "phone.request.answer"]
         for type in types {
             home.window.onMessage?(["type": type, "id": "phone-1", "call": "call-1", "yes": true, "action": "shown", "consent": true])

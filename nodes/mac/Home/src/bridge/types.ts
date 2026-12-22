@@ -135,8 +135,8 @@ export type PhoneCallState = "asking" | "starting" | "dialing" | "live" | "done"
 export type PhoneOutcome = "answered" | "no_answer" | "busy" | "voicemail" | "dropped" | "refused" | "wrong_pin" | "limit" | "declined"
 /** Something the other side asked while the call is live, open until expires_at. */
 export interface PhoneQuestion { id: string; text: string; expires_at: number; answer?: string }
-/** One phone call of Remy's. action is the hash of the call as shown, echoed with his yes; starts_at is when a "starting" one dials by itself. */
-export interface PhoneCall { id: string; direction: "in" | "out"; kind: "you" | "business" | "contact"; who: string; number: string; purpose?: string; source_url?: string; action?: string; warning?: string; consent?: "needed" | "given"; state: PhoneCallState; starts_at?: number; at: number; answered_at?: number; ended_at?: number; seconds?: number; outcome?: PhoneOutcome; summary?: string; follow_ups?: string[]; questions?: PhoneQuestion[]; timing?: { answer_ms?: number; stop_ms?: number; reconnects?: number } }
+/** One phone call of Remy's. find_out and may_share are what it may ask and tell them; action stands for the call as shown, echoed with his yes; starts_at is when a "starting" one dials by itself, set once a window says it shows the call (phone.call.shown). */
+export interface PhoneCall { id: string; direction: "in" | "out"; kind: "you" | "business" | "contact"; who: string; number: string; purpose?: string; find_out?: string; may_share?: string; source_url?: string; action?: string; warning?: string; consent?: "needed" | "given"; state: PhoneCallState; starts_at?: number; at: number; answered_at?: number; ended_at?: number; seconds?: number; outcome?: PhoneOutcome; summary?: string; follow_ups?: string[]; questions?: PhoneQuestion[]; timing?: { answer_ms?: number; stop_ms?: number; reconnects?: number } }
 export interface PhoneLineTurn { who: "remy" | "you" | "them" | "note"; text: string; at: number }
 export interface PhoneCallDetail extends PhoneCall { transcript: PhoneLineTurn[] }
 /** Something Remy asked for during a phone call that needs a tap here. */
@@ -268,6 +268,7 @@ export type BrainOut =
   | { type: "phone.get"; id: string }
   | { type: "phone.set"; id: string; changes: PhoneChanges }
   | { type: "phone.ring"; id: string }
+  | { type: "phone.call.shown"; id: string; call: string }
   | { type: "phone.call.get"; id: string; call: string }
   | { type: "phone.call.answer"; id: string; call: string; yes: boolean; action?: string; consent?: true }
   | { type: "phone.call.stop"; id: string; call: string }
