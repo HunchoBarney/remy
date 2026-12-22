@@ -188,6 +188,19 @@ describe("from sign-in to first read", () => {
     expect(document.body.textContent).toContain("Still opening sign-in. Your browser opens when it's ready.")
   })
 
+  it("reconnects from the offline notice and the sidebar", () => {
+    const { sent, push } = harness(<Shell native={false} />)
+    push({ type: "agenda", items: [] })
+    push({ type: "settings", settings: { hotkey: "", apps: [] } })
+    push({ type: "connection", state: "connecting", retry_at: Date.now() + 30_000 })
+    const press = (name: string) => act(() => [...document.querySelectorAll("button")].find(b => (b.getAttribute("aria-label") ?? b.textContent) === name)!.click())
+    press("Try again")
+    press("Retry now")
+    expect(sent.filter(m => m.type === "reconnect")).toHaveLength(2)
+    expect(sent.filter(m => m.type === "hello")).toHaveLength(1)
+    expect(document.body.textContent).toContain("Retrying now…")
+  })
+
   it("keeps the open catalog in sync even when the catalog page is older", () => {
     const { client, last, push, list } = harness(<AppBrowser open onOpenChange={() => {}} />)
     list([])
@@ -216,6 +229,24 @@ describe("from sign-in to first read", () => {
     expect(document.body.textContent).not.toMatch(/Nothing needs you|healthy/)
     expect(document.body.textContent).toContain("Retry")
     expect(sent.some(m => m.type === "apps.connect")).toBe(false)
+  })
+
+  it("calls an app checked when its one account is covered by a check that names no account", () => {
+    const { client, push, last, list } = harness(<StatusLine onApps={() => {}} />)
+    const slack = { slug: "slack", name: "Slack", status: "connected", accounts: [work] }
+    const feed = { type: "feed", items: [], checks: [{ slug: "slack", checked_at: Date.now(), status: "ok" }] }
+    list([slack])
+    push({ ...feed, id: last("feed.get").id })
+    expect(document.body.textContent).toContain("1 account healthy")
+    for (const accounts of [[personal], [personal, work]]) {
+      act(() => client.loadApps())
+      list([{ ...slack, accounts }])
+      expect(client.state.apps[0].accounts).toHaveLength(accounts.length)
+      expect(client.state.stale.apps).toBeUndefined()
+      expect(document.body.textContent).not.toContain("healthy")
+      push({ ...feed, id: last("feed.get").id })
+      expect(document.body.textContent!.includes("healthy")).toBe(accounts.length === 1)
+    }
   })
 
   it("keeps the failure through a pending retry and only clears it on a fresh check", () => {

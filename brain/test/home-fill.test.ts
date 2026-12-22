@@ -587,7 +587,8 @@ const titles = (feed: any) => feed.items.map((item: any) => item.title).sort();
 test("an open window shows new mail at its next look, and a look that finds nothing reads no mail and sends nothing", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const accounts: FakeAccount[] = [{ app: "gmail", id: "ca_mail", mail: [ask()] }];
-  const { say, settle, sent, feeds, calls } = await digest(t, accounts);
+  const { say, settle, sent, feeds, calls, inside } = await digest(t, accounts);
+  inside.feed.wait = 10_000;
   const look = async () => {
     t.mock.timers.tick(45_000);
     const before = [calls.length, feeds().length, looks(calls)];
