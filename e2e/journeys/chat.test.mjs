@@ -67,12 +67,16 @@ test("Wi-Fi dropping for two seconds doesn't lose the answer", { todo: "The Brai
 
 test("nothing in the page broke", () => assert.deepEqual(me.errors, []))
 
-test("a question about an app that isn't connected offers to connect it", { todo: "Chat can only say to go to Settings" }, async () => {
+test("a question about an app that isn't connected offers to connect it, then goes on by itself", async () => {
   await me.close()
   await rig.stop()
   rig = await startRig({ connected: ["gmail"] })
   me = await person(rig)
   await me.go("Chat")
   assert.match((await me.ask("What's on my calendar tomorrow?")).text, /isn't connected/)
-  await me.page.getByRole("main").getByRole("button", { name: /Connect/ }).first().waitFor({ timeout: 4_000 })
+  await me.page.getByRole("main").getByRole("button", { name: "Connect Google Calendar" }).click({ timeout: 4_000 })
+  for (let tries = 0; !rig.opened.length && tries < 100; tries++) await settle(50)
+  await me.signInPage()
+  await me.sees("I connected Google Calendar. Go on with what I asked: “What's on my calendar tomorrow?”", 20_000)
+  await me.sees(/Lunch with Jordan/, 20_000)
 })

@@ -177,7 +177,9 @@ it("offers sign-in where Send would be, then waits for the browser", async () =>
   expect(v.find("Send")).toBeUndefined()
   await v.click("Connect ChatGPT")
   expect(v.asked()).toEqual([{ type: "connect" }])
-  expect(v.text()).toContain("Finish signing in in your browser.")
+  expect(v.text()).toContain("Finish signing in in your browser")
+  await v.click("Connect ChatGPT")
+  expect(v.asked()).toHaveLength(2)
 })
 
 it("doesn't offer to continue a task from before the harness", () => {

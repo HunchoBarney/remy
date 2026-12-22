@@ -293,7 +293,7 @@ export class Mac {
         this.asked.set(id, { text, at: Date.now() })
         this.update(id, { title: text, state: "running", started_at: Date.now() })
         this.sent.set(id, Date.now())
-        this.submit(id, { type: "request", id, text, via: "typed", ...(message.receipt ? { receipt: true } : {}) })
+        this.submit(id, { type: "request", id, text, via: "typed", ...(message.receipt ? { receipt: true } : {}), card: message.card ?? null })
         if (!message.receipt) ok()
         return
       }

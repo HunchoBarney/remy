@@ -1,4 +1,4 @@
-import { Pause, Play } from "lucide-react"
+import { MicOff, Pause, Play } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -21,16 +21,33 @@ export function useCharacterState(): CharacterState {
 }
 
 function useStatusLabel(state: CharacterState) {
-  const { connection, paused, settings, appOnly } = useRemyState()
+  const { connection, paused, settings, appOnly, voice } = useRemyState()
   if (paused) return "Paused"
+  if (appOnly && voice.state !== "standby") return { listening: "Listening", thinking: "Thinking", speaking: "Speaking" }[voice.state]
   if (connection === "connecting") return "Connecting…"
   if (appOnly && connection === "offline") return "Offline"
   if (state === "thinking") return "Thinking"
   if (state === "acting") return "Working"
-  if (appOnly) return "Online"
   if (state === "listening") return "Listening"
   if (state === "speaking") return "Speaking"
+  if (appOnly) return "Online"
   return settings?.wake?.on === false ? "Not listening" : "Listening for you"
+}
+
+/** Whether the window's microphone is open (`settings.talk`): shown on every view, connected or not. */
+export function useTalking() {
+  const { voice, settings, appOnly, paused } = useRemyState()
+  return appOnly && settings?.talk === true && !paused && voice.state !== "standby"
+}
+
+export function CloseMicrophone() {
+  const client = useClient()
+  if (!useTalking()) return null
+  return (
+    <Button size="icon-xs" variant="ghost" aria-label="Close microphone" title="Close microphone" onClick={() => client.send({ type: "voice.stop" }, "composer")} className="shrink-0 rounded-full bg-coral/12 text-coral hover:bg-coral/16 active:scale-[0.94]">
+      <MicOff />
+    </Button>
+  )
 }
 
 function PauseButton() {
@@ -56,6 +73,7 @@ export function StatusMark() {
         </TooltipTrigger>
         <TooltipContent side="right" sideOffset={10}>{label}</TooltipContent>
       </Tooltip>
+      <CloseMicrophone />
       <PauseButton />
     </div>
   )
@@ -78,6 +96,7 @@ export function StatusLine({ onApps }: { onApps: () => void }) {
           <p className="truncate text-[12px] font-medium" aria-live="polite">{label}</p>
           <p className="truncate text-[11px] text-muted-foreground">MacBook Pro</p>
         </div>
+        <CloseMicrophone />
         <PauseButton />
       </div>
       {connected.length > 0 && (
