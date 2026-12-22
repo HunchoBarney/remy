@@ -226,7 +226,12 @@ test("a helper can't read what waits or was turned down in the thread of the run
   thread = (await it.change({ op: "thread.create", agent, text: "Read my email" })).made;
   await it.asked();
   await it.change({ op: "thread.send", thread, text: "Pay Bob", queue: true });
-  await answer(true);
+  // Nor can the same bot in another thread, though he isn't asked about it before its turn.
+  const other = (await it.change({ op: "thread.create", agent, text: "Look around" })).made;
+  for (const args of [{ kind: "thread", id: thread }, { kind: "thread" }, { kind: "request" }]) assert.doesNotMatch(await work(it, agent, it.list("run", { thread: other })[0].id)("look", args), /Pay Bob/);
+  await answer(false, other);
+  await it.ended(other);
+  await answer(true, thread);
   await it.until(() => it.asks.some(({ all }) => all.includes('"log"')), "the helper");
   assert.match(it.asks.find(({ all }) => all.includes('"log"'))!.all, /Read my email/);
   for (const { all } of it.asks) assert.doesNotMatch(all, /Pay Bob/);
