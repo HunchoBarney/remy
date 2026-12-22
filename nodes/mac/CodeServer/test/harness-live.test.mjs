@@ -1,9 +1,10 @@
 // Tasks while they run: adding to one, answering its questions, waiting for a place, and the agents it starts.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { agentTools, codexFrames, descendants, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
+import { agentTools, codexFrames, codexPids, descendants, isAlive, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
 import { plainRepo } from "./repos.mjs";
 
 const RUNS_ON = "[replay:turn_interrupt] Run sleep 30, then answer.";
@@ -67,42 +68,164 @@ describe("adding to a task", { timeout: 300_000 }, () => {
     assert.deepEqual(items.filter(({ kind }) => kind === "user").map(({ text }) => text), ["[replay:message_steering] Begin.", "Say this instead."]);
   });
 
-  test("a message on its way into a turn when Remy crashed runs once, as the task's turn, however often it is repeated", async () => {
-    const run = scratch();
-    let helper = await start(run);
-    const { turnId, threadId } = await helper.task("[replay:message_steering] Begin.");
+  for (const [how, end] of [["was closed", (helper) => helper.ok("shutdown", {}, 60_000)], ["crashed", (helper) => helper.child.kill("SIGKILL")]]) {
+    for (const answered of [true, false]) {
+      test(`a message the agent hadn't read when Remy ${how} runs once after that${answered ? "" : ", also when he had no answer yet"}`, async () => {
+        const run = scratch();
+        let helper = await start(run);
+        const { turnId, threadId } = await helper.task(RUNS_ON);
+        await until(() => received(run, "turn/start").length === 1, "the turn at Codex");
+        const say = (commandId, text) => helper.ok("turn.message", { threadId, text, delivery: "steer", commandId }, 60_000);
+        const file = join(run.base, "harness", "state.json");
+        const saved = () => JSON.parse(readFileSync(file, "utf8"));
+        if (answered) assert.deepEqual(await say("unread", "And this."), { turnId, threadId });
+        else {
+          say("unread", "And this.").catch(() => {});
+          await until(() => saved().tasks[threadId].joining, "the message to be noted");
+        }
+        const queued = answered ? await helper.say(threadId, "After that.", "queue") : undefined;
+        await end(helper);
+        await helper.exited;
+
+        helper = await start(run);
+        const { status, turnId: next } = await helper.thread(threadId);
+        assert.ok(["queued", "running"].includes(status), status);
+        assert.notEqual(next, turnId);
+        const again = await say("unread", "And this.");
+        // Closing may still have answered it.
+        assert.ok(again.turnId === next || again.turnId === turnId);
+        if (answered) assert.equal(again.turnId, turnId, "the first answer stays");
+        assert.equal(await helper.ended(next), "completed");
+        if (queued) assert.equal(await helper.ended(queued.turnId), "completed");
+        const later = await say("later", "And one more.");
+        assert.equal(await helper.ended(later.turnId), "completed");
+        const said = ["And this.", ...(answered ? ["After that."] : []), "And one more."];
+        assert.deepEqual(inputs(run), [RUNS_ON, ...said]);
+        const { items } = await helper.ok("thread.read", { threadId });
+        assert.deepEqual(items.filter(({ kind }) => kind === "user").map(({ text }) => text), [RUNS_ON, ...said]);
+        assert.equal(saved().tasks[threadId].joining, undefined);
+      });
+    }
+  }
+
+  /** A task whose agent works on with these messages unread, in the helper's state under their own words. */
+  const unread = async (run, helper, ...texts) => {
+    const { turnId, threadId } = await helper.task(RUNS_ON);
     await until(() => received(run, "turn/start").length === 1, "the turn at Codex");
-    const say = (commandId, text) => helper.ok("turn.message", { threadId, text, delivery: "steer", commandId }, 60_000);
-    assert.deepEqual(await say("got", "Say this instead."), { turnId, threadId });
-    const queued = await helper.say(threadId, "And after that.", "queue");
+    for (const text of texts) assert.deepEqual(await helper.ok("turn.message", { threadId, text, delivery: "steer", commandId: text }, 60_000), { turnId, threadId });
+    return { turnId, threadId, task: () => JSON.parse(readFileSync(join(run.base, "harness", "state.json"), "utf8")).tasks[threadId] };
+  };
+  const crash = async (helper) => {
     helper.child.kill("SIGKILL");
     await helper.exited;
-    // As if it had died before it could note an answer, and before another message got to the engine.
-    const file = join(run.base, "harness", "state.json");
-    const state = JSON.parse(readFileSync(file, "utf8"));
-    assert.deepEqual(state.tasks[threadId].joining, [{ commandId: "got", turnId }]);
-    assert.deepEqual(state.commands.got.result, { turnId, threadId });
-    delete state.commands.got;
-    state.tasks[threadId].joining.push({ commandId: "lost", turnId });
-    writeFileSync(file, JSON.stringify(state));
+  };
 
+  test("Stop together with the first list after a crash leaves nothing to run", async () => {
+    const run = scratch();
+    let helper = await start(run);
+    const { threadId } = await unread(run, helper, "A.", "B.");
+    await crash(helper);
     helper = await start(run);
-    const { status, turnId: went } = await helper.thread(threadId);
-    const again = await say("got", "Say this instead.");
-    if (went === undefined) assert.deepEqual([status, again.turnId], ["stopped", turnId], "the agent had read it");
-    else assert.deepEqual([["running", "queued"].includes(status), again.turnId], [true, went], "T3 ran it");
-    if (went !== undefined) {
-      assert.equal(await helper.ended(went), "completed");
-      assert.equal(await helper.ended(queued.turnId), "completed");
-    }
-    const later = await say("lost", "Never got there.");
-    assert.ok(![turnId, went].includes(later.turnId));
-    assert.deepEqual(await say("lost", "Never got there."), later);
-    assert.equal(await helper.ended(later.turnId), "completed");
-    assert.equal(await helper.ended(queued.turnId), "completed");
-    const { items } = await helper.ok("thread.read", { threadId });
-    assert.deepEqual(items.filter(({ kind }) => kind === "user").map(({ text }) => text), ["[replay:message_steering] Begin.", "Say this instead.", ...(went === undefined ? ["Never got there.", "And after that."] : ["And after that.", "Never got there."])]);
-    assert.equal(JSON.parse(readFileSync(file, "utf8")).tasks[threadId].joining, undefined);
+    const [, stop] = await Promise.all([helper.thread(threadId), helper.ok("thread.stop", { threadId }, 60_000)]);
+    assert.deepEqual(stop, { stopped: true, unconfirmed: [] });
+    const { turnId } = await helper.say(threadId, "Go on.", "steer");
+    assert.equal(await helper.ended(turnId), "completed");
+    assert.deepEqual(inputs(run), [RUNS_ON, "Go on."]);
+  });
+
+  test("Stop right after the first list also ends the second message", async () => {
+    const run = scratch();
+    let helper = await start(run);
+    const { threadId } = await unread(run, helper, "A.", "B.");
+    await crash(helper);
+    helper = await start(run);
+    await helper.thread(threadId);
+    assert.deepEqual(await helper.ok("thread.stop", { threadId }, 60_000), { stopped: true, unconfirmed: [] });
+    const { turnId } = await helper.say(threadId, "Go on.", "steer");
+    assert.equal(await helper.ended(turnId), "completed");
+    assert.deepEqual(inputs(run).filter((text) => text !== "A."), [RUNS_ON, "Go on."]);
+  });
+
+  test("a second crash, right after the first list, loses no message", async () => {
+    const run = scratch();
+    let helper = await start(run);
+    const { threadId, task } = await unread(run, helper, "A.");
+    await crash(helper);
+    helper = await start(run);
+    helper.thread(threadId).catch(() => {});
+    while (task().joining) await sleep(1);
+    await crash(helper);
+    assert.deepEqual(task().queue.map(({ text }) => text), ["A."]);
+    helper = await start(run);
+    const { status, turnId } = await helper.thread(threadId);
+    assert.deepEqual([status, turnId], ["queued", task().turnId]);
+    assert.equal(await helper.ended(turnId), "completed");
+    assert.deepEqual(inputs(run), [RUNS_ON, "A."]);
+  });
+
+  test("messages Codex never got run in their order after a crash", async () => {
+    const run = scratch();
+    let helper = await start(run);
+    const { turnId, threadId } = await helper.task(RUNS_ON);
+    await until(() => received(run, "turn/start").length === 1, "the turn at Codex");
+    const all = [...descendants(helper.pid), ...codexPids(run)];
+    for (const pid of codexPids(run).filter(isAlive)) process.kill(pid, "SIGSTOP");
+    const behind = await helper.say(threadId, "Behind.", "queue");
+    for (const text of ["A.", "B."]) assert.deepEqual(await helper.say(threadId, text, "steer"), { turnId, threadId });
+    for (const pid of all.filter(isAlive)) process.kill(pid, "SIGKILL");
+    await helper.exited;
+    helper = await start(run);
+    await helper.thread(threadId);
+    assert.equal(await helper.ended(behind.turnId), "completed");
+    assert.deepEqual(inputs(run), [RUNS_ON, "A.", "B.", "Behind."]);
+  });
+
+  test("a message the agent hadn't read when only T3 crashed runs by itself", async () => {
+    const run = scratch();
+    const helper = await start(run);
+    await helper.ok("thread.list", {});
+    const { turnId, threadId } = await unread(run, helper, "A.");
+    const t3 = descendants(helper.pid).filter((pid) => execFileSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" }).includes("--bootstrap-fd"));
+    assert.equal(t3.length, 1);
+    process.kill(t3[0], "SIGKILL");
+    assert.equal(await helper.ended(turnId), "crashed");
+    const { params } = await helper.event("turn.thread", (event) => event.threadId === threadId && event.turnId !== turnId, 60_000);
+    assert.equal(await helper.ended(params.turnId), "completed");
+    const { turnId: next } = await helper.say(threadId, "Go on.", "steer");
+    assert.equal(await helper.ended(next), "completed");
+    assert.deepEqual(inputs(run), [RUNS_ON, "A.", "Go on."]);
+  });
+
+  test("the first list and repeats of a message at the same moment agree on its turn", async () => {
+    const run = scratch();
+    let helper = await start(run);
+    const { threadId } = await unread(run, helper);
+    helper.ok("turn.message", { threadId, text: "A.", delivery: "steer", commandId: "A." }, 60_000).catch(() => {});
+    await until(() => received(run, "turn/steer").length === 1, "the message at Codex");
+    await crash(helper);
+    helper = await start(run);
+    const again = () => helper.ok("turn.message", { threadId, text: "A.", delivery: "steer", commandId: "A." }, 60_000);
+    const [listed, ...said] = await Promise.all([helper.thread(threadId), again(), again()]);
+    assert.deepEqual(said, [said[0], said[0]]);
+    assert.equal(await helper.ended(listed.turnId), "completed");
+    assert.deepEqual(helper.events("turn.thread").map(({ params }) => params.turnId), [listed.turnId]);
+    assert.deepEqual(inputs(run), [RUNS_ON, "A."]);
+  });
+
+  test("a message into a turn he then stops is over with it", async () => {
+    const run = scratch();
+    let helper = await start(run);
+    const { turnId, threadId } = await helper.task(RUNS_ON);
+    await until(() => received(run, "turn/start").length === 1, "the turn at Codex");
+    await helper.say(threadId, "And this.", "steer");
+    assert.equal((await helper.ok("turn.stop", { turnId }, 60_000)).stopped, true);
+    helper.child.kill("SIGKILL");
+    await helper.exited;
+    helper = await start(run);
+    assert.equal((await helper.thread(threadId)).status, "stopped");
+    const { turnId: next } = await helper.say(threadId, "Go on.", "steer");
+    assert.equal(await helper.ended(next), "completed");
+    assert.deepEqual(inputs(run), [RUNS_ON, "Go on."]);
   });
 
   test("queued messages run in order, can be taken back, and wait after a Stop", async () => {

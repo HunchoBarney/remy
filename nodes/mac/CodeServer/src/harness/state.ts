@@ -46,13 +46,16 @@ export interface Task {
   readonly watching?: { readonly autoFix: boolean; readonly pullRequest?: Seen };
   /** Messages the engine doesn't have yet, in order. One a turn has begun with is `turnId`'s, and first. */
   readonly queue?: readonly Queued[];
-  /** Messages for a turn that already ran, until that turn ends. One the agent hadn't read when T3 ended, T3 later runs by itself. */
+  /** Messages for a turn that already ran, until that turn ends. One the agent hadn't read when Remy or T3 ended still has to run. */
   readonly joining?: readonly Joining[];
 }
 
 export interface Joining {
   readonly commandId: string;
   readonly turnId: string;
+  readonly text: string;
+  /** He stopped it, so it never runs. */
+  readonly over?: true;
 }
 
 export type Left = Pick<Task, "path" | "branch" | "baseCommit" | "copied">;
@@ -60,6 +63,8 @@ export type Left = Pick<Task, "path" | "branch" | "baseCommit" | "copied">;
 export interface Queued {
   readonly turnId: string;
   readonly text: string;
+  /** What T3 already calls it, when it was first meant for an earlier turn. */
+  readonly messageId?: string;
 }
 
 /** An agent that a task's agent started. */
@@ -96,6 +101,8 @@ interface Saved {
 }
 
 const KEPT_COMMANDS = 1_000;
+/** However many there are, a repeat within this time is still known. */
+const KEPT_COMMANDS_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** What the harness must remember across a restart, in one small file replaced whole each time. */
 export class State {
@@ -146,10 +153,10 @@ export class State {
     return this.saved.tasks[threadId];
   }
 
-  /** With `said`, also the answer to the person's message, in the same write: neither is ever there without the other. */
-  saveTask(task: Task, said?: { readonly commandId: string | undefined; readonly turnId: string }) {
+  /** With `said`, also the answers to the person's messages, in the same write: neither is ever there without the other. */
+  saveTask(task: Task, ...said: ReadonlyArray<{ readonly commandId: string | undefined; readonly turnId: string }>) {
     this.saved.tasks[task.threadId] = task;
-    if (said?.commandId !== undefined) this.remember(said.commandId, { turnId: said.turnId, threadId: task.threadId });
+    for (const { commandId, turnId } of said) if (commandId !== undefined) this.remember(commandId, { turnId, threadId: task.threadId });
     this.write();
   }
 
@@ -205,7 +212,8 @@ export class State {
     const ids = Object.keys(commands);
     if (ids.length > KEPT_COMMANDS) {
       ids.sort((a, b) => commands[a]!.at - commands[b]!.at);
-      for (const id of ids.slice(0, ids.length - KEPT_COMMANDS)) delete commands[id];
+      const old = Date.now() - KEPT_COMMANDS_MS;
+      for (const id of ids.slice(0, ids.length - KEPT_COMMANDS)) if (commands[id]!.at < old) delete commands[id];
     }
   }
 }

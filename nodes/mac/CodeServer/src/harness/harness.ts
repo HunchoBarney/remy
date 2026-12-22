@@ -741,20 +741,19 @@ export class Harness {
     this.state.saveTask({ ...kept, ...(later?.length ? { queue: later } : {}), ready: true, launched: true, outcome: "stopped", updatedAt: new Date().toISOString() });
   }
 
-  /** With `turnId`, that turn ended, and T3 runs nothing of it by itself, unless it was T3 that went. */
-  update(threadId: string, change: { readonly ready?: true; readonly launched?: true; readonly outcome?: TurnOutcome }, turnId?: string) {
+  update(threadId: string, change: { readonly ready?: true; readonly launched?: true; readonly outcome?: TurnOutcome }) {
     const task = this.state.task(threadId);
-    if (task) this.state.saveTask({ ...settledJoining(task, (message) => message.turnId === turnId && change.outcome !== "crashed"), ...change, ...(change.launched ? { installs: false } : {}), updatedAt: new Date().toISOString() });
+    if (task) this.state.saveTask({ ...task, ...change, ...(change.launched ? { installs: false } : {}), updatedAt: new Date().toISOString() });
   }
 
   /** A turn begins, ahead of any queue, so how the last one ended no longer describes the task. */
-  resumed(threadId: string, change: { turnId: string; prompt?: string; mode: TurnMode; model: string; effort: string | undefined }, commandId?: string) {
+  resumed(threadId: string, change: { turnId: string; prompt?: string; messageId?: string | undefined; mode: TurnMode; model: string; effort: string | undefined }, commandId?: string) {
     const task = this.state.task(threadId);
     if (!task) return;
     const { outcome: _, effort: __, ...kept } = task;
-    const { effort, prompt, ...rest } = change;
+    const { effort, prompt, messageId, ...rest } = change;
     const later = (task.queue ?? []).filter(({ turnId }) => turnId !== change.turnId);
-    const queue = prompt === undefined ? later : [{ turnId: change.turnId, text: prompt }, ...later];
+    const queue = prompt === undefined ? later : [{ turnId: change.turnId, text: prompt, ...(messageId === undefined ? {} : { messageId }) }, ...later];
     this.state.saveTask({ ...settledJoining(kept, (message) => message.commandId === commandId), ...rest, queue, ...(effort === undefined ? {} : { effort }), updatedAt: new Date().toISOString() }, { commandId, turnId: change.turnId });
   }
 
@@ -787,12 +786,29 @@ export class Harness {
     if (task) this.state.saveTask({ ...task, joining: [...(task.joining ?? []).filter(({ commandId }) => commandId !== message.commandId), message] });
   }
 
-  /** The engine has these, and will run none of them by itself any more. */
-  joined(threadId: string, arrived: readonly Joining[]) {
+  /** Messages on their way into a turn are never to run: one of them, or all of a turn's or of the task's. */
+  overJoining(threadId: string, which: { readonly commandId?: string; readonly turnId?: string } = {}) {
     const task = this.state.task(threadId);
-    if (!task) return;
-    for (const { commandId, turnId } of arrived) if (this.state.command(commandId) === undefined) this.state.saveCommand(commandId, { turnId, threadId });
-    this.state.saveTask(settledJoining(task, () => true));
+    if (!task?.joining) return;
+    const meant = (message: Joining) => (which.commandId ?? message.commandId) === message.commandId && (which.turnId ?? message.turnId) === message.turnId;
+    this.state.saveTask({ ...task, joining: task.joining.map((message) => (meant(message) ? { ...message, over: true as const } : message)) });
+  }
+
+  /**
+   * What became of these messages. Those the agent didn't read run next, ahead of any queue, unless he stopped them meanwhile.
+   * False when none is left to run.
+   */
+  joined(threadId: string, settled: ReadonlyArray<Joining & { readonly next?: Queued }>): boolean {
+    const task = this.state.task(threadId);
+    if (!task) return false;
+    const runs = ({ commandId }: Joining) => task.joining?.some((message) => message.commandId === commandId && !message.over) === true;
+    const next = settled.flatMap((message) => (message.next && runs(message) ? [message.next] : []));
+    const { outcome, ...rest } = settledJoining(task, ({ commandId }) => settled.some((message) => message.commandId === commandId));
+    this.state.saveTask(
+      { ...rest, ...(next[0] ? { turnId: next[0].turnId, queue: [...next, ...(task.queue ?? [])] } : outcome === undefined ? {} : { outcome }) },
+      ...settled.flatMap((message) => (this.state.command(message.commandId) === undefined ? [{ commandId: message.commandId, turnId: message.next && runs(message) ? message.next.turnId : message.turnId }] : [])),
+    );
+    return next.length > 0;
   }
 
   /** Takes a message out of the queue, or the whole queue. False when there was nothing to take. */
