@@ -45,15 +45,15 @@ const imported = issue.omit({ parent: true, blocked_by: true }).extend({
   created_at: when, updated_at: when, closed_at: when,
   comments: z.array(z.strictObject({ from: z.enum(["me", "agent", "other"]), name: line(80).optional(), text: words, at: z.number().int().nonnegative() })).max(200).optional(),
 });
-/** Longer than a thread here takes, as another app may have it: `importThread` makes it fit. */
-const long = z.string().trim().max(1_000_000);
+/** As another app has it, untrimmed, and longer than a thread here takes: `importThread` makes it fit. */
+const long = z.string().max(1_000_000);
 const importedThread = z.strictObject({
   source: imported.shape.source,
   title: long,
   project: id.optional(),
   issue: id.optional(),
-  created_at: when,
-  messages: z.array(z.strictObject({ id: line(200), from: z.enum(["me", "agent", "other"]).optional(), name: line(80).optional(), text: long.min(1), at: z.number().int().nonnegative() })).max(200),
+  created_at: z.number().int().nonnegative(),
+  messages: z.array(z.strictObject({ id: z.string().min(1).max(200), from: z.enum(["me", "agent", "other"]).optional(), name: line(80).optional(), text: long.min(1), at: z.number().int().nonnegative() })).max(200),
 });
 const agent = z.strictObject({
   name: line(48),

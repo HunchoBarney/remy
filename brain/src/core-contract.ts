@@ -271,8 +271,7 @@ export interface ImportedThread {
   title: string;
   project?: string;
   issue?: string;
-  /** Without it, when its first message came. */
-  created_at?: number;
+  created_at: number;
   messages: { id: string; from?: "me" | "agent" | "other"; name?: string; text: string; at: number }[];
 }
 /** A field set to null is cleared and one left out is kept. `expect` is the revision he saw: a newer one refuses the change. */

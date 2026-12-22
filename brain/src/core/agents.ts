@@ -2,7 +2,7 @@ import type { AppAction } from "../apps.ts";
 import type { About, Agent, CoreChange, Effort, Request, Run, Schedule, Usage } from "../core-contract.ts";
 import { type Changed, CoreError, type CoreStore } from "./store.ts";
 import { nextRun } from "./schedule.ts";
-import { BRAIN_RUNNER, isActive, REMY_AGENT, type Work } from "./work.ts";
+import { BRAIN_RUNNER, isActive, REMY_AGENT, speaker, type Work } from "./work.ts";
 
 /** Model calls one run may make before it stops and says how far it got. */
 export const MAX_TURNS = 80;
@@ -261,7 +261,7 @@ export class Agents {
     const own = said.map((body) => body.text === text).lastIndexOf(true);
     if (own >= 0) said.splice(own, 1);
     const before = said.slice(-HISTORY).map(({ from, name, text }) => from === "agent" ? { role: "assistant", content: short(text) }
-      : from === "me" ? { role: "user", content: short(text) } : developer(`${name ?? "Someone else"} said:\n${quoted(short(text))}`));
+      : from === "me" ? { role: "user", content: short(text) } : developer(`Someone else said:\n${quoted(`${name ? `${name}: ` : ""}${short(text)}`)}`));
     const issue = run.issue ? store.get("issue", run.issue) : undefined;
     const project = issue?.project ?? store.need("thread", run.thread).project;
     const { about: open } = store.need("thread", run.thread);
@@ -278,7 +278,7 @@ export class Agents {
   private looking({ kind, id, label, account }: About): string {
     const { store } = this.hub;
     const thread = kind === "thread" ? store.get("thread", id) : undefined;
-    const said = thread ? store.events(id, { limit: 20 }).events.flatMap(({ body }) => (body.type === "message" ? [`${body.from === "me" ? "He" : body.name ?? "Agent"}: ${short(body.text)}`] : [])).join("\n") : "";
+    const said = thread ? store.events(id, { limit: 20 }).events.flatMap(({ body }) => (body.type === "message" ? [`${speaker(body)}: ${short(body.text)}`] : [])).join("\n") : "";
     const how = kind === "mail" ? `an email conversation. Read it with ${account ? "the gmail tool, as given:1. Without that tool, use " : ""}the apps tool: run GMAIL_FETCH_MESSAGE_BY_THREAD_ID with thread_id "${id}"${account ? ` and account "${account}"` : ""}`
       : kind === "event" ? `a calendar event, id "${id}"` : `${kind === "agent" ? "a bot" : kind === "issue" ? "an issue" : "a thread"}, id "${id}"`;
     return `He has this open, so "this" means it: ${how}.\n${quoted([label, said, kind === "issue" && store.get("issue", id) ? store.body(id) : ""].filter(Boolean).join("\n"))}`;

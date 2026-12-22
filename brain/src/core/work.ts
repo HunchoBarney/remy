@@ -35,8 +35,11 @@ const REPO = /^[\w.-]+\/[\w.-]+$/;
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
 const firstLine = (text: string, length: number) => {
   const line = text.replace(/\s+/g, " ").trim();
-  return line.length > length ? `${line.slice(0, length - 1).trimEnd()}…` : line;
+  return line.length > length ? `${line.slice(0, length - 1).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}…` : line;
 };
+/** Who a message is from, for an agent. A name is whatever its sender or another app gave, so it never stands alone: one could be "He". */
+export const speaker = ({ from, name }: { from: "me" | "agent" | "other"; name?: string }) =>
+  from === "me" ? "He" : `${from === "agent" ? "Agent" : "Someone else"}${name ? ` (${name})` : ""}`;
 export const isActive = (run: Run) => (ACTIVE as readonly RunState[]).includes(run.state);
 const isOpen = (issue: Issue) => (OPEN_ISSUE as readonly IssueState[]).includes(issue.state);
 type Cleared<T> = { [K in keyof T]?: T[K] | null };
@@ -147,11 +150,10 @@ export class Work {
       return true;
     });
     if (here && !added.length) return { thread: here.id, new: false };
-    const began = here?.created_at ?? created_at ?? messages[0]?.at ?? store.now;
-    const last_at = added.reduce((last, { at }) => Math.max(last, at), here?.last_at ?? began);
-    const last = added.at(-1);
+    const last = added.reduce<(typeof added)[number] | undefined>((top, message) => (message.at >= (top?.at ?? here?.last_at ?? 0) ? message : top), undefined);
+    const last_at = last?.at ?? here?.last_at ?? created_at;
     store.dated("thread", { ...thread, ...(here ? {} : { source, archived: true }), ...(last ? { preview: firstLine(last.text, 160) } : {}), last_at },
-      { created_at: began, updated_at: Math.max(here?.updated_at ?? 0, last_at) });
+      { created_at: here?.created_at ?? created_at, updated_at: Math.max(here?.updated_at ?? 0, last_at) });
     return { thread: thread.id, new: !here };
   }
 
