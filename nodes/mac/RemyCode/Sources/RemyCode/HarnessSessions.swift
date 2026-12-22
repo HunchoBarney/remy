@@ -353,9 +353,10 @@ public actor HarnessSessions: CodeServing {
         live.thread = record.threadId
         byThread[record.threadId] = id
         // The same turn keeps its number.
+        let had = (turn: live.turn, work: thread.work, messages: live.messages)
         func work(_ turn: String?) -> Int {
-            if turn != nil, turn == live.turn { return thread.work }
-            if let message = live.messages.first(where: { $0.turn != nil && $0.turn == turn }) { return message.work }
+            if turn != nil, turn == had.turn { return had.work }
+            if let message = had.messages.first(where: { $0.turn != nil && $0.turn == turn }) { return message.work }
             brought += 1
             return brought
         }
