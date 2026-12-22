@@ -207,18 +207,37 @@ struct BrainLinkSettlementTests {
         #expect(sentWhenOnline == ["stop"])
     }
 
-    /// With no socket, every frame fails to go out.
-    @Test func aStopWhoseConnectionFailedAsItWentOutIsSentAgain() {
-        for run in [nil, "typed"] {
-            let mac = dropped()
-            mac.link.stopRun(run)
-            let frames = mac.link.frames
-            mac.link.frames = nil
-            connect(mac.link)
-            mac.link.disconnect(message: "lost", reconnecting: true)
-            mac.link.frames = frames
-            #expect(returned(mac).first == (run == nil ? "stop" : "stop typed"))
-        }
+    /// The word that a frame failed can come after the next connection is up.
+    @Test(arguments: [nil, "typed"], [false, true]) func aStopIsOwedUntilItWentOut(_ run: String?, _ late: Bool) {
+        let mac = dropped()
+        mac.link.stopRun(run)
+        var outcomes: [(Bool) -> Void] = []
+        mac.link.carry = { outcomes.append($1) }
+        connect(mac.link)
+        let failed = outcomes
+        #expect(!failed.isEmpty)
+        if !late { for outcome in failed { outcome(false) } }
+        mac.link.disconnect(message: "lost", reconnecting: true)
+        mac.link.carry = nil
+        let stop = run == nil ? "stop" : "stop typed"
+        #expect(returned(mac).first == stop)
+        if late { for outcome in failed { outcome(false) } }
+        mac.link.disconnect(message: "lost", reconnecting: true)
+        #expect(!returned(mac).contains(stop))
+    }
+
+    /// Against a brain that can't resume, what he's told waits for the Stop to go out, or for the connection to end first.
+    @Test(arguments: [true, false]) func heIsToldItStoppedOnlyOnceTheStopWentOut(_ went: Bool) {
+        let mac = dropped()
+        mac.link.stopRun("typed")
+        var outcome: ((Bool) -> Void)?
+        mac.link.carry = { if $0["type"] as? String == "stop" { outcome = $1 } }
+        connect(mac.link, resumes: false)
+        #expect(mac.replies().isEmpty)
+        if went { outcome?(true) } else { mac.link.disconnect(message: "lost", reconnecting: true) }
+        #expect(mac.replies() == ["typed:error:" + (went
+            ? "Remy stopped anything more from happening, but a step may already have gone out. Check what happened."
+            : "Remy is offline, so it hasn’t stopped this yet. It will as soon as it reconnects. Check what happened then.")])
     }
 
     @Test func stoppingARunThatWaitsForHisYesReachesTheNextConnection() {
@@ -230,21 +249,23 @@ struct BrainLinkSettlementTests {
         #expect(returned(mac) == ["stop typed"])
     }
 
-    @Test func aRequestCutOffAsItWentOutIsStillAskedAbout() async {
+    @Test func aRequestCutOffAsItWentOutIsStillAskedAbout() {
         let link = BrainLink(scheduleReceiptTimer: { _, _ in })
         var replies = 0
         link.onReply = { _, _, _, _, _, _ in replies += 1 }
         connect(link)
-        var failed: (() -> Void)?
-        link.unsent = { failed = $0 }
+        var outcome: ((Bool) -> Void)?
+        link.carry = { outcome = $1 }
         link.request(id: "typed", text: "Plan tomorrow")
         link.disconnect(message: "lost", reconnecting: true)
-        failed?()
-        #expect(replies == 0)
+        link.carry = nil
         var sent: [String] = []
         link.frames = { sent.append($0["type"] as? String ?? "") }
         connect(link)
-        #expect(failed != nil)
+        link.handle(resumed("running"))
+        #expect(outcome != nil)
+        outcome?(false)
+        #expect(replies == 0)
         #expect(sent == ["request.resume"])
     }
 }

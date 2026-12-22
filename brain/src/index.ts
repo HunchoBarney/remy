@@ -7694,7 +7694,6 @@ export class Home extends DurableObject<Env> {
       this.pendingAction = undefined;
       this.pendingRun = undefined;
     }
-    if (own.length) await this.takeSeat(ws);
     const messaging = link.appOnly ? "" : messagingNote(text);
     const run: Run = { id, request: text, ...tag, queued, started, turn, status: { state: "thinking" }, from, node: attached(ws).node, outlives: this.outlives(requester), on: new Set(), approvalFor, approval, sendHints: carried?.sendHints, editOf: carried?.editOf, ...(approvedCleanup ? { archive: true } : {}) };
     if (asked && !approval && !this.messageSend(asked)) run.nonSendApproval = true;
@@ -8347,7 +8346,7 @@ export class Home extends DurableObject<Env> {
     if (state === "confirm" && !keepConfirm) {
       this.noteQuestion(attached(ws).node, confirm);
       const contested = this.waiting(ws);
-      if (contested && tapOnly) ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm!.id, outcome: "expired" }));
+      if (contested && origin.appOnly) ws.send(JSON.stringify({ type: "confirm.cleared", id: this.pendingConfirm!.id, outcome: "expired" }));
       this.clearConfirm();
       this.pendingContested = contested;
       this.pending = turn.consent;

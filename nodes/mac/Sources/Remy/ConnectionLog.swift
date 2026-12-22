@@ -109,13 +109,17 @@ final class ConnectionLog {
         (1...64).contains(text.utf8.count) && text.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 95 || $0 == 45 } ? text : nil
     }
 
-    func began() { trying = now() }
+    func began() {
+        trying = now()
+        retire()
+    }
 
     func reconnecting(_ cause: ReconnectCause, connected: Bool) {
         write("reconnect", ["cause": cause.rawValue, "connected": connected])
     }
 
     func failed(_ failure: LinkFailure) {
+        retire()
         if failure.step != .deviceKey { failures += 1 }
         if seen.insert(failure).inserted { write("failed", failure.fields.merging(elapsed(trying)) { $1 }) }
         for (id, page) in pages { finish(id, page, "connection_lost") }

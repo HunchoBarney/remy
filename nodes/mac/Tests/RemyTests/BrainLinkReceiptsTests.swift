@@ -397,6 +397,27 @@ struct BrainLinkReceiptsTests {
         #expect(!wire.types.contains("request"))
     }
 
+    @Test func aStopUnderAReceiptOutlastsTheWaitForItsOutcome() throws {
+        let timer = Timer()
+        let (link, wire) = link(receipts: true, timer: timer)
+        ask(link, "a", "send the report")
+        let request = try #require(wire.last("request.reserve")?["request"] as? String)
+        link.handle(receipt(request, "reserved"))
+        link.handle(receipt(request, "accepted", ["run": .string("rr_1")]))
+        link.disconnect(message: "lost", reconnecting: true)
+        link.stopRun("a")
+        _ = timer.fire(after: link.reconcileFor)
+        #expect(wire.replies.map(\.text) == ["Remy is offline, so it hasn’t stopped this yet. It will as soon as it reconnects. Check what happened then."])
+        wire.frames.removeAll()
+        open(link, receipts: true)
+        #expect(wire.types == ["request.stop"])
+        #expect(wire.last("request.stop")?["request"] as? String == request)
+        link.disconnect(message: "lost", reconnecting: true)
+        wire.frames.removeAll()
+        open(link, receipts: true)
+        #expect(wire.types.isEmpty)
+    }
+
     @Test func aHeldApprovalKeepsItsReceiptForAStopAfterAReconnect() throws {
         let (link, wire) = link(receipts: true)
         ask(link, "a", "send the report")

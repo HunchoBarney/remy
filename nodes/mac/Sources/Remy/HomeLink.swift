@@ -75,7 +75,7 @@ final class HomeLink {
     private enum TypedRequest { case home, mailOffer }
     private var typed: [String: TypedRequest] = [:]
     private var asked: [String: (text: String, at: Int, noHistory: Bool)] = [:]
-    private var sessionChat: [(conversation: String, turns: [[String: Any]])] = []
+    private(set) var sessionChat: [(conversation: String, turns: [[String: Any]])] = []
     /// The brain's open question, and the run it holds up.
     private var question: (id: String, run: String, title: String)?
     private var confirmations: [String: [String: Any]] = [:]
@@ -357,7 +357,7 @@ final class HomeLink {
     }
 
     func replyWithoutHistory(id: String) {
-        if isTyped(id) { asked[id]?.noHistory = true }
+        if isTyped(id) || brain.appOnly { asked[id]?.noHistory = true }
     }
 
     func replied(id: String, text: String, state: String, onMac: Bool = false) {
@@ -365,10 +365,11 @@ final class HomeLink {
         let request = asked.removeValue(forKey: id)
         let ended = state == "error" ? "failed" : state == "confirm" ? "waiting" : "done"
         if runs[id] != nil { update(run: id, ["state": ended, "stuck": NSNull()]) }
-        if wasTyped, let request, onMac || request.noHistory {
+        /// He may have stopped talking since, so what went wrong with something he said is in the chat too.
+        if let request, wasTyped ? onMac || request.noHistory : request.noHistory && state == "error" {
             let conversation = "mac-local-" + id
             let turns = [
-                turn(id: id, who: "you", text: request.text, at: request.at, via: "typed", conversation: conversation),
+                turn(id: id, who: "you", text: request.text, at: request.at, via: wasTyped ? "typed" : "voice", conversation: conversation),
                 turn(id: id + ".remy", who: "remy", text: text, at: now, conversation: conversation),
             ]
             if sessionChat.count == 100 {

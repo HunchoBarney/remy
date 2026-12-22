@@ -477,6 +477,30 @@ test("forgetting waits on a card, so a yes forgets only what he was looking at, 
   } finally { await done(); }
 });
 
+test("a card raised by a request that waited its turn takes the old card off the screen", async () => {
+  const dinner = { tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "bea@example.test", subject: "Dinner", body: "7pm" } };
+  const { ctx, home, ws, sent, settle, done } = scriptedMac((_body, n) => toolCall(n, "apps", { action: "run", ...dinner }));
+  ctx.getWebSockets = () => [ws];
+  Object.assign(ws, { readyState: 1 });
+  const frame = (message: object) => home.webSocketMessage(ws as never, JSON.stringify(message));
+  try {
+    Object.assign(home, { pendingNode: "n1", pending: "Send lunch?", pendingAction: lunch,
+      pendingConfirm: { id: "lunch", at: Date.now(), sent: { type: "confirm", id: "lunch" } },
+      apps: async () => ({ appOf: async () => ({ name: "Gmail", slug: "gmail" }), activeAccounts: async () => [], run: async () => ({ ok: true, text: "Sent." }) }) });
+    await frame(appHello);
+    const slots = Array.from({ length: 20 }, (_, slot) => slot);
+    Object.defineProperty((home as any).bots, "slots", { configurable: true, get: () => slots });
+    await frame({ type: "request", id: "bea", via: "typed", text: "Email Bea about dinner", card: "lunch" });
+    await settle();
+    assert.equal((home as any).pendingConfirm.id, "lunch");
+    slots.length = 0;
+    for (const run of (home as any).runs.values()) run.wake?.();
+    await settle(() => replies(sent).length > 0);
+    assert.notEqual((home as any).pendingConfirm.id, "lunch");
+    assert.ok(sent.some((item) => item.type === "confirm.cleared" && item.id === "lunch"));
+  } finally { await done(); }
+});
+
 test("app voice: \"delete it\" asks which item and leaves another card waiting", async () => {
   const { ctx, home, ws, sent, settle, done } = scriptedMac(() => modelSays("Okay."));
   ctx.getWebSockets = () => [ws];

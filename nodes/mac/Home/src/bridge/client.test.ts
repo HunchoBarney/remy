@@ -152,6 +152,17 @@ describe("RemyClient", () => {
     expect(client.state.turns.map((t) => t.text)).toEqual(["First, again", "second"])
   })
 
+  it("puts an answer missed while offline where it belongs, or leaves it to the earlier page", () => {
+    const { client, push, outbound } = harness()
+    const turn = (id: string, at: number) => ({ id, who: "remy" as const, text: id, conversation: "chat", at })
+    push({ type: "connection", state: "online" })
+    push({ type: "history", id: outbound.find((m) => m.type === "history.get")!.id, turns: [turn("before", 10), turn("after", 30)], more: true })
+    push({ type: "turn", turn: turn("missed", 20) })
+    push({ type: "turn", turn: turn("ancient", 1) })
+    push({ type: "turn", turn: turn("newest", 40) })
+    expect(client.state.turns.map((t) => t.id)).toEqual(["before", "missed", "after", "newest"])
+  })
+
   it("says Connecting, not Offline, through a slow first connection that hasn't failed", () => {
     const { client, push } = harness()
     push({ type: "connection", state: "connecting" })

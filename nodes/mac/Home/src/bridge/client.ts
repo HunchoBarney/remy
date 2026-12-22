@@ -1625,9 +1625,14 @@ export class RemyClient {
         if (!message.turn || this.deletedTurns.has(message.turn.id)) return
         this.historyUpdates?.add(message.turn.id)
         const known = s.turns.some((turn) => turn.id === message.turn.id)
+        // An answer missed while offline can be older than what's here. A turn kept only on this Mac has the Mac's own clock.
+        const kept = (turn: Turn) => turn.conversation === "mac" || turn.conversation.startsWith("mac-local-")
+        const newer = kept(message.turn) ? -1 : s.turns.findIndex((turn) => !kept(turn) && turn.at > message.turn.at)
+        if (!known && s.moreHistory && newer >= 0 && !s.turns.slice(0, newer).some((turn) => !kept(turn))) return
+        const place = newer < 0 ? s.turns.length : newer
         const said = message.turn.markdown ?? message.turn.text
         const written = message.turn.who === "remy" ? s.runs.find((run) => run.partial && said.startsWith(run.partial.trim().slice(0, 40))) : undefined
-        return this.set({ turns: known ? s.turns.map((turn) => turn.id === message.turn.id ? message.turn : turn) : [...s.turns, message.turn], ...(written && { runs: s.runs.map((run) => run === written ? { ...run, partial: undefined } : run) }) })
+        return this.set({ turns: known ? s.turns.map((turn) => turn.id === message.turn.id ? message.turn : turn) : [...s.turns.slice(0, place), message.turn, ...s.turns.slice(place)], ...(written && { runs: s.runs.map((run) => run === written ? { ...run, partial: undefined } : run) }) })
       }
       case "memory": {
         const pending = message.id ? this.pending.delete(message.id) : false

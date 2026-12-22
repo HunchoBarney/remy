@@ -53,31 +53,6 @@ test("the words of an answer reach the page as they are written, then its turn r
   assert.ok(frames.findLastIndex(({ type }) => type === "reply.partial") < frames.findIndex((one) => one.turn?.id === turn.id))
 })
 
-test("asking six things at once gets six answers, the last ones after waiting their turn", async () => {
-  const from = rig.mac.frames.length
-  const box = me.page.getByRole("textbox", { name: "Ask Remy" }).or(me.page.getByPlaceholder("Ask Remy")).first()
-  let working = 0, most = 0
-  const until = async (look) => { for (let tries = 0; tries < 100 && !await look(); tries++) await settle(10) }
-  const { respond } = rig.model
-  /** Chat's own calls, streamed or not: the check of an answer asks for JSON. */
-  const asks = (body) => JSON.stringify(body.input).includes("Research topic number") && body.text?.format?.type !== "json_schema"
-  rig.model.respond = async (body) => {
-    if (!asks(body)) return respond(body)
-    most = Math.max(most, ++working)
-    try { return await respond(body) } finally { working-- }
-  }
-  rig.model.thinks = 3_000
-  rig.model.override = (body) => asks(body) ? "Answered" : undefined
-  try {
-    for (let n = 1; n <= 6; n++) { await box.fill("Research topic number " + n); await me.page.keyboard.press("Enter"); await until(async () => !await box.inputValue()) }
-    const heard = (type) => rig.mac.frames.slice(from).filter(({ to, message }) => to === "mac" && message.type === type).map(({ message }) => message)
-    for (let tries = 0; heard("reply").length < 6 && tries < 200; tries++) await settle(100)
-    assert.deepEqual(heard("reply").map(({ text }) => text), Array(6).fill("Answered"))
-    assert.equal(new Set(heard("status").filter(({ state }) => state === "queued").map(({ id }) => id)).size, 2)
-    assert.ok(most <= 4, most + " at once")
-  } finally { Object.assign(rig.model, { respond, thinks: 900, override: undefined }) }
-})
-
 test("Wi-Fi dropping for two seconds doesn't lose the answer", async () => {
   rig.model.thinks = 4_000
   try {
@@ -110,6 +85,31 @@ for (const [when, off] of [["while Wi-Fi was off", 4_000], ["after Wi-Fi came ba
     } finally { rig.model.override = undefined; rig.model.thinks = 900 }
   })
 }
+
+test("asking six things at once gets six answers, the last ones after waiting their turn", async () => {
+  const from = rig.mac.frames.length
+  const box = me.page.getByRole("textbox", { name: "Ask Remy" }).or(me.page.getByPlaceholder("Ask Remy")).first()
+  let working = 0, most = 0
+  const until = async (look) => { for (let tries = 0; tries < 100 && !await look(); tries++) await settle(10) }
+  const { respond } = rig.model
+  /** Chat's own calls, streamed or not: the check of an answer asks for JSON. */
+  const asks = (body) => JSON.stringify(body.input).includes("Research topic number") && body.text?.format?.type !== "json_schema"
+  rig.model.respond = async (body) => {
+    if (!asks(body)) return respond(body)
+    most = Math.max(most, ++working)
+    try { return await respond(body) } finally { working-- }
+  }
+  rig.model.thinks = 3_000
+  rig.model.override = (body) => asks(body) ? "Answered" : undefined
+  try {
+    for (let n = 1; n <= 6; n++) { await box.fill("Research topic number " + n); await me.page.keyboard.press("Enter"); await until(async () => !await box.inputValue()) }
+    const heard = (type) => rig.mac.frames.slice(from).filter(({ to, message }) => to === "mac" && message.type === type).map(({ message }) => message)
+    for (let tries = 0; heard("reply").length < 6 && tries < 200; tries++) await settle(100)
+    assert.deepEqual(heard("reply").map(({ text }) => text), Array(6).fill("Answered"))
+    assert.equal(new Set(heard("status").filter(({ state }) => state === "queued").map(({ id }) => id)).size, 2)
+    assert.ok(most <= 4, most + " at once")
+  } finally { Object.assign(rig.model, { respond, thinks: 900, override: undefined }) }
+})
 
 test("nothing in the page broke", () => assert.deepEqual(me.errors, []))
 

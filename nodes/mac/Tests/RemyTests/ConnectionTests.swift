@@ -196,11 +196,12 @@ struct ConnectionLogTests {
         log.sending(["type": "apps.connect", "id": "2", "slug": "slack"])
         log.heard(.object(["type": .string("apps.connect"), "id": .string("2"), "url": .string("https://example.test")]))
         clock.now += .seconds(91)
+        log.failed(LinkFailure(step: .live, unanswered: true))
         log.heard(.object(["type": .string("apps.connect"), "id": .string("1"), "url": .string("https://example.test")]))
         clock.now += .seconds(15 * 60)
         log.heard(.object(["type": .string("ready")]))
         log.heard(.object(["type": .string("apps"), "apps": .array([.object(["slug": .string("slack"), "status": .string("connected")])])]))
-        #expect(lines.text.suffix(2) == ["app app=gmail step=page_failed why=timed_out", "app app=slack step=not_finished"])
+        #expect(lines.text.suffix(3) == ["app app=gmail step=page_failed why=timed_out", "failed step=live why=no_answer", "app app=slack step=not_finished"])
     }
 
     /// Whatever an error, a server or a message carries, only fixed words and numbers are written.
