@@ -14,6 +14,8 @@ import { agentChoices, agentOf, Dot, Face, IssueGlyph, issueStates, nameOf, Pick
 import { PullIcon } from "../pane"
 import { issuePlace, threadPlace, type Route } from "../route"
 
+/** How long a removed issue can still be taken back. */
+const UNDO_MS = 6000
 const field = "-mx-1.5 flex h-7 w-[calc(100%+12px)] items-center gap-2 rounded-md px-1.5 text-left text-body outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring/50"
 
 export function IssueCard({ id, route, container }: { id?: string; route: Route; container: HTMLElement | null }) {
@@ -43,8 +45,8 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
   const remove = () => {
     if (running) return void toast.error("Stop the work on this issue before removing it.")
     const undone = new Promise<boolean>((resolve) => {
-      const gone = () => resolve(false)
-      toast(`Removed ${issue.key || issue.title}`, { duration: 6000, action: { label: "Undo", onClick: () => resolve(true) }, onAutoClose: gone, onDismiss: gone })
+      const notice = toast(`Removed ${issue.key || issue.title}`, { duration: Infinity, action: { label: "Undo", onClick: () => { clearTimeout(timer); resolve(true) } }, onDismiss: () => resolve(false) })
+      const timer = setTimeout(() => { resolve(false); toast.dismiss(notice) }, UNDO_MS)
     })
     close()
     void run({ type: "issue.delete", issue: issue.id, undone })
