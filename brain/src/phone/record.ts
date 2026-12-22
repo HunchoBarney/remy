@@ -161,8 +161,8 @@ export class CallRecord implements Listener {
     for (const run of runs) if (run.stopping && this.run(run.thread)?.id !== run.id) this.stopping(run);
     for (const call of await this.line.open()) {
       this.made(call);
-      const asking = call.run ? store.get("run", call.run) : undefined;
-      if (call.state === "starting" && asking && store.events(asking.thread, { run: asking.id, limit: 200 }).events.some(({ at, body }) => at >= call.at && body.type === "message" && body.from === "me")) await this.line.hold(call.id);
+      const wrote = (run?: Run) => run && store.events(run.thread, { run: run.id, limit: 200 }).events.some(({ at, body }) => at >= call.at && body.type === "message" && body.from === "me");
+      if (call.state === "starting" && (wrote(call.run ? store.get("run", call.run) : undefined) || wrote(this.run(THREAD + call.id)))) await this.line.hold(call.id);
     }
     for (const run of runs) {
       const still = store.get("run", run.id);

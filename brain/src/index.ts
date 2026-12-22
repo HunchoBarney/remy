@@ -33,7 +33,7 @@ import { type PhoneEnv, phoneRoute, phoneSetup } from "./phone/routes.ts";
 import { nextStep, report as callReport } from "./phone/errand.ts";
 import { Twilio } from "./phone/twilio.ts";
 import { Gate } from "./phone/gate.ts";
-import { type Call as PhoneCall, type Line as PhoneSaid, PhoneStore } from "./phone/store.ts";
+import { type Call as PhoneCall, type Line as PhoneSaid, PhoneStore, type Stopped } from "./phone/store.ts";
 import { PhoneError, type Socket as PhoneSocket } from "./phone/voice.ts";
 import { cloudLabel, pays, remoteConfirm, remoteSendEffect, remoteSpoken, remoteYes, remoteYesHome, tapEffect, type RemoteFields, type RemoteStep, type RemoteYes } from "./remote-approval.ts";
 import { RemoteUsage } from "./remote-usage.ts";
@@ -71,7 +71,7 @@ import { SupermemoryMemory } from "./supermemory.ts";
 import { madeTask, REMY_DELETE_TASK, TASK_APPS, Tasks } from "./tasks.ts";
 import { appsTool } from "./tools/apps.ts";
 import { askHimTool } from "./tools/ask-him.ts";
-import { callTools } from "./tools/calls.ts";
+import { asksToStopCalls, callTools } from "./tools/calls.ts";
 import { gmailTool, MAIL_SEND, type MailGiven, sendApproved } from "./tools/gmail.ts";
 import { forgetIn, forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.ts";
 import { actOnCore, type Asker, REMY_CORE, workTools } from "./tools/work.ts";
@@ -974,7 +974,7 @@ export class PhoneLine extends DurableObject<Env> {
     return this.line.look(call);
   }
 
-  stopCalls(which?: { request?: string; undialed?: boolean; later?: boolean }): Promise<{ who: string; dialed: boolean; at?: number }[]> {
+  stopCalls(which?: { request?: string; undialed?: boolean; later?: boolean }): Promise<Stopped[]> {
     return this.line.stopCalls(which);
   }
 
@@ -2486,7 +2486,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const calls = await line?.stopCalls({ later }).catch(() => undefined);
     if (line && !calls) return "I couldn't reach the phone line, so a call may still be going. Press Hang up on it.";
     const clock = (at: number) => new Date(at).toLocaleString("en-US", { timeZone: timeZoneOf(timeZone) ?? "America/Los_Angeles", weekday: "short", hour: "numeric", minute: "2-digit" });
-    return (calls ?? []).map(({ who, dialed, at }) => at ? `I won't call you ${clock(at)}.` : dialed ? `I hung up the call to ${who}.` : `I won't call ${who}.`).join(" ");
+    return (calls ?? []).map(({ who, dialed, at, unsure }) => at ? `I won't call you ${clock(at)}.` : unsure ? `I'm still trying to hang up the call to ${who}.` : dialed ? `I hung up the call to ${who}.` : `I won't call ${who}.`).join(" ");
   }
 
   /** Stops the call `run` placed, and keeps it from placing one. Without `run`, any call that hasn't dialed: his Mac also sends that when it sleeps or quits, which must not cut off a call that is going. */
@@ -4128,7 +4128,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   /** The phone line as the shared record uses it, found again for each use so it stays right after the line restarts. */
   private recordLine(): RecordLine {
     /** The line is the owner's, so no other home may hear of its calls. */
-    const line = async () => ((await this.ctx.storage.get<string>("homeName") ?? OWNER) === OWNER && !this.wiped ? this.phoneLine() : undefined);
+    const line = async () => ((await this.ctx.storage.get<string>("homeName")) === OWNER && !this.wiped ? this.phoneLine() : undefined);
+    /** A stop or a hold that gets lost lets a call go on, so it is tried again. */
+    const surely = async (run: () => Promise<unknown>) => {
+      for (const ms of [300, 1_000]) {
+        try { return void await run(); } catch { await new Promise((resolve) => setTimeout(resolve, ms)); }
+      }
+      await run();
+    };
     const ask = async (message: Record<string, unknown>) => await (await line())?.message({ id: "record", ...message } as unknown as PhoneMessage) as Record<string, unknown> | undefined;
     const send = async (message: Record<string, unknown>) => {
       const reply = await ask(message);
@@ -4141,9 +4148,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         return error === "busy" ? "Remy was already on another call, so it didn't make this one." : error === "changed" ? "This call's details changed, so Remy didn't make it." : "Remy couldn't make this call. Try again in a minute.";
       },
       reply: async (call, question, text) => { await send({ type: "phone.call.reply", call, question, text }); },
-      stop: async (call) => { await send({ type: "phone.call.stop", call }); },
-      stopRun: async (run) => { await (await line())?.stopCalls({ request: run }); },
-      hold: async (by) => { await (await line())?.hold(by); },
+      stop: (call) => surely(() => send({ type: "phone.call.stop", call })),
+      stopRun: (run) => surely(async () => (await line())?.stopCalls({ request: run })),
+      hold: (by) => surely(async () => (await line())?.hold(by)),
       open: async () => ((await ask({ type: "phone.get" }))?.phone as { calls: PhoneCall[] } | undefined)?.calls.filter(({ state }) => ["asking", "starting", "dialing", "live"].includes(state)) ?? [],
       look: async (call) => (await line())?.look(call),
     };
@@ -4284,31 +4291,31 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const [asked] = start ? store.events(run.thread, { before: start.seq, limit: 1 }).events : [];
     const his = asked?.body.type === "message" && asked.body.from === "me" && asked.body.text === text;
     const wrote = () => {
-      let count = 0;
+      const words: string[] = [];
       for (let before: number | undefined; ;) {
         const { events, more } = store.events(run.thread, { run: run.id, before, limit: 200 });
-        count += events.filter(({ body }) => body.type === "message" && body.from === "me").length;
-        if (!more) return count;
+        words.push(...events.flatMap(({ body }) => (body.type === "message" && body.from === "me" ? [body.text] : [])));
+        if (!more) return words;
         before = events[0].seq;
       }
     };
-    const added = wrote();
+    const more = wrote(), added = more.length;
     // Neither is what he asked before he added something.
     turn.tapOnly = added > 0 || !his;
     turn.canDispatch = () => !turn.abort.signal.aborted;
     const request = `${run.id}:${added}`;
     turn.calls = {
       propose: async (errand) => {
-        const result = await line.propose({ ...errand, request, run: run.id, asked: errand.asked && wrote() === added });
+        const result = await line.propose({ ...errand, request, run: run.id, asked: errand.asked && wrote().length === added });
         if ("refused" in result) return result;
         this.callRecord?.made(result.call);
-        if (wrote() === added || result.call.state !== "starting") return result;
+        if (wrote().length === added || result.call.state !== "starting") return result;
         await line.hold(request);
         return { call: { ...result.call, state: "asking", starts_at: undefined } };
       },
       callHim: (brief, at) => line.callHim(brief, at, request),
       stop: async () => { await line.stopCalls({ request }); },
-      stopAll: () => line.stopCalls({ later: true }),
+      ...([...(his ? [text] : []), ...more].some(asksToStopCalls) ? { stopAll: () => line.stopCalls({ later: true }) } : {}),
     };
     return callTools(turn.calls, turn).filter(({ name }) => name !== "call_him" || !turn.tapOnly);
   }

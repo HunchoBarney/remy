@@ -2,7 +2,7 @@ import { tool, type Tool } from "@openai/agents";
 import type { Turn } from "../agent.ts";
 import { shown } from "../phone/numbers.ts";
 import type { Errand } from "../phone/line.ts";
-import type { Call } from "../phone/store.ts";
+import type { Call, Stopped } from "../phone/store.ts";
 
 /** What the home's phone line does for a run. Each answers with what happened or why not, in a sentence. */
 export interface Calls {
@@ -10,8 +10,8 @@ export interface Calls {
   callHim(brief: string, at?: number): Promise<{ refused?: string }>;
   /** Stops the call this request placed. */
   stop(): Promise<void>;
-  /** Stops every call for him, and drops those to him that were set for later. Says who they were to. */
-  stopAll?(): Promise<{ who: string; at?: number }[]>;
+  /** Stops every call for him and the one ringing him, and drops those to him that were set for later. Only there when he asked for that. */
+  stopAll?(): Promise<Stopped[]>;
 }
 
 export const CALLS_GUIDE = "Phone calls: call_for_him has Remy phone a business or a person for him. Find the number yourself with web_search (the business's own site or listing, for the branch near him) and check it's open now, and ask him only when you can't tell which place he means. "
@@ -66,6 +66,9 @@ export function asksToBeCalled(request: string): boolean {
   const said = own(request);
   return !NOT_ME.test(said) && said.split(/[.!?;,]|\b(?:and|then)\b/i).some((part) => ASKED.test(part));
 }
+const NO_CALL = /\bhang\s+up\b|^\s*never\s?mind\b|\b(?:stop|cancel|drop|end|forget|skip|never\s?mind|no need|not|(?:don|won|shouldn)['’]?t(?!\s+forget))\b[^.!?;]{0,60}\b(?:call(?:s|ing)?|ring(?:ing)?|phon(?:e|ing))\b/i;
+/** Whether he asks Remy to stop calling. */
+export const asksToStopCalls = (request: string): boolean => NO_CALL.test(own(request));
 const field = (description: string) => ({ type: "string" as const, description });
 
 export function callTools(calls: Calls, turn: Turn): Tool[] {
@@ -130,7 +133,8 @@ export function callTools(calls: Calls, turn: Turn): Tool[] {
       strict: true,
       execute: async () => {
         const stopped = await calls.stopAll!();
-        return stopped.length ? `Stopped: ${stopped.map(({ who, at }) => (at ? `the call to him at ${new Date(at).toISOString()}` : `the call to ${who}`)).join(", ")}.` : "There was no call to stop.";
+        const list = (unsure: boolean) => stopped.filter((one) => (one.unsure === true) === unsure).map(({ who, at }) => (at ? `the call to him at ${new Date(at).toISOString()}` : `the call to ${who === "you" ? "him" : who}`)).join(", ");
+        return [list(false) && `Stopped: ${list(false)}.`, list(true) && `Not confirmed yet: ${list(true)}. It may go on for up to a minute while Remy keeps trying, so tell him he can hang up himself.`].filter(Boolean).join(" ") || "There was no call to stop.";
       },
     })] : []),
   ];

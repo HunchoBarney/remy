@@ -1,7 +1,7 @@
 import { clockMinute, decentHour, dialable, quietAt, shown, usNumber } from "./numbers.ts";
 import { checkPin, Gate, hashPin, PIN, TRIES_PER_CALL, weakPin } from "./gate.ts";
 import { PIN_TONE, RIGHT_TONE, WRONG_TONE } from "./audio.ts";
-import { OPEN, type Call, type Line as Said, type Outcome, type PhoneRequest, PhoneStore, type Row, type Settings, shownCall } from "./store.ts";
+import { OPEN, type Call, type Line as Said, type Outcome, type PhoneRequest, PhoneStore, type Row, type Settings, shownCall, type Stopped } from "./store.ts";
 import { CALL_SID, connect, hangup, pause, pressKey, reject, say, type Twilio, type TwilioAccount, TwilioError, twiml } from "./twilio.ts";
 import { PhoneError, Voice, type Socket } from "./voice.ts";
 import { closing, digits, disclosure, errandStart, farewell, ownerStart } from "./words.ts";
@@ -802,17 +802,20 @@ export class Line {
   /**
    * Stops every call for him to someone else, dialed or not, and says who they were to. With `request`, only those it or
    * any request under it made, and it can't make any more. With `undialed`, only those that haven't dialed. With `later`, also the
-   * calls to him that were set for later. One Twilio can't be told about now is ended by `tick`.
+   * call that is ringing him and those set for later. One Twilio can't be told about now is `unsure` and ended by `tick`.
    */
-  async stopCalls({ request, undialed, later }: { request?: string; undialed?: boolean; later?: boolean } = {}): Promise<{ who: string; dialed: boolean; at?: number }[]> {
+  async stopCalls({ request, undialed, later }: { request?: string; undialed?: boolean; later?: boolean } = {}): Promise<Stopped[]> {
     const only = request ? this.store.made(`call:${request}`) : [], him = request ? this.store.made(`him:${request}`) : [];
     if (request) for (const kind of ["call", "him"]) this.store.askOnce(`${kind}:${request}`, "", this.now());
     const looked = [...this.looking].filter((one) => !one.stopped && (!request || within(request, one.request)));
     for (const one of looked) one.stopped = true;
-    const rows = [...this.store.waiting(), ...(undialed ? [] : this.store.open())].filter((row) => row.kind === "you" ? him.includes(row.id) && row.state === "dialing" : !request || only.includes(row.id));
+    const rows = [...this.store.waiting(), ...(undialed ? [] : this.store.open())].filter((row) => row.kind === "you" ? row.state === "dialing" && (later || him.includes(row.id)) : !request || only.includes(row.id));
     const rings = later || request ? this.store.dropRings(request && `him:${request}`) : [];
-    await Promise.all(rows.map((row) => this.stop(row).catch(() => this.log("phone_stop_failed"))));
-    return [...looked.map(({ who }) => ({ who, dialed: false })), ...rows.map(({ who, state }) => ({ who, dialed: OPEN.includes(state) })), ...rings.map((at) => ({ who: "you", dialed: false, at }))];
+    const stopped = await Promise.all(rows.map((row) => this.stop(row).then(() => ({}), () => {
+      this.log("phone_stop_failed");
+      return { unsure: true as const };
+    })));
+    return [...looked.map(({ who }) => ({ who, dialed: false })), ...rows.map(({ kind, who, state }, n) => ({ who: kind === "you" ? "you" : who, dialed: OPEN.includes(state), ...stopped[n] })), ...rings.map((at) => ({ who: "you", dialed: false, at }))];
   }
 
   /** A call as the shared record keeps it, with what was said once it's written up. */
