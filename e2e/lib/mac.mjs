@@ -54,6 +54,7 @@ export class Mac {
     this.reset()
     this.frames = []
     this.pageFrames = []
+    this.movedFor = new Map()
     /** What Live would have read out, with when each request went and its answer came. */
     this.said = []
   }
@@ -61,7 +62,14 @@ export class Mac {
   get talks() { return this.offersTalk && this.features?.includes("app-only.voice.v1") === true }
 
   /** The talk button's state, as `HomeLink.show` sends it. */
-  talk(state, partial = "") { this.talking = state !== "standby"; this.send({ type: "voice", state, partial }) }
+  talk(state, partial = "") {
+    const opens = !this.talking && state !== "standby"
+    this.talking = state !== "standby"
+    if (opens) this.spoken = []
+    this.voice = { type: "voice", state, partial, said: this.spoken }
+    this.send(this.voice)
+    if (opens && !this.aimed && this.features?.includes("core.v1")) this.write({ type: "core.watch", id: "core-talk-" + randomUUID(), logs: [], talk: null })
+  }
 
   /** He says `text` to an open microphone, and Live hands it over as a request (`AppVoice.wired`). Returns what is read out. */
   async speak(text, { wait = 30_000 } = {}) {
@@ -73,6 +81,7 @@ export class Mac {
     const turn = { id, text, at: Date.now() }
     this.said.push(turn)
     this.asked.set(id, { text, at: turn.at })
+    if (!this.features && this.moved) this.movedFor.set(id, this.moved)
     this.update(id, { title: text, state: "running", started_at: turn.at })
     this.sent.set(id, turn.at)
     this.submit(id, { type: "request", id, text, via: "voice", final: true })
@@ -208,7 +217,8 @@ export class Mac {
       response.write(":\n\n")
       const id = url.searchParams.get("page")
       this.pages.set(id, response)
-      request.on("close", () => this.pages.delete(id))
+      this.aimed = false
+      request.on("close", () => { this.pages.delete(id); if (!this.pages.size) this.aimed = false })
       if (this.code) response.write("event: code-ready\ndata: {}\n\n")
       return
     }
@@ -268,9 +278,9 @@ export class Mac {
   hello() {
     this.send(this.connection())
     if (this.features) this.send({ type: "features", types: this.features })
-    this.send({ type: "voice", state: "standby" })
     this.send({ type: "paused", paused: this.saved.paused === true })
     this.send({ type: "settings", settings: this.settings() })
+    this.send(this.voice ?? { type: "voice", state: "standby" })
     this.send({ type: "activity", items: this.activity })
     if (this.place) this.send(this.place)
     for (const card of this.confirms.values()) if (card.expires_at > Date.now()) this.send(card)
@@ -286,6 +296,7 @@ export class Mac {
     const { type, id = "" } = message
     const fail = (error) => this.send({ type: "error", id, error })
     const ok = (extra = {}) => this.send({ type: "ok", id, ...extra })
+    if (type === "core.watch" && message.talk !== undefined) { this.aimed = true; this.moved = this.features ? undefined : message }
     if (type === "confirm.answer") {
       const card = this.confirms.get(id)
       if (!this.saved.paused) this.confirms.delete(id)
@@ -520,9 +531,18 @@ export class Mac {
       setTimeout(() => this.held.has(id) && this.settle(id, "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."), 20_000).unref()
       return
     }
-    if (!this.features.includes("request.receipts.v1")) return this.write(message)
+    const spoke = (request) => {
+      if (message.via !== "voice" || !this.voice) return
+      const place = this.movedFor.get(id)
+      this.movedFor.delete(id)
+      if (place && place.id !== this.movedLast) { this.movedLast = place.id; this.write(place) }
+      this.spoken.push(request)
+      this.send(this.voice)
+    }
+    if (!this.features.includes("request.receipts.v1")) { spoke(id.toLowerCase()); return this.write(message) }
     const request = randomUUID()
     this.localOf.set(request, id)
+    spoke(request)
     if (this.features.includes("request.receipts.pipeline.v1")) {
       this.receipts.set(id, { request, frame: { ...message, id: request }, pending: false, sent: true })
       this.write({ ...message, id: request, reserve: true })

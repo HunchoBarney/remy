@@ -2,19 +2,39 @@
 
 Off for everyone. `defaults write <bundle id> code.harness -bool true` turns it on for one Mac; the host reads it when Code attaches. Off, the helper starts as before and `CodeSessions` runs unchanged. The contract is [HARNESS.md](../CodeServer/HARNESS.md).
 
-- `HarnessSessions` is the actor behind the page: tasks, children, messages, questions, changes, tests, pull requests and terminals. `HarnessActions` holds the page's commands and `HarnessGitHub` the GitHub connection.
+- `HarnessSessions` is the actor behind the page: tasks, children, messages, questions, changes, tests, pull requests and terminals. `HarnessActions` holds the page's commands, `HarnessStops` everything about stopping, and `HarnessGitHub` the GitHub connection.
 - `HarnessClient` has one typed call per request and decodes every event. A reply it can't read fails that request as unconfirmed; news it can't read is dropped.
 - `HarnessStore` keeps `harness.json` beside the old `sessions.json`: folders, modes and task ids. Titles, prompts and conversations stay with the helper and are read back from it.
 - `HarnessSnapshot` is what the page sees, sent whole on `refresh` and otherwise as only what changed.
 
 **Repeats.** Each action has one command id. If the link breaks or goes quiet before a reply, the request runs once more on the next helper with the same id. After an error, which means nothing happened, a new try gets a new id.
 
-**Restarts.** A new helper opens every saved project and lists its tasks, and that list decides what is running. If a helper dies with tasks running, up to three new ones are started; an idle exit starts none until there is a need.
+**Restarts.** A new helper opens every saved project and lists its tasks, and that list decides what is running. A list that was cut off (`more`) is followed by one for each project, and a task missing from a project's cut-off list counts as neither ended nor deleted. If a helper dies with tasks running, up to three new ones are started; an idle exit starts none until there is a need.
 
 **Projects.** A project is its repository, so branches, `gh pr create` and subfolders never make another one. `sessions.json` is only ever read: its projects move over, one per repository, and its private-copy tasks open and compare but can't be continued or forgotten.
 
 **GitHub.** `GitHubTokens` is what the app implements with the Brain. A token goes from it to the helper and is not kept, saved or logged here; it must name the host and repository that were asked for. Signing out of GitHub makes the helper forget every token.
 
+When GitHub never confirmed a sign-out and Remy can't check it, `github.unconfirmed` is true, and the page can offer "I removed it on GitHub" (`gitHubRemoved`). It sends back the `unconfirmedId` of the warning on screen, which goes to the Brain unchanged, so a warning that took its place meanwhile stays. Nothing else sends that.
+
+**Merging.** `merge` names the pull request (`number` and `url`), base and commit he said yes to. If any of them changed, or none is shown, nothing is merged and the page gets what it is now. Comments belong to the pull request they were read for: another one clears them, and news on the same one reads them again.
+
+`GitHubRelay` is that connection over the Brain's socket. The Mac offers `github.v1` only with the harness on, and asks nothing until the Brain lists `github.app`. `BrainLink` hands it every GitHub frame before anything else, so none reaches the page.
+
+**The window.** Closing Home detaches the page and tasks go on; the next window for the same account shows them. While any task or test run is at work, `CodingTasksItem` shows it in the menu bar, with a way to stop it. Quit, sign-out and removal stop everything first, as before.
+
+**Stop.** Stop on a task ends its turn and the agents that turn started (`turn.stop`), and holds what is queued behind it. An agent has no Stop or message box of its own. `stopAll`, for Stop everything and the menu bar, ends every task with its queue and children (`thread.stop`) and any test run.
+
+One rule settles every Stop (`HarnessStops`). Each turn, waiting message, agent's run and test run takes the next number of one count as it begins, and so does each Stop. A Stop writes down what is there when he presses it. Before it asks, and before it believes an answer, it looks whether that is still what the task does and whether a later Stop has taken over; if not, it leaves the newer work and the newer result alone. The number never goes back.
+
+A request whose answer never came, because the helper took too long or ended, is sent once more (`act`). With a command id that is safe. A Stop has none, and neither has watching a pull request. These look again before every send, once there is a helper to send to. When something new began, or he chose again, nothing is sent; for a Stop, the helper's `thread.list` then says what is left of what he pressed it for.
+
+What deletes something is never sent twice (`takeAway`): removing a task's folder, with or without `discard`, and forgetting a task. When its answer is lost, `thread.list` for all projects says whether the folder or the task is gone. If so it is done. If not, or if nobody can say, he is told that it isn't confirmed and the task stays as it is.
+
+Only a yes from the helper, or the helper's own end, confirms a Stop: a turn can end while agents it started still work. Until then the task counts as at work in the menu bar and for Stop everything, and after a no it shows "Stop not confirmed." unless something newer runs. `stopAll` is true only when nothing at all is left at work.
+
+**Approvals.** A command that leaves the sandbox asks once, in the page. `HarnessSessions` has no way to open a panel of its own; the older mode still asks in one.
+
 **Size.** Six streaming tasks of 100 steps are a 586 KB snapshot. Sent whole 25 times a second that is over 14 MB; as updates it is about 27 KB (`sixStreamingTasksOfAHundredStepsSendOnlyWhatIsNew`). The eight conversations opened last stay in memory.
 
-**Tests.** `swift test` needs no helper: an in-memory one plays the contract, and one test talks to a real child process. With `nodes/mac/CodeServer` built, `REMY_REAL_HELPER="$(node Tests/real-helper.mjs)" swift test --filter RealHelper` runs the same client against the real helper and T3, with a stand-in for Codex.
+**Tests.** `swift test` needs no helper: an in-memory one plays the contract, and one test talks to a real child process. With `nodes/mac/CodeServer` built, `REMY_REAL_HELPER="$(node Tests/real-helper.mjs)" swift test --filter RealHelper` runs the same client against the real helper and T3, with a stand-in for Codex. One of them takes a pull request from commit to merge with `Tests/github-stand-in.mjs` as GitHub. CI has no built helper beside Swift, so these run by hand.

@@ -135,7 +135,7 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
   const active = isActive(thread)
   const started = active && thread.status !== "starting" && !thread.waitingFor
   const key = `${threadId}:message`, stopKey = `${threadId}:stop`
-  const stopping = thread.status === "stopping" || actions.pending(stopKey)
+  const stopping = thread.status === "stopping" || (active && actions.pending(stopKey))
   const ready = !offline && codex === "ready" && !stopping && !thread.workspaceMissing && !actions.pending(key)
   const send = (delivery: "steer" | "queue") => {
     if (!ready || actions.pending(key)) return

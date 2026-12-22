@@ -206,7 +206,7 @@ export type NodeIn =
   | { type: "connection"; state: Connection; /** When the Mac next tries Remy's servers, in ms, while it can't reach them. */ retry_at?: number }
   /** The Mac signed out or changed account: the saved Home goes, with everything from it on screen. */
   | { type: "snapshot.clear" }
-  | { type: "voice"; state: VoiceState; level?: number; partial?: string; error?: string }
+  | { type: "voice"; state: VoiceState; level?: number; partial?: string; /** What he asked for in this talk, by the brain's names for those requests, oldest first. */ said?: string[]; error?: string }
   | { type: "agenda"; items: AgendaItem[] }
   | { type: "activity"; items: ActivityItem[] }
   | { type: "activity"; item: ActivityItem }

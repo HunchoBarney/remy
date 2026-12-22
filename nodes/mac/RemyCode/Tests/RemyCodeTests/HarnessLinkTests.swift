@@ -106,7 +106,9 @@ private func busyPage(_ tasks: Int, steps: Int) -> HarnessSnapshot {
         ["type": "answerQuestion", "threadId": "t", "approvalId": "a", "answers": Fields()],
         ["type": "diff", "threadId": "t", "offset": -1], ["type": "test", "threadId": "t", "scope": "some"],
         ["type": "commit", "threadId": "t"], ["type": "commit", "threadId": "t", "message": "m", "paths": [String]()],
-        ["type": "merge", "threadId": "t"], ["type": "merge", "threadId": "t", "expectedHead": "a", "method": "force"],
+        ["type": "merge", "threadId": "t"], ["type": "merge", "threadId": "t", "expectedHead": "a"],
+        ["type": "merge", "threadId": "t", "number": 7, "url": "u", "base": "main", "expectedHead": "a", "method": "force"],
+        ["type": "merge", "threadId": "t", "number": 7, "base": "main", "expectedHead": "a"],
         ["type": "watch", "threadId": "t", "autoFix": "yes"], ["type": "openRepository", "folderId": "f"],
         ["type": "terminalOpen", "threadId": "t", "cols": 0, "rows": 24], ["type": "terminalWrite", "terminalId": "t", "data": ""],
         ["type": "send", "folderId": "f", "text": "x", "mode": "root"], ["type": "send", "folderId": "f", "text": "x", "includeUncommitted": "yes"],
@@ -199,7 +201,7 @@ private func busyPage(_ tasks: Int, steps: Int) -> HarnessSnapshot {
             arguments: ["-c", script, "remy-code-server"] + CodeHelper.arguments(base: base, roots: [copies], harness: place),
             environment: ["PATH": "/usr/bin:/bin", "PROJECT": project1], directory: base))
     }
-    let sessions = try HarnessSessions(directory: base, account: UUID(), link: link, pick: { project }, confirm: { _ in true })
+    let sessions = try HarnessSessions(directory: base, account: UUID(), link: link, pick: { project })
     let folder = try #require(try await sessions.run(["type": "chooseFolder"]).folders.first?.id)
     // Longer than a socket takes at once, to a helper that is slow to read.
     try await sessions.run(["type": "send", "folderId": folder, "text": String(repeating: "word ", count: 6_500)])

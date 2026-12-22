@@ -61,7 +61,7 @@ function Remy({ thread, onIssue, onGive }: { thread: MailThread } & MailHandOff)
   const key = mailKey(thread)
   const last = lastWritten(thread)
   const kept = desk.summaries.get(key)
-  const [summary, setSummary] = useState(kept && kept.at === last?.at ? kept.help : undefined)
+  const summary = kept && kept.at === (last?.at ?? 0) ? kept.help : undefined
   const [busy, setBusy] = useState<Asked>()
   const [trouble, setTrouble] = useState<{ kind: Asked; text: string }>()
   const [event, setEvent] = useState<MailEventDraft>()
@@ -75,8 +75,7 @@ function Remy({ thread, onIssue, onGive }: { thread: MailThread } & MailHandOff)
       const help: MailHelp = await desk.help(thread.account, thread.id, kind)
       if (help.kind === "summary") desk.summaries.set(key, { at: last?.at ?? 0, help })
       if (!live.current) return
-      if (help.kind === "summary") setSummary(help)
-      else if (help.kind === "event") help.event ? setEvent(help.event) : setTrouble({ kind, text: "No event in this one" })
+      if (help.kind === "event") help.event ? setEvent(help.event) : setTrouble({ kind, text: "No event in this one" })
       else if (help.kind === "task") setTask(help.task)
     } catch (error) {
       if (live.current) setTrouble({ kind, text: (error as Error).message })

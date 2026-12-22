@@ -8,23 +8,29 @@ final class CodeHarnessHostTests: XCTestCase {
     private static let helper = #"""
     #!/bin/sh
     printf '%s\n' "$@" > "$2/launch"
+    echo started >> "$2/starts"
     say() { printf '%s\n' "$1"; }
     while read -r line; do
       id=${line#*\"id\":}; id=${id%%[,\}]*}
       case "$line" in
         *'"hello"'*) say "{\"id\":$id,\"result\":{\"protocol\":1,\"version\":\"1\",\"upstream\":\"t3\",\"auth\":{\"state\":\"connected\"},\"features\":[\"harness\"]}}";;
         *'"models.list"'*) say "{\"id\":$id,\"result\":{\"models\":[]}}";;
-        *'"thread.list"'*) say "{\"id\":$id,\"result\":{\"threads\":[],\"more\":false}}";;
+        *'"project.open"'*) say "{\"id\":$id,\"result\":{\"projectId\":\"p\",\"root\":\"/tmp/shop\",\"name\":\"shop\",\"branch\":\"main\",\"linkedWorktree\":false,\"dirty\":{\"staged\":0,\"unstaged\":0,\"untracked\":0},\"submodules\":0,\"lfs\":\"none\",\"hooks\":[],\"setup\":{},\"warnings\":[]}}";;
+        *'"thread.list"'*) say "{\"id\":$id,\"result\":{\"more\":false,\"threads\":[{\"threadId\":\"t\",\"projectId\":\"p\",\"title\":\"Fix the cart\",\"status\":\"running\",\"turnId\":\"u\",\"createdAt\":\"2026-12-21T10:00:00Z\",\"updatedAt\":\"2026-12-21T10:00:00Z\",\"workspaceMissing\":false}]}}"
+          [ -e "$2/asks" ] && say '{"event":"turn.approval","params":{"turnId":"u","approvalId":"a","kind":"command","command":"npm publish","cwd":"/tmp/shop"}}';;
+        *'"turn.answer"'*) printf '%s\n' "$line" >> "$2/answers"; say "{\"id\":$id,\"result\":{\"accepted\":true}}";;
+        *'"thread.read"'*) say "{\"id\":$id,\"result\":{\"items\":[],\"more\":false}}"
+          for word in One two three; do sleep 0.3; say "{\"event\":\"turn.delta\",\"params\":{\"turnId\":\"u\",\"text\":\"$word \"}}"; done;;
+        *'"thread.stop"'*) say "{\"id\":$id,\"result\":{\"stopped\":true,\"unconfirmed\":[]}}";;
         *'"shutdown"'*) say "{\"id\":$id,\"result\":{\"stopped\":true}}"; exit 0;;
         *) say "{\"id\":$id,\"error\":{\"code\":\"unsupported\",\"message\":\"no\"}}";;
       esac
     done
     """#
 
-    @MainActor private func serve(harness: Bool) async throws -> (launch: String, whole: [String: Any], next: [String: Any]) {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "CodeHarnessHostTests-\(UUID().uuidString)")
+    /// A host with this helper, and an account that already has a project.
+    @MainActor private func made(_ directory: URL, harness: Bool) throws -> (host: CodeHost, account: UUID, base: URL) {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
         let helper = directory.appending(path: "remy-code-server")
         try Self.helper.write(to: helper, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
@@ -33,28 +39,45 @@ final class CodeHarnessHostTests: XCTestCase {
         host.helperExecutable = { helper }
         host.worktrees = { _ in directory.appending(path: "worktrees") }
         if harness { host.harness = { true } }
+        let account = UUID()
+        let home = try CodeSessions.copies(in: directory, account: account).deletingLastPathComponent()
+        try Data(#"{"version":1,"folders":[{"id":"f","aliases":[],"path":"/tmp/shop","mode":"edit","removed":false}],"tasks":[]}"#.utf8)
+            .write(to: home.appending(path: "harness.json"))
+        return (host, account, home.appending(path: "Helper"))
+    }
+
+    @MainActor private func open() async throws -> WKWebView {
         let configuration = WKWebViewConfiguration()
         let pages = Pages()
         configuration.setURLSchemeHandler(pages, forURLScheme: "remy-home")
         let page = WKWebView(frame: .zero, configuration: configuration)
         page.load(URLRequest(url: try XCTUnwrap(URL(string: "remy-home://app/index.html"))))
         for _ in 0..<250 where page.isLoading || page.url == nil { try await Task.sleep(for: .milliseconds(20)) }
-        let account = UUID()
+        return page
+    }
+
+    @MainActor private func post(_ type: String, to page: WKWebView) async throws -> [String: Any] {
+        let reply = try await page.callAsyncJavaScript(
+            "return await window.webkit.messageHandlers.remyCode.postMessage({command: {type}, revision: 0})",
+            arguments: ["type": type], in: nil, contentWorld: .page)
+        return try XCTUnwrap(reply as? [String: Any])
+    }
+
+    @MainActor private func serve(harness: Bool) async throws -> (launch: String, whole: [String: Any], next: [String: Any]) {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "CodeHarnessHostTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (host, account, base) = try made(directory, harness: harness)
+        let page = try await open()
         try host.attach(to: page, account: account)
-        func post(_ type: String) async throws -> [String: Any] {
-            let reply = try await page.callAsyncJavaScript(
-                "return await window.webkit.messageHandlers.remyCode.postMessage({command: {type}, revision: 0})",
-                arguments: ["type": type], in: nil, contentWorld: .page)
-            return try XCTUnwrap(reply as? [String: Any])
-        }
-        _ = try await post("wake")
-        let whole = try await post("refresh")
-        let next = try await post("wake")
-        let base = try CodeSessions.copies(in: directory, account: account).deletingLastPathComponent().appending(path: "Helper")
+        _ = try await post("wake", to: page)
+        let whole = try await post("refresh", to: page)
+        let next = try await post("refresh", to: page)
+        let update = try await post("wake", to: page)
         let launch = try String(contentsOf: base.appending(path: "launch"), encoding: .utf8)
         let stopped = await host.shutdown()
         XCTAssertTrue(stopped)
-        return (launch, whole, next)
+        XCTAssertNotNil(next["folders"], "a refresh is always whole")
+        return (launch, whole, update)
     }
 
     @MainActor func testTheHarnessIsOffUnlessItsSwitchIsOn() async throws {
@@ -73,6 +96,155 @@ final class CodeHarnessHostTests: XCTestCase {
         XCTAssertNil(served.whole["since"])
         XCTAssertNotNil(served.next["since"])
         XCTAssertNil(served.next["folders"])
+    }
+
+    @MainActor func testTasksGoOnWhileTheWindowIsClosedAndShowWhenItOpensAgain() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "CodeHarnessHostTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (host, account, base) = try made(directory, harness: true)
+        let first = try await open()
+        try host.attach(to: first, account: account)
+        _ = try await post("wake", to: first)
+        host.pageClosed()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(host.installed)
+        XCTAssertFalse(host.serves(account, on: first))
+        let again = try await open()
+        XCTAssertThrowsError(try host.attach(to: again, account: UUID()), "another account never gets these tasks")
+        try host.attach(to: again, account: account)
+        let shown = try await post("refresh", to: again)
+        let tasks = try XCTUnwrap(shown["threads"] as? [[String: Any]])
+        XCTAssertEqual(tasks.map { $0["title"] as? String }, ["Fix the cart"])
+        XCTAssertEqual(tasks.first?["status"] as? String, "running")
+        XCTAssertEqual(try String(contentsOf: base.appending(path: "starts"), encoding: .utf8), "started\n", "the same helper all along")
+        host.seal()
+        host.pageClosed()
+        let stopped = await host.shutdown()
+        XCTAssertTrue(stopped, "quit, sign-out and removal still stop everything")
+        XCTAssertFalse(host.installed)
+    }
+
+    @MainActor func testWithoutAWindowTheMenuBarShowsTheTaskAndStopEverythingReachesIt() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "CodeHarnessHostTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (host, account, base) = try made(directory, harness: true)
+        let bar = CodingTasksItem()
+        var stops = 0
+        bar.stop = { stops += 1 }
+        host.tasksChanged = { bar.show($0) }
+        let first = try await open()
+        try host.attach(to: first, account: account)
+        _ = try await post("wake", to: first)
+        for _ in 0..<250 where host.tasks.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        host.pageClosed()
+        XCTAssertEqual(bar.item?.isVisible, true)
+        let menu = try XCTUnwrap(bar.item?.menu)
+        XCTAssertEqual(menu.items.map(\.title), ["1 coding task running", "Fix the cart", "", "Open Remy", "Stop Task"])
+        XCTAssertEqual(bar.item?.button?.accessibilityLabel(), "Remy, 1 coding task running")
+        let stop = try XCTUnwrap(menu.items.last)
+        _ = (stop.target as? NSObject)?.perform(try XCTUnwrap(stop.action))
+        XCTAssertEqual(stops, 1)
+
+        let stopped = await host.stopTasks()
+        XCTAssertTrue(stopped)
+        for _ in 0..<250 where !host.tasks.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(bar.item?.isVisible, false, "nothing runs, so nothing shows")
+        let again = try await open()
+        try host.attach(to: again, account: account)
+        let shown = try await post("stopAll", to: again)
+        XCTAssertNil(shown["rejection"], "Stop everything in the window works too")
+        let whole = try await post("refresh", to: again)
+        XCTAssertEqual((whole["threads"] as? [[String: Any]])?.first?["status"] as? String, "interrupted")
+        XCTAssertEqual(try String(contentsOf: base.appending(path: "starts"), encoding: .utf8), "started\n")
+        let closed = await host.shutdown()
+        XCTAssertTrue(closed)
+    }
+
+    @MainActor func testTheAnswerReachesThePageAsItIsWritten() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "CodeHarnessHostTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (host, account, _) = try made(directory, harness: true)
+        let page = try await open()
+        try host.attach(to: page, account: account)
+        _ = try await post("wake", to: page)
+        _ = try await page.callAsyncJavaScript(
+            """
+            window.heard = []
+            addEventListener("remy:code-update", ({detail}) => { for (const thread of detail.threads ?? []) for (const step of thread.steps ?? []) heard.push(step.text) })
+            await window.webkit.messageHandlers.remyCode.postMessage({command: {type: "open", threadId: "t"}, revision: 0})
+            """, arguments: [:], in: nil, contentWorld: .page)
+        var heard: [String] = []
+        for _ in 0..<250 where heard.last != "One two three " {
+            try await Task.sleep(for: .milliseconds(20))
+            heard = try await page.callAsyncJavaScript("return window.heard", arguments: [:], in: nil, contentWorld: .page) as? [String] ?? []
+        }
+        XCTAssertEqual(heard, ["One ", "One two ", "One two three "], "each piece shows when it comes, not at the end")
+        let stopped = await host.shutdown()
+        XCTAssertTrue(stopped)
+    }
+
+    @MainActor func testOneYesInThePageAnswersACommandWithNoPanel() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "CodeHarnessHostTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (host, account, base) = try made(directory, harness: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        try Data().write(to: base.appending(path: "asks"))
+        let page = try await open()
+        try host.attach(to: page, account: account)
+        _ = try await post("wake", to: page)
+        var waiting: [String: Any]?
+        for _ in 0..<250 where waiting?["approval"] is [String: Any] == false {
+            waiting = (try await post("refresh", to: page)["threads"] as? [[String: Any]])?.first
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(waiting?["status"] as? String, "waiting")
+        let reply = try await page.callAsyncJavaScript(
+            """
+            return await window.webkit.messageHandlers.remyCode.postMessage(
+                {command: {type: "answer", threadId: "t", approvalId: "a", allow: true}, revision: 0, turnId: "u"})
+            """, arguments: [:], in: nil, contentWorld: .page) as? [String: Any]
+        XCTAssertNotNil(reply)
+        XCTAssertNil(reply?["rejection"], "this page is in no window, so a panel could never get its yes")
+        let answers = try String(contentsOf: base.appending(path: "answers"), encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(answers.count, 1)
+        XCTAssertTrue(answers.first?.contains("\"allow\":true") == true)
+        let stopped = await host.shutdown()
+        XCTAssertTrue(stopped)
+    }
+
+    @MainActor func testWithTheHarnessOffClosingTheWindowStopsCodeAsBefore() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "CodeHarnessHostTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (host, account, _) = try made(directory, harness: false)
+        try host.attach(to: WKWebView(), account: account)
+        host.pageClosed()
+        for _ in 0..<100 where host.installed { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(host.installed)
+    }
+
+    @MainActor func testGitHubFramesStopAtTheLinkAndAreOfferedOnlyWithTheHarness() async throws {
+        let brain = BrainLink()
+        var sent: [[String: Any]] = [], shown: [JSONValue] = []
+        brain.frames = { sent.append($0) }
+        brain.onHome = { shown.append($0) }
+        let before = await brain.hello()
+        XCTAssertFalse(try XCTUnwrap(before["capabilities"] as? [String]).contains(GitHubRelay.capability))
+        let relay = brain.offerGitHub()
+        let after = await brain.hello()
+        XCTAssertTrue(try XCTUnwrap(after["capabilities"] as? [String]).contains(GitHubRelay.capability))
+        brain.handle(.object(["type": .string("ready")]))
+        brain.handle(.object(["type": .string("features"), "types": .array([.string(GitHubRelay.feature)])]))
+        for _ in 0..<100 where sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(sent.last?["type"] as? String, "github.status")
+        shown = []
+        let asking = Task { try await relay.connect() }
+        for _ in 0..<100 where sent.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        let id = try XCTUnwrap(sent.last?["id"] as? String)
+        brain.handle(.object(["type": .string("github.connect"), "id": .string(id), "url": .string("https://github.com/login")]))
+        let url = try await asking.value
+        XCTAssertEqual(url.host, "github.com")
+        brain.handle(.object(["type": .string("github.token"), "id": .string("late"), "token": .string("not-a-token")]))
+        XCTAssertTrue(shown.isEmpty, "the page never sees these")
     }
 }
 

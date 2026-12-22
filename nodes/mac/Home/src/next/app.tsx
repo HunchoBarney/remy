@@ -4,6 +4,7 @@ import { useClient, useRemyState } from "@/state"
 import { CoreSource } from "@/work/core"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { sayRefused } from "./alerts"
+import { mailSlot } from "./mail"
 import { Route } from "./route"
 import { NextShell } from "./shell"
 
@@ -17,5 +18,5 @@ export default function NextApp({ bridge, native }: { bridge: Bridge; native: bo
   useEffect(() => { shown.current = route }, [route])
   const [store] = useState(() => new WorkStore(source, sayRefused(() => shown.current)))
   useEffect(() => source.start(), [source])
-  return <WorkProvider store={store}><NextShell key={homeGeneration} native={native} route={route} /></WorkProvider>
+  return <WorkProvider store={store}><NextShell key={homeGeneration} native={native} route={route} mail={mailSlot} /></WorkProvider>
 }

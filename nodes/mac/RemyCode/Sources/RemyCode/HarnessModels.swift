@@ -79,6 +79,8 @@ struct HarnessRecord: Decodable, Equatable, Sendable {
     let workspaceMissing: Bool
     let turnId: String?
     let watching: HarnessWatch?
+    /// Messages waiting to run. A turn waiting for its place is the first.
+    var queue: [HarnessQueued]?
 }
 
 struct HarnessItem: Decodable, Equatable, Sendable {
@@ -144,6 +146,8 @@ struct HarnessPullRequest: Codable, Equatable, Sendable {
         enum State: String, Codable, Sendable { case none, pending, passing, failing }
         struct Item: Codable, Equatable, Sendable { let name, state: String; let url: String? }
         let state: State
+        /// How many still run, also when one has failed.
+        let pending: Int?
         let items: [Item]
     }
 
@@ -155,6 +159,8 @@ struct HarnessPullRequest: Codable, Equatable, Sendable {
     let checks: Checks
     let review: Review
     let unresolved: Int
+    /// Moves on with anything new on GitHub.
+    let updatedAt: String?
 }
 
 struct HarnessComment: Codable, Equatable, Sendable {
