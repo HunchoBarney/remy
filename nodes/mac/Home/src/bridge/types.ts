@@ -47,8 +47,10 @@ export interface Message { from: Person; at: number; text: string; app: string; 
 export interface Related { kind: "thread" | "event" | "task" | "pr"; app: string; title: string; at?: number; meta?: string; url?: string }
 export interface Draft { app: string; to: Person[]; subject?: string; text: string }
 export type FeedKind = "reply" | "mention" | "review" | "assigned" | "due" | "invite" | "waiting" | "promised"
+/** A sender he has told Remy about twice: their mail needs him, or it doesn't. */
+export interface TaughtSender { /** The mailbox he taught it in, as mail ids start. */ box: string; connection_key?: string; app: string; id: string; name: string; needs: boolean }
 /** One conversation in his inbox, whether or not it needs him. */
-export interface MailRow extends FeedItem { mail_kind: string; matters: boolean; unread?: true; answered?: true; can_reply?: true }
+export interface MailRow extends FeedItem { mail_kind: string; matters: boolean; unread?: true; answered?: true; can_reply?: true; needed?: "said" | "sender" }
 export interface FeedItem { connection_key?: string; id: string; app: string; kind: FeedKind; from?: Person & { id?: string }; title: string; snippet?: string; at: number; due_at?: number; /** For an invite: when it ends, whether it takes whole days (midnight UTC), and his own event at the same time. */ end_at?: number; all_day?: boolean; clash?: string; url?: string; why?: string; ask?: string; draft?: string; reply_expected?: boolean | null; maybe_sent?: boolean; sent_at?: number; rank?: number; chip?: string; bundle?: boolean; thread?: Message[]; files?: FileRef[]; history?: Related[] }
 export interface Place { city: string; region?: string; country: string; lat: number; lon: number; tz?: string; source?: "mac" | "ip" | "set" }
 export interface Fact { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned"; fromNote?: boolean }
@@ -171,7 +173,7 @@ export type BrainIn =
   | { type: "device.state"; states: DeviceState[] }
   | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }
   | { type: "apps.connect"; id: string; connection_key?: string; url?: string; error?: ConnectError; name?: string }
-  | { type: "feed"; checks?: SourceCheck[]; id?: string; /** The invite he just answered, which leaves. */ accepted?: string; /** Google hasn't said that yes landed. */ unconfirmed?: true; items?: FeedItem[]; mail?: MailRow[]; contacts?: ContactWork[]; waitingOn?: WaitingOn[]; botRevision?: number; updates?: string[]; no_reply?: string[]; updates_for?: string; updates_reset?: true; updates_discarded?: true; partial?: string[]; reading?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
+  | { type: "feed"; checks?: SourceCheck[]; id?: string; /** The invite he just answered, which leaves. */ accepted?: string; /** Google hasn't said that yes landed. */ unconfirmed?: true; items?: FeedItem[]; mail?: MailRow[]; contacts?: ContactWork[]; waitingOn?: WaitingOn[]; botRevision?: number; updates?: string[]; no_reply?: string[]; updates_for?: string; updates_reset?: true; updates_discarded?: true; /** The sender whose mail his last answer settled. */ taught?: TaughtSender; partial?: string[]; reading?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
   | { type: "run.reviewed"; id: string; run: string; undone: string[]; remaining: string[]; retryable: boolean }
   | ({ type: "place" } & Place)
   | ({ type: "weather"; id?: string } & Weather)
@@ -185,6 +187,8 @@ export type BrainIn =
   | ({ type: "suggestions.settings"; id?: string } & ProactiveSettings)
   | { type: "usage"; id?: string; usage: PlanUsage | null; live?: PlanUsage["live"]; billing?: BillingStatus | null }
   | { type: "usage.notice" | "usage.paused"; usage: PlanUsage; live?: PlanUsage["live"]; resets_at: number }
+  /** The owner's own monthly spending limit, nearly used. */
+  | { type: "usage.notice"; usage?: undefined; spending: { /** Of `limit`, which is in cents. */ percent: number; limit: number }; resets_at: number }
   | { type: "billing.url"; id: string; action: BillingAction; url: string }
   | { type: "undone"; id: string; undone: string[]; failed: string[] }
   | { type: "did"; id?: string; items: Did[]; more?: boolean; gone?: string[] }
@@ -202,7 +206,7 @@ export type NodeIn =
   | { type: "agenda"; items: AgendaItem[] }
   | { type: "activity"; items: ActivityItem[] }
   | { type: "activity"; item: ActivityItem }
-  | { type: "feed.mutes"; id: string; senders: { app: string; id: string; name: string }[] }
+  | { type: "feed.mutes"; id: string; senders: { app: string; id: string; name: string }[]; taught?: TaughtSender[] }
   | { type: "tasks"; id?: string; part?: Part; lists: TaskList[]; tasks: Task[]; made?: CardMade }
   | { type: "calendar"; checks?: SourceCheck[]; id?: string; part?: Part; from: number; to: number; calendars: CalendarSource[]; events: CalEvent[]; made?: CardMade; incomplete?: string[] }
   | { type: "quick"; items: QuickAction[] }
@@ -234,11 +238,11 @@ export type BrainOut =
   | { type: "apps.remove"; id: string; slug: string; key: string }
   | { type: "apps.disconnect"; id: string; slug: string }
   | { type: "feed.get"; id: string; kinds?: FeedKind[]; retry?: true; contacts?: true; check?: true; mail?: true }
-  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute"; until?: number; answer?: "yes" | "no" | "maybe"; /** The invite as its row showed it; without it, Remy asks before accepting. */ shown?: { title: string; start?: number; end?: number; all_day?: boolean; from?: string } }
+  | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute" | "teach"; until?: number; answer?: "yes" | "no" | "maybe"; needs?: boolean | null; /** The invite as its row showed it; without it, Remy asks before accepting. */ shown?: { title: string; start?: number; end?: number; all_day?: boolean; from?: string } }
   | { type: "feed.send"; id: string; replies: { item: string; text: string }[] }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
   | { type: "feed.mutes"; id: string }
-  | { type: "feed.unmute"; id: string; app: string; sender: string }
+  | { type: "feed.unmute"; id: string; app: string; sender: string; taught?: string }
   | { type: "calendar.get"; id: string; from: number; to: number; check_today?: true; retry?: true }
   | { type: "tasks.get"; id: string }
   | { type: "tasks.create"; id: string; task: NewTask; dedupe?: true; epoch?: string; key?: string }

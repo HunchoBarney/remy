@@ -3963,6 +3963,36 @@ for (const [tool, args] of [["click", { element_token: "field-1" }], ["press_key
   });
 }
 
+test("the model calls of a request keep its name for jarvis-keys after his yes, and the next request has its own", async () => {
+  const works: (string | null)[] = [];
+  const steps = [toolCall(1, "messages", { action: "send", chat: "Ada", text: "hello", final: false }), modelSays("Sent. What time is the milk for?"), modelSays("It's sunny.")];
+  const { home, ws, sent, say, ctx, settle, done } = setup({ node: "n1", cancels: true, kind: "mac", runs: true, conn: "c1", consentTiers: true, voiceConfirmations: true }, { KEYS: { fetch: async (request: Request) => {
+    if ((await request.json() as any).text?.format) return Response.json({ error: {} }, { status: 400 });
+    works.push(request.headers.get("x-remy-work"));
+    return Response.json({ id: `response-${works.length}`, object: "response", status: "completed", output: [steps[works.length - 1] ?? modelSays("Done.")], usage: { input_tokens: 1, output_tokens: 1 } });
+  } } });
+  ctx.getWebSockets = () => [ws];
+  const send = ws.send;
+  ws.send = (raw) => {
+    send(raw);
+    const frame = JSON.parse(raw);
+    if (frame.type === "call") queueMicrotask(() => void home.webSocketMessage(ws as never, JSON.stringify(frame.args.approval ? { type: "result", id: frame.id, ok: true, text: "Sent." }
+      : { type: "result", id: frame.id, ok: false, consent: "Send “hello” to Ada, one-on-one, in Messages?", consent_token: "one", consent_tier: "spoken" })));
+  };
+  try {
+    await say("ask", "Text Ada hello and then remind me to get milk", "voice", { final: true });
+    await settle(() => sent.some((frame) => frame.type === "confirm"));
+    const asked = works.length;
+    await say("approve", "Yes", "voice", { final: true, voice_confirmation: sent.find((frame) => frame.type === "confirm").id });
+    await settle(() => replies(sent).some((reply) => reply.id === "approve"));
+    assert.ok(asked > 0 && works.length > asked, "the request went on after his yes");
+    assert.equal(new Set(works).size, 1);
+    await say("next", "Help me make a plan", "voice", { final: true });
+    await settle(() => replies(sent).some((reply) => reply.id === "next"));
+    assert.equal(new Set(works).size, 2);
+  } finally { await done(); }
+});
+
 test("KAR-537: a completed Messages send cannot start a reminder while Stop is in admission", async (t) => {
   const { home, ws, sent, say, ctx, settle, done } = scriptedMac((_body, n) => n === 1
     ? toolCall(n, "messages", { action: "send", chat: "Ada", text: "hello", final: false })
