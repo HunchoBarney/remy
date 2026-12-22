@@ -36,7 +36,7 @@ import {
   type TurnOutcome,
 } from "./protocol.ts";
 import { T3Client } from "./t3client.ts";
-import { authFrom, isUnknownThread, unchecked } from "./t3results.ts";
+import { authFrom, isUnknownThread, unchecked, usedBy } from "./t3results.ts";
 import { T3Server, findCodex } from "./t3server.ts";
 import { WorkingThreads } from "./workingThreads.ts";
 import { Turn, isTerminalRun } from "./turns.ts";
@@ -59,6 +59,8 @@ const BEGIN_WAIT_MS = 60_000;
 const UNREAD_WAIT_MS = 10_000;
 const UNREAD_ANSWER_MS = 30_000;
 const T3_END_MS = 1_000;
+/** How long T3 may take to count what a turn used. */
+const COUNT_WAIT_MS = 3_000;
 const CHILDREN_STOP_CONFIRM_MS = 10_000;
 
 interface Connection {
@@ -184,7 +186,10 @@ export class Adapter {
       });
       this.children = new Children({
         state: this.harness.state,
-        emit: this.emit,
+        emit: (event, params, taskId) => {
+          this.emit(event, params);
+          this.core?.helped(taskId, params);
+        },
         subscribe: (threadId, onItem) => {
           const client = this.connection?.client;
           if (!client) return async () => {};
@@ -422,6 +427,12 @@ export class Adapter {
         if (!this.activeByThread.has(threadId)) await harness.abandon(threadId);
         return stopped === true;
       },
+      changes: (threadId) => harness.changes(threadId),
+      diff: (threadId) => harness.wholeDiff(threadId),
+      usage: async (threadId) => (harness.state.children(threadId).length > 0 ? undefined : usedBy(await this.countedTurns(threadId))),
+      hasTests: (threadId) => harness.hasTests(threadId),
+      test: (threadId) => harness.testAll(threadId),
+      endTests: (threadId) => harness.checks.stopOn(threadId),
       remove: async (threadId) => {
         try {
           // T3 says a moment after a turn's end that its thread rests.
@@ -1214,6 +1225,14 @@ export class Adapter {
         throw error;
       }
     }, "Could not read the conversation.");
+  }
+
+  /** T3 may count a turn a moment after it said that the turn ended. */
+  private async countedTurns(threadId: string) {
+    for (const until = Date.now() + COUNT_WAIT_MS; ; await new Promise((resolve) => setTimeout(resolve, 200))) {
+      const { providerTurns } = await this.call((client) => client.call(client.rpc["orchestration.getThreadProjection"]({ threadId: ThreadId.make(threadId), fields: ["providerTurns"] })), "Could not read what the conversation used.");
+      if (Date.now() > until || !providerTurns.some(({ status, turnTokenUsage }) => !turnTokenUsage && (status === "pending" || status === "running"))) return providerTurns;
+    }
   }
 
   private async cancelWaiting(threadId: string, runId: RunId) {

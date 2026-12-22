@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Diffs, changedFiles, changesSize, changesStatus, commit, keptBecause, remoteName, unmergedCount } from "./changes.ts";
+import { Diffs, changedFiles, changesMark, changesSize, changesStatus, commit, keptBecause, remoteName, unmergedCount, wholeDiff } from "./changes.ts";
 import type { Folder } from "../../../../../runner/src/protocol.ts";
 import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
 import { Git, GitError, engineEnvironment, inside, isWorktree, real } from "./git.ts";
@@ -8,7 +8,7 @@ import { Programs } from "./programs.ts";
 import { currentBranch, inspect, locate, pushRemote, refuse, repositoryAt, type Ignores, type ProjectInfo } from "./projects.ts";
 import { fetchBranch, push } from "./push.ts";
 import { planTests } from "./affected.ts";
-import { Checks } from "./checks.ts";
+import { Checks, type Tested } from "./checks.ts";
 import { Commands, type Ran } from "./commands.ts";
 import { GitHub, type PullRequest } from "./pulls.ts";
 import { suggestSetup } from "./setup.ts";
@@ -358,6 +358,17 @@ export class Harness {
     return this.diffs.read(this.git, this.present(params), text(params.path, "path"), offset);
   }
 
+  /** What a task changed, for whoever its work is for. Undefined while its folder isn't there. */
+  async changes(threadId: string) {
+    const task = this.state.task(threadId);
+    return task && isWorktree(task) ? changesMark(this.git, task) : undefined;
+  }
+
+  /** All of it as text. */
+  async wholeDiff(threadId: string): Promise<string> {
+    return (await wholeDiff(this.git, this.present({ threadId }))).toString("utf8");
+  }
+
   private async commit(task: Task, params: Record<string, unknown>) {
     const message = text(params.message, "message") ?? fail("invalid", "message must be a string.");
     const { paths } = params;
@@ -386,6 +397,19 @@ export class Harness {
   private run(line: string, task: Task, signal: AbortSignal, more: { timeoutMs: number; installs?: boolean; output?: (text: string) => void }): Promise<Ran> {
     const codex = this.codex(this.enginePaths.PATH) ?? fail("unavailable", "Codex isn't there, so nothing can run in its sandbox.");
     return this.commands.run(codex, { line, cwd: () => this.folder(task), path: this.tools.path, packages: join(this.packages, task.projectId), signal, ...more });
+  }
+
+  /** Whether he saved a command for the tests of this task's project. */
+  hasTests(threadId: string): boolean {
+    return this.state.setup(this.state.task(threadId)?.projectId ?? "").test !== undefined;
+  }
+
+  /** Runs all of the project's tests in a task. Undefined once others are over that ran there already. */
+  async testAll(threadId: string): Promise<Tested | undefined> {
+    const task = this.present({ threadId });
+    if (this.checks.on(threadId)) return void (await this.checks.over(threadId));
+    this.test(task, { scope: "all" });
+    return this.checks.over(threadId);
   }
 
   private test(task: Task, params: Record<string, unknown>) {

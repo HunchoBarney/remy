@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -78,6 +79,23 @@ const sizeOf = (files: readonly ChangedFile[]) => ({
 
 export const changesSize = async (git: Git, task: Task) => sizeOf(await changedFiles(git, task));
 
+/** All that a task changed as one diff, or one file of it. */
+export const wholeDiff = async (git: Git, task: Task, path?: string): Promise<Buffer> => {
+  let only: string[] = [];
+  if (path !== undefined) {
+    const file = (await changedFiles(git, task)).find((candidate) => candidate.path === path);
+    if (!file) return Buffer.alloc(0);
+    only = [file.path, ...(file.oldPath === undefined ? [] : [file.oldPath])].map((name) => `:(top,literal)${name}`);
+  }
+  return withNewFiles(git, task.path, async (env) => (await git.run(task.path, ["diff", ...DIFF, task.baseCommit, "--", ...only], { env, maxBytes: 256 * 1024 * 1024 })).stdout);
+};
+
+/** The size of a task's changes, and a mark that is another one once any of them is. It is empty without changes. */
+export const changesMark = async (git: Git, task: Task) => {
+  const size = await changesSize(git, task);
+  return { ...size, mark: size.files === 0 ? "" : createHash("sha256").update(await wholeDiff(git, task)).digest("hex") };
+};
+
 const uncommittedCount = async (git: Git, path: string) => {
   await git.guard(path);
   const { text } = await git.run(path, ["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", SHALLOW]);
@@ -137,7 +155,7 @@ export class Diffs {
 
   async read(git: Git, task: Task, path: string | undefined, offset: number): Promise<Record<string, unknown>> {
     const key = `${task.threadId}\0${path ?? ""}`;
-    const whole = offset === 0 ? await this.make(git, task, path) : this.kept.get(key);
+    const whole = offset === 0 ? await wholeDiff(git, task, path) : this.kept.get(key);
     this.kept.delete(key);
     if (whole === undefined || offset > whole.length) return fail("stale", "The change is different now. Read it again.");
     const { text, next } = part(whole, offset);
@@ -151,16 +169,6 @@ export class Diffs {
       }
     }
     return { diff: text, ...(next === undefined ? {} : { next }) };
-  }
-
-  private async make(git: Git, task: Task, path: string | undefined): Promise<Buffer> {
-    let only: string[] = [];
-    if (path !== undefined) {
-      const file = (await changedFiles(git, task)).find((candidate) => candidate.path === path);
-      if (!file) return Buffer.alloc(0);
-      only = [file.path, ...(file.oldPath === undefined ? [] : [file.oldPath])].map((name) => `:(top,literal)${name}`);
-    }
-    return withNewFiles(git, task.path, async (env) => (await git.run(task.path, ["diff", ...DIFF, task.baseCommit, "--", ...only], { env, maxBytes: 256 * 1024 * 1024 })).stdout);
   }
 }
 
