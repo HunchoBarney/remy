@@ -6,6 +6,7 @@ import {
   ThreadId,
   type ModelSelection,
   type OrchestrationV2RuntimeRequest,
+  type RunId,
 } from "@t3tools/contracts";
 import type { Options } from "./args.ts";
 import type { Diagnostics } from "./diagnostics.ts";
@@ -28,11 +29,15 @@ import {
 import { T3Client } from "./t3client.ts";
 import { authFrom, isUnknownThread, turnDiffText } from "./t3results.ts";
 import { T3Server } from "./t3server.ts";
+import { WorkingThreads } from "./workingThreads.ts";
 import { Turn } from "./turns.ts";
 
 const VERSION = "0.1.0";
 const INTERRUPT_CONFIRM_MS = 15_000;
 const FORCE_STOP_CONFIRM_MS = 5_000;
+const STRAY_STOP_ROUNDS = 3;
+const STRAY_SETTLE_MS = 1_000;
+const THREAD_WATCH_RETRY_MS = 1_000;
 const CHECKPOINT_WAIT_MS = 10_000;
 const SIGN_IN_URL_WAIT_MS = 30_000;
 const SIGN_IN_HOLD_MS = 10 * 60_000;
@@ -43,6 +48,7 @@ interface Connection {
   readonly server: T3Server;
   readonly client: T3Client;
   readonly cancelAuthWatch: () => Promise<void>;
+  readonly cancelThreadWatch: () => Promise<void>;
 }
 
 type Handled = { readonly result: Record<string, unknown>; readonly after?: () => void };
@@ -96,6 +102,8 @@ export class Adapter {
   private readonly unsubscribe = new Map<string, () => Promise<void>>();
   private readonly stops = new Map<string, Promise<boolean>>();
   private readonly projects = new Set<string>();
+  /** Every thread T3 is working on, whether or not Swift started it. */
+  private readonly working = new WorkingThreads(() => this.workingChanged());
   private lastAuth: string | undefined;
   private authRefresh: Promise<void> | undefined;
   private shutdownResult: Promise<boolean> | undefined;
@@ -263,7 +271,17 @@ export class Adapter {
   // ---- idle
 
   private get busy() {
-    return this.inFlight > 0 || this.activeByThread.size > 0 || this.signIn !== undefined;
+    return this.inFlight > 0 || this.activeByThread.size > 0 || this.signIn !== undefined || this.strays().length > 0;
+  }
+
+  /** Threads T3 is working on that are no running turn of Swift's, such as a child run. */
+  private strays(): string[] {
+    return this.working.ids().filter((threadId) => !this.activeByThread.has(threadId));
+  }
+
+  private workingChanged() {
+    if (this.busy) this.disarmIdle();
+    else this.armIdle();
   }
 
   private armIdle() {
@@ -309,7 +327,7 @@ export class Adapter {
         },
         () => {},
       );
-      const connection = { server, client, cancelAuthWatch };
+      const connection = { server, client, cancelAuthWatch, cancelThreadWatch: this.watchThreads(client) };
       this.connection = connection;
       void server.exited.then((exit) => this.serverExited(connection, exit));
       return connection;
@@ -320,12 +338,38 @@ export class Adapter {
     }
   }
 
+  /** Follows every thread's activity; a stream that ends early is opened again, from a fresh snapshot. */
+  private watchThreads(client: T3Client): () => Promise<void> {
+    let cancelled = false;
+    let retry: NodeJS.Timeout | undefined;
+    let cancel: () => Promise<void> = async () => {};
+    const open = () => {
+      cancel = client.subscribe(
+        client.rpc["orchestration.subscribeShell"]({}),
+        (item) => this.working.apply(item),
+        (error) => {
+          if (cancelled || this.connection?.client !== client) return;
+          this.diagnostics.log(`thread list stream ended: ${tagOf(error)}`);
+          retry = setTimeout(open, THREAD_WATCH_RETRY_MS);
+        },
+      );
+    };
+    open();
+    return () => {
+      cancelled = true;
+      clearTimeout(retry);
+      return cancel();
+    };
+  }
+
   private serverExited(connection: Connection, exit: { code: number | null; signal: string | null }) {
     if (this.connection !== connection) return;
     this.connection = undefined;
+    this.working.clear();
     if (!this.shutdownResult) this.diagnostics.log(`T3 exited unexpectedly (${exit.code ?? exit.signal})`);
     this.releaseSignIn();
     for (const turn of this.activeByThread.values()) if (!turn.preparing) turn.finish("crashed");
+    void connection.cancelThreadWatch().catch(() => {});
     void connection.client.close().catch(() => {});
   }
 
@@ -362,6 +406,7 @@ export class Adapter {
     if (!connection) return turns.every(Boolean);
     await Promise.all([...this.unsubscribe.values()].map((cancel) => cancel().catch(() => {})));
     await connection.cancelAuthWatch().catch(() => {});
+    await connection.cancelThreadWatch().catch(() => {});
     await connection.client.close().catch(() => {});
     const exited = await connection.server.stop();
     return turns.every(Boolean) && exited;
@@ -836,13 +881,63 @@ export class Adapter {
 
   private stopTurn(turn: Turn): Promise<boolean> {
     turn.stopRequested = true;
-    if (!turn.running) return Promise.resolve(true);
     let stop = this.stops.get(turn.turnId);
     if (!stop) {
-      stop = this.interruptThenForceStop(turn).finally(() => this.stops.delete(turn.turnId));
+      stop = this.stopWithStrays(turn).finally(() => this.stops.delete(turn.turnId));
       this.stops.set(turn.turnId, stop);
     }
     return stop;
+  }
+
+  /** The turn first, so it can start nothing more, then every run it left behind. */
+  private async stopWithStrays(turn: Turn): Promise<boolean> {
+    const stopped = turn.running ? await this.interruptThenForceStop(turn) : true;
+    await this.working.settled([turn.threadId], STRAY_SETTLE_MS);
+    return (await this.stopStrays(turn)) && stopped;
+  }
+
+  /**
+   * Stops each stray run except those started under another running turn. A run whose starter is
+   * unknown is stopped too. True once T3 reports none of them working; stopping one can wake
+   * another, so it looks again.
+   */
+  private async stopStrays(turn: Turn): Promise<boolean> {
+    const left = () =>
+      this.strays().filter((threadId) => {
+        const owner = this.working.ownerOf(threadId, (id) => this.activeByThread.has(id));
+        return owner === undefined || owner === turn.threadId;
+      });
+    for (let round = 0; round < STRAY_STOP_ROUNDS && left().length > 0; round++) {
+      const client = this.connection?.client;
+      if (!client) return true;
+      await Promise.all(left().map((threadId) => this.stopThread(client, threadId, this.working.runOf(threadId))));
+    }
+    return left().length === 0;
+  }
+
+  /** Interrupts a stray run, so Codex itself stops, then force-stops its thread. */
+  private async stopThread(client: T3Client, id: string, runId: RunId | undefined) {
+    const threadId = ThreadId.make(id);
+    try {
+      if (runId) {
+        await client
+          .call(
+            client.rpc["orchestration.dispatchCommand"]({
+              type: "run.interrupt",
+              commandId: CommandId.make(randomUUID()),
+              threadId,
+              runId,
+              reason: "Stopped in Remy",
+            }),
+          )
+          .catch((error) => this.diagnostics.log(`child run interrupt refused: ${tagOf(error)}`));
+        await this.working.settled([id], FORCE_STOP_CONFIRM_MS);
+      }
+      await client.call(client.rpc["orchestration.forceStopThread"]({ threadId }));
+      await this.working.settled([id], STRAY_SETTLE_MS);
+    } catch (error) {
+      this.diagnostics.log(`child run force stop refused: ${tagOf(error)}`);
+    }
   }
 
   /** Stop is confirmed only when T3 has taken both the interrupt and the force stop. */

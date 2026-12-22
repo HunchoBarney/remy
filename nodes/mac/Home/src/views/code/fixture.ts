@@ -1,6 +1,6 @@
 import type { CodeClient, CodeCommand, CodeFolder, CodeSnapshot, CodeThread } from "@/bridge/code"
 
-export const scenarios = ["approval", "question", "running", "completed", "handoff", "empty", "offline", "failed", "rejected", "missing", "signedOut", "limit", "long", "starting", "claude"] as const
+export const scenarios = ["approval", "question", "running", "completed", "handoff", "empty", "offline", "failed", "rejected", "missing", "signedOut", "limit", "long", "starting", "claude", "refused"] as const
 type Scenario = typeof scenarios[number]
 
 const patch = `diff --git a/src/cart.ts b/src/cart.ts
@@ -59,8 +59,8 @@ export function createCodeFixture(scenario: Scenario = "approval") {
       : scenario === "long" ? "alex.morgan+remy-work-projects@example.com · ChatGPT Business" : "ChatGPT Plus",
     claude: scenario === "claude" ? "ready" : "unavailable", offline: scenario === "offline",
     open: scenario === "handoff" ? { nonce: 1, draft: "Review the shipping estimate on the checkout page." } : undefined,
-    folders: scenario === "empty" ? [] : [atlas, store],
-    threads: scenario === "empty" ? [] : [
+    folders: scenario === "empty" || scenario === "refused" ? [] : [atlas, store],
+    threads: scenario === "empty" || scenario === "refused" ? [] : [
       { id: "maps", folderId: atlas.id, title: "Map keyboard shortcuts", branch: "main", status: "interrupted",
         steps: [{ kind: "user", text: "Check the keyboard shortcuts." }, { kind: "notice", text: "Stopped before tests ran." }] },
       { id: "receipt", folderId: store.id, title: "Receipt layout", branch: "fix/receipt", status: "completed",
@@ -81,6 +81,7 @@ export function createCodeFixture(scenario: Scenario = "approval") {
     }
     if (scenario === "rejected") throw new Error("No reply from the Mac")
     if (cmd.type === "chooseFolder") {
+      if (scenario === "refused") throw new Error("“Remy” isn’t on a branch right now. Switch it to a branch in Terminal or your Git app, then choose it again.")
       const name = `Project-${++id}`
       return push({ folders: [...state.folders, { ...atlas, id: name, name, path: `/Projects/${name}` }] })
     }
@@ -90,6 +91,8 @@ export function createCodeFixture(scenario: Scenario = "approval") {
     }
     if (cmd.type === "disconnect") return push({ codex: "signedOut", codexAccount: undefined })
     if (cmd.type === "mode") return push({ folders: state.folders.map(f => f.id === cmd.folderId ? { ...f, mode: cmd.mode } : f) })
+    if (cmd.type === "stopAll") return push({ threads: state.threads.map(t =>
+      ["starting", "running", "waiting", "stopping"].includes(t.status) ? { ...t, status: "interrupted" as const, approval: undefined } : t) })
     const thread = state.threads.find(t => t.id === cmd.threadId)
     if (cmd.type === "send") {
       const turnId = `turn-${++id}`

@@ -56,6 +56,7 @@ import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { runStartedBy, withinParentSandbox } from "../remy/runSandbox.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   makeFindRemovedWorktree,
@@ -948,6 +949,19 @@ export const layer: Layer.Layer<
       );
     });
 
+    const loadRunAt = Effect.fn("orchestrationV2.providerTurnStart.loadRunAt")(function* (
+      parentThreadId: ThreadId,
+      at: DateTime.Utc,
+    ) {
+      const { thread, runs } = yield* projectionStore.getThreadRecords(parentThreadId, ["runs"]);
+      const run = runStartedBy(runs, at);
+      if (run === undefined) return undefined;
+      const { messages } = yield* projectionStore.getThreadRecords(parentThreadId, ["messages"], {
+        messageIds: [run.userMessageId],
+      });
+      return { thread, run, message: messages[0] };
+    });
+
     const start = Effect.fn("orchestrationV2.providerTurnStart.start")(function* (
       input: {
         readonly threadId: ThreadId;
@@ -959,13 +973,24 @@ export const layer: Layer.Layer<
     ) {
       const { runId, threadId } = input;
       const projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
-      const run = projection.runs.find((candidate) => candidate.id === runId);
-      if (run === undefined) {
+      const requestedRun = projection.runs.find((candidate) => candidate.id === runId);
+      if (requestedRun === undefined) {
         return yield* new ProviderTurnStartError({ runId, cause: `Run ${runId} was not found.` });
       }
-      if (projection.thread.deletedAt != null || run.status !== "starting") {
+      if (projection.thread.deletedAt != null || requestedRun.status !== "starting") {
         return;
       }
+      const run = {
+        ...requestedRun,
+        modelSelection: yield* withinParentSandbox(
+          {
+            thread: projection.thread,
+            run: requestedRun,
+            message: projection.messages.find(({ id }) => id === requestedRun.userMessageId),
+          },
+          loadRunAt,
+        ),
+      };
       captureStartingRun(run);
       const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
       const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);

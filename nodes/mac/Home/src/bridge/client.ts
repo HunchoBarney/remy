@@ -1,5 +1,6 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
+import { stepWords } from "@/lib/tool-words"
 import type { BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
 import { toast } from "sonner"
@@ -10,7 +11,11 @@ import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, 
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 export const DRAFT_BATCH = 10
+/** How many finished steps a run keeps for Chat to show. */
+const RUN_STEPS = 4
 const FEED_DETAIL_PREFIX = "feed-detail-"
+const FEED_CHECK_PREFIX = "feed-check-"
+const MAIL_APPS = new Set(["gmail", "outlook"])
 export const feedDetailTarget = (itemId: string) => FEED_DETAIL_PREFIX + itemId
 type UnavailableFeedDetail = { item: FeedItem; reason: "missing" | "outdated" | "disconnected" }
 const unavailableFeedDetailReasons = new Map<string, UnavailableFeedDetail["reason"]>([
@@ -474,6 +479,13 @@ export class RemyClient {
     if (this.state.connection !== "online" || [...this.pending.values()].includes("load-feed")) return
     this.contacts.beginFeed()
     this.send({ type: "feed.get", id: "feed-load-" + nextId(), contacts: true, mail: true, ...(retry ? { retry: true } : {}) }, "load-feed")
+  }
+
+  /** Asks whether any mail moved; the brain sends the feed again only if some did. */
+  checkMail() {
+    const { connection, paused, apps } = this.state
+    if (connection !== "online" || paused || !apps.some((app) => MAIL_APPS.has(app.slug) && app.status === "connected")) return
+    this.send({ type: "feed.get", id: FEED_CHECK_PREFIX + nextId(), check: true, contacts: true, mail: true })
   }
 
   refreshSuggestions() {
@@ -1558,7 +1570,9 @@ export class RemyClient {
         if (!message.turn || this.deletedTurns.has(message.turn.id)) return
         this.historyUpdates?.add(message.turn.id)
         const rest = s.turns.filter((turn) => turn.id !== message.turn.id)
-        return this.set({ turns: [...rest, message.turn] })
+        const said = message.turn.markdown ?? message.turn.text
+        const written = message.turn.who === "remy" ? s.runs.find((run) => run.partial && said.startsWith(run.partial.trim().slice(0, 40))) : undefined
+        return this.set({ turns: [...rest, message.turn], ...(written && { runs: s.runs.map((run) => run === written ? { ...run, partial: undefined } : run) }) })
       }
       case "memory": {
         const pending = message.id ? this.pending.delete(message.id) : false
@@ -1586,10 +1600,16 @@ export class RemyClient {
         return this.set({ confirms: s.confirms.filter((c) => c.id !== message.id) })
       case "run": {
         const { type: _type, ...source } = message
-        const run = this.withReviewReceipt(source)
-        const exists = s.runs.some((r) => r.id === run.id)
+        const prior = s.runs.find((r) => r.id === source.id)
+        const named = source.step && stepWords(source.step)
+        const step = prior?.partial && !prior.step && named === prior.steps?.at(-1) ? undefined : named
+        const steps = [...(prior?.steps ?? []), ...(step && prior?.step && prior.step !== step ? [prior.step] : [])].slice(-RUN_STEPS)
+        const run = this.withReviewReceipt({ ...source, step, ...(steps.length && { steps }), ...(source.state === "running" && prior?.partial && { partial: prior.partial }) })
+        const exists = prior !== undefined
         return this.set({ runs: exists ? s.runs.map((r) => (r.id === run.id ? run : r)) : [run, ...s.runs] })
       }
+      case "reply.partial":
+        return this.set({ runs: s.runs.map((run) => run.id === message.id && run.state === "running" ? { ...run, partial: message.text, step: undefined, ...(run.step && { steps: [...(run.steps ?? []), run.step].slice(-RUN_STEPS) }) } : run) })
       case "run.reviewed": {
         if (this.reviewRequests.get(message.id) !== message.run) return
         this.reviewRequests.delete(message.id)
@@ -1903,6 +1923,7 @@ export class RemyClient {
           this.retireGmailUnlink(message.id)
           this.appRemovals.delete(message.id)
         }
+        if (message.id?.startsWith(FEED_CHECK_PREFIX)) return
         if (message.id?.startsWith(FEED_DETAIL_PREFIX) && !this.pending.has(message.id)) return
         if (message.id?.startsWith("write-") || ((message.id?.startsWith("memory-search-") || message.id?.startsWith("memory-load-")) && !this.pending.has(message.id))) return
         if (message.id?.startsWith("catalog-") && (message.id !== this.browsing || !this.pending.has(message.id))) return

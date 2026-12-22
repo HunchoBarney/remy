@@ -258,6 +258,131 @@ struct WorkspaceTests {
     }
 }
 
+/// A refused folder says what is wrong with which folder and what to do next, never its full path.
+struct FolderRefusalTests {
+    private func refusal(_ body: () throws -> Void) -> FolderRefusal? {
+        do { try body() } catch let refusal as FolderRefusal { return refusal } catch { Issue.record("\(error)") }
+        return nil
+    }
+
+    private func expect(_ refusal: FolderRefusal?, _ reason: FolderRefusal.Reason, _ words: String..., sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(refusal?.reason == reason, sourceLocation: sourceLocation)
+        for word in words {
+            #expect(refusal?.message.contains(word) == true, "\(refusal?.message ?? "") lacks \(word)", sourceLocation: sourceLocation)
+        }
+        #expect(refusal?.message.contains("“/") == false, "\(refusal?.message ?? "") has a path", sourceLocation: sourceLocation)
+        #expect(refusal?.localizedDescription == refusal?.message, sourceLocation: sourceLocation)
+    }
+
+    @Test func aFolderThatIsNoProjectSaysWhatToChooseInstead() throws {
+        try withProject { source, copies in
+            expect(refusal { _ = try ProjectFolder.pick(copies) }, .notRepository, "“working copies” isn’t a Git project", "main folder")
+            let nested = source.appending(path: "subdirectory")
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
+            expect(refusal { _ = try ProjectFolder.pick(nested) }, .insideRepository, "“subdirectory”", "Choose “\(source.lastPathComponent)” instead")
+            expect(refusal { _ = try ProjectFolder.pick(source.appendingPathExtension("gone")) }, .missing, "can’t find", ".gone”")
+        }
+    }
+
+    @Test func aFolderOfProjectsNamesThem() throws {
+        try withProject { source, copies in
+            let parent = copies.appending(path: "Code")
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
+            try FileManager.default.copyItem(at: source, to: parent.appending(path: "shop"))
+            expect(refusal { _ = try ProjectFolder.pick(parent) }, .holdsRepositories, "“Code” isn’t a project itself", "Choose “shop” instead")
+            for name in ["app", "site", "tools"] {
+                try FileManager.default.copyItem(at: source, to: parent.appending(path: name))
+            }
+            expect(refusal { _ = try ProjectFolder.pick(parent) }, .holdsRepositories, "4 projects inside", "“app”, “shop”, “site”")
+        }
+    }
+
+    @Test func aProjectInAnUnsupportedStateSaysHowToFixIt() throws {
+        try withProject { source, copies in
+            let name = "“\(source.lastPathComponent)”"
+            try git(source, "switch", "-q", "--detach")
+            expect(refusal { _ = try ProjectFolder.pick(source) }, .detachedHead, name, "isn’t on a branch", "Switch it to a branch")
+            try git(source, "switch", "-q", "feature/test")
+            try git(source, "config", "http.https://person:secret@example.invalid/.proxy", "x")
+            let setting = refusal { _ = try ProjectFolder.pick(source) }
+            expect(setting, .setting, name, "http.….proxy", "Clone it again")
+            #expect(setting?.message.contains("secret") == false)
+            try git(source, "config", "--unset", "http.https://person:secret@example.invalid/.proxy")
+            try write("x", source, ".git/commondir")
+            expect(refusal { _ = try ProjectFolder.pick(source) }, .sharedData, name, "Clone it again")
+            try FileManager.default.removeItem(at: source.appending(path: ".git/commondir"))
+            _ = try ProjectFolder.pick(source)
+            let empty = copies.appending(path: "empty")
+            try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: false)
+            try git(empty, "init", "--template=", "-q", "-b", "main")
+            expect(refusal { _ = try ProjectFolder.pick(empty) }, .noCommit, "“empty” has no commits yet", "Make a first commit")
+            try write("[broken", source, ".git/config")
+            expect(refusal { _ = try ProjectFolder.pick(source) }, .gitFailed, name, "Run git status")
+        }
+    }
+
+    @Test func aWorktreeOrSubmoduleNamesTheFolderToUse() throws {
+        try withProject { source, copies in
+            let tree = copies.appending(path: "tree")
+            try git(source, "worktree", "add", "-q", tree.path, "-b", "side")
+            expect(refusal { _ = try ProjectFolder.pick(tree) }, .worktree, "“tree” is a Git worktree", "main folder, “\(source.lastPathComponent)”")
+            let part = copies.appending(path: "part")
+            try FileManager.default.createDirectory(at: part, withIntermediateDirectories: false)
+            try write("gitdir: ../.git/modules/part\n", part, ".git")
+            expect(refusal { _ = try ProjectFolder.pick(part) }, .submodule, "“part”", "Choose a project of its own")
+        }
+    }
+
+    @Test func aChangedProjectSaysWhichBranchToSwitchBackTo() throws {
+        try withProject { source, copies in
+            let folder = try ProjectFolder.pick(source)
+            let workspace = try Workspace.create(for: folder, in: copies)
+            try git(source, "switch", "-q", "-c", "elsewhere")
+            expect(refusal { try workspace.verify(for: folder) }, .branchChanged, "now on the branch “elsewhere”")
+            expect(refusal { _ = try workspace.patch() }, .branchChanged, "now on the branch “elsewhere”")
+            expect(refusal { _ = try Workspace.create(for: folder, in: copies) }, .branchChanged, "Switch it back to “feature/test”", "start a new task")
+            try git(source, "switch", "-q", "--detach")
+            expect(refusal { _ = try workspace.patch() }, .branchChanged, "isn’t on a branch right now")
+            try git(source, "switch", "-q", "feature/test")
+            try folder.verify()
+            try write("", workspace.root, ".git/shallow")
+            expect(refusal { try workspace.verify(for: folder) }, .copyChanged, "private copy", "Start a new task")
+            let old = source.appendingPathExtension("old")
+            try FileManager.default.moveItem(at: source, to: old)
+            expect(refusal { try folder.verify() }, .missing, "If you moved or renamed it")
+            try FileManager.default.copyItem(at: old, to: source)
+            expect(refusal { try folder.verify() }, .replaced, "isn’t the same folder", "Choose it again")
+        }
+    }
+
+    @Test func aProjectThatCannotBeCopiedSaysWhy() throws {
+        try withProject { source, copies in
+            let nested = source.appending(path: "inside")
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
+            expect(refusal { _ = try Workspace.create(for: ProjectFolder.pick(source), in: nested) }, .holdsCopies, "Remy’s own files")
+            let head = try git(source, "rev-parse", "HEAD")
+            try git(source, "update-index", "--add", "--cacheinfo", "160000,\(head),part")
+            try git(source, "commit", "-qm", "submodule")
+            expect(refusal { _ = try Workspace.create(for: ProjectFolder.pick(source), in: copies) }, .submodules, "submodules")
+            try git(source, "reset", "-q", "--hard", head)
+            try FileManager.default.createSymbolicLink(at: source.appending(path: "link"), withDestinationURL: copies)
+            try git(source, "add", "link")
+            try git(source, "commit", "-qm", "link")
+            let linked = refusal { _ = try Workspace.create(for: ProjectFolder.pick(source), in: copies) }
+            expect(linked, .trackedLinks, "symlinks", "Choose another project")
+            #expect(try FileManager.default.contentsOfDirectory(atPath: copies.path).isEmpty)
+        }
+    }
+
+    @Test func changesTooLargeToShowSayWhereToReviewThem() throws {
+        try withProject { source, copies in
+            let workspace = try Workspace.create(for: ProjectFolder.pick(source), in: copies)
+            try write(String(repeating: "x", count: 600_000), workspace.root, "file")
+            expect(refusal { _ = try workspace.patch() }, .patchUnreadable, "too large", "working copy")
+        }
+    }
+}
+
 private func withProject(_ body: (URL, URL) throws -> Void) throws {
     let fm = FileManager.default
     let directory = try resolvedTemporaryDirectory().appending(path: UUID().uuidString)

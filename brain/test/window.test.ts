@@ -275,6 +275,17 @@ test("rank puts due, invites starting soon, people waiting, money, then the rest
   assert.ok(arranged.every((entry) => entry.chip!.length <= 24));
 });
 
+test("among people waiting, one held up on him or in a hurry comes before one who asks, and both before one who only says something", () => {
+  const mail = (id: string, title: string, snippet: string, hours: number): FeedItem => ({ id, app: "gmail", kind: "reply", title, snippet, at: NOW - hours * HOUR, from: { name: id, handle: `${id}@example.com`, id: `${id}@example.com` } });
+  const arranged = arrange([
+    mail("photos", "Photos from Tahoe", "Finally uploaded them! The one of you on the sled is my favourite.", 28),
+    mail("contract", "Contract redlines, need your OK", "Legal came back with two changes.", 3),
+    mail("call", "Intro call this week?", "I'm free Tuesday 2 to 4pm. Does either work?", 20),
+    mail("deck", "Re: Q4 deck", "Can you send me the corrected version by 4pm tomorrow?", 1),
+  ], NOW, "America/Los_Angeles");
+  assert.deepEqual(arranged.sort((a, b) => a.rank! - b.rank!).map(({ id }) => id), ["contract", "deck", "call", "photos"]);
+});
+
 test("a sender becomes a name and a handle", () => {
   assert.deepEqual(person('"Shah, Priya" <priya@example.com>'), { name: "Shah, Priya", handle: "priya@example.com" });
   assert.deepEqual(person("<lee@example.com>"), { name: "lee@example.com", handle: "lee@example.com" });
