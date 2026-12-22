@@ -8,6 +8,7 @@ const pnpm = { run: "corepack pnpm install --frozen-lockfile" }
 const npm = { run: "npm ci --no-audit --no-fund" }
 const home = {
   inputs: ["nodes/mac/Home/", "nodes/mac/release-notes/", "nodes/mac/Resources/TVGuide/", "nodes/mac/Sources/Remy/HomeLink.swift",
+    "brain/src/mail-contract.ts",
     "brain/src/bot-templates.ts", "brain/src/bot-contract.ts", "brain/package.json", "brain/tsconfig.json"],
   cwd: "nodes/mac/Home", node: NODE, install: npm,
 }
