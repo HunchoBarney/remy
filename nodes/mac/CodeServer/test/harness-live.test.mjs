@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, describe, test } from "node:test";
+import { afterEach, describe, test } from "node:test";
 import { agentTools, codexFrames, codexPids, descendants, isAlive, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
 import { plainRepo } from "./repos.mjs";
 
@@ -13,10 +13,11 @@ const SCENARIOS = "simple,turn_interrupt,tool_call_read_only_on_request,message_
 
 const scratches = [];
 const helpers = [];
-after(async () => {
+// Each test's engines go with it: together they take more memory than a computer has.
+afterEach(async () => {
   for (const helper of helpers) helper.child.stdin.end();
-  await Promise.all(helpers.map((helper) => helper.exited));
-  scratches.forEach(removeScratch);
+  await Promise.all(helpers.splice(0).map((helper) => helper.exited));
+  scratches.splice(0).forEach(removeScratch);
 });
 const scratch = () => {
   const run = makeScratch();
@@ -39,6 +40,11 @@ const start = async (run, args = [], options = {}) => {
 };
 const received = (run, method) => codexFrames(run).filter(({ direction, frame }) => direction === "in" && frame.method === method).map(({ frame }) => frame.params);
 const inputs = (run) => received(run, "turn/start").map(({ input }) => input.map(({ text }) => text).join(""));
+/** Codex has said that it began, and T3 has had time to hear it. */
+const underWay = async (run) => {
+  await until(() => codexFrames(run).some(({ direction, frame }) => direction === "out" && frame.method === "turn/started"), "the turn to begin");
+  await sleep(1_000);
+};
 const reached = (run, text) => until(() => inputs(run).includes(text), `${text} at Codex`);
 const until = async (ready, label) => {
   for (const end = Date.now() + 60_000; Date.now() < end; await sleep(50)) if (ready()) return;
@@ -167,7 +173,7 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     const run = scratch();
     let helper = await start(run);
     const { turnId, threadId } = await helper.task(RUNS_ON);
-    await until(() => received(run, "turn/start").length === 1, "the turn at Codex");
+    await underWay(run);
     const all = [...descendants(helper.pid), ...codexPids(run)];
     for (const pid of codexPids(run).filter(isAlive)) process.kill(pid, "SIGSTOP");
     const behind = await helper.say(threadId, "Behind.", "queue");
@@ -196,7 +202,7 @@ describe("adding to a task", { timeout: 900_000 }, () => {
       const run = scratch();
       let helper = await start(run);
       const { threadId } = await helper.task(RUNS_ON);
-      await until(() => received(run, "turn/start").length === 1, "the turn at Codex");
+      await underWay(run);
       freeze(run);
       await helper.say(threadId, "A.", "steer");
       await sleep(1_000);
@@ -235,7 +241,7 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     const run = scratch();
     const helper = await start(run);
     const { turnId, threadId } = await helper.task(RUNS_ON);
-    await until(() => received(run, "turn/start").length === 1, "the turn at Codex");
+    await underWay(run);
     freeze(run);
     await helper.say(threadId, "A.", "steer");
     await sleep(1_000);
