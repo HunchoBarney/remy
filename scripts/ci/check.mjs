@@ -21,14 +21,14 @@ function git(args, options = {}) {
 const sha256 = (text) => createHash("sha256").update(text).digest("hex")
 
 /** The tree of everything in the working copy that Git doesn't ignore, committed or not. */
-function workingTree() {
+export function workingTree() {
   const dir = mkdtempSync(join(tmpdir(), "remy-check-"))
   try {
     const index = join(dir, "index")
     copyFileSync(resolve(ROOT, git(["rev-parse", "--git-path", "index"]).trim()), index)
     const env = { ...process.env, GIT_INDEX_FILE: index }
     git(["add", "-A"], { env })
-    return git(["write-tree"], { env }).trim()
+    return git(["write-tree", "--missing-ok"], { env }).trim()
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
@@ -39,16 +39,20 @@ export function filesOf(tree) {
     return [line.slice(tab + 1), line.slice(0, tab)]
   })
 }
-const covers = (input, path) => input === "" || (input.endsWith("/") ? path.startsWith(input) : path === input)
+const withoutEnding = (path) => path.replace(/\.[^./]*$/, "")
+/** A file input also covers its name with another ending, because an import that leaves the ending out can pick that one instead. */
+const covers = (input, path) => input === "" || (input.endsWith("/") ? path.startsWith(input) : path === input || withoutEnding(path) === withoutEnding(input))
 /** The folder a check runs in and every folder above it, the repository's root first. */
 const foldersOf = (cwd = "") => ["", ...cwd.split("/").filter(Boolean).map((_, i, parts) => parts.slice(0, i + 1).join("/") + "/")]
 /**
  * Besides its inputs, a check reads whatever sits directly in its folder or one above it: package managers, make, Git and
- * others look there for a workspace, .npmrc, GNUmakefile or .gitattributes that changes what the same command does.
+ * others look there for a workspace, .npmrc or GNUmakefile that changes what the same command does. A .gitattributes above
+ * an input changes how that input is checked out.
  */
 export function reads(check, path) {
   if (COMMON.includes(path)) return true
   if (!path.endsWith(".md") && foldersOf(check.cwd).includes(path.slice(0, path.lastIndexOf("/") + 1))) return true
+  if (path.endsWith("/.gitattributes") && check.inputs.some((i) => i.startsWith(path.slice(0, -".gitattributes".length)))) return true
   return check.inputs.some((i) => !i.startsWith("!") && covers(i, path)) && !check.inputs.some((i) => i.startsWith("!") && covers(i.slice(1), path))
 }
 /** One hash of everything a check reads: the same hash means the same result. */
@@ -85,7 +89,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => {
   process.exit(130)
 })
 
-const PACKAGES = ["package.json", "package-lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc"]
+const PACKAGES = ["package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc"]
 /** Runs the install only when the package files, their settings or Node changed since the last one that worked. */
 async function install(check, cwd, io) {
   if (!check.install) return 0
@@ -150,6 +154,9 @@ async function machineLock(id, note) {
   }
 }
 
+/** Checks whose result is never kept: one that depends on the base or today's quarantine, and the quick ones over the whole repository. */
+const once = (id) => Boolean(checks[id].base || checks[id].inPlan || quarantined(id).length)
+
 async function local(args) {
   const flag = (name) => args.includes(name)
   const named = args.filter((a, i) => !a.startsWith("-") && args[i - 1] !== "--base")
@@ -166,7 +173,7 @@ async function local(args) {
   for (const id of wanted) {
     const why = missing(checks[id])
     if (why) { elsewhere.push(id); console.log(`–  ${id}: not run here, it needs ${why}. CI runs it.`) }
-    else if (!flag("--force") && !checks[id].base && !quarantined(id).length && existsSync(passed(id))) console.log(`✓  ${id}: already passed with these files`)
+    else if (!flag("--force") && !once(id) && existsSync(passed(id))) console.log(`✓  ${id}: already passed with these files`)
     else todo.push(id)
   }
   if (!wanted.length) console.log(`Nothing changed since ${against} that any check reads.`)
@@ -187,6 +194,7 @@ async function local(args) {
     await take(cores)
     const unlock = check.exclusive ? await machineLock(id, (m) => console.log(`…  ${id}: ${m}`)) : undefined
     rmSync(passed(id), { force: true })
+    const keep = !once(id)
     const log = join(state, "logs", id + ".log"), out = createWriteStream(log), at = Date.now()
     try {
       const bad = await runSteps(id, { base, out })
@@ -196,8 +204,8 @@ async function local(args) {
         console.log(`✗  ${id}: failed in ${seconds(at)}: ${bad}\n${readFileSync(log, "utf8").trimEnd().split("\n").slice(-40).map((l) => "   | " + l).join("\n")}\n   Full output: ${log}`)
       } else {
         console.log(`✓  ${id}: passed in ${seconds(at)}`)
-        if (inputHash(check, filesOf(workingTree())) === inputHash(check, files)) writeFileSync(passed(id), "")
-        else console.log(`   ${id}: its files changed while it ran, so this result isn't kept`)
+        if (keep && inputHash(check, filesOf(workingTree())) === inputHash(check, files)) writeFileSync(passed(id), "")
+        else if (keep) console.log(`   ${id}: its files changed while it ran, so this result isn't kept`)
       }
     } finally { unlock?.(); give(cores); done() }
   }))
@@ -260,10 +268,9 @@ export function later(check, { event, draft, branch = "" }) {
 async function ciPlan({ event, full, draft, branch }) {
   const files = filesOf("HEAD")
   // GitHub checks out a merge of the pull request into its base, so the first parent is that base.
-  const compared = event === "pull_request" || event === "merge_group"
+  const compared = event === "pull_request"
   const base = compared ? git(["rev-parse", "HEAD^1"]).trim() : undefined
-  // A queued group can hold changes before its last one, so it runs everything not already proven.
-  const touched = event === "pull_request" ? affected(filesOf(base), files) : Object.keys(checks)
+  const touched = compared ? affected(filesOf(base), files) : Object.keys(checks)
   const include = [], here = [], rows = []
   await Promise.all(Object.entries(checks).map(async ([id, check]) => {
     const hash = inputHash(check, files)
@@ -272,14 +279,13 @@ async function ciPlan({ event, full, draft, branch }) {
     else if (!touched.includes(id)) verdict = "not affected"
     else if (later(check, { event, draft, branch })) verdict = later(check, { event, draft, branch })
     else {
-      const once = check.base || check.inPlan || quarantined(id).length > 0
-      const run = full || once ? undefined : await provenBy(id, hash)
+      const run = full || once(id) ? undefined : await provenBy(id, hash)
       if (run) verdict = `already passed on these files in [run ${run}](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${run})`
       else {
         verdict = "**runs**"
         if (check.inPlan) here.push(id)
         else include.push({ id, runner: RUNNERS[check.os ?? "linux"], node: check.node ?? "", python: check.python ?? false, cache: check.buildCache ? join(check.cwd, ".build") : "",
-          history: check.base ? 0 : 1, base: check.base ? base : "", record: once ? "" : recordName(id, hash) })
+          history: check.base ? 0 : 1, base: check.base ? base : "", record: once(id) ? "" : recordName(id, hash) })
       }
     }
     rows.push(`| ${id} | ${verdict} |`)

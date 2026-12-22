@@ -3,11 +3,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { affected, contentTime, filesOf, inputHash, later, proves, reads, ROOT } from "./check.mjs"
+import { affected, contentTime, filesOf, inputHash, later, proves, reads, ROOT, workingTree } from "./check.mjs"
 import { checks } from "./checks.mjs"
 import { runNodeTests } from "./node-tests.mjs"
 import { active } from "./quarantine.mjs"
 
+/** Everything here, committed or not, as the checks see it. */
+const everything = filesOf(workingTree())
 const tree = (files) => Object.entries(files).map(([path, sha]) => [path, `100644 blob ${sha}`])
 const base = { "brain/src/index.ts": "1", "brain/src/bot-templates.ts": "1", "nodes/mac/Sources/Remy/HomeLink.swift": "1", "nodes/mac/Home/src/shell.tsx": "1",
   "nodes/mac/README.md": "1", "vendor/t3code/apps/server/src/x.ts": "1", "scripts/ci/check.mjs": "1" }
@@ -48,6 +50,13 @@ test("a settings file above or beside a check's code runs it, and a document doe
   assert.ok(after({ "nodes/mac/GNUmakefile": "1" }).includes("swift"))
   assert.ok(!after({ "nodes/mac/GNUmakefile": "1" }).includes("brain"))
   assert.deepEqual(after({ "AGENTS.md": "1" }), ["test-isolation"])
+  assert.ok(after({ "brain/src/.gitattributes": "1" }).includes("home"))
+  assert.ok(!after({ "admin/.gitattributes": "1" }).includes("home"))
+})
+
+test("a file that would be imported instead of an input runs the check", () => {
+  for (const file of ["brain/src/bot-templates.js", "brain/src/bot-templates.mjs"]) assert.deepEqual(after({ [file]: "1" }), ["brain", "home", "home-budget", "test-isolation"], file)
+  assert.ok(!after({ "brain/src/bot-templates-old.ts": "1" }).includes("home"))
 })
 
 test("only a successful ci.yml job that a person started here, and that recorded these files, proves a check", () => {
@@ -68,7 +77,7 @@ test("only a successful ci.yml job that a person started here, and that recorded
 })
 
 test("no symbolic links, which would hide a change to what they point at", () => {
-  assert.deepEqual(filesOf("HEAD").filter(([, entry]) => entry.startsWith("120000")).map(([path]) => path), [])
+  assert.deepEqual(everything.filter(([, entry]) => entry.startsWith("120000")).map(([path]) => path), [])
 })
 
 test("only Mac checks wait, and never on main or in a batch", () => {
@@ -85,7 +94,7 @@ test("only Mac checks wait, and never on main or in a batch", () => {
 })
 
 test("every input is a real path, so a rename can't quietly stop a check", () => {
-  const files = filesOf("HEAD")
+  const files = everything
   for (const [id, check] of Object.entries(checks)) for (const input of check.inputs) {
     const path = input.replace(/^!/, "")
     assert.ok(files.some(([file]) => path === "" || file === path || (path.endsWith("/") && file.startsWith(path))), `${id} reads ${input}, which isn't in the repository`)
@@ -93,7 +102,7 @@ test("every input is a real path, so a rename can't quietly stop a check", () =>
 })
 
 test("a check reads every repository file its own code imports", () => {
-  const files = filesOf("HEAD").map(([path]) => path), known = new Set(files)
+  const files = everything.map(([path]) => path), known = new Set(files)
   const missing = []
   for (const [id, check] of Object.entries(checks)) {
     if (!check.cwd || check.os === "macos") continue
@@ -135,6 +144,12 @@ if (JSON.parse(process.env.REMY_TEST_RUN).part === 0) { good(); bad() } else { b
   const { ok, text } = await run({ "order.test.mjs": code }, { split: { "test/order.test.mjs": 2 } })
   assert.equal(ok, false)
   assert.match(text, /same order/)
+})
+
+test("two tests of one name can't hide each other in a split file or behind a quarantine", async () => {
+  const files = { "same.test.mjs": "test('case', () => assert.fail('x')); test('case', () => assert.fail('y'))" }
+  assert.equal((await run({ "same.test.mjs": "test('case', () => {}); test('case', () => {})" }, { split: { "test/same.test.mjs": 2 } })).ok, false)
+  assert.equal((await run(files, { flaky: [{ file: "test/same.test.mjs", test: "case", issue: "KAR-1" }] })).ok, false)
 })
 
 test("no test files, or a file without tests, fails", async () => {
@@ -193,6 +208,8 @@ test("quarantine ends by itself within 14 days", () => {
   assert.throws(() => active([{ ...entry, until: "2027-01-10" }], "brain"), /14 days/)
   assert.throws(() => active([{ ...entry, issue: undefined }], "brain"), /needs "issue"/)
   assert.throws(() => active([{ ...entry, until: "2026-11-30" }], "brain"), /14 days/)
+  assert.throws(() => active([{ ...entry, until: "2026-12-15" }], "brain"), /14 days/)
+  assert.throws(() => active([{ ...entry, since: "2026-11-31" }], "brain"), /isn't a date/)
   assert.throws(() => active([{ ...entry, file: undefined }], "brain"), /needs "file"/)
   assert.equal(active([{ ...entry, check: "swift", file: undefined }], "swift", Date.parse("2026-12-02")).length, 1)
   assert.equal(active([entry], "brain", Date.parse("2026-11-30T12:00:00Z")).length, 0)

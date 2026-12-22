@@ -55,7 +55,7 @@ and nothing else.
 | `buildCache` | A Swift build that CI continues from the last one on main |
 
 `{ nodeTests, split }` runs `node:test` files through `node-tests.mjs`. A file in `split` is shared between that many
-processes, and the check fails unless together they ran every test once. It also fails a file that finishes but
+processes, and the check fails unless together they ran every test once. Write top-level `test()` calls, not `describe`. It also fails a file that finishes but
 doesn't exit, naming the timer that holds it, and a test that never ends.
 
 ## Flaky tests

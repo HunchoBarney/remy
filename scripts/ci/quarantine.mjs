@@ -12,8 +12,9 @@ export function active(entries, check, now = Date.now()) {
     const steps = checks[entry.check]?.steps.flat()
     if (!steps) throw new Error(`scripts/ci/quarantine.json: there is no check called ${entry.check}`)
     if (!entry.file && !steps.some((step) => step.swiftTests)) throw new Error(`scripts/ci/quarantine.json: ${entry.test} needs "file", because two files can have a test of that name`)
-    const days = (Date.parse(entry.until) - Date.parse(entry.since)) / DAY
-    if (!(days >= 0 && days <= 14)) throw new Error(`scripts/ci/quarantine.json: ${entry.test} can be quarantined for 14 days at most`)
+    for (const day of [entry.since, entry.until]) if (Number.isNaN(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) throw new Error(`scripts/ci/quarantine.json: ${day} isn't a date like 2026-12-21`)
+    const days = (Date.parse(entry.until) - Date.parse(entry.since)) / DAY + 1
+    if (!(days >= 1 && days <= 14)) throw new Error(`scripts/ci/quarantine.json: ${entry.test} can be quarantined for 14 days at most`)
   }
   return entries.filter((entry) => entry.check === check && now >= Date.parse(entry.since) && now < Date.parse(entry.until) + DAY)
 }
