@@ -38,7 +38,7 @@ export type Joined = { runner: Known; fresh: boolean } | { error: "invalid" | "u
 export class RunnerSignIns {
   constructor(private readonly sql: Sql) {
     sql.exec("CREATE TABLE IF NOT EXISTS runner_codes (code TEXT PRIMARY KEY, home TEXT NOT NULL, at INTEGER NOT NULL, expires INTEGER NOT NULL, runner TEXT)");
-    sql.exec("CREATE TABLE IF NOT EXISTS runners (id TEXT PRIMARY KEY, home TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS runners (id TEXT PRIMARY KEY, home TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, git TEXT, at INTEGER NOT NULL)");
   }
 
   /** A code he types on the computer. It takes the place of the home's last unused one. */
