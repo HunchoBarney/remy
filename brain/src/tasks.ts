@@ -243,8 +243,8 @@ export class Tasks {
 
   private readonly undos: Undos;
 
-  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
-    this.cache = new PlanCache(sql, now);
+  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now, scope?: string) {
+    this.cache = new PlanCache(sql, now, scope);
     this.undos = new Undos(sql, now);
     sql.exec(`CREATE TABLE IF NOT EXISTS remy_tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, due INTEGER, due_all_day INTEGER NOT NULL, notes TEXT,
       priority TEXT, done_at INTEGER, at INTEGER NOT NULL)`);

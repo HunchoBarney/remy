@@ -496,6 +496,13 @@ test("Remy reads his lists and calendars together, ticks off and changes to-dos,
   assert.deepEqual(changed.slice(-2), ['Moved "Dentist" to Sun', 'Deleted "Dentist" from your calendar']);
   assert.ok(fake.executed.every((call) => !/CREATE|UPDATE|DELETE/.test(call.tool_slug)), "nothing changed in a connected app");
 
+  await calendar.create([], undefined, { title: "Trip", start: Date.parse("2026-03-07T00:00:00-08:00"), end: Date.parse("2026-03-08T00:00:00-08:00"), all_day: true }, PACIFIC, true);
+  const [trip] = rows(await use(agenda, { action: "list", from: "2026-03-07" }));
+  await use(agenda, { action: "change", id: trip.id, start: "2026-03-08" });
+  assert.deepEqual(rows(await use(agenda, { action: "list", from: "2026-03-08" })).map(({ start, end }) => [start, end]), [["2026-03-08", "2026-03-08"]], "a day stays one day when the clocks change");
+  assert.doesNotMatch(await use(agenda, { action: "list", from: "2026-01-01", to: "2026-04-03" }), /covers only/);
+  assert.match(await use(agenda, { action: "list", from: "2026-01-01", to: "2026-12-31" }), /covers only the days before 2026-04-04/);
+
   down = true;
   calendar.invalidate();
   tasks.invalidate(undefined, true);

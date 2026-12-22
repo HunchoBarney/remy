@@ -1,6 +1,6 @@
 import { tool, type Tool } from "@openai/agents";
 import { type Direct, FINAL, type Turn } from "../agent.ts";
-import { type ActivityItem, type Calendar, CALENDAR_APPS, type GoogleCalendarRoute, instant, localDay, nextDay, Refusal, REMY, startOfDay } from "../calendar.ts";
+import { type ActivityItem, type Calendar, CALENDAR_APPS, type GoogleCalendarRoute, instant, localDay, MAX_RANGE, nextDay, Refusal, REMY, startOfDay } from "../calendar.ts";
 import { unknownOutcome } from "../apps.ts";
 import type { Execute } from "../feed.ts";
 import type { Tasks } from "../tasks.ts";
@@ -118,7 +118,8 @@ export function planReads(plans: Plans, turn: Turn, readOnly = false): Tool[] {
           const names = new Map(calendars.map((calendar) => [calendar.id, calendar.source === REMY ? "Remy's own" : calendar.name]));
           return shown("events", found.map((event) => ({ id: event.id, title: event.title, start: local(event.start, timeZone, event.all_day), end: local(event.all_day ? event.end - 1 : event.end, timeZone, event.all_day),
             calendar: names.get(event.calendar), ...(event.place ? { place: event.place } : {}), ...(event.attendees?.length ? { with: event.attendees.filter(({ you }) => !you).slice(0, 10).map(({ name }) => name) } : {}),
-            ...(event.notes ? { notes: event.notes.slice(0, 200) } : {}) })), missed ? "One of their calendars couldn't be read, so some may be missing. Say so." : "");
+            ...(event.notes ? { notes: event.notes.slice(0, 200) } : {}) })), [missed ? "One of their calendars couldn't be read, so some may be missing. Say so." : "",
+            last - first > MAX_RANGE ? `This covers only the days before ${localDay(first + MAX_RANGE, timeZone)}. List from there for the rest.` : ""].filter(Boolean).join("\n"));
         }
         const event = plans.calendar.ownEvent(String(id ?? ""));
         if (!event) throw new Refusal("That isn't on Remy's own calendar. Use apps for an event on another one.");
@@ -131,7 +132,8 @@ export function planReads(plans: Plans, turn: Turn, readOnly = false): Tool[] {
         const allDay = start ? BARE.test(String(start)) : event.all_day === true;
         const begins = start ? instant(start, timeZone) : event.start;
         const ends = end ? allDay ? startOfDay(nextDay(String(end).slice(0, 10)), timeZone) : instant(end, timeZone)
-          : allDay === (event.all_day === true) ? begins + event.end - event.start : begins + (allDay ? DAY : HOUR);
+          : allDay !== (event.all_day === true) ? (allDay ? startOfDay(nextDay(localDay(begins, timeZone)), timeZone) : begins + HOUR)
+          : allDay ? startOfDay(nextDay(localDay(begins, timeZone), Math.round((event.end - event.start) / DAY)), timeZone) : begins + event.end - event.start;
         return done(await plans.calendar.update([], undefined, { ...event, start: begins, end: ends, all_day: allDay, ...(title ? { title } : {}), ...(place === undefined ? {} : { place }), ...(notes === undefined ? {} : { notes }) }, timeZone), "calendar");
       }),
     }),

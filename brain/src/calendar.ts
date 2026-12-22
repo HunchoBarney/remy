@@ -141,7 +141,7 @@ const calendarKey = (app: string, google?: GoogleCalendarRoute) => google && app
 const eventKey = (app: string, google?: GoogleCalendarRoute) => `${calendarKey(app, google)}:events:`;
 const DAY = 24 * 60 * 60 * 1000;
 /** The window can ask for at most this much calendar at once. */
-const MAX_RANGE = 93 * DAY;
+export const MAX_RANGE = 93 * DAY;
 /** At most this many of an app's calendars are read. */
 const MAX_CALENDARS = 10;
 const CALENDAR_PAGE_SIZE = 50;
@@ -246,7 +246,8 @@ export class PlanCache {
   private generation = 0;
   private readonly refreshing = new Map<string, Promise<unknown>>();
 
-  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
+  /** `scope`: the accounts an agent was given. What was read with them is kept apart from what every account shows. */
+  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now, private readonly scope = "") {
     sql.exec("CREATE TABLE IF NOT EXISTS plan_cache (key TEXT PRIMARY KEY, at INTEGER NOT NULL, value TEXT NOT NULL)");
   }
 
@@ -257,7 +258,12 @@ export class PlanCache {
     };
   }
 
-  async read<T>(key: string, find: () => Promise<T>, ttl = FEED_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
+  private own(key: string): string {
+    return this.scope ? key.replace(/^\w+:\w+/, `$&:~${this.scope}~`) : key;
+  }
+
+  async read<T>(name: string, find: () => Promise<T>, ttl = FEED_CACHE_MS, onSaved?: () => void, refresh?: (value: T) => boolean): Promise<T> {
+    const key = this.own(name);
     const pending = this.refreshing.get(key);
     if (pending) return pending as Promise<T>;
     const row = this.sql.exec("SELECT at, value FROM plan_cache WHERE key = ?", key).toArray()[0];
@@ -279,19 +285,23 @@ export class PlanCache {
   }
 
   /** The cached keys and values whose keys start with `prefix`. */
-  entries<T>(prefix: string): [string, T][] {
+  entries<T>(name: string): [string, T][] {
+    const prefix = this.own(name);
     return this.sql.exec("SELECT key, value FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix).toArray().map((row) => [String(row.key), JSON.parse(String(row.value)) as T]);
   }
 
   /** The cached values whose keys start with `prefix`. */
-  values<T>(prefix: string): T[] {
+  values<T>(name: string): T[] {
+    const prefix = this.own(name);
     return this.sql.exec("SELECT value FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix).toArray().map((row) => JSON.parse(String(row.value)) as T);
   }
 
+  /** Forgets what starts with `prefix`, and what any agent's accounts showed of that app. */
   drop(prefix: string): void {
     this.generation++;
     this.refreshing.clear();
-    this.sql.exec("DELETE FROM plan_cache WHERE substr(key, 1, ?) = ?", prefix.length, prefix);
+    const scoped = /^\w+:\w+/.exec(prefix)?.[0] ?? prefix;
+    for (const start of [prefix, `${scoped}:~`]) this.sql.exec("DELETE FROM plan_cache WHERE substr(key, 1, ?) = ?", start.length, start);
   }
 }
 
@@ -486,8 +496,8 @@ export class Calendar {
 
   private readonly undos: Undos;
 
-  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now) {
-    this.cache = new PlanCache(sql, now);
+  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now, scope?: string) {
+    this.cache = new PlanCache(sql, now, scope);
     this.undos = new Undos(sql, now);
     sql.exec(`CREATE TABLE IF NOT EXISTS remy_events (id TEXT PRIMARY KEY, title TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
       all_day INTEGER NOT NULL, place TEXT, link TEXT, notes TEXT, by_remy INTEGER NOT NULL)`);
