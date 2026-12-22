@@ -3,7 +3,7 @@ import { toast } from "sonner"
 import contract from "../../../../../brain/src/mail-contract.ts?raw"
 import homeLink from "../../../Sources/Remy/HomeLink.swift?raw"
 import type { MailAnswer, MailChange, MailCompose, MailOut, MailRequest, MailRow, MailThread } from "@/lib/mail"
-import { ready } from "@/lib/mail-compose"
+import { composeOf, ready } from "@/lib/mail-compose"
 import { mailKey } from "@/lib/mail-rows"
 import { MailDesk } from "./mail"
 import type { ConnectedApp, Inbound } from "./types"
@@ -574,6 +574,26 @@ describe("files", () => {
     t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
     await flush()
     expect(t.writer()).toBeUndefined()
+  })
+
+  it("leaves no file behind in Gmail's draft once he has removed them all", async () => {
+    const t = await reply()
+    t.desk.attach(t.key, [file("Wrong.pdf")])
+    await flush()
+    t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "k1" })
+    await flush()
+    void t.desk.saveDraft(composeOf(t.writer()))
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
+    await flush()
+    t.desk.unattach(t.key, t.writer().files![0].id)
+    t.desk.composer(t.key, { text: "Without it" })
+    void t.desk.saveDraft(composeOf(t.writer()))
+    expect(t.last("mail.draft.save").compose.draft).toBeUndefined()
+    expect(t.count("mail.draft.discard")).toBe(0)
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d2" })
+    await flush()
+    expect(t.last("mail.draft.discard").draft).toBe("d1")
+    expect(t.writer().draft).toBe("d2")
   })
 
   it("sends a Gmail draft with the files it already has, adding none, and lets him take a discard back", async () => {
