@@ -904,8 +904,9 @@ export class Harness {
         ...(now !== undefined || waits(task) ? { turnId: now?.turnId ?? task.turnId } : {}),
         ...(task.queue?.length ? { queue: task.queue.map(({ turnId, text }) => ({ turnId, text })) } : {}),
         ...(task.watching ? { watching: { autoFix: task.watching.autoFix } } : {}),
+        ...(task.commandId === undefined ? {} : { commandId: task.commandId }),
       };
-      const { turnId: _, queue: __, watching: ___, ...shared } = own as typeof own & { turnId?: string; queue?: unknown; watching?: unknown };
+      const { turnId: _, queue: __, watching: ___, commandId: ____, ...shared } = own as typeof own & { turnId?: string; queue?: unknown; watching?: unknown; commandId?: string };
       const children = this.state.children(task.threadId).map(([threadId, child]) => ({
         ...shared,
         threadId,
