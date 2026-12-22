@@ -21,6 +21,8 @@ const box = (name) => page.getByRole("textbox", { name }).first()
 const holds = async (name, words) => { await settle(500); assert.equal(await box(name).inputValue(), words) }
 const offline = async () => { rig.mac.setOnline(false); await page.getByText("Can't reach Remy's servers").waitFor() }
 const online = async () => { rig.mac.setOnline(true); await page.getByText("Can't reach Remy's servers").waitFor({ state: "hidden", timeout: 60_000 }); await settle(2000) }
+const addEvent = () => page.getByRole("dialog", { name: "New event" }).getByRole("button", { name: "Add event" })
+const sent = (words) => rig.mac.pageFrames.some((frame) => JSON.stringify(frame).includes(words))
 const openIssue = async () => {
   await area("Code")
   await page.getByRole("button", { name: /^Issues/ }).filter({ visible: true }).first().click()
@@ -83,7 +85,7 @@ test("what he writes offline stays where he wrote it", async () => {
   await page.keyboard.press("Escape")
   await page.getByRole("combobox").waitFor({ state: "hidden" })
 
-  // An event typed onto an empty hour of the week
+  // Drawing on an empty hour of the week opens the New event dialog
   await area("Calendar")
   await shown("Lunch with Jordan")
   const grid = await page.getByRole("region", { name: "Calendar grid" }).boundingBox()
@@ -92,30 +94,20 @@ test("what he writes offline stays where he wrote it", async () => {
   await page.mouse.down()
   await page.mouse.move(x, y + 30, { steps: 6 })
   await page.mouse.up()
-  await box("Title").waitFor()
-  await page.keyboard.type("Plumber visit")
-  await page.keyboard.press("Enter")
-  await shown("Offline. This isn’t saved yet.")
-  await holds("Title", "Plumber visit")
+  await box("Event title and time").fill("Plumber visit")
+  await shown("Offline. Reconnect to add an event.")
+  assert.ok(await addEvent().isDisabled())
 })
 
 test("nothing is sent by itself, and pressing again sends it", async () => {
-  // Leaving the calendar and coming back, the event is still waiting
-  await area("Mail")
   await online()
   assert.doesNotMatch(await shared(), /The washer is worn|Water the ferns/)
-  assert.ok(!rig.mac.pageFrames.some((frame) => JSON.stringify(frame).includes("Plumber visit")), "the event was sent by itself")
-
-  await area("Calendar")
-  await page.getByText("Lunch with Jordan").filter({ visible: true }).first().click()
-  await page.keyboard.press("Escape")
-  await settle(500)
-  assert.ok(!rig.mac.pageFrames.some((frame) => JSON.stringify(frame).includes("Plumber visit")), "another event's press sent it")
-  await page.getByText("Plumber visit").filter({ visible: true }).first().click()
-  await holds("Title", "Plumber visit")
-  await box("Title").press("Enter")
-  await settle(1000)
-  assert.ok(rig.mac.pageFrames.some((frame) => JSON.stringify(frame).includes("Plumber visit")), "the event wasn't sent")
+  assert.ok(!sent("Plumber visit"), "the event was sent by itself")
+  await holds("Event title and time", "Plumber visit")
+  await addEvent().click()
+  await shown("Added Plumber visit")
+  assert.ok(sent("Plumber visit"), "the event wasn't sent")
+  await shown("Plumber visit")
 
   await openIssue()
   await box("Comment").fill("The washer is worn")

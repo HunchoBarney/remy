@@ -150,7 +150,7 @@ export function EventDraft({ close, onAdded, draft, drawn, error }: { close: () 
   return (
     <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-y-auto sm:max-w-md">
       <DialogTitle>New event</DialogTitle>
-      <Input aria-label="Event title and time" autoFocus placeholder="Guitar lesson Friday at 3" maxLength={240} value={text} disabled={saving}
+      <Input aria-label="Event title and time" autoFocus placeholder={drawn ? "Title" : "Guitar lesson Friday at 3"} maxLength={240} value={text} disabled={saving}
         onChange={e => {
           setText(e.target.value)
           if (!e.target.value.trim()) {
