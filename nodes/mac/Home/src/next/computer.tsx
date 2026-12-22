@@ -16,37 +16,50 @@ const engineNames: Record<string, string> = { codex: "Codex", claude: "Claude" }
 export function useComputers(work: (id: string) => ReactNode): Computers {
   const { computers, threads, offline, adds } = useWork()
   const now = useMinute()
+  const run = useRun()
   return {
     list: computers.map((c) => {
       const busy = threads.filter((t) => t.runner_id === c.id && live(t.state)).length
       const status = offline ? "Can't check" : !c.engines.length ? "Setting up" : !c.online ? "Offline" + (c.seen_at ? " · " + ago(c.seen_at, now) : "") : busy ? busy + " working" : "Ready to code"
-      return { id: c.id, name: c.name, status, online: !offline && c.online, detail: <Detail computer={c} busy={busy} can={Boolean(adds) && !offline}>{work(c.id)}</Detail> }
+      const online = !offline && c.online
+      return {
+        id: c.id, name: c.name, status, online,
+        detail: (part) => <>{(part || c.engines.length > 0) && <Does computer={c} state={part && !online ? status : undefined} />}{work(c.id)}</>,
+        ...(adds && !offline && { leave: (device) => <Leave computer={c} device={device} busy={busy} />, remove: () => run({ type: "computer.remove", computer: c.id }).then(Boolean) }),
+      }
     }),
     ...(adds && { add: (show: (id: string) => void) => <AddPc show={show} /> }),
   }
 }
 
-function Detail({ computer, busy, can, children }: { computer: Computer; busy: number; can: boolean; children: ReactNode }) {
+/** `state` says why it isn't coding now, where the page is about more than that. */
+function Does({ computer, state }: { computer: Computer; state?: string }) {
+  return (
+    <Group title="What it does">
+      <Row label={computer.engines.length ? "Coding with " + computer.engines.map((e) => engineNames[e] ?? e).join(" and ") : "Coding"} hint={state}>
+        {computer.engines.length > 0 && <span className="shrink-0 text-small text-muted-foreground tabular">{computer.parallel === 1 ? "1 task at a time" : "Up to " + computer.parallel + " tasks at once"}</span>}
+      </Row>
+    </Group>
+  )
+}
+
+/** Takes the computer away, or on a `device` that has Remy too, only its coding. */
+function Leave({ computer, device, busy }: { computer: Computer; device?: string; busy: number }) {
   const run = useRun()
   const [ask, setAsk] = useState(false)
   const [removing, setRemoving] = useState(false)
   const remove = async () => { setRemoving(true); if (!(await run({ type: "computer.remove", computer: computer.id }))) { setRemoving(false); setAsk(false) } }
-  const added = "Added " + new Date(computer.added_at).toLocaleDateString("en-US", { month: "long", day: "numeric" })
+  const since = new Date(computer.added_at).toLocaleDateString("en-US", { month: "long", day: "numeric" })
+  const words = device ? { label: "Codes since " + since, ask: `Stop coding on ${device}?`, open: "Stop coding…", yes: "Stop coding", doing: "Stopping…" } : { label: "Added " + since, ask: `Remove ${computer.name}?`, open: "Remove…", yes: "Remove", doing: "Removing…" }
   return (
-    <>
-      {computer.engines.length > 0 && <Group title="What it does"><Row label={"Coding with " + computer.engines.map((e) => engineNames[e] ?? e).join(" and ")}><span className="shrink-0 text-small text-muted-foreground tabular">{computer.parallel === 1 ? "1 task at a time" : "Up to " + computer.parallel + " tasks at once"}</span></Row></Group>}
-      {children}
-      {can && <Group title="This home">
-        <Row label={ask ? "Remove " + computer.name + "?" : added} hint={ask && busy ? (busy === 1 ? "The task it is working on stops." : `The ${busy} tasks it is working on stop.`) : undefined}>
-          {ask ? (
-            <div className="flex gap-1.5">
-              <Button size="xs" variant="ghost" disabled={removing} className="rounded-full px-2.5" onClick={() => setAsk(false)}>Cancel</Button>
-              <Button size="xs" variant="destructive" disabled={removing} className="rounded-full px-3 active:scale-[0.97]" onClick={remove}>{removing ? "Removing…" : "Remove"}</Button>
-            </div>
-          ) : <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={() => setAsk(true)}>Remove…</Button>}
-        </Row>
-      </Group>}
-    </>
+    <Row label={ask ? words.ask : words.label} hint={ask && busy ? (busy === 1 ? "The task it is working on stops." : `The ${busy} tasks it is working on stop.`) : undefined}>
+      {ask ? (
+        <div className="flex gap-1.5">
+          <Button size="xs" variant="ghost" disabled={removing} className="rounded-full px-2.5" onClick={() => setAsk(false)}>Cancel</Button>
+          <Button size="xs" variant="destructive" disabled={removing} className="rounded-full px-3 active:scale-[0.97]" onClick={remove}>{removing ? words.doing : words.yes}</Button>
+        </div>
+      ) : <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={() => setAsk(true)}>{words.open}</Button>}
+    </Row>
   )
 }
 

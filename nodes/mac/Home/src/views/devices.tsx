@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react"
 import { AnimatePresence, motion } from "motion/react"
-import { Minus, Pause, Play, Plus, SkipBack, SkipForward, Square, Volume1, Volume2, VolumeX } from "lucide-react"
+import { ChevronLeft, ChevronRight, Minus, Pause, Play, Plus, SkipBack, SkipForward, Square, Volume1, Volume2, VolumeX } from "lucide-react"
 import { Slider } from "radix-ui"
 import { QRCodeSVG } from "qrcode.react"
 import { Button } from "@/components/ui/button"
@@ -31,9 +31,22 @@ const linkErrors: Record<DeviceLinkError, string> = {
 }
 
 /** One entry in the list: the TV is the Mac's paired TV from settings, a computer that only does work brings its own detail, and the rest are installs. */
-type Entry = { id: string; kind: DeviceKind; name: string; status: string; dim: boolean; stuck: boolean; runs: Run[]; s?: Seen; detail?: ReactNode }
-/** Computers that aren't devices of his, and how one is added. `show` opens the one that was added. */
-export interface Computers { list: { id: string; name: string; status: string; online: boolean; detail: ReactNode }[]; add?: (show: (id: string) => void) => ReactNode }
+type Entry = { id: string; kind: DeviceKind; name: string; status: string; dim: boolean; stuck: boolean; runs: Run[]; s?: Seen; codes?: Coder }
+/** A computer that does coding work. `part`: it is shown as part of a device that has Remy too. */
+export interface Coder { id: string; name: string; status: string; online: boolean; detail: (part: boolean) => ReactNode; leave?: (device?: string) => ReactNode; remove?: () => Promise<boolean> }
+/** The computers that code, and how one is added. `show` opens the one that was added. */
+export interface Computers { list: Coder[]; add?: (show: (id: string) => void) => ReactNode }
+
+/** Which device each coding computer is, by what Windows calls both. A PC whose app was set up again is listed twice for a while, so the one in use counts. */
+function pairs(devices: Seen[], coders: Coder[]): Map<string, Coder> {
+  const found = new Map<string, Coder>()
+  for (const coder of [...coders].reverse().sort((a, b) => Number(b.online) - Number(a.online))) {
+    const [same] = devices.filter(({ d }) => d.kind === "windows" && d.computer?.toLowerCase() === coder.name.toLowerCase() && !found.has(d.id))
+      .sort((a, b) => Number(b.online) - Number(a.online) || (b.d.linked_at ?? 0) - (a.d.linked_at ?? 0))
+    if (same) found.set(same.d.id, coder)
+  }
+  return found
+}
 
 function useControl(id: string) {
   const client = useClient()
@@ -181,21 +194,25 @@ function Recent({ e }: { e: Entry }) {
   )
 }
 
-/** Removing asks once, in place. */
-function Remove({ s }: { s: Seen }) {
+/** Removing asks once, in place. A PC that codes as well stops that first, so nothing of it stays behind. */
+function Remove({ s, codes }: { s: Seen; codes?: Coder }) {
   const client = useClient()
   const [ask, setAsk] = useState(false)
+  const [removing, setRemoving] = useState(false)
+  const remove = async () => {
+    setRemoving(true)
+    if (!codes?.remove || (await codes.remove())) client.send({ type: "device.remove", device: s.d.id }, "devices")
+    setRemoving(false)
+  }
   return (
-    <Group title="This home">
-      <Row label={ask ? "Remove " + s.d.name + "?" : s.d.linked_at ? "Added " + new Date(s.d.linked_at).toLocaleDateString("en-US", { month: "long", day: "numeric" }) : "Added"}>
-        {ask ? (
-          <div className="flex gap-1.5">
-            <Button size="xs" variant="ghost" className="rounded-full px-2.5" onClick={() => setAsk(false)}>Cancel</Button>
-            <Button size="xs" variant="destructive" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "device.remove", device: s.d.id }, "devices")}>Remove</Button>
-          </div>
-        ) : <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={() => setAsk(true)}>Remove…</Button>}
-      </Row>
-    </Group>
+    <Row label={ask ? "Remove " + s.d.name + "?" : s.d.linked_at ? "Added " + new Date(s.d.linked_at).toLocaleDateString("en-US", { month: "long", day: "numeric" }) : "Added"} hint={ask && codes ? "It stops coding too." : undefined}>
+      {ask ? (
+        <div className="flex gap-1.5">
+          <Button size="xs" variant="ghost" disabled={removing} className="rounded-full px-2.5" onClick={() => setAsk(false)}>Cancel</Button>
+          <Button size="xs" variant="destructive" disabled={removing} className="rounded-full px-3 active:scale-[0.97]" onClick={() => void remove()}>Remove</Button>
+        </div>
+      ) : <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={() => setAsk(true)}>Remove…</Button>}
+    </Row>
   )
 }
 
@@ -226,6 +243,8 @@ function Detail({ e, more }: { e: Entry; more?: ReactNode }) {
   const state = deviceStates[e.id]
   const tv = e.kind === "tv" && !e.s ? settings?.tv : undefined
   const unset = Boolean(tv && !tv.tv)
+  const leave = e.codes?.leave?.(e.s?.d.name)
+  const removable = e.s && !e.s.d.this && e.s.known ? e.s : undefined
   const width = e.kind === "ios" ? 78 : e.kind === "tv" ? 236 : 208
   return (
     <div className="space-y-0">
@@ -237,20 +256,51 @@ function Detail({ e, more }: { e: Entry; more?: ReactNode }) {
           {tv && <TvActions tv={tv} />}
         </div>
       </header>
-      {e.detail ?? <>
+      {!(e.codes && !e.s) && <>
         <InlineError message={errors.devices} onDismiss={() => client.clearError("devices")} />
         <Playing e={e} />
         {e.runs.length > 0 && <Group title="Working on">{e.runs.map((r) => <RunLine key={r.id} run={r} />)}</Group>}
         {more}
-        <Recent e={e} />
-        {e.s && !e.s.d.this && e.s.known && <Remove s={e.s} />}
       </>}
+      {e.codes?.detail(Boolean(e.s))}
+      {(e.s || !e.codes) && <Recent e={e} />}
+      {(leave || removable) && <Group title="This home">{leave}{removable && <Remove key={e.id} s={removable} codes={e.codes} />}</Group>}
     </div>
   )
 }
 
-/** A code to add a device: the iPhone scans it, a PC or another Mac types it. It renews itself before it runs out. */
-function AddPanel({ onDone, children }: { onDone: () => void; children?: ReactNode }) {
+/** Adding a device. Each way has its own code, so where there are two ways he says first which one it is. */
+function AddPanel({ onDone, pc }: { onDone: () => void; pc?: ReactNode }) {
+  const [picked, setPicked] = useState<"remy" | "pc">()
+  const way = pc ? picked : "remy"
+  return (
+    <div className="pt-3">
+      <div className="mb-5 flex items-center gap-1.5">
+        {pc && way && <Button autoFocus size="icon-sm" variant="ghost" aria-label="Choose again" className="-ml-2 rounded-full text-muted-foreground" onClick={() => setPicked(undefined)}><ChevronLeft /></Button>}
+        <h2 className="flex-1 text-[22px] font-semibold tracking-[-0.015em]">Add a device</h2>
+        <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={onDone}>Done</Button>
+      </div>
+      {!way ? (
+        <Group title="What are you adding?">
+          <Way title="A phone, Mac or PC with Remy" text="Open the Remy app on it and use a short code." onPick={() => setPicked("remy")} />
+          <Way title="A PC that only codes" text="It works on your coding tasks. It can be a PC that has Remy, too." onPick={() => setPicked("pc")} />
+        </Group>
+      ) : way === "pc" ? pc : <LinkCode />}
+    </div>
+  )
+}
+
+function Way({ title, text, onPick }: { title: string; text: string; onPick: () => void }) {
+  return (
+    <button onClick={onPick} className="flex w-full items-center gap-3 px-3.5 py-3 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted first:rounded-t-[16px] last:rounded-b-[16px]">
+      <span className="min-w-0 flex-1"><span className="block text-[13px] font-medium">{title}</span><span className="block text-small text-muted-foreground">{text}</span></span>
+      <ChevronRight className="size-3.5 shrink-0 text-faint" />
+    </button>
+  )
+}
+
+/** A code for a device with Remy: the iPhone scans it, a PC or another Mac types it. It renews itself before it runs out. */
+function LinkCode() {
   const client = useClient()
   const { deviceCode, errors } = useRemyState()
   useEffect(() => { client.linkDevice() }, [client])
@@ -260,25 +310,20 @@ function AddPanel({ onDone, children }: { onDone: () => void; children?: ReactNo
     return () => clearTimeout(renew)
   }, [deviceCode, client])
   return (
-    <div className="pt-3">
-      <h2 className="mb-5 text-[22px] font-semibold tracking-[-0.015em]">Add a device</h2>
-      <Group title="Code">
-        <div className="flex flex-col items-start gap-4 px-3.5 py-3 @[400px]/detail:flex-row">
-          {deviceCode && "code" in deviceCode ? (
-            <>
-              <div className="shrink-0 rounded-lg bg-white p-1.5"><QRCodeSVG value={deviceCode.url} size={112} level="M" aria-label="Code for your iPhone" /></div>
-              <div className="min-w-0 flex-1">
-                <p className="text-[12.5px] leading-[17px] text-muted-foreground">On an iPhone, point the camera at the code. On a PC or another Mac, open Remy and type this where it asks for a code.</p>
-                <p className="mt-2 font-mono text-[20px] font-semibold tracking-[0.12em] select-all">{deviceCode.code.slice(0, 3)}-{deviceCode.code.slice(3)}</p>
-                <p className="text-[11px] text-muted-foreground">Good for 10 minutes.</p>
-              </div>
-            </>
-          ) : <div className="flex-1 py-1 text-[12.5px] text-muted-foreground" role="status">{deviceCode && "error" in deviceCode ? linkErrors[deviceCode.error] : errors["device-link"] ?? <Skeleton className="h-4 w-40" />}</div>}
-          <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={onDone}>Done</Button>
-        </div>
-      </Group>
-      {children}
-    </div>
+    <Group title="Code">
+      <div className="flex flex-col items-start gap-4 px-3.5 py-3 @[400px]/detail:flex-row">
+        {deviceCode && "code" in deviceCode ? (
+          <>
+            <div className="shrink-0 rounded-lg bg-white p-1.5"><QRCodeSVG value={deviceCode.url} size={112} level="M" aria-label="Code for your iPhone" /></div>
+            <div className="min-w-0 flex-1">
+              <p className="text-[12.5px] leading-[17px] text-muted-foreground">On an iPhone, point the camera at the code. On a PC or another Mac, open Remy and type this where it asks for a code.</p>
+              <p className="mt-2 font-mono text-[20px] font-semibold tracking-[0.12em] select-all">{deviceCode.code.slice(0, 3)}-{deviceCode.code.slice(3)}</p>
+              <p className="text-[11px] text-muted-foreground">Good for 10 minutes.</p>
+            </div>
+          </>
+        ) : <div className="flex-1 py-1 text-[12.5px] text-muted-foreground" role="status">{deviceCode && "error" in deviceCode ? linkErrors[deviceCode.error] : errors["device-link"] ?? <Skeleton className="h-4 w-40" />}</div>}
+      </div>
+    </Group>
   )
 }
 
@@ -295,14 +340,18 @@ export function DevicesView({ more, computers }: { more?: (device: Device) => Re
   const [chosen, setChosen] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const offline = connection === "offline"
-  const entries: Entry[] = [
-    ...(seen ?? []).map((s) => ({ id: s.d.id, kind: kindOf(s.d), name: s.d.this ? "This Mac" : s.d.name, status: s.status, dim: !s.online, stuck: s.stuck, runs: s.runs, s })),
-    ...(computers?.list ?? []).map((c): Entry => ({ id: c.id, kind: "windows", name: c.name, status: c.status, dim: !c.online, stuck: false, runs: [], detail: c.detail })),
-    ...(settings?.tv ? [tvEntry(settings.tv, deviceStates.tv, offline)] : []),
+  const coders = computers?.list ?? []
+  const both = pairs(seen ?? [], coders)
+  const all: Entry[] = [
+    ...(seen ?? []).map((s): Entry => {
+      const codes = both.get(s.d.id)
+      return { id: s.d.id, kind: kindOf(s.d), name: s.d.this ? "This Mac" : s.d.name, status: codes?.online && !s.runs.length ? codes.status : s.status, dim: !s.online && !codes?.online, stuck: s.stuck, runs: s.runs, s, codes }
+    }),
+    ...coders.filter((c) => ![...both.values()].includes(c)).map((c): Entry => ({ id: c.id, kind: "windows", name: c.name, status: c.status, dim: !c.online, stuck: false, runs: [], codes: c })),
   ]
-  const current = entries.find((e) => e.id === chosen) ?? entries[0]
-  const all = [...(seen ?? []), ...(computers?.list ?? [])]
-  const online = all.filter((s) => s.online).length
+  const entries = settings?.tv ? [...all, tvEntry(settings.tv, deviceStates.tv, offline)] : all
+  const current = entries.find((e) => e.id === chosen || e.codes?.id === chosen) ?? entries[0]
+  const online = all.filter((e) => !e.dim).length
   const canAdd = features.includes("devices.link") && connection === "online"
   const listError = errors["load-devices"]
   useEffect(() => { if (!canAdd) setAdding(false) }, [canAdd])
@@ -327,7 +376,7 @@ export function DevicesView({ more, computers }: { more?: (device: Device) => Re
           {!seen && !current && !adding ? <div className="space-y-3 pt-3"><Skeleton className="h-[140px] w-[260px] max-w-full rounded-[12px]" /><Skeleton className="h-24 rounded-[14px]" /></div> : (
             <AnimatePresence mode="popLayout" initial={false}>
               <motion.div key={adding ? "add" : current?.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.1 } }} transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }} style={{ willChange: "transform" } as CSSProperties}>
-                {adding ? <AddPanel onDone={() => setAdding(false)}>{computers?.add?.(show)}</AddPanel> : current && <Detail e={current} more={current.s && more?.(current.s.d)} />}
+                {adding ? <AddPanel onDone={() => setAdding(false)} pc={computers?.add?.(show)} /> : current && <Detail e={current} more={current.s && more?.(current.s.d)} />}
               </motion.div>
             </AnimatePresence>
           )}

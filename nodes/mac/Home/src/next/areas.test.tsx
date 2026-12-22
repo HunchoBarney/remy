@@ -56,6 +56,10 @@ it("adds a PC that only codes: a code that renews itself, then the PC, then it i
   const codes = vi.spyOn(source, "invite")
   codes.mockRejectedValueOnce(new Error("Too many codes for now. Try again in an hour."))
   await press("Add a device")
+  expect(part("What are you adding?")).toMatch(/A phone, Mac or PC with Remy.+A PC that only codes/)
+  expect(codes, "no code before he says which").not.toHaveBeenCalled()
+  await press("A PC that only codes")
+  expect(part("Code"), "one code at a time").toBeUndefined()
   expect(part("A PC that only codes")).toContain("Too many codes for now. Try again in an hour.")
   await press("Try again")
   await pass(1180)
@@ -77,6 +81,38 @@ it("adds a PC that only codes: a code that renews itself, then the PC, then it i
   await press("Remove")
   await pass(1000)
   expect(el.querySelector("nav")?.textContent).not.toContain("KARANVIR-PC")
+})
+
+it("shows a PC that has Remy and codes as one device, and stops its coding before it takes it away", async () => {
+  vi.useFakeTimers()
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const pc = { id: "pc", kind: "windows" as const, name: "Karanvir's PC", linked_at: 1 }
+  const { el, client, part } = await open(Devices, { type: "features", types: ["devices.link"] }, { type: "devices", devices: [
+    { id: "mac", kind: "mac", name: "Mac", online: true, this: true },
+    { ...pc, id: "old", computer: "studio-pc", online: false },
+    { ...pc, computer: "studio-pc", online: true },
+    { ...pc, id: "other", computer: "DEN-PC", online: true },
+  ] })
+  const rows = () => [...el.querySelectorAll("nav button")].map((b) => b.textContent)
+  const press = (name: string) => act(async () => { [...el.querySelectorAll("button")].find((b) => b.textContent!.trim().startsWith(name))!.click() })
+  expect(rows()).toEqual(["This MacOnline", "Karanvir's PCAsleep", "Karanvir's PCReady to code", "Karanvir's PCOnline"])
+  expect(el.querySelector("aside p")?.textContent).toBe("3 of 4 online")
+  await act(async () => { el.querySelectorAll<HTMLElement>("nav button")[2].click() })
+  await pass(500)
+  expect(part("What it does")).toContain("Coding with Codex")
+  expect(part("This home")).toMatch(/Codes since .+Stop coding…Added .+Remove…/)
+  const sent = vi.spyOn(client, "send")
+  const left = vi.spyOn(source, "run")
+  left.mockRejectedValueOnce(new Error("Remy is offline."))
+  await press("Remove…")
+  expect(part("This home")).toContain("It stops coding too.")
+  await press("Remove")
+  await pass(1000)
+  expect(sent, "it stays while its coding couldn't be stopped").not.toHaveBeenCalledWith(expect.objectContaining({ type: "device.remove" }), "devices")
+  await press("Remove")
+  await pass(1000)
+  expect(left).toHaveBeenLastCalledWith({ type: "computer.remove", computer: "rnr_studio" })
+  expect(sent).toHaveBeenCalledWith({ type: "device.remove", device: "pc" }, "devices")
 })
 
 it("shows nothing of it to a brain that can't add computers", async () => {
