@@ -100,7 +100,7 @@ No supported provider evidence for those proofs is wired here. Before enabling, 
 
 ## Home window
 
-Shared threads, runs, issues and agents (`core.v1`, src/core/) are off until `CORE` is `on`, and then only for clients that ask for them. [docs/core-protocol.md](../docs/core-protocol.md) has the messages.
+Shared threads, runs, issues and agents (`core.v1`, src/core/) are off until `CORE` is `owner`, for the owner's home alone, or `on`, for every home, and then only for clients that ask for them. [docs/core-protocol.md](../docs/core-protocol.md) has the messages.
 
 The Mac's Home window shares the node's socket. Besides `request` (which now takes `via: "voice" | "typed"`), it sends these, and every answer carries the request's `id`:
 

@@ -4,7 +4,7 @@ One record of everything Remy, the bots and coding work do, kept in the home's D
 
 ## Negotiation
 
-A client adds `core.v1` to `capabilities` in its `hello`. The brain answers with `core.v1` in `features.types` when its `CORE` variable is `on`. A client uses these messages only after it sees that. Remy 0.2.0 doesn't ask, so it gets no `core.*` frame and everything it already uses works as before. The home makes the core's tables the first time a client uses it.
+A client adds `core.v1` to `capabilities` in its `hello`. The brain answers with `core.v1` in `features.types` when its `CORE` variable is `on`, or `owner` in the owner's home. A client uses these messages only after it sees that. Remy 0.2.0 doesn't ask, so it gets no `core.*` frame and everything it already uses works as before. The home makes the core's tables the first time a client uses it.
 
 A socket that must prove a device key to approve (`DEVICE_KEYS`) must prove it here too, and gets `error {error: "device_key_required"}` otherwise.
 

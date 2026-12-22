@@ -160,7 +160,7 @@ interface Env extends KeysEnv, BrainEnv, PushEnv, PromptCacheEnv, PhoneEnv, GitH
   RUN_LIMITS?: string;
   /** "on" offers Home the Mail view (src/mail-desk.ts); unset, nothing about it shows or answers. */
   MAIL_VIEW?: string;
-  /** "on" serves the shared threads, runs, issues and agents (src/core/, docs/core-protocol.md) to clients that ask for `core.v1`; unset is off. */
+  /** "on" serves the shared threads, runs, issues and agents (src/core/, docs/core-protocol.md) to clients that ask for `core.v1`, "owner" in the owner's home alone; unset is off. */
   CORE?: string;
   /** "on" lets the alarm start timed daily bots while Home is closed; otherwise a daily bot starts only on a visit to Bots. */
   BOT_SCHEDULES?: string;
@@ -3537,8 +3537,8 @@ export class Home extends DurableObject<Env> {
           remyViews: device.kind === "mac" && capabilities.includes(REMY_VIEWS_CAPABILITY),
           bots: device.kind === "mac" && capabilities.includes("bots.v1"),
           partials: capabilities.includes(PARTIALS),
-          core: this.env.CORE === "on" && Boolean(before.home && before.node) && capabilities.includes(CORE),
-          runner: this.env.CORE === "on" && before.home && before.node && (device.kind === "mac" || device.kind === "windows") && capabilities.includes(RUNNER) ? `dev_${before.node.slice(0, 16)}` : undefined,
+          core: this.coreOn && Boolean(before.home && before.node) && capabilities.includes(CORE),
+          runner: this.coreOn && before.home && before.node && (device.kind === "mac" || device.kind === "windows") && capabilities.includes(RUNNER) ? `dev_${before.node.slice(0, 16)}` : undefined,
           github: device.kind === "mac" && capabilities.includes("github.v1"),
           mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
           scanProgress: device.kind === "mac" && capabilities.includes(SCAN_PROGRESS_CAPABILITY),
@@ -3933,7 +3933,7 @@ export class Home extends DurableObject<Env> {
       case "runner.live":
       case "runner.part": {
         const { runner, kind } = attached(ws);
-        if (!runner || this.wiped || this.env.CORE !== "on" || !this.mayApprove(ws) || !(await this.allow("runner")) || ws.readyState >= 2) break;
+        if (!runner || this.wiped || !this.coreOn || !this.mayApprove(ws) || !(await this.allow("runner")) || ws.readyState >= 2) break;
         this.core().runners.handle(runner, kind === "windows" ? "pc" : "mac", message);
         break;
       }
@@ -4026,9 +4026,15 @@ export class Home extends DurableObject<Env> {
     }, undefined, agentBody(this.agentHome()));
   }
 
+  /** `CORE` is `on` for every home, or `owner` for the owner's alone. */
+  private get coreOn(): boolean {
+    const { CORE: on, HOME } = this.env;
+    return on === "on" || (on === "owner" && this.ctx.id.equals(HOME.idFromName(OWNER)));
+  }
+
   /** Whether this home has ever used the core. Asking must not make its tables. */
   private hasCore(): boolean {
-    return this.env.CORE === "on" && !this.wiped
+    return this.coreOn && !this.wiped
       && (this.shared !== undefined || this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'core_objects'").toArray().length > 0);
   }
 
@@ -4183,7 +4189,7 @@ export class Home extends DurableObject<Env> {
   private async coreMessage(ws: WebSocket, message: CoreInbound): Promise<void> {
     const { core, node } = attached(ws);
     const refuse = (error: string) => ws.send(JSON.stringify({ type: "error", id: message.id, error, code: "refused" }));
-    if (!core || !node || this.wiped || this.env.CORE !== "on") return refuse("Update Remy to use this.");
+    if (!core || !node || this.wiped || !this.coreOn) return refuse("Update Remy to use this.");
     if (!this.mayApprove(ws)) {
       console.warn(JSON.stringify({ event: "yes_refused", reason: "unkeyed", type: message.type }));
       return refuse("device_key_required");
@@ -5810,7 +5816,7 @@ export class Home extends DurableObject<Env> {
   /** Runs an approved action the home does itself rather than an app; undefined for an app's own action. */
   private local(action: AppAction, context: Local = {}): Promise<{ ok: boolean; text: string; unsure?: boolean }> | undefined {
     if (action.tool === REMY_BULK) return this.bulk(action, context);
-    if (action.tool === REMY_CORE) return Promise.resolve(this.env.CORE === "on" ? actOnCore(this.core(), this.remy(), action.arguments as unknown as CoreCommand) : { ok: false, text: "That isn't available." });
+    if (action.tool === REMY_CORE) return Promise.resolve(this.coreOn ? actOnCore(this.core(), this.remy(), action.arguments as unknown as CoreCommand) : { ok: false, text: "That isn't available." });
     if (action.tool === REMY_BULK_UNDO) return this.unbulk(action, context);
     if (action.tool === REMY_UNDO) return this.undoReceipt(String(action.arguments.receipt ?? ""), context);
     if (action.tool === REMY_UNSUBSCRIBE) return this.unsubscribe(action, context);
@@ -6744,7 +6750,7 @@ export class Home extends DurableObject<Env> {
     this.endDeviceControl(ws);
     for (const run of this.runs.values()) if (run.outlives && run.node === node) this.countAlone(run);
     this.droppedSockets.add(ws);
-    if (runner && !this.wiped && this.env.CORE === "on" && !this.runnerSocket(runner)) this.core().runners.gone(runner);
+    if (runner && !this.wiped && this.coreOn && !this.runnerSocket(runner)) this.core().runners.gone(runner);
   }
 
   /** Whether what this connection asked for goes on once it closes: an iPhone's, and an app-only Mac's or PC's. A device Remy controls loses its runs instead, since their steps need the connection that asked. */
@@ -7465,7 +7471,7 @@ export class Home extends DurableObject<Env> {
 
   /** Whether this window works with threads, issues and bots. */
   private usesCore(ws: WebSocket): boolean {
-    return attached(ws).core === true && this.env.CORE === "on" && this.mayApprove(ws);
+    return attached(ws).core === true && this.coreOn && this.mayApprove(ws);
   }
 
   /** Stops the work in every thread and says so; "" when there was none. */
