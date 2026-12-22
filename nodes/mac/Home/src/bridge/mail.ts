@@ -1203,8 +1203,11 @@ export class MailDesk {
       while (next && !this.sends.has(compose.key)) {
         entry.next = undefined
         try {
-          const answer: Answer<"mail.draft"> = await this.ask({ type: "mail.draft.save", compose: { ...next, ...(draft && { draft }) } }, "mail.draft")
-          draft = answer.draft || draft
+          // Gmail keeps a draft's files when it's saved without any, so once he has removed them all it's saved as a new one.
+          const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.draftFiles.get(draft)?.length ? draft : undefined
+          const answer: Answer<"mail.draft"> = await this.ask({ type: "mail.draft.save", compose: { ...next, draft: old ? undefined : draft } }, "mail.draft")
+          draft = answer.draft || (old ? undefined : draft)
+          if (old) void this.discardDraft(next.account, old)
           if (draft) this.draftFiles.set(draft, next.files ?? [])
           this.composer(compose.key, { draft, saved: "saved" })
         } catch (error) {
