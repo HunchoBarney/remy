@@ -13,7 +13,7 @@ import { RequestCard } from "../request"
 import { addDevice, threadPlace, useAreaPlace, type Route } from "../route"
 import { Repositories } from "./repos"
 import { useMessageTarget, useProject } from "./side"
-import { Agents, Results, Usage, type Inspect } from "./agents"
+import { Agents, family, Results, Usage, type Inspect } from "./agents"
 import { useHere } from "./here"
 import { canTellSeveral, TellSeveral, ToldSeveral, useSeveral } from "./several"
 
@@ -87,6 +87,7 @@ function Outcomes({ threads, inspect, route }: { threads: Thread[]; inspect: Ins
   const now = useMinute()
   const [changes, setChanges] = useState(false)
   const [limit, setLimit] = useState(5)
+  const { team } = family(threads)
   const shown = threads.filter((t) => changes ? t.diff || t.added !== undefined || t.pull : !live(t.state)).sort((a, b) => b.at - a.at)
   return (
     <Panel title={changes ? "Latest changes" : "Outcomes"} action={<Button size="xs" variant="ghost" onClick={() => { setChanges(!changes); setLimit(5) }}>{changes ? "Outcomes" : "Changes"} <ArrowRight /></Button>}>
@@ -104,6 +105,7 @@ function Outcomes({ threads, inspect, route }: { threads: Thread[]; inspect: Ins
           </button>
           <Usage threads={[t]} />
           <Results thread={t} inspect={inspect} />
+          {team(t).length > 0 && <span className="w-full pl-[31px]"><Usage threads={[t, ...team(t)]} of="shown" name="With helpers" /></span>}
         </div>
       ))}</Sheet> : <p className="px-1 text-body text-muted-foreground">{changes ? "No changes yet" : "Nothing finished yet"}</p>}
       {shown.length > limit && <Button className="mt-1" size="xs" variant="ghost" onClick={() => setLimit(limit + 10)}>Show more</Button>}
@@ -155,7 +157,7 @@ export function CodeOverview({ route, native }: { route: Route; native: boolean 
             <Panel title={active ? "Agents" : "New task"} action={threads.length > 0 && <div className="flex flex-wrap items-center gap-2">
               {waiting.length > 0 && <Button size="xs" variant="pill" className="@min-[916px]:hidden" onClick={() => decisions.current?.scrollIntoView({ block: "start" })}>{waiting.length} to answer</Button>}
               {!several.on && canTellSeveral(work, threads) && <Button size="xs" variant="pill" onClick={() => { several.start(); route.go({ area: "code" }) }}><MessagesSquare />Message several</Button>}
-              <Usage threads={threads} />
+              <Usage threads={threads} of="shown" />
             </div>}>
               {active && <Agents threads={threads} all={!project && work.projects.length > 1} controls={{ inspect, route, message: (t) => route.go({ area: "code", page: "message", id: t.id }), picking: several.on ? several : undefined }} />}
               {told && <div className="mt-3"><ToldSeveral told={told} route={route} close={several.close} /></div>}

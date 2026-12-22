@@ -59,6 +59,9 @@ export class RunnerStandIn {
     } else this.link?.({ type: "runner.accept", command: command.command, ...(this.seen.get(command.command) ? { error: this.seen.get(command.command) } : {}) });
   }
 
+  /** Loses what it kept of the commands it took. */
+  forget() { this.seen.clear(); }
+
   private acked(run: string, seq: number) {
     const held = this.runs.get(run);
     if (held) held.unacked = held.unacked.filter((kept) => kept.seq > seq);

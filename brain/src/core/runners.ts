@@ -36,7 +36,7 @@ const reports = z.discriminatedUnion("type", [
     }),
   }),
   z.object({ type: z.literal("workspace"), id: line, repo: line.optional(), branch: line.optional(), base: line.optional() }),
-  z.object({ type: z.literal("usage"), usage: z.object({ input: count, output: count, cached: count.optional(), cents: count.optional() }) }),
+  z.object({ type: z.literal("usage"), usage: z.object({ input: count, output: count, cached: count.optional(), cents: count.optional(), session: name.optional() }) }),
 ]) satisfies z.ZodType<RunnerReport>;
 
 const inbound = z.discriminatedUnion("type", [
@@ -145,6 +145,7 @@ export class Runners {
           if (!store.ordersFor(run.id).some((command) => command.op === "stop")) work.moveRun(run.id, run.stopping ? "stopped" : "failed", { reason: run.stopping ? undefined : `${name} no longer has this work.` });
         }
       }
+      work.forgotten(runner, held, `${name} no longer has this work.`);
       for (const [id, active] of held) {
         const run = store.get("run", id);
         const wanted = run && run.runner === runner && isActive(run) && !run.stopping;

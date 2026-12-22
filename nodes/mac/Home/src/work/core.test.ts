@@ -24,6 +24,7 @@ interface Store {
   need<K extends keyof CoreObjects>(kind: K, id: string): CoreObjects[K]
   all<K extends keyof CoreObjects>(kind: K, filter?: object): CoreObjects[K][]
   add<K extends keyof CoreObjects>(kind: K, object: object): CoreObjects[K]
+  set<K extends keyof CoreObjects>(kind: K, object: CoreObjects[K], set: Partial<CoreObjects[K]>): CoreObjects[K]
   remove(kind: keyof CoreObjects, id: string): void
   append(log: string, body: object, run?: string): void
   body(issue: string): string
@@ -717,6 +718,84 @@ it("finds and loads conversations older than the first ones", async () => {
   await h.source.older()!()
   expect(h.read().threads).toHaveLength(270)
   expect(h.source.older()).toBeUndefined()
+})
+
+it("counts a project task's tokens only once every run of it is here", async () => {
+  const h = await open()
+  const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id
+  const task = (text: string) => h.elsewhere({ op: "thread.create", text, project }).made!
+  const report = (thread: string, tokens: number, session?: string) => h.core.change((work) => {
+    const run = h.core.store.all("run", { thread }).at(0)!
+    if (run.state === "queued") work.moveRun(run.id, "running")
+    h.core.store.set("run", h.core.store.need("run", run.id), { usage: { input: tokens, output: 0, session } })
+    if (run.state === "queued") work.moveRun(run.id, "done")
+  })
+  const old = task("Plan the launch")
+  report(old, 100, "talk")
+  h.elsewhere({ op: "thread.send", thread: old, text: "Go on" })
+  report(old, 250, "talk")
+  for (let n = 0; n < 230; n++) h.elsewhere({ op: "thread.send", thread: old, text: "More" }) && report(old, 1)
+  const recent = task("Read the notes")
+  report(recent, 40)
+  await settle()
+
+  await h.connect()
+  const spent = (id: string) => h.read().threads.find((t) => t.id === id)?.spent
+  await vi.waitFor(() => expect(spent(old)).toEqual({ tokens: 480, runs: 232, reported: 232 }))
+  expect(spent(recent)).toEqual({ tokens: 40, runs: 1, reported: 1 })
+  const lists = h.mac.sent.filter((m) => m.type === "core.get" && m.query.op === "list" && m.query.kind === "run")
+  expect(lists.map((m) => m.type === "core.get" && "thread" in m.query && m.query.thread)).toEqual([false, old, old])
+
+  // What it used while this Mac was away is added when it is back.
+  h.drop()
+  h.elsewhere({ op: "thread.send", thread: recent, text: "Again" })
+  report(recent, 60)
+  await h.connect()
+  await vi.waitFor(() => expect(spent(recent)).toEqual({ tokens: 100, runs: 2, reported: 2 }))
+})
+
+it("counts nothing yet while a task's older runs are still missing, and goes on once connected again", async () => {
+  const h = await open()
+  const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id
+  const old = h.elsewhere({ op: "thread.create", text: "Plan the launch", project }).made!
+  const done = () => h.core.change((work) => { const run = h.core.store.all("run", { thread: old }).at(0)!; work.moveRun(run.id, "running"); h.core.store.set("run", h.core.store.need("run", run.id), { usage: { input: 1, output: 0 } }); work.moveRun(run.id, "done") })
+  done()
+  for (let n = 0; n < 210; n++) { h.elsewhere({ op: "thread.send", thread: old, text: "More" }); done() }
+  await settle()
+  h.before((message) => { if (message.type === "core.get" && message.query.op === "list" && message.query.thread === old) h.mac.deaf = true })
+  await h.connect()
+  expect(h.read().threads[0].spent).toBeUndefined()
+  h.drop()
+  h.before(() => {})
+  await h.connect()
+  await vi.waitFor(() => expect(h.read().threads[0].spent).toEqual({ tokens: 211, runs: 211, reported: 211 }))
+})
+
+it("counts a task that search brings in, and an imported one whatever time its own app gave it", async () => {
+  const h = await open()
+  const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id
+  const run = (thread: string, tokens: number) => h.core.change((work) => {
+    const { id } = h.core.store.all("run", { thread }).at(0)!
+    work.moveRun(id, "running")
+    h.core.store.set("run", h.core.store.need("run", id), { usage: { input: tokens, output: 0 } })
+    work.moveRun(id, "done")
+  })
+  const go = (thread: string, tokens: number) => { h.elsewhere({ op: "thread.send", thread, text: "Go on" }); run(thread, tokens) }
+  const found = h.elsewhere({ op: "thread.create", text: "Check the old checklist", project }).made!
+  run(found, 5)
+  const ahead = Date.now() + 600_000
+  const imported = h.elsewhere({ op: "thread.import", threads: [{ title: "From another app", source: { app: "other", id: "1" }, created_at: ahead, messages: [{ id: "m1", from: "me", text: "Hello", at: ahead }] }] }).imported_threads![0].thread
+  h.elsewhere({ op: "thread.update", thread: imported, set: { project, archived: null } })
+  go(imported, 10)
+  for (let n = 0; n < 201; n++) h.elsewhere({ op: "thread.create", text: "Chat " + n })
+  go(imported, 20)
+  await settle()
+  await h.connect()
+  const spent = (id: string) => h.read().threads.find((t) => t.id === id)?.spent
+  await vi.waitFor(() => expect(spent(imported)).toEqual({ tokens: 30, runs: 2, reported: 2 }))
+  expect(h.read().threads.map((t) => t.id)).not.toContain(found)
+  await h.source.find("old checklist")
+  await vi.waitFor(() => expect(spent(found)).toEqual({ tokens: 5, runs: 1, reported: 1 }))
 })
 
 it("shows a pull request and how much changed from what the run made", async () => {

@@ -167,8 +167,8 @@ export class Work {
     if (changed.runner) this.store.need("runner", changed.runner);
     if (changed.issue && changed.issue !== thread.issue) this.link(changed.issue, { kind: "thread", id: name });
     if (changed.archived && thread.active) throw new CoreError("refused", "Stop its work before archiving this thread.");
-    // It was for this project's work, and may arrive any time.
-    if ("project" in changed && changed.project !== thread.project && this.activeRuns(name).some((run) => this.store.ordersFor(run.id).some(isTell))) {
+    // It was for this project's work, and its computer may still say that it arrived.
+    if ("project" in changed && changed.project !== thread.project && this.store.all("instruction").some(({ targets }) => targets.some((target) => target.thread === name && (target.state === "waiting" || this.store.ordersFor(target.run).some(isTell))))) {
       throw new CoreError("refused", "A message you sent to several tasks is still on its way to this one. Move it once that has arrived.");
     }
     return this.store.set("thread", thread, changed);
@@ -427,6 +427,12 @@ export class Work {
       const run = target.state === "waiting" && this.store.get("run", target.run);
       if (run && lost(run)) this.mark(run.id, told.id, { state: "unconfirmed", reason });
     }
+  }
+
+  /** `runner` is back without some runs that are over. What they were asked about is no longer known there, so a no says nothing. */
+  forgotten(runner: string, held: ReadonlyMap<string, boolean>, reason: string): void {
+    const asked = new Set(this.store.orders(runner).flatMap(({ command }) => (isTell(command) && !held.has(command.run) ? [command.run] : [])));
+    if (asked.size) this.unconfirmed((run) => asked.has(run.id) && !isActive(run), reason);
   }
 
   /** Takes back what he told `run` with others and its device hasn't answered. The device may have it already, so it is asked once the run is over and can't take it any more. */
