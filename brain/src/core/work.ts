@@ -26,6 +26,8 @@ const REACH = ["ask_always", "instructions", "tools", "connections", "read_only"
 /** The first request for his yes before `run` starts. When the work changes, the next one gets a number. */
 export const startOf = (run: Run) => `${run.id}:start`;
 
+/** The most folders one project has. */
+export const MAX_FOLDERS = 50;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
 const firstLine = (text: string, length: number) => {
@@ -154,6 +156,13 @@ export class Work {
     return [`This work is for issue ${issue.id}:`, issue.source ? untrusted(issue.source.app, words) : words, issue.source?.url ?? "", issue.links.length ? `Linked: ${JSON.stringify(issue.links)}` : ""].filter(Boolean).join("\n");
   }
 
+  /** Where `project` is on `runner`: a folder it lists now, or else one it had, which it can say is gone. */
+  private folderOn(runner: string, project?: Project): string | undefined {
+    const here = project?.folders.filter((folder) => folder.runner === runner) ?? [];
+    const listed = this.store.need("runner", runner).folders ?? [];
+    return (here.find(({ folder }) => listed.some((one) => one.folder === folder)) ?? here[0])?.folder;
+  }
+
   /** Hands a queued run to its device. */
   dispatch(run: Run): void {
     const { store } = this;
@@ -164,7 +173,7 @@ export class Work {
     this.order(store.set("run", run, { sent: true, reason: undefined }), {
       op: "start", thread: thread.id, title: run.title, text: store.body(run.id), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
       model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access: run.access,
-      project: project && { id: project.id, name: project.name, repos: project.repos }, folder: project?.folders.find((folder) => folder.runner === run.runner)?.folder,
+      project: project && { id: project.id, name: project.name, repos: project.repos }, folder: this.folderOn(run.runner!, project),
       ...(thread.workspace?.runner === run.runner ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, ...(issue ? { context: this.brief(issue) } : {}), parent: run.parent,
     });
   }
@@ -572,13 +581,15 @@ export class Work {
     const at = repo && REPO.test(repo) ? repo : undefined;
     const place = { runner, folder, name, ...(at ? { repo: at } : {}) };
     const same = (one: string, other: string) => one.toLowerCase() === other.toLowerCase();
-    const found = projects.filter(({ repos, name: called }) => at ? repos.some(({ repo }) => same(repo, at)) : !repos.length && same(called, name)).sort((a, b) => Number(Boolean(a.archived)) - Number(Boolean(b.archived)))[0];
+    const found = projects.filter(({ repos }) => at && repos.some(({ repo }) => same(repo, at))).sort((a, b) => Number(Boolean(a.archived)) - Number(Boolean(b.archived)))[0];
+    if (found && found.folders.length >= MAX_FOLDERS) return;
     if (found) this.store.set("project", found, { folders: [...found.folders, place] });
     else this.createProject({ name: name.slice(0, 80), repos: at ? [{ repo: at }] : [], folders: [place] });
   }
 
-  /** A folder is in one project: putting it in another takes it out of the one before. */
+  /** He decides where these folders are from now on. A folder is in one project: putting it in another takes it out of the one before. */
   private moveFolders(to: string | undefined, folders: Project["folders"]): void {
+    for (const { runner, folder } of folders) this.store.firstSeen(runner, folder);
     for (const project of folders.length ? this.store.all("project") : []) {
       const left = project.folders.filter((known) => !folders.some(({ runner, folder }) => runner === known.runner && folder === known.folder));
       if (project.id !== to && left.length < project.folders.length) this.store.set("project", project, { folders: left });
@@ -597,6 +608,7 @@ export class Work {
     if (changed.prefix && changed.prefix !== project.prefix) changed.prefix = this.prefix(changed.prefix, true);
     else delete changed.prefix;
     this.moveFolders(name, changed.folders ?? []);
+    if (changed.folders) for (const { runner, folder } of project.folders) this.store.firstSeen(runner, folder);
     return this.store.set("project", project, changed);
   }
 

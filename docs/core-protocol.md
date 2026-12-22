@@ -93,7 +93,7 @@ What a runner must do:
 
 What the brain does:
 
-- Puts each folder in `runner.hello` into a project the first time that device lists it: the project with the same `repo`, else a new one with the folder's name. One he takes out of a project isn't put back. A folder is in one project at a time.
+- Puts each folder in `runner.hello` into a project the first time that device lists it: the project with the same `repo`, else a new one with the folder's name. One he takes out of a project isn't put back. A folder is in one project at a time, and a project has 50 at most. A `start` names a folder of the project that the device lists now.
 - Starts one run at a time in a thread and at most `parallel` on a device, oldest first. A run in `needs_you` gives up its place, so more than `parallel` can be going once he answers: the device decides which goes on first. A waiting run's `reason` says what for. Runs the device began count, but the device decides when those go: it may hold a helper back and say why in `reason`.
 - A paused agent's queued runs wait until he resumes it.
 - What he says in a thread goes to the run at work there, never to one still waiting.

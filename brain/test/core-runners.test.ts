@@ -446,6 +446,28 @@ test("a folder joins the project with its repository the first time the Mac list
   assert.deepEqual([it.object("project", made[1].id).folders, it.object("project", project).folders.length], [[], 1], "a folder is in one project");
 });
 
+test("a folder is known by its id, not its name, and work starts in one the Mac still has", () => {
+  const it = pair();
+  const taken = it.change({ op: "project.create", project: { name: "Taken out", folders: [{ runner: MAC, folder: "old", name: "old" }] } }).made!;
+  it.change({ op: "project.update", project: taken, set: { folders: [] } });
+  it.connect();
+  it.run();
+  const hello = (...folders: object[]) => { it.core.runners.handle(MAC, "mac", { type: "runner.hello", name: "Studio Mac", engines: [], parallel: 9, folders, runs: [] }); it.run(); };
+  const project = (folder: string) => it.core.store.all("project").find(({ folders }) => folders.some((one) => one.folder === folder));
+  const start = (project: string) => { it.change({ op: "thread.create", runner: MAC, project, text: "Go" }); it.run(); return it.mac.started.at(-1)!.folder; };
+  hello({ folder: "old", name: "old" }, { folder: "a", name: "api" }, { folder: "b", name: "api" }, { folder: "s1", name: "site", repo: "me/site" });
+  assert.equal(project("old"), undefined, "he took it out before the Mac listed it");
+  assert.notEqual(project("a")!.id, project("b")!.id);
+  assert.equal(start(project("b")!.id), "b");
+  hello({ folder: "s2", name: "site", repo: "me/site" });
+  assert.equal(project("s1")!.id, project("s2")!.id);
+  assert.equal(start(project("s2")!.id), "s2");
+  hello(...Array.from({ length: 60 }, (_, n) => ({ folder: `m${n}`, name: "many", repo: "me/many" })));
+  const many = project("m0")!;
+  assert.equal(many.folders.length, 50);
+  it.change({ op: "project.update", project: many.id, set: { folders: many.folders.slice(1) } });
+});
+
 test("a run that waits for him gives its place on the Mac to the next", () => {
   const it = pair(new RunnerStandIn("Studio Mac", 1));
   it.connect();
