@@ -675,11 +675,15 @@ final class Voice {
         retireClarification(notify: true)
         clarificationVoice.reset()
         questionSession = UUID()
-        let relay = microphone.relay
+        let epoch = questionSession
         let meter = OSAllocatedUnfairLock(initialState: InterruptionMeter())
-        let transport = WebRTCLiveTransport { level, now in
-            guard let ms = meter.withLock({ $0.voice(level: level, at: now) { relay.timeline } }) else { return }
-            Task { VoiceTimingLog.shared.write(["path": "interrupt", "interrupt_ms": ms]) }
+        let transport = WebRTCLiveTransport { [weak self] level, now in
+            guard let spoke = meter.withLock({ $0.voice(level: level, at: now) }) else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.session != nil, self.questionSession == epoch,
+                      let ms = spoke.interrupted(by: self.microphone.relay.timeline) else { return }
+                VoiceTimingLog.shared.write(["path": "interrupt", "interrupt_ms": ms])
+            }
         }
         let session = LiveSession(transport: transport, broker: broker,
                                   config: LiveSessionConfig(instructions: instructions, idleTimeoutS: 5))

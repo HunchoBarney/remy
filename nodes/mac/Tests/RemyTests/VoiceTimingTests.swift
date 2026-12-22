@@ -192,7 +192,7 @@ struct VoiceTimingTests {
         for tick in 100...1200 {
             let now = Double(tick) / 100
             let loud = now <= end && !(pause?.contains(now) ?? false)
-            if let ms = meter.voice(level: loud ? 0.1 : 0, at: now, heard: { heard }) { return ms }
+            if let ms = meter.voice(level: loud ? 0.1 : 0, at: now)?.interrupted(by: heard) { return ms }
         }
         return nil
     }
@@ -209,6 +209,7 @@ struct VoiceTimingTests {
         #expect(interruption(liveUntil: 4, his: [0.2...0.9]) == nil)
         #expect(interruption(liveUntil: 4, his: [3.6...3.7]) == nil)
         #expect(interruption(liveUntil: 9, his: [4.0...4.5]) == nil)
+        #expect(interruption(liveUntil: 7, his: [4.0...4.5]) == 3000)
     }
 
     @Test func interruptionsHaveTheirOwnLineInTheReadout() throws {

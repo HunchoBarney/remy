@@ -127,8 +127,22 @@ final class VoiceTimingLog: @unchecked Sendable {
 /// How long Live's voice went on after he began talking over it, from the two sounds themselves: the end of the loud
 /// part of Live's incoming audio, less the start of his speech as the relay heard it. Both are on the uptime clock.
 /// Playout after the audio arrives isn't included. A sentence Live finished on its own just after he spoke counts too:
-/// nothing on the wire tells the two apart.
+/// nothing on the wire tells the two apart. One that ends less than `settle` before the talk closes isn't counted.
 struct InterruptionMeter {
+    /// One stretch of Live's voice, without a pause as long as `settle`.
+    struct Spoke: Sendable {
+        let from: TimeInterval
+        let to: TimeInterval
+
+        /// The milliseconds Live went on after he began talking over it, or nil if he didn't.
+        func interrupted(by his: SpeechTimeline) -> Int? {
+            his.runs.first {
+                $0.lowerBound > from && $0.lowerBound <= to && to - $0.lowerBound <= InterruptionMeter.longest
+                    && $0.upperBound - $0.lowerBound >= LiveInputRelay.shortestWord
+            }.map { Int(((to - $0.lowerBound) * 1000).rounded()) }
+        }
+    }
+
     /// Live's voice has stopped, not paused between sentences, after this long without sound.
     static let settle: TimeInterval = 0.7
     /// Live talking on for longer than this wasn't interrupted: it took his words for agreement, or the room.
@@ -139,15 +153,11 @@ struct InterruptionMeter {
     private var began: TimeInterval?
     private var lastLoud: TimeInterval = 0
 
-    /// One buffer of Live's voice. Returns the milliseconds once Live has stopped after he talked over it.
-    mutating func voice(level: Float, at now: TimeInterval, heard: () -> SpeechTimeline) -> Int? {
-        var stopped: Int?
+    /// One buffer of Live's voice, on the thread that plays it, so nothing here waits. Returns what Live said once it has stopped.
+    mutating func voice(level: Float, at now: TimeInterval) -> Spoke? {
+        var stopped: Spoke?
         if let start = began, now - lastLoud >= Self.settle {
-            let earliest = max(start, lastLoud - Self.longest)
-            let his = heard().runs.first {
-                $0.lowerBound > earliest && $0.lowerBound <= lastLoud && $0.upperBound - $0.lowerBound >= LiveInputRelay.shortestWord
-            }
-            stopped = his.map { Int(((lastLoud - $0.lowerBound) * 1000).rounded()) }
+            stopped = Spoke(from: start, to: lastLoud)
             began = nil
         }
         if level >= Self.audible {
