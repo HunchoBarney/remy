@@ -116,10 +116,6 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
     const now = desk.snapshot().composers[key]
     if (now && online && ready(now)) desk.submit(key)
   }
-  const pickMailbox = (account: string) => {
-    if (composer.draft) void desk.discardDraft(composer.account, composer.draft)
-    edit({ account, draft: undefined })
-  }
   return (
     <div ref={box} role="group" aria-label={card ? undefined : "Reply"} data-mail-writer={key}
       onKeyDown={(e) => {
@@ -148,7 +144,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
             <div className="flex h-8 items-center gap-2">
               <label htmlFor={key + "-from"} className="w-8 shrink-0 text-small text-muted-foreground">From</label>
               {composer.forward || composer.thread ? <span className="truncate">{from?.address}</span> : (
-                <select id={key + "-from"} value={composer.account} onChange={(e) => pickMailbox(e.target.value)} className="-ml-1 h-6 min-w-0 rounded bg-transparent text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+                <select id={key + "-from"} value={composer.account} onChange={(e) => desk.from(key, e.target.value)} className="-ml-1 h-6 min-w-0 rounded bg-transparent text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
                   {accounts.filter((account) => !account.error).map((account) => <option key={account.key} value={account.key}>{account.address}</option>)}
                 </select>
               )}

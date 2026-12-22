@@ -7,6 +7,7 @@ import { MockBrain } from "@/bridge/mock"
 import { withMailDesk } from "@/bridge/mock-mail-desk"
 import type { Inbound, Outbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { toInbox } from "@/components/mail/actions"
 import { RemyProvider } from "@/state"
 import { MailPage } from "@/views/mail"
 import "@/components/mail/writer-card"
@@ -76,4 +77,33 @@ test("a sorted folder with nothing in its first pages still lets him go further 
   const before = of("mail.list").length
   await act(async () => named("Older")!.click())
   await see(() => expect(of("mail.list").length).toBeGreaterThan(before))
+}, 20_000)
+
+test("a conversation dropped on Inbox comes out of Trash or Spam", async () => {
+  const { client, of } = await open()
+  await see(() => expect(named("Inbox")).toBeTruthy())
+  const row = client.mail.desk!.snapshot().list.rows[0]
+  act(() => toInbox(client.mail.desk!, [{ ...row, labels: ["TRASH"] }, { ...row, id: "spam", labels: ["SPAM"] }, { ...row, id: "kept", labels: [] }]))
+  await see(() => expect(of("mail.change").map(({ change }) => change)).toEqual(["untrash", "not_spam", "inbox"]))
+}, 20_000)
+
+test("a summary goes when a new message arrives, so he can ask again", async () => {
+  let more = false
+  const { client, of } = await open((message) => {
+    if (message.type !== "mail.thread" || !more) return message
+    const last = message.thread.messages.at(-1)!
+    return { ...message, thread: { ...message.thread, messages: [...message.thread.messages, { ...last, id: "new", at: last.at + 1_000 }] } }
+  })
+  const desk = () => client.mail.desk!
+  await see(() => expect(desk()?.snapshot().list.rows.length).toBeTruthy())
+  const row = desk().snapshot().list.rows.find(({ id }) => id !== "t-hire")!
+  act(() => desk().go(row))
+  await see(() => expect(named("Summarize")).toBeTruthy())
+  await act(async () => named("Summarize")!.click())
+  await see(() => expect(document.querySelector('section[aria-label="Summary"]')).toBeTruthy())
+  expect(of("mail.help")).toHaveLength(1)
+  more = true
+  act(() => { void desk().thread(row.account, row.id, true) })
+  await see(() => expect(document.querySelector('section[aria-label="Summary"]')).toBeNull())
+  expect(named("Summarize")).toBeTruthy()
 }, 20_000)

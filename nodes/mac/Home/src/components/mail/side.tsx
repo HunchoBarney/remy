@@ -9,7 +9,7 @@ import { showMailFolders, useMailFolders } from "@/lib/mail-folders"
 import { FOLDERS, labelColor, leaf, mailboxColor, SORTED } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
-import { change, dragging, moveTo } from "./actions"
+import { change, dragging, moveTo, toInbox } from "./actions"
 import { useDesk, useMail } from "./use-mail"
 
 const icons: Record<string, LucideIcon> = { INBOX: Inbox, STARRED: Star, SENT: Send, DRAFT: FileText, "": Archive, SPAM: ShieldAlert, TRASH: Trash2 }
@@ -114,7 +114,7 @@ export function MailSide({ kept }: { kept?: boolean }) {
     const Icon = icons[id]
     const drop = drops[id]
     return <Place key={label} label={label} active={plain && (list.view.label ?? "") === id} icon={<Icon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />} total={id === "DRAFT"}
-      count={id === "DRAFT" ? drafts.rows.length : id === "INBOX" || id === "SPAM" ? desk.unread(id, mailbox) : undefined} onOpen={() => desk.open(id ? { label: id } : {}, mailbox)} onDrop={drop && ((rows) => change(desk, drop, rows))} />
+      count={id === "DRAFT" ? drafts.rows.length : id === "INBOX" || id === "SPAM" ? desk.unread(id, mailbox) : undefined} onOpen={() => desk.open(id ? { label: id } : {}, mailbox)} onDrop={drop && ((rows) => id === "INBOX" ? toInbox(desk, rows) : change(desk, drop, rows))} />
   }
   const sorted = (id: Sorted, count?: number) => {
     const Icon = sorts[id]
