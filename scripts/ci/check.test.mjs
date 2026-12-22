@@ -72,6 +72,11 @@ test("only a successful ci.yml job that a person started here, and that recorded
   assert.equal(proven({ head_repository: null }), false)
   assert.equal(proven({ path: ".github/workflows/other.yml" }), false)
   assert.equal(proven({ actor: { type: "Bot" } }), false)
+  assert.equal(proven({ triggering_actor: { type: "Bot" } }), true)
+  const bot = { actor: { type: "Bot" }, head_branch: "main" }
+  assert.equal(proven({ ...bot, event: "push" }), true)
+  assert.equal(proven({ ...bot, event: "pull_request" }), false)
+  assert.equal(proven({ ...bot, event: "push", head_repository: { id: 2 } }), false)
   assert.equal(proven({ head_branch: "dependabot/npm/x" }), false)
   assert.equal(proven({}, { conclusion: "failure" }), false)
   assert.equal(proven({}, { name: "home" }), false)
