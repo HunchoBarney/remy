@@ -10,7 +10,7 @@ import { quarantined } from "./quarantine.mjs"
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 /** A change to any of these can change what every check does. */
-const COMMON = ["scripts/check", "scripts/ci/check.mjs", "scripts/ci/checks.mjs", "scripts/ci/node-tests.mjs", "scripts/ci/node-tests-hook.mjs", "scripts/ci/node-tests-reporter.mjs",
+const COMMON = ["scripts/check", "scripts/ci/check.mjs", "scripts/ci/node-tests.mjs", "scripts/ci/node-tests-hook.mjs", "scripts/ci/node-tests-reporter.mjs",
   "scripts/ci/quarantine.mjs", "scripts/ci/quarantine.json", ".github/workflows/ci.yml"]
 
 function git(args, options = {}) {
@@ -55,10 +55,15 @@ export function reads(check, path) {
   if (path.endsWith("/.gitattributes") && check.inputs.some((i) => i.startsWith(path.slice(0, -".gitattributes".length)))) return true
   return check.inputs.some((i) => !i.startsWith("!") && covers(i, path)) && !check.inputs.some((i) => i.startsWith("!") && covers(i.slice(1), path))
 }
-/** One hash of everything a check reads: the same hash means the same result. */
-export const inputHash = (check, files) => sha256(files.filter(([path]) => reads(check, path)).map((f) => f.join("\0")).join("\n")).slice(0, 20)
+/** What a check is, with the checks whose packages it uses. */
+const definition = (check) => JSON.stringify([check, ...(check.uses ?? []).map((other) => checks[other])])
+/** One hash of a check's definition and everything it reads: the same hash means the same result. */
+export const inputHash = (check, files) => sha256([definition(check), ...files.filter(([path]) => reads(check, path)).map((f) => f.join("\0"))].join("\n")).slice(0, 20)
 
+/** The checks a change needs. When the list of checks changed, the old one isn't known here, so all are, and stored results sort out the rest. */
 export function affected(before, after) {
+  const list = (files) => files.find(([path]) => path === "scripts/ci/checks.mjs")?.[1]
+  if (list(before) !== list(after)) return Object.keys(checks)
   return Object.keys(checks).filter((id) => inputHash(checks[id], before) !== inputHash(checks[id], after))
 }
 
