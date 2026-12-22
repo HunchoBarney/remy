@@ -95,9 +95,11 @@ export class Bots {
     this.sql.exec("INSERT OR REPLACE INTO bot_work (id,data) VALUES (1,?)", JSON.stringify(this.state));
   }
 
-  snapshot(): BotSnapshot {
-    const { bots, history, revision, tracking } = this.state;
-    return { bots, history, revision, tracking };
+  /** With `node`, a run waiting for a yes that only another Mac can give says so. */
+  snapshot(node?: string): BotSnapshot {
+    const { bots, history, revision, tracking, waitingNodes } = this.state;
+    const elsewhere = (run: BotRun) => node !== undefined && waitingNodes[run.id] !== undefined && waitingNodes[run.id] !== node;
+    return { bots, history: history.some(elsewhere) ? history.map((run) => elsewhere(run) ? { ...run, elsewhere: true as const } : run) : history, revision, tracking };
   }
 
   get slots() { return [...this.jobs.values()].filter((j) => j.run.state === "running").map((j) => j.slot); }
@@ -149,7 +151,7 @@ export class Bots {
 
   /**
    * Connections went away without a Stop. Runs waiting for approval keep waiting and running ones finish into history;
-   * both now belong to their Mac alone, so its next connection can approve or stop them.
+   * both now belong to their Mac alone, so its next connection can approve them, and its Stop everything reaches them.
    */
   release(gone: (conn: string) => boolean) {
     for (const job of this.jobs.values()) if (job.conn !== undefined && gone(job.conn)) job.conn = undefined;

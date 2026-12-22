@@ -82,3 +82,34 @@ it("resolving a tracked thread never drafts or sends a reply, and unrelated chan
     client.dispose()
   }
 })
+
+it("says Connecting before the first connection, and lets another Mac's waiting bot be declined but not allowed", async () => {
+  const sent: Outbound[] = []
+  let push: (message: Inbound) => void = () => {}
+  const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (listener) => { push = listener; return () => {} } })
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  client.start()
+  const named = (text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes(text))
+  try {
+    await act(async () => root.render(<RemyProvider client={client}><BotsView /></RemyProvider>))
+    act(() => named("Follow-ups")!.click())
+    expect(host.textContent).toContain("Connecting…")
+    expect(host.textContent).not.toContain("Offline")
+    await act(async () => { push({ type: "features", types: ["bots.v1"] }); push({ type: "connection", state: "online" }) })
+    await act(async () => push({ type: "bots", revision: 1, tracking: false, id: sent.filter((m) => m.type.startsWith("bots.")).at(-1)!.id!, history: [
+      { id: "job", bot: "planner", request: "Plan tomorrow", at: 1, state: "waiting", elsewhere: true },
+    ], bots: [
+      { name: "Day planner", id: "planner", version: 1, avatar: 1, instructions: "Plan my day", trigger: "manual", paused: false, tasks: "ask", calendar: "off" },
+    ] }))
+    act(() => named("Day planner")!.click())
+    expect(host.textContent).toContain("Asked on your other Mac. Allow it there, or decline it here.")
+    expect(named("Allow once")).toBeUndefined()
+    act(() => named("Decline")!.click())
+    expect(sent.at(-1)).toMatchObject({ type: "bots.change", command: { op: "stop", run: "job" } })
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    client.dispose()
+  }
+})

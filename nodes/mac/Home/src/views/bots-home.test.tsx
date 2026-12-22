@@ -124,6 +124,8 @@ it("puts a bot waiting for his yes in Needs you with what it will read, not unde
     expect(sent.at(-1)).toMatchObject({ type: "bots.change", command: { op: "approve", run: "job" } })
     await act(async () => push({ type: "error", id: sent.at(-1)!.id!, error: "That bot changed. Refresh and check its settings." }))
     expect(needs.querySelector("[role=alert]")!.textContent).toContain("That bot changed")
+    expect(sent.at(-1)!.type).toBe("bots.get")
+    await answer("waiting", 1)
     expect(working.textContent).toBe("")
     await act(async () => button("Allow Day planner once").click())
     await answer("running", 2)
@@ -140,5 +142,80 @@ it("puts a bot waiting for his yes in Needs you with what it will read, not unde
     act(() => root.unmount())
     host.remove()
     client.dispose()
+  }
+})
+
+function openNeeds() {
+  const sent: Outbound[] = []
+  let push: (message: Inbound) => void = () => {}
+  const client = new RemyClient({ send: (m) => sent.push(m), subscribe: (listener) => { push = listener; return () => {} } })
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  const gets = () => sent.filter((m) => m.type === "bots.get")
+  const answer = (id: string, state: "waiting" | "running" | "stopped", revision: number, elsewhere?: true) => act(async () => push({ type: "bots", revision, tracking: false, id, history: [
+    { id: "job", bot: "planner", request: "Plan tomorrow morning", at: 1, state, ...(elsewhere ? { elsewhere } : {}) },
+  ], bots: [
+    { name: "Day planner", id: "planner", version: 1, avatar: 1, instructions: "Plan my day", trigger: "manual", paused: false, tasks: "ask", calendar: "off" },
+  ] }))
+  client.start()
+  push({ type: "features", types: ["bots.v1"] })
+  push({ type: "connection", state: "online" })
+  return {
+    sent, gets, answer, host,
+    push: (message: Inbound) => act(async () => push(message)),
+    show: () => act(async () => root.render(<RemyProvider client={client}><BotApprovals openBots={() => {}} /><BotWork openBots={() => {}} /></RemyProvider>)),
+    allow: () => host.querySelector<HTMLButtonElement>('[aria-label="Allow Day planner once"]'),
+    close: () => { act(() => root.unmount()); host.remove(); client.dispose() },
+  }
+}
+
+it("asks for the bots again after a quick reconnect, even with the first read never answered", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval"] })
+  const home = openNeeds()
+  try {
+    await home.show()
+    expect(home.gets()).toHaveLength(1)
+    await home.push({ type: "connection", state: "offline" })
+    await home.push({ type: "connection", state: "online" })
+    expect(home.gets()).toHaveLength(2)
+    await home.answer(home.gets()[1].id!, "waiting", 1)
+    expect(home.allow()).not.toBeNull()
+    await act(async () => { vi.advanceTimersByTime(20_000) })
+    expect(home.allow()).not.toBeNull()
+  } finally {
+    home.close()
+    vi.useRealTimers()
+  }
+})
+
+it("stops offering a yes once a late answer or Stop everything has settled the bot", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval"] })
+  const home = openNeeds()
+  try {
+    await home.show()
+    await home.answer(home.gets()[0].id!, "waiting", 1)
+    await act(async () => home.allow()!.click())
+    await act(async () => { vi.advanceTimersByTime(15_000) })
+    expect(home.gets()).toHaveLength(2)
+    await home.answer(home.gets()[1].id!, "running", 2)
+    expect(home.allow()).toBeNull()
+    await home.push({ type: "bots.changed", revision: 3 })
+    await home.answer(home.gets().at(-1)!.id!, "stopped", 3)
+    expect(home.host.textContent).not.toContain("Day planner")
+  } finally {
+    home.close()
+    vi.useRealTimers()
+  }
+})
+
+it("leaves a bot that only another Mac can allow out of Needs you", async () => {
+  const home = openNeeds()
+  try {
+    await home.show()
+    await home.answer(home.gets()[0].id!, "waiting", 1, true)
+    expect(home.allow()).toBeNull()
+    expect(home.host.textContent).toBe("")
+  } finally {
+    home.close()
   }
 })

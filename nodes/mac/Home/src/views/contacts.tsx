@@ -74,7 +74,7 @@ const pageSize = 80
 
 function Directory({ initialId }: { initialId?: string }) {
   const { people, contacts, pinned, status, work, mac } = useDirectory()
-  const { connection, errors, partial, loaded } = useRemyState()
+  const { connection, paused, errors, partial, loaded } = useRemyState()
   const [selected, select] = useState(initialId)
   const [query, setQuery] = useState("")
   const [limit, setLimit] = useState(pageSize)
@@ -87,7 +87,7 @@ function Directory({ initialId }: { initialId?: string }) {
   const shown = ordered.slice(0, limit)
   if (chosen && !shown.includes(chosen)) shown.unshift(chosen)
   const failure = errors["load-feed"] || errors["load-apps"] || work === null
-  const note = connection !== "online" ? "Connected apps offline" : failure ? "App contacts unavailable"
+  const note = connection === "offline" || paused ? "Connected apps offline" : failure ? "App contacts unavailable"
     : !loaded.apps || !work ? "Loading app contacts…" : partial.length ? "Some apps unavailable" : ""
   const group = (p: Contact) => pinned.includes(p.id) ? "Pinned" : p.work.length ? "Recent" : "Mac Contacts"
   const input = (value: string) => { setQuery(value); setLimit(pageSize) }
