@@ -23,7 +23,7 @@ Only he can do steps 1 to 4, and 5 to 7 are for whoever deploys Remy. Prices are
 | He calls Remy | about 6.3¢: Twilio 0.85¢ and 0.44¢ for live audio, GPT-Live 5¢ |
 | Remy calls out | about 6.8¢: Twilio 1.4¢ and 0.44¢, GPT-Live 5¢ |
 
-Looking up what kind of line a number is costs 0.8¢ a call. What Remy's own models cost while working is on top. The daily minutes in Settings (60 at first) cap all of it.
+Looking up what kind of line a number is costs 0.8¢ a call. Twilio's own voice, which says the fixed words at the start and end, adds about 1¢ a call. What Remy's own models cost while working is on top. The daily minutes in Settings (60 at first) cap all of it.
 
 ## How a call runs
 
@@ -64,6 +64,8 @@ These follow an engineer's reading of the US rules, not legal advice. Two points
 **Texting is left out.** US carriers require registration, and Twilio says texts to yourself can't be registered (error 30532).
 
 ## Messages
+
+Once his home uses the shared threads, each call for him is also one of them (docs/core-protocol.md, "Phone calls"). Deleting the call deletes its thread; deleting only the thread leaves the call in Settings, under Phone.
 
 `features.types` includes `phone.v1` in the owner's home while the phone is on. Types are in `brain/src/phone/store.ts`.
 

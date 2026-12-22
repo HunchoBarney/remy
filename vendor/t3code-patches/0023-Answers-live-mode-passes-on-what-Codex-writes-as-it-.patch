@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Remy vendor <vendor@invalid>
+Date: Tue, 22 Dec 2026 00:26:00 +0000
+Subject: [PATCH 22/22] Answers: live mode passes on what Codex writes as it
+ is written
+
+
+diff --git a/apps/server/src/orchestration-v2/assistantStreaming.test.ts b/apps/server/src/orchestration-v2/assistantStreaming.test.ts
+index 219e35fb..bbe6c5a5 100644
+--- a/apps/server/src/orchestration-v2/assistantStreaming.test.ts
++++ b/apps/server/src/orchestration-v2/assistantStreaming.test.ts
+@@ -38,7 +38,7 @@ const shown = (event: ProviderAdapter.ProviderAdapterEvent | null) =>
+ 
+ const paragraphCases: ReadonlyArray<{
+   readonly name: string;
+-  readonly mode?: "turn";
++  readonly mode?: "turn" | "live";
+   readonly steps: ReadonlyArray<Step>;
+ }> = [
+   {
+@@ -184,6 +184,22 @@ const paragraphCases: ReadonlyArray<{
+     mode: "turn",
+     steps: [{ at: 0, text: "A\n\nB", shows: null }, { dueAt: null }],
+   },
++  {
++    name: "live mode, which shows text wherever it ends",
++    mode: "live",
++    steps: [
++      { at: 0, text: "", shows: null },
++      { at: 10, text: "Half a sen", shows: "Half a sen" },
++      { at: 100, text: "Half a sentence", shows: null },
++      { dueAt: 350 },
++      { at: 260, text: "Half a sentence, then\n\n```ts\nx(", shows: "Half a sentence, then\n\n```ts\nx(" },
++      { at: 300, text: "Half a sentence, then\n\n```ts\nx()", shows: null },
++      { idle: 549, shows: [] },
++      { idle: 550, shows: ["Half a sentence, then\n\n```ts\nx()"] },
++      { at: 560, final: "Half a sentence, then\n\n```ts\nx()\n```" },
++      { dueAt: null },
++    ],
++  },
+ ];
+ it.each(paragraphCases)("paragraph streaming holds and idle-delivers $name", ({ mode, steps }) => {
+   const filter = makeAssistantStreamingFilter(mode ?? "paragraph", 800);
+diff --git a/apps/server/src/orchestration-v2/assistantStreaming.ts b/apps/server/src/orchestration-v2/assistantStreaming.ts
+index 417afd68..795ecafe 100644
+--- a/apps/server/src/orchestration-v2/assistantStreaming.ts
++++ b/apps/server/src/orchestration-v2/assistantStreaming.ts
+@@ -174,6 +174,8 @@ function readyBoundary(scan: AssistantTextScan): number {
+ // Long enough to ride out normal gaps between chunks; short enough that text written before a
+ // long tool call or background wait does not look lost.
+ const ASSISTANT_IDLE_FLUSH_MS = 800;
++// Often enough to read as it is written; each delivery is also stored.
++const LIVE_INTERVAL_MS = 250;
+ 
+ type StreamedMessage = {
+   readonly id: string;
+@@ -217,6 +219,9 @@ function withText(
+  * Paragraph mode delivers streamed text at Markdown boundaries, at most every 400ms. A snapshot
+  * held back that way is delivered whole once its message has been idle for `idleFlushMs`, so a
+  * provider that pauses mid-turn still shows everything it wrote.
++ *
++ * Live mode delivers what the assistant says as it is written, at most every 250ms, wherever the
++ * text happens to end. Reasoning keeps to paragraphs.
+  */
+ export function makeAssistantStreamingFilter(
+   mode: ResponseStreamingMode,
+@@ -252,6 +257,9 @@ export function makeAssistantStreamingFilter(
+     const key = `${event.type}:${message.id}`;
+     if (!message.streaming) return { delivered: event, key, track: null };
+     if (mode === "turn") return { delivered: null };
++    const live =
++      mode === "live" &&
++      !(event.type === "turn_item.updated" && event.turnItem.type === "reasoning");
+     const previous = tracks.get(key);
+     const delivered = previous?.text ?? "";
+     const hold = (scan = previous?.scan ?? EMPTY_SCAN) => ({
+@@ -261,11 +269,16 @@ export function makeAssistantStreamingFilter(
+         text: delivered,
+         at: previous?.at ?? Number.NEGATIVE_INFINITY,
+         held: message.text !== delivered ? event : null,
+-        dueAt: now + idleFlushMs,
++        dueAt: now + (live ? LIVE_INTERVAL_MS : idleFlushMs),
+         scan,
+       },
+     });
+-    if (previous && now - previous.at < 400) return hold();
++    if (previous && now - previous.at < (live ? LIVE_INTERVAL_MS : 400)) return hold();
++    if (live) {
++      if (message.text === delivered) return hold();
++      const track = { text: message.text, at: now, held: null, dueAt: now, scan: EMPTY_SCAN };
++      return { delivered: event, key, track };
++    }
+     const scan = advanceScan(previous?.scan ?? EMPTY_SCAN, message.text);
+     const boundary = readyBoundary(scan);
+     const ready = boundary === -1 ? "" : message.text.slice(0, boundary);
+diff --git a/apps/server/src/policy/remyPolicy.ts b/apps/server/src/policy/remyPolicy.ts
+index 8b8f90af..a4f06ffd 100644
+--- a/apps/server/src/policy/remyPolicy.ts
++++ b/apps/server/src/policy/remyPolicy.ts
+@@ -24,6 +24,7 @@ export const REMY_POLICY: ManagedPolicyDocument = {
+     enableProviderUpdateChecks: locked(false),
+     autoUpdateProviders: locked(false),
+     promptSuggestionsEnabled: locked(false),
++    responseStreamingMode: locked("live"),
+     enableAgentBrowserAccess: locked(false),
+     enablePreviewTunnel: locked(false),
+     keepAwakeWhileAgentsWork: locked(false),
+diff --git a/packages/contracts/src/settings.ts b/packages/contracts/src/settings.ts
+index f44d54b9..a94bfe6f 100644
+--- a/packages/contracts/src/settings.ts
++++ b/packages/contracts/src/settings.ts
+@@ -1216,7 +1216,7 @@ export const BackgroundActivitySettings = Schema.Struct({
+ }).pipe(Schema.withDecodingDefault(Effect.succeed({})));
+ export type BackgroundActivitySettings = typeof BackgroundActivitySettings.Type;
+ 
+-export const ResponseStreamingMode = Schema.Literals(["turn", "paragraph"]);
++export const ResponseStreamingMode = Schema.Literals(["turn", "paragraph", "live"]);
+ export type ResponseStreamingMode = typeof ResponseStreamingMode.Type;
+ 
+ /** `on-request`: agents report only when the user asks. `auto`: they also report on their own. */
+-- 
+2.51.0
+
