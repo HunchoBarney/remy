@@ -27,6 +27,19 @@ it("makes one person of a card, mail and a meeting that share an address, and tw
   expect(people[0].apps).toEqual(["mac", "googlecalendar", "gmail"])
 })
 
+it("shows someone once when an app gives only their full name, and guesses at nobody", () => {
+  const slack = (id: string, handle: string, name: string, at: number): ContactWork => ({ app: "slack", id, handle, name, title: id, at })
+  const list = (mac: MacContact[], work: ContactWork[]) => directory(mac, work, apps, 10).map(person => [person.name, person.work.map(row => row.id)])
+  const ana = card("a", "Ana Ruiz", { emails: ["ana@example.com"] }), other = card("b", "Ana Ruiz", { emails: ["ruiz@example.org"] })
+  expect(list([ana], [mail("m", "ana@example.com", "Ana"), slack("s", "@ana", "ana  ruiz", 4)])).toEqual([["Ana Ruiz", ["s", "m"]]])
+  expect(list([ana, other], [mail("m", "ana@example.com", "Ana"), slack("s", "@ana", "Ana Ruiz", 4)])).toEqual([["Ana Ruiz", ["s", "m"]], ["Ana Ruiz", []]])
+  expect(list([ana, other], [slack("s", "@ana", "Ana Ruiz", 4)])).toHaveLength(3)
+  expect(list([ana], [slack("s", "@ana", "Ana Ruiz", 4), slack("t", "@ana2", "Ana Ruiz", 3)])).toEqual([["Ana Ruiz", ["s"]], ["Ana Ruiz", ["t"]], ["Ana Ruiz", []]])
+  expect(list([card("a", "Ana")], [slack("s", "@ana", "Ana", 4)])).toHaveLength(2)
+  const [person] = directory([ana], [slack("s", "@ana", "Ana Ruiz", 4)], apps, 10)
+  expect([person.ids, person.apps]).toEqual([["mac:a", "email:ana@example.com", "slack:@ana"], ["mac", "slack"]])
+})
+
 it("gives an address on two cards to neither, and goes by the name it was used with", () => {
   const people = directory([card("l", "Lena Park", { emails: ["parks@example.com"] }), card("t", "Theo Park", { emails: ["parks@example.com"] })], [mail("m", "parks@example.com", "Theo Park")], apps)
   expect(people).toHaveLength(3)

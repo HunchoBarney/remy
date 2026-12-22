@@ -73,9 +73,19 @@ export function meetingWork(events: CalEvent[], calendars: CalendarSource[]): Si
   })
 }
 
+/** The one person here that an account without an address or number belongs to, going by a full name. Nobody when two could be. */
+function namesake(person: Contact, people: Contact[]) {
+  const app = person.id.slice(0, person.id.indexOf(":") + 1)
+  const others = people.filter(other => other !== person)
+  if (others.some(other => other.ids.some(id => id.startsWith(app)))) return
+  const same = others.filter(other => !other.company && !other.cards)
+  const met = same.filter(other => other.work.length)
+  return same.length === 1 ? same[0] : met.length === 1 ? met[0] : undefined
+}
+
 /**
- * Everyone, joined by address and by number and never by name. An address on two cards belongs to neither for certain,
- * so what it did stays a person of its own.
+ * Everyone, joined by address and by number. An account that shows neither, as in Slack, joins the one person with its
+ * full name. An address on two cards belongs to neither for certain, so what it did stays a person of its own.
  */
 export function directory(mac: MacContact[], work: Sighting[], apps: ConnectedApp[], now = Infinity) {
   const active = new Map(apps.filter(app => app.status === "connected").map(app => [app.slug, app.name]))
@@ -123,6 +133,20 @@ export function directory(mac: MacContact[], work: Sighting[], apps: ConnectedAp
     if (!person.ids.includes(id)) person.ids.push(id)
     if (!person.mac && person.name === person.emails[0] && row.name && !row.name.includes("@")) person.name = row.name
     person.work.push(row)
+  }
+  const named = new Map<string, Contact[]>()
+  for (const person of people.values()) {
+    const name = fold(person.name).trim().replace(/\s+/g, " ")
+    if (name.includes(" ")) named.set(name, [...named.get(name) ?? [], person])
+  }
+  for (const same of named.values()) for (const person of [...same]) {
+    if (person.mac || person.emails.length || person.phones.length) continue
+    const other = namesake(person, same)
+    if (!other) continue
+    other.ids.push(...person.ids)
+    other.work.push(...person.work)
+    same.splice(same.indexOf(person), 1)
+    people.delete(person.id)
   }
   for (const person of people.values()) {
     person.work.sort((a, b) => b.at - a.at)
