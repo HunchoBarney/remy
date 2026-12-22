@@ -74,7 +74,7 @@ test("an inactive Gmail detail retires that mailbox's running feed read but keep
   const warm = await inbox(feed, [first]);
   feed.keepDraft(feed.item(warm.items[0].id, true) as Kept, "Draft for a");
   const request = inbox(feed, [first, second]);
-  feed.retireGmail(first.key);
+  feed.retireMailbox("gmail", first.key);
   slow.resolve();
   const reply = await request;
   assert.deepEqual(reply.items.map(item => item.id), [`gmail:${second.key}:question`]);
@@ -87,7 +87,7 @@ test("reconnecting does not join a retired read or let that read overwrite a new
   const slow = Promise.withResolvers<void>();
   const first = mail("a", slow.promise);
   const stale = inbox(feed, [first]);
-  feed.invalidateGmail(first.key);
+  feed.retireMailbox("gmail", first.key);
   const fresh = inbox(feed, [{ ...first, run: async () => ({ messages: [] }) }]);
   slow.resolve();
   assert.deepEqual((await fresh).items, []);
