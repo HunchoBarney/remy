@@ -70,7 +70,8 @@ export function outlookGrant(value: unknown, request: OutlookGrantRequest, audie
 }
 
 export class OutlookLinks {
-  constructor(private readonly sql: Sql) {
+  /** `retired` hears of each link that is gone, in the same step that cleared or replaced it. */
+  constructor(private readonly sql: Sql, private readonly retired: (id: string) => void) {
     sql.exec("CREATE TABLE IF NOT EXISTS outlook_mail_links (account TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, value TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS outlook_mail_pending (slot INTEGER PRIMARY KEY, attempt TEXT NOT NULL, value TEXT)");
   }
@@ -106,16 +107,24 @@ export class OutlookLinks {
     if (!pending || !identity) return true;
     const { user, config, project, account, keys } = pending;
     const link = { user, config, project, account, attempt, keys, ...identity, id: pending.linkId ?? crypto.randomUUID() } satisfies OutlookLink;
-    this.sql.exec("INSERT OR REPLACE INTO outlook_mail_links (account, id, value) VALUES (?, ?, ?)", link.account, link.id, JSON.stringify(link));
+    this.change(() => this.sql.exec("INSERT OR REPLACE INTO outlook_mail_links (account, id, value) VALUES (?, ?, ?)", link.account, link.id, JSON.stringify(link)));
     return true;
   }
 
   remove(id: string, account: string): boolean {
-    return this.sql.exec("DELETE FROM outlook_mail_links WHERE id = ? AND account = ? RETURNING id", id, account).toArray().length === 1;
+    return this.change(() => this.sql.exec("DELETE FROM outlook_mail_links WHERE id = ? AND account = ? RETURNING id", id, account).toArray().length === 1);
   }
 
   clear(): void {
     this.sql.exec("DELETE FROM outlook_mail_pending");
-    this.sql.exec("DELETE FROM outlook_mail_links");
+    this.change(() => this.sql.exec("DELETE FROM outlook_mail_links"));
+  }
+
+  /** The one way the links change. */
+  private change<T>(run: () => T): T {
+    const before = this.list();
+    const result = run();
+    for (const { id } of before) if (!this.get(id)) this.retired(id);
+    return result;
   }
 }

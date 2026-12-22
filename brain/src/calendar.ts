@@ -103,6 +103,16 @@ export class Undos {
     return row ? JSON.parse(String(row.action)) : undefined;
   }
 
+  /** How Undo takes back what `activity` made, while it still can: through the run that made it, or as a card's add nobody has changed since. */
+  way(activity: string, unchanged: (action: AppAction, made: CardMadeItem) => boolean): { run?: string } | undefined {
+    const action = this.peek(activity);
+    if (!action || action.tool === "GOOGLECALENDAR_DELETE_EVENT" || (action.tool === REMY_DELETE_GOOGLE_EVENT && action.account?.app !== "googlecalendar")) return undefined;
+    const run = this.sql.exec("SELECT run FROM run_changes WHERE activity = ? AND at >= ? LIMIT 1", activity, this.now() - 7 * DAY).toArray()[0];
+    if (run) return { run: String(run.run) };
+    const card = this.sql.exec("SELECT made FROM card_undos WHERE activity = ? AND at >= ?", activity, this.now() - CARD_UNDO_MS).toArray()[0];
+    return card && unchanged(action, JSON.parse(String(card.made))) ? {} : undefined;
+  }
+
   /** The newest receipt within the week whose undo runs `tool`, for `app` when given. */
   latest(tool: string, app?: string): string | undefined {
     const row = this.sql.exec("SELECT activity FROM undo_actions WHERE json_extract(action, '$.tool') = ? AND (? IS NULL OR json_extract(action, '$.arguments.app') = ?) AND at >= ? ORDER BY at DESC, rowid DESC LIMIT 1",

@@ -159,6 +159,7 @@ export class StandInGitHub {
     const repo = this.repos.find(({ full_name }) => path === `/repos/${full_name}` || path.startsWith(`/repos/${full_name}/`));
     if (!repo) return json({ message: "Not Found" }, 404);
     if (path === `/repos/${repo.full_name}`) return json({ id: repo.id, full_name: repo.full_name, owner: { id: repo.owner }, permissions: { push: repo.push }, archived: repo.archived ?? false });
+    if (method === "POST" && path.endsWith("/issues")) return json({ id: 56, number: 9, title: body.title, html_url: "https://github.com/octo-owner/first/issues/9" }, 201);
     if (method === "POST" && path.endsWith("/comments")) return json({ id: 55, body: body.body, html_url: "https://github.com/octo-owner/first/issues/1#issuecomment-55", url: "https://api.github.com/x", node_id: "n" }, 201);
     if (path.endsWith("/contents/docs/a.md")) return json({ name: "a.md", encoding: "base64", content: Buffer.from("héllo\n").toString("base64") });
     return json([]);
