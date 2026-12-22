@@ -148,6 +148,30 @@ function Accounts({ agent }: { agent: Agent }) {
   )
 }
 
+const asking = [{ value: "always", label: "Every run" }, { value: "scheduled", label: "Scheduled runs" }, { value: "", label: "Never" }]
+const changing = [{ value: "", label: "Allowed" }, { value: "no", label: "Never" }]
+const seeing = [{ value: "all", label: "Everything" }, { value: "titles", label: "Titles and times" }]
+function Limits({ agent }: { agent: Agent }) {
+  const run = useRun()
+  const set = (patch: Partial<Omit<Agent, "id">>) => void run({ type: "agent.update", agent: agent.id, patch })
+  const rows = [
+    { label: "Ask before it runs", value: agent.asks ?? "", choices: asking.filter((c) => c.value !== "scheduled" || agent.schedule || agent.asks === "scheduled"), pick: (v: string) => set({ asks: (v || undefined) as Agent["asks"] }) },
+    { label: "Changes", value: agent.read_only ? "no" : "", choices: changing, pick: (v: string) => set({ read_only: v === "no" }) },
+    ...(agent.sees ? [{ label: "To-dos and events", value: agent.sees as string, choices: seeing, pick: (v: string) => set({ sees: v as Agent["sees"] }) }] : []),
+  ]
+  return (
+    <section aria-label="Limits">
+      <h3 className="mb-1 text-small font-semibold">Limits</h3>
+      {rows.map(({ label, value, choices, pick }) => (
+        <div key={label} className="flex h-8 items-center gap-2.5">
+          <span className="min-w-0 flex-1 truncate text-body">{label}</span>
+          <Pick label={label} align="end" value={value} choices={choices} onPick={pick}><Button size="xs" variant="ghost" className="text-muted-foreground">{choices.find((c) => c.value === value)?.label}</Button></Pick>
+        </div>
+      ))}
+    </section>
+  )
+}
+
 function Instructions({ agent }: { agent: Agent }) {
   const run = useRun()
   const [text, setText] = useState(agent.instructions)
@@ -206,6 +230,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
               {project && <p className="flex items-center gap-2.5"><Folder className="size-4 text-muted-foreground" /> {project.name}</p>}
               {agent.runner && <p className="flex items-center gap-2.5"><MonitorSmartphone className="size-4 text-muted-foreground" /> {agent.runner}</p>}
             </section>}
+            {agent.kind !== "lead" && <Limits agent={agent} />}
             {agent.kind !== "lead" && <section aria-label="Instructions"><h3 className="text-small font-semibold">Instructions</h3><Instructions agent={agent} /></section>}
           </div>
         </div>

@@ -23,7 +23,7 @@ export interface ConnectedApp { accounts?: ConnectionAccount[]; slug: string; na
 /** Someone a detail shows: their name, and a photo when the app gives one. */
 export type DeviceKind = "mac" | "windows" | "ios" | "tv"
 /** A device in this home. One with no hello yet has no kind and the name "New device". */
-export interface Device { id: string; kind?: DeviceKind; name: string; linked_at?: number; online?: boolean; this?: boolean; seen_at?: number }
+export interface Device { id: string; kind?: DeviceKind; name: string; /** What its system calls it, as a computer that codes does too. */ computer?: string; linked_at?: number; online?: boolean; this?: boolean; seen_at?: number }
 /**
  * Proposed with JARA-165, not a shipped brain endpoint: what a device is playing and its volume, keyed by Device.id, or "tv" for the paired TV.
  * can says which controls it has: Fire TV reads and sets a volume level, Roku only steps it and toggles mute. Home shows controls only when the brain advertises device.control.
