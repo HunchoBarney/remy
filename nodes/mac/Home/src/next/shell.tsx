@@ -13,10 +13,12 @@ import { retryableLazy, ViewBoundary } from "@/components/view-boundary"
 import { useMailCheck } from "@/hooks/use-mail-check"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { useDither } from "@/lib/dither"
+import { MAIL_EVENT } from "@/lib/mail"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
 import { Inbox as TodayInbox } from "@/views/inbox"
+import type { About } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { useAlerts } from "./alerts"
 import { agentOf } from "./bits"
@@ -31,7 +33,7 @@ import { codeClient } from "@/bridge/code"
 import { HomeArea, HomeSide, placeFor } from "./home"
 import { areaInfo, areas, arrange, keptChoice, layoutChoice } from "./nav"
 import { useNativeViews } from "./native"
-import { Palette, type Found } from "./palette"
+import { Palette } from "./palette"
 import { Rail } from "./rail"
 import { Route, useAreaPlace, usePlace, type Area } from "./route"
 import { unstopped } from "./stop"
@@ -45,8 +47,8 @@ const NotesView = retryableLazy<{ openCode?: () => void; target?: { tab?: "notes
 const Devices = retryableLazy<{ route: Route }>(() => import("./device").then((m) => ({ default: m.Devices })))
 const SettingsView = retryableLazy<{ go?: (view: View) => void; apps?: ReactNode }>(() => import("@/views/settings").then((m) => ({ default: m.SettingsView })))
 
-/** What the mail area brings: its sidebar, its view, what it has open, and its search. */
-export interface MailSlot { Side: ComponentType; Main: ComponentType<{ active: () => boolean }>; useOpen: () => { id: string; label: string } | undefined; find: (query: string, go: () => void) => Found[]; useUnread: () => number }
+/** What the mail area brings: its sidebar, its view, what it has open, and how many wait for him. Until it is on, the area is today's Inbox. */
+export interface MailSlot { Side: ComponentType; Main: ComponentType<{ active: () => boolean; folders: boolean }>; useOn: () => boolean; useOpen: () => Omit<About, "kind"> | undefined; useWaiting: () => number }
 
 const SIDE = 236
 const sideChoice = keptChoice<boolean>("remy.side", true, (v): v is boolean => typeof v === "boolean")
@@ -76,11 +78,11 @@ function Title({ route }: { route: Route }) {
   const work = useWork()
   const place = usePlace(route)
   const project = useProject()
-  const page = place.area === "code" ? { issues: "Issues", pulls: "Pull requests" }[place.page ?? ""] ?? "" : place.area === "home" ? { needs: "Needs you", todos: "To-dos", did: "What Remy did", earlier: "Earlier chats" }[place.page ?? ""] ?? "" : place.area === "bots" ? (agentOf(work, place.id) ? "" : "Everyone") : place.area === "mail" ? "" : areaInfo(place.area).label
+  const page = place.area === "code" ? { issues: "Issues", pulls: "Pull requests" }[place.page ?? ""] ?? "" : place.area === "home" ? { needs: "Needs you", todos: "To-dos", did: "What Remy did", earlier: "Earlier chats", inbox: "Inbox" }[place.page ?? ""] ?? "" : place.area === "bots" ? (agentOf(work, place.id) ? "" : "Everyone") : place.area === "mail" ? "" : areaInfo(place.area).label
   return <h1 className="truncate text-body font-semibold">{page}{place.area === "code" && page && project && <span className="font-normal text-muted-foreground"> · {project.name}</span>}</h1>
 }
 
-export function NextShell({ native, mail, dayPreview, route: given }: { native: boolean; mail?: MailSlot; dayPreview?: ReactNode; route?: Route }) {
+export function NextShell({ native, mail: slot, dayPreview, route: given }: { native: boolean; mail?: MailSlot; dayPreview?: ReactNode; route?: Route }) {
   const client = useClient()
   const work = useWork()
   const run = useRun()
@@ -97,11 +99,12 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
   const [peek, setPeek] = useState(false)
   const reduce = Boolean(useReducedMotionConfig())
   const dither = useDither()
-  const openMail = mail?.useOpen()
-  const unread = mail?.useUnread() ?? 0
+  const mail = slot?.useOn() ? slot : undefined
+  const openMail = slot?.useOpen()
+  const waiting = slot?.useWaiting() ?? 0
   const about = onScreen(place, work, openMail)
   useAlerts(route)
-  useNativeViews(native, route, place)
+  useNativeViews(native, route, place, Boolean(mail))
   const { link, confirms } = useRemyState()
   const [feedback, setFeedback] = useState(false)
   useEffect(() => {
@@ -109,6 +112,12 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
     window.addEventListener("remy:find-note", find)
     return () => window.removeEventListener("remy:find-note", find)
   }, [route])
+  useEffect(() => {
+    if (!mail) return
+    const show = () => route.go({ area: "mail" })
+    window.addEventListener(MAIL_EVENT, show)
+    return () => window.removeEventListener(MAIL_EVENT, show)
+  }, [mail, route])
   useEffect(() => {
     if (link?.error) toast(link.error === "unknown" ? "Remy couldn’t find that app" : link.error === "ambiguous" ? "More than one app matches " + (link.name ?? "that") : link.error === "unavailable" ? "Connecting apps isn’t available right now" : (link.name ?? "That app") + " isn’t available yet")
   }, [link])
@@ -155,17 +164,19 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
     return () => window.removeEventListener("focus", onFocus)
   }, [client])
 
+  const go = (view: View) => route.go(placeFor(view, Boolean(mail)))
+  const inbox = <div className="h-full overflow-y-auto"><TodayInbox onChat={() => go("chat")} /></div>
   const view = (area: Area) => {
     switch (area) {
-      case "home": return <HomeArea route={route} preview={dayPreview} container={root} />
+      case "home": return <HomeArea route={route} preview={dayPreview} inbox={mail && inbox} container={root} />
       case "code": return <Code route={route} container={root} native={native} />
       case "bots": return <Bots route={route} container={root} />
-      case "mail": return mail ? <mail.Main active={() => route.read().area === "mail"} /> : <div className="h-full overflow-y-auto"><TodayInbox onChat={() => route.go(placeFor("chat"))} /></div>
+      case "mail": return mail ? <mail.Main active={() => route.read().area === "mail"} folders={sideOpen && !narrow} /> : inbox
       case "calendar": return <CalendarView />
       case "contacts": return <People route={route} />
       case "notes": return <NotesArea route={route} />
       case "devices": return <Devices route={route} />
-      case "settings": return <div className="h-full overflow-y-auto"><SettingsView apps={<Connections />} go={(v) => route.go(placeFor(v))} /></div>
+      case "settings": return <div className="h-full overflow-y-auto"><SettingsView apps={<Connections />} go={go} /></div>
     }
   }
   const spring = reduce ? { duration: 0 } : { type: "spring" as const, duration: 0.32, bounce: 0 }
@@ -185,7 +196,7 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
       <ConnectionProgress />
       {(place.area === "home" || place.area === "mail") && <BrokenApps />}
       <div className="flex min-h-0 flex-1">
-        <Rail route={route} unread={{ mail: unread, home: confirms.length + work.requests.filter((r) => !work.threads.find((t) => t.id === r.thread)?.project).length, code: work.requests.filter((r) => work.threads.find((t) => t.id === r.thread)?.project).length }} />
+        <Rail route={route} unread={{ mail: waiting, home: confirms.length + work.requests.filter((r) => !work.threads.find((t) => t.id === r.thread)?.project).length, code: work.requests.filter((r) => work.threads.find((t) => t.id === r.thread)?.project).length }} />
         {hasSide && narrow && peek && <button aria-label="Close sidebar" className="absolute inset-0 z-10 bg-black/15" onClick={() => setPeek(false)} />}
         <motion.div initial={false} animate={{ width: sideOpen ? SIDE : 0, opacity: sideOpen ? 1 : 0 }} transition={spring} inert={!sideOpen} className={cn("shrink-0 overflow-hidden", narrow && "absolute top-[52px] bottom-0 left-[72px] z-20 rounded-r-xl bg-background shadow-xl")}>
           <div className="h-full" style={{ width: SIDE }}>{visited.map((a) => sides[a] && <Activity key={a} mode={a === place.area ? "visible" : "hidden"}><div className="h-full">{sides[a]}</div></Activity>)}</div>
@@ -201,10 +212,10 @@ export function NextShell({ native, mail, dayPreview, route: given }: { native: 
         </main>
         {dock && <Dock route={route} about={about} close={() => setDock(false)} />}
       </div>
-      <DetailHost container={root} go={(v) => route.go(placeFor(v))} />
+      <DetailHost container={root} go={go} />
       <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
-      <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => setDock(true)} feedback={() => setFeedback(true)} mail={mail && ((q) => mail.find(q, () => route.go({ area: "mail" })))} />
+      <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => setDock(true)} feedback={() => setFeedback(true)} inbox={mail && (() => go("inbox"))} />
     </div>
   )
 }
