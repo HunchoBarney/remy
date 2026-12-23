@@ -92,7 +92,7 @@ test("an invite he accepts on Home, or Remy after his yes, leaves Needs you", as
   const invites = async () => (await rig.mac.ask({ type: "feed.get" })).items.filter((item) => item.kind === "invite")
   await needsYou()
   const [first] = await invites()
-  await button(/^Accept/).first().click()
+  await me.page.getByRole("radiogroup", { name: "Going?" }).first().getByRole("radio", { name: "Yes" }).click()
   await eventually(async () => (await needsYou()).includes(first.title), false)
   const next = (await invites())[0]
   rig.model.override = (body) => {
