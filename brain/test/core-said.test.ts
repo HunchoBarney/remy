@@ -798,10 +798,15 @@ test("work on a computer that was taken away while it was stopping isn't called 
 });
 
 /** Work on a Mac, and his own connection, which drops as he stops that work and comes back. */
-async function dropping(t: Parameters<typeof lab>[0], under: boolean) {
+async function dropping(t: Parameters<typeof lab>[0], under: boolean, starts = true) {
   const at = await talking(t, never, under ? { REQUEST_RECEIPTS: "on" } : {});
   const { it, ws, send, looks, receipts } = at;
   const mac = new RunnerStandIn();
+  const { act } = mac;
+  if (!starts) {
+    mac.mute = true;
+    mac.act = () => {};
+  }
   const runner = await it.mac(mac);
   if (under) receipts();
   await looks((await it.change({ op: "thread.create", title: "Fix the test", runner })).made);
@@ -811,6 +816,11 @@ async function dropping(t: Parameters<typeof lab>[0], under: boolean) {
   const drops = () => {
     ws.readyState = 3;
     it.close();
+  };
+  const restarts = () => {
+    // The home before it would otherwise still answer in this test.
+    it.home.wiped = true;
+    it.restart();
   };
   /** Stops it by voice or by hand; his connection is gone before he is told anything. */
   const stops = async (how: string) => {
@@ -839,7 +849,7 @@ async function dropping(t: Parameters<typeof lab>[0], under: boolean) {
     return reply?.text ?? told[0];
   };
   const left = () => it.until(() => !it.home.hearing.size, "the first answer, which nobody heard");
-  return { ...at, mac, runner, work, drops, stops, hears, left };
+  return { ...at, mac, act, runner, work, drops, restarts, stops, hears, left };
 }
 
 for (const under of [false, true]) for (const how of ["said", "pressed"]) test(`a Stop ${how} as his connection drops, for work on a Mac that is away, is never called done before it is${under ? ", under receipts" : ""}`, async (t) => {
@@ -860,17 +870,13 @@ for (const under of [false, true]) for (const how of ["said", "pressed"]) test(`
 });
 
 for (const under of [false, true]) for (const before of ["the Brain restarted", "he was told that it goes on"]) test(`a Stop pressed once ${before}, which he didn't hear, still stops the work${under ? ", under receipts" : ""}`, async (t) => {
-  const { it, mac, runner, drops, hears, left } = await dropping(t, under);
+  const { it, mac, runner, drops, restarts, hears, left } = await dropping(t, under);
   drops();
-  if (before === "the Brain restarted") {
-    // The home before it would otherwise still answer in this test.
-    it.home.wiped = true;
-    it.restart();
-  } else {
+  if (before === "the Brain restarted") restarts();
+  else {
     const now = Date.now;
-    const clock = t.mock.method(Date, "now", () => now() + 46_000);
+    t.mock.method(Date, "now", () => now() + 46_000);
     await left();
-    clock.mock.restore();
   }
   it.core.runners.gone(runner);
   assert.deepEqual(it.list("run").map((run) => [run.state, run.stopping]), [["running", undefined]]);
@@ -882,12 +888,46 @@ for (const under of [false, true]) for (const before of ["the Brain restarted", 
   assert.equal(await hears("pressed"), "Okay, I stopped.");
 });
 
+for (const under of [false, true]) test(`a Stop pressed after his work was queued again as a new run stops that one${under ? ", under receipts" : ""}`, async (t) => {
+  const { it, mac, act, runner, drops, restarts, hears } = await dropping(t, under, false);
+  drops();
+  restarts();
+  // The Mac lost the start before it answered, and what it was asked to do has changed since.
+  it.core.change((work) => work.updateAgent("remy", { instructions: "Be brief." }));
+  mac.runs.clear();
+  mac.started.length = 0;
+  mac.mute = false;
+  mac.act = act;
+  await it.mac(mac);
+  await it.until(() => it.list("run").length === 2 && it.list("run").some((run) => run.state === "running"), "the new run");
+  const states = () => it.list("run").map((run) => [run.state, run.stopping]).sort();
+  assert.deepEqual(states(), [["running", undefined], ["stopped", undefined]]);
+  it.core.runners.gone(runner);
+  assert.match(await hears("pressed"), /hasn't said that it has, so it may still be going/);
+  assert.deepEqual(states(), [["running", true], ["stopped", undefined]]);
+
+  await it.mac(mac);
+  await it.until(() => it.list("run").every((run) => run.state === "stopped"), "the Mac to say so");
+  assert.equal(await hears("pressed"), "Okay, I stopped.");
+});
+
 test("a Stop pressed after the work finished, whose answer he missed, isn't called stopped", async (t) => {
   const { it, mac, drops, hears, left } = await dropping(t, false);
   drops();
   mac.report(mac.started[0].run, { type: "state", state: "done" });
   await left();
   assert.equal(await hears("pressed"), "That had already finished.");
+});
+
+test("a Stop pressed again after only a helper's conversation was deleted doesn't call his own gone", async (t) => {
+  const { it, runner, stops, hears, left } = await dropping(t, false);
+  const helper = it.core.change((core) => core.startRun(core.createThread({ title: "Part", runner }).id, { text: "Part", parent: it.list("run")[0].id })).value;
+  await it.until(() => it.object("run", helper.id).state === "running", "the helper to start");
+  await stops("pressed");
+  await left();
+  await it.until(() => it.list("run").every((run) => run.state === "stopped"), "both to stop");
+  it.core.change((core) => core.deleteThread(helper.thread));
+  assert.equal(await hears("pressed"), "I can't say that it stopped. Part of it was deleted since.");
 });
 
 test("a Stop for a conversation that was deleted since says that it is gone", async (t) => {

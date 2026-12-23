@@ -121,15 +121,15 @@ export async function said(core: Core, asked: Asked, wait = SAID_MS): Promise<He
   if ("reply" in did) return { state: "done", text: did.reply };
   if ("stopped" in did || stopOf(store, key)) return missedStop(core, node, id, gone);
 
-  const { command } = did, words = did;
+  const words = did;
   let run = did.run;
   aloud.add(run);
   try {
     const heard = await until(core, wait, () => {
-      const took = command && tookBy(store, command);
-      if (took && took !== run) {
+      const now = holder(store, words);
+      if (now !== run) {
         aloud.delete(run);
-        aloud.add(run = took);
+        aloud.add(run = now);
       }
       return gone() || stop.aborted || answer(core, words, run);
     }, stop);
@@ -141,6 +141,13 @@ export async function said(core: Core, asked: Asked, wait = SAID_MS): Promise<He
   } finally {
     aloud.delete(run);
   }
+}
+
+/** The run that has his words now: others may have taken over from the one that got them first. */
+function holder(store: CoreStore, { run, command }: Extract<Did, { run: string }>): string {
+  let now = (command && tookBy(store, command)) || run;
+  for (let next; (next = tookBy(store, now));) now = next;
+  return now;
 }
 
 /** What one request was told to stop, once it was: what was going in the thread for a spoken Stop, else the run that took its words. */
@@ -165,7 +172,7 @@ export function stopsLate(core: Core, node: string, id: string): void {
   const { store } = core, key = keyOf(node, id);
   const did: Did | undefined = store.answered(key)?.answer;
   if (!did || !("run" in did) || stopOf(store, key)) return;
-  const run = (did.command && tookBy(store, did.command)) || did.run;
+  const run = holder(store, did);
   if (store.get("run", run)) core.change((work) => stopFor(work, key, run));
 }
 
@@ -179,9 +186,10 @@ export async function missedStop(core: Core, node: string, id: string, gone: () 
   if (gone()) return undefined;
   if (left()) return { state: "done", text: `I told ${it} to stop, but it hasn't said that it has, so it may still be going.` };
   const now = runs.flatMap((name) => core.store.get("run", name) ?? []);
-  if (now.length !== runs.length) return { state: "done", text: GONE };
+  if (!now.some(({ id }) => id === runs[0])) return { state: "done", text: GONE };
   const failed = now.find(({ state }) => state === "failed");
-  if (failed) return { state: "done", text: `I can't say that ${it} stopped. ${failed.reason ?? "It ended with an error."}` };
+  const doubt = failed ? failed.reason ?? "It ended with an error." : now.length < runs.length ? "Part of it was deleted since." : undefined;
+  if (doubt) return { state: "done", text: `I can't say that ${it} stopped. ${doubt}` };
   if (now.some(({ state }) => state === "stopped")) return { state: "done", text: title ? `Stopped “${title}”.` : STOPPED };
   return { state: "done", text: title ? `“${title}” had already finished.` : FINISHED };
 }
