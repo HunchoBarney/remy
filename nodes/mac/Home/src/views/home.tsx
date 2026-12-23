@@ -61,22 +61,22 @@ function TaskRow({ t, source, onToggle, onPress }: { t: Omit<OwnToDo, "onPress" 
   )
 }
 
-/** The next three to-dos with a due date, overdue first, whether or not any is due today, and all of `own`. One checked off here stays, struck through, so it can be unchecked. */
-function ToDo({ go, own = [] }: { go: (view: View) => void; own?: OwnToDo[] }) {
+/** The next three to-dos with a due date, overdue first, whether or not any is due today. With `own`, those are listed too, and so is every other one due today. One checked off here stays, struck through, so it can be unchecked. */
+function ToDo({ go, own }: { go: (view: View) => void; own?: OwnToDo[] }) {
   const client = useClient()
   const { tasks, connection, macFresh, errors } = useRemyState()
   const [checked, setChecked] = useState<string[]>([])
   const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
-  const { rows: theirs, shown, open } = nextToDos(tasks?.tasks ?? [], checked)
+  const { rows: theirs, shown, open } = nextToDos(tasks?.tasks ?? [], checked, own && currentTime())
   const toggle = (t: Task) => {
     if (!t.done) setChecked((c) => [...c, t.id])
     client.completeTask(t.id, !t.done)
   }
   const rows = [
     ...theirs.map((t) => ({ t, source: lists.get(t.list)?.source ?? "remy", live: macFresh.tasks && lists.get(t.list)?.source === "mac", onToggle: () => toggle(t), onPress: undefined })),
-    ...own.map((t) => ({ t, source: "remy", live: true, onToggle: t.onToggle, onPress: t.onPress })),
+    ...(own ?? []).map((t) => ({ t, source: "remy", live: true, onToggle: t.onToggle, onPress: t.onPress })),
   ].sort((a, b) => a.t.due! - b.t.due!)
-  const ownOpen = own.filter((t) => !t.done).length
+  const ownOpen = own?.filter((t) => !t.done).length ?? 0
   const undated = undatedCount(tasks?.tasks ?? [])
   const more = (
     <div data-live className="flex items-center text-muted-foreground">
@@ -85,7 +85,7 @@ function ToDo({ go, own = [] }: { go: (view: View) => void; own?: OwnToDo[] }) {
     </div>
   )
   const wrap = "day-todos -mx-3 mt-2 max-h-[38%] min-h-0 overflow-y-auto border-t pt-2"
-  if (!tasks && !own.length) return connection === "offline" || errors["load-tasks"] ? null : <div className={wrap}><Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
+  if (!tasks && !own?.length) return connection === "offline" || errors["load-tasks"] ? null : <div className={wrap}><Section title="To do"><div className="space-y-1 px-3">{[0, 1].map((i) => <Skeleton key={i} className="h-8 rounded-row" />)}</div></Section></div>
   if (!rows.length && !undated) return null
   return (
     <div className={wrap}>
@@ -94,7 +94,7 @@ function ToDo({ go, own = [] }: { go: (view: View) => void; own?: OwnToDo[] }) {
           <ul aria-label={`Next ${shown + ownOpen} of ${open + ownOpen} to-dos with a due date`}>
             <AnimatePresence initial={false}>
               {rows.map(({ t, live, ...row }) => (
-                <motion.li key={t.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden" data-live={live || undefined}>
+                <motion.li key={(row.onPress ? "issue:" : "task:") + t.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden" data-live={live || undefined}>
                   <TaskRow t={t} {...row} />
                 </motion.li>
               ))}

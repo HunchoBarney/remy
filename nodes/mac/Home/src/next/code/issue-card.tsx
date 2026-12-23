@@ -19,7 +19,7 @@ import { issuePlace, threadPlace, type Route } from "../route"
 const UNDO_MS = 6000
 const field = "-mx-1.5 flex h-7 w-[calc(100%+12px)] items-center gap-2 rounded-md px-1.5 text-left text-body outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring/50"
 
-export function IssueCard({ id, route, container }: { id?: string; route: Route; container: HTMLElement | null }) {
+export function IssueCard({ id, route, container, onClose }: { id?: string; route: Route; container: HTMLElement | null; onClose?: () => void }) {
   const work = useWork()
   const run = useRun()
   const now = useMinute()
@@ -28,7 +28,7 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
   const { source } = useStore()
   useEffect(() => (id ? source.open(id) : undefined), [source, id])
   const issue = work.issues.find((i) => i.id === id)
-  const close = () => { const { id: _, ...page } = route.read(); route.go(page) }
+  const close = onClose ?? (() => { const { id: _, ...page } = route.read(); route.go(page) })
   if (!issue) return <DetailCard open={false} onOpenChange={() => {}} container={container} layoutId="issue-none" title="" />
   const set = (patch: Parameters<typeof run>[0] extends infer C ? C extends { type: "issue.update"; patch: infer P } ? P : never : never) => void run({ type: "issue.update", issue: issue.id, patch })
   const worked = (t: Thread) => Number(live(t.state)) * 2 + Number(t.issue === issue.id)

@@ -14,7 +14,7 @@
 .talk-grid[data-pane] > .talk-main { display: none; }
 
 .home-wide { height: 100%; }
-.home-wide > div { display: grid; height: 100%; grid-template-columns: minmax(0, 1fr); }
+.home-wide > div { display: grid; height: 100%; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .home-wide[data-wide] > div { grid-template-columns: minmax(0, 1fr) 296px; }
 .home-wide > div > aside h2 { color: var(--foreground); font-weight: 600; }
 

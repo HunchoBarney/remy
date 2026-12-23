@@ -58,6 +58,51 @@ function open(events = [review] as CalEvent[]) {
   return { el, sent, push, client, reads, answer, button, creates }
 }
 
+it("lists the to-dos it is handed: all of today's, overdue ones in what is left of five rows, none done or later", () => {
+  const client = new RemyClient({ send: () => {}, subscribe: () => () => {} })
+  client.start()
+  const el = document.createElement("div")
+  const root = createRoot(el)
+  cleanup.push(() => { act(() => root.unmount()); client.dispose() })
+  const onToggle = vi.fn(), onPress = vi.fn()
+  const todo = (title: string, due: number, done = false) => ({ id: title, title, due, done, onToggle, onPress })
+  const late = [1, 2, 3, 4, 5].map(n => todo("Late " + n, at(n - 48)))
+  const today = [1, 2].map(n => todo("Today " + n, at(12 + n)))
+  const rows = (todos: ReturnType<typeof todo>[]) => {
+    act(() => root.render(<RemyProvider client={client}><CalendarRail todos={todos} /></RemyProvider>))
+    return [...el.querySelectorAll('[aria-label="Due today"] li')].map(li => li.textContent)
+  }
+  expect(rows([...today, ...late, todo("Ticked", at(9), true), todo("Tomorrow", at(33))])).toEqual(["Late 1", "Late 2", "Late 3", "Today 1", "Today 2"])
+  act(() => el.querySelector<HTMLButtonElement>('[aria-label="Complete Today 1"]')!.click())
+  expect(onToggle).toHaveBeenCalledTimes(1)
+  expect(onPress).not.toHaveBeenCalled()
+  const full = [1, 2, 3, 4, 5, 6].map(n => todo("Today " + n, at(12 + n)))
+  expect(rows([...late, ...full])).toEqual(full.map(t => t.title))
+})
+
+it("keeps the first five where it is handed no to-dos, and tells a task from a to-do with the same id", () => {
+  const { el, push } = open()
+  const due = (title: string, hour: number, id = title) => ({ id, list: "errands", title, due: at(hour) })
+  const titles = () => [...el.querySelectorAll('[aria-label="Due today"] li')].map(li => li.textContent)
+  push({ type: "tasks", lists: [{ id: "errands", source: "brain", name: "Errands", writable: true }], tasks: [...[1, 2, 3, 4, 5].map(n => due("Late " + n, n - 48)), due("Today", 15)] })
+  expect(titles()).toEqual(["Late 1", "Late 2", "Late 3", "Late 4", "Late 5"])
+
+  push({ type: "tasks", lists: [{ id: "errands", source: "brain", name: "Errands", writable: true }], tasks: [due("Task", 15, "t2")] })
+  const other = document.createElement("div")
+  const root = createRoot(other)
+  const client = new RemyClient({ send: () => {}, subscribe: fn => { fn({ type: "tasks", lists: [], tasks: [due("Task", 15, "t2")] }); return () => {} } })
+  client.start()
+  cleanup.push(() => { act(() => root.unmount()); client.dispose() })
+  const rows = (done: boolean) => {
+    act(() => root.render(<RemyProvider client={client}><CalendarRail todos={[{ id: "t2", title: "To-do", due: at(16), done, onToggle: () => {}, onPress: () => {} }]} /></RemyProvider>))
+    return [...other.querySelectorAll('[aria-label="Due today"] li')].map(li => li.textContent)
+  }
+  const errors = vi.spyOn(console, "error")
+  expect(rows(false)).toEqual(["Task", "To-do"])
+  expect(rows(true)).toEqual(["Task"])
+  expect(errors).not.toHaveBeenCalled()
+})
+
 it("browses next week without replacing today's Home, Next, Join or focus interval", () => {
   const { el, sent, client, reads, answer, button, creates } = open()
   const today = client.state.calendar

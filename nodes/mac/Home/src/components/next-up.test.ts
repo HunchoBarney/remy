@@ -28,6 +28,13 @@ describe("To do", () => {
     expect(nextToDos(tasks, []).rows.map((t) => t.id)).toEqual(["b", "c", "d"])
   })
 
+  it("given today, leaves none due that day out behind three overdue ones", () => {
+    const tasks = [task("a", at(-3, 9)), task("b", at(-2, 9)), task("c", at(-1, 9)), task("today", at(0, 23)), task("also today", at(0, 0), { due_all_day: true }), task("tomorrow", at(1, 9))]
+    expect(nextToDos(tasks, []).rows.map((t) => t.id)).toEqual(["a", "b", "c"])
+    expect(nextToDos(tasks, [], NOW)).toMatchObject({ shown: 5, open: 6 })
+    expect(nextToDos(tasks, [], NOW).rows.map((t) => t.id)).toEqual(["a", "b", "c", "also today", "today"])
+  })
+
   it("has no rows when nothing has a due date, so Home shows the empty line instead of hiding", () => {
     expect(nextToDos([task("undated")], []).rows).toEqual([])
   })
