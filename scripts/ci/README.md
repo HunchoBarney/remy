@@ -60,12 +60,12 @@ as more than one. What was already longer, and how often each rule was already b
 | This makes the code better | `scripts/lint --update`, and commit `baseline.json`. |
 | `baseline.json` conflicts | Take main's version, finish the merge, then `scripts/lint --update` and commit that. |
 
-A change is only blamed for what it makes worse itself. Moving or splitting something long is fine while the parts together
-are no further over the limit than before. A comment that turns the linter off counts as a problem too. A batch from
-`scripts/land` isn't asked to write down improvements. A branch called `revert-…`, as GitHub names them, brings its own
-numbers, so look at them in the review, and land it by itself rather than in a batch. For now a file may still go 5% over its number, and a function 10% or 40
-lines, all changes together, so that work already under way when the limits came can land. `ROOM` in `lint/lint.mjs` holds that. Set it to
-0 once that work is in.
+A change is only blamed for what it makes worse itself. Moving or splitting something long is fine while the parts
+together are no further over the limit than before. A comment that turns the linter off counts as a problem too. A batch
+from `scripts/land` isn't asked to write down improvements. A branch called `revert-…`, as GitHub names them, brings its
+own numbers, so look at them in the review, and land it by itself rather than in a batch. For now a file may still go 5%
+over its number, and a function 10% or 40 lines, all changes together, so that work already under way when the limits
+came can land. `ROOM` in `lint/lint.mjs` holds that. Set it to 0 once that work is in.
 
 To change a rule, a limit or a version, do it in a pull request without other code: change it, delete `baseline.json` and run
 `scripts/lint`, which writes a new one. The review sees every number that moved.
