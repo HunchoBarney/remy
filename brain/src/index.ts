@@ -4390,7 +4390,7 @@ export class Home extends DurableObject<Env> {
           let work: Promise<Proof> | undefined;
           this.sending.add(item.id);
           try {
-            const earlier = this.feed.unsent(item.id) ?? (this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
+            const earlier = this.feed.unsent(item.id) ?? (this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS, hidden: true as const } : undefined);
             if (earlier || item.app === "gmail") {
               const current = this.feed.current();
               const check = item.app === "gmail" ? checkGmailReply(run, item, earlier)

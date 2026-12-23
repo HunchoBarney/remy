@@ -229,13 +229,6 @@ function mailbox(value: unknown): { name: string; handle: string } | undefined {
 const labelled = (message: Record<string, any>, label: string) => Array.isArray(message.labelIds) && message.labelIds.includes(label);
 const draftInGmail = (message: Record<string, any>) => labelled(message, "DRAFT");
 const finishInGmail = "You have a draft in this conversation. Finish it in Gmail.";
-const checkInGmail = "Couldn't check the whole conversation. Open it in Gmail before replying.";
-/** The messages that can be told from drafts. Gmail may leave out empty labels, so a missing list means none on `item`'s own email, or beside a labelled message when it isn't newer than `item`. */
-const toldApart = (messages: Record<string, any>[], item?: Kept) => {
-  const labels = messages.some((message) => Array.isArray(message?.labelIds));
-  return messages.filter((message) => Array.isArray(message?.labelIds) || (message?.labelIds == null && ((!!item?.ref?.message && message?.messageId === item.ref.message)
-    || (labels && (!item || time(message?.messageTimestamp, Infinity) <= item.at)))));
-};
 const detailKey = (item: FeedItem) => `${item.id}:detail:${item.app === "gmail" ? "v2:" : ""}${item.at}`;
 
 function gmailProof(messages: Record<string, any>[], item: Kept, text: string, since: number): Proof | undefined {
@@ -245,34 +238,46 @@ function gmailProof(messages: Record<string, any>[], item: Kept, text: string, s
   return sentProof(copies, { to: [item.from.handle] }, since, item.at, (message) => time(message.messageTimestamp, 0)) ? { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) } : undefined;
 }
 
-function completeThread(data: any, item: Kept): boolean {
-  const messages = data?.messages;
-  return Array.isArray(messages) && !data.nextPageToken && !data.next_page_token && !data.partial && !data.truncated && !data.hasMore && !data.has_more
-    && !(data.resultSizeEstimate > messages.length || data.result_size_estimate > messages.length)
-    && new Set(messages.map((message) => message?.messageId)).size === messages.length
-    && messages.some((message) => message?.messageId === item.ref?.message)
-    && toldApart(messages, item).length === messages.length
-    && messages.every((message) => gmailId(message?.messageId) && message.threadId === item.ref?.thread
-      && (message.labelIds == null || (Array.isArray(message.labelIds) && message.labelIds.every((label: unknown) => typeof label === "string" && label.trim()))));
+/** Which checks a thread answer fails before it's known to be the whole conversation. Real answers may fail any of them, so none stops a reply on its own. */
+function unproven(data: any, item: Kept): string[] {
+  const messages: any[] = data.messages;
+  const labels = messages.some((message) => Array.isArray(message?.labelIds));
+  const checks = {
+    page: data.nextPageToken || data.next_page_token || data.hasMore || data.has_more,
+    partial: data.partial || data.truncated,
+    estimate: data.resultSizeEstimate > messages.length || data.result_size_estimate > messages.length,
+    item: !messages.some((message) => message?.messageId === item.ref?.message),
+    id: !messages.every((message) => gmailId(message?.messageId)) || new Set(messages.map((message) => message?.messageId)).size < messages.length,
+    thread: messages.some((message) => message?.threadId !== item.ref?.thread),
+    // Gmail may leave out empty labels, which says nothing about the card's own email or an older one beside labelled mail.
+    labels: messages.some((message) => Array.isArray(message?.labelIds) ? !message.labelIds.every((label: unknown) => typeof label === "string" && label.trim())
+      : message?.labelIds != null || (message?.messageId !== item.ref?.message && !(labels && time(message?.messageTimestamp, Infinity) <= item.at))),
+  };
+  return Object.entries(checks).filter(([, failed]) => failed).map(([name]) => name);
 }
 
-export async function checkGmailReply(run: Execute, item: Kept, earlier?: { text: string; at: number }) {
-  if (!item.gmailAccount || !item.ref?.thread || !item.ref.message) throw new Error(checkInGmail);
+function logUnproven(read: "detail" | "send", checks: string[]) {
+  if (checks.length) console.log(JSON.stringify({ event: "gmail_thread_unproven", read, checks }));
+}
+
+/** Looks for what should stop a reply to `item`. `earlier` is a send that may have gone, or with `hidden` only a card put away, which doesn't need the whole conversation. */
+export async function checkGmailReply(run: Execute, item: Kept, earlier?: { text: string; at: number; hidden?: true }) {
+  if (!item.ref?.thread) throw new Error("That email can't be answered here.");
   const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: item.ref.thread }) as any;
-  if (!completeThread(data, item)) throw new Error(checkInGmail);
+  if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
   const messages = list(data.messages);
+  const named = (message: unknown, ...fields: string[]) => gmailAddresses(fields.flatMap((field) => shown(message, field)).join(" "));
+  const [from] = gmailAddresses(item.from?.handle);
+  const them = from ? [from, ...named(messages.find((message) => message.messageId === item.ref?.message), "reply-to", "replyto")] : [];
+  const answers = messages.filter((message) => message.messageId !== item.ref?.message && labelled(message, "SENT") && !draftInGmail(message) && time(message.messageTimestamp, Infinity) > item.at)
+    .map((message) => ({ dated: time(message.messageTimestamp, Infinity) < Infinity, to: named(message, "to", "cc", "bcc") }));
+  const checks = [...unproven(data, item), ...(answers.some(({ dated, to }) => !dated || !to.length || !from) ? ["answer"] : [])];
+  logUnproven("send", checks);
   const proof = earlier && gmailProof(messages, item, earlier.text, earlier.at);
   if (proof) return { proof };
   if (messages.some(draftInGmail)) return { refusal: finishInGmail };
-  const named = (message: unknown, ...fields: string[]) => gmailAddresses(fields.flatMap((field) => shown(message, field)).join(" "));
-  const [from] = gmailAddresses(item.from?.handle);
-  const them = from && [from, ...named(messages.find((message) => message.messageId === item.ref?.message), "reply-to", "replyto")];
-  const toThem = (message: Record<string, any>) => {
-    const to = named(message, "to", "cc", "bcc");
-    return !them || !to.length || to.some((one) => them.includes(one));
-  };
-  if (messages.some((message) => message.messageId !== item.ref?.message && labelled(message, "SENT") && time(message.messageTimestamp, Infinity) > item.at && toThem(message)))
-    return { refusal: "Check the sent messages in this conversation in Gmail before replying." };
+  if (answers.some(({ dated, to }) => dated && to.some((one) => them.includes(one)))) return { refusal: "Check the sent messages in this conversation in Gmail before replying." };
+  if (earlier && !earlier.hidden && checks.length) throw new Error("Nothing says whether that sent.");
   return {};
 }
 const gmailMachine = (from: FeedItem["from"], promotions = false) => automated(from) || marketingAddress(from?.handle ?? "", promotions);
@@ -551,11 +556,12 @@ export const SOURCES: Record<string, {
       if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
       const url = item.gmailMulti ? undefined : `https://mail.google.com/mail/u/0/#all/${threadId}`;
       const all = list(data.messages);
-      const hold = all.some(draftInGmail) ? finishInGmail : !completeThread(data, item) ? checkInGmail : undefined;
-      const messages = toldApart(all, item).filter((message) => !draftInGmail(message))
+      logUnproven("detail", unproven(data, item));
+      const hold = all.some(draftInGmail) ? finishInGmail : undefined;
+      const messages = all.filter((message) => !draftInGmail(message))
         .sort((a, b) => time(a.messageTimestamp, 0) - time(b.messageTimestamp, 0)).slice(-THREAD_MAX);
       const earlier = new Map<string, Related>();
-      for (const message of toldApart(list(past?.messages)).filter((one) => !draftInGmail(one))) {
+      for (const message of list(past?.messages).filter((one) => !draftInGmail(one))) {
         const thread = String(message.threadId ?? "");
         if (!thread || thread === threadId || earlier.has(thread) || earlier.size >= HISTORY_MAX) continue;
         const at = time(message.messageTimestamp, 0);
