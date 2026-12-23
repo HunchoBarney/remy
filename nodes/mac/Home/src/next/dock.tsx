@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react"
 import { ArrowUpRight, CircleDot, Mail, MessageCircle, SquarePen, X, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 import type { About, Thread, Work } from "@/work/model"
 import { useClient } from "@/state"
 import { useEntries, useRun, useWork } from "@/work/store"
@@ -9,7 +10,7 @@ import { agentOf, Face } from "./bits"
 import { areaInfo } from "./nav"
 import { threadPlace, usePlace, type Place, type Route } from "./route"
 import { useBeside } from "./talk"
-import { Line, Working } from "./thread"
+import { Line, onlyRemy, Working } from "./thread"
 
 const icons: Record<About["kind"], LucideIcon> = { mail: Mail, thread: MessageCircle, issue: CircleDot, agent: MessageCircle, event: MessageCircle, area: MessageCircle }
 const offers: Record<About["kind"], string[]> = {
@@ -40,7 +41,7 @@ function Talk({ thread, route }: { thread: string; route: Route }) {
   const log = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight }, [entries, state?.state])
   return (
-    <div ref={log} role="log" aria-label="Remy" className="talk-remy min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-2">
+    <div ref={log} role="log" aria-label="Remy" className={cn("min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-2", onlyRemy(state, entries) && "talk-remy")}>
       {entries?.map((e, i) => <Line key={e.id} entry={e} route={route} lead={i === 0 || entries[i - 1].kind === "you"} />)}
       {(state?.state === "running" || state?.state === "queued") && <Working thread={state} lead={entries?.at(-1)?.kind === "you"} />}
     </div>

@@ -100,3 +100,12 @@ it("reads further back on its page, and says when it couldn't", () => {
   page.press("Show earlier")
   expect(page.olderDid).toHaveBeenCalled()
 })
+
+it("shows the app Remy did it in: a connected one's logo, a Mac app's icon, and a check for his own", () => {
+  const { el } = mount((route) => <DidView route={route} />, [row("mail", Date.now(), { app: "gmail" }), row("event", Date.now(), { app: "Calendar" }), row("own", Date.now(), { app: "Remy" })])
+  const icon = (text: string) => [...el.querySelectorAll(".line-clamp-2")].find((line) => line.textContent === text)!.closest("button")!.previousElementSibling!
+  expect(icon("Row mail").querySelector("img")?.getAttribute("src")).toContain("/gmail")
+  expect(icon("Row event").querySelector("img")).toBeNull()
+  expect(icon("Row event").querySelector(".lucide-calendar-days")).not.toBeNull()
+  expect(icon("Row own").querySelector(".lucide-check")).not.toBeNull()
+})

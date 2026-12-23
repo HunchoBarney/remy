@@ -139,6 +139,7 @@
 }
 @media (max-width: 679px) {
   [data-home] { display: flex; flex-direction: column; height: auto; padding: 0 14px 16px; }
+  [data-day="right"] { height: 100%; overflow-y: auto; }
   .day-strip { display: grid; grid-template-columns: 1fr minmax(0, auto); gap: 7px; padding: 0 2px; }
   .day-date > span:last-child { font-size: clamp(17px, 5.25vw, 21px); }
   .day-conditions { display: contents; }

@@ -81,7 +81,7 @@ export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead:
   const agent = agentOf(work, entry.kind === "say" || entry.kind === "steps" ? entry.agent : undefined)
   return (
     <div className="flex gap-2.5">
-      <span className="talk-lead w-[22px] shrink-0">{lead && agent && <BotFace agent={agent} size={22} />}</span>
+      <span className="talk-lead w-[22px] shrink-0">{lead && agent && <Face agent={agent} size={22} />}</span>
       <div className="min-w-0 flex-1">
         {entry.kind === "say" && <Prose text={entry.text} />}
         {entry.kind === "steps" && <Steps entry={entry} />}
@@ -92,12 +92,15 @@ export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead:
   )
 }
 
+/** Whether every word in it besides his is Remy's, so nothing has to say whose they are. */
+export const onlyRemy = (thread?: Thread, entries?: readonly Entry[]) => (!thread || thread.agent === "remy") && !entries?.some((e) => "agent" in e && e.agent !== "remy")
+
 /** What it is doing now, in its place in the conversation. */
 export function Working({ thread, lead, helpers }: { thread: Thread; lead: boolean; helpers?: number }) {
   const agent = agentOf(useWork(), thread.agent)
   return (
     <div aria-label={(agent?.name ?? "Remy") + " is working"} role="status" className="flex items-center gap-2.5">
-      <span className="talk-lead w-[22px] shrink-0">{lead && agent && <BotFace agent={agent} size={22} />}</span>
+      <span className="talk-lead w-[22px] shrink-0">{lead && agent && <Face agent={agent} size={22} />}</span>
       <TextShimmer as="span" duration={2} className="min-w-0 truncate text-[13.5px] leading-[20px]">{helpers ? "Waiting for " + (helpers === 1 ? "a helper" : helpers + " helpers") : thread.step ?? (thread.state === "queued" ? "Waiting to start" : "Thinking")}</TextShimmer>
       {thread.started_at && <Since from={thread.started_at} />}
     </div>
@@ -133,7 +136,6 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const toggle = (next: Pane, from?: HTMLElement) => { opener.current = from ?? document.activeElement as HTMLElement; setPane(pane === next ? undefined : next) }
   const chip = "flex h-6 min-w-0 items-center gap-1 rounded-full px-2 text-small text-muted-foreground"
   const last = entries?.at(-1)
-  const alone = thread.agent === "remy" && !entries?.some((e) => "agent" in e && e.agent !== "remy")
   const earlier = source.earlier?.(id)
   /** Keeps what he is reading where it is while older lines arrive above it. */
   const back = async () => {
@@ -168,7 +170,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
           </header>
           <div className="relative min-h-0 flex-1">
             <div ref={log} role="log" aria-label="Conversation" tabIndex={0} onScroll={({ currentTarget: el }) => { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; if (following.current) setBelow(false) }} className="h-full overflow-y-auto outline-none [overflow-anchor:none]">
-              <div className={cn("mx-auto w-full max-w-[720px] space-y-3.5 px-6 pt-3 pb-4", alone && "talk-remy")}>
+              <div className={cn("mx-auto w-full max-w-[720px] space-y-3.5 px-6 pt-3 pb-4", onlyRemy(thread, entries) && "talk-remy")}>
                 {earlier && <Button size="xs" variant="ghost" className="mx-auto flex rounded-full text-muted-foreground" onClick={() => void back()}>Earlier</Button>}
                 {!entries ? <><Skeleton className="ml-auto h-9 w-56 rounded-2xl" /><Skeleton className="h-14 w-96" /></> : entries.map((entry, i) => {
                   if (entry.kind === "request" && on && onCard(phone, id)) return null

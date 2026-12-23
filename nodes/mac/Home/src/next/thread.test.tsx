@@ -93,3 +93,14 @@ it("shows his answer, and a finished task's pull request with its number, state 
   expect(text).toContain("−2")
   expect(el.querySelector('a[href="https://github.com/acme/notes-api/pull/12"]')).not.toBeNull()
 })
+
+it("says whose words they are only where a bot speaks beside Remy", async () => {
+  const say = (id: string, agent: string): Entry => ({ id, kind: "say", at: AT, agent, text: "Words " + id })
+  const bot = new MockWork("live").read().agents.find((a) => a.face >= 0)!
+  expect((await show([say("a", "remy")])).querySelector(".talk-remy")).not.toBeNull()
+  act(() => root?.unmount())
+  document.body.innerHTML = ""
+  const el = await show([say("a", "remy"), { id: "y", kind: "you", at: AT, text: "And you?" }, say("b", bot.id)])
+  expect(el.querySelector(".talk-remy")).toBeNull()
+  expect([...el.querySelectorAll(".talk-lead")].slice(0, 2).map((lead) => lead.childElementCount)).toEqual([1, 1])
+})

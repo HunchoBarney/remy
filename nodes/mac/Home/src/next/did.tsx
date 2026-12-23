@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { ArrowRight, Check, ChevronRight, CircleAlert, Undo2 } from "lucide-react"
+import { AppIcon } from "@/components/app-icon"
 import { Section } from "@/components/cards"
 import { InlineError } from "@/components/inline-error"
 import { Button } from "@/components/ui/button"
@@ -28,11 +29,16 @@ function useLinks(did: Did, route: Route) {
   ]
 }
 
+/** The app it was done in, a connected one or one on his Mac. */
+const App = ({ app, className }: { app: string; className: string }) => /^[a-z]/.test(app) ? <AppMark slug={app} className={className} /> : <AppIcon app={app} className={cn("bg-transparent", className)} />
+const appOf = (did: Did) => did.app?.toLowerCase() === "remy" ? undefined : did.app
+
 /** The bot that did it; for Remy, the app he did it in. */
 function Who({ did }: { did: Did }) {
   const agent = agentOf(useWork(), did.agent)
   if (did.agent !== "remy") return <Face agent={agent} size={22} className="mt-0.5" />
-  return <span className="mt-0.5 grid size-[22px] shrink-0 place-items-center">{did.app && did.app !== "remy" ? <AppMark slug={did.app} className="size-[18px]" /> : <Check className="size-4 text-muted-foreground" aria-hidden />}</span>
+  const app = appOf(did)
+  return <span className="mt-0.5 grid size-[22px] shrink-0 place-items-center">{app ? <App app={app} className="size-[18px]" /> : <Check className="size-4 text-muted-foreground" aria-hidden />}</span>
 }
 
 /** One thing done: who, what, for which mail or event, when. The reason is there when he opens it. */
@@ -40,6 +46,7 @@ export function DidRow({ did, route }: { did: Did; route: Route }) {
   const run = useRun()
   const [open, setOpen] = useState(false)
   const links = useLinks(did, route)
+  const app = appOf(did)
   const more = Boolean(did.why || links.length)
   const wrong = did.undone || !did.state || did.state === "done" ? undefined : did.state === "failed" ? "Failed" : "Not confirmed"
   return (
@@ -48,7 +55,7 @@ export function DidRow({ did, route }: { did: Did; route: Route }) {
         <Who did={did} />
         <button disabled={!more} aria-expanded={more ? open : undefined} onClick={() => setOpen(!open)} className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
           <span className={cn("line-clamp-2 text-body font-medium text-pretty", did.undone && "text-muted-foreground line-through decoration-faint")}>{wrong && <span className="mr-1.5 inline-flex items-center gap-1 align-bottom text-small text-coral"><CircleAlert className="size-3" aria-hidden />{wrong}</span>}{did.text}</span>
-          {did.about && <span className="flex items-center gap-1.5 text-small text-muted-foreground">{did.app && did.agent !== "remy" && <AppMark slug={did.app} className="size-3" />}<span className="truncate">{did.about}</span></span>}
+          {did.about && <span className="flex items-center gap-1.5 text-small text-muted-foreground">{app && did.agent !== "remy" && <App app={app} className="size-3" />}<span className="truncate">{did.about}</span></span>}
         </button>
         <span className={cn("relative shrink-0 text-small text-faint tabular", did.undo && !did.undone && "@max-[420px]/did:group-hover:hidden @max-[420px]/did:group-focus-within:hidden")}>{timeOf(did.at)}</span>
         {did.undo && !did.undone && <Button size="xs" variant="ghost" className="-my-0.5 text-muted-foreground @max-[420px]/did:sr-only @max-[420px]/did:group-hover:not-sr-only @max-[420px]/did:group-focus-within:not-sr-only" onClick={() => void run({ type: "did.undo", did: did.id })}><Undo2 /> Undo</Button>}

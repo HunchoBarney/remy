@@ -8,6 +8,7 @@ import { writeSnapshot } from "@/bridge/snapshot"
 import type { ConnectedApp, Inbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
+import { inHours } from "@/views/home"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { HomeArea, HomeSide } from "./home"
@@ -175,6 +176,43 @@ it("keeps his to-dos to five rows and says how many more there are", async () =>
   const list = el.querySelector('[aria-label="Next 5 of 8 to-dos with a due date"]')!
   expect(list.querySelectorAll("li")).toHaveLength(5)
   expect(list.closest("section")!.textContent).toContain("3 more")
+  // Ticking one off keeps it there to take back, and the next one comes up.
+  await act(async () => { list.querySelector<HTMLButtonElement>('[aria-label^="Complete"]')!.click(); await new Promise((r) => setTimeout(r, 10)) })
+  const after = el.querySelector('[aria-label="Next 5 of 7 to-dos with a due date"]')!
+  expect(after.querySelectorAll("li")).toHaveLength(6)
+  expect(after.closest("section")!.textContent).toContain("2 more")
+})
+
+it("follows now in the hours, except for a while after he scrolls them", async () => {
+  const at = (hour: number, minute = 0) => new Date(2026, 11, 23, hour, minute)
+  vi.useFakeTimers({ toFake: ["Date"], now: at(8) })
+  try {
+    const el = await open(undefined, new MockWork("empty"))
+    const hours = el.querySelector('[role=region][aria-label="Today"]')!
+    const pass = (time: Date) => act(async () => { vi.setSystemTime(time); window.dispatchEvent(new Event("focus")) })
+    expect(hours.scrollTop).toBe(25)
+    await pass(at(16))
+    expect(hours.scrollTop).toBe(377)
+    act(() => { hours.dispatchEvent(new Event("wheel")); hours.scrollTop = 0 })
+    await pass(at(16, 14))
+    expect(hours.scrollTop).toBe(0)
+    await pass(at(16, 30))
+    expect(hours.scrollTop).toBe(399)
+  } finally { vi.useRealTimers() }
+})
+
+it("leaves an event out of the Next line only when the hours in view say what and when", () => {
+  const start = new Date(2026, 11, 23).getTime(), at = (hour: number) => start + hour * 3_600_000
+  const event = (id: string, from: number, to: number) => ({ id, calendar: "c", title: id, start: at(from), end: at(to) })
+  const says = (now: number, ...events: ReturnType<typeof event>[]) => inHours(events[0], { agenda: [], calendar: { from: start, to: at(24), loading: false, calendars: [{ id: "c", name: "Work", color: "#000", shown: true }], events } } as unknown as Parameters<typeof inHours>[1], at(now))
+  const lunch = event("lunch", 12, 13)
+  expect(says(9, lunch)).toBe(true)
+  expect(says(9, lunch, event("call", 12, 13))).toBe(true)
+  expect(says(9, event("standup", 10, 10.5))).toBe(false)
+  expect(says(8, event("dinner", 19, 21))).toBe(false)
+  expect(says(9, lunch, event("b", 12, 13), event("c", 12, 13))).toBe(false)
+  expect(says(23, event("late", 24.2, 25.2))).toBe(false)
+  expect(inHours(undefined, { agenda: [], calendar: null }, at(9))).toBe(false)
 })
 
 it("lists in Today his to-dos due today or overdue, to tick off and take back", async () => {

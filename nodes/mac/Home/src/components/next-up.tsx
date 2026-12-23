@@ -93,7 +93,7 @@ export function NextUp() {
   return <NextEvent next={next} />
 }
 
-/** With `hours`, today's hours are right below, so an event later today is named here only when there is a time to leave. */
+/** With `hours`, the hours right below already say what and when, so it is named here only when there is a time to leave. */
 export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEvent>; hours?: boolean }) {
   const client = useClient()
   const { features } = useRemyState()
@@ -104,7 +104,7 @@ export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEven
   const others = useNamedGuests(e?.attendees?.filter((p) => !p.you) ?? [])
   const soon = ready && e && (e.start - now <= SOON || (leave !== undefined && leave.at - now <= SOON))
   const place = e && drivable(e.place) ? e.place!.trim() : undefined
-  const below = hours && e && !leave && e.start < new Date(now).setHours(24, 0, 0, 0)
+  const below = hours && !leave
   const leaveLine = e && leave ? `Leave by ${leaveTime(leave.at, now)} for ${e.title}${leave.minutes ? ` (${leave.minutes} min)` : ""}` : undefined
   return (
     <AnimatePresence initial={false} mode="popLayout">
