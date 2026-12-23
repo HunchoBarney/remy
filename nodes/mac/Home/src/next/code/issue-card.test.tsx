@@ -1,0 +1,121 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
+import { MockWork } from "@/work/mock"
+import { WorkProvider, WorkStore } from "@/work/store"
+import { Route } from "../route"
+import { Issues } from "./issues"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
+let root: Root, source: MockWork, route: Route
+beforeEach(async () => {
+  source = new MockWork("live")
+  source.delay = 20
+  route = new Route({ area: "code", page: "issues" })
+  const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  const el = document.body.appendChild(document.createElement("div"))
+  root = createRoot(el)
+  await act(async () => root.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source, vi.fn())}><Issues route={route} container={el} /></WorkProvider></RemyProvider></TooltipProvider>))
+})
+afterEach(() => { act(() => root.unmount()); document.body.innerHTML = "" })
+
+const open = (id?: string) => act(async () => route.go({ area: "code", page: "issues", id }))
+/** To another issue and shut, so the card he comes back to is a new one. */
+const leave = async () => { await open("i219"); await open() }
+const card = () => document.querySelector<HTMLElement>("[role=dialog]")!
+const button = (name: string) => [...card().querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent!.trim()) === name)
+const press = (name: string) => act(async () => button(name)!.click())
+const field = (name: string) => card().querySelector<HTMLTextAreaElement>(`[aria-label="${name}"]:is(input, textarea)`)
+const type = (name: string, text: string) => act(async () => {
+  const box = field(name)!
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, text)
+  box.dispatchEvent(new Event("input", { bubbles: true }))
+})
+const answered = () => act(() => new Promise<void>((done) => setTimeout(done, 60)))
+const saved = (id: string) => source.read().issues.find((i) => i.id === id)!
+
+it("keeps what he didn't save with its own issue until he saves or cancels it", async () => {
+  await open("i218")
+  await press("Edit description")
+  await type("Description", "Also the phone.")
+  await press("Edit title")
+  await type("Title", "Stop everything")
+  await open()
+
+  await open("i219")
+  expect(button("Edit description")!.textContent).toBe("Add a description")
+  expect(field("Title")).toBeNull()
+  await open()
+
+  await open("i218")
+  expect(field("Description")!.value).toBe("Also the phone.")
+  expect(field("Title")!.value).toBe("Stop everything")
+  expect(saved("i218").body).toBeUndefined()
+  await act(async () => [...field("Description")!.closest("form")!.querySelectorAll("button")].find((b) => b.textContent === "Cancel")!.click())
+  await open()
+  await open("i218")
+  expect(button("Edit description")!.textContent).toBe("Add a description")
+  expect(field("Title")!.value).toBe("Stop everything")
+})
+
+it("keeps his words when a save fails, also after he has closed the issue", async () => {
+  source.failing = true
+  await open("i218")
+  await press("Edit description")
+  await type("Description", "Also the phone.")
+  await press("Save")
+  await leave()
+  await answered()
+
+  await open("i218")
+  expect(field("Description")!.value).toBe("Also the phone.")
+  expect(field("Description")!.readOnly).toBe(false)
+  expect(saved("i218").body).toBeUndefined()
+
+  source.failing = false
+  source.delay = 500
+  await press("Save")
+  await leave()
+  await open("i218")
+  expect(field("Description")!.readOnly, "still on its way").toBe(true)
+  await act(() => new Promise<void>((done) => setTimeout(done, 600)))
+  expect(field("Description")).toBeNull()
+  expect(button("Edit description")!.textContent).toBe("Also the phone.")
+  expect(saved("i218").body).toBe("Also the phone.")
+})
+
+it("says it changed somewhere else before an older draft can replace it", async () => {
+  await open("i218")
+  await press("Edit description")
+  await type("Description", "Also the phone.")
+  await leave()
+  await act(async () => { await source.run({ type: "issue.update", issue: "i218", patch: { body: "Written on the Mac." } }) })
+
+  await open("i218")
+  expect(field("Description")!.value).toBe("Also the phone.")
+  expect(card().querySelector("[role=status]")!.textContent).toContain("Written on the Mac.")
+  expect(button("Replace it")).toBeDefined()
+})
+
+it("leads an issue in review to its result, and still lets him start it again", async () => {
+  await open("i218")
+  expect(button("See the result")).toBeUndefined()
+  expect(card().textContent).toContain("Start with ")
+
+  await open("i209")
+  expect(button("Start again with Patch")).toBeDefined()
+  await press("See the result")
+  expect(route.read()).toEqual({ area: "code", page: "chat", id: "folders" })
+
+  await open("i209")
+  await press("Start again with Patch")
+  await answered()
+  expect(saved("i209").state).toBe("doing")
+  expect(button("See the result")).toBeUndefined()
+  expect(source.read().threads.filter((t) => t.issue === "i209")).toHaveLength(2)
+})
