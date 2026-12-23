@@ -13,7 +13,7 @@ import { agentChoices, Pick, Since, stateWords, useLine } from "../bits"
 import type { Route } from "../route"
 import { useStopThread } from "../stop"
 import { family, Results, type Inspect } from "./agents"
-import { PickTask, type Several } from "./several"
+import { PickTask, warn, type Several } from "./several"
 
 type Create = Extract<Command, { type: "plan.create" }>
 interface Goal { on: boolean; text: string; project?: string; sending?: boolean; /** A press the brain didn't answer, so sending it again is the same press. */ sent?: Create }
@@ -22,7 +22,6 @@ const goals = homeCache(() => new Map<string, Goal>())
 
 const count = (n: number) => `${n} ${n === 1 ? "task" : "tasks"}`
 const nameOf = (work: Work, piece: PlanDraftPiece) => (work.agents.find((a) => a.id === piece.agent) ?? work.gone?.find((a) => a.id === piece.agent))?.name ?? "Someone"
-const warn = "text-[light-dark(#b54a20,#ffab82)]"
 
 /** The goal he is typing in this view, kept while he looks elsewhere. */
 export function useGoal(view: string) {
@@ -54,7 +53,7 @@ export function usePlans(threads: Thread[], project?: string) {
   const plans = (useWork().plans ?? []).filter((p) => !project || p.project === project)
   const started = plans.filter((p) => p.state === "started"), drafts = plans.filter((p) => p.state !== "started" && p.state !== "done")
   const { team } = family(threads)
-  const shown = new Set(drafts.flatMap((p) => p.thread ?? []))
+  const shown = new Set(plans.flatMap((p) => p.thread ?? []))
   for (const { thread } of started.flatMap((p) => p.pieces)) {
     const t = threads.find((one) => one.id === thread)
     if (t) [t, ...team(t)].forEach((one) => shown.add(one.id))
@@ -272,15 +271,16 @@ export function PlanBoard({ plan, route, inspect, name, picking }: { plan: Plan;
       </div>
       {stepsOf(plan.pieces).map((step, n) => (
         <ul key={n} aria-label={n ? "Step " + (n + 1) : "First"} className="border-t [&>*+*]:border-t">
-          {step.map((piece) => <Going key={piece.id} plan={plan} piece={piece} team={team} route={route} inspect={inspect} picking={picking} />)}
+          {step.map((piece) => <PlanTask key={piece.id} plan={plan} piece={piece} team={team} route={route} inspect={inspect} picking={picking} />)}
         </ul>
       ))}
     </Card>
   )
 }
 
+/** What each state looks like. */
 const tone = { going: "text-blue", waiting: "text-faint", blocked: warn, done: "text-event-green", failed: "text-destructive", stopped: "text-muted-foreground" }
-function Going({ plan, piece, team, route, inspect, picking }: { plan: Plan; piece: PlanPiece; team: (t: Thread) => Thread[]; route: Route; inspect: Inspect; picking?: Several }) {
+export function PlanTask({ plan, piece, team, route, inspect, picking }: { plan: Plan; piece: PlanPiece; team: (t: Thread) => Thread[]; route: Route; inspect: Inspect; picking?: Several }) {
   const work = useWork()
   const run = useRun()
   const stop = useStopThread()

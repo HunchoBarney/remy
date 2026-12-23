@@ -114,10 +114,11 @@ it("says when a computer can't take it all at once, counting only what holds a p
 
 it("shows what each started piece does and what blocks the rest, once, and starts a blocked one only by his press", async () => {
   const pieces = [piece("a", { state: "failed", reason: "Tests failed.", thread: "ta" }), piece("b", { state: "going", thread: "tb" }), piece("c", { after: ["a", "b"], state: "blocked", reason: "“Task a” failed." }), piece("d", { after: ["b"], state: "waiting" })]
-  const { el, rows, press, sent, all } = await open({ plans: [plan({ state: "started", pieces })], threads: [task("ta", { title: "Task a", state: "failed", run: undefined }), task("tb", { title: "Task b", step: "Reading" })] })
+  const { el, rows, press, sent, all } = await open({ plans: [plan({ state: "started", pieces, thread: "wrote" })], threads: [task("wrote", { title: "Plan: Launch it", state: "done", run: undefined }), task("ta", { title: "Task a", state: "failed", run: undefined }), task("tb", { title: "Task b", step: "Reading" })] })
   expect(rows()).toEqual(["Failed · Tests failed.", "Working · Reading", "Blocked · “Task a” failed.", "After Task b"])
   expect(el.textContent).toContain("0 of 4 done")
   expect(document.querySelectorAll("article")).toHaveLength(0)
+  expect(el.textContent).not.toContain("Plan: Launch it")
   expect(all("button", "Close plan")).toHaveLength(0)
   expect(sent()).toEqual([])
   await press("Start anyway")
