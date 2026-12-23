@@ -15,8 +15,8 @@ const NO_ANSWER = "Gmail didn't say whether it sent";
 export interface MailCourier {
   /** Sends it, once. */
   deliver(mail: MailCompose): Promise<string | undefined>;
-  /** Looks for it in Gmail's Sent mail. With `pressed`, a copy from before the last email he had by then was another reply. */
-  sent(mail: MailCompose, since: number, pressed?: number): Promise<{ thread?: string } | undefined>;
+  /** Looks for it in Gmail's Sent mail. With `asked`, a copy from before the last email he had by then was another reply. */
+  sent(mail: MailCompose, since: number, asked?: number): Promise<{ thread?: string } | undefined>;
   /** Gmail has it: whatever it was drafted as can go. */
   gone(mail: MailCompose): Promise<void>;
   /** Whether a send that failed may have gone through all the same. */
@@ -42,7 +42,7 @@ export class MailOutbox {
   constructor(private readonly sql: Sql, private readonly courier: MailCourier, private readonly now = () => Date.now(), private readonly recheckMs = 3000) {
     sql.exec(`CREATE TABLE IF NOT EXISTS mail_outbox (key TEXT PRIMARY KEY, account TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL,
       due INTEGER, tried INTEGER, mail TEXT, thread TEXT, error TEXT)`);
-    sql.exec("CREATE TABLE IF NOT EXISTS mail_from_home (account TEXT NOT NULL, thread TEXT NOT NULL, person TEXT NOT NULL, text TEXT NOT NULL, draft TEXT, at INTEGER NOT NULL, PRIMARY KEY (account, thread, person, text))");
+    sql.exec("CREATE TABLE IF NOT EXISTS mail_from_home (id INTEGER PRIMARY KEY, account TEXT NOT NULL, thread TEXT NOT NULL, person TEXT NOT NULL, text TEXT NOT NULL, draft TEXT, at INTEGER NOT NULL, key TEXT, asked INTEGER)");
   }
 
   private rows() {
@@ -81,21 +81,30 @@ export class MailOutbox {
     return states.find((state) => state !== "sent") ?? states[0];
   }
 
-  /** Home is sending a reply in this conversation, saved as `draft` if he wrote it in Mail, so nothing else can until it's settled. Call the answer then. */
-  sendingFromHome(account: string, thread: string, person: string, text: string, draft?: string): () => void {
+  /** Home is sending a reply in this conversation, saved as `draft` if he wrote it in Mail, so nothing else can until it's settled. Call the answer then, with whether Gmail refused it. */
+  sendingFromHome(account: string, thread: string, person: string, text: string, draft?: string): (refused: boolean) => void {
     const key = `${account}:${thread}`;
     this.fromHome.add(key);
-    this.prune();
-    this.sql.exec("INSERT INTO mail_from_home (account, thread, person, text, draft, at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET draft = COALESCE(excluded.draft, draft)", account, thread, person.toLowerCase(), text, draft ?? null, this.now());
-    return () => { this.fromHome.delete(key); };
+    const id = Number(this.sql.exec("INSERT INTO mail_from_home (account, thread, person, text, draft, at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id", account, thread, person.toLowerCase(), text, draft ?? null, this.now()).toArray()[0].id);
+    return (refused) => {
+      this.fromHome.delete(key);
+      if (refused) this.sql.exec("DELETE FROM mail_from_home WHERE id = ?", id);
+    };
   }
 
-  /** When Home first sent exactly this message lately, whether or not Gmail confirmed it, and whether from the draft this one is saved as. */
-  private homeSent(mail: MailCompose): { at: number; same: boolean } | undefined {
+  /** The reply from Home a message he pressed Send on at `pressed` may be again: when it went, and by when an email it answers had come. That's when Home sent it for the same draft, or else when he first pressed this one. */
+  private homeSent(mail: MailCompose, pressed: number): { at: number; asked: number } | undefined {
     if (!mail.thread || mail.forward || mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length || mail.files?.length || mail.draft_files) return undefined;
-    const row = this.sql.exec("SELECT at, draft FROM mail_from_home WHERE account = ? AND thread = ? AND person = ? AND text = ? AND at > ?",
-      mail.account, mail.thread, mail.to[0].toLowerCase(), mail.text.trim(), this.now() - SHOWN_MS).toArray()[0];
-    return row && { at: Number(row.at), same: Boolean(mail.draft) && row.draft === mail.draft };
+    const row = this.sql.exec(`SELECT at, draft, asked FROM mail_from_home WHERE key = ? OR (key IS NULL AND account = ? AND thread = ? AND person = ? AND text = ? AND at > ?)
+      ORDER BY key IS NULL, draft IS ? DESC, at LIMIT 1`, mail.key, mail.account, mail.thread, mail.to[0].toLowerCase(), mail.text.trim(), pressed - SHOWN_MS, mail.draft ?? null).toArray()[0];
+    if (!row) return undefined;
+    const at = Number(row.at);
+    return { at, asked: row.asked != null ? Number(row.asked) : mail.draft && row.draft === mail.draft ? at : pressed };
+  }
+
+  /** Whether this one was never handed to Gmail, only looked for as a reply Home had sent. */
+  private unchecked(key: string): boolean {
+    return this.sql.exec("SELECT 1 FROM mail_from_home WHERE key = ?", key).toArray().length > 0;
   }
 
   /** Whether another message he pressed Send on will take this draft with it. */
@@ -114,7 +123,7 @@ export class MailOutbox {
   private prune(): void {
     this.sql.exec("UPDATE mail_outbox SET state = 'gone', mail = NULL, thread = NULL WHERE state = 'sent' AND at < ?", this.now() - SHOWN_MS);
     this.sql.exec("DELETE FROM mail_outbox WHERE state = 'gone' AND at < ?", this.now() - REMEMBERED_MS);
-    this.sql.exec("DELETE FROM mail_from_home WHERE at < ?", this.now() - SHOWN_MS);
+    this.sql.exec("DELETE FROM mail_from_home WHERE at < ? AND (key IS NULL OR key NOT IN (SELECT key FROM mail_outbox WHERE state NOT IN ('sent', 'gone')))", this.now() - SHOWN_MS);
   }
 
   /** Takes a message to send once Undo has passed. The same key again is the same message, unless he's trying one that failed again. */
@@ -125,7 +134,7 @@ export class MailOutbox {
     if (mail.thread && !mail.forward && this.fromHome.has(`${mail.account}:${mail.thread}`)) throw new Refusal("Your reply from Home is already on its way");
     const due = now + Math.min(SEND_HOLD_MAX_MS, Math.max(0, typeof hold === "number" && Number.isFinite(hold) ? hold : SEND_HOLD_MS));
     this.sql.exec("INSERT OR REPLACE INTO mail_outbox (key, account, state, at, due, tried, mail) VALUES (?, ?, 'held', ?, ?, ?, ?)",
-      mail.key, mail.account, now, due, before?.state === "unsure" ? before.tried ?? before.at : null, JSON.stringify(mail));
+      mail.key, mail.account, now, due, before?.state === "unsure" ? before.tried ?? (this.unchecked(mail.key) ? null : before.at) : null, JSON.stringify(mail));
     this.courier.changed();
     this.start(mail.key, due);
     this.courier.wake(due);
@@ -203,12 +212,16 @@ export class MailOutbox {
   }
 
   private async send(mail: MailCompose, pressed: number, tried?: number): Promise<void> {
-    const home = tried === undefined ? this.homeSent(mail) : undefined;
+    const home = tried === undefined ? this.homeSent(mail, pressed) : undefined;
     const earlier = tried ?? home?.at;
     if (earlier !== undefined) {
-      const found = await this.courier.sent(mail, earlier, home && !home.same ? pressed : undefined).then((copy) => ({ copy }), () => undefined);
+      const found = await this.courier.sent(mail, earlier, home?.asked).then((copy) => ({ copy }), () => undefined);
       if (this.row(mail.key)?.state !== "held") return;
-      if (!found) return this.set(mail.key, "unsure", NO_ANSWER);
+      if (!found) {
+        // Tried again, it's looked for as the same reply, however long after.
+        if (home && !this.unchecked(mail.key)) this.sql.exec("INSERT INTO mail_from_home (account, thread, person, text, at, key, asked) VALUES (?, ?, ?, ?, ?, ?, ?)", mail.account, mail.thread!, mail.to[0].toLowerCase(), mail.text.trim(), home.at, mail.key, home.asked);
+        return this.set(mail.key, "unsure", NO_ANSWER);
+      }
       if (found.copy) {
         // Stopped before the rest is done, a restart only looks in Sent again.
         this.sql.exec("UPDATE mail_outbox SET state = 'sending', tried = ? WHERE key = ?", earlier, mail.key);

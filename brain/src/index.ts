@@ -5501,7 +5501,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             });
           };
           let work: Promise<Proof> | undefined;
-          let settled: (() => void) | undefined;
+          let settled: ((refused: boolean) => void) | undefined;
           this.sending.add(item.id);
           try {
             const unsent = this.feed.unsent(item.id);
@@ -5563,11 +5563,11 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             this.did(rows.replied(`${message.id}:${item.id}`, item, reply.text, "failed"), { gone });
             failed.push({ item: item.id, error: `That didn't send: ${error instanceof ComposioError ? error.refusedRemy ? REMY_FAULT : "the app refused it." : error instanceof Error ? error.message : "the app refused it."}` });
           } finally {
-            const release = () => {
+            const release = (refused = false) => {
               this.sending.delete(item.id);
-              settled?.();
+              settled?.(refused);
             };
-            if (work) work.then(release, release);
+            if (work) work.then(() => release(), (error) => release(!unknownOutcome(error)));
             else release();
           }
         }

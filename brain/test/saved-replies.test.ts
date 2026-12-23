@@ -643,3 +643,62 @@ test("a feed put together before she wrote again offers no reply for the email i
   const offered = said("feed").flatMap((feed) => feed.mail?.filter((one: any) => one.id === item) ?? []).map((one) => one.draft);
   assert.ok(offered.includes(NEW) && !offered.includes(OLD), JSON.stringify(offered));
 });
+
+test("each reply from Home is told apart from another with the same words", async (t) => {
+  const again = async (t: TestContext, refused: boolean) => {
+    const all = await both(t);
+    await all.reply("Yes");
+    await new Promise((done) => setTimeout(done, 15));
+    const newer = await all.asksAgain(Date.now());
+    const draft = await all.save("Yes");
+    all.composio.fault = (tool) => refused && tool === "GMAIL_REPLY_TO_THREAD" ? { status: 400 } : undefined;
+    await all.say({ type: "feed.send", replies: [{ item: newer.id, text: "Yes", saved: (await all.row()).saved_reply.version }] });
+    all.composio.fault = undefined;
+    return { ...all, draft };
+  };
+  await t.test("one Gmail refused goes from Mail", async (t) => {
+    const { say, compose, draft, mailed, out } = await again(t, true);
+    await say({ type: "mail.send", compose: compose("Yes", { draft }), hold: 0 });
+    await mailed();
+    assert.deepEqual(out(), ["Yes", "Yes"]);
+  });
+  await t.test("one that went doesn't go again once the first is forgotten", async (t) => {
+    const { say, compose, draft, mailed, out, inside } = await again(t, false);
+    inside.feed.sql.exec("UPDATE mail_from_home SET at = at - 660000 WHERE draft IS NULL");
+    await say({ type: "mail.send", compose: compose("Yes", { draft }), hold: 0 });
+    await mailed();
+    assert.deepEqual(out(), ["Yes", "Yes"]);
+  });
+});
+
+test("the same words he writes in Mail for the next question go, after a late press of the first", async (t) => {
+  const { reply, say, compose, asksAgain, mailed, out } = await both(t);
+  await reply("Yes");
+  await say({ type: "mail.send", compose: compose("Yes"), hold: 0 });
+  await mailed();
+  await new Promise((done) => setTimeout(done, 15));
+  await asksAgain(Date.now());
+  await say({ type: "mail.send", compose: compose("Yes", { key: "compose-2" }), hold: 0 });
+  await mailed("compose-2");
+  assert.deepEqual(out(), ["Yes", "Yes"]);
+});
+
+test("a late press from Mail that couldn't be checked is checked again when he retries, however long after", async (t) => {
+  for (const drafted of [true, false]) {
+    const { save, row, reply, say, compose, composio, mailed, out, sent, inside, mine, asksAgain } = await both(t);
+    const draft = await save(OLD);
+    await reply(OLD, { saved: (await row()).saved_reply.version });
+    const mail = compose(OLD, drafted ? { draft } : {});
+    composio.fault = (tool) => tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 500 } : undefined;
+    await say({ type: "mail.send", compose: mail, hold: 0 });
+    await until(() => sent.some((one) => one.type === "mail.outbox" && one.items?.some((out: any) => out.state === "unsure")));
+    composio.fault = undefined;
+    const ago = 15 * 60_000;
+    inside.feed.sql.exec("UPDATE mail_from_home SET at = at - ?, asked = asked - ?", ago, ago);
+    for (const one of mine.messages) if (one.labels.includes("SENT")) one.at! -= ago;
+    await asksAgain(Date.now() - 1000);
+    await say({ type: "mail.send", compose: mail, hold: 0 });
+    await mailed();
+    assert.deepEqual(out(), [OLD]);
+  }
+});
