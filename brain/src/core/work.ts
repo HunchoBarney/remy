@@ -1,5 +1,5 @@
 import type {
-  Agent, AgentDraft, Assignee, CoreEvent, CoreObjects, Instruction, InstructionTarget, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
+  Agent, AgentDraft, Assignee, Contact, ContactDraft, CoreEvent, CoreObjects, Instruction, InstructionTarget, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
 import { CoreError, MAX_PAGE, UNKNOWN_TAKER, type CoreStore } from "./store.ts";
 import { untrusted } from "../untrusted.ts";
@@ -84,6 +84,11 @@ const listed = <T extends object>(set: Partial<T>, ...keys: (keyof T)[]) => {
   return set;
 };
 
+/** Refuses a contact with nothing to call it by. */
+const named = ({ name, company, emails, phones }: Pick<Contact, "name" | "company" | "emails" | "phones">) => {
+  if (!name && !company && !emails.length && !phones.length) throw new CoreError("invalid", "A contact needs a name, a company, an email or a phone number.");
+};
+
 /** `text`: what it is asked to do. */
 export interface NewRun { agent?: string; title?: string; text?: string; parent?: string; issue?: string; runner?: string;
   /** The run its runner already began by itself. */
@@ -130,7 +135,7 @@ export class Work {
     return run;
   }
 
-  private current<K extends "thread" | "issue" | "agent" | "project">(kind: K, name: string, expect?: number): CoreObjects[K] {
+  private current<K extends "thread" | "issue" | "agent" | "project" | "contact">(kind: K, name: string, expect?: number): CoreObjects[K] {
     const object = this.store.need(kind, name);
     if (expect !== undefined && object.revision > expect) {
       throw new CoreError("conflict", "That changed since you opened it. Check it and try again.", { kind, object } as never);
@@ -1059,6 +1064,43 @@ export class Work {
     }
     for (const told of store.all("instruction", { project: name })) this.dropInstruction(told.id);
     store.remove("project", name);
+  }
+
+  createContact(draft: ContactDraft): Contact {
+    return this.saveContact(id("con"), draft);
+  }
+
+  private saveContact(name: string, { photo, emails = [], phones = [], ...draft }: ContactDraft): Contact {
+    const contact = { ...draft, id: name, emails, phones, ...(photo ? { photo: this.store.now } : {}) };
+    named(contact);
+    this.store.setBody(name, photo ?? "");
+    return this.store.add("contact", contact);
+  }
+
+  updateContact(name: string, { photo, ...set }: Cleared<ContactDraft>, expect?: number): Contact {
+    const contact = this.current("contact", name, expect);
+    const changed = listed(cleared<Contact>(set), "emails", "phones");
+    if ("name" in changed) changed.name ??= "";
+    if (photo !== undefined) {
+      this.store.setBody(name, photo ?? "");
+      changed.photo = photo ? Math.max(this.store.now, (contact.photo ?? 0) + 1) : undefined;
+    }
+    named({ ...contact, ...changed });
+    return this.store.set("contact", contact, changed);
+  }
+
+  deleteContact(name: string, expect?: number): void {
+    this.current("contact", name, expect);
+    this.store.setBody(name, "");
+    this.store.remove("contact", name);
+  }
+
+  /** One that is here again already, such as after a second press, stays as it is. */
+  restoreContact(name: string, was: ContactDraft): Contact {
+    const here = this.store.get("contact", name);
+    if (here) return here;
+    if (!this.store.removed("contact", name)) throw new CoreError("not_found", "That contact is gone.");
+    return this.saveContact(name, was);
   }
 
   /** The key prefix he chose, or one made from the name, with a number added while another project has it. */
