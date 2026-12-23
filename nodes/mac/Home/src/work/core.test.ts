@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound } from "@/bridge/types"
-import type { CoreChange, CoreInbound, CoreObjects, CoreOutbound, Request, Result, Run } from "../../../../../brain/src/core-contract"
+import type { CoreChange, CoreInbound, CoreObjects, CoreOutbound, PlanDraftPiece, Request, Result, Run } from "../../../../../brain/src/core-contract"
 import { CORE, CoreSource } from "./core"
 import type { Entry } from "./model"
 import { WorkStore } from "./store"
@@ -19,6 +19,7 @@ interface Work {
   moveRun(run: string, state: Run["state"], more?: { reason?: string }): Run | undefined
   say(thread: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string): void
   ask(request: Partial<Request> & Pick<Request, "kind" | "title">): Request
+  plans: { drafted(plan: string, pieces: PlanDraftPiece[]): unknown }
 }
 interface Store {
   need<K extends keyof CoreObjects>(kind: K, id: string): CoreObjects[K]
@@ -659,6 +660,85 @@ it("keeps a message to several tasks as the same press while an older brain that
   await h.connect([CORE, "run.tell"])
   expect((await h.store.run(command))!.id).toBe(h.core.store.all("instruction")[0].id)
   expect(h.core.store.all("instruction")).toHaveLength(1)
+})
+
+/** A project with a plan he can start: two pieces at once on a computer, and one after them. */
+async function planned() {
+  const h = await open()
+  h.core.change(() => h.core.store.add("runner", { id: "dev_mac", name: "MacBook", kind: "mac", engines: ["codex"], parallel: 2, online: true }))
+  await h.connect([CORE, "plan.start"])
+  const project = h.core.change((work) => work.createProject({ name: "Northstar", repos: [{ repo: "acme/northstar" }] })).value.id
+  const make = { type: "plan.create" as const, project, goal: "Launch it", key: "one-press" }
+  const piece = (id: string, runner: string, after: string[] = []) => ({ id, title: id, text: "Do " + id, agent: "remy", runner, after })
+  const pieces = [piece("a", "dev_mac"), piece("b", "dev_mac"), piece("c", "brain", ["a", "b"])]
+  const saved = (id: string) => h.core.store.need("plan", id)
+  const shown = (id: string) => h.read().plans!.find((p) => p.id === id)!
+  const ready = async () => {
+    const { id } = (await h.store.run(make))!
+    h.core.change((work) => work.plans.drafted(id!, pieces))
+    await vi.waitFor(() => expect(shown(id!).pieces).toHaveLength(3))
+    return id!
+  }
+  return { ...h, make, pieces, saved, shown, ready }
+}
+
+it("offers plans only where the brain has them, and makes one plan of one press", async () => {
+  const h = await planned()
+  expect(h.read().plans).toEqual([])
+  expect(h.read().parallel).toMatchObject({ dev_mac: 2 })
+  h.mac.deaf = true
+  const first = h.store.run(h.make)
+  await settle()
+  h.drop()
+  h.mac.sent.length = 0
+  await h.connect([CORE])
+  expect(h.read().plans).toBeUndefined()
+  expect(await first).toBeUndefined()
+  expect(h.store.failure(h.make)).toBeUndefined()
+  expect(await h.store.run(h.make)).toBeUndefined()
+  expect(h.store.failure(h.make)).toBe("unsent")
+  expect(h.mac.sent.filter((message) => message.type === "core.change")).toEqual([])
+  h.drop()
+  await h.connect([CORE, "plan.start"])
+  const { id } = (await h.store.run(h.make))!
+  expect(h.core.store.all("plan").map((p) => p.id)).toEqual([id])
+  await vi.waitFor(() => expect(h.read().plans).toMatchObject([{ id, title: "Launch it", state: "drafting" }]))
+})
+
+it("never saves over or starts a plan that changed somewhere else since he saw it", async () => {
+  const h = await planned()
+  const id = await h.ready()
+  const theirs = h.pieces.map((p) => (p.id === "b" ? { ...p, text: "Do b well" } : p))
+  // It changes while his own press is on its way.
+  h.hold()
+  const start = h.store.run({ type: "plan.start", plan: id, pieces: h.pieces })
+  h.elsewhere({ op: "plan.update", plan: id, pieces: theirs })
+  h.release()
+  expect(await start).toBeUndefined()
+  await vi.waitFor(() => expect(h.shown(id).pieces[1].text).toBe("Do b well"))
+  expect(await h.store.run({ type: "plan.start", plan: id, pieces: h.pieces })).toBeUndefined()
+  expect(await h.store.run({ type: "plan.update", plan: id, pieces: h.pieces.slice(0, 1), was: h.pieces })).toBeUndefined()
+  expect(await h.store.run({ type: "plan.draft", plan: id, text: "Shorter", was: h.pieces })).toBeUndefined()
+  expect(h.saved(id)).toMatchObject({ state: "ready", pieces: theirs })
+  expect(h.shown(id).pieces).toEqual(theirs)
+  expect(h.core.store.all("thread").filter((t) => t.plan)).toEqual([])
+})
+
+it("starts his last edit once it is saved, and once however often he presses", async () => {
+  const h = await planned()
+  const id = await h.ready()
+  const mine = h.pieces.map((p) => (p.id === "a" ? { ...p, text: "Do a first" } : p))
+  h.hold()
+  const edit = h.store.run({ type: "plan.update", plan: id, pieces: mine, was: h.pieces })
+  expect(h.shown(id).pieces[0].text).toBe("Do a first")
+  const start = h.store.run({ type: "plan.start", plan: id, pieces: mine })
+  h.release()
+  expect(await edit).toBeDefined()
+  expect(await start).toBeDefined()
+  await h.store.run({ type: "plan.start", plan: id, pieces: mine })
+  expect(h.saved(id).pieces.map((p) => [p.text, p.state])).toEqual([["Do a first", "going"], ["Do b", "going"], ["Do c", "waiting"]])
+  expect(h.core.store.all("thread").filter((t) => t.plan)).toHaveLength(2)
+  await vi.waitFor(() => expect(h.shown(id).state).toBe("started"))
 })
 
 it("asks a new connection for nothing until that connection says it has the core", async () => {

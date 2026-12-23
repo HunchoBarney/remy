@@ -63,6 +63,8 @@ export interface Thread extends Row {
   issue?: string;
   /** The thread whose run started this one. */
   parent?: string;
+  /** The plan it does one piece of. */
+  plan?: string;
   /** What he had open when he started it, so "this" means that. */
   about?: About;
   workspace?: Workspace;
@@ -200,6 +202,8 @@ export interface Request extends Row {
   /** At least one when it is a question. */
   questions?: Question[];
   state: RequestState;
+  /** Why an email he approved surely didn't go. */
+  unsent?: string;
   run?: string;
   thread?: string;
   agent?: string;
@@ -289,8 +293,40 @@ export interface Instruction extends Row {
 /** `waiting`: on its way, or the run ended first and its device hasn't said whether it got there. `taken`: the run has it. `missed`: it didn't get it and won't, for `reason`. `unconfirmed`: its device is gone, so nothing can say. `thread` is left out when it was gone already. */
 export interface InstructionTarget { run: string; thread?: string; title: string; state: "waiting" | "taken" | "missed" | "unconfirmed"; reason?: string }
 
+/**
+ * One goal of a project, split into pieces for several agents. Remy drafts it in `thread`, where it can start nothing, and he changes
+ * what he likes. Nothing runs until he starts the exact copy he sees. From then on the pieces stay as they are.
+ */
+export interface Plan extends Row {
+  /** The start of `goal`. */
+  title: string;
+  goal: string;
+  project: string;
+  /** `failed`: there is no draft, for `reason`. `done`: every piece is. */
+  state: "drafting" | "ready" | "failed" | "started" | "done";
+  reason?: string;
+  thread?: string;
+  pieces: PlanPiece[];
+}
+export interface PlanDraftPiece {
+  /** Its name in this plan. */
+  id: string;
+  title: string;
+  /** Everything its agent is asked. */
+  text: string;
+  agent: string;
+  runner: string;
+  /** The pieces that must be done before it starts. Pieces that don't wait for each other can run at the same time. */
+  after: string[];
+}
+/**
+ * `waiting`: for the pieces in `after`. `going`: it has a thread, whose runs say how far it is and what holds them up. `blocked`: it won't start by
+ * itself, for `reason`. It has the state its thread's work ended in, and going on in that thread later changes nothing here.
+ */
+export interface PlanPiece extends PlanDraftPiece { state?: "waiting" | "going" | "blocked" | "done" | "failed" | "stopped"; reason?: string; thread?: string }
+
 export interface CoreObjects {
-  project: Project; agent: Agent; thread: Thread; run: Run; issue: Issue; request: Request; result: Result; runner: Runner; instruction: Instruction;
+  project: Project; agent: Agent; thread: Thread; run: Run; issue: Issue; request: Request; result: Result; runner: Runner; instruction: Instruction; plan: Plan;
 }
 export type CoreKind = keyof CoreObjects;
 
@@ -370,6 +406,18 @@ export type CoreCommand =
    * only a yes to that request does. Refused while work is going there, and unless its computer is online and `merges`. `made` is the run.
    */
   | { op: "pull.merge"; thread: string; url: string }
+  /** Has Remy draft a plan for `goal`. This and `plan.draft` start only that, which can read but change and start nothing. `made` is the `plan`. */
+  | { op: "plan.create"; project: string; goal: string }
+  /** Has Remy draft it again, with what he wants different in `text`. The pieces stay until the new ones are there. */
+  | { op: "plan.draft"; plan: string; expect?: number; text?: string }
+  /** All of its pieces as he wants them. Refused once it started. */
+  | { op: "plan.update"; plan: string; expect?: number; pieces: PlanDraftPiece[] }
+  /** Starts exactly the copy with the revision `expect`. A newer one is refused, and one that started already stays as it is. */
+  | { op: "plan.start"; plan: string; expect: number }
+  /** Starts one `blocked` piece without what it waits for. One that isn't blocked any more stays as it is. */
+  | { op: "plan.go"; plan: string; piece: string }
+  /** Refused while a piece is going. What its pieces did stays. */
+  | { op: "plan.delete"; plan: string }
   | { op: "run.stop"; run: string }
   | { op: "run.stop"; thread: string }
   | { op: "run.stop"; all: true }
@@ -460,7 +508,7 @@ export type RunnerCommand = { command: string; run: string } & (
       /** Copy his uncommitted changes into a new workspace. The runner refuses when `base` isn't what he has checked out. */
       include_uncommitted?: true;
       issue?: string; parent?: string;
-      /** The issue in full, for the engine to read before `text`. He never wrote it as part of his message, so don't show it as his words. */
+      /** The issue in full, or what a piece of a plan needs to know of the rest, for the engine to read before `text`. He never wrote it as part of his message, so don't show it as his words. */
       context?: string;
     }
   /** He wants to merge the pull request at `url`, of the work in `workspace`. Look it up, ask for his yes to that commit, and merge only that one, only after it. */
