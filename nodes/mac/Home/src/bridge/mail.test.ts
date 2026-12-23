@@ -585,6 +585,38 @@ describe("writing", () => {
     expect(t.desk.threadOf({ account: "work", id: "a" }).thread!.messages.map((one) => one.text)).toEqual(["Hello", "We are in"])
   })
 
+  it("says which messages he had on screen, and after a held reply reads the conversation again so the next press sends", async () => {
+    const t = await reply()
+    const read = (seen: string[]) => t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen } })
+    void t.desk.thread("work", "a", true)
+    read(["a-1"])
+    await flush()
+    t.desk.composer(t.key, { text: "Mine" })
+    t.desk.submit(t.key)
+    expect(t.last("mail.send").compose).toMatchObject({ text: "Mine", shown: ["a-1"] })
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "held", { thread: "a" })] })
+    await flush()
+    const reads = t.count("mail.thread")
+    const failed = out(t.key, "failed", { thread: "a", error: "Priya wrote after you opened this", compose: t.last("mail.send").compose })
+    for (let i = 0; i < 2; i++) t.say({ type: "mail.outbox", items: [failed] })
+    expect(t.count("mail.thread")).toBe(reads + 1)
+    read(["a-1", "a-2"])
+    await flush()
+    expect(t.desk.snapshot().outbox).toMatchObject([{ state: "failed", compose: { text: "Mine" } }])
+    t.desk.sendAgain(t.key)
+    expect(t.count("mail.send")).toBe(2)
+    expect(t.last("mail.send").compose).toMatchObject({ key: t.key, text: "Mine", shown: ["a-1", "a-2"] })
+  })
+
+  it("says nothing of what was on screen for a forward, a new message or an older brain", async () => {
+    const t = await reply()
+    t.desk.composer(t.key, { text: "Mine" })
+    t.desk.submit(t.key)
+    expect(t.last("mail.send").compose).not.toHaveProperty("shown")
+    void t.desk.sendMail(compose({ key: "k9" }))
+    expect(t.last("mail.send").compose).not.toHaveProperty("shown")
+  })
+
   it("closes the draft that went from Home, but keeps words he has added since as a new one", async () => {
     for (const added of [false, true]) {
       const t = await reply()

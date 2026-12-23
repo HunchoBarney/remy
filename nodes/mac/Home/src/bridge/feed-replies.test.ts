@@ -193,3 +193,81 @@ it("settles queued drafts on account change without requesting them for a matchi
   expect(sent.some((m) => m.type === "feed.draft")).toBe(false)
   expect(await queued).toBeUndefined()
 })
+
+const BOX = "gmail:" + "a".repeat(64) + ":"
+const card = (id: string, at: number, who = "Dana", change: Partial<FeedItem> = {}): FeedItem =>
+  ({ id: BOX + id, title: "Contract", app: "gmail", kind: "reply", at, conversation: "c1", from: { name: who, handle: who.toLowerCase() + "@example.com" }, snippet: who + " " + id, ...change })
+const words = (client: RemyClient, id: string) => client.state.newerMail[id]?.messages.map(({ from, text }) => [from.name, text])
+
+it("keeps his words when someone wrote since, shows what they said, and sends on the next press", async () => {
+  const { client, push, sent } = open()
+  const first = card("1", 1, "Dana", { draft: "Yes" })
+  push({ type: "feed", items: [first] })
+  const sends = () => sent.filter((m) => m.type === "feed.send")
+  const press = () => client.sendReplies([{ item: first.id, text: client.state.replyEdits[first.id] ?? "Yes" }], "send")
+  const held = press()
+  expect(sends()[0].replies).toEqual([{ item: first.id, text: "Yes" }])
+  const newer = { seen: ["1", "2"], messages: [{ from: { name: "Priya" }, at: 2, text: "Wait", app: "gmail" }] }
+  const error = "Priya wrote after you opened this, so nothing was sent"
+  push({ type: "feed", id: sends()[0].id, items: [card("2", 2, "Priya")], sent: [], failed: [{ item: first.id, error, newer }] })
+  await held
+  expect(client.state.errors.send).toBe(error)
+  expect(client.state.replyEdits[first.id]).toBe("Yes")
+  expect(words(client, first.id)).toEqual([["Priya", "Wait"]])
+  expect(client.state.feed.map(({ id }) => id)).toEqual([first.id, BOX + "2"])
+  const again = press()
+  void press()
+  expect(sends()).toHaveLength(2)
+  expect(sends()[1].replies).toEqual([{ item: first.id, text: "Yes", seen: ["1", "2"] }])
+  push({ type: "feed", id: sends()[1].id, items: [], sent: [first.id] })
+  await again
+  expect(client.state.feed).toEqual([])
+  expect(client.state.newerMail).toEqual({})
+  expect(client.state.replyEdits).toEqual({})
+})
+
+it("keeps his words when the conversation couldn't be read, and says nothing new came", async () => {
+  const { client, push, sent } = open()
+  const first = card("1", 1)
+  push({ type: "feed", items: [first] })
+  client.setReplyDraft(first.id, "Mine")
+  const held = client.sendReplies([{ item: first.id, text: "Mine" }], "send")
+  const error = "That conversation couldn't be read, so nothing was sent"
+  push({ type: "feed", id: sent.at(-1)!.id, items: [first], sent: [], failed: [{ item: first.id, error }] })
+  await held
+  expect(client.state.errors.send).toBe(error)
+  expect(client.state.replyEdits[first.id]).toBe("Mine")
+  expect(client.state.newerMail).toEqual({})
+})
+
+it.each([["the same person", "Dana", ["1"]], ["someone else", "Priya", ["1", "2"]]])("keeps the card he is answering when %s writes again", (_, who, left) => {
+  const { client, push } = open()
+  const first = card("1", 1)
+  push({ type: "feed", items: [first] })
+  client.setReplyDraft(first.id, "Mine")
+  for (let i = 0; i < 2; i++) push({ type: "feed", items: [card("2", 2, who)] })
+  expect(client.state.feed.map(({ id }) => id)).toEqual(left.map((id) => BOX + id))
+  expect(words(client, first.id)).toEqual([[who, who + " 2"]])
+  expect(client.state.replyEdits[first.id]).toBe("Mine")
+})
+
+it("lets a card he isn't answering go, and one whose conversation has nothing newer", () => {
+  const { client, push } = open()
+  push({ type: "feed", items: [card("1", 1)] })
+  push({ type: "feed", items: [card("2", 2)] })
+  expect(client.state.feed.map(({ id }) => id)).toEqual([BOX + "2"])
+  client.setReplyDraft(BOX + "2", "Mine")
+  push({ type: "feed", items: [] })
+  expect(client.state.feed).toEqual([])
+})
+
+it("lets the card he was answering go once he marks it done", () => {
+  const { client, push, sent } = open()
+  const first = card("1", 1)
+  push({ type: "feed", items: [first] })
+  client.setReplyDraft(first.id, "Mine")
+  push({ type: "feed", items: [card("2", 2)] })
+  client.send({ type: "feed.act", id: "done", item: first.id, action: "done" }, "act")
+  push({ type: "feed", id: sent.at(-1)!.id, items: [card("2", 2)] })
+  expect(client.state.feed.map(({ id }) => id)).toEqual([BOX + "2"])
+})
