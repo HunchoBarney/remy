@@ -19,6 +19,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { openDetail } from "@/lib/detail"
 import { RemyProvider, useClient } from "@/state"
 import { Composer } from "@/views/code/composer"
+import { CodeWorkspace } from "@/views/code/workspace"
 import { task, store } from "@/views/code/harness-fixture"
 import { Memory } from "@/views/memory"
 import { NoteDocument } from "@/views/note-document"
@@ -420,7 +421,7 @@ it("shows a coding task's unsent words once the Mac says whose home it is", asyn
   window.remyHomeKey = null
   const { page, code } = await unsent()
   const restore = vi.fn()
-  code.kept.view = { restore, signingIn: () => {} }
+  code.kept.view = { restore, signingIn: () => {}, unsent: () => {}, sent: () => {} }
   code.kept.drafts = { basket: "Use red" }
   page.push({ type: "home.key", key: "home-a" })
   expect(restore).toHaveBeenCalledExactlyOnceWith("cart", "Use blue")
@@ -452,4 +453,32 @@ it("drops the words of an email he said yes to before the window closed, but not
   await late
   expect(window([]).store.read().requests).toEqual([])
   expect(localStorage.length).toBe(0)
+})
+
+it("keeps a message waiting for Codex while the window closes, and drops one that went after he left Code", async () => {
+  const mac = { folders: [{ id: "store", name: "Store", path: "/work/store", mode: "ask", branch: "main" }], threads: [{ id: "cart", folderId: "store", title: "Cart", branch: "fix/cart", status: "completed", steps: [] }], codex: "starting", claude: "unavailable", modes: ["ask"], revision: 1 }
+  let answer = (_: unknown) => {}, state: object = mac
+  const page = async () => {
+    const code = new LocalCode(((request: { command?: { type: string } }) => request.command?.type === "send" ? new Promise((done) => { answer = done }) : Promise.resolve(state)) as never)
+    const opened = await open(() => null)
+    code.bindHome(opened.client)
+    await act(() => code.send({ type: "refresh" }))
+    const el = document.body.appendChild(document.createElement("div")), root = createRoot(el)
+    await act(async () => root.render(<CodeWorkspace client={code} />))
+    return { ...opened, code, away: () => { act(() => root.unmount()); el.remove() } }
+  }
+  const send = (page: { button: (name: string) => HTMLButtonElement | undefined }) => act(async () => { page.button("Send")!.click() })
+  const first = await page()
+  await first.type("Task", "Use blue")
+  await send(first)
+  first.away()
+  state = { ...mac, codex: "ready", revision: 2 }
+  const next = await page()
+  expect(next.field("Task")!.value).toBe("Use blue")
+  await send(next)
+  next.away()
+  await act(async () => { answer({ ...mac, codex: "ready", revision: 3 }) })
+  const last = await page()
+  expect(last.field("Task")!.value).toBe("")
+  last.away()
 })

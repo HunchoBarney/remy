@@ -161,8 +161,12 @@ export type CodeKept = {
   signingIn?: boolean
   /** Writes the unsent text down for the next time Remy opens. */
   save?(drafts: Record<string, string>): void
+  /** Drops what went after its view had closed. */
+  sent?(key: string, text: string): void
+  /** What he sent while Codex starts, by draft, and why one came back where he couldn't see it. */
+  unsent?: Record<string, { folderId: string; text: string; why?: string }>
   /** The open Code view, told about answers that reach a view already closed. */
-  view?: { restore(key: string, text: string): void; signingIn(): void }
+  view?: { restore(key: string, text: string): void; signingIn(): void; unsent(): void; sent(key: string, text: string): void }
 }
 export type CodeClient = {
   handoff?: { nonce: number; folderId?: string; text: string }
@@ -240,9 +244,13 @@ export class LocalCode implements CodeClient {
       this.generation = generation
       this.words = words
       this.handoff = undefined
-      this.kept = { drafts: Object.fromEntries(words?.all<string>("code:") ?? []), save: words && ((drafts) => {
-        const was = Object.fromEntries(words.all<string>("code:"))
-        for (const key of new Set([...Object.keys(was), ...Object.keys(drafts)])) if (was[key] !== drafts[key]) words.set("code:" + key, drafts[key])
+      const left = () => Object.fromEntries(words?.all<string>("code:") ?? [])
+      this.kept = { drafts: left(), ...(words && {
+        save: (drafts) => {
+          const was = left()
+          for (const key of new Set([...Object.keys(was), ...Object.keys(drafts)])) if (was[key] !== drafts[key]) words.set("code:" + key, drafts[key])
+        },
+        sent: (key, text) => { if (words.get("code:" + key) === text) words.set("code:" + key, undefined) },
       }) }
       this.awaitingRefresh = true
       this.update(disconnected)

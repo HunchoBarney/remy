@@ -45,6 +45,28 @@ it("starts a second task in the same project while the first is still starting, 
   expect(v.field("Task").value).toBe("Third")
 })
 
+it("takes messages while Codex starts and shows each one waiting, with the model he picked here before", async () => {
+  localStorage.setItem("remy.code.choices", JSON.stringify({ store: { model: "small", effort: "high" } }))
+  mount({ codex: "starting" })
+  const first = held(), second = held()
+  v.on("send", ({ text }) => (text === "First" ? first : second).promise)
+  const waiting = () => [...v.el.querySelectorAll("[aria-label=Starting] li")].map(row => row.textContent)
+  await v.type("Task", "First")
+  await v.key("Task", { key: "Enter" })
+  await v.key("Task", { key: "Enter" })
+  await v.type("Task", "Second")
+  await v.key("Task", { key: "Enter" })
+  expect(waiting()).toEqual(["WaitingFirst", "WaitingSecond"])
+  expect(v.field("Task").value).toBe("")
+  await act(async () => v.push({ codex: "ready", models, defaultModel: "big" }))
+  expect(waiting()).toEqual(["Starting…First", "Starting…Second"])
+  await act(async () => { first.resolve(); second.reject(new Error("Connect ChatGPT first.")) })
+  expect(waiting()).toEqual([])
+  expect(v.field("Task").value).toBe("Second")
+  expect(v.text()).toContain("Connect ChatGPT first.")
+  expect(v.asked()).toEqual(["First", "Second"].map(text => ({ type: "send", folderId: "store", text, mode: "edit", model: "small", effort: "high" })))
+})
+
 it("stays with the project he moved to while a task was starting in another", async () => {
   mount({ folders: [store, notes] })
   const slow = held()

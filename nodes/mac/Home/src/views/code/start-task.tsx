@@ -11,7 +11,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Permissions } from "./controls"
 import { EngineControl, Offline, SignIn } from "./engine-control"
-import { draftsFor, isWorking, shortCommit, useActions, useCode, useDraft, useFolder, useOffline } from "./parts"
+import { draftsFor, isWorking, shortCommit, takesMessages, useActions, useCode, useDraft, useFolder, useOffline } from "./parts"
 import { ProjectSetup } from "./project-setup"
 import "./harness.css"
 
@@ -226,7 +226,6 @@ export function StartTask({ client, folderId, pick, started }: {
   const [choices, setChoices] = useState(readChoices)
   const [options, setOptions] = useState<{ folderId?: string; base: Base; uncommitted: boolean; mode?: Permission }>({ base: {}, uncommitted: false })
   const [setup, setSetup] = useState(false)
-  const [sending, setSending] = useState(0)
   const place = useRef<string>(undefined)
   useLayoutEffect(() => { place.current = folderId; return () => { place.current = undefined } }, [folderId])
   if (options.folderId !== folderId) setOptions({ folderId, base: {}, uncommitted: false })
@@ -236,7 +235,7 @@ export function StartTask({ client, folderId, pick, started }: {
   const dirty = folder?.project?.dirty
   const changed = dirty ? dirty.staged + dirty.unstaged + dirty.untracked : 0
   const usable = !!folder && !folder.problem
-  const ready = usable && !offline && codex === "ready" && modes.includes(mode)
+  const ready = usable && !offline && takesMessages(codex) && modes.includes(mode)
   const offered = folder?.setup && ((!folder.setup.install && folder.setup.suggestedInstall) || (!folder.setup.test && folder.setup.suggestedTest))
 
   const start = async () => {
@@ -246,15 +245,15 @@ export function StartTask({ client, folderId, pick, started }: {
     if (!taken) return
     const before = new Set(client.getSnapshot().threads.map(t => t.id))
     const { base, uncommitted } = options
+    // While Codex starts there is no list of models yet, only what he picked here before.
+    const chosen = models ? picked && { model: picked.model.id, effort: picked.effort } : choices[folder.id]
     const key = `start:${folder.id}:${taken}`
-    setSending(n => n + 1)
     actions.dismiss("start")
     const done = await actions.run(key, {
       type: "send", folderId: folder.id, text: taken, mode,
       ...(base.name && { base: base.name }), ...(base.fromOrigin && { startFromOrigin: true }), ...(uncommitted && { includeUncommitted: true }),
-      ...(picked && { model: picked.model.id }), ...(picked?.effort && { effort: picked.effort }),
+      ...(chosen?.model && { model: chosen.model }), ...(chosen?.effort && { effort: chosen.effort }),
     })
-    setSending(n => n - 1)
     if (!done) {
       actions.move(key, "start")
       return drafts.restore("new", taken)
@@ -265,6 +264,7 @@ export function StartTask({ client, folderId, pick, started }: {
     // He may have moved on, picked another project, or begun writing the next one.
     if (place.current === folder.id && mine && !drafts.get("new")) started(mine.id)
   }
+  const starts = actions.starts()
   const error = actions.error("start") ?? actions.error("choose")
   return (
     <>
@@ -275,7 +275,14 @@ export function StartTask({ client, folderId, pick, started }: {
       </div>
       <div className="code-controls">
         <Offline client={client} />
-        {sending > 0 && <p role="status" className="mb-1 text-small text-muted-foreground">Starting…</p>}
+        {!!starts.length && <div role="status"><ul className="mb-2 max-h-24 overflow-y-auto" aria-label="Starting">
+          {starts.map((words, i) => (
+            <li key={i} className="flex gap-2 text-small">
+              <span className="shrink-0 text-muted-foreground">{codex === "starting" ? "Waiting" : "Starting…"}</span>
+              <span className="min-w-0 flex-1 truncate" title={words}>{words}</span>
+            </li>
+          ))}
+        </ul></div>}
         {error && <p role="alert" className="mb-2 max-h-16 overflow-y-auto wrap-anywhere text-destructive">{error}</p>}
         <textarea aria-label="Task" className="code-input" rows={3} value={text} placeholder="What needs changing?" onChange={e => setText(e.target.value)}
           onKeyDown={e => {
