@@ -68,6 +68,16 @@ it("counts what waits on him the same in the sidebar, on Home and on the Needs y
   }
 })
 
+it("offers to draft a reply only while Needs you doesn't show one drafted, and keeps every other offer", async () => {
+  const offer = (id: string, ...kinds: string[]) => ({ id: "gmail.next:" + id, kind: "offer", title: "Offer " + id, at: Date.now(), mail_actions: kinds.map((kind) => ({ kind, label: kind })) })
+  const feed = { type: "feed", items: [mail(1, { draft: "Yes, Tuesday works." }), mail(2), mail(3, { draft: "Sounds good." })] }
+  for (const [offered, seen] of [[offer("f1", "draft_reply"), false], [offer("f2", "draft_reply"), true], [offer("f3", "draft_reply", "reminder"), true]] as const) {
+    const el = await open(undefined, source, gmail, feed, { type: "suggestions", suggestions: [offered] })
+    expect(el.querySelector("main")!.textContent!.includes(offered.title)).toBe(seen)
+    close()
+  }
+})
+
 it("counts a call that needs his yes once everywhere, and shows its card above the requests", async () => {
   const feed = { type: "feed", items: [mail(1), mail(3, { kind: "waiting" })] }, at = Date.now()
   const call = { id: "c1", direction: "out", kind: "business", who: "Juniper Room", number: "+14155550142", purpose: "ask for a table", action: "a1", state: "asking", at }

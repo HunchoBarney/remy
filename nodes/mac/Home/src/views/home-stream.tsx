@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { usePhone } from "@/hooks/use-phone"
 import { ago } from "@/lib/format"
-import { theirs } from "@/lib/inbox"
+import { inboxItems, theirs } from "@/lib/inbox"
 import { agentColors, useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
 import { BotApprovals, BotWork, CodeHome, type CodeSlot } from "./home-slots"
@@ -87,12 +87,15 @@ function WaitingOn({ go, link }: { go: Navigate; link: boolean }) {
 /** `decisions` and `working` are the caller's own rows, in place of the ones Code and Bots bring. `done` is what the caller says was finished. */
 export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, decided, working, done: finished, judged }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; decisions?: ReactNode; decided?: number; working?: ReactNode; done?: ReactNode; judged?: boolean }) {
   const client = useClient()
-  const { runs, features, writing, errors } = useRemyState()
+  const state = useRemyState()
+  const { runs, features, writing, errors } = state
   const { on: hasPhone } = usePhone()
   const [allNeeds, setAllNeeds] = useState(false)
   const live = runs.filter(r => r.state === "running" || r.state === "waiting")
   const done = features.includes("run.review") ? runs.filter(r => r.state === "done" && r.changes?.length) : []
   const own = working !== undefined
+  /** Offers only to draft a reply that Needs you already shows drafted. */
+  const drafted = new Set(own ? inboxItems(state, judged).feed.filter((item) => item.draft).map((item) => "gmail.next:" + item.id) : [])
   const slot = (section: CodeSlot["section"]) => CodeHome && !own ? <Suspense><CodeHome section={section} openCode={() => go("code")} /></Suspense> : null
   const ready = done.length || (CodeHome && !own) ? <>{slot("ready")}{done.map(run => <ReviewCard key={run.id} run={run} />)}</> : null
   const asks = (BotApprovals || CodeHome) && !own ? <>{BotApprovals && <Suspense><BotApprovals openBots={() => go("bots")} /></Suspense>}{slot("decisions")}</> : null
@@ -123,7 +126,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, dec
           </Section>
         )}
         <StaleLine parts={["suggestions"]} />
-        <Fresh parts={["suggestions"]}><Proactive ready={ready} skip={dated} limit={1} onChat={() => go("chat")} /></Fresh>
+        <Fresh parts={["suggestions"]}><Proactive ready={ready} skip={(s) => dated(s) || drafted.has(s.id) && Boolean(s.mail_actions?.every((a) => a.kind === "draft_reply"))} limit={1} onChat={() => go("chat")} /></Fresh>
         <Fresh parts={["feed"]}><WaitingOn go={go} link={!own} /></Fresh>
         {finished}
       </div>
