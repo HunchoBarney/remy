@@ -69,6 +69,18 @@ export const checks = {
     inPlan: true, cores: 1,
     steps: [["python3 -I -B scripts/ci/test-test-isolation.py", "python3 -I -B scripts/ci/check-test-isolation.py", "node --test scripts/ci/check.test.mjs scripts/ci/land.test.mjs"]],
   },
+  lint: {
+    inputs: ["brain/src/", "nodes/mac/Home/src/", "nodes/mac/Sources/", "nodes/mac/RemyCode/Sources/", "nodes/mac/CodeServer/src/", "runner/src/", "scripts/lint", "scripts/ci/lint/"],
+    cwd: "scripts/ci/lint", install: npm, cores: 2,
+    // A change is judged by whether it makes its base worse. It comes after test-isolation, because a failure in the plan skips the rest.
+    base: true, inPlan: true,
+    steps: [["node lint.mjs"]],
+  },
+  "lint-tests": {
+    inputs: ["scripts/ci/lint/", "!scripts/ci/lint/baseline.json"],
+    cwd: "scripts/ci/lint", node: NODE, install: npm, cores: 2,
+    steps: [["node --test lint.test.mjs"]],
+  },
   remycode: {
     inputs: ["nodes/mac/RemyCode/"],
     cwd: "nodes/mac/RemyCode", cores: 4,
