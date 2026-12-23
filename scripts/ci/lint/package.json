@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "description": "The linter behind scripts/lint, pinned. SwiftLint's version is in lint.mjs.",
+  "dependencies": {
+    "oxlint": "1.99.0",
+    "oxlint-tsgolint": "7.1.2000"
+  }
+}

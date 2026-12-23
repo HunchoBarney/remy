@@ -68,3 +68,18 @@ it("keeps an opened email in full when the list behind it is refreshed, and read
   expect(document.body.textContent).toContain("a 90 day exit")
   expect(reads()).toHaveLength(2)
 })
+
+it.each([true, false])("lists what to look at before an event when it is asked to (%s)", (prep) => {
+  let push: (m: Inbound) => void = () => {}
+  const client = new RemyClient({ send: () => {}, subscribe: (l) => { push = l; return () => {} } })
+  client.start()
+  const el = document.body.appendChild(document.createElement("div")), root = createRoot(el)
+  act(() => root.render(<TooltipProvider><MotionConfig reducedMotion="always"><RemyProvider client={client}><DetailHost container={document.body} go={() => {}} prep={prep} /></RemyProvider></MotionConfig></TooltipProvider>))
+  unmounts.push(() => { act(() => root.unmount()); el.remove(); client.dispose() })
+  const from = new Date().setHours(0, 0, 0, 0), start = Date.now()
+  act(() => push({ type: "connection", state: "online" }))
+  client.state = { ...client.state, calendar: { ...client.state.calendar!, from, to: from + 2 * 86_400_000, calendars: [], events: [{ id: "board", calendar: "work", title: "Board prep", start, end: start + 3_600_000, prep: [{ kind: "thread", app: "slack", title: "Q4 deck" }] }] } }
+  act(() => openDetail({ kind: "event", id: "board" }))
+  expect(document.body.textContent).toContain("Board prep")
+  expect(document.body.textContent!.includes("Q4 deck")).toBe(prep)
+})

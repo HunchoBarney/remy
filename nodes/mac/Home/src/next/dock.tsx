@@ -1,7 +1,7 @@
 import { Fragment, useLayoutEffect, useRef, useState } from "react"
 import { ArrowUpRight, CircleDot, Mail, MessageCircle, SquarePen, X, type LucideIcon } from "lucide-react"
-import { RemyMark } from "@/components/remy-mark"
 import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 import type { About, Thread, Work } from "@/work/model"
 import { useClient } from "@/state"
 import { useEntries, useRun, useWork } from "@/work/store"
@@ -10,7 +10,7 @@ import { agentOf, Face, useToday } from "./bits"
 import { areaInfo } from "./nav"
 import { threadPlace, usePlace, type Place, type Route } from "./route"
 import { useBeside } from "./talk"
-import { Line, Moment, shown, Working } from "./thread"
+import { Line, Moment, onlyRemy, shown, Working } from "./thread"
 
 const icons: Record<About["kind"], LucideIcon> = { mail: Mail, thread: MessageCircle, issue: CircleDot, agent: MessageCircle, event: MessageCircle, area: MessageCircle }
 const offers: Record<About["kind"], string[]> = {
@@ -42,7 +42,7 @@ function Talk({ thread, route }: { thread: string; route: Route }) {
   const log = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight }, [all, state?.state])
   return (
-    <div ref={log} role="log" aria-label="Remy" className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-2">
+    <div ref={log} role="log" aria-label="Remy" className={cn("min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-2", onlyRemy(state, entries) && "talk-remy")}>
       {entries?.map((e, i) => <Fragment key={e.id}><Moment before={entries[i - 1]?.at} at={e.at} today={today} /><Line entry={e} route={route} lead={i === 0 || entries[i - 1].kind === "you"} /></Fragment>)}
       {(state?.state === "running" || state?.state === "queued") && <Working thread={state} lead={entries?.at(-1)?.kind === "you"} />}
     </div>
@@ -73,7 +73,7 @@ export function Dock({ route, about, close }: { route: Route; about?: About; clo
   return (
     <aside aria-label="Remy" className="mr-3 mb-3 flex w-[332px] shrink-0 flex-col overflow-hidden rounded-card border bg-card/95 shadow-[0_8px_30px_-12px_rgb(0_0_0/0.18)]">
       <header className="flex h-11 shrink-0 items-center gap-2 pr-1.5 pl-3">
-        <RemyMark size={20} /><span className="flex-1 text-body font-semibold">Remy</span>
+        <span className="flex-1 text-body font-semibold">Remy</span>
         {shown && <Button size="icon-xs" variant="ghost" aria-label="Open the conversation" title="Open the conversation" onClick={() => route.go(threadPlace(shown))}><ArrowUpRight /></Button>}
         {thread && <Button size="icon-xs" variant="ghost" aria-label="New chat" title="New chat" onClick={() => take(null)}><SquarePen /></Button>}
         <Button size="icon-xs" variant="ghost" aria-label="Close" onClick={close}><X /></Button>

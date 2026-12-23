@@ -14,7 +14,7 @@ import { Checks } from "./checks.ts";
 import { Commands, type Ran } from "./commands.ts";
 import { GitHub, type PullRequest } from "./pulls.ts";
 import { suggestSetup } from "./setup.ts";
-import { State, type Check, type Child, type Left, type Queued, type Sent, type Task } from "./state.ts";
+import { newTurnId, State, type Check, type Child, type Left, type Queued, type Sent, type Task } from "./state.ts";
 import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
 import { Watches } from "./watch.ts";
@@ -765,7 +765,7 @@ export class Harness {
       ...(plan.fetch === undefined ? {} : { fetch: plan.fetch }),
       ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
       ...(input.effort === undefined ? {} : { effort: input.effort }),
-    });
+    }, { commandId: input.commandId, turnId: input.turnId });
   }
 
   /** What a task still needs made before a turn can run in it. Undefined once its worktree was made. */
@@ -896,7 +896,22 @@ export class Harness {
     const { queue, ...kept } = this.state.task(threadId) ?? task;
     const later = queue?.filter(({ turnId }) => turnId !== task.turnId);
     if (undone && !later?.length) return this.state.dropTask(threadId, receipt);
-    this.state.saveTask({ ...kept, ...(later?.length ? { queue: later } : {}), ready: !undone, launched: !undone, outcome: "stopped", updatedAt: new Date().toISOString() });
+    this.state.saveTask({ ...kept, ...(later?.length ? { queue: later } : {}), ready: !undone, launched: !undone, outcome: task.outcome ?? "stopped", updatedAt: new Date().toISOString() });
+  }
+
+  /**
+   * A turn that failed before the engine had its message: that waits first in the held queue, as a turn of its own. A folder
+   * that couldn't be made again is made by the next one.
+   */
+  async hold(threadId: string) {
+    const task = this.state.task(threadId);
+    if (!task) return;
+    if (!made(task) && !(await this.undo(task))) await this.moveOn(task, false);
+    const now = this.state.task(threadId);
+    // Stopped meanwhile, nothing of it waits.
+    if (!now || !waits(now)) return this.abandon(threadId);
+    const [{ turnId, from = [], ...message }, ...later] = now.queue as readonly [Queued, ...Queued[]];
+    this.state.saveTask({ ...now, queue: [{ ...message, turnId: newTurnId(), from: [...from, turnId] }, ...later], outcome: "failed", updatedAt: new Date().toISOString() });
   }
 
   /** `read` is a message that needs nothing more. */
@@ -941,14 +956,16 @@ export class Harness {
     if (task) this.state.saveTask({ ...task, queue: [...(task.queue ?? []), message] }, { commandId, turnId: message.turnId });
   }
 
-  /** Notes a message right before the engine gets it. It no longer waits then. */
-  sending(threadId: string, message: Sent) {
+  /** Notes a message right before the engine gets it. It no longer waits then. With `launches` the engine may work in the worktree from here, so it is never undone again. */
+  sending(threadId: string, message: Sent, launches = false) {
     const task = this.state.task(threadId);
     if (!task) return;
     const from = task.queue?.find(({ turnId }) => turnId === message.turnId)?.from;
     const queue = task.queue && { queue: task.queue.filter(({ turnId }) => turnId !== message.turnId) };
     const others = (task.sent ?? []).filter(({ messageId }) => messageId !== message.messageId);
-    this.state.saveTask({ ...task, ...queue, sent: [...others, { ...message, ...(from === undefined ? {} : { from }) }] });
+    const launched = launches ? { launched: true, installs: false, updatedAt: new Date().toISOString() } : {};
+    // Its command is answered once it is known what became of it.
+    this.state.saveTask({ ...task, ...queue, ...launched, sent: [...others, { ...message, ...(from === undefined ? {} : { from }) }] }, { commandId: undefined, turnId: message.turnId });
   }
 
   renamed(threadId: string, from: string, to: string) {

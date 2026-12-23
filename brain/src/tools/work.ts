@@ -7,7 +7,7 @@ import { apply, changeSchema } from "../core/commands.ts";
 import type { Core } from "../core/core.ts";
 import { covers, may } from "../core/grants.ts";
 import { MAX_DEPTH } from "../core/runners.ts";
-import { CoreError } from "../core/store.ts";
+import { CoreError, type CoreStore } from "../core/store.ts";
 import { BRAIN_RUNNER, isActive, REMY_AGENT, speaker, type Work } from "../core/work.ts";
 import { isCallQuestion } from "../phone/record.ts";
 import { untrusted } from "../untrusted.ts";
@@ -59,6 +59,17 @@ function question(core: Core, command: CoreCommand): Ask | undefined {
     case "thread.delete": return { title: `Delete the thread ${store.need("thread", command.thread).title}`, details: [], yes: "Delete", action };
     default: return undefined;
   }
+}
+
+/** The device for a coding task: the one named, else one that has the project, else one that can code. */
+export function coder(store: CoreStore, named: unknown, project?: string): Runner {
+  const devices = store.all("runner").filter((runner) => runner.id !== BRAIN_RUNNER && runner.engines.length > 0);
+  const wanted = String(named ?? "").trim().toLowerCase();
+  const folders = project ? store.need("project", project).folders.map((folder) => folder.runner) : [];
+  const found = wanted ? devices.find((runner) => runner.id === named || runner.name.toLowerCase() === wanted)
+    : [...devices].sort((a, b) => Number(folders.includes(b.id)) - Number(folders.includes(a.id)) || Number(b.online) - Number(a.online))[0];
+  if (!found) throw new CoreError("refused", wanted ? "There's no device called that which can code." : "None of his computers is set up for coding yet. He can do that in the app on his Mac.");
+  return found;
 }
 
 /** How an agent's run writes to the record: not at all once it was stopped. */
@@ -183,17 +194,6 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     return objects.length ? untrusted("Remy", objects.map((object) => JSON.stringify(brief(kind, object))).join("\n")) : NOTHING;
   });
 
-  /** The device for a coding task: the one named, else one that has the project, else one that can code. */
-  const device = (named: unknown, project?: string): Runner => {
-    const devices = store.all("runner").filter((runner) => runner.id !== BRAIN_RUNNER && runner.engines.length > 0);
-    const wanted = String(named ?? "").trim().toLowerCase();
-    const folders = project ? store.need("project", project).folders.map((folder) => folder.runner) : [];
-    const found = wanted ? devices.find((runner) => runner.id === named || runner.name.toLowerCase() === wanted)
-      : [...devices].sort((a, b) => Number(folders.includes(b.id)) - Number(folders.includes(a.id)) || Number(b.online) - Number(a.online))[0];
-    if (!found) throw new CoreError("refused", wanted ? "There's no device called that which can code." : "None of his computers is set up for coding yet. He can do that in the app on his Mac.");
-    return found;
-  };
-
   /** Refuses work on `issue` that another thread has, that waits for others, or whose email this agent wasn't given. */
   const checkIssue = (issue: Issue): void => {
     const busy = core.work.worker(issue.id, run?.id);
@@ -226,7 +226,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     if (issue) checkIssue(issue);
     checkLimits();
     const project = args.project ? store.need("project", String(args.project)).id : issue?.project ?? (run && store.need("thread", run.thread).project) ?? who.project;
-    const runner = args.code === true ? device(args.runner, project).id : BRAIN_RUNNER;
+    const runner = args.code === true ? coder(store, args.runner, project).id : BRAIN_RUNNER;
     const made = write((work) => {
       const thread = work.createThread({ title, agent: who.id, project, issue: issue?.id, parent: run?.thread, runner, read_only: readOnly || args.read_only === true || undefined, base: args.base ? String(args.base).slice(0, 200) : undefined });
       const said = work.say(thread.id, text, "agent", run);
