@@ -373,7 +373,7 @@ const MINUTE = 60_000;
 const COMPARISON_EXPIRY = 60 * MINUTE;
 const COMPARISON_LIMIT = 64;
 /** How long a call holds its in-flight slot after it was last renewed when its settlement never arrives; its reserve stays charged. */
-const IN_FLIGHT_LEASE = MINUTE;
+const IN_FLIGHT_LEASE = 75_000;
 /** The same for a call from a Worker that doesn't renew, counted from its start. */
 const IN_FLIGHT_EXPIRY = 10 * MINUTE;
 const RESERVATION_EXPIRY = 7 * DAY;

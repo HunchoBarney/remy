@@ -1705,11 +1705,11 @@ describe("reservations", () => {
       return { ...h, installID, token, release, answers: calls, pass, admit, places, cents: () => h.local.usage(h.now()).globalCents };
     };
 
-    it("frees them a minute after they were last renewed and not before, for no more than the limit, and keeps their reserves", async () => {
+    it("frees them 75 seconds after they were last renewed and not before, for no more than the limit, and keeps their reserves", async () => {
       const h = await running();
       await h.pass(20);
       vi.clearAllTimers();
-      await h.pass(54);
+      await h.pass(69);
       expect(h.admit("early")).toBe("too_many_in_flight");
       await h.pass(1);
       expect(["a", "b", "c", "d", "e"].map(h.admit)).toEqual(["admitted", "admitted", "admitted", "admitted", "too_many_in_flight"]);
@@ -1723,7 +1723,7 @@ describe("reservations", () => {
       const renew = vi.spyOn(h.ledger, "renew");
       await h.pass(65);
       expect(h.admit("minute")).toBe("too_many_in_flight");
-      for (let i = 0; i < 12; i++) renew.mockRejectedValueOnce(new Error("ledger unavailable"));
+      for (let i = 0; i < 16; i++) renew.mockRejectedValueOnce(new Error("ledger unavailable"));
       await h.pass(55);
       expect(h.admit("failed")).toBe("too_many_in_flight");
       await h.pass(25 * 60);
@@ -1755,7 +1755,7 @@ describe("reservations", () => {
     it("books a call that outlived its place once, and never gives the place back to it", async () => {
       const h = await running();
       const renew = vi.spyOn(h.ledger, "renew").mockRejectedValue(new Error("ledger unavailable"));
-      await h.pass(60);
+      await h.pass(75);
       expect(h.admit("next")).toBe("admitted");
       renew.mockRestore();
       await h.pass(30);
@@ -1783,8 +1783,8 @@ describe("reservations", () => {
         const result = ledger.admit({ tokenHash: hashed(token), route: "responses", reserveCents: 0, limits: h.config.limits, now: start + after, inFlight, renews });
         return "status" in result ? result.code : "admitted";
       };
-      expect([admit("c", 0), admit("d", 0, true), admit("e", 59_999, true)]).toEqual(["admitted", "admitted", "too_many_in_flight"]);
-      expect([admit("e", 60_000, true), admit("f", 60_000)]).toEqual(["admitted", "too_many_in_flight"]);
+      expect([admit("c", 0), admit("d", 0, true), admit("e", 74_999, true)]).toEqual(["admitted", "admitted", "too_many_in_flight"]);
+      expect([admit("e", 75_000, true), admit("f", 75_000)]).toEqual(["admitted", "too_many_in_flight"]);
       ledger.renew({ id: "e", now: start + 599_999 });
       expect(admit("f", 599_999)).toBe("too_many_in_flight");
       expect(admit("f", 600_000)).toBe("admitted");
