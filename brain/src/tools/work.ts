@@ -132,7 +132,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
   });
 
   const brief = (kind: CoreKind, object: any): Record<string, unknown> => {
-    const { revision: _, created_at: __, updated_at: ___, body_at: ____, avatar: _____, ...rest } = object;
+    const { revision: _, created_at: __, updated_at: ___, body_at: ____, avatar: _____, shortlist_photos: ______, ...rest } = object;
     if (kind === "request" && isCallQuestion(rest.id)) return { ...rest, questions: undefined, answers: undefined };
     return kind === "thread" ? { ...rest, workspace: undefined } : kind === "agent" && !all && rest.id !== agent.id ? { ...rest, instructions: undefined } : rest;
   };

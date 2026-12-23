@@ -178,6 +178,28 @@ const CARD = [searched([DP]), say(JSON.stringify({ labels: [], options: [option(
 const CARD_IN = (ask: any) => { const url = /products he could buy on amazon\.com,/.test(ask.instructions) ? US : DP; return [searched([url]), say(JSON.stringify({ labels: [], options: [option({ url, price: null })] }))]; };
 const cards = (it: any, thread: string) => it.list("result", { thread }).map((card: any) => card.shortlist.store);
 
+test("looking at a thread returns its comparison without the app's photo payload", async (t) => {
+  let thread: string;
+  const it = lab(t, (ask) => {
+    if (looksUp(ask)) return CARD;
+    if (last(ask.input) === ASK) return use("shortlist", amazon);
+    if (last(ask.input) === "Read the thread") return use("look", { kind: "thread", id: thread });
+    return say("The Anker.");
+  }, { WEB_SEARCH_SOURCES: "on" });
+  await it.open();
+  thread = (await it.change({ op: "thread.create", text: ASK })).made;
+  await it.ended(thread);
+  const [card] = it.list("result", { thread });
+  const photo = { name: option().name, page: PLAIN, credit: "Example Studio", webp: "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/vz0AAA=" };
+  it.core.change(({ store }: any) => store.set("result", card, { shortlist_photos: [photo] }));
+  await it.change({ op: "thread.send", thread, text: "Read the thread" });
+  await it.ended(thread);
+  const ask = it.asks.at(-1)!;
+  assert.match(last(ask.input), /Anker 735 65W/);
+  assert.doesNotMatch(ask.all, /shortlist_photos|Example Studio|UklGRiQAAABX/);
+  assert.deepEqual(it.object("result", card.id).shortlist_photos, [photo]);
+});
+
 test("a store the model picks by itself is asked about, and his answer or what he had Remy remember settles it", async (t) => {
   let store = "amazon.com";
   const it = lab(t, (ask) => {
