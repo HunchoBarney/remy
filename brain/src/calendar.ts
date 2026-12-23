@@ -15,7 +15,7 @@ export interface CalendarSource { id: string; name: string; source: string; acco
 /** One event; times are epoch ms, and an all-day event ends at the following midnight. `pin` is where its calendar puts the place. `prep` is the last email thread with its guests, for today's next few meetings. */
 export interface CalEvent {
   id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; pin?: Pin; link?: string; notes?: string; guests?: boolean;
-  attendees?: Attendee[]; prep?: Related[];
+  attendees?: Attendee[]; guest_list?: Attendee[]; prep?: Related[];
 }
 
 export interface Pin { lat: number; lon: number }
@@ -640,9 +640,10 @@ export class Calendar {
       const route = calendar.source === "googlecalendar" ? google : undefined;
       return this.readEvents(calendar, run!, from, end, timeZone, route, route?.writable && calendar.default ? primaryRead : undefined, retry, checkToday)
         .then(({ rows: found, ...check }) => {
+          const field = route?.writable === false ? "guest_list" : "attendees";
           const events = found.map(({ attendees, ...event }) => ({
             ...event, calendar: calendar.id,
-            ...(route?.writable !== false && attendees ? { attendees: attendees.map((attendee) =>
+            ...(attendees ? { [field]: attendees.map((attendee) =>
               calendar.account && attendee.email?.toLowerCase() === calendar.account.toLowerCase() ? { ...attendee, you: true } : attendee) } : {}),
           }));
           return { events, check };

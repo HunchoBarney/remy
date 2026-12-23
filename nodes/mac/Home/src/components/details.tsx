@@ -23,7 +23,7 @@ import { StaleLine } from "./stale"
 import type { View } from "@/shell"
 import { AppLogo } from "./app-logo"
 import { DetailCard, Fact, Group } from "./detail-card"
-import { appName, Attendees, Conversation, DraftBox, FileTile, MapTile, PinMap, RelatedList } from "./evidence"
+import { appName, Attendees, Conversation, DraftBox, FileTile, guestSummary, MapTile, PinMap, RelatedList } from "./evidence"
 import { CatchUp } from "./catchup"
 import { InlineError } from "./inline-error"
 import { PlanSheet } from "./plan-sheet"
@@ -512,8 +512,8 @@ function EventDetail({ id, searched, container, go, open, uber }: { id: string; 
   const cal = (calendar?.calendars ?? []).concat(client.contacts.snapshot().calendars).find((c) => c.id === e.calendar)
     ?? (e === hit ? { name: hit.calendar_name, color: hit.color } : undefined)
   const virtual = Boolean(e.link)
-  const attendees = e.attendees ?? []
-  const pending = !searched && e !== hit && attendees.find((p) => p.you)?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:")
+  const guests = e.attendees ?? e.guest_list ?? []
+  const pending = !searched && e !== hit && e.attendees?.find((p) => p.you)?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:")
   const rsvp = (answer: "yes" | "no" | "maybe") => client.send({ type: "event.rsvp", event: e.id, answer }, `rsvp-${e.id}`)
   const dropOff = uber && !virtual && e.place && e.end > clock() ? e.pin : undefined
   const to = JSON.stringify([e.id, e.calendar, e.place, dropOff?.lat, dropOff?.lon])
@@ -569,11 +569,11 @@ function EventDetail({ id, searched, container, go, open, uber }: { id: string; 
         </>
       }
       aside={
-        (attendees.length > 0 || (e.place && !virtual)) && (
+        (guests.length > 0 || (e.place && !virtual)) && (
           <>
-            {attendees.length > 0 && (
-              <Group title={`${attendees.length} people · ${attendees.filter((p) => p.status === "yes").length} going`}>
-                <Attendees people={attendees} />
+            {guests.length > 0 && (
+              <Group title={guestSummary(guests)}>
+                <Attendees people={guests} />
               </Group>
             )}
             {e.place && !virtual && (

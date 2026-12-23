@@ -129,6 +129,8 @@ export function RelatedList({ items }: { items: Related[] }) {
 const statusIcon = { yes: Check, no: No, maybe: CircleHelp, pending: Clock3 }
 const statusTone = { yes: "text-lime-600 dark:text-lime-400", no: "text-coral", maybe: "text-amber-500", pending: "text-faint" }
 
+export const guestSummary = (people: NonNullable<CalEvent["attendees"]>) => `${people.length} people · ${people.filter((p) => p.status === "yes").length} going`
+
 export function Attendees({ people }: { people: NonNullable<CalEvent["attendees"]> }) {
   const named = useNamedGuests(people)
   return (

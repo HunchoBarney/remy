@@ -310,3 +310,27 @@ it("opens only the card for a picked event, with no way to create, edit or dupli
   key("d", document.body, { metaKey: true, ctrlKey: true })
   expect(sent.filter((m) => /^(event\.|calendar\.(create|update|delete|show))/.test(m.type))).toEqual([])
 })
+
+const guests = [{ name: "Avery", email: "avery@example.test", status: "yes" as const }, { name: "drew@example.test", email: "drew@example.test", status: "pending" as const }]
+
+it.each([["attendees"], ["guest_list"]])("shows the same guests (%s) on the grid's event and its searched card, and writes nothing", (field) => {
+  const events = [held("Guest check", 0.05, { [field]: guests })]
+  const { type, press, push, sent } = mount({ view: true, calendars: [family], events })
+  type("")
+  const read = sent.filter((m) => m.type === "calendar.get").at(-1)!
+  if (read.type === "calendar.get") push({ type: "calendar", id: read.id, from: read.from, to: read.to, calendars: [family], events })
+  act(() => document.querySelector<HTMLElement>("[data-event-id]")!.click())
+  act(() => vi.advanceTimersByTime(300))
+  const popover = document.querySelector("[role=dialog]")!
+  expect(popover.querySelector("[aria-label=Guests]")!.textContent).toContain("2 people · 1 going")
+  expect([...popover.querySelectorAll("[aria-label=Guests] li")].map((row) => row.getAttribute("title"))).toEqual(guests.map((guest) => guest.email))
+  act(() => { popover.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) })
+  act(() => vi.advanceTimersByTime(300))
+  type("guest")
+  press("Guest check")
+  act(() => vi.advanceTimersByTime(300))
+  const card = [...document.querySelectorAll("[role=dialog]")].at(-1)!
+  expect(card.textContent).toContain("2 people · 1 going")
+  expect([...card.querySelectorAll("li[title]")].map((row) => row.getAttribute("title"))).toEqual(guests.map((guest) => guest.email))
+  expect(sent.filter((m) => /^(event\.|calendar\.(create|update|delete|show))/.test(m.type))).toEqual([])
+})
