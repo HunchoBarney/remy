@@ -7261,6 +7261,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       throw new Refusal("Couldn't load the feed. Try again.");
     });
     const mail = await recents;
+    let names: KnownName[] | undefined;
     const reading = partial.filter((app) => !failed.includes(app) || this.feed.isReading(app));
     for (const source of [...gmail, ...outlook]) {
       if (this.recentMail.failed(source) || (source.app === "gmail" && this.feed.mailFailed("gmail", source.key))) this.mailNews.forget(source);
@@ -7297,6 +7298,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const draft = row.can_reply && !row.answered ? this.feed.draft(row) : undefined;
         if (draft) row.draft = draft;
       }
+      // A thread he answered or cleared leaves `contacts`, and its sent copy may carry only an address.
+      if (contacts) names = contactWork(mail.rows.filter((row) => (row.answered || row.dealt) && row.can_reply && !muted.has(`${row.app}:${row.from?.id}`)), [])
+        .flatMap(({ app, id, handle, name }) => name === handle ? [] : [{ app, id, handle, name }]);
     }
     if (calendarUnavailable) {
       partial.push("googlecalendar");
@@ -7312,9 +7316,6 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }
     const { tracking, revision } = this.bots.snapshot();
     const sources = [...gmail, ...outlook];
-    // A thread he answered or cleared leaves `contacts`, and its sent copy may carry only an address.
-    const names: KnownName[] | undefined = contacts && mail && contactWork(mail.rows.filter((row) => (row.answered || row.dealt) && row.can_reply), [])
-      .flatMap(({ app, id, handle, name }) => name === handle ? [] : [{ app, id, handle, name }]);
     if (tracking && !this.wiped && gmailCurrent?.() !== false) {
       const kept = items.flatMap(({ id, app }) => app === "gmail" || app === "outlook" ? this.feed.item(id, true) ?? [] : []);
       this.followups.observe({ enabled: true, sources, items: kept, mail: this.feed.newMail(sources) });

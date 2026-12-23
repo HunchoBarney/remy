@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
-import { act } from "react"
+import { act, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import { MailDesk } from "@/bridge/mail"
 import type { Inbound, MacContact, Outbound } from "@/bridge/types"
+import type { Contact } from "@/lib/contacts"
 import { openDetail, useDetail } from "@/lib/detail"
 import { MAIL_CAPABILITY, MAIL_EVENT, type MailRow } from "@/lib/mail"
 import { RemyProvider } from "@/state"
@@ -24,14 +25,14 @@ const cleanup: (() => void)[] = []
 beforeEach(() => { vi.useFakeTimers({ now: NOW }) })
 afterEach(() => { cleanup.splice(0).forEach(fn => fn()); vi.useRealTimers() })
 
-function open({ features = [] as string[] } = {}) {
+function open({ features = [] as string[], more = undefined as ((person: Contact) => ReactNode) | undefined } = {}) {
   let emit = (_: Inbound) => {}
   const sent: Outbound[] = []
   const client = new RemyClient({ send: message => sent.push(message), subscribe: fn => { emit = fn; return () => {} } })
   const push = (message: unknown) => act(() => emit(message as Inbound))
   const container = document.body.appendChild(document.createElement("div"))
   let root = createRoot(container)
-  const show = () => act(() => root.render(<RemyProvider client={client}><ContactsView /></RemyProvider>))
+  const show = () => act(() => root.render(<RemyProvider client={client}><ContactsView more={more} /></RemyProvider>))
   const leave = () => { act(() => root.unmount()); root = createRoot(container) }
   client.mail.start(MailDesk)
   client.start()
@@ -156,6 +157,25 @@ it("finds anyone from search, opens them with Enter and goes back to the list wi
   expect(input.value).toBe("")
   expect(container.querySelectorAll("[role=option]")).toHaveLength(3)
   expect(page().querySelector("h2")!.textContent).toBe("Ben Ito")
+})
+
+it("shows a recovered name without giving that address the name's to-dos or shared work", () => {
+  const work = (id: string, name: string, handle: string, at: number) => ({ app: "gmail", id, title: "Re: Lunch", at, name, handle })
+  const pages = (more?: (person: Contact) => ReactNode) => {
+    const { container, page, push } = open({ more })
+    push({ type: "feed", items: [], contacts: [work("s", "d.wu@other.test", "d.wu@other.test", NOW - 1000), work("m", "Dana Wu", "dana@example.org", NOW - 2000)], names: [{ app: "gmail", id: "p", handle: "d.wu@other.test", name: "Dana Wu" }] })
+    push({ type: "tasks", lists: [], tasks: [{ id: "t", list: "l", title: "Call Dana Wu" }] })
+    return [...container.querySelectorAll<HTMLElement>("[role=option]")].filter(el => el.getAttribute("aria-label")!.startsWith("Dana Wu")).map(el => {
+      act(() => { el.click() })
+      expect(page().querySelector("h2")!.textContent).toBe("Dana Wu")
+      return page().textContent!
+    }).sort((a, b) => Number(a.includes("d.wu@other.test")) - Number(b.includes("d.wu@other.test")))
+  }
+  const [known, bare] = pages()
+  expect(known).toContain("Call Dana Wu")
+  expect(bare).toContain("d.wu@other.test")
+  expect(bare).not.toContain("Call Dana Wu")
+  expect(pages(person => <p>Shared work for {person.name}</p>)[1]).toContain("Shared work for d.wu@other.test")
 })
 
 it("comes back to the same person, group and search", () => {

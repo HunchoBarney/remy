@@ -192,7 +192,7 @@ export function addressNames(mac: MacContact[], rows: Pick<ContactWork, "handle"
   const cards = new Map<string, Map<string, string>>()
   for (const entry of mac) {
     const name = entry.name.trim() || entry.organization.trim()
-    if (name) for (const address of entry.emails) collect(cards, address, name)
+    if (name && !name.includes("@")) for (const address of entry.emails) collect(cards, address, name)
   }
   const called = new Map<string, Map<string, string>>()
   for (const row of rows) if (row.name.trim() && !row.name.includes("@")) collect(called, row.handle, row.name.trim())

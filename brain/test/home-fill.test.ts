@@ -195,6 +195,23 @@ test("an answered or snoozed sender's name goes with People, without adding anyo
   assert.deepEqual(feed.names.map((each: any) => [each.name, each.handle]).sort(), [["Jordan Lee", "jordan@studio.test"], ["Priya Shah", "priya@studio.test"]]);
 });
 
+test("a muted sender's answered thread lends nobody their name", async (t) => {
+  const box = [{ ...ask(), labels: ["INBOX"] }, mail("later", "Priya Shah <priya@studio.test>", "Venue", "Can you pick a venue today?", 3 * HOUR, ["INBOX"])];
+  const { say, settle, feeds, inside, mail: rows } = await digest(t, [{ app: "gmail", id: "ca_mail", mail: box, tools: { GMAIL_REPLY_TO_THREAD: (args: any) => {
+    box.push({ ...mail("sent", "me@example.test", "Re: Contract question", "Friday works.", 0, ["SENT"]), thread: args.thread_id, to: args.recipient_email });
+    return { id: "sent", threadId: args.thread_id, labelIds: ["SENT"] };
+  } } }]);
+  inside.mayApprove = () => true;
+  const row = (title: string) => rows().find((each) => each.title === title).id;
+  await say({ type: "feed.send", id: "reply", replies: [{ item: row("Contract question"), text: "Friday works." }] });
+  await settle();
+  await say({ type: "feed.act", id: "mute", item: row("Venue"), action: "mute" });
+  await settle();
+  await say({ type: "feed.get", id: "people", mail: true, contacts: true });
+  await settle();
+  assert.equal(feeds().at(-1).names, undefined);
+});
+
 test("a mailbox of newsletters is shown as what it is, with nothing claimed to need him", async (t) => {
   const { feeds, mail: rows } = await digest(t, [{ app: "gmail", id: "ca_mail", mail: Array.from({ length: 30 }, (_, n) => newsletter(n, n * HOUR)) }]);
   assert.equal(rows().length, 30);

@@ -103,6 +103,7 @@ it("trusts a card only for the addresses on it", () => {
   const names = addressNames([card("a", "Dana Wu", { emails: ["dana@example.org"] }), card("b", "Ana Ruiz", { emails: ["ana@example.org"] }), card("c", "Ana  Ruiz", { emails: ["ana@example.org", "desk@example.org"] }), card("d", "Ben Ito", { emails: ["desk@example.org"] })],
     [mail("s1", "shared@example.org", "Dana Wu"), mail("s2", "shared@example.org", "Jordan Lee"), mail("d", "dana@example.org", "D. Wu"), mail("f", "desk@example.org", "Front Desk")])
   expect([...names]).toEqual([["dana@example.org", "Dana Wu"], ["ana@example.org", "Ana  Ruiz"]])
+  expect([...addressNames([card("e", "old@example.org", { emails: ["old@example.org", "new@example.org"] })], [])]).toEqual([])
 })
 
 it("shows someone known only by an address by name, without changing who he can write to", () => {

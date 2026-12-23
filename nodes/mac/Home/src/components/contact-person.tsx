@@ -16,7 +16,7 @@ import { fold, type Contact } from "@/lib/contacts"
 import { morphId, openDetail, type Detail } from "@/lib/detail"
 import { ago, clock, dayLabel, until } from "@/lib/format"
 import { openMail } from "@/lib/mail"
-import { inMail, isTheirs, mailLines, mailQuery, meetingsWith, mentions, notesAbout, owedBetween, type Owed, type People } from "@/lib/person"
+import { inMail, isTheirs, mailLines, mailQuery, meetingsWith, mentions, notesAbout, owedBetween, peopleIn, type Owed, type People } from "@/lib/person"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { useNamedGuests, type useDirectory } from "@/components/contact-search"
@@ -92,9 +92,13 @@ function Meeting({ event, person, now }: { event: CalEvent; person: Contact; now
 
 const owedLine = (row: Owed) => <Line key={row.key} app={row.app} icon={row.app ? undefined : Circle} detail={row.detail} title={row.title} text={row.note} at={row.at} late={row.late} />
 
-/** `more` is what the new app's shared work says about them, in place of his to-dos from other apps, which that has too. */
-export function ContactPage({ person, people, data, more, pinned, scroll, onScroll, openPerson, openCompany }: {
+/**
+ * `more` is what the new app's shared work says about them, in place of his to-dos from other apps, which that has too.
+ * `label` is `person` as People shows them. Mail, meetings, to-dos and notes go by `person`, so a shown name joins nobody.
+ */
+export function ContactPage({ person, label, people, data, more, pinned, scroll, onScroll, openPerson, openCompany }: {
   person: Contact
+  label: Contact
   people: People
   data: ReturnType<typeof useDirectory>
   more?: ReactNode
@@ -152,7 +156,7 @@ export function ContactPage({ person, people, data, more, pinned, scroll, onScro
     const ids = new Set(near.map(event => event.id))
     return [...near, ...data.events.filter(event => !ids.has(event.id))]
   }, [calendar, data.events])
-  const about = useMemo(() => mentions(person, people.firsts), [person, people])
+  const about = useMemo(() => mentions(person, peopleIn(data.people).firsts), [person, data.people])
   const { next, past } = useMemo(() => meetingsWith(person, events, about, now), [person, events, about, Math.floor(now / 60_000)]) // eslint-disable-line react-hooks/exhaustive-deps
   const owed = useMemo(() => owedBetween(person, { feed, tasks }, about, now), [person, feed, tasks, about]) // eslint-disable-line react-hooks/exhaustive-deps
   const open = new Set([...owed.needs, ...owed.promised, ...owed.waiting].map(row => row.key))
@@ -165,16 +169,16 @@ export function ContactPage({ person, people, data, more, pinned, scroll, onScro
   const items = new Map(feed.map(item => [item.id, item]))
   const calendars = apps.some(app => (app.slug === "googlecalendar" || app.slug === "outlook") && app.status === "connected")
   const lost = calendars && person.emails.length > 0 && data.meetings?.state === "failed"
-  const first = person.name.split(/\s+/)[0]
+  const first = label.name.split(/\s+/)[0]
   const goNote = (detail: { id: string } | { fact: string }) => window.dispatchEvent(new CustomEvent("remy:find-note", { detail, cancelable: true }))
 
   return (
     <section ref={box} aria-label="Contact details" tabIndex={-1} onScroll={e => onScroll(e.currentTarget.scrollTop)} className="@container/person h-full min-h-0 overflow-y-auto pb-10 outline-none [scrollbar-width:thin]">
       <div className="mx-auto max-w-[560px] @[700px]/person:max-w-[900px]">
         <header className="flex items-start gap-4 px-2.5 pt-1">
-          <ContactAvatar person={person} photo={card && data.photos[card]} className="size-16 [&_[data-slot=avatar-fallback]]:text-xl" />
+          <ContactAvatar person={label} photo={card && data.photos[card]} className="size-16 [&_[data-slot=avatar-fallback]]:text-xl" />
           <div className="min-w-0 flex-1 self-center wrap-anywhere">
-            <h2 dir="auto" className="text-display font-semibold text-balance">{person.name}</h2>
+            <h2 dir="auto" className="text-display font-semibold text-balance">{label.name}</h2>
             {(person.title || (person.organization && !person.company)) && (
               <p dir="auto" className="text-body text-foreground/70">
                 {person.title}{person.title && person.organization && !person.company && ", "}
