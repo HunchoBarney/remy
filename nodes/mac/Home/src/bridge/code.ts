@@ -158,8 +158,10 @@ export type CodeKept = {
   drafts: Record<string, string>
   target?: { folderId?: string; threadId?: string }
   signingIn?: boolean
+  /** What he sent while Codex starts, by draft, and why one came back where he couldn't see it. */
+  unsent?: Record<string, { folderId: string; text: string; why?: string }>
   /** The open Code view, told about answers that reach a view already closed. */
-  view?: { restore(key: string, text: string): void; signingIn(): void }
+  view?: { restore(key: string, text: string): void; signingIn(): void; unsent(): void }
 }
 export type CodeClient = {
   handoff?: { nonce: number; folderId?: string; text: string }

@@ -144,7 +144,9 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
     if (!taken) return
     void actions.run(key, { type: "message", threadId, text: taken, delivery }).then(done => { if (!done) drafts.restore(draft, taken) })
   }
-  const usual = started || isHeld(thread) ? "steer" : "queue"
+  // The Mac lists no message that waits after a failure until Remy opens again, so with nothing running his next one goes first.
+  const queued = Boolean(thread.queue?.length)
+  const usual = (active ? !started : queued && !isHeld(thread)) ? "queue" : "steer"
   const error = actions.error(key) ?? actions.error(stopKey)
   return (
     <div ref={box} className="code-controls">
@@ -158,7 +160,7 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
           onKeyDown={e => {
             if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
             e.preventDefault()
-            if (!e.repeat) send(e.metaKey || e.ctrlKey ? "queue" : usual)
+            if (!e.repeat) send((e.metaKey || e.ctrlKey) && (active || queued) ? "queue" : usual)
           }} />}
       <div className="flex flex-wrap items-center gap-1">
         <EngineControl client={client} />

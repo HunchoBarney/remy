@@ -511,6 +511,58 @@ describe("Code workspace", () => {
     expect(v.field().value).toBe("Fix the cart")
   })
 
+  it("sends messages that waited in two projects one after the other", async () => {
+    const v = mount({ codex: "starting", threads: [], folders: [store, { ...store, id: "site", name: "Site", path: "/work/site" }] })
+    await v.click("New task in Store")
+    v.type("Fix the cart")
+    await act(async () => { v.enter() })
+    await v.click("New task in Site")
+    v.type("Fix the footer")
+    await act(async () => { v.enter() })
+    let first = () => {}
+    v.send.mockImplementationOnce(() => new Promise(done => { first = done }))
+    await act(async () => v.push({ codex: "ready" }))
+    const sent = () => v.send.mock.calls.map(([c]) => c.type === "send" && c.text)
+    expect(sent()).toEqual(["Fix the cart"])
+    await act(async () => first())
+    expect(sent()).toEqual(["Fix the cart", "Fix the footer"])
+  })
+
+  it("still shows a waiting message when Code closes and opens again, and sends it once", async () => {
+    const v = mount({ codex: "starting" })
+    v.type("Fix the cart")
+    await act(async () => { v.enter() })
+    await v.reopen()
+    expect(v.el.textContent).toContain("Waiting for Codex")
+    expect(v.field().value).toBe("Fix the cart")
+    expect(v.button("Send").disabled).toBe(true)
+    await act(async () => { v.enter() })
+    await act(async () => v.push({ codex: "ready" }))
+    expect(v.send).toHaveBeenCalledTimes(1)
+    expect(v.el.textContent).not.toContain("Waiting for Codex")
+    expect(v.field().value).toBe("")
+  })
+
+  it("says why a waiting message came back when he had left it, until he sends it again", async () => {
+    const v = mount({ codex: "starting" })
+    v.type("Fix the cart")
+    await act(async () => { v.enter() })
+    await v.reopen()
+    await act(async () => v.push({ codex: "signedOut" }))
+    const alert = () => v.el.querySelector("[role=alert]")?.textContent
+    expect(alert()).toBe("Connect ChatGPT first.")
+    expect(v.field().value).toBe("Fix the cart")
+    act(() => v.push({ codex: "starting" }))
+    await act(async () => { v.enter() })
+    expect(alert()).toBeUndefined()
+    await v.click("New task in Store")
+    await act(async () => v.push({ codex: "signedOut" }))
+    expect(alert()).toBeUndefined()
+    await v.click("Cart, Completed")
+    expect(alert()).toBe("Connect ChatGPT first.")
+    expect(v.field().value).toBe("Fix the cart")
+  })
+
   it("opens a finished task's working copy in Claude only behind its flag, and only once Claude Code is ready", async () => {
     const hidden = mount({ claude: "ready" })
     expect(hidden.el.textContent).not.toContain("Open in Claude")

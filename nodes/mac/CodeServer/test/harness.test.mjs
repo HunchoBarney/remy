@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { bundle } from "../build.mjs";
 
 const outfile = join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), `remy-harness-${process.pid}.mjs`);
@@ -195,6 +195,99 @@ test("a message that couldn't be saved is refused and gone, and may be sent agai
     chmodSync(root, 0o700);
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+describe("on a full disk", () => {
+  /** An adapter with one task and a stand-in engine, whose saves can be made to fail. */
+  const full = async (task, run) => {
+    const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-full-"));
+    const events = [], sent = [];
+    const adapter = new harness.Adapter({
+      options: { baseDir: join(root, "base"), worktrees: join(root, "worktrees"), allowedRoots: [root], serverEntry: "unused", idleExitSeconds: 0 },
+      diagnostics: { log: () => {}, redact: () => {} }, write: (line) => events.push(line), exit: () => {},
+    });
+    adapter.harness.folder = () => root;
+    adapter.modelSelection = async () => ({ instanceId: "codex", model: "m", options: [] });
+    Object.assign(adapter, { call: (go) => go({}), ensureProject: async () => "p", continueThread: async (...given) => void sent.push(given.at(-1)), follow: () => {}, checkFolder: () => {} });
+    const { state } = adapter.harness;
+    const base = { threadId: "task", projectId: "p", root, commonDir: root, path: root, branch: "b", base: "main", baseCommit: "0", title: "t", createdAt: "0", updatedAt: "0", turnId: "done", firstTurnId: "done", mode: "readOnly", model: "m", launched: true, outcome: "completed" };
+    state.saveTask({ ...base, ...task });
+    const write = state.write.bind(state);
+    let left = Infinity;
+    state.write = () => {
+      if (left-- <= 0) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+      write();
+    };
+    try {
+      await run({ adapter, state, sent, events, base, root, fills: (after = 0) => (left = after), frees: () => (left = Infinity), saved: () => new harness.State(join(root, "base", "harness", "state.json")) });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const notKept = ({ code, extra }) => code === "busy" && extra.reason === "notKept";
+  const say = (adapter, text, delivery) => adapter.turnMessage(adapter.harness, { threadId: "task", text, delivery, commandId: text });
+
+  test("a message to a running turn that is refused never runs", () =>
+    full({ turnId: "now", outcome: undefined }, async ({ adapter, state, fills, frees, saved }) => {
+      const turn = { threadId: "task", turnId: "now", sent: true, running: true, runId: "run", begun: Promise.resolve() };
+      fills();
+      await assert.rejects(adapter.steer(adapter.harness, turn, "Steered.", () => true, "steered"), notKept);
+      frees();
+      state.saveSetup("p", {});
+      assert.equal(state.task("task").sent, undefined);
+      assert.equal(saved().task("task").sent, undefined);
+      assert.equal(saved().command("steered"), undefined);
+    }));
+
+  test("a new task that is refused never starts, also after a restart", () =>
+    full({}, async ({ adapter, state, base, fills, frees, saved }) => {
+      const begin = () => adapter.harness.begin(base, { threadId: "new", turnId: "first", prompt: "New.", commandId: "new", mode: "readOnly", model: "m" });
+      fills();
+      assert.throws(begin, notKept);
+      frees();
+      state.saveSetup("p", {});
+      assert.deepEqual([saved().task("new"), saved().command("new")], [undefined, undefined]);
+      begin();
+      assert.deepEqual(saved().command("new"), { turnId: "first", threadId: "new" });
+    }));
+
+  test("a follow-up refused behind a held message leaves that one running", () =>
+    full({ outcome: "stopped", queue: [{ turnId: "held", text: "Held." }] }, async ({ adapter, state, sent, fills, frees }) => {
+      fills(1);
+      await assert.rejects(say(adapter, "Next.", "queue"), notKept);
+      frees();
+      for (const end = Date.now() + 5_000; sent.length === 0 && Date.now() < end; ) await new Promise((done) => setTimeout(done, 5));
+      assert.deepEqual(sent, ["Held."]);
+      assert.deepEqual(state.task("task").queue, []);
+    }));
+
+  test("a turn that can't be saved as it starts fails and says so, and its message waits", () =>
+    full({}, async ({ adapter, state, sent, events, fills, frees, saved }) => {
+      const begun = await say(adapter, "Go on.", "steer");
+      const turn = adapter.turns.get(begun.result.turnId);
+      fills();
+      begun.after();
+      assert.equal(await turn.finished, "failed");
+      assert.match(JSON.stringify(events), /It may be full\. Your message waits, and goes after your next one\./);
+      frees();
+      state.saveSetup("p", {});
+      const { queue, outcome } = saved().task("task");
+      assert.deepEqual([outcome, queue.map(({ text }) => text), sent], ["failed", ["Go on."], []]);
+      assert.notEqual(queue[0].turnId, turn.turnId);
+      const next = await say(adapter, "Next.", "steer");
+      next.after();
+      for (const end = Date.now() + 5_000; sent.length === 0 && Date.now() < end; ) await new Promise((done) => setTimeout(done, 5));
+      assert.deepEqual([sent, state.task("task").queue.map(({ text }) => text)], [["Next."], ["Go on."]]);
+    }));
+
+  test("his Stop still stops the task", () =>
+    full({ turnId: "now", outcome: undefined, queue: [{ turnId: "now", text: "Now." }] }, async ({ adapter, state, fills }) => {
+      const stopped = [];
+      Object.assign(adapter, { stopTurn: async ({ turnId }) => (stopped.push(turnId), true), isOver: async () => true });
+      fills();
+      assert.equal(await adapter.cancel({ threadId: "task", turnId: "now", running: true }), true);
+      assert.deepEqual([stopped, state.task("task").queue], [["now"], []]);
+    }));
 });
 
 test("a message taken back while its turn waits for an earlier helper's command never runs", async () => {

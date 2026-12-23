@@ -55,6 +55,7 @@ const AUTH_LOOK_MS = 20_000;
 const SIGN_IN_IN_PROGRESS: ReadonlySet<string> = new Set(["starting", "waiting", "verifying"]);
 const KEPT_FINISHED_TURNS = 256;
 const STOP_REASON = "Stopped in Remy";
+const WAITS = "Your message waits, and goes after your next one.";
 const BEGIN_WAIT_MS = 60_000;
 /** How long T3 may take to settle a message the agent hadn't read, and to answer at all. */
 const UNREAD_WAIT_MS = 10_000;
@@ -877,12 +878,7 @@ export class Adapter {
       this.slots.leave(turn);
       // Its own message is settled with it, unless the engine may still hold it.
       const kept = this.shutdownResult || outcome === "crashed" || (outcome === "failed" && this.harness?.task(threadId)?.sent?.some(({ messageId, over }) => over && messageId === turn.messageId));
-      try {
-        this.harness?.update(threadId, { outcome }, kept ? undefined : turn.messageId);
-      } catch (error) {
-        // On a full disk it is known here, and written with the next change.
-        this.diagnostics.log(`outcome: ${messageOf(error)}`);
-      }
+      this.note(() => this.harness?.update(threadId, { outcome }, kept ? undefined : turn.messageId));
       void this.harness?.announceSize(threadId);
       this.pruneTurns();
       if (this.core?.drives(threadId)) {
@@ -895,6 +891,15 @@ export class Adapter {
       this.armIdle();
     });
     return turn;
+  }
+
+  /** Saves what goes on whether it is written or not: on a full disk it is known here, and written with the next change. */
+  private note(save: () => void) {
+    try {
+      save();
+    } catch (error) {
+      this.diagnostics.log(`not saved: ${messageOf(error)}`);
+    }
   }
 
   private launchThread(client: T3Client, turn: Turn, projectId: ProjectId, modelSelection: ModelSelection, prompt: string, title: string) {
@@ -958,7 +963,7 @@ export class Adapter {
     const kept = plan.again === true && !this.core?.drives(turn.threadId);
     try {
       baseCommit = await harness.build(plan, signal, (stage, status, detail) => {
-        const waits = kept && status === "failed" && !signal.aborted ? "Your message waits, and goes after your next one." : undefined;
+        const waits = kept && status === "failed" && !signal.aborted ? WAITS : undefined;
         const said = [detail, waits].filter((one) => one !== undefined).join(" ");
         turn.prepare("turn.setup", { stage, status, ...(said === "" ? {} : { detail: said }) });
       });
@@ -973,7 +978,7 @@ export class Adapter {
       return false;
     }
     const { path, branch, base } = plan;
-    harness.update(turn.threadId, { ready: true });
+    this.note(() => harness.update(turn.threadId, { ready: true }));
     turn.prepare("turn.workspace", { threadId: turn.threadId, path, branch, base, baseCommit });
     return true;
   }
@@ -990,18 +995,26 @@ export class Adapter {
     } catch {
       // Quitting Remy keeps what still waits; the person's own Stop ends it, and a task nothing ran in goes too.
       if (!this.shutdownResult) {
-        harness.unqueue(threadId, turnId);
-        await harness.abandon(threadId);
+        this.note(() => harness.unqueue(threadId, turnId));
+        await harness.abandon(threadId).catch((error: unknown) => this.diagnostics.log(`folder: ${messageOf(error)}`));
       }
       turn.preparing = undefined;
       return turn.finish("stopped");
     }
-    turn.sent = true;
     const text = harness.queued(threadId, turnId) ?? "";
     note = [note, this.core?.note(threadId, text.length + (note?.length ?? 0))].filter((one) => one !== undefined).join("\n\n") || undefined;
-    // From here the engine may work in the worktree, so it is never undone again.
-    harness.update(threadId, { launched: true });
-    harness.sending(threadId, { messageId: turn.messageId, turnId, text });
+    try {
+      harness.sending(threadId, { messageId: turn.messageId, turnId, text }, true);
+    } catch {
+      // The Brain has its own messages, and gives them again.
+      const kept = !this.core?.drives(threadId);
+      turn.prepare("turn.setup", { stage: "worktree", status: "failed", detail: ["Remy can't save on this Mac. It may be full.", ...(kept ? [WAITS] : [])].join(" ") });
+      if (!kept) this.note(() => harness.unqueue(threadId, turnId));
+      await (kept ? harness.hold(threadId) : harness.abandon(threadId)).catch((error: unknown) => this.diagnostics.log(`not saved: ${messageOf(error)}`));
+      turn.preparing = undefined;
+      return turn.finish("failed");
+    }
+    turn.sent = true;
     // Without an answer T3 may have the message or not. It is settled like after any crash, never dropped.
     let unanswered = false;
     try {
@@ -1016,7 +1029,7 @@ export class Adapter {
       }, "Could not start the turn.");
     } catch (error) {
       this.diagnostics.log(`launch failed: ${messageOf(error)}`);
-      if (!this.shutdownResult && !unanswered) harness.overSent(threadId, { messageId: turn.messageId });
+      if (!this.shutdownResult && !unanswered) this.note(() => harness.overSent(threadId, { messageId: turn.messageId }));
       turn.preparing = undefined;
       return turn.finish(unanswered ? "crashed" : "failed");
     }
@@ -1130,7 +1143,13 @@ export class Adapter {
       const begun = await this.queuedTurn(harness, task, held, still);
       if (!begun) return this.nextTurn(harness, harness.task(threadId) ?? task, message, still);
       const { after } = begun;
-      harness.queue(threadId, { turnId: message.turnId, text }, commandId);
+      try {
+        harness.queue(threadId, { turnId: message.turnId, text }, commandId);
+      } catch (error) {
+        // The held one has begun all the same.
+        after?.();
+        throw error;
+      }
       return { result: { turnId: message.turnId, threadId }, ...(after ? { after } : {}) };
     });
   }
@@ -1149,7 +1168,7 @@ export class Adapter {
       return await this.steerInto(harness, turn, sent, still);
     } catch (error) {
       // An error says that nothing happened. Without an answer, the next helper looks what did.
-      if (!this.shutdownResult) harness.overSent(threadId, sent);
+      if (!this.shutdownResult) this.note(() => harness.overSent(threadId, sent));
       throw error;
     }
   }
@@ -1343,8 +1362,8 @@ export class Adapter {
   private async stopWhole(harness: Harness, threadId: string): Promise<Record<string, unknown>> {
     this.stopped.set(threadId, (this.stopped.get(threadId) ?? 0) + 1);
     const turn = this.activeByThread.get(threadId);
-    harness.unqueue(threadId);
-    harness.overSent(threadId);
+    this.note(() => harness.unqueue(threadId));
+    this.note(() => harness.overSent(threadId));
     const ended = !turn || (await this.stopTurn(turn));
     const over = await this.isOver(harness, threadId);
     const { children } = this;
@@ -1601,8 +1620,8 @@ export class Adapter {
       // One that is over, with a later one in its place, may be of an earlier run than the one that works now.
       return turn.running || this.harness?.task(turn.threadId)?.turnId === turn.turnId ? this.core.stop(turn.threadId) : true;
     }
-    this.harness?.unqueue(turn.threadId, turn.turnId);
-    this.harness?.overSent(turn.threadId, { turnId: turn.turnId });
+    this.note(() => this.harness?.unqueue(turn.threadId, turn.turnId));
+    this.note(() => this.harness?.overSent(turn.threadId, { turnId: turn.turnId }));
     const stopped = await this.stopTurn(turn);
     return (!this.harness || (await this.isOver(this.harness, turn.threadId))) && stopped;
   }
