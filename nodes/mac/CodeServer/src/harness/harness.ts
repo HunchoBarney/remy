@@ -6,6 +6,7 @@ import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protoco
 import { Git, GitError, engineEnvironment, inside, isWorktree, real } from "./git.ts";
 import { Programs } from "./programs.ts";
 import { currentBranch, inspect, locate, pushRemote, refuse, repositoryAt, type Ignores, type ProjectInfo } from "./projects.ts";
+import { mergeAgreed, mergeOutcome, proposeMerge, type MergeOffer } from "./merge.ts";
 import { propose, publish, type Offer } from "./publish.ts";
 import { fetchBranch, push } from "./push.ts";
 import { planTests } from "./affected.ts";
@@ -401,6 +402,23 @@ export class Harness {
     return this.alone({ threadId }, (task) => publish({ git: this.git, tokens: this.tokens }, task, offer, signal));
   }
 
+  /** Asks GitHub what merging a task's pull request would do, for the Brain's runs. The task's own folder may be gone. */
+  proposeMerge(threadId: string, url: string, signal: AbortSignal) {
+    return this.alone({ threadId }, (task) => proposeMerge({ git: this.git, tokens: this.tokens }, task, this.cloneOf(task), url, signal), true);
+  }
+
+  /** Merges what he said yes to. */
+  async mergeAgreed(threadId: string, offer: MergeOffer, signal: AbortSignal, sending: () => void) {
+    const merged = await this.alone({ threadId }, (task) => mergeAgreed({ git: this.git, tokens: this.tokens }, task, this.cloneOf(task), offer, signal, sending), true);
+    this.watches.hint(threadId, {});
+    return merged;
+  }
+
+  /** Looks whether that was merged, and sends nothing. */
+  mergeOutcome(threadId: string, offer: MergeOffer, signal: AbortSignal) {
+    return this.alone({ threadId }, (task) => mergeOutcome({ git: this.git, tokens: this.tokens }, this.cloneOf(task), offer, signal), true);
+  }
+
   private async commit(task: Task, params: Record<string, unknown>) {
     const message = text(params.message, "message") ?? fail("invalid", "message must be a string.");
     const { paths } = params;
@@ -501,10 +519,14 @@ export class Harness {
 
   // ---- pull requests
 
-  /** Where a task's repository is on GitHub. His own folder knows, even when the task's is gone. */
+  /** His own folder knows a task's repository, even when the task's is gone. */
+  private cloneOf(task: Task): string {
+    return (isWorktree(task) ? task.path : [task.root].find((path) => existsSync(join(path, ".git")))) ?? refuse("notFound", "The project this task came from isn't there any more.");
+  }
+
+  /** Where a task's repository is on GitHub. */
   private async github(task: Task): Promise<GitHub> {
-    const folder = (isWorktree(task) ? task.path : [task.root].find((path) => existsSync(join(path, ".git")))) ?? refuse("notFound", "The project this task came from isn't there any more.");
-    return new GitHub(await pushRemote(this.git, folder), this.tokens);
+    return new GitHub(await pushRemote(this.git, this.cloneOf(task)), this.tokens);
   }
 
   private async pullRequest(task: Task): Promise<PullRequest | undefined> {

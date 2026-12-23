@@ -347,6 +347,14 @@ export const coreBy = (agent: Agent, run: Run, store: Pick<CoreStore, "get">) =>
 function ran(run: Run, store: Pick<CoreStore, "get" | "all">): Entry[] {
   if ((run.state !== "done" && run.state !== "failed" && run.state !== "stopped") || isCallThread(run.thread)) return [];
   const { name, words, project } = subject(run, store);
+  if (run.merge) {
+    // Only what he said yes to was done, or tried.
+    if (run.state === "stopped" || !store.all("request", { state: ["approved"], thread: run.thread }).some((request) => request.run === run.id)) return [];
+    return [{
+      id: `core:${run.id}`, at: run.ended_at, from: null, agent: run.agent, state: run.state, thread: run.thread, item: { kind: "pull_request", url: pullLink(run.merge) },
+      text: `${run.state === "done" ? "Merged" : "Tried to merge"} a pull request${project ? ` in ${project}` : ""}`, why: run.state === "done" ? "You said yes to it." : "You said yes to it. The task says what went wrong.",
+    }];
+  }
   const coding = Boolean(run.issue || store.get("thread", run.thread)?.project || (run.runner && run.runner !== BRAIN_RUNNER));
   const stopped = run.state === "stopped";
   if (stopped ? !coding || !run.started_at : run.agent === "remy" && !run.parent && !coding) return [];

@@ -1308,3 +1308,232 @@ for (const [how, wait] of Object.entries(WAITS)) {
     }
   });
 }
+
+const PULL = "https://github.com/HunchoBarney/remy/pull/1";
+const HEAD = "a".repeat(40);
+/** A task on a Mac he may merge from, done and with its pull request open. */
+const published = (issue = false) => {
+  const it = pair();
+  it.mac.merges = true;
+  it.connect();
+  it.run();
+  const on = issue ? it.change({ op: "issue.create", issue: { title: "Login fails" } }).made! : undefined;
+  const { thread, run } = start(it, "Fix the login", on ? { issue: on } : {});
+  it.mac.report(run, { type: "workspace", id: "w1", branch: "remy/fix-login" }, { type: "result", key: "pull", result: { kind: "pull_request", title: "Fix the login", url: PULL, pull_request: { state: "open", checks: "pending", head: HEAD } } }, { type: "state", state: "done" });
+  it.run();
+  const merge = () => it.change({ op: "pull.merge", thread, url: PULL }).made!;
+  const refused = (command: CoreCommand) => {
+    const reply = it.core.handle({ type: "core.change", id: "1", key: crypto.randomUUID(), command }, "app") as { type: string; error?: string };
+    assert.notEqual(reply.type, "core");
+    return reply.error ?? "";
+  };
+  const ask = (merging: string) => {
+    it.mac.report(merging, { type: "state", state: "running" }, { type: "request", key: "q1", kind: "approval", title: "Merge pull request #1 into main?", yes: "Merge", details: [{ label: "Commit", value: HEAD }] });
+    it.run();
+    return `${merging}:q1`;
+  };
+  const orders = (op: string) => it.mac.told.filter((command) => command.op === op);
+  return { it, thread, run, on, merge, refused, ask, orders };
+};
+const mergedPull = { type: "result", key: "pull", result: { kind: "pull_request", title: "Fix the login", url: PULL, pull_request: { state: "merged", head: HEAD } } } as const;
+
+test("he asks to merge, says yes to the question that comes back, and the task's own pull request says it is merged", () => {
+  const { it, thread, run, on, merge, ask, orders } = published(true);
+  const merging = merge();
+  it.run();
+  assert.deepEqual(orders("merge").map((command) => ({ ...command, command: "" })), [{ command: "", run: merging, op: "merge", thread, workspace: { runner: MAC, id: "w1", branch: "remy/fix-login" }, url: PULL }]);
+  assert.equal(orders("answer").length, 0, "asking to merge is no yes");
+  const request = ask(merging);
+  assert.deepEqual([it.object("request", request).state, it.object("thread", thread).state, it.object("run", merging).merge], ["open", "needs_you", PULL]);
+  assert.equal(merge(), merging, "asking again while it is going makes no second one");
+  it.change({ op: "request.answer", request, yes: true });
+  it.run();
+  assert.deepEqual(orders("answer").map((command) => ({ ...command, command: "" })), [{ command: "", run: merging, op: "answer", request: "q1", yes: true }]);
+  it.mac.report(merging, mergedPull, { type: "step", key: "merged", title: "Merged into main", state: "done" }, { type: "state", state: "done" });
+  it.run();
+  const pulls = it.core.store.all("result", { thread }).filter(({ kind }) => kind === "pull_request");
+  assert.deepEqual(pulls.map(({ run, pull_request }) => [run, pull_request]), [[run, { state: "merged", checks: "pending", head: HEAD }]], "the one the task had, not another");
+  assert.equal(it.object("issue", on!).links.find((link) => link.kind === "pull_request")?.state, "merged");
+  assert.equal(it.object("thread", thread).state, "done");
+  assert.equal(orders("merge").length, 1);
+});
+
+test("a merge is asked for only by him, only for the task's own pull request, and only where he may merge", () => {
+  const { it, thread, merge, refused } = published();
+  const ask = { op: "pull.merge", thread, url: PULL } as const;
+  assert.match(refused({ ...ask, url: PULL.replace("/1", "/2") }), /isn't this task's/);
+  it.drop();
+  assert.match(refused(ask), /offline/);
+  it.mac.merges = false;
+  it.connect();
+  it.run();
+  assert.equal(it.object("runner", MAC).merges, undefined);
+  assert.match(refused(ask), /can't merge this from here/);
+  it.mac.merges = true;
+  it.mac.hello();
+  it.run();
+  it.change({ op: "thread.send", thread, text: "Also the logout" });
+  it.run();
+  assert.match(refused(ask), /still going on/);
+  it.mac.report(it.runs(thread)[0].id, { type: "state", state: "done" });
+  it.run();
+  assert.ok(merge());
+  it.core.runners.handle("cloud_1", "cloud", { type: "runner.hello", name: "Cloud", engines: [], parallel: 1, folders: [], merges: true, runs: [] });
+  assert.equal(it.object("runner", "cloud_1").merges, undefined, "only his own computer has his sign-in to GitHub");
+});
+
+test("a no, or a merge that failed, merges nothing, and a no leaves the task as it was", () => {
+  const { it, thread, merge, ask, orders } = published();
+  const first = merge();
+  it.run();
+  it.change({ op: "request.answer", request: ask(first), yes: false });
+  it.run();
+  assert.deepEqual(orders("answer").map((command) => "yes" in command && command.yes), [false]);
+  it.mac.report(first, { type: "state", state: "stopped" });
+  it.run();
+  assert.deepEqual([it.object("run", first).state, it.object("thread", thread).state], ["stopped", "done"]);
+  const second = merge();
+  assert.notEqual(second, first);
+  it.run();
+  it.change({ op: "request.answer", request: ask(second), yes: true });
+  it.mac.report(second, { type: "state", state: "failed", reason: "The pull request has another commit now, so nothing was merged." });
+  it.run();
+  assert.deepEqual([it.object("thread", thread).state, it.object("run", second).reason], ["failed", "The pull request has another commit now, so nothing was merged."]);
+  assert.equal(it.core.store.all("result", { thread })[0].pull_request?.state, "open");
+});
+
+test("what he writes in the task takes back a question to merge, never answers it, and starts after a merge he agreed to", () => {
+  const { it, thread, merge, ask, orders } = published();
+  const first = merge();
+  it.run();
+  const request = ask(first);
+  it.change({ op: "thread.send", thread, text: "Yes, merge it" });
+  it.run();
+  assert.equal(it.object("request", request).state, "canceled");
+  assert.deepEqual([orders("answer").length, orders("message").length, it.object("run", first).state], [0, 0, "stopped"]);
+  assert.equal(it.mac.started.at(-1)?.text, "Yes, merge it", "it is work like any other");
+  const stale = it.core.handle({ type: "core.change", id: "1", key: "late", command: { op: "request.answer", request, yes: true } }, "app");
+  assert.notEqual(stale.type, "core", "a card from before counts for nothing");
+  it.mac.report(it.runs(thread)[0].id, { type: "state", state: "done" });
+  it.run();
+  const second = merge();
+  it.run();
+  it.change({ op: "request.answer", request: ask(second), yes: true });
+  it.change({ op: "thread.send", thread, text: "Now the logout" });
+  it.run();
+  assert.equal(orders("stop").filter(({ run }) => run === second).length, 0);
+  assert.notEqual(it.mac.started.at(-1)?.text, "Now the logout");
+  it.mac.report(second, mergedPull, { type: "state", state: "done" });
+  it.run();
+  assert.equal(it.mac.started.at(-1)?.text, "Now the logout");
+});
+
+test("asking to merge survives a lost link and a restart once, and Stop before the Mac heard of it merges nothing", () => {
+  const { it, thread, merge, ask, orders } = published();
+  const first = merge();
+  it.drop();
+  it.restart();
+  it.connect();
+  it.run();
+  assert.deepEqual([orders("merge").length, it.object("run", first).state], [1, "queued"]);
+  const request = ask(first);
+  it.drop();
+  it.connect();
+  it.run();
+  assert.deepEqual([orders("merge").length, it.object("request", request).state], [1, "open"], "and it isn't asked again");
+  it.change({ op: "run.stop", thread });
+  it.run();
+  assert.deepEqual([it.object("run", first).state, it.object("request", request).state], ["stopped", "canceled"]);
+  const second = merge();
+  it.drop();
+  it.change({ op: "run.stop", run: second });
+  it.connect();
+  it.run();
+  assert.deepEqual([orders("merge").length, it.object("run", second).state], [1, "stopped"]);
+});
+
+test("a Mac that lost a merge it had asked about gets no new one, and the old card merges nothing", () => {
+  const { it, merge, ask, orders } = published();
+  it.mac.mute = true;
+  const merging = merge();
+  it.run();
+  assert.deepEqual(it.core.store.ordersFor(merging).map(({ op }) => op), ["merge"], "nobody said that it arrived");
+  const request = ask(merging);
+  assert.deepEqual(it.core.store.ordersFor(merging), [], "a report says so too");
+  it.drop();
+  it.mac.runs.delete(merging);
+  it.mac.forget();
+  it.mac.mute = false;
+  it.connect();
+  it.run();
+  assert.equal(orders("merge").length, 1);
+  assert.deepEqual([it.object("run", merging).state, it.object("request", request).state], ["failed", "canceled"]);
+  const late = it.core.handle({ type: "core.change", id: "1", key: "late", command: { op: "request.answer", request, yes: true } }, "app");
+  assert.notEqual(late.type, "core");
+  it.run();
+  assert.equal(orders("answer").length, 0);
+
+  // One that never said anything about it is asked once more.
+  it.mac.mute = true;
+  const second = merge();
+  it.run();
+  it.drop();
+  it.mac.runs.delete(second);
+  it.mac.forget();
+  it.connect();
+  it.run();
+  assert.deepEqual([orders("merge").length, it.object("run", second).state], [3, "queued"]);
+});
+
+test("a merge is news to the issue its pull request is for, not to one the task was given since", () => {
+  const { it, thread, on, merge, ask } = published(true);
+  const other = it.change({ op: "issue.create", issue: { title: "Something else" } }).made!;
+  it.change({ op: "thread.update", thread, set: { issue: other } });
+  const before = it.object("issue", other);
+  const merging = merge();
+  it.run();
+  it.change({ op: "request.answer", request: ask(merging), yes: true });
+  it.mac.report(merging, mergedPull, { type: "state", state: "done" });
+  it.run();
+  assert.deepEqual([it.object("issue", other).state, it.object("issue", other).links], [before.state, before.links]);
+  assert.equal(it.object("issue", on!).state, "done");
+});
+
+test("a merge he turns down leaves the task as its work ended last, not as the newest work did", () => {
+  const { it, thread, merge, ask } = published();
+  const first = it.runs(thread)[0].id;
+  it.change({ op: "thread.send", thread, text: "Also the logout" });
+  it.run();
+  const going = it.runs(thread).find(({ id }) => id !== first)!.id;
+  const queued = it.core.change((work: any) => work.startRun(thread, { text: "Then the menu" })).value.id;
+  it.change({ op: "run.stop", run: queued });
+  it.mac.report(going, { type: "state", state: "done" });
+  it.run();
+  assert.deepEqual([it.object("run", queued).state, it.object("thread", thread).state], ["stopped", "done"]);
+  const merging = merge();
+  it.run();
+  it.change({ op: "request.answer", request: ask(merging), yes: false });
+  it.mac.report(merging, { type: "state", state: "stopped" });
+  it.run();
+  assert.equal(it.object("thread", thread).state, "done");
+});
+
+test("a computer that can't merge refuses, one that lost a merge says so, and several told at once leave a merge alone", () => {
+  const { it, thread, merge } = published();
+  const project = it.change({ op: "project.create", project: { name: "Remy" } }).made!;
+  it.change({ op: "thread.update", thread, set: { project } });
+  const first = merge();
+  const told = it.change({ op: "run.tell", project, runs: [first], text: "Use tabs" }).made!;
+  assert.deepEqual(it.object("instruction", told).targets.map(({ state }) => state), ["missed"]);
+  it.wire.length = 0;
+  const [{ command }] = it.core.store.orders(MAC).map(({ command }) => command).filter(({ op }) => op === "merge");
+  it.core.runners.handle(MAC, "mac", { type: "runner.accept", command, error: "Update this runner to do that." });
+  assert.deepEqual([it.object("run", first).state, it.object("run", first).reason], ["failed", "Update this runner to do that."]);
+  const second = merge();
+  it.run();
+  it.mac.runs.delete(second);
+  it.drop();
+  it.connect();
+  it.run();
+  assert.deepEqual([it.object("run", second).state, it.object("run", second).reason], ["failed", "Studio Mac no longer has this work."]);
+});

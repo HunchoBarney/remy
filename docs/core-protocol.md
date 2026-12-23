@@ -76,6 +76,8 @@ A window that also takes speech (docs/node-protocol.md, "Talking in the app") sa
 - `run.stop` takes a run, a thread or `all: true`, and reaches every run underneath. A run nothing has started ends at once. Others get `stopping: true` and are listed in `unconfirmed` until whoever runs them confirms.
 - `run.tell {project, runs, text}` says one thing to each of up to 24 runs, and to nothing else. A client offers it when `features.types` has `run.tell`. `made` is the `instruction`, which says what became of it at each run. A run that hasn't started, has ended, is stopping, waits for his answer, is on a phone call or belongs to another project misses it at once, and the others still get it.
   One on its way to a device is `waiting` until the device accepts it, and only then is it in the thread. If the run ends or is stopped first, the device may still have it, so it stays `waiting`. Once the run is over the brain sends the same command again, and the answer says which: accepted is `taken`, an `error` is `missed`. If the device was removed, or connects again without the run in `runner.hello`, it is `unconfirmed`, and only an acceptance can still change that. Until the device has answered or was removed, the thread can't move to another project. It never goes to a later run in the thread, starts nothing, and answers no request. Agents don't have this command.
+- `pull.merge {thread, url}` asks him whether to merge a pull request of the thread's, and merges nothing. A client offers it on a pull request in `result` when the thread's `workspace` is on a runner with `merges`. `made` is a run with `merge: <url>`, which is no part of the thread's own work: no message reaches it, and the thread's state is that of its own work again afterwards, unless the merge failed. Its computer looks the pull request up and opens a request with the repository, branches, commit, changes, checks and review. Only `request.answer` with a yes to that one merges it, at that commit.
+  The same `url` while one is going is that one. It is refused while other work is going there, while the computer is offline and where it may not merge. New work in the thread takes back a merge he hasn't said yes to. If anything he was shown changed or got worse, the run fails with the reason and he isn't asked again until he presses again. Agents don't have this command, and publishing never leads to it.
 - `issue.import` brings in up to 100 issues from another app in one change, all or none, and answers `imported: [{issue, new}]` in the order sent. An issue already here from the same `source` is left as it is, with whatever he changed since, so sending a batch again, today or next month, never makes a copy. One he deleted here comes in again.
   `parent` and `blocked_by` are the other app's ids: send those issues first, or earlier in the same batch. Issues keep their `key` unless something else here has it, their times and up to 200 comments. Importing starts no work. Keep each message under 1 MB.
 - `thread.import` brings in up to 100 threads from another app, with up to 200 messages each and 1,000 in all, in one change, all or none. It answers `imported_threads: [{thread, new}]` in the order sent. They arrive archived, with their old times, and nothing starts. Agents don't have this command.
@@ -89,7 +91,7 @@ A device that executes runs, such as the Mac's coding helper, adds `runner.v1` t
 
 | Runner sends | Meaning |
 |---|---|
-| `runner.hello {name, engines, parallel, folders, runs}` | On every connection, and when its folders or engines change. `runs` lists every run it is working on or still has reports for, with `begun: <its thread>` while its `runner.begin` is unanswered |
+| `runner.hello {name, engines, parallel, folders, merges?, runs}` | On every connection, and when its folders or engines change. `merges: true`: it takes `merge`, which only counts from a Mac. `runs` lists every run it is working on or still has reports for, with `begun: <its thread>` while its `runner.begin` is unanswered |
 | `runner.accept {command, waiting?, error?}` | It has the command saved, or can't do it |
 | `runner.report {run, seq, reports}` | What happened, numbered from 1 in each run |
 | `runner.begin {run, thread, parent?, title, reason?, by?, text?, folder?, access?, model?, effort?}` | A run began there: a child agent, a fix for a failing check, or one he started on the device (`by: "me"`) |
@@ -99,7 +101,7 @@ A device that executes runs, such as the Mac's coding helper, adds `runner.v1` t
 | Brain sends | Meaning |
 |---|---|
 | `runner.ready {runner, commands, acked}` | Answers `runner.hello` |
-| `runner.command {command}` | `start`, `message`, `answer`, `stop` or `close` |
+| `runner.command {command}` | `start`, `merge`, `message`, `answer`, `stop` or `close` |
 | `runner.ack {run, seq}` | Reports up to `seq` are stored. 0 answers `runner.begin` |
 | `runner.ask` | Send `runner.hello` again |
 | `runner.fetch {fetch, run, key, offset}` | Someone is looking at a result now |
@@ -113,7 +115,8 @@ What a runner must do:
 5. **Refuse late messages.** Accept a `message` for a run that ended with an `error`. The brain then starts a new run with it, unless the message has an `instruction`: that was for this run only.
 6. **Never reuse a request `key`.** If the step went away or the runner restarted, report `request.closed` and ask again under a new key. A yes covers exactly what `details` showed, once.
 
-7. **Clear up on `close`.** The thread was deleted, so remove its copy. Answer with an `error` and keep it if something in it exists nowhere else, such as a commit nobody pushed.
+7. **Merge only what he agreed to.** `merge` is a run that asks first. His yes is for the commit in `details`: when the pull request has another one by then, or is worse than he was told, report `failed` with the reason, and don't ask again. Send a merge once: if its answer gets lost, only look whether it is merged, and say so when that can't be known. `merge` comes again only while the Brain has no report of that run; a runner that lost one it had reported on doesn't get it back, and the run fails.
+8. **Clear up on `close`.** The thread was deleted, so remove its copy. Answer with an `error` and keep it if something in it exists nowhere else, such as a commit nobody pushed.
 
 What the brain does:
 

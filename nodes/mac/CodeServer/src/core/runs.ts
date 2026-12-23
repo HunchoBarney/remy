@@ -1,10 +1,11 @@
 import { randomInt } from "node:crypto";
 import { CoreWire } from "../../../../../runner/src/core-wire.ts";
 import { PROTOCOL, RunnerError, type Command, type Down, type Folder, type FolderSpec, type QuestionPart } from "../../../../../runner/src/protocol.ts";
+import type { MergeOffer } from "../harness/merge.ts";
 import type { Offer, Question } from "../harness/publish.ts";
 import type { Used } from "../t3results.ts";
 import { ProtocolError, type ApprovalKind, type TurnMode, type TurnOutcome } from "../protocol.ts";
-import { Journal, type Asking, type Came, type Said, type Saved } from "./journal.ts";
+import { Journal, type Asking, type Came, type Merging, type Said, type Saved } from "./journal.ts";
 
 /** What a task has changed by now. */
 export interface Changes {
@@ -93,6 +94,12 @@ export interface Host {
   propose(threadId: string, input: { readonly title: string; readonly words: string; readonly repo: string | undefined }, signal: AbortSignal): Promise<{ readonly offer: Offer; readonly question: Question; readonly mark: string; readonly tests: string } | { readonly pull: Pull } | undefined>;
   /** Publishes exactly that, however often it is asked to, or says why GitHub has something else. */
   publish(threadId: string, offer: Offer, signal: AbortSignal): Promise<{ readonly pull: Pull; readonly why?: string }>;
+  /** Says what merging this pull request of the task's would do. The pull request instead when it is merged already or `why` it can't be. */
+  proposeMerge(threadId: string, url: string, signal: AbortSignal): Promise<{ readonly offer: MergeOffer; readonly question: Question } | { readonly pull: Pull; readonly why?: string }>;
+  /** Merges exactly that, or says why not. `sending` comes right before it goes out, and nothing calls this again once that may have worked. */
+  merge(threadId: string, offer: MergeOffer, signal: AbortSignal, sending: () => void): Promise<{ readonly pull: Pull; readonly why?: string }>;
+  /** Only looks whether that was merged. Undefined while it isn't known. */
+  mergeOutcome(threadId: string, offer: MergeOffer, signal: AbortSignal): Promise<{ readonly pull: Pull; readonly why?: string } | undefined>;
   /** Removes the task and its folder, or says why it stays. */
   remove(threadId: string): Promise<string | undefined>;
   /** The helper may not be needed any more. */
@@ -159,6 +166,10 @@ const PUBLISH_TRIES = 8;
 const RETRY_MS = 1_000;
 const RETRY_MAX_MS = 60_000;
 const NOT_ALLOWED = "Remy may not publish from this computer any more, so nothing was published.";
+const NO_MERGES = "Remy may not merge from this computer any more, so nothing was merged.";
+const MERGE_UNSURE = "GitHub's answer didn't arrive, so this may be merged already. Look at it on GitHub.";
+const MERGE_CUT = "Remy was cut off too often before it could merge this, so nothing was merged.";
+const MOVED_ON = "Something newer began in this task, so the question to merge was taken back.";
 const UNREAD = "Remy couldn't check whether the changes and tests are still what you said yes to, so nothing was published. Write here to be asked again.";
 const UNSURE = "Remy was cut off while it published this, so some of it may be on GitHub already.";
 /** What a yes can be about. Whatever else Codex asks, such as a form with values filled in, can't be shown whole. */
@@ -212,6 +223,8 @@ export class CoreRuns {
   private info: { readonly name: string; readonly folders: Folder[] } | undefined;
   /** The app lets runs ask to publish what they did. */
   private publishes = false;
+  /** The app lets him merge from the Brain. */
+  private merges = false;
   /** Its link to the Brain is there. */
   private linked = false;
   /** The Brain has answered hello, so reports may go. */
@@ -247,12 +260,15 @@ export class CoreRuns {
   // ---- the link
 
   /** The Brain can be reached, or his folders changed. */
-  connect(name: string, folders: Folder[], publishes = false) {
+  connect(name: string, folders: Folder[], publishes = false, merges = false) {
     this.info = { name, folders };
+    this.merges = merges;
+    if (!merges) for (const run of this.runs.values()) if (run.journal.saved.merge) run.hold?.();
     const before = this.publishes;
     this.publishes = publishes;
     if (publishes !== before) {
       for (const run of this.runs.values()) {
+        if (run.journal.saved.merge) continue;
         run.recheck = true;
         if (publishes) continue;
         run.hold?.();
@@ -343,7 +359,7 @@ export class CoreRuns {
     const { name, folders } = this.info;
     const runs = [...this.runs.values()].flatMap(({ journal }) => (journal.live ? [{ runId: journal.runId, state: journal.saved.state, seq: journal.seq, seen: journal.saved.seen }] : []));
     const runner = { id: "", kind: "mac" as const, name, os: "", arch: "", cpus: 0, memoryMb: 0, parallel: this.host.parallel, engines: [ENGINE] };
-    for (const said of this.wire.up({ type: "hello", protocol: PROTOCOL, runner, folders, runs })) this.send(said);
+    for (const said of this.wire.up({ type: "hello", protocol: PROTOCOL, runner, folders, ...(this.merges && { merges: true as const }), runs })) this.send(said);
     this.arm();
   }
 
@@ -434,12 +450,23 @@ export class CoreRuns {
     switch (command.method) {
       case "run.start": {
         const spec = command.params as FolderSpec;
-        const run = this.runs.get(spec.runId) ?? this.add(Journal.create(this.root, spec.runId, spec));
+        const there = this.runs.get(spec.runId);
+        if (there) return { state: there.journal.saved.state };
+        const run = this.add(Journal.create(this.root, spec.runId, spec));
+        this.overrule(run.work);
         return { state: run.journal.saved.state };
+      }
+      case "run.merge": {
+        const { runId, url, workspace } = command.params;
+        const there = this.runs.get(runId);
+        if (there) return { state: there.journal.saved.state };
+        if (!this.merges) throw new RunnerError("refused", NO_MERGES);
+        return { state: this.add(Journal.create(this.root, runId, undefined, { url, work: workspace, state: "new" })).journal.saved.state };
       }
       case "run.say": {
         const run = this.find(command.params.runId);
-        const { said, stopping } = run.journal.saved;
+        const { said, stopping, merge } = run.journal.saved;
+        if (merge) return { accepted: false };
         if (!said.some(({ key }) => key === command.key)) {
           if (run.journal.ended || run.ending || stopping) return { accepted: false };
           // At once, because an older yes can be right behind, also for a helper that starts after a crash right here.
@@ -470,7 +497,7 @@ export class CoreRuns {
 
   private add(journal: Journal): Run {
     const { runId, saved } = journal;
-    const run: Run = { journal, work: saved.spec?.workspace ?? runId, fresh: false, asked: new Map() };
+    const run: Run = { journal, work: saved.merge?.work ?? saved.spec?.workspace ?? runId, fresh: false, asked: new Map() };
     this.runs.set(runId, run);
     this.sent.set(runId, saved.seen);
     if (!journal.ended) this.look(run);
@@ -518,7 +545,7 @@ export class CoreRuns {
     const [first] = runs;
     if (!first) return unknownRun();
     if (runs.some(({ journal }) => !journal.ended)) return { closed: false, reason: "Work is still going there." };
-    const at = this.look(first);
+    const at = this.host.look(nameOf(work));
     const reason = at && (await this.host.remove(at.threadId));
     if (reason !== undefined) return { closed: false, reason };
     for (const { journal } of runs) {
@@ -536,7 +563,9 @@ export class CoreRuns {
     return this.ready && !this.closing && !journal.ended && !journal.saved.stopping;
   }
 
+  /** Where its task stands. One that merges has no part in that, and nothing that happens there is its own. */
   private look(run: Run): Standing | undefined {
+    if (run.journal.saved.merge) return undefined;
     const at = this.host.look(nameOf(run.work));
     if (at) run.threadId = at.threadId;
     return at;
@@ -569,7 +598,8 @@ export class CoreRuns {
   /** Goes as far as it can without waiting for the agent. */
   private async drive(run: Run): Promise<void> {
     const { journal } = run;
-    const { spec } = journal.saved;
+    const { spec, merge } = journal.saved;
+    if (merge) return this.merging(run, merge);
     if (!spec) return;
     const choice = { mode: spec.access === "write" ? ("workspaceWrite" as const) : ("readOnly" as const), model: spec.model, effort: spec.effort };
     const begin = (change: () => void, { threadId, go }: Begun) => {
@@ -780,6 +810,111 @@ export class CoreRuns {
     }
   }
 
+  /** Asks him whether to merge a pull request as it is now, once, and does it after his yes. Whatever else happens ends it. */
+  private async merging(run: Run, merge: Merging): Promise<void> {
+    const { journal } = run;
+    if (merge.came) return this.merged(run, merge.came);
+    if (merge.state === "over") return this.end(run, "stopped");
+    const unsure = merge.sent ? MERGE_UNSURE : undefined;
+    if (!this.merges) return this.end(run, "failed", unsure ?? NO_MERGES);
+    if (merge.state === "asked") return;
+    const at = this.host.look(nameOf(run.work));
+    if (!at) return this.end(run, "failed", unsure ?? "This work isn't on this computer any more.");
+    const left = new AbortController();
+    run.hold = () => left.abort();
+    try {
+      if (merge.state === "yes") return await this.merge(run, at.threadId, merge.offer!, left.signal);
+      if (at.active || at.queued || this.before(run)) return this.end(run, "failed", "Work is still going on in this task. Merge once it is done.");
+      if (journal.saved.state === "queued") journal.add("state", { state: "running" });
+      this.report(run);
+      const found = await this.host.proposeMerge(at.threadId, merge.url, left.signal);
+      if (left.signal.aborted || !this.mayGo(run) || journal.saved.merge?.state !== "new") return;
+      if ("pull" in found) return this.merged(run, found);
+      const { seq } = journal.add("request", { ...found.question });
+      journal.save({ merge: { ...merge, state: "asked", seq, offer: found.offer } });
+      this.report(run);
+    } catch (error) {
+      if (left.signal.aborted || !this.mayGo(run)) return;
+      this.host.log(`core: ${messageOf(error)}`);
+      this.end(run, "failed", journal.saved.merge?.sent ? MERGE_UNSURE : whyOf(error));
+    } finally {
+      run.hold = undefined;
+    }
+  }
+
+  /**
+   * Does what he said yes to, and sends that once. While GitHub's answer to it is missing nobody can say whether it worked, so
+   * from then on it is only looked up, by the next helper too, until that is known or it was looked up often enough.
+   */
+  private async merge(run: Run, threadId: string, offer: MergeOffer, signal: AbortSignal): Promise<void> {
+    const { journal } = run;
+    const now = () => journal.saved.merge!;
+    let wait = RETRY_MS;
+    for (;;) {
+      const { sent, tries: before = 0 } = now();
+      if (signal.aborted) {
+        // His Stop ends it itself when nothing went out.
+        if (!sent && journal.saved.stopping) return;
+        return this.merged(run, { why: sent ? MERGE_UNSURE : NO_MERGES });
+      }
+      // Counted before each one, so that a helper which dies over it every time doesn't go on forever.
+      const tries = before + 1;
+      if (tries > PUBLISH_TRIES) return this.merged(run, { why: sent ? MERGE_UNSURE : MERGE_CUT });
+      journal.save({ merge: { ...now(), tries } });
+      let why = MERGE_UNSURE;
+      try {
+        const found = sent
+          ? await this.host.mergeOutcome(threadId, offer, signal)
+          : await this.host.merge(threadId, offer, signal, () => journal.save({ merge: { ...now(), sent: true, tries: 0 } }));
+        if (found) return this.merged(run, found);
+      } catch (error) {
+        // The next helper goes on with it when this one was only closed.
+        if (this.closing) return;
+        const known = error instanceof ProtocolError ? error : undefined;
+        if (!signal.aborted || error !== signal.reason) this.host.log(`core: ${messageOf(error)}`);
+        // GitHub's own no says that it isn't merged. Its no to a look says nothing about that.
+        const answered = known !== undefined && (known.code !== "unavailable" || known.extra.reason === "rateLimited");
+        if (!sent && (!now().sent || answered)) {
+          why = whyOf(error);
+          if (!signal.aborted && known?.code !== "unavailable" && known?.code !== "busy") return this.merged(run, { why });
+          journal.save({ merge: { ...now(), sent: false, tries } });
+        }
+      }
+      if (signal.aborted) continue;
+      if (now().tries! >= PUBLISH_TRIES) return this.merged(run, { why });
+      // Without a link this computer may be offline, and nobody could be told, so GitHub isn't asked again until it is back.
+      do {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, wait).unref();
+          signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
+        });
+        wait = Math.min(wait * 2, RETRY_MAX_MS);
+      } while (!this.linked && !signal.aborted && !this.closing);
+      if (this.closing) return;
+    }
+  }
+
+  /** Keeps what became of a merge and tells it, each part once, also when a crash comes in between. */
+  private merged(run: Run, came: Pick<Came, "pull" | "why">) {
+    const { journal } = run;
+    if (!journal.saved.merge!.came) journal.save({ merge: { ...journal.saved.merge!, came } });
+    const { pull, why } = journal.saved.merge!.came!;
+    if (pull && !journal.told.has("pull")) journal.add("pull", { id: "pull", ...pull });
+    if (why !== undefined) return this.end(run, "failed", why);
+    if (!journal.told.has("merged")) journal.add("step", { id: "merged", title: journal.saved.merge?.state === "yes" ? `Merged into ${journal.saved.merge.offer!.base}` : "It was merged already" });
+    this.end(run, "done");
+  }
+
+  /** Something of his own begins in that task, so a merge he hasn't said yes to is taken back. One he agreed to is for its commit, and goes on. */
+  private overrule(work: string) {
+    for (const run of this.runs.values()) {
+      const { merge, stopping } = run.journal.saved;
+      if (!merge || run.work !== work || run.journal.ended || stopping || merge.state === "yes") continue;
+      this.end(run, "stopped", MOVED_ON);
+      run.hold?.();
+    }
+  }
+
   /** Tells what became of his yes, each part once. A run that ends for that reason says so itself. */
   private came({ journal }: Run, { seq, pull, why }: Came, reason?: string) {
     const id = `publish:${seq}`;
@@ -803,6 +938,7 @@ export class CoreRuns {
 
   /** He writes, commits, pushes or opens something himself, so a yes from before that counts for nothing. */
   moving(threadId: string) {
+    for (const { work, journal } of [...this.runs.values()]) if (journal.saved.merge && !journal.ended && this.host.look(nameOf(work))?.threadId === threadId) this.overrule(work);
     const run = this.at(threadId);
     if (!run) return;
     this.withdraw(run);
@@ -940,13 +1076,19 @@ export class CoreRuns {
         const at = this.look(run);
         if (at && !(await this.host.stop(at.threadId))) return false;
       }
-      if (!journal.ended) this.end(run, "stopped");
+      const { merge } = journal.saved;
+      if (journal.ended) return true;
+      // A merge that may have gone out isn't stopped by that.
+      if (merge?.came || merge?.sent) this.merged(run, { why: MERGE_UNSURE });
+      else this.end(run, "stopped");
       return true;
     })().finally(() => (run.halting = undefined)));
   }
 
   private end(run: Run, state: "done" | "failed" | "stopped", reason?: string, counted = false) {
     this.withdraw(run);
+    const { merge } = run.journal.saved;
+    if (merge?.state === "asked") run.journal.save({ merge: { ...merge, state: "over" } });
     this.close(run);
     const { publish } = run.journal.saved;
     if (publish?.state === "came") this.came(run, publish, reason);
@@ -1118,10 +1260,10 @@ export class CoreRuns {
     this.report(run);
   }
 
-  /** Closes one request, or all that are open but the one to publish: nobody waits for the answer any more. */
+  /** Closes one request, or all that are open but the one to publish or merge: nobody waits for the answer any more. */
   private close(run: Run, only?: number) {
-    const { publish } = run.journal.saved;
-    const asked = publish?.state === "asked" ? publish.seq : undefined;
+    const { publish, merge } = run.journal.saved;
+    const asked = publish?.state === "asked" ? publish.seq : merge?.state === "asked" ? merge.seq : undefined;
     for (const seq of only === undefined ? [...run.journal.open].filter((one) => one !== asked) : [only]) {
       run.asked.delete(seq);
       if (run.journal.open.has(seq)) run.journal.add("answered", { requestId: `${run.journal.runId}.${seq}` });
@@ -1131,7 +1273,15 @@ export class CoreRuns {
 
   private async answer(run: Run, given: { requestId: string } & ({ allow: boolean } | { answers: string[][] })): Promise<{ accepted: boolean }> {
     const seq = Number(given.requestId.split(".").at(-1));
-    const { publish, stopping } = run.journal.saved;
+    const { publish, merge, stopping } = run.journal.saved;
+    if (merge) {
+      if (merge.state !== "asked" || merge.seq !== seq || stopping || run.journal.ended || !("allow" in given)) return { accepted: false };
+      run.journal.save({ merge: { ...merge, state: given.allow ? "yes" : "over" } });
+      this.close(run, seq);
+      if (given.allow) this.kick(run);
+      else this.end(run, "done");
+      return { accepted: true };
+    }
     if (publish?.state === "asked" && publish.seq === seq) {
       if (stopping || !("allow" in given)) return { accepted: false };
       if (this.look(run)?.active || waiting(run)) {

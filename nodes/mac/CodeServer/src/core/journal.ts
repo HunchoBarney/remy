@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { MergeOffer } from "../harness/merge.ts";
 import type { Offer } from "../harness/publish.ts";
 import type { Pull } from "./runs.ts";
 import { ENDED, checkRunId, type EventKind, type FolderSpec, type RunEvent, type RunState } from "../../../../../runner/src/protocol.ts";
@@ -43,9 +44,27 @@ export interface Came {
   readonly newer?: true;
 }
 
+/** A run that only merges one pull request, after his yes to exactly what it is then. It never has a turn. */
+export interface Merging {
+  readonly url: string;
+  /** The task whose pull request it is, by the first run in it. */
+  readonly work: string;
+  /** `over` once his answer or anything else ended it before a yes. His yes is on disk before the Brain hears that it came. */
+  readonly state: "new" | "asked" | "yes" | "over";
+  /** Its request's number. */
+  readonly seq?: number;
+  readonly offer?: MergeOffer;
+  /** How often it was tried, by every helper together. */
+  readonly tries?: number;
+  /** The merge may have gone out, and its answer isn't here. No other one goes out from then on. */
+  readonly sent?: boolean;
+  /** What became of it. It is on disk before any of it is told, so a crash meanwhile changes nothing. */
+  readonly came?: Pick<Came, "pull" | "why">;
+}
+
 export interface Saved {
   readonly at: number;
-  /** Missing for a run that was stopped before it ever came here. */
+  /** Missing for a run that was stopped before it ever came here, and for one that merges. */
   readonly spec?: FolderSpec;
   readonly state: RunState;
   /** The last report the Brain has. */
@@ -71,6 +90,7 @@ export interface Saved {
   readonly counted?: true;
   /** `over` once it was published, refused or couldn't be asked. The next turn may ask again. */
   readonly publish?: Asking | Came | { readonly state: "over" } | undefined;
+  readonly merge?: Merging;
 }
 
 /**
@@ -98,10 +118,10 @@ export class Journal {
     this.saved = saved;
   }
 
-  static create(root: string, runId: string, spec?: FolderSpec): Journal {
+  static create(root: string, runId: string, spec?: FolderSpec, merge?: Merging): Journal {
     const folder = join(root, checkRunId(runId));
     mkdirSync(folder, { recursive: true, mode: 0o700 });
-    const journal = new Journal(folder, runId, { at: Date.now(), ...(spec && { spec }), state: "queued", seen: 0, said: [], attempts: 0 });
+    const journal = new Journal(folder, runId, { at: Date.now(), ...(spec && { spec }), ...(merge && { merge }), state: "queued", seen: 0, said: [], attempts: 0 });
     journal.save({});
     return journal;
   }

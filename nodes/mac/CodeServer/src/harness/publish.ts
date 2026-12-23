@@ -49,14 +49,14 @@ const SUBJECT_CHARS = 72;
 const LOOKS = 5;
 const LOOK_MS = 1_000;
 
-const nameOf = ({ host, owner, repo }: Remote) => `${host}/${owner}/${repo}`;
+export const nameOf = ({ host, owner, repo }: Remote) => `${host}/${owner}/${repo}`;
 const isOpen = ({ state }: Listed) => state === "open" || state === "draft";
-const count = (many: number, one: string) => `${many} ${one}${many === 1 ? "" : "s"}`;
+export const count = (many: number, one: string) => `${many} ${one}${many === 1 ? "" : "s"}`;
 const visible = (text: string) => text.replace(/[\0-\x09\x0b-\x1f\x7f]/g, "\uFFFD");
-const lineOf = (text: string) => visible(text).replaceAll("\n", "\uFFFD");
+export const lineOf = (text: string) => visible(text).replaceAll("\n", "\uFFFD");
 
 /** All of these lines, in as many details as they need. */
-const whole = (label: string, lines: readonly string[]) => {
+export const whole = (label: string, lines: readonly string[]) => {
   const parts = [""];
   for (const line of lines.flatMap((one) => one.match(new RegExp(`[^]{1,${VALUE_CHARS}}`, "g")) ?? [""])) {
     const last = parts.at(-1)!;
