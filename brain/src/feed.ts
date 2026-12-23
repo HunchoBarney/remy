@@ -499,7 +499,7 @@ export const SOURCES: Record<string, {
   read(run: MailSource["run"], now: number, cache: (key: string, find: () => Promise<string>) => Promise<string>, timeZone: string, deadline?: AbortSignal): Promise<AppRead>;
   done?(run: Execute, item: Kept): Promise<unknown>;
   /** Sends `text` as the person's reply in the item's own thread, to whoever wrote it, and says whether the app showed it landed. */
-  reply?(run: Execute, item: Kept, text: string): Promise<Proof>;
+  reply?(run: Execute, item: Kept, text: string): Promise<Proof | undefined>;
   /** Whether `text` is already in the item's thread as the person's own message since `since`: its proof, or undefined; throws when it can't tell. */
   sent?(run: Execute, item: Kept, text: string, since: number): Promise<Proof | undefined>;
   /** The item's conversation, the files in it and earlier threads with the same person, for feed.detail. */
@@ -534,8 +534,11 @@ export const SOURCES: Record<string, {
       if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
       const sent = await run("GMAIL_REPLY_TO_THREAD", { thread_id: item.ref.thread, recipient_email: item.from.handle, message_body: text, is_html: false, include_signature: false }) as any;
       const thread = String(sent?.threadId ?? item.ref.thread);
-      return { verified: list([sent]).some((message) => labelled(message, "SENT") && !draftInGmail(message)),
-        ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } } : {}) };
+      const draft = list([sent]).some(draftInGmail);
+      const verified = !draft && list([sent]).some((message) => labelled(message, "SENT"));
+      if (!verified) console.log(JSON.stringify({ event: "gmail_reply_unlabelled", labels: draft ? "draft" : !Array.isArray(sent?.labelIds) ? "missing" : sent.labelIds.length ? "other" : "empty" }));
+      if (draft) return undefined;
+      return { verified, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } } : {}) };
     },
     async sent(run, item, text, since) {
       if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");

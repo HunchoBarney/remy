@@ -4387,7 +4387,7 @@ export class Home extends DurableObject<Env> {
               text: `Replied to ${item.from?.name ?? "them"}: "${quoted.length > 60 ? `${quoted.slice(0, 60)}…` : quoted}"`, ...proof,
             });
           };
-          let work: Promise<Proof> | undefined;
+          let work: Promise<Proof | undefined> | undefined;
           this.sending.add(item.id);
           try {
             const earlier = this.feed.unsent(item.id) ?? (this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS, hidden: true as const } : undefined);
@@ -4430,7 +4430,7 @@ export class Home extends DurableObject<Env> {
               if (!unknownOutcome(error) || !source.sent) throw error;
               problem = error;
             }
-            if (!proof || (item.app === "gmail" && !proof.verified)) {
+            if (!proof) {
               this.feed.unsure(item.id, reply.text, started);
               proof = await within(source.sent!(run, item, reply.text, started), SEND_TIMEOUT_MS).catch(() => undefined);
               if (!proof) {

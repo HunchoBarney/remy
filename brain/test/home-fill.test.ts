@@ -510,7 +510,9 @@ const UNPROVEN: [string, (messages: any[]) => object][] = [
   ["labels", (messages) => ({ messages: [...messages, { messageId: "null", threadId: "ask", labelIds: null }] })],
 ];
 const conversation = () => [{ messageId: "ask", threadId: "ask", labelIds: ["INBOX"], sender: ask().from, messageText: ask().text, messageTimestamp: new Date(ask().at).toISOString() }];
-const unprovenLogs = () => (console.log as any).mock.calls.map((call: any) => String(call.arguments[0])).filter((line: string) => line.includes("gmail_thread_unproven"));
+const logs = (event: string): string[] => (console.log as any).mock.calls.map((call: any) => String(call.arguments[0])).filter((line: string) => line.includes(event));
+const unprovenLogs = () => logs("gmail_thread_unproven");
+const replyLogs = () => logs("gmail_reply_unlabelled");
 
 for (const [i, [check, shape]] of UNPROVEN.entries()) test(`a Gmail conversation that fails the ${check} check (${i}) still sends once, holds nothing, and still stops for a draft`, async (t) => {
   let messages: any[] = conversation();
@@ -612,6 +614,38 @@ test("an uncertain Gmail send is never repeated while the conversation can't be 
   data = { messages: [asked, copy, { ...copy, messageId: "sent", labelIds: ["SENT"] }], nextPageToken: "later" };
   assert.deepEqual((await press("proof")).sent, [item]);
   assert.deepEqual(calls.map(({ tool }) => tool), ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
+});
+
+for (const [labels, answer] of [["missing", { id: "new", threadId: "ask" }], ["missing", null], ["missing", { labelIds: null }], ["empty", { labelIds: [] }], ["other", { labelIds: ["Private label"] }]] as const) test(`a Gmail reply that went without an error counts as sent when its answer is ${JSON.stringify(answer)}, even if no copy shows`, async (t) => {
+  const { say, settle, sent, inside, calls, mail: rows } = await digest(t, [{ app: "gmail", id: "ca_mail", mail: [ask()],
+    tools: { GMAIL_FETCH_MESSAGE_BY_THREAD_ID: () => ({ messages: conversation() }), GMAIL_REPLY_TO_THREAD: () => answer } }]);
+  inside.mayApprove = () => true;
+  const item = rows()[0].id;
+  calls.length = 0;
+  await say({ type: "feed.send", id: "send", replies: [{ item, text: "Yes" }] });
+  await settle();
+  const result = sent.find((one) => one.id === "send");
+  assert.deepEqual([result.sent, result.failed, result.items.some((one: any) => one.id === item)], [[item], undefined, false]);
+  assert.deepEqual(calls.map(({ tool }) => tool), ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_REPLY_TO_THREAD"]);
+  assert.equal(inside.feed.unsent(item), undefined);
+  assert.deepEqual(replyLogs(), [JSON.stringify({ event: "gmail_reply_unlabelled", labels })]);
+});
+
+test("a Gmail reply whose own answer is only a draft is checked and never counted as sent, and one labelled sent logs nothing", async (t) => {
+  let labelIds = ["DRAFT"];
+  const { say, settle, sent, inside, calls, mail: rows } = await digest(t, [{ app: "gmail", id: "ca_mail", mail: [ask(), { ...ask(), id: "two", thread: "two" }],
+    tools: { GMAIL_FETCH_MESSAGE_BY_THREAD_ID: () => ({ messages: conversation() }), GMAIL_REPLY_TO_THREAD: () => ({ labelIds }) } }]);
+  inside.mayApprove = () => true;
+  const [first, second] = rows().map((row) => row.id);
+  const press = async (id: string, item: string) => { calls.length = 0; await say({ type: "feed.send", id, replies: [{ item, text: "Yes" }] }); await settle(); return sent.find((one) => one.id === id); };
+  const draft = await press("draft", first);
+  assert.deepEqual([draft.sent, draft.failed[0].maybe_sent, draft.items.some((one: any) => one.id === first)], [[], true, true]);
+  assert.deepEqual(calls.map(({ tool }) => tool), ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
+  assert.ok(inside.feed.unsent(first));
+  assert.deepEqual(replyLogs(), [JSON.stringify({ event: "gmail_reply_unlabelled", labels: "draft" })]);
+  labelIds = ["SENT"];
+  assert.deepEqual((await press("sent", second)).sent, [second]);
+  assert.equal(replyLogs().length, 1);
 });
 
 test("an answer to someone else in the conversation doesn't block a reply, and one to the same person does", async (t) => {
