@@ -24,7 +24,7 @@ import { gazeFeatures, gazeNote } from "./gaze.ts";
 import { Accounts } from "./accounts.ts";
 import { sum } from "./core/agents.ts";
 import { body as agentBody, type Home as AgentHome, usageOf } from "./core/body.ts";
-import { Core, CORE, CORE_ALERTS, type Window as CoreWindow } from "./core/core.ts";
+import { Core, CORE, CORE_ALERTS, CORE_REMINDERS, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
 import { type Aim, drops, type Heard, missedStop, said, stopsLate, stopsOnce, takes, watches } from "./core/said.ts";
 import { RUNNER } from "./core/runners.ts";
@@ -81,7 +81,7 @@ import { askHimTool } from "./tools/ask-him.ts";
 import { asksForResult, calledAs, callTools, leadsToCall } from "./tools/calls.ts";
 import { answersMail, gmailTool, MAIL_SEND, type MailGiven, sendApproved } from "./tools/gmail.ts";
 import { forgetIn, forgetTool, memoryTools, REMY_FORGET } from "./tools/memory.ts";
-import { actOnCore, type Asker, REMY_CORE, workTools } from "./tools/work.ts";
+import { actOnCore, type Asker, REMY_CORE, remindTools, workTools } from "./tools/work.ts";
 import { copied, copyBots, ranHere } from "./core/old-bots.ts";
 import { REMY_AGENT, type Work } from "./core/work.ts";
 import { messagingNote } from "./tools/messages.ts";
@@ -381,7 +381,7 @@ const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READB
 /** What an invite's row says when he presses Accept; `from` is its organizer's id. */
 interface InviteShown { title: string; start?: number; end?: number; all_day?: boolean; from?: string }
 /** `core`: it negotiated `core.v1`; `coreLogs`: the thread and issue logs its window shows; `runner`: its id as a runner, once it negotiated `runner.v1`; `line`: a phone call with Remy; `phoneWindow`: it asked about Remy's phone. */
-interface Attachment { device: string; line?: boolean; phoneWindow?: boolean; bots?: boolean; github?: boolean; partials?: boolean; /** Its Home lists recent mail, so every whole feed it gets carries it. */ digest?: boolean; core?: boolean; /** It shows him what waits for him in the core. */ coreAlerts?: boolean; coreLogs?: string[]; runner?: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; fed?: { at: number; contacts: boolean; mail: boolean }; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
+interface Attachment { device: string; line?: boolean; phoneWindow?: boolean; bots?: boolean; github?: boolean; partials?: boolean; /** Its Home lists recent mail, so every whole feed it gets carries it. */ digest?: boolean; core?: boolean; /** It shows him what waits for him in the core. */ coreAlerts?: boolean; /** It also reminds him, at the time. */ coreReminders?: boolean; coreLogs?: string[]; runner?: string; timeZone: string; locationTimeZone?: string; ipPlace?: Place; macPlace?: Place; appOnly?: boolean; screen: boolean; windowLayout?: boolean; remyViews?: boolean; mailActions?: boolean; updateInventory?: string; fed?: { at: number; contacts: boolean; mail: boolean }; scanProgress?: boolean; localSpeech?: boolean; itemSpeech?: boolean; offerAlerts?: boolean; consentTiers?: boolean; typingVerify?: boolean; home?: string; install?: string; checked?: number; suggestions?: boolean; runs?: boolean; phone?: boolean; tv?: boolean; tvPaired?: boolean; node?: string; conn?: string; kind?: Kind; name?: string; at?: number; cancels?: boolean; remote?: boolean; remoteRequester?: boolean; pcJoinIssuer?: boolean; requestReceipts?: boolean; receiptsRequired?: boolean; receiptsPipeline?: boolean; clarificationReplies?: boolean; voiceConfirmations?: boolean; receiptGeneration?: number; keyed?: boolean; registeredKey?: string; proven?: string; registered?: Kind; share?: { send: boolean; view: boolean } }
 
 const APP_ONLY = {
   appOnly: true, screen: false, share: undefined, remote: false, remoteRequester: false, phone: false, tv: false, tvPaired: undefined,
@@ -3957,6 +3957,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           partials: capabilities.includes(PARTIALS),
           core: this.coreOn && Boolean(before.home && before.node) && capabilities.includes(CORE),
           coreAlerts: this.coreOn && Boolean(before.home && before.node) && capabilities.includes(CORE) && capabilities.includes(CORE_ALERTS),
+          coreReminders: capabilities.includes(CORE_REMINDERS),
           runner: this.coreOn && before.home && before.node && (device.kind === "mac" || device.kind === "windows") && capabilities.includes(RUNNER) ? `dev_${before.node.slice(0, 16)}` : undefined,
           github: device.kind === "mac" && capabilities.includes("github.v1"),
           mailActions: device.kind === "mac" && capabilities.includes(MAIL_ACTIONS_CAPABILITY),
@@ -4005,7 +4006,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const controls = appOnly ? ["app-only.v1", ...(attached(ws).appVoice ? [APP_VOICE_CAPABILITY] : []), ...(this.appTools(attached(ws)).length ? [APP_TOOLS_CAPABILITY] : [])] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
         if (attached(ws).github && this.gitHubMac(ws)) controls.push("github.app");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE, "run.tell", "calendar.find"] : []), ...(attached(ws).coreAlerts ? [CORE_ALERTS] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE, "run.tell", "calendar.find", CORE_REMINDERS] : []), ...(attached(ws).coreAlerts ? [CORE_ALERTS] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         this.tellWaiting(ws);
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
@@ -4639,7 +4640,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           ...(mail ? [mail] : []),
           ...this.agentCalls(job, turn),
           ...(may(agent, "web") && this.env.WEB_SEARCH_SOURCES === "on" ? [this.shortlistFor(job, turn, home, timeZone, () => client(job, () => {}))] : []),
-          ...workTools(this.core(), job, ask),
+          ...workTools(this.core(), job, ask), ...remindTools(this.core(), job, timeZone),
         ];
       },
       act: async (job, action, signal) => {
@@ -4954,8 +4955,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private tellWaiting(to?: WebSocket): void {
     const sockets = this.coreSockets().filter((ws) => attached(ws).coreAlerts && (!to || ws === to));
     if (!sockets.length) return;
-    const message = JSON.stringify({ type: "core.alerts", open: this.hasCore() ? this.core().alerts() : [] } satisfies CoreOutbound);
-    for (const ws of sockets) this.pushToSocket(ws, message);
+    const core = this.hasCore() ? this.core() : undefined;
+    const alerts = { type: "core.alerts", open: core?.alerts() ?? [] } satisfies CoreOutbound;
+    const [plain, reminding] = [alerts, { ...alerts, reminders: core?.reminders() ?? [] } satisfies CoreOutbound].map((message) => JSON.stringify(message));
+    for (const ws of sockets) this.pushToSocket(ws, attached(ws).coreReminders ? reminding : plain);
   }
 
   private *coreWindows(): Iterable<CoreWindow> {
@@ -9349,6 +9352,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const deviceZone = timeZoneOf(devicePlace?.timeZone) ?? attachment.locationTimeZone;
     const macPlace = devicePlace ? checkedPlace(devicePlace.place, "mac") : attachment.macPlace;
     const timeZone = deviceZone ?? attachment.ipPlace?.tz ?? "America/Los_Angeles";
+    if (own.length) own.unshift(...remindTools(this.core(), this.remy(), timeZone, () => this.openChats.changing(id)));
     if (!view && (devicePlace || asksLocal(text))) {
       const pinned = macPlace || attachment.ipPlace ? undefined : await this.ctx.storage.get<Place>("placeSet");
       turn.location = requestLocation(macPlace, attachment.ipPlace, pinned, deviceZone);

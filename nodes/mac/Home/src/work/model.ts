@@ -144,7 +144,10 @@ export interface Issue {
   parent?: string
   blocked_by?: string[]
   threads: string[]
+  /** With no time, the last second of its day where he is now. */
   due?: number
+  /** When he is reminded of it. From then on it asks, until it is done or has another time. */
+  remind_at?: number
   at: number
   /** Where a personal to-do lives, such as todoist. Its own app stays the owner. */
   source?: string
@@ -218,6 +221,8 @@ export interface Work {
   joined?: string
   /** He can send one message to several tasks. Left out where the brain doesn't offer it. */
   tells?: boolean
+  /** He can be reminded of a to-do. Left out where the brain doesn't offer it. */
+  reminds?: boolean
   /** The last of those, newest first. */
   told?: Told[]
   offline?: boolean
@@ -261,6 +266,8 @@ export type Command =
   /** `undone` resolves true when he takes it back, and nothing is removed until it resolves. */
   | { type: "issue.delete"; issue: string; undone?: Promise<boolean> }
   | { type: "issue.comment"; issue: string; text: string }
+  /** Reminds him at `at`, or no more without it. `was` is the reminder he answered, so one with a new time from elsewhere stays. */
+  | { type: "issue.remind"; issue: string; at?: number; was?: number }
   | { type: "agent.create"; agent: NewAgent }
   /** `was` is what he started from, for words he was typing. */
   | { type: "agent.update"; agent: string; patch: Partial<Omit<Agent, "id">>; was?: Partial<Omit<Agent, "id">> }

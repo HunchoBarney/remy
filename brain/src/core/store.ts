@@ -117,7 +117,7 @@ export const MAX_PAGE = 200;
 
 export interface Filter {
   state?: readonly string[]; project?: string; agent?: string; thread?: string; parent?: string; issue?: string;
-  ready?: boolean; archived?: boolean; about?: string; text?: string; cursor?: string; limit?: number;
+  ready?: boolean; remind?: true; archived?: boolean; about?: string; text?: string; cursor?: string; limit?: number;
 }
 /** `ordered`: a device has a new command to hear. */
 export interface Changed { revision: number; changes: CoreChange[]; events: CoreEvent[]; ordered: boolean }
@@ -268,6 +268,7 @@ export class CoreStore {
       bound.push(filter.about);
     }
     if (filter.ready) where.push("json_extract(data, '$.ready') = 1");
+    if (filter.remind) where.push("json_extract(data, '$.remind_at') IS NOT NULL");
     if (filter.archived !== undefined) where.push(`json_extract(data, '$.archived') IS ${filter.archived ? "NOT " : ""}NULL`);
     if (filter.text) {
       where.push("(instr(lower(title), lower(?)) > 0 OR id = ? COLLATE NOCASE)");

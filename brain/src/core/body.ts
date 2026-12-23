@@ -190,6 +190,7 @@ export function body(home: Home): Body {
       if (name === "tell_work") return "Wrote to a helper";
       if (name === "stop_work") return "Stopped a helper";
       if (name === "ask_him") return "Asked him";
+      if (name === "remind") return given.at === "none" ? "Took a reminder away" : `Set a reminder${given.title ? `: ${String(given.title).slice(0, 120)}` : ""}`;
       if (name === "shortlist") return `Compared ${given.service === "doordash" ? "menus" : "products"}: ${String(given.want ?? "").slice(0, 120)}`;
       if (name === "call_for_him") return `Arranged a call to ${String(given.who ?? "someone").slice(0, 120)}`;
       if (name === "call_him") return "Arranged a call to him";

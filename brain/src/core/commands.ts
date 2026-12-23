@@ -39,6 +39,7 @@ const issue = z.strictObject({
   blocked_by: z.array(id).max(50).optional(),
   links: z.array(link).max(100).optional(),
   due: z.number().int().nonnegative().optional(),
+  due_day: z.iso.date().optional(),
 });
 const imported = issue.omit({ parent: true, blocked_by: true }).extend({
   source: z.strictObject({ app: line(80), id: line(200), url: url.optional() }),
@@ -110,6 +111,7 @@ export const changeSchema = (op: string) => changes.options.find((option) => opt
 
 const command = z.union([
   changes,
+  z.strictObject({ op: z.literal("issue.remind"), issue: id, at: z.number().int().nonnegative().max(8.64e15).nullable(), was: when }),
   z.strictObject({ op: z.literal("issue.import"), issues: z.array(imported).min(1).max(100) }),
   z.strictObject({ op: z.literal("thread.import"), threads: z.array(importedThread).min(1).max(100).refine((threads) => threads.reduce((sum, { messages }) => sum + messages.length, 0) <= 1000) }),
   z.strictObject({ op: z.literal("run.tell"), project: id, runs: z.array(id).min(1).max(MAX_TOLD), text: words }),
@@ -177,6 +179,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "issue.create": return { made: work.createIssue(command.issue, undefined, from).id };
     case "issue.update": return { made: work.updateIssue(command.issue, command.set, command.expect, from).id };
     case "issue.comment": work.comment(command.issue, command.text, from, run); return { made: command.issue };
+    case "issue.remind": return { made: work.remind(command.issue, command.at, command.was).id };
     case "issue.import": return { imported: command.issues.map((issue) => work.importIssue(issue)) };
     case "issue.delete": work.deleteIssue(command.issue, command.expect); return {};
     case "request.answer": return { made: work.answer(command.request, "yes" in command ? { yes: command.yes, text: command.text } : { answers: command.answers }).id };

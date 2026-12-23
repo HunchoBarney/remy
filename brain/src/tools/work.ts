@@ -1,6 +1,7 @@
 import { tool, type Tool } from "@openai/agents";
 import { z } from "zod";
 import { object } from "../agent.ts";
+import { instant, when } from "../calendar.ts";
 import type { Agent, CoreCommand, CoreKind, CoreObjects, Issue, Run, Runner, Thread } from "../core-contract.ts";
 import type { Ask } from "../core/agents.ts";
 import { apply, changeSchema } from "../core/commands.ts";
@@ -76,6 +77,36 @@ export function actOnCore(core: Core, asker: Asker, command: CoreCommand): { ok:
     if (!(error instanceof CoreError)) throw error;
     return { ok: false, text: error.message };
   }
+}
+
+/** Reminding him at a time. Only Remy has it: a bot can't make his devices ring. */
+export function remindTools(core: Core, { agent, run, readOnly }: Asker, timeZone: string, changing?: () => void): Tool[] {
+  if (agent.id !== REMY_AGENT || readOnly) return [];
+  return [tool({
+    name: "remind",
+    description: "Remind him of a to-do at a time: his Mac notifies him then, also with Remy closed, and it shows on Home until he presses Done or Snooze. Use this for every \"remind me\", not reminders or add_task, unless he names another app. It only tells him; it does nothing for him. Give title for a new to-do, or issue for one that is here (find it with look). Ask when he gave no time and none is clear. Say the day and time it answers with.",
+    parameters: object({
+      title: { type: "string", description: "What to do, in a few words, such as Call mom." }, issue: { type: "string", description: "The to-do or issue that is here, such as REMY-12." },
+      at: { type: "string", description: "When, in his time zone, such as 2026-05-01T17:00. A bare hour is the next one to come. \"none\" takes the reminder away." },
+    }, ["at"]),
+    strict: false,
+    execute: async ({ title, issue, at }: any) => {
+      const named = String(title ?? "").replace(/\p{Cc}+/gu, " ").trim().slice(0, 300), clear = at === "none";
+      if (!named === !issue) return "Not done: give either title or issue.";
+      const time = clear ? null : /T\d{2}:\d{2}/.test(String(at)) ? instant(at, timeZone) : NaN;
+      if (time !== null && !Number.isFinite(time)) return "Not done: at must be a date and a time, such as 2026-05-01T17:00.";
+      if (time !== null && time <= Date.now()) return `Not done: ${when(time, timeZone)} has passed. It is ${when(Date.now(), timeZone)} now.`;
+      if (clear && !issue) return "Not done: say which one with issue.";
+      try {
+        changing?.();
+        const { id, title } = writes(core, run, (work) => work.remind(issue ? String(issue) : work.createIssue({ title: named }).id, time)).value;
+        return time === null ? `${id} has no reminder now.` : `I'll remind him ${when(time, timeZone)}: ${title} (${id}).`;
+      } catch (error) {
+        if (!(error instanceof CoreError)) throw error;
+        return `Not done: ${error.message}`;
+      }
+    },
+  })];
 }
 
 /** Everything a person can do in the app with threads, issues, bots and projects, cut to what `asker` may do. Answering a request is his alone. */
@@ -267,7 +298,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
         return waiting.length ? `Stopping. ${waiting.length} still ${waiting.length === 1 ? "has" : "have"} to confirm.` : "Stopped.";
       })),
     ] : []),
-    ...(issues && !readOnly ? [make("issues", "Create or change an issue or to-do. An issue's state follows its work: it moves to in_progress when work on it starts, in_review with an open pull request, and done when that merges. Close others yourself when they are really done. due is epoch milliseconds.", object({ change: schema(ISSUE_OPS) }, ["change"]), change(ISSUE_OPS))] : []),
+    ...(issues && !readOnly ? [make("issues", "Create or change an issue or to-do. An issue's state follows its work: it moves to in_progress when work on it starts, in_review with an open pull request, and done when that merges. Close others yourself when they are really done. due is epoch milliseconds, for a deadline at a time. For a day without a time use due_day instead.", object({ change: schema(ISSUE_OPS) }, ["change"]), change(ISSUE_OPS))] : []),
     ...(all && !readOnly ? [make("manage", "Change the app for him: create, edit, pause or delete a bot, project or thread. A bot can use only the tools and connections you list, so list what its job needs and nothing more. He sees a new or changed bot before it is saved. Bot schedules use minutes after midnight.", object({ change: schema(APP_OPS) }, ["change"]), change(APP_OPS))] : []),
   ];
 }

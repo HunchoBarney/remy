@@ -82,6 +82,7 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
         {project && <Group title="Project"><span className="flex h-7 items-center gap-2 text-body"><Folder className="size-3.5" /> {project.name}</span></Group>}
         {todo ? <Group title="Due"><DueDate key={issue.id} due={issue.due} now={now} onSave={async (due) => Boolean(await run({ type: "issue.update", issue: issue.id, patch: { due } }))} /></Group>
           : issue.due && <Group title="Due"><span className="text-body">{own ? dayLabel(issue.due, now) : taskDeadline(issue.due, !hasTime(issue.due), now)!.label}</span></Group>}
+        {own && work.reminds && !closed(issue) && <Group title="Reminder"><DueDate key={issue.id} remind due={issue.remind_at} from={issue.due} now={now} onSave={async (at) => Boolean(await run({ type: "issue.remind", issue: issue.id, at }))} /></Group>}
         {from && <Group title="From">{issue.url?.startsWith("https://")
           ? <button className={field} onClick={() => client.send({ type: "open", target: issue.url! })}><AppMark slug={from} className="size-3.5" /> <span className="truncate">Open in {appTitle(from)}</span> <ArrowUpRight className="size-3.5 shrink-0 text-faint" /></button>
           : <span className="flex h-7 items-center gap-2 text-body"><AppMark slug={from} className="size-3.5" /> {appTitle(from)}</span>}</Group>}
@@ -125,16 +126,18 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   )
 }
 
-/** His to-do's day, and a time if he gives it one. Nothing is written unless he changes a field and saves. */
-function DueDate({ due, now, onSave }: { due?: number; now: number; onSave: (due: number | undefined) => Promise<boolean> }) {
+/** His to-do's day, and a time if he gives it one. With `remind` it is when to remind him, which has a time and is still to come, and starts from `from`. Nothing is written unless he changes a field and saves. */
+function DueDate({ due, now, remind, from, onSave }: { due?: number; now: number; remind?: boolean; from?: number; onSave: (due: number | undefined) => Promise<boolean> }) {
   const [edit, setEdit] = useState<{ date: string; time: string; was: { date: string; time: string } }>()
   const [saving, setSaving] = useState(false)
   const said = due === undefined ? undefined : taskDeadline(due, !hasTime(due), now)!.label
+  const words = remind ? { add: "Remind me", change: "Change reminder, ", date: "Reminder date", time: "Reminder time", remove: "Remove reminder" } : { add: "Add a date", change: "Change due date, ", date: "Due date", time: "Due time, optional", remove: "Remove date" }
   const open = () => {
-    const was = due === undefined ? { date: "", time: "" } : { date: isoDay(new Date(due)), time: hasTime(due) ? new Date(due).toTimeString().slice(0, 5) : "" }
-    setEdit({ ...was, was })
+    const fields = (at: number) => ({ date: isoDay(new Date(at)), time: hasTime(at) ? new Date(at).toTimeString().slice(0, 5) : "" })
+    const was = due === undefined ? { date: "", time: "" } : fields(due)
+    setEdit({ ...(remind && due === undefined ? from !== undefined && from > now ? { ...fields(from), time: fields(from).time || "09:00" } : fields(new Date(now).setMinutes(60, 0, 0)) : was), was })
   }
-  if (!edit) return <button type="button" aria-label={said ? "Change due date, " + said : "Add a date"} className={cn(field, !said && "text-muted-foreground")} onClick={open}>{said ?? "Add a date"}</button>
+  if (!edit) return <button type="button" aria-label={said ? words.change + said : words.add} className={cn(field, !said && "text-muted-foreground")} onClick={open}>{said ?? words.add}</button>
   // What he typed stays here until it is taken.
   const save = async (next: number | undefined) => {
     if (saving) return
@@ -142,17 +145,20 @@ function DueDate({ due, now, onSave }: { due?: number; now: number; onSave: (due
     if (await onSave(next)) setEdit(undefined)
     setSaving(false)
   }
+  const past = remind && Boolean(edit.date && edit.time) && dueAt(edit.date, edit.time) <= now
   const submit = () => {
+    if (past) return
     if (edit.date === edit.was.date && edit.time === edit.was.time) setEdit(undefined)
     else if (edit.date) void save(dueAt(edit.date, edit.time))
   }
   return (
     <form data-keeps-escape className="space-y-1.5" onKeyDown={(e) => { if (e.key === "Escape") setEdit(undefined) }} onSubmit={(e) => { e.preventDefault(); submit() }}>
-      <Input type="date" aria-label="Due date" autoFocus required min="1970-01-02" max="9999-12-31" readOnly={saving} value={edit.date} onChange={(e) => setEdit({ ...edit, date: e.target.value })} />
-      <Input type="time" aria-label="Due time, optional" readOnly={saving} value={edit.time} onChange={(e) => setEdit({ ...edit, time: e.target.value })} />
+      <Input type="date" aria-label={words.date} autoFocus required min="1970-01-02" max="9999-12-31" readOnly={saving} value={edit.date} onChange={(e) => setEdit({ ...edit, date: e.target.value })} />
+      <Input type="time" aria-label={words.time} required={remind} readOnly={saving} value={edit.time} onChange={(e) => setEdit({ ...edit, time: e.target.value })} />
+      {past && <p role="status" className="text-small text-muted-foreground">That time has passed.</p>}
       <span className="flex flex-wrap gap-1.5">
-        <Button type="submit" size="xs" disabled={saving} className="rounded-full px-3">Save</Button>
-        {due !== undefined && <Button type="button" size="xs" variant="ghost" disabled={saving} className="rounded-full px-3" onClick={() => void save(undefined)}>Remove date</Button>}
+        <Button type="submit" size="xs" disabled={saving || past} className="rounded-full px-3">Save</Button>
+        {due !== undefined && <Button type="button" size="xs" variant="ghost" disabled={saving} className="rounded-full px-3" onClick={() => void save(undefined)}>{words.remove}</Button>}
         <Button type="button" size="xs" variant="ghost" className="rounded-full px-3" onClick={() => setEdit(undefined)}>Cancel</Button>
       </span>
     </form>

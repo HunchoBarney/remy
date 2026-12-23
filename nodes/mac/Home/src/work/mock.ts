@@ -417,6 +417,9 @@ export class MockWork implements WorkSource {
         }
         return {}
       }
+      case "issue.remind":
+        this.set({ issues: this.work.issues.map((i) => (i.id === command.issue ? { ...i, remind_at: command.at } : i)) })
+        return {}
       case "issue.delete":
         if (!await command.undone) this.set({ issues: this.work.issues.filter((i) => i.id !== command.issue) })
         return {}

@@ -84,8 +84,8 @@ function WaitingOn({ go, link }: { go: Navigate; link: boolean }) {
   )
 }
 
-/** `decisions` and `working` are the caller's own rows, in place of the ones Code and Bots bring. `coming` takes the place of Coming up; null when the caller shows it elsewhere. `done` is what the caller says was finished. */
-export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, decided, working, done: finished, coming = <Fresh parts={["suggestions"]}><ComingUp /></Fresh>, judged }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; decisions?: ReactNode; decided?: number; working?: ReactNode; coming?: ReactNode; done?: ReactNode; judged?: boolean }) {
+/** `reminders` is what he asked to be told now, above everything else. `decisions` and `working` are the caller's own rows, in place of the ones Code and Bots bring. `coming` takes the place of Coming up; null when the caller shows it elsewhere. `done` is what the caller says was finished. */
+export function HomeStream({ go, needsConnect, needsEmail, limit, reminders, decisions, decided, working, done: finished, coming = <Fresh parts={["suggestions"]}><ComingUp /></Fresh>, judged }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; reminders?: ReactNode; decisions?: ReactNode; decided?: number; working?: ReactNode; coming?: ReactNode; done?: ReactNode; judged?: boolean }) {
   const client = useClient()
   const { runs, features, writing, errors } = useRemyState()
   const { on: hasPhone } = usePhone()
@@ -99,6 +99,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, dec
   return (
     <>
       <div className="day-decisions">
+        {reminders}
         <Checks />
         <ScanStatus />
         <StaleLine parts={["apps"]} />

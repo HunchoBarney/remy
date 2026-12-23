@@ -1,6 +1,6 @@
 import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
 import { useEffect, useRef, useState, type ReactNode } from "react"
-import { ArrowRight, Check, ChevronRight } from "lucide-react"
+import { ArrowRight, Bell, Check, ChevronRight } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -21,7 +21,7 @@ import { Fresh, StaleLine } from "@/components/stale"
 import { PressRow, RowActions } from "@/components/press-row"
 import { Prose } from "@/components/prose"
 import type { ActivityItem, CalEvent, Task } from "@/bridge/types"
-import { clock as timeOf } from "@/lib/format"
+import { clock as timeOf, whenOf } from "@/lib/format"
 import { dueText, nextToDos, openTasksOn, undatedCount } from "@/lib/todos"
 import { clock as currentTime } from "@/lib/clock"
 import { dayWindow, leaveFor } from "@/lib/day-strip"
@@ -42,8 +42,8 @@ export function useUndo() {
   }
 }
 
-/** A to-do of his own that the shell lists among other apps' tasks, with what pressing and ticking it do. */
-export type OwnToDo = Pick<Task, "id" | "title" | "due" | "due_all_day" | "done"> & { onPress: () => void; onToggle: () => void }
+/** A to-do of his own that the shell lists among other apps' tasks, with what pressing and ticking it do. With no due day, `due` is when he is reminded. */
+export type OwnToDo = Pick<Task, "id" | "title" | "due" | "due_all_day" | "done"> & { remind_at?: number; onPress: () => void; onToggle: () => void }
 
 function TaskRow({ t, source, onToggle, onPress }: { t: Omit<OwnToDo, "onPress" | "onToggle">; source: string; onToggle: () => void; onPress?: () => void }) {
   const due = dueText(t, currentTime())
@@ -55,6 +55,7 @@ function TaskRow({ t, source, onToggle, onPress }: { t: Omit<OwnToDo, "onPress" 
         </button>
       </RowActions>
       <span className={cn("min-w-0 flex-1 truncate text-body", t.done && "text-muted-foreground line-through decoration-faint")}>{t.title}</span>
+      {t.remind_at !== undefined && !t.done && <Bell role="img" aria-label={`Reminder ${whenOf(t.remind_at, currentTime())}`} className="size-3.5 shrink-0 text-muted-foreground" />}
       <SourceIcon source={source} mac="Reminders" className="size-3.5 opacity-70" />
       <span className={cn("min-w-[58px] shrink-0 text-right text-small whitespace-nowrap tabular", due.overdue ? "text-coral" : "text-muted-foreground")}>{due.text}</span>
     </PressRow>
@@ -263,7 +264,7 @@ export function DayTimeline() {
   )
 }
 
-export function Home({ go, preview, ask, decisions, decided, working, coming, done, todos, judged }: { go: (view: View) => void; todos?: OwnToDo[]; preview?: ReactNode; ask?: ReactNode; decisions?: ReactNode; decided?: number; working?: ReactNode; coming?: ReactNode; done?: ReactNode; judged?: boolean }) {
+export function Home({ go, preview, ask, reminders, decisions, decided, working, coming, done, todos, judged }: { go: (view: View) => void; todos?: OwnToDo[]; preview?: ReactNode; ask?: ReactNode; reminders?: ReactNode; decisions?: ReactNode; decided?: number; working?: ReactNode; coming?: ReactNode; done?: ReactNode; judged?: boolean }) {
   const { needsConnect, needsEmail, agenda, next, minutes, departure, until } = useDay()
   const compact = useMediaQuery("(max-height: 600px)")
   const reduce = useReducedMotionConfig()
@@ -311,7 +312,7 @@ export function Home({ go, preview, ask, decisions, decided, working, coming, do
           <AnswerPeek go={go} />
           <Starters go={go} /></>}
         </div>
-        <HomeStream needsConnect={needsConnect} needsEmail={needsEmail} go={go} limit={compact ? 1 : 2} decisions={decisions} decided={decided} working={working} coming={coming} done={done} judged={judged} />
+        <HomeStream needsConnect={needsConnect} needsEmail={needsEmail} go={go} limit={compact ? 1 : 2} reminders={reminders} decisions={decisions} decided={decided} working={working} coming={coming} done={done} judged={judged} />
       </div>
     </div>
   )

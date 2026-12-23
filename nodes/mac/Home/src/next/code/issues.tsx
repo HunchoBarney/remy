@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { Calendar, Columns3, List, Plus } from "lucide-react"
+import { Bell, Calendar, Columns3, List, Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
-import { dayLabel } from "@/lib/format"
+import { dayLabel, whenOf } from "@/lib/format"
 import { isTask } from "@/work/from-core"
 import { blocked, closed, live, issueThread, type Issue, type IssuePatch, type IssueState } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
@@ -81,6 +81,7 @@ function Row({ issue, on, menu, setMenu, open, hover }: { issue: Issue; on: bool
       <span className="flex-1" />
       <Live issue={issue} />
       {issue.labels.map((l) => <span key={l} className="shrink-0 rounded-full border px-1.5 text-meta text-muted-foreground @max-[760px]/issues:hidden">{l}</span>)}
+      {issue.remind_at && !closed(issue) && <span role="img" aria-label={"Reminder " + whenOf(issue.remind_at, now)} className={cn("flex shrink-0 items-center gap-1 text-small tabular", issue.remind_at <= now ? "text-coral" : "text-muted-foreground")}><Bell className="size-3" />{whenOf(issue.remind_at, now)}</span>}
       {issue.due && <Due at={issue.due} now={now} />}
       <Assignee issue={issue} open={menu === "assignee"} onOpenChange={(o) => setMenu(o ? "assignee" : undefined)} />
     </div>

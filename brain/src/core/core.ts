@@ -1,14 +1,16 @@
-import type { Agent, CoreAlert, CoreChange, CoreEvent, CoreInbound, CoreKind, CoreObjects, CoreOutbound, CoreQuery, Request, Run } from "../core-contract.ts";
+import type { Agent, CoreAlert, CoreChange, CoreEvent, CoreInbound, CoreKind, CoreObjects, CoreOutbound, CoreQuery, CoreReminder, Request, Run } from "../core-contract.ts";
 import type { Sql } from "../memory.ts";
 import { Agents, type Body } from "./agents.ts";
 import { apply, inbound } from "./commands.ts";
 import { type Changed, CoreError, CoreStore } from "./store.ts";
 import { type Devices, Runners } from "./runners.ts";
-import { ACTIVE, Work } from "./work.ts";
+import { ACTIVE, OPEN_ISSUE, Work } from "./work.ts";
 
 export const CORE = "core.v1";
 /** A device that notifies him of what waits for him. */
 export const CORE_ALERTS = "core.alerts.v1";
+/** What a brain that keeps reminders says, and a device that takes them with its alerts. */
+export const CORE_REMINDERS = "core.reminders.v1";
 /** Changes that come faster than this travel together, so many runs at once cost one frame per window, not one per step. */
 export const FLUSH_MS = 50;
 const OPEN_THREADS = 60;
@@ -90,9 +92,22 @@ export class Core {
     }).sort((a, b) => a.at - b.at);
   }
 
+  /** Every reminder of an open issue, past and to come, for `core.alerts`. */
+  reminders(): CoreReminder[] {
+    return this.store.all("issue", { remind: true, state: OPEN_ISSUE })
+      .map(({ id: issue, title: text, remind_at: at }) => ({ id: `remind:${issue}:${at}`, issue, text, at: at! })).sort((a, b) => a.at - b.at);
+  }
+
+  private reminded?: string;
+  private remindersMoved(): boolean {
+    const was = this.reminded;
+    return (this.reminded = JSON.stringify(this.reminders())) !== was;
+  }
+
   private tell({ changes, events }: Changed): void {
     if (changes.length) for (const listener of this.listeners) listener.changed?.();
-    if (changes.some(({ kind }) => kind === "request")) for (const listener of this.listeners) listener.waiting?.();
+    const reminded = changes.some(({ kind }) => kind === "issue") && this.remindersMoved();
+    if (reminded || changes.some(({ kind }) => kind === "request")) for (const listener of this.listeners) listener.waiting?.();
     for (const { run: id, body } of events) {
       const run = id && body.type === "message" && body.from === "me" ? this.store.get("run", id) : undefined;
       if (run) for (const listener of this.listeners) listener.added?.(run);
@@ -157,13 +172,15 @@ export class Core {
         store.prune();
         const threads = store.list("thread", { archived: false, limit: OPEN_THREADS });
         const issues = store.list("issue", { state: ["backlog", "todo", "in_progress", "in_review"], limit: 200 });
+        const listed = new Set(issues.objects.map((issue) => issue.id));
+        const reminding = store.all("issue", { remind: true, state: OPEN_ISSUE }).filter((issue) => !listed.has(issue.id));
         const runs = store.all("run", { state: ACTIVE });
         const shown = new Set(threads.objects.map((thread) => thread.id));
         const working = [...new Set(runs.map((run) => run.thread))].filter((id) => !shown.has(id)).map((id) => store.need("thread", id));
         return {
           changes: [
             ...as("agent", store.all("agent")), ...as("project", store.all("project")), ...as("runner", store.all("runner")),
-            ...as("request", store.all("request", { state: ["open"] })), ...as("run", runs), ...as("thread", [...threads.objects, ...working]), ...as("issue", issues.objects),
+            ...as("request", store.all("request", { state: ["open"] })), ...as("run", runs), ...as("thread", [...threads.objects, ...working]), ...as("issue", [...issues.objects, ...reminding]),
             ...as("instruction", store.list("instruction", { limit: RECENT_TOLD }).objects),
           ],
           more: Boolean(threads.cursor || issues.cursor),

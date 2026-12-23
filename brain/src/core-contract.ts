@@ -169,6 +169,10 @@ export interface Issue extends Row {
   ready: boolean;
   links: IssueLink[];
   due?: number;
+  /** The calendar day (YYYY-MM-DD) of a due with no time, which stays that day in any time zone. `due` is then its end where it was set. */
+  due_day?: string;
+  /** When to remind him, a fixed moment. It rings from then on while the issue is open, until it is done, snoozed to a new time or cleared. */
+  remind_at?: number;
   /** Where it was imported from. */
   source?: { app: string; id: string; url?: string };
   closed_at?: number;
@@ -324,7 +328,7 @@ export type CoreQuery =
 
 export type AgentDraft = Pick<Agent, "name" | "instructions"> & Partial<Pick<Agent, "avatar" | "tools" | "connections" | "model" | "effort" | "project" | "runner" | "schedule" | "ask_first" | "ask_always" | "read_only" | "glance">>;
 export type ProjectDraft = Pick<Project, "name"> & Partial<Pick<Project, "prefix" | "repos" | "folders">>;
-export type IssueDraft = Pick<Issue, "title"> & { body?: string } & Partial<Pick<Issue, "state" | "priority" | "labels" | "assignee" | "project" | "parent" | "blocked_by" | "links" | "due">>;
+export type IssueDraft = Pick<Issue, "title"> & { body?: string } & Partial<Pick<Issue, "state" | "priority" | "labels" | "assignee" | "project" | "parent" | "blocked_by" | "links" | "due" | "due_day">>;
 /**
  * An issue as another app has it. `parent` and `blocked_by` are that app's ids of issues already here or earlier in the
  * same import. `key` keeps its name, such as REMY-12, unless another issue has it.
@@ -376,6 +380,8 @@ export type CoreCommand =
   | { op: "issue.create"; issue: IssueDraft }
   | { op: "issue.update"; issue: string; expect?: number; set: Patch<IssueDraft> }
   | { op: "issue.comment"; issue: string; text: string }
+  /** Reminds him at `at`, or not at all with null. `was` is the reminder he answered: if it has another time by now, nothing changes. Bots can't. */
+  | { op: "issue.remind"; issue: string; at: number | null; was?: number }
   /** All or none. One that is already here from the same `source` is left as it is, so an import can always be sent again. */
   | { op: "issue.import"; issues: ImportedIssue[] }
   | { op: "issue.delete"; issue: string; expect?: number }
@@ -428,11 +434,15 @@ export type CoreOutbound =
    * For a device that lists `core.alerts.v1`: everything that waits for him, oldest first, when it connects and each time
    * that changes. It notifies him once for each new `id` and takes away the notifications of those that are gone.
    */
-  | { type: "core.alerts"; open: CoreAlert[] }
+  | { type: "core.alerts"; open: CoreAlert[];
+      /** Only for a device that also lists `core.reminders.v1`: every reminder of an open issue, soonest first. It keeps those to come itself, so they reach him offline too. */
+      reminders?: CoreReminder[] }
   | { type: "error"; id: string; error: string; code: CoreErrorCode; current?: CoreChange };
 
 /** One open request, by its `id`. `agent` is the bot's id. `text` names the bot and never what the request is about, so it may show on a locked screen. */
 export interface CoreAlert { id: string; thread?: string; agent?: string; text: string; at: number }
+/** One reminder. Its `id` changes with its time, so each is told once. `text` is the issue's title. */
+export interface CoreReminder { id: string; issue: string; text: string; at: number }
 
 /**
  * The runner protocol (`runner.v1`, docs/core-protocol.md): how a device that executes runs, such as the Mac's coding

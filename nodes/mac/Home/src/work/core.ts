@@ -1,6 +1,7 @@
 import type { RemyClient } from "@/bridge/client"
 import type { Bridge, Inbound, Outbound } from "@/bridge/types"
 import { doneRows } from "@/lib/did"
+import { hasTime, isoDay } from "@/lib/format"
 import type { About, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
@@ -11,6 +12,7 @@ import type { WorkSource } from "./store"
 export const CORE = "core.v1"
 const RUNNERS = "runners"
 const TELL = "run.tell"
+const REMINDERS = "core.reminders.v1"
 type Reply = Extract<CoreOutbound, { type: "core" }>
 type Failure = Extract<CoreOutbound, { type: "error" }>
 /** Adding and removing computers is asked beside the core, on the same connection (docs/core-protocol.md). */
@@ -144,10 +146,13 @@ export class CoreSource implements WorkSource {
       invite: this.code,
       joined: this.joined,
       tells: state.features.includes(TELL),
+      reminds: this.reminds,
       told: copy.all("instruction").sort((a, b) => b.created_at - a.created_at).map(from.told),
       offline: state.connection !== "online",
     }
   }
+
+  private get reminds() { return this.client.state.features.includes(REMINDERS) }
 
   olderDid = () => this.client.loadDid(Boolean(this.client.state.did) && !this.client.state.errors["load-did"])
 
@@ -287,6 +292,11 @@ export class CoreSource implements WorkSource {
         await this.change({ op: "issue.delete", issue: command.issue, expect })
         return {}
       }
+      case "issue.remind": {
+        if (!this.reminds) throw new Refused("Remy can’t remind you right now.", "unsent")
+        await this.change({ op: "issue.remind", issue: command.issue, at: command.at ?? null, was: command.was })
+        return {}
+      }
       case "issue.comment": await this.change({ op: "issue.comment", issue: command.issue, text: command.text }); return {}
       case "agent.create": {
         const { name, instructions, face, kind, project, schedule, connections } = command.agent
@@ -401,7 +411,7 @@ export class CoreSource implements WorkSource {
   private issuePatch(all: IssuePatch) {
     const { state, priority, assignee, ...patch } = all
     return {
-      ...patch, ...(state && { state: from.coreState[state] }), ...(priority !== undefined && { priority: from.corePriority[priority] }),
+      ...patch, ...(this.reminds && "due" in all && { due_day: all.due === undefined || hasTime(all.due) ? undefined : isoDay(new Date(all.due)) }), ...(state && { state: from.coreState[state] }), ...(priority !== undefined && { priority: from.corePriority[priority] }),
       ...("assignee" in all && { assignee: assignee === "me" ? "me" as const : assignee === undefined ? undefined : { agent: assignee } }),
     }
   }
