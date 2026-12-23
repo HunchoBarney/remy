@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { AnimatePresence, motion } from "motion/react"
+import { AnimatePresence } from "motion/react"
+import { MovingRow } from "@/components/moving-row"
 import NumberFlow from "@number-flow/react"
 import { Pencil, Search, X } from "lucide-react"
 import { toast } from "sonner"
@@ -14,7 +15,7 @@ import type { Fact, FactKind } from "@/bridge/types"
 import { ago } from "@/lib/format"
 import { homeCache } from "@/lib/home-cache"
 import { cn } from "@/lib/utils"
-import { spring, useClient, useRemyState } from "@/state"
+import { useClient, useRemyState } from "@/state"
 
 const groups: { kind: FactKind; label: string }[] = [
   { kind: "preference", label: "Preferences" },
@@ -55,7 +56,7 @@ function FactRow({ fact, onForget, onSaved, onMakeNote }: { fact: Fact; onForget
     }
   }
   return (
-    <div data-fact={fact.id} tabIndex={-1} className="group rounded-lg px-2.5 py-2 transition-colors duration-150 focus:bg-muted/70 hover:bg-muted/60">
+    <div data-fact={fact.id} tabIndex={-1} className="group rounded-lg px-2.5 py-2 transition-colors focus:bg-muted/70 hover:bg-muted/60">
       {editing ? (
         <Input
           autoFocus
@@ -76,7 +77,7 @@ function FactRow({ fact, onForget, onSaved, onMakeNote }: { fact: Fact; onForget
             <p className="mt-0.5 text-[11px] text-muted-foreground">{fact.fromNote ? "From note" : fact.source === "learned" ? "Learned" : "Saved"} · {ago(fact.at)}</p>
           </div>
           {onMakeNote && <Button size="xs" variant="ghost" className="shrink-0 text-muted-foreground" onClick={() => onMakeNote(fact.text)}>Make a note</Button>}
-          <div className="flex shrink-0 gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+          <div className="flex shrink-0 gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
             <Button size="icon-xs" variant="ghost" aria-label={`Edit “${fact.text}”`} disabled={writing[target]} onClick={() => { setDraft(attempted ?? fact.text); setEditing(true) }}><Pencil /></Button>
             <Button size="icon-xs" variant="ghost" aria-label={`Forget “${fact.text}”`} disabled={writing[target]} onClick={() => onForget(fact)}><X /></Button>
           </div>
@@ -187,15 +188,15 @@ export function Memory({ onMakeNote, target }: { onMakeNote?: (text: string) => 
                   <h2 className="mb-1 flex items-center gap-1.5 px-2.5 text-[11.5px] font-semibold text-muted-foreground">
                     {label} <span className="font-normal text-faint"><NumberFlow value={items.length} /></span>
                   </h2>
-                  <motion.div layout className="-mx-0">
+                  <div>
                     <AnimatePresence initial={false}>
                       {items.map((fact) => (
-                        <motion.div layout key={fact.id} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring}>
+                        <MovingRow key={fact.id}>
                           <FactRow fact={fact} onForget={setDoomed} onMakeNote={onMakeNote} onSaved={() => setEditRevision((n) => n + 1)} />
-                        </motion.div>
+                        </MovingRow>
                       ))}
                     </AnimatePresence>
-                  </motion.div>
+                  </div>
                 </section>
               )
             })}

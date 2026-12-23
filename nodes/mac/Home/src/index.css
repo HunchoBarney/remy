@@ -49,7 +49,13 @@
   --radius-3xl: calc(var(--radius) * 2.2);
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --default-transition-duration: 120ms;
+  --default-transition-timing-function: var(--ease-out-strong);
   --text-xxs: 0.625rem;
+  --text-xs: 11px;
+  --text-xs--line-height: 14px;
+  --text-sm: 12px;
+  --text-sm--line-height: 16px;
   --text-meta: 11px;
   --text-meta--line-height: 14px;
   --text-small: 12px;

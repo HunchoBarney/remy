@@ -2,13 +2,14 @@
 import { act, Suspense } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, expect, it, vi } from "vitest"
-import { later, loadAfterHome } from "./later"
+import { afterHome, later, loadAfterHome } from "./later"
 import { retryableLazy } from "./view-boundary"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 let unmount = () => {}
-afterEach(() => { unmount(); vi.unstubAllGlobals(); vi.useRealTimers() })
+let stop = () => {}
+afterEach(() => { unmount(); stop(); stop = () => {}; vi.unstubAllGlobals(); vi.useRealTimers() })
 
 function open() {
   const el = document.createElement("div")
@@ -24,7 +25,7 @@ it("loads everything after Home, one part per idle moment, and goes on past one 
   const asked: string[] = []
   const View = retryableLazy(async () => { asked.push("view"); return { default: () => <p>Inbox</p> } })
   const Part = later<{ n: number }>(async () => { asked.push("part"); if (asked.length < 3) throw new Error("no chunk"); return ({ n }) => <b>{n}</b> }, ({ n }) => n)
-  loadAfterHome()
+  stop = loadAfterHome()
   expect(asked).toEqual([])
   for (let i = 0; i < 2; i++) { expect(idle).toHaveLength(1); idle.shift()!(); await new Promise((done) => setTimeout(done)) }
   expect(asked).toEqual(["view", "part"])
@@ -61,4 +62,18 @@ it("keeps asking for a part that failed to load while it is on the page, and sto
   unmount()
   await vi.advanceTimersByTimeAsync(10_000)
   expect(asked).toBe(4)
+})
+
+it("also loads what a part brings with it, after the queue has caught up", async () => {
+  vi.useFakeTimers()
+  const asked: string[] = []
+  stop = loadAfterHome()
+  await vi.advanceTimersByTimeAsync(5000)
+  afterHome(async () => { asked.push("mail"); afterHome(async () => { asked.push("reader") }) })
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(asked).toEqual(["mail", "reader"])
+  stop()
+  afterHome(async () => { asked.push("late") })
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(asked).toEqual(["mail", "reader"])
 })

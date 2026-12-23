@@ -84,7 +84,7 @@ it("counts a call that needs his yes once everywhere, and shows its card above t
     await vi.waitFor(async () => { await act(async () => {}); expect(shown().length).toBeGreaterThan(0) })
     const cards = shown()
     expect(cards).toHaveLength(1)
-    expect(main.querySelector("article[aria-label='Call Juniper Room?']")).toBeNull()
+    await vi.waitFor(async () => { await act(async () => {}); expect(main.querySelector("article[aria-label='Call Juniper Room?']")).toBeNull() })
     expect(cards[0].compareDocumentPosition(main.querySelector("article")!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     close()
   }

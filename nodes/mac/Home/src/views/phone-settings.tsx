@@ -49,7 +49,7 @@ function RemyNumber({ phone }: { phone: Phone }) {
           <p className="flex items-center gap-1 text-[24px] leading-[30px] font-semibold tracking-[-0.02em] tabular"><span className="select-text wrap-anywhere">{showNumber(phone.number)}</span><Copied text={phone.number} /></p>
           {missing && <p className="mt-0.5 text-[12.5px] text-coral">Remy refuses every call until you add {missing}</p>}
         </div>
-        <Button size="sm" className="rounded-full px-3.5 active:scale-[0.97]" disabled={!ready || paused || calling || Boolean(missing)} onClick={() => line.ring()}><PhoneIcon /> {calling ? "Calling you…" : "Call me now"}</Button>
+        <Button size="sm" className="rounded-full px-3.5" disabled={!ready || paused || calling || Boolean(missing)} onClick={() => line.ring()}><PhoneIcon /> {calling ? "Calling you…" : "Call me now"}</Button>
       </div>
       <InlineError message={errors.ring} onDismiss={() => line.clearError("ring")} />
     </div>

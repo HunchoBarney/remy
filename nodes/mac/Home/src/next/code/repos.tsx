@@ -38,7 +38,7 @@ export function Repositories({ project }: { project: Project }) {
             <span className="min-w-0 flex-1 truncate text-body" title={repo}>{asked === repo ? `Remove ${repo}?` : repo}</span>
             {asked === repo ? <>
               <Button autoFocus size="xs" variant="ghost" className="rounded-full px-2.5" onClick={() => setAsked("")}>Cancel</Button>
-              <Button size="xs" variant="destructive" className="rounded-full px-3 active:scale-[0.97]" onClick={() => { setAsked(""); void run({ type: "project.repo", project: project.id, repo, remove: true }) }}>Remove</Button>
+              <Button size="xs" variant="destructive" className="rounded-full px-3" onClick={() => { setAsked(""); void run({ type: "project.repo", project: project.id, repo, remove: true }) }}>Remove</Button>
             </> : <>
               {i === 0 && project.repos.length > 1 && <span className="text-small text-muted-foreground">Default</span>}
               <Button size="icon-xs" variant="ghost" className="text-muted-foreground" aria-label={"Remove " + repo} title="Remove" disabled={offline} onClick={() => setAsked(repo)}><X /></Button>

@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from "react"
+import { AnimatePresence } from "motion/react"
 import { toast } from "sonner"
+import { MovingRow } from "@/components/moving-row"
 import { Button } from "@/components/ui/button"
 import { ago } from "@/lib/format"
 import { cn } from "@/lib/utils"
@@ -41,6 +43,17 @@ function Questions({ questions, only, answer }: { questions: Question[]; only?: 
       ))}
       {(!quick || Object.values(typed).some((t) => t.trim())) && <Button size="sm" type="submit" disabled={!complete} className="rounded-full px-3.5">Answer</Button>}
     </form>
+  )
+}
+
+/** The cards for `requests`, or null once the last one has gone. */
+export function useRequestCards(requests: Request[], route: Route, className = "pb-2"): ReactNode {
+  const [gone, setGone] = useState(!requests.length)
+  if (gone && requests.length) setGone(false)
+  return gone ? null : (
+    <AnimatePresence initial={false} onExitComplete={() => setGone(!requests.length)}>
+      {requests.map((r) => <MovingRow key={r.id}><div className={className}><RequestCard request={r} route={route} /></div></MovingRow>)}
+    </AnimatePresence>
   )
 }
 

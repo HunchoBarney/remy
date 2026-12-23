@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
+import { MovingRow } from "@/components/moving-row"
 import * as chrono from "chrono-node"
 import { ArrowUpRight, CalendarDays, Check, Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -15,8 +16,9 @@ import type { Task, TaskList } from "@/bridge/types"
 import { clock } from "@/lib/clock"
 import { taskDrafts, type TaskDraft, type TaskFilter } from "@/lib/todos"
 import { undatedCount } from "@/lib/todos"
+import { appear } from "@/lib/motion"
 import { cn } from "@/lib/utils"
-import { spring, useClient, useRemyState } from "@/state"
+import { useClient, useRemyState } from "@/state"
 import { Fresh, StaleLine } from "@/components/stale"
 
 const DAY = 86_400_000
@@ -55,12 +57,12 @@ function Row({ task, list }: { task: Task; list?: TaskList }) {
   return (
     <PressRow label={task.title} detail={{ kind: "task", id: task.id }} className="items-center">
       <RowActions>
-      <button aria-label={task.done ? `Mark “${task.title}” not done` : `Complete “${task.title}”`} aria-pressed={task.done} onClick={() => client.completeTask(task.id, !task.done)} className={cn("grid size-[18px] shrink-0 place-items-center rounded-full border-[1.5px] transition-[background-color,border-color,transform] duration-150 active:scale-90 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none", task.done ? "border-lime-600 bg-lime-600 dark:border-lime-500 dark:bg-lime-500" : task.priority === "high" ? "border-coral hover:border-coral" : "border-faint hover:border-lime-600")}>
-        <Check className={cn("size-2.5 text-white transition-opacity duration-150", task.done ? "opacity-100" : "opacity-0")} strokeWidth={3} />
+      <button aria-label={task.done ? `Mark “${task.title}” not done` : `Complete “${task.title}”`} aria-pressed={task.done} onClick={() => client.completeTask(task.id, !task.done)} className={cn("grid size-[18px] shrink-0 place-items-center rounded-full border-[1.5px] transition-[background-color,border-color,transform] active:scale-90 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none", task.done ? "border-lime-600 bg-lime-600 dark:border-lime-500 dark:bg-lime-500" : task.priority === "high" ? "border-coral hover:border-coral" : "border-faint hover:border-lime-600")}>
+        <Check className={cn("size-2.5 text-white transition-opacity", task.done ? "opacity-100" : "opacity-0")} strokeWidth={3} />
       </button>
       </RowActions>
       <div className="min-w-0 flex-1">
-        <p className={cn("truncate text-body transition-colors duration-200", task.done && "text-muted-foreground line-through decoration-faint")}>{task.title}</p>
+        <p className={cn("truncate text-body transition-colors", task.done && "text-muted-foreground line-through decoration-faint")}>{task.title}</p>
         <p className="flex min-w-0 items-center gap-1.5 text-small text-muted-foreground">
           <SourceIcon source={list?.source ?? "remy"} mac="Reminders" className="size-3.5" />
           <span className="truncate">{list ? (list.source === "mac" || list.source === "remy" ? list.name : `${names[list.source] ?? list.source} · ${list.name}`) : "Tasks"}</span>
@@ -154,11 +156,11 @@ export function Tasks() {
               {writable.map((l) => <option key={l.id} value={l.id}>{l.source === "mac" || l.source === "remy" ? l.name : `${names[l.source] ?? l.source} · ${l.name}`}</option>)}
             </select>
           )}
-          <Button key={confirmed?.id} type="submit" size="sm" className="h-7 rounded-full px-3 active:scale-[0.97]" disabled={Boolean(adding) || !title || !confirmed}>{adding ? "Adding…" : "Add"}</Button>
+          <Button key={confirmed?.id} type="submit" size="sm" className="rounded-full px-3" disabled={Boolean(adding) || !title || !confirmed}>{adding ? "Adding…" : "Add"}</Button>
         </form>
         <AnimatePresence initial={false}>
           {parsed && (
-            <motion.p initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }} className="overflow-hidden pl-8 text-[11.5px] text-muted-foreground">
+            <motion.p initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={appear} className="overflow-hidden pl-8 text-[11.5px] text-muted-foreground">
               <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-blue/10 px-2 py-0.5 text-blue"><CalendarDays className="size-3" />{parsed.start.date().toLocaleString("en-US", parsed.start.isCertain("hour") ? { weekday: "short", hour: "numeric", minute: "2-digit" } : { weekday: "short", month: "short", day: "numeric" })}</span>
               {!title && <span role="status" className="ml-2">Task title required</span>}
             </motion.p>
@@ -170,15 +172,15 @@ export function Tasks() {
 
       <div className="mt-5 flex flex-wrap items-center gap-2">
         <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value={filter} onValueChange={(v) => v && setFilter(v as typeof filter)} aria-label="When">
-          <ToggleGroupItem value="today" className="px-3 text-[12px]">Today</ToggleGroupItem>
-          <ToggleGroupItem value="upcoming" className="px-3 text-[12px]">Upcoming</ToggleGroupItem>
-          <ToggleGroupItem value="undated" className="px-3 text-[12px]">No date {undated > 0 && <span className="tabular">{undated}</span>}</ToggleGroupItem>
-          <ToggleGroupItem value="all" className="px-3 text-[12px]">All</ToggleGroupItem>
+          <ToggleGroupItem value="today" className="px-3">Today</ToggleGroupItem>
+          <ToggleGroupItem value="upcoming" className="px-3">Upcoming</ToggleGroupItem>
+          <ToggleGroupItem value="undated" className="px-3">No date {undated > 0 && <span className="tabular">{undated}</span>}</ToggleGroupItem>
+          <ToggleGroupItem value="all" className="px-3">All</ToggleGroupItem>
         </ToggleGroup>
         <ToggleGroup type="single" size="sm" variant="outline" spacing={4} value={source || "any"} onValueChange={(v) => setSource(!v || v === "any" ? "" : v)} aria-label="App" className="flex-wrap">
-          <ToggleGroupItem value="any" className="h-7 rounded-full px-3 text-[12px]">All apps</ToggleGroupItem>
+          <ToggleGroupItem value="any" className="rounded-full px-3">All apps</ToggleGroupItem>
           {sources.map((s) => (
-            <ToggleGroupItem key={s} value={s} className="h-7 gap-1.5 rounded-full px-2.5 text-[12px]"><SourceIcon source={s} mac="Reminders" className="size-3.5" />{names[s] ?? s}</ToggleGroupItem>
+            <ToggleGroupItem key={s} value={s} className="gap-1.5 rounded-full px-2.5"><SourceIcon source={s} mac="Reminders" className="size-3.5" />{names[s] ?? s}</ToggleGroupItem>
           ))}
         </ToggleGroup>
       </div>
@@ -192,15 +194,15 @@ export function Tasks() {
           groups.map(([g, ts]) => (
             <section key={g} aria-label={g} className="mb-4">
               <h2 className={cn("mb-0.5 flex h-7 items-center gap-1.5 px-3 text-small font-medium", g === "Overdue" ? "text-coral" : "text-muted-foreground")}>{g} <span className="font-normal text-faint tabular">{ts.filter((t) => !t.done).length}</span></h2>
-              <motion.ul layout>
+              <ul>
                 <AnimatePresence initial={false}>
                   {ts.map((t) => (
-                    <motion.li key={t.id} layout initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden" data-live={(macFresh.tasks && byId.get(t.list)?.source === "mac") || undefined}>
+                    <MovingRow as="li" key={t.id} data-live={(macFresh.tasks && byId.get(t.list)?.source === "mac") || undefined}>
                       <Row task={t} list={byId.get(t.list)} />
-                    </motion.li>
+                    </MovingRow>
                   ))}
                 </AnimatePresence>
-              </motion.ul>
+              </ul>
             </section>
           ))
         )}

@@ -30,10 +30,10 @@ function Tile({ app, onConnect, onAdd, disabled }: { app: CatalogApp; onConnect:
       {connected ? (
         <div className="flex shrink-0 flex-col items-end gap-1.5">
           <span className="flex items-center gap-1 pt-0.5 text-[11.5px] text-muted-foreground"><Check className="size-3.5 text-lime-600 dark:text-lime-400" /> Connected</span>
-          {onAdd && <Button size="xs" variant="outline" disabled={disabled} className="rounded-full px-2.5 active:scale-[0.97]" onClick={onAdd}>Add another account</Button>}
+          {onAdd && <Button size="xs" variant="outline" disabled={disabled} className="rounded-full px-2.5" onClick={onAdd}>Add another account</Button>}
         </div>
       ) : (
-        <Button size="xs" variant="outline" disabled={disabled} className="shrink-0 rounded-full px-2.5 active:scale-[0.97]" onClick={onConnect}>{expired ? "Reconnect" : app.auth === "none" ? "Add" : "Connect"}</Button>
+        <Button size="xs" variant="outline" disabled={disabled} className="shrink-0 rounded-full px-2.5" onClick={onConnect}>{expired ? "Reconnect" : app.auth === "none" ? "Add" : "Connect"}</Button>
       )}
     </div>
   )
@@ -79,9 +79,9 @@ export function AppBrowser({ open, onOpenChange, personal }: { open: boolean; on
             </label>
           </div>
           <ToggleGroup type="single" size="sm" variant="outline" spacing={4} value={category || "all"} onValueChange={(v) => setCategory(v === "all" || !v ? "" : v)} className="mt-3 flex-wrap justify-start" aria-label="Categories">
-            <ToggleGroupItem value="all" className="h-7 rounded-full px-3 text-[12px]">All</ToggleGroupItem>
+            <ToggleGroupItem value="all" className="rounded-full px-3">All</ToggleGroupItem>
             {(catalog?.categories ?? []).slice(0, 9).map((c) => (
-              <ToggleGroupItem key={c.id} value={c.id} className="h-7 rounded-full px-3 text-[12px]">{c.name} <span className="text-faint tabular">{c.count}</span></ToggleGroupItem>
+              <ToggleGroupItem key={c.id} value={c.id} className="rounded-full px-3">{c.name} <span className="text-faint tabular">{c.count}</span></ToggleGroupItem>
             ))}
           </ToggleGroup>
         </DialogHeader>

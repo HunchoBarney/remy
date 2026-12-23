@@ -11,7 +11,7 @@ import { threadPlace, type Place, type Route } from "./route"
 /** The pieces every area's second sidebar is built from, so each has its own content and the same feel. */
 export function SideItem({ icon: Icon, lead, label, count, current, onClick, strong }: { icon?: LucideIcon; lead?: ReactNode; label: string; count?: ReactNode; current?: boolean; onClick: () => void; strong?: boolean }) {
   return (
-    <button onClick={onClick} aria-current={current ? "page" : undefined} className="relative flex h-[30px] w-full shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-body text-sidebar-foreground/85 outline-none transition-colors duration-100 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60 aria-[current=page]:text-sidebar-foreground">
+    <button onClick={onClick} aria-current={current ? "page" : undefined} className="relative flex h-[30px] w-full shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-body text-sidebar-foreground/85 outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60 aria-[current=page]:text-sidebar-foreground">
       {current && <span className="nav-pill absolute inset-0 rounded-lg bg-sidebar-accent" />}
       {Icon ? <Icon className="relative size-4 shrink-0" strokeWidth={1.75} /> : lead && <span className="relative shrink-0">{lead}</span>}
       <span className={cn("relative min-w-0 flex-1 truncate", strong && "font-medium text-sidebar-foreground")}>{label}</span>
@@ -52,7 +52,7 @@ export function ThreadItem({ thread, place, route, child }: { thread: Thread; pl
   const loud = active || thread.state === "failed"
   const rich = Boolean(thread.project)
   return (
-    <button onClick={() => route.go(threadPlace(thread))} aria-current={current ? "page" : undefined} title={thread.title} className={cn("relative flex w-full items-start gap-2 rounded-lg py-[5px] pr-2 pl-2.5 text-left outline-none transition-colors duration-100 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60", child && "pl-7")}>
+    <button onClick={() => route.go(threadPlace(thread))} aria-current={current ? "page" : undefined} title={thread.title} className={cn("relative flex w-full items-start gap-2 rounded-lg py-[5px] pr-2 pl-2.5 text-left outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60", child && "pl-7")}>
       {current && <span className="nav-pill absolute inset-0 rounded-lg bg-sidebar-accent" />}
       <Face agent={agentOf(work, thread.agent)} size={child ? 15 : 18} className="relative mt-px" />
       <span className="relative min-w-0 flex-1">

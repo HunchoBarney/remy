@@ -11,13 +11,13 @@ import { cn } from "@/lib/utils"
 import { useWork } from "@/work/store"
 import { live } from "@/work/model"
 import { agentOf, Dot, Face, Since } from "./bits"
-import { RequestCard } from "./request"
+import { useRequestCards } from "./request"
 import { threadPlace, type Route } from "./route"
 import { OpenMicrophone } from "./talk"
 import { useState } from "react"
 import { ordered } from "./side"
 
-const pill = "btn-frost flex h-7 items-center gap-1.5 rounded-full px-2.5 text-small font-medium outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-ring/60"
+const pill = "btn-frost flex h-7 items-center gap-1.5 rounded-full px-2.5 text-small font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60"
 
 /** Everything running, from any area, with the one Stop. */
 function Working({ route, stop }: { route: Route; stop: () => void }) {
@@ -46,13 +46,14 @@ function Needs({ route }: { route: Route }) {
   const { confirms } = useRemyState()
   const needs = work.requests.filter((r) => !r.closed).length + confirms.length
   const [open, setOpen] = useState(false)
+  const cards = useRequestCards(work.requests, route)
   if (!needs) return null
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild><button className={pill} aria-label={needs + " to answer"}><BellDot className="size-3.5 text-coral" strokeWidth={2.25} /> {needs}<span className="max-[1000px]:hidden">to answer</span></button></PopoverTrigger>
       <PopoverContent align="end" className="max-h-[min(560px,75vh)] w-[380px] gap-2 overflow-y-auto p-2" onClick={(e) => { if ((e.target as Element).closest("[data-goes]")) setOpen(false) }}>
         {confirms.map((c) => <ConfirmCard key={c.id} confirm={c} />)}
-        {work.requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}
+        {cards && <div className="-mb-2">{cards}</div>}
       </PopoverContent>
     </Popover>
   )

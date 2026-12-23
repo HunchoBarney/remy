@@ -1,14 +1,12 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react"
 import { Dialog } from "radix-ui"
-import { animate, AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
+import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
 import { Info, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { morphSource } from "@/lib/detail"
+import { appear, quick } from "@/lib/motion"
 import { cn } from "@/lib/utils"
-
-const morph = { type: "spring", duration: 0.42, bounce: 0.1 } as const
-const fade = { duration: 0.18, ease: [0.23, 1, 0.32, 1] } as const
 
 /** The one detail surface: a card centred over a dimmed, blurred window that grows out of the row that opened it. Esc or a click outside closes it. */
 export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, title, info, children, aside, footer, size }: {
@@ -28,37 +26,24 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
   const reduce = useReducedMotionConfig()
   const card = useRef<HTMLDivElement>(null)
   const opener = useRef<HTMLElement | null>(null)
-  const from = useRef<DOMRect | null>(null)
-  const to = useRef<DOMRect | null>(null)
-  const wasOpen = useRef(false)
-  if (open && !wasOpen.current) from.current = reduce ? null : morphSource(layoutId)
-  wasOpen.current = open
-  const grows = Boolean(from.current)
-  const offset = (r: DOMRect | null) => {
-    const c = to.current
-    if (!r || !c) return { opacity: 0, y: 6 }
-    return { x: r.left - c.left, y: r.top - c.top, scaleX: r.width / c.width, scaleY: r.height / c.height, opacity: 0 }
-  }
+  // It grows evenly, a little, out from the row: matching the row's own shape would squash the words on the way.
   useLayoutEffect(() => {
     const el = card.current
-    if (!open || !el) return
-    to.current = el.getBoundingClientRect()
-    if (!from.current) return
-    const start = offset(from.current) as { x: number; y: number; scaleX: number; scaleY: number }
-    el.style.transform = `translate(${start.x}px, ${start.y}px) scale(${start.scaleX}, ${start.scaleY})`
-    el.style.opacity = "0.4"
-    animate(el, { x: [start.x, 0], y: [start.y, 0], scaleX: [start.scaleX, 1], scaleY: [start.scaleY, 1], opacity: [0.4, 1] }, morph)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
-  const back = open || reduce ? null : morphSource(layoutId)
-  const leave = back ? { ...offset(back), transition: { ...morph, duration: 0.32, opacity: { duration: 0.2, delay: 0.12 } } } : { opacity: 0, y: reduce ? 0 : 6, transition: { duration: 0.14 } }
+    const row = open && morphSource(layoutId)
+    if (!el || !row) return
+    const at = el.getBoundingClientRect()
+    const x = row.left + row.width / 2 - (at.left + at.width / 2) + el.offsetWidth / 2
+    const y = row.top + row.height / 2 - (at.top + at.height / 2) + el.offsetHeight / 2
+    el.style.transformOrigin = `${x}px ${y}px`
+  }, [open, layoutId])
+  const away = { opacity: 0, transform: reduce ? "none" : "scale(0.94)" }
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <AnimatePresence custom={leave}>
+      <AnimatePresence>
         {open && (
           <Dialog.Portal forceMount container={container}>
             <Dialog.Overlay forceMount asChild>
-              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fade} className="absolute inset-0 z-40 bg-black/[0.18] backdrop-blur-[6px] dark:bg-black/45" />
+              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: quick }} transition={appear} className="absolute inset-0 z-40 bg-black/[0.18] backdrop-blur-[6px] dark:bg-black/45" />
             </Dialog.Overlay>
             <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center p-6">
               <Dialog.Content
@@ -82,12 +67,11 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
               >
                 <motion.div
                   ref={card}
-                  initial={grows ? false : { opacity: 0, y: reduce ? 0 : 8 }}
-                  animate={grows ? undefined : { opacity: 1, y: 0 }}
-                  variants={{ leave: (target: typeof leave) => target }}
-                  exit="leave"
-                  transition={morph}
-                  style={{ borderRadius: 18, transformOrigin: "0 0" }}
+                  initial={away}
+                  animate={{ opacity: 1, transform: reduce ? "none" : "scale(1)" }}
+                  exit={{ ...away, transition: quick }}
+                  transition={{ ...appear, opacity: quick }}
+                  style={{ borderRadius: 18 }}
                   tabIndex={-1}
                   data-detail-card
                   className={cn(
@@ -95,7 +79,7 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
                     aside ? "max-w-[820px]" : size === "sm" ? "max-w-[480px]" : "max-w-[600px]"
                   )}
                 >
-                  <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { ...fade, delay: grows ? 0.08 : 0 } }} exit={{ opacity: 0, transition: { duration: 0.08 } }} className="flex min-h-0 flex-1 flex-col">
+                  <div className="flex min-h-0 flex-1 flex-col">
                     <header className={"flex items-start gap-3 px-6 pt-5 pb-2"}>
                       <div className="min-w-0 flex-1">
                         {eyebrow && <div className="mb-1.5 flex min-w-0 items-center gap-1.5 text-small text-muted-foreground">{eyebrow}</div>}
@@ -124,7 +108,7 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
                       </div>
                     )}
                     {footer && <footer className="flex flex-wrap items-center gap-2 border-t px-6 py-3">{footer}</footer>}
-                  </motion.div>
+                  </div>
                 </motion.div>
               </Dialog.Content>
             </div>

@@ -145,7 +145,7 @@ export function CalendarRail({ todos, todosLoading }: { todos?: OwnToDo[]; todos
               <li key={t.key}>
                 <PressRow label={t.title} {...t.opens} className="items-center gap-2.5 py-1.5">
                   <RowActions>
-                    <button aria-label={`Complete ${t.title}`} onClick={t.complete} className="grid size-4 place-items-center rounded-full border-[1.5px] border-faint transition-[border-color,transform] duration-150 hover:border-lime-600 active:scale-90">
+                    <button aria-label={`Complete ${t.title}`} onClick={t.complete} className="grid size-4 place-items-center rounded-full border-[1.5px] border-faint transition-[border-color,transform] hover:border-lime-600 active:scale-90">
                       <Check className="size-2 text-transparent" strokeWidth={3} />
                     </button>
                   </RowActions>

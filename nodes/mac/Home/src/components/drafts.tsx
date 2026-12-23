@@ -36,7 +36,7 @@ export function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => v
           {items.map((i) => {
             const mayHaveSent = i.maybe_sent
             return (
-            <li key={i.id} className={cn("rounded-xl border p-3 transition-opacity duration-150", skip[i.id] && "opacity-50")}>
+            <li key={i.id} className={cn("rounded-xl border p-3 transition-opacity", skip[i.id] && "opacity-50")}>
               <div className="flex items-center gap-2 text-[12px]">
                 <span className="min-w-0 flex-1 truncate"><span className="font-medium">{i.from?.name ?? i.app}</span> <span className="text-muted-foreground">· {i.title}</span></span>
                 <label className="flex shrink-0 items-center gap-1.5 text-muted-foreground"><Switch size="sm" disabled={sending || mayHaveSent} checked={!skip[i.id] && !mayHaveSent} onCheckedChange={(on) => setSkip({ ...skip, [i.id]: !on })} aria-label={`Send the reply to ${i.from?.name ?? i.app}`} /> Send</label>
@@ -51,7 +51,7 @@ export function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => v
         <InlineError message={errors["bulk-send"] ?? errors["bulk-draft"]} />
         <DialogFooter>
           <Button variant="ghost" className="rounded-full" disabled={sending} onClick={onClose}>Cancel</Button>
-          <Button className="rounded-full active:scale-[0.97]" disabled={!chosen.length || !ready || sending || drafting} onClick={send}>{sending ? "Sending…" : `Send ${chosen.length} ${chosen.length === 1 ? "reply" : "replies"}`}</Button>
+          <Button className="rounded-full" disabled={!chosen.length || !ready || sending || drafting} onClick={send}>{sending ? "Sending…" : `Send ${chosen.length} ${chosen.length === 1 ? "reply" : "replies"}`}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

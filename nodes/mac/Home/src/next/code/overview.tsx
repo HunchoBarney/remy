@@ -205,7 +205,7 @@ function Next({ route }: { route: Route }) {
         const bot = agentOf(work, i.assignee) ?? taker(work, i.project)
         const held = blocked(work, i)
         return (
-          <div key={i.id} className="flex h-10 items-center gap-2.5 px-3 transition-colors duration-100 hover:bg-muted/60">
+          <div key={i.id} className="flex h-10 items-center gap-2.5 px-3 transition-colors hover:bg-muted/60">
             <Priority level={i.priority} /><IssueGlyph state={i.state} />
             <button className="min-w-0 flex-1 truncate rounded text-left text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/50" onClick={() => route.go({ area: "code", page: "issues", id: i.id })}>{i.title}</button>
             {held ? <span className="text-small text-muted-foreground">Blocked</span> : bot && <Button size="xs" variant="pill" className="rounded-full pl-1" onClick={() => void run({ type: "issue.update", issue: i.id, patch: { assignee: bot.id, state: "doing" } })}><Face agent={bot} size={15} /> Start</Button>}

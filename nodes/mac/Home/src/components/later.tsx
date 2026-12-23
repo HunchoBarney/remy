@@ -2,20 +2,27 @@ import { useEffect, useSyncExternalStore, type ComponentType } from "react"
 
 const parts = new Set<() => Promise<unknown>>()
 const AGAIN_MS = 2000
+/** The queue, once it is running and has caught up. */
+let more: (() => void) | undefined
 
 /** Has `load` run once Home is on screen, whatever he opens. */
 export function afterHome<T>(load: () => Promise<T>) {
   parts.add(load)
+  more?.()
   return load
 }
 
-/** Loads what first paint left out, one part per idle moment, so none of them holds up a click. */
+/** Loads what first paint left out, one part per idle moment, so none of them holds up a click. A part that arrives inside another one joins the end. */
 export function loadAfterHome() {
-  const waiting = [...parts]
+  const asked = new Set<() => Promise<unknown>>()
+  let stopped = false
   let cancel = () => {}
   const next = () => {
-    const load = waiting.shift()
-    if (!load) return
+    if (stopped) return
+    more = undefined
+    const load = [...parts].find((part) => !asked.has(part))
+    if (!load) return void (more = next)
+    asked.add(load)
     const run = () => void load().catch(() => {}).then(next)
     if (window.requestIdleCallback) {
       const idle = window.requestIdleCallback(run, { timeout: 3000 })
@@ -26,7 +33,7 @@ export function loadAfterHome() {
     }
   }
   next()
-  return () => { waiting.length = 0; cancel() }
+  return () => { stopped = true; if (more === next) more = undefined; cancel() }
 }
 
 /**

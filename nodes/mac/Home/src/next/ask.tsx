@@ -167,7 +167,7 @@ export function Ask({ place, thread, agent: given, project: home, about, autoFoc
           ))}
         </ul>
       )}
-      <div className="group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] duration-150 ease-out focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]" onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>
+      <div className="group/ask rounded-[20px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]" onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); area.current?.focus() } }}>
         <div className="flex items-end gap-1.5 py-1.5 pr-1.5 pl-4">
           <textarea
             ref={area} rows={1} autoFocus={autoFocus} value={text}

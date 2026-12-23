@@ -12,7 +12,7 @@ export function DeviceShape({ kind, width, children, dim, className, style }: { 
   const foot = Math.max(2, Math.round(width * 0.035))
   const stand = "bg-gradient-to-b from-zinc-300 to-zinc-400 dark:from-zinc-600 dark:to-zinc-700"
   return (
-    <div aria-hidden className={cn("relative shrink-0 transition-opacity duration-300", dim && "opacity-60", className)} style={{ width, ...style }}>
+    <div aria-hidden className={cn("relative shrink-0 transition-opacity duration-200", dim && "opacity-60", className)} style={{ width, ...style }}>
       <div className="relative bg-[#0b0c0f] shadow-[0_10px_24px_-14px_rgb(0_0_0/0.55),inset_0_0_0_1px_rgb(255_255_255/0.06)]" style={{ aspectRatio: ratio[kind], padding: pad, borderRadius: radius }}>
         <div className="relative size-full overflow-hidden bg-[#121419]" style={{ borderRadius: Math.max(1, radius - pad) }}>
           {children}

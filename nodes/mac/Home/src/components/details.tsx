@@ -355,7 +355,7 @@ function SuggestionDetail({ s, container, open, go }: { s: Suggestion; go: (view
         <ul className="-mx-3 mt-1">
           {s.items.map((i) => (
             <li key={i.title}>
-              <button onClick={() => client.send({ type: "open", target: i.url ?? i.app })} className="flex w-full items-start gap-3 rounded-row px-3 py-2 text-left transition-colors duration-150 hover:bg-muted/70 active:bg-muted">
+              <button onClick={() => client.send({ type: "open", target: i.url ?? i.app })} className="flex w-full items-start gap-3 rounded-row px-3 py-2 text-left transition-colors hover:bg-muted/70 active:bg-muted">
                 <AppLogo src={logo.get(i.app) ?? logoOf(i.app)} name={i.app} className="mt-0.5 size-4 rounded" />
                 <span className="min-w-0 flex-1">
                   <span className="block text-body">{i.title}</span>

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { AnimatePresence, motion, useIsPresent } from "motion/react"
+import { MovingRow } from "@/components/moving-row"
 import { ArrowUpRight, Check, ListPlus, Phone, TriangleAlert } from "lucide-react"
 import type { PhoneCall, PhoneQuestion, PhoneRequest } from "@/bridge/types"
 import { Button } from "@/components/ui/button"
@@ -12,7 +13,7 @@ import { morphId, openDetail } from "@/lib/detail"
 import { countdown } from "@/lib/format"
 import { duration, onLine, openCalls, outcomeText, over, phoneNeeds, says, showNumber, sourceSite, talked } from "@/lib/phone"
 import { cn } from "@/lib/utils"
-import { spring, useClient, useRemyState } from "@/state"
+import { useClient, useRemyState } from "@/state"
 import { toDoList } from "./add-todo"
 import { reveal } from "./connection-notice"
 import { InlineError } from "./inline-error"
@@ -264,8 +265,6 @@ export function RequestCard({ request, now }: { request: PhoneRequest; now: numb
   )
 }
 
-const enter = { layout: "position", initial: { opacity: 0, y: 6 }, animate: { opacity: 1, y: 0 }, exit: { opacity: 0, scale: 0.97, transition: { duration: 0.16 } }, transition: spring } as const
-
 /** Home's phone cards, in Needs you: requests first since they expire, then calls. */
 export function PhoneCards() {
   const { phone, dismissed } = usePhone()
@@ -273,9 +272,9 @@ export function PhoneCards() {
   const now = useSecond(ticking)
   const { requests, calls } = phoneNeeds(phone, dismissed, now)
   return (
-    <AnimatePresence initial={false} mode="popLayout">
-      {requests.map((r) => <motion.div key={r.id} className="px-3 pb-2" {...enter}><RequestCard request={r} now={now} /></motion.div>)}
-      {calls.map((c) => <motion.div key={c.id} className="px-3 pb-2" {...enter}><CallCard call={c} now={now} /></motion.div>)}
+    <AnimatePresence initial={false}>
+      {requests.map((r) => <MovingRow key={r.id}><div className="px-3 pb-2"><RequestCard request={r} now={now} /></div></MovingRow>)}
+      {calls.map((c) => <MovingRow key={c.id}><div className="px-3 pb-2"><CallCard call={c} now={now} /></div></MovingRow>)}
     </AnimatePresence>
   )
 }
@@ -288,8 +287,8 @@ export function ChatCalls({ results = true }: { results?: boolean }) {
   const { calls } = phoneNeeds(phone, dismissed, now)
   for (const c of calls) if (!over(c)) watched.current.add(c.id)
   return (
-    <AnimatePresence initial={false} mode="popLayout">
-      {calls.filter((c) => watched.current.has(c.id) && (results || !over(c))).map((c) => <motion.div key={c.id} className="pb-2" {...enter}><CallCard call={c} now={now} /></motion.div>)}
+    <AnimatePresence initial={false}>
+      {calls.filter((c) => watched.current.has(c.id) && (results || !over(c))).map((c) => <MovingRow key={c.id}><div className="pb-2"><CallCard call={c} now={now} /></div></MovingRow>)}
     </AnimatePresence>
   )
 }

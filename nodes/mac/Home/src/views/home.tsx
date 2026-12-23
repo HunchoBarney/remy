@@ -1,4 +1,5 @@
 import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
+import { MovingRow } from "@/components/moving-row"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { ArrowRight, Check, ChevronRight } from "lucide-react"
 import { toast } from "sonner"
@@ -28,7 +29,8 @@ import { dayWindow, leaveFor } from "@/lib/day-strip"
 import { timelineEvents } from "@/lib/calendar-adapt"
 import { dayColumns } from "@/lib/day-columns"
 import { openDetail } from "@/lib/detail"
-import { spring, useClient, useRemyState } from "@/state"
+import { useClient, useRemyState } from "@/state"
+import { appear } from "@/lib/motion"
 import { cn } from "@/lib/utils"
 import type { View } from "@/shell"
 import "./home.css"
@@ -50,8 +52,8 @@ function TaskRow({ t, source, onToggle, onPress }: { t: Omit<OwnToDo, "onPress" 
   return (
     <PressRow label={`${t.title}, ${due.overdue ? "overdue" : `due ${due.text}`}`} {...(onPress ? { onPress } : { detail: { kind: "task" as const, id: t.id } })} className="items-center py-1.5">
       <RowActions>
-        <button aria-label={`Complete ${t.title}`} aria-pressed={t.done} onClick={onToggle} className={cn("grid size-[18px] shrink-0 place-items-center rounded-full border-[1.5px] transition-[background-color,border-color,transform] duration-150 active:scale-90 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none", t.done ? "border-lime-600 bg-lime-600" : "border-faint hover:border-lime-600")}>
-          <Check className={cn("size-2.5 text-white transition-opacity duration-150", t.done ? "opacity-100" : "opacity-0")} strokeWidth={3} />
+        <button aria-label={`Complete ${t.title}`} aria-pressed={t.done} onClick={onToggle} className={cn("grid size-[18px] shrink-0 place-items-center rounded-full border-[1.5px] transition-[background-color,border-color,transform] active:scale-90 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:outline-none", t.done ? "border-lime-600 bg-lime-600" : "border-faint hover:border-lime-600")}>
+          <Check className={cn("size-2.5 text-white transition-opacity", t.done ? "opacity-100" : "opacity-0")} strokeWidth={3} />
         </button>
       </RowActions>
       <span className={cn("min-w-0 flex-1 truncate text-body", t.done && "text-muted-foreground line-through decoration-faint")}>{t.title}</span>
@@ -94,9 +96,9 @@ function ToDo({ go, own }: { go: (view: View) => void; own?: OwnToDo[] }) {
           <ul aria-label={`Next ${shown + ownOpen} of ${open + ownOpen} to-dos with a due date`}>
             <AnimatePresence initial={false}>
               {rows.map(({ t, live, ...row }) => (
-                <motion.li key={(row.onPress ? "issue:" : "task:") + t.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden" data-live={live || undefined}>
+                <MovingRow as="li" key={(row.onPress ? "issue:" : "task:") + t.id} data-live={live || undefined}>
                   <TaskRow t={t} {...row} />
-                </motion.li>
+                </MovingRow>
               ))}
             </AnimatePresence>
           </ul>
@@ -114,7 +116,7 @@ function AnswerPeek({ go }: { go: (view: View) => void }) {
   return (
     <AnimatePresence initial={false}>
       {(thinking || fresh) && (
-        <motion.div key="peek" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.24, ease: [0.23, 1, 0.32, 1] }} className="overflow-hidden">
+        <motion.div key="peek" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={appear} className="overflow-hidden">
           <PressRow label="Open chat" onPress={() => go("chat")} className="mt-2 items-center bg-muted/50">
             <RemyMark size={18} blink={false} className="shrink-0" />
             <div className="min-w-0 flex-1 text-body">{thinking ? <TextShimmer as="span" duration={1.6}>Thinking</TextShimmer> : <div inert className="max-h-[92px] overflow-hidden mask-[linear-gradient(#000_68px,transparent_92px)]"><Prose text={last.markdown ?? last.text} /></div>}</div>
@@ -217,7 +219,7 @@ export function DayTimeline() {
               return (
                 <Popover key={block.id} open={more === block.id} onOpenChange={(open) => setMore(open ? block.id : null)}>
                   <PopoverTrigger asChild>
-                    <button data-live aria-label={`${block.events.length} more meetings`} className="absolute grid place-items-center rounded-[6px] border border-dashed bg-background/80 text-small font-medium text-muted-foreground tabular outline-none transition-colors duration-150 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50" style={{ top, height: Math.max(22, y(block.end) - top - 2), ...col(block.column, block.columns) }}>
+                    <button data-live aria-label={`${block.events.length} more meetings`} className="absolute grid place-items-center rounded-[6px] border border-dashed bg-background/80 text-small font-medium text-muted-foreground tabular outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50" style={{ top, height: Math.max(22, y(block.end) - top - 2), ...col(block.column, block.columns) }}>
                       +{block.events.length}
                     </button>
                   </PopoverTrigger>

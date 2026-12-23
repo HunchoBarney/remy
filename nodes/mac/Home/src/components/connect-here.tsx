@@ -32,7 +32,7 @@ export function ConnectHere({ turn, asked }: { turn: Turn; asked?: string }) {
   const signingIn = phase === "opening" || phase === "browser"
   return (
     <>
-      <Button size="sm" variant="outline" disabled={connection !== "online" || paused || signingIn} className="mt-2 h-8 gap-2 rounded-full pr-3 pl-2 active:scale-[0.97]" onClick={() => { waiting.set(here, true); client.connectApp(need.slug) }}>
+      <Button size="sm" variant="outline" disabled={connection !== "online" || paused || signingIn} className="mt-2 gap-2 rounded-full pr-3 pl-2" onClick={() => { waiting.set(here, true); client.connectApp(need.slug) }}>
         {app?.logo && <AppLogo src={app.logo} name={need.name} className="size-4" />}{signingIn ? "Finish signing in to " + need.name + " in your browser" : (app ? "Reconnect " : "Connect ") + need.name}
       </Button>
       <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />

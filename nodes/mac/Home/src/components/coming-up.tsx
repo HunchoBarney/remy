@@ -1,11 +1,12 @@
-import { type ComponentProps, useState } from "react"
-import { AnimatePresence, motion, useIsPresent } from "motion/react"
+import { useState } from "react"
+import { AnimatePresence } from "motion/react"
+import { MovingRow } from "@/components/moving-row"
 import { ChevronRight } from "lucide-react"
 import type { Suggestion, TypedCard } from "@/bridge/types"
 import { clock } from "@/lib/clock"
 import { inboxItems } from "@/lib/inbox"
 import { cn } from "@/lib/utils"
-import { spring, useRemyState } from "@/state"
+import { useRemyState } from "@/state"
 import { Section, ShowMore } from "./cards"
 import { Feedback } from "./proactive"
 import { TYPES, TypedCardView } from "./typed-card"
@@ -35,9 +36,6 @@ export function comingUp(s: Suggestion & { card: TypedCard }) {
 
 export const dated = (s: Suggestion): s is Suggestion & { card: TypedCard } => Boolean(s.card)
 
-/** A row on its way out can't be reached any more. */
-const Row = (props: ComponentProps<typeof motion.li>) => <motion.li {...props} inert={!useIsPresent()} layout="position" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={spring} />
-
 /** Trips, appointments, bills and renewals found in his mail, soonest first. A row opens to what the email says and what one yes adds; closing it only hides the card, so his choices and a write in progress stay. */
 export function ComingUp() {
   const now = clock()
@@ -60,15 +58,15 @@ export function ComingUp() {
             const { label, Icon } = TYPES[s.card.type]
             const shown = open === s.id
             return (
-              <Row key={s.id} hidden={folded} onFocus={() => setHeld(s.id)}>
-                <button data-live aria-expanded={shown} onClick={() => toggle(s.id)} className="flex w-full items-center gap-2.5 rounded-row px-3 py-1.5 text-left text-body outline-none transition-colors duration-100 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
+              <MovingRow as="li" key={s.id} hidden={folded} onFocus={() => setHeld(s.id)}>
+                <button data-live aria-expanded={shown} onClick={() => toggle(s.id)} className="flex w-full items-center gap-2.5 rounded-row px-3 py-1.5 text-left text-body outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
                   <Icon className="size-4 shrink-0 text-muted-foreground" aria-label={label} />
                   <span className="min-w-0 flex-1 truncate"><span className="font-medium">{title}</span>{detail && <span className="text-muted-foreground"> {detail}</span>}</span>
                   <span className="shrink-0 text-small text-muted-foreground tabular">{at <= now ? "Now" : dayOf(at, now, s.card.zone)}</span>
-                  <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", shown && "rotate-90")} aria-hidden />
+                  <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform", shown && "rotate-90")} aria-hidden />
                 </button>
                 {opened.has(s.id) && <div hidden={!shown} className="px-3 py-1"><TypedCardView s={s} card={s.card} feedback={<Feedback s={s} />} inline /></div>}
-              </Row>
+              </MovingRow>
             )
           })}
         </AnimatePresence>

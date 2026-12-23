@@ -22,7 +22,7 @@ export function PressRow({ onPress, detail, morph = detail && morphId(detail), l
       inert={!present}
       onClickCapture={present ? undefined : (event) => event.stopPropagation()}
       className={cn(
-        "group relative flex w-full items-start gap-3 px-3 py-2 text-left outline-none transition-colors duration-150 ease-out hover:bg-muted/70 active:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50",
+        "group relative flex w-full items-start gap-3 px-3 py-2 text-left outline-none transition-colors hover:bg-muted/70 active:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50",
         separate && "isolate [&_a]:relative [&_a]:z-[2] [&_[role=alert]]:relative [&_[role=alert]]:z-[2] [&>button:not([data-morph])]:relative [&>button:not([data-morph])]:z-[2]",
         className
       )}

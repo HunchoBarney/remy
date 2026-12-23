@@ -143,7 +143,7 @@ export function NextEvent({ next }: { next: ReturnType<typeof useNextEvent> }) {
                 {e.prep.slice(0, 2).map((r) => (
                   <li key={r.title}>
                     <RowActions>
-                      <button onClick={() => client.send({ type: "open", target: r.url ?? r.app })} className="-mx-1 flex w-[calc(100%+8px)] min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left text-small text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground">
+                      <button onClick={() => client.send({ type: "open", target: r.url ?? r.app })} className="-mx-1 flex w-[calc(100%+8px)] min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left text-small text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
                         <AppLogo src={logoOf(r.app)} name={r.app} className="size-3.5 rounded-[3px]" />
                         <span className="min-w-0 truncate">{r.title}</span>
                         {r.at ? <span className="ml-auto shrink-0 text-meta text-faint tabular">{ago(r.at, now)}</span> : null}
@@ -170,12 +170,12 @@ export function NextEvent({ next }: { next: ReturnType<typeof useNextEvent> }) {
               <RowActions className="ml-auto shrink-0">
                 {you?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:") ? (
                   <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value="" onValueChange={(v) => v && client.send({ type: "event.rsvp", event: e.id, answer: v as "yes" | "no" | "maybe" }, `rsvp-${e.id}`)} aria-label="Going?">
-                    {(["yes", "maybe", "no"] as const).map((a) => <ToggleGroupItem key={a} value={a} className="h-7 px-2.5 text-[12px] capitalize">{a}</ToggleGroupItem>)}
+                    {(["yes", "maybe", "no"] as const).map((a) => <ToggleGroupItem key={a} value={a} className="px-2.5 capitalize">{a}</ToggleGroupItem>)}
                   </ToggleGroup>
                 ) : e.link ? (
-                  <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: href(e.link!) })}><Video /> Join</Button>
+                  <Button size="xs" className="rounded-full px-3" onClick={() => client.send({ type: "open", target: href(e.link!) })}><Video /> Join</Button>
                 ) : place ? (
-                  <Button size="xs" variant="secondary" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: `https://maps.apple.com/?daddr=${encodeURIComponent(place)}` })}><Car /> Directions</Button>
+                  <Button size="xs" variant="secondary" className="rounded-full px-3" onClick={() => client.send({ type: "open", target: `https://maps.apple.com/?daddr=${encodeURIComponent(place)}` })}><Car /> Directions</Button>
                 ) : null}
               </RowActions>
             </div>

@@ -55,7 +55,7 @@ function Row({ row }: { row: CatchupRow }) {
           </div>
           <Collapsible>
             <CollapsibleTrigger className="group/m mt-1.5 flex items-center gap-1 text-small text-faint outline-none hover:text-muted-foreground focus-visible:text-foreground">
-              <ChevronRight className="size-3 transition-transform duration-200 group-data-[state=open]/m:rotate-90" />Message
+              <ChevronRight className="size-3 transition-transform group-data-[state=open]/m:rotate-90" />Message
             </CollapsibleTrigger>
             <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
               <div className="-mx-3 mt-1.5"><Conversation messages={[row.message]} /></div>

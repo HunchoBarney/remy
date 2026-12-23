@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState, type CSSProperties, type ReactNode } from "react"
+import { useEffect, useEffectEvent, useState, type ReactNode } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { ChevronLeft, ChevronRight, Minus, Pause, Play, Plus, SkipBack, SkipForward, Square, Volume1, Volume2, VolumeX } from "lucide-react"
 import { Slider } from "radix-ui"
@@ -16,12 +16,13 @@ import { acts, kindOf, useDevices, type DeviceKind, type Seen } from "@/lib/devi
 import { morphId, openDetail } from "@/lib/detail"
 import { ago, clock as timeOf } from "@/lib/format"
 import { clock } from "@/lib/clock"
+import { quick } from "@/lib/motion"
 import { cn } from "@/lib/utils"
 import { agentColors, useClient, useRemyState } from "@/state"
 import { Confirm, Group, Row } from "@/views/settings"
 
 const tvSetup = { kind: "tv", id: "setup" } as const
-const swap = { initial: { opacity: 0, scale: 0.6, filter: "blur(2px)" }, animate: { opacity: 1, scale: 1, filter: "blur(0px)" }, exit: { opacity: 0, scale: 0.6, filter: "blur(2px)" }, transition: { duration: 0.16, ease: [0.23, 1, 0.32, 1] } } as const
+const swap = { initial: { opacity: 0, scale: 0.6, filter: "blur(2px)" }, animate: { opacity: 1, scale: 1, filter: "blur(0px)" }, exit: { opacity: 0, scale: 0.6, filter: "blur(2px)" }, transition: quick } as const
 const logos: Record<string, string> = { YouTube: "youtube", Spotify: "spotify", Netflix: "netflix", "Prime Video": "amazon_prime_video" }
 const logo = (app: string) => (logos[app] ? "https://logos.composio.dev/api/" + logos[app] : undefined)
 const linkErrors: Record<DeviceLinkError, string> = {
@@ -73,7 +74,7 @@ function Cursors({ runs }: { runs: Run[] }) {
 function Item({ e, active, onSelect }: { e: Entry; active: boolean; onSelect: () => void }) {
   const { deviceStates } = useRemyState()
   return (
-    <button onClick={onSelect} aria-current={active ? "true" : undefined} className={cn("flex w-full items-center gap-3 rounded-[12px] px-2.5 py-2 text-left outline-none transition-[background-color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring/50", active ? "bg-card shadow-[0_1px_2px_rgb(0_0_0/0.06),0_0_0_1px_var(--border)]" : "hover:bg-card/60")}>
+    <button onClick={onSelect} aria-current={active ? "true" : undefined} className={cn("flex w-full items-center gap-3 rounded-[12px] px-2.5 py-2 text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/50", active ? "bg-card shadow-[0_1px_2px_rgb(0_0_0/0.06),0_0_0_1px_var(--border)]" : "hover:bg-card/60")}>
       <span className="grid w-11 shrink-0 place-items-center"><DeviceShape kind={e.kind} width={e.kind === "ios" ? 16 : e.kind === "tv" ? 42 : 36} dim={e.dim}><Screen e={e} state={deviceStates[e.id]} /></DeviceShape></span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[13.5px] font-medium">{e.name}</span>
@@ -87,7 +88,7 @@ function Item({ e, active, onSelect }: { e: Entry; active: boolean; onSelect: ()
 function PlayPause({ id, paused, title }: { id: string; paused: boolean; title: string }) {
   const send = useControl(id)
   return (
-    <Button size="icon-sm" variant="ghost" aria-label={(paused ? "Play " : "Pause ") + title} onClick={() => send(paused ? "play" : "pause")} className="relative rounded-full active:scale-[0.92]">
+    <Button size="icon-sm" variant="ghost" aria-label={(paused ? "Play " : "Pause ") + title} onClick={() => send(paused ? "play" : "pause")} className="relative rounded-full">
       <AnimatePresence initial={false} mode="popLayout">
         <motion.span key={paused ? "play" : "pause"} {...swap} className="grid place-items-center">{paused ? <Play className="fill-current" /> : <Pause className="fill-current" />}</motion.span>
       </AnimatePresence>
@@ -107,20 +108,20 @@ function Volume({ id, state, name }: { id: string; state: DeviceState; name: str
   const mute = state.can?.mute === "state" ? (muted ? "unmute" : "mute") : state.can?.mute === "toggle" ? "mute_toggle" : null
   return (
     <div className="flex items-center gap-3 px-3.5 py-2.5">
-      {mute ? <Button size="icon-xs" variant="ghost" aria-label={muted ? "Unmute " + name : "Mute " + name} aria-pressed={state.can?.mute === "state" ? muted : undefined} onClick={() => send(mute)} className="rounded-full text-muted-foreground active:scale-[0.92]"><Icon /></Button> : <Icon className="size-3.5 text-muted-foreground" aria-hidden />}
+      {mute ? <Button size="icon-xs" variant="ghost" aria-label={muted ? "Unmute " + name : "Mute " + name} aria-pressed={state.can?.mute === "state" ? muted : undefined} onClick={() => send(mute)} className="rounded-full text-muted-foreground"><Icon /></Button> : <Icon className="size-3.5 text-muted-foreground" aria-hidden />}
       {state.can?.volume === "level" ? (
         <>
           <Slider.Root value={[muted ? 0 : level]} max={max} step={1} onValueChange={([x]) => setLevel(x)} onValueCommit={([x]) => send("volume", x)} aria-label={name + " volume"} className="relative flex h-5 flex-1 touch-none items-center select-none">
             <Slider.Track className="relative h-[5px] grow overflow-hidden rounded-full bg-foreground/10"><Slider.Range className="absolute h-full rounded-full bg-foreground/70" /></Slider.Track>
-            <Slider.Thumb className="block size-4 rounded-full bg-white shadow-[0_0_0_0.5px_rgb(0_0_0/0.12),0_1px_3px_rgb(0_0_0/0.2)] outline-none transition-transform duration-150 focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-110" />
+            <Slider.Thumb className="block size-4 rounded-full bg-white shadow-[0_0_0_0.5px_rgb(0_0_0/0.12),0_1px_3px_rgb(0_0_0/0.2)] outline-none transition-transform focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-110" />
           </Slider.Root>
           <span className="w-8 text-right text-meta text-muted-foreground tabular">{muted ? "Muted" : level}</span>
         </>
       ) : (
         <div className="flex flex-1 items-center gap-1.5">
           <span className="flex-1 text-small text-muted-foreground">Volume</span>
-          <Button size="icon-xs" variant="outline" aria-label={name + " volume down"} onClick={() => send("volume_down")} className="rounded-full active:scale-[0.92]"><Minus /></Button>
-          <Button size="icon-xs" variant="outline" aria-label={name + " volume up"} onClick={() => send("volume_up")} className="rounded-full active:scale-[0.92]"><Plus /></Button>
+          <Button size="icon-xs" variant="outline" aria-label={name + " volume down"} onClick={() => send("volume_down")} className="rounded-full"><Minus /></Button>
+          <Button size="icon-xs" variant="outline" aria-label={name + " volume up"} onClick={() => send("volume_up")} className="rounded-full"><Plus /></Button>
         </div>
       )}
     </div>
@@ -146,9 +147,9 @@ function Playing({ e }: { e: Entry }) {
             <p className="line-clamp-2 text-[13.5px] font-medium">{p.title}</p>
             <p className="text-small text-muted-foreground">{p.app}{p.paused ? " · Paused" : ""}</p>
           </div>
-          {on && state.can?.skip && <Button size="icon-sm" variant="ghost" aria-label="Previous" onClick={() => send("previous")} className="rounded-full active:scale-[0.92]"><SkipBack className="fill-current" /></Button>}
+          {on && state.can?.skip && <Button size="icon-sm" variant="ghost" aria-label="Previous" onClick={() => send("previous")} className="rounded-full"><SkipBack className="fill-current" /></Button>}
           {on && state.can?.playback && <PlayPause id={e.id} paused={Boolean(p.paused)} title={p.title} />}
-          {on && state.can?.skip && <Button size="icon-sm" variant="ghost" aria-label="Next" onClick={() => send("next")} className="rounded-full active:scale-[0.92]"><SkipForward className="fill-current" /></Button>}
+          {on && state.can?.skip && <Button size="icon-sm" variant="ghost" aria-label="Next" onClick={() => send("next")} className="rounded-full"><SkipForward className="fill-current" /></Button>}
         </div>
       )}
       {on && state.can?.volume && <Volume id={e.id} state={state} name={e.name} />}
@@ -169,7 +170,7 @@ export function RunLine({ run }: { run: Run }) {
         <CuaCursor color={color} size={14} className="-mt-1 shrink-0" />
         <span className="min-w-0 shrink truncate text-[13px] font-medium" title={run.title}>{run.title}</span>
         <span className="min-w-0 flex-1 truncate text-small text-muted-foreground" title={reason ? undefined : run.step}>{!reason && run.step ? <ShimmerText>{run.step}</ShimmerText> : null}</span>
-        {!run.stuck && <Button size="xs" variant="ghost" disabled={writing[target]} onClick={() => client.stopRun(run.id)} className="shrink-0 rounded-full text-muted-foreground active:scale-[0.97]"><Square className="size-2.5 fill-current" /> Stop</Button>}
+        {!run.stuck && <Button size="xs" variant="ghost" disabled={writing[target]} onClick={() => client.stopRun(run.id)} className="shrink-0 rounded-full text-muted-foreground"><Square className="size-2.5 fill-current" /> Stop</Button>}
       </div>
       {reason && <p className="mt-1 ml-6 line-clamp-3 text-small text-coral wrap-anywhere text-pretty" title={reason}>{reason}</p>}
       {run.stuck && <StuckRunActions run={run} className="ml-6" />}
@@ -210,7 +211,7 @@ function Remove({ s, name, codes }: { s: Seen; name: string; codes?: Coder }) {
       {ask ? (
         <div className="flex gap-1.5">
           <Button size="xs" variant="ghost" disabled={removing} className="rounded-full px-2.5" onClick={() => setAsk(false)}>Cancel</Button>
-          <Button size="xs" variant="destructive" disabled={removing} className="rounded-full px-3 active:scale-[0.97]" onClick={() => void remove()}>Remove</Button>
+          <Button size="xs" variant="destructive" disabled={removing} className="rounded-full px-3" onClick={() => void remove()}>Remove</Button>
         </div>
       ) : <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={() => setAsk(true)}>Remove…</Button>}
     </Row>
@@ -226,8 +227,8 @@ function TvActions({ tv }: { tv: TvSettings }) {
     <>
       {tv.tv && <p className="mt-1 text-small text-muted-foreground">{tv.on ? "Turning control off keeps this TV paired." : "This TV is still paired."}</p>}
       <div className="mt-3 flex flex-wrap items-center gap-2" onClickCapture={(event) => { if (event.detail > 1) event.stopPropagation() }}>
-        {tv.on && <Button data-morph={morphId(tvSetup)} disabled={busy} size="sm" variant={tv.tv ? "outline" : "default"} className="rounded-full px-3.5 active:scale-[0.97]" onClick={() => openDetail(tvSetup)}>{tv.tv ? "Change…" : "Set up…"}</Button>}
-        <Button key={String(tv.on)} disabled={busy} size="sm" variant={tv.on ? "ghost" : "default"} className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.changeTv(!tv.on)}>
+        {tv.on && <Button data-morph={morphId(tvSetup)} disabled={busy} size="sm" variant={tv.tv ? "outline" : "default"} className="rounded-full px-3.5" onClick={() => openDetail(tvSetup)}>{tv.tv ? "Change…" : "Set up…"}</Button>}
+        <Button key={String(tv.on)} disabled={busy} size="sm" variant={tv.on ? "ghost" : "default"} className="rounded-full px-3" onClick={() => client.changeTv(!tv.on)}>
           {tv.on ? "Turn off TV control" : "Turn on TV control"}
         </Button>
         {tv.tv && revision && !busy && <Confirm key={revision} label="Forget TV…" title={`Forget ${tv.tv.name}?`} text="This removes the saved pairing from this Mac. If control is on, Remy may find the TV again." action="Forget TV" onConfirm={() => client.changeTv({ forget: revision })} />}
@@ -382,7 +383,7 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
           {entries.map((e) => <Item key={e.id} e={e} active={!adding && e.id === current?.id} onSelect={() => show(e.id)} />)}
         </nav>
         {canAdd && (
-          <button onClick={() => setAdding(true)} disabled={adding} aria-pressed={adding} className={cn("mt-2 flex h-10 items-center gap-2 rounded-[12px] px-3 text-small text-muted-foreground outline-none transition-colors duration-150 hover:bg-card/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-[0.99]", adding && "bg-card text-foreground shadow-[0_0_0_1px_var(--border)]")}>
+          <button onClick={() => setAdding(true)} disabled={adding} aria-pressed={adding} className={cn("mt-2 flex h-10 items-center gap-2 rounded-[12px] px-3 text-small text-muted-foreground outline-none transition-colors hover:bg-card/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-[0.99]", adding && "bg-card text-foreground shadow-[0_0_0_1px_var(--border)]")}>
             <Plus className="size-4" /> Add a device
           </button>
         )}
@@ -390,11 +391,9 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
       <div className="@container/detail min-h-0 overflow-y-auto px-5 pt-1 pb-12 @[760px]/view:px-8">
         <div className="mx-auto max-w-[620px]">
           {!seen && !current && !adding ? <div className="space-y-3 pt-3"><Skeleton className="h-[140px] w-[260px] max-w-full rounded-[12px]" /><Skeleton className="h-24 rounded-[14px]" /></div> : (
-            <AnimatePresence mode="popLayout" initial={false}>
-              <motion.div key={adding ? "add" : current?.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.1 } }} transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }} style={{ willChange: "transform" } as CSSProperties}>
-                {adding ? <AddPanel onDone={() => setAdding(false)} pc={computers?.add(show)} /> : current && <Detail e={current} settled={!computers || computers.ready} more={current.s && more?.(current.s.d)} />}
-              </motion.div>
-            </AnimatePresence>
+            <div key={adding ? "add" : current?.id}>
+              {adding ? <AddPanel onDone={() => setAdding(false)} pc={computers?.add(show)} /> : current && <Detail e={current} settled={!computers || computers.ready} more={current.s && more?.(current.s.d)} />}
+            </div>
           )}
         </div>
       </div>

@@ -56,7 +56,7 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
     <div className={cn("flex flex-col p-1", className)}>
       <div
         className={cn(
-          "relative rounded-[22px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] duration-200 ease-out",
+          "relative rounded-[22px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow]",
           "focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]"
         )}
       >
@@ -134,7 +134,7 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
             </TooltipTrigger>
             <TooltipContent>{talking ? "Stop talking" : "Talk to Remy"}</TooltipContent>
           </Tooltip>}
-          <Button size="icon-sm" aria-label="Send" disabled={!canSend} onClick={send} className="rounded-full transition-[opacity,transform] duration-150 active:scale-[0.96]">
+          <Button size="icon-sm" aria-label="Send" disabled={!canSend} onClick={send} className="rounded-full transition-[opacity,transform]">
             <ArrowUp />
           </Button>
         </div>

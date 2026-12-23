@@ -41,7 +41,7 @@ function Working({ run, named }: { run: Run; named: boolean }) {
         {run.partial && <div className="mt-px mb-1.5" inert><Prose text={run.partial} /></div>}
         <div className="flex items-start gap-2">
           <p className="min-w-0 flex-1 wrap-anywhere" aria-live="polite">{run.stuck ?? <TextShimmer as="span" duration={1.6}>{run.step ?? (run.partial ? "Writing" : "Thinking")}</TextShimmer>}</p>
-          {!run.stuck && <Button size="xs" variant="outline" disabled={writing[target]} onClick={() => void client.stopRun(run.id)} className="shrink-0 rounded-full active:scale-[0.97]"><Square className="size-2.5 fill-current" /> Stop</Button>}
+          {!run.stuck && <Button size="xs" variant="outline" disabled={writing[target]} onClick={() => void client.stopRun(run.id)} className="shrink-0 rounded-full"><Square className="size-2.5 fill-current" /> Stop</Button>}
         </div>
         {run.stuck && <StuckRunActions run={run} className="" />}
         <InlineError message={errors[target]} onRetry={() => client.stopRun(run.id)} onDismiss={() => client.clearError(target)} />

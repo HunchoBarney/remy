@@ -59,7 +59,7 @@ function Leave({ computer, device, busy }: { computer: Computer; device?: string
       {ask ? (
         <div className="flex gap-1.5">
           <Button size="xs" variant="ghost" disabled={removing} className="rounded-full px-2.5" onClick={() => setAsk(false)}>Cancel</Button>
-          <Button size="xs" variant="destructive" disabled={removing} className="rounded-full px-3 active:scale-[0.97]" onClick={remove}>{removing ? words.doing : words.yes}</Button>
+          <Button size="xs" variant="destructive" disabled={removing} className="rounded-full px-3" onClick={remove}>{removing ? words.doing : words.yes}</Button>
         </div>
       ) : <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-muted-foreground" onClick={() => setAsk(true)}>{words.open}</Button>}
     </Row>

@@ -1,6 +1,7 @@
 import { type MouseEvent, type ReactNode, useEffect, useState } from "react"
 import { tinykeys } from "tinykeys"
 import { AnimatePresence, motion } from "motion/react"
+import { MovingRow } from "@/components/moving-row"
 import { ChevronRight, CloudOff, Mail, Paperclip } from "lucide-react"
 import { toast } from "sonner"
 import { Rolling } from "@/components/number"
@@ -81,7 +82,7 @@ function Line({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
       </p>
       <span className={cn("shrink-0 text-small tabular", urgent(item) || item.kind === "waiting" ? "text-coral" : "text-faint")}>{inviteTime(item) ?? when(item)}</span>
       {(main || asksForAToDo(item) || teachable(item)) && (
-        <RowActions className="-my-1 w-0 overflow-hidden opacity-0 transition-opacity duration-150 group-hover:w-auto group-hover:opacity-100 group-focus-within:w-auto group-focus-within:opacity-100">
+        <RowActions className="-my-1 w-0 overflow-hidden opacity-0 transition-opacity group-hover:w-auto group-hover:opacity-100 group-focus-within:w-auto group-focus-within:opacity-100">
           <TeachMail item={item} needs={false} />
           {asksForAToDo(item) && <AddToDo item={item} look="icon" />}
           {main && <Button data-live={main.action !== "rsvp" || undefined} size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>}
@@ -97,10 +98,10 @@ function Bundle({ items, byApp }: { items: FeedItem[]; byApp: Map<string, Connec
   return (
     <Collapsible>
       <CollapsibleTrigger asChild>
-        <button data-live className="group/b flex w-full items-center gap-3 rounded-[10px] px-3 py-1 text-left outline-none transition-colors duration-150 hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
+        <button data-live className="group/b flex w-full items-center gap-3 rounded-[10px] px-3 py-1 text-left outline-none transition-colors hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
           <span className="flex shrink-0 gap-1">{apps.slice(0, 3).map((a) => <AppLogo key={a} src={byApp.get(a)?.logo ?? logoOf(a)} name={a} className="size-4 rounded-[4px]" />)}</span>
           <span className="min-w-0 flex-1 truncate text-body text-muted-foreground"><span className="font-medium text-foreground tabular">{items.length} {items.length === 1 ? "update" : "updates"}</span> · {apps.map((a) => byApp.get(a)?.name ?? appName(a).replace(/^./, (c) => c.toUpperCase())).join(", ")}</span>
-          <ChevronRight className="size-3.5 shrink-0 text-faint transition-transform duration-200 group-data-[state=open]/b:rotate-90" />
+          <ChevronRight className="size-3.5 shrink-0 text-faint transition-transform group-data-[state=open]/b:rotate-90" />
         </button>
       </CollapsibleTrigger>
       <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down">
@@ -195,7 +196,7 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
           </div>
         )
       ) : (
-        <button data-live onClick={editAt} aria-label={`Edit the draft to ${to}: ${draft}`} className="mt-2 w-full cursor-text rounded-lg bg-muted/60 px-2.5 py-1.5 text-left text-small text-foreground/85 outline-none transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
+        <button data-live onClick={editAt} aria-label={`Edit the draft to ${to}: ${draft}`} className="mt-2 w-full cursor-text rounded-lg bg-muted/60 px-2.5 py-1.5 text-left text-small text-foreground/85 outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
           <span className="line-clamp-2">{draft}</span>
         </button>
       )}
@@ -211,7 +212,7 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
           ) : (
             <>
               <Button data-live size="xs" variant="pill" className="rounded-full px-2.5" disabled={drafting} onClick={() => edit()}>Edit</Button>
-              <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" disabled={stale.feed !== undefined || drafting || writing[target] || !draft?.trim()} onClick={send}>{writing[target] ? "Sending…" : "Send"}</Button>
+              <Button size="xs" className="rounded-full px-3" disabled={stale.feed !== undefined || drafting || writing[target] || !draft?.trim()} onClick={send}>{writing[target] ? "Sending…" : "Send"}</Button>
             </>
           )}
         </RowActions>
@@ -311,11 +312,11 @@ export const topNeeds = (state: RemyState, limit: number, judged = false) => ran
 export function Approvals() {
   const { confirms } = useRemyState()
   return (
-    <AnimatePresence initial={false} mode="popLayout">
+    <AnimatePresence initial={false}>
       {confirms.map((c) => (
-        <motion.div layout key={c.id} className="px-3" initial={{ opacity: 0, y: 6, filter: "blur(2px)" }} animate={{ opacity: 1, y: 0, filter: "blur(0px)" }} exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.16 } }} transition={spring}>
-          <ConfirmCard confirm={c} />
-        </motion.div>
+        <MovingRow key={c.id}>
+          <div className="px-3 pb-2"><ConfirmCard confirm={c} /></div>
+        </MovingRow>
       ))}
     </AnimatePresence>
   )
@@ -395,7 +396,6 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
     window.addEventListener("remy:draft-all", open)
     return () => window.removeEventListener("remy:draft-all", open)
   })
-  const enter = { initial: { opacity: 0, height: 0 }, animate: { opacity: 1, height: "auto" }, exit: { opacity: 0, height: 0 }, transition: spring, className: "overflow-hidden" } as const
   /** Home has nothing to say here but the caller's cards, which stay in place, with what he typed in them, as rows come and go. */
   const bare = stream && empty && (loaded.feed || connection === "offline" || Boolean(errors["load-feed"]))
   if (bare && !decisions) return null
@@ -408,8 +408,8 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
           {tab === "you" && drafts.length > 1 && <Button disabled={!current} size="xs" variant="ghost" className="rounded-full text-muted-foreground" onClick={draftAll}>{drafts.slice(0, DRAFT_BATCH).every(i => i.draft || replyEdits[i.id]) ? "Review drafts" : `Draft ${Math.min(DRAFT_BATCH, drafts.length)} replies`}</Button>}
           {loaded.feed && waiting.length > 0 ? (
             <ToggleGroup data-live type="single" size="sm" spacing={0} value={tab} onValueChange={(v) => v && setTab(v as "you" | "waiting")} variant="outline" aria-label="Direction">
-              <ToggleGroupItem value="you" className="h-6 gap-1.5 px-2.5 text-[12px]">For you <span className="tabular opacity-60"><Rolling value={count} /></span></ToggleGroupItem>
-              <ToggleGroupItem value="waiting" className="h-6 gap-1.5 px-2.5 text-[12px]">Waiting on others <span className="tabular opacity-60"><Rolling value={waiting.length} /></span></ToggleGroupItem>
+              <ToggleGroupItem value="you" className="gap-1.5 px-2.5">For you <span className="tabular opacity-60"><Rolling value={count} /></span></ToggleGroupItem>
+              <ToggleGroupItem value="waiting" className="gap-1.5 px-2.5">Waiting on others <span className="tabular opacity-60"><Rolling value={waiting.length} /></span></ToggleGroupItem>
             </ToggleGroup>
           ) : !stream && (loaded.feed || decided > 0) && count > 0 && <span className="tabular"><Rolling value={count} /></span>}
           {onSeeAll && count > 0 && <span className="tabular">{count} total</span>}
@@ -426,7 +426,7 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
                 <span className="min-w-0 flex-1 [overflow-wrap:anywhere]"><span className="font-medium text-foreground">{read.label}</span> · {read.status === "unchecked" ? "Not checked" : read.status === "partial" ? "Check incomplete" : "Couldn't check"}<br />
                   {read.last ? `Last checked ${new Date(read.last).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "No successful check recorded"}
                 </span>
-                <Button size="xs" variant="ghost" className="h-6 rounded-full px-2.5" disabled={paused || connection !== "online"} onClick={() => read.channel === "calendar" ? client.refreshCalendar(true) : client.refreshFeed(false, true)}>Retry</Button>
+                <Button size="xs" variant="ghost" className="rounded-full px-2.5" disabled={paused || connection !== "online"} onClick={() => read.channel === "calendar" ? client.refreshCalendar(true) : client.refreshFeed(false, true)}>Retry</Button>
               </div>
             ))}
           </div>
@@ -461,9 +461,9 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
             )}
             <AnimatePresence initial={false}>
               {rows.map((item) => (
-                <motion.div layout key={item.id} data-item={item.id} {...enter}>
+                <MovingRow key={item.id} data-item={item.id}>
                   {cards ? <Line item={item} app={byApp.get(item.app)} /> : <FeedRow item={item} app={byApp.get(item.app)} />}
-                </motion.div>
+                </MovingRow>
               ))}
             </AnimatePresence>
             {bundle.length > 0 && <Bundle items={bundle} byApp={byApp} />}
@@ -497,7 +497,7 @@ function ConnectButton({ slug, name }: { slug: string; name: string }) {
   const client = useClient()
   const { connectingApps, connection } = useRemyState()
   return (
-    <Button size="sm" variant="outline" disabled={connection !== "online" || ["browser", "opening"].includes(connectingApps[slug]?.phase ?? "")} className="h-8 gap-2 rounded-full pr-3 pl-1.5 active:scale-[0.97]" onClick={() => client.connectApp(slug)}>
+    <Button size="sm" variant="outline" disabled={connection !== "online" || ["browser", "opening"].includes(connectingApps[slug]?.phase ?? "")} className="gap-2 rounded-full pr-3 pl-1.5" onClick={() => client.connectApp(slug)}>
       <AppLogo src={`https://logos.composio.dev/api/${slug}`} name={name} className="size-5 rounded-full" />
       {name}
     </Button>
@@ -518,7 +518,7 @@ export function ConnectApps({ compact, onBrowse, email }: { compact?: boolean; o
           <p className="text-small text-pretty text-muted-foreground">Remy reads the last two weeks, read-only, to find what needs you. It never sends, deletes or changes anything without your OK.</p>
           <div className="mt-2.5 flex flex-wrap gap-1.5">
             <ConnectButton slug="gmail" name={names.gmail} />
-            <Button size="sm" variant="outline" disabled aria-label="Outlook, coming soon" className="h-8 gap-2 rounded-full pr-3 pl-1.5">
+            <Button size="sm" variant="outline" disabled aria-label="Outlook, coming soon" className="gap-2 rounded-full pr-3 pl-1.5">
               <AppLogo src="https://logos.composio.dev/api/outlook" name="Outlook" className="size-5 rounded-full grayscale" />
               Outlook <span className="text-faint">Coming soon</span>
             </Button>
@@ -534,7 +534,7 @@ export function ConnectApps({ compact, onBrowse, email }: { compact?: boolean; o
       <p className="text-[13.5px] font-medium">{compact ? "Connect more apps" : "Connect your apps"}</p>
       <div className="mt-3 flex flex-wrap gap-1.5">
         {left.map((slug) => <ConnectButton key={slug} slug={slug} name={names[slug]} />)}
-        {onBrowse && <Button size="sm" variant="ghost" className="h-8 rounded-full text-muted-foreground" onClick={onBrowse}>Browse all apps</Button>}
+        {onBrowse && <Button size="sm" variant="ghost" className="rounded-full text-muted-foreground" onClick={onBrowse}>Browse all apps</Button>}
       </div>
       {failures}
     </div>

@@ -9,6 +9,7 @@ import { Fresh } from "@/components/stale"
 import { InlineError } from "@/components/inline-error"
 import { inboxItems } from "@/lib/inbox"
 import { useMailFallback } from "@/lib/mail-fallback"
+import { onResize } from "@/lib/on-resize"
 import { useRemyState } from "@/state"
 import { Chat } from "@/views/chat"
 import { TextShimmer } from "@/components/ui/text-shimmer"
@@ -24,7 +25,7 @@ import { Issues, matching } from "./code/issues"
 import { agentOf, Dot, Face, Since, useMinute } from "./bits"
 import { useNeeds } from "./calls"
 import { DidView, Done } from "./did"
-import { RequestCard } from "./request"
+import { useRequestCards } from "./request"
 import { addDevice, issuePlace, threadPlace, useAreaPlace, type Place, type Route } from "./route"
 import { Older, Side, SideGroup, SideItem, ThreadTree } from "./side"
 import { ThreadView } from "./thread"
@@ -87,6 +88,7 @@ function NewChat({ route }: { route: Route }) {
 function NeedsPage({ route }: { route: Route }) {
   const work = useWork()
   const { requests, calls, waiting } = useNeeds()
+  const cards = useRequestCards(requests, route)
   const { paused } = useRemyState()
   const { source } = useStore()
   const reading = Boolean(work.loading && !work.offline && !paused)
@@ -99,7 +101,7 @@ function NeedsPage({ route }: { route: Route }) {
   }, [reading, late])
   return (
     <div className="@container/view h-full overflow-y-auto">
-      <Inbox onChat={() => route.go(placeFor("chat"))} judged decided={requests.length + waiting} decisions={calls || requests.length || reading ? <>{calls && <PhoneCards />}{(requests.length > 0 || reading) && <div className="space-y-2.5 px-3 pb-1">{reading && (late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="h-[62px] rounded-row" />)}{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div>}</> : undefined} />
+      <Inbox onChat={() => route.go(placeFor("chat"))} judged decided={requests.length + waiting} decisions={calls || cards || reading ? <>{calls && <PhoneCards />}{(cards || reading) && <div className="px-3">{reading && (late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="mb-2 h-[62px] rounded-row" />)}{cards}</div>}</> : undefined} />
     </div>
   )
 }
@@ -114,11 +116,7 @@ function useWide() {
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
-    const measure = () => setWide(el.clientWidth >= 1080)
-    measure()
-    const resized = new ResizeObserver(measure)
-    resized.observe(el)
-    return () => resized.disconnect()
+    return onResize(el, () => setWide(el.clientWidth >= 1080))
   }, [])
   return { ref, wide }
 }
@@ -164,12 +162,13 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const { ref, wide } = useWide()
   const coming = useMovable(<Fresh parts={["suggestions"]}><ComingUp /></Fresh>)
   const { requests, waiting } = useNeeds()
+  const cards = useRequestCards(requests, route)
   const running = work.threads.filter((t) => t.state === "running")
   return (
     <div ref={ref} data-wide={wide || undefined} className="home-wide"><div>
       <div className="@container/view min-w-0"><Home todos={todos} coming={wide ? null : coming.place} done={wide ? null : <Done route={route} narrow />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
         decided={requests.length + waiting}
-        decisions={requests.length ? <div className="space-y-2 pb-1">{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
+        decisions={cards}
         working={running.length ? running.map((t) => (
           <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
             <Face agent={agentOf(work, t.agent)} size={26} className="face-work" />

@@ -41,7 +41,7 @@ export function DidRow({ did, tight }: { did: Did; tight?: boolean }) {
   const more = Boolean(did.why || openItem)
   const undo = async () => { if (await client.undoDid(did)) toast("Undone", { description: did.text }) }
   return (
-    <div className="group rounded-lg transition-colors duration-150 hover:bg-muted/60">
+    <div className="group rounded-lg transition-colors hover:bg-muted/60">
       <div className="flex min-h-11 items-center gap-3 px-2 py-1.5">
         <DidIcon did={did} />
         <button type="button" disabled={!more} aria-expanded={more ? open : undefined} onClick={() => setOpen(!open)} className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
@@ -56,7 +56,7 @@ export function DidRow({ did, tight }: { did: Did; tight?: boolean }) {
           {did.undone ? (
             <span className="text-[11.5px] text-muted-foreground">Undone</span>
           ) : did.undo ? (
-            <Button size="xs" variant="ghost" disabled={writing[target]} onClick={undo} className="rounded-full text-muted-foreground active:scale-[0.97]"><Undo2 /> Undo</Button>
+            <Button size="xs" variant="ghost" disabled={writing[target]} onClick={undo} className="rounded-full text-muted-foreground"><Undo2 /> Undo</Button>
           ) : null}
         </span>
       </div>

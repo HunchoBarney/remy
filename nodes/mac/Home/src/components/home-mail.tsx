@@ -1,12 +1,13 @@
 import { useState } from "react"
-import { AnimatePresence, motion } from "motion/react"
+import { AnimatePresence } from "motion/react"
+import { MovingRow } from "@/components/moving-row"
 import type { MailRow } from "@/bridge/types"
 import { Skeleton } from "@/components/ui/skeleton"
 import { clock } from "@/lib/clock"
 import { useMailFallback } from "@/lib/mail-fallback"
 import { clock as timeOf, dayLabel } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { spring, useRemyState } from "@/state"
+import { useRemyState } from "@/state"
 import { Empty, Section, ShowMore } from "./cards"
 import { topNeeds } from "./needs-you"
 import { PersonAvatar } from "./person"
@@ -38,7 +39,7 @@ function Row({ row }: { row: MailRow }) {
       </span>
       {tag && <span className="shrink-0 text-small text-muted-foreground">{tag}</span>}
       {!row.answered && !row.needed && (
-        <RowActions className="-my-1 w-0 overflow-hidden opacity-0 transition-opacity duration-150 group-hover:w-auto group-hover:opacity-100 group-focus-within:w-auto group-focus-within:opacity-100"><TeachMail item={row} needs /></RowActions>
+        <RowActions className="-my-1 w-0 overflow-hidden opacity-0 transition-opacity group-hover:w-auto group-hover:opacity-100 group-focus-within:w-auto group-focus-within:opacity-100"><TeachMail item={row} needs /></RowActions>
       )}
       <span className="min-w-[52px] shrink-0 text-right text-small whitespace-nowrap text-muted-foreground tabular">{when(row.at)}</span>
     </PressRow>
@@ -75,7 +76,7 @@ export function HomeMail({ needs, judged }: { needs: number; judged?: boolean })
           <ul>
             <AnimatePresence initial={false}>
               {(open ? all : first).map((row) => (
-                <motion.li key={row.id} layout="position" data-item={row.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={spring}><Row row={row} /></motion.li>
+                <MovingRow as="li" key={row.id} data-item={row.id}><Row row={row} /></MovingRow>
               ))}
             </AnimatePresence>
           </ul>

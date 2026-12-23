@@ -40,6 +40,12 @@ async function open() {
   const press = async (key: string) => { await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: true, bubbles: true })) }) }
   return { el, source, route, errors, pass, button, press }
 }
+/** An answered card can't be reached any more from that moment, and is gone once its row has closed. */
+async function leaves(card: () => Element | null, pass: (ms: number) => Promise<void>) {
+  expect(card()?.closest("[inert]")).toBeTruthy()
+  await pass(600)
+  expect(card()).toBeNull()
+}
 async function type(box: HTMLTextAreaElement, text: string) {
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text)
@@ -291,8 +297,7 @@ it("shows who an email goes to and what it answers, and sends the words on the c
   expect(run).not.toHaveBeenCalled()
   await act(async () => send.click())
   await act(async () => send.click())
-  expect(card()).toBeNull()
-  await pass(300)
+  await leaves(card, pass)
   expect(run.mock.calls).toEqual([[{ type: "request.answer", request: "r-mike", yes: true, text: "Yes, January 5.\n" }]])
 })
 
@@ -309,15 +314,14 @@ it("keeps the words he changed when the email was answered elsewhere, with no wa
   expect(count()).toBe(before - 1)
   expect(() => button("Send", card()!)).toThrow()
   await act(async () => button("Dismiss", card()!).click())
-  expect(card()).toBeNull()
+  await leaves(card, pass)
 })
 
 it("answers a request from Home and stops everything with one key", async () => {
   const { el, source, pass, button, press } = await open()
-  const card = el.querySelector('main article[aria-label="Send to Mike Alvarez"]')!
-  await act(async () => button("Send", card).click())
-  expect(el.querySelector('main article[aria-label="Send to Mike Alvarez"]')).toBeNull()
-  await pass(300)
+  const card = () => el.querySelector('main article[aria-label="Send to Mike Alvarez"]')
+  await act(async () => button("Send", card()!).click())
+  await leaves(card, pass)
   expect(source.read().requests.some((r) => r.id === "r-mike")).toBe(false)
   await press(".")
   await pass(300)

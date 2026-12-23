@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
+import { appear } from "@/lib/motion"
 import { WifiOff } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog"
@@ -11,7 +12,7 @@ import { clock, dayLabel } from "@/lib/format"
 import { clock as currentTime } from "@/lib/clock"
 import { useClient, useRemyState } from "@/state"
 
-export const reveal = { initial: { height: 0, opacity: 0 }, animate: { height: "auto", opacity: 1 }, exit: { height: 0, opacity: 0 }, transition: { duration: 0.22, ease: [0.23, 1, 0.32, 1] }, className: "overflow-hidden" } as const
+export const reveal = { initial: { height: 0, opacity: 0 }, animate: { height: "auto", opacity: 1 }, exit: { height: 0, opacity: 0 }, transition: appear, className: "overflow-hidden" } as const
 
 interface Connection { app: ConnectedApp; account?: string; stopped_at?: number; status: ConnectedApp["status"]; key?: string; id: string; number?: number; ambiguous?: boolean; removal?: "unconfirmed" }
 export type Stopped = Connection

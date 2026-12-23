@@ -36,7 +36,7 @@ export function DidRow({ did, route }: { did: Did; route: Route }) {
   const more = Boolean(did.why || links.length)
   const wrong = did.undone || !did.state || did.state === "done" ? undefined : did.state === "failed" ? "Failed" : "Not confirmed"
   return (
-    <div className="group @container/did rounded-row transition-colors duration-100 hover:bg-muted/60">
+    <div className="group @container/did rounded-row transition-colors hover:bg-muted/60">
       <div className="flex items-start gap-2.5 px-2 py-1.5">
         <Face agent={agentOf(work, did.agent)} size={22} className="mt-0.5" />
         <button disabled={!more} aria-expanded={more ? open : undefined} onClick={() => setOpen(!open)} className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
