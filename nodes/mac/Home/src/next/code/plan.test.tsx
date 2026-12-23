@@ -95,6 +95,54 @@ it("keeps words that couldn't be saved in their field, and starts nothing withou
   expect(button("Start 3 tasks")).toBeDefined()
 })
 
+it("never saves his words over someone else's in the same field without his say", async () => {
+  const { el, all, type, leave, now, press, sent, button } = await open({ plans: [plan()] })
+  const title = () => all<HTMLInputElement>("input", "Task")[0]
+  const theirs = [piece("a", { title: "Theirs" }), piece("b"), piece("c", { after: ["a", "b"] })]
+  await type(title(), "Mine")
+  await now({ plans: [plan({ pieces: theirs })] })
+  expect(title().value).toBe("Mine")
+  expect(el.textContent).toContain("Changed meanwhile: Theirs")
+  await leave(title())
+  expect(sent()).toEqual([])
+  expect(button("Start 3 tasks")).toBeUndefined()
+  await press("Save changes")
+  expect(sent()).toEqual([{ type: "plan.update", plan: "pln", pieces: theirs.map((p) => (p.id === "a" ? { ...p, title: "Mine" } : p)), was: theirs }])
+})
+
+it("takes what someone else wrote when he says so", async () => {
+  const { all, type, now, press, sent, button } = await open({ plans: [plan()] })
+  await type(all<HTMLInputElement>("input", "Task")[0], "Mine")
+  await now({ plans: [plan({ pieces: [piece("a", { title: "Theirs" }), piece("b"), piece("c", { after: ["a", "b"] })] })] })
+  await press("Use this")
+  expect(all<HTMLInputElement>("input", "Task")[0].value).toBe("Theirs")
+  expect(sent()).toEqual([])
+  expect(button("Start 3 tasks")).toBeDefined()
+})
+
+it("doesn't start while words in a field aren't saved, even if the field was switched off under him", async () => {
+  const { all, type, now, button } = await open({ plans: [plan()] })
+  await type(all<HTMLInputElement>("input", "Task")[0], "Mine")
+  await now({ offline: true })
+  await now({ offline: false })
+  expect(button("Start 3 tasks")).toBeUndefined()
+  expect(button("Save changes")).toBeDefined()
+})
+
+it("shows what each agent will be told before he starts it", async () => {
+  const { el } = await open({ plans: [plan()] })
+  for (const { text } of plan().pieces) expect(el.textContent).toContain(text)
+})
+
+it("counts tasks of different steps that can be going at once", async () => {
+  const on = (id: string, after: string[] = []) => piece(id, { runner: "pc", after })
+  const coders = [{ ...pc, folders: { [source.read().projects[0].id]: "f1" } } as Work["coders"][number]]
+  const { el, now } = await open({ plans: [plan({ pieces: [on("x"), on("a"), on("b", ["a"]), on("c", ["a"])] })], coders, parallel: { pc: 2 } })
+  expect(el.textContent).toContain("Studio PC does 2 at a time, so some may wait their turn")
+  await now({ plans: [plan({ pieces: [on("a"), on("b", ["a"]), on("c", ["a"])] })] })
+  expect(el.textContent).not.toContain("at a time")
+})
+
 it("takes a piece out of what waits for it", async () => {
   const { press, sent } = await open({ plans: [plan()] })
   await press("Remove Task a")
@@ -107,7 +155,7 @@ it("says when a computer can't take it all at once, counting only what holds a p
   const { el, now } = await open({ plans: [plan({ pieces })], coders: [{ ...pc, folders } as Work["coders"][number]], parallel: { pc: 2 }, threads: [task("x", { runner_id: "pc", state: "needs_you" })] })
   expect(el.textContent).not.toContain("at a time")
   await now({ threads: [task("x", { runner_id: "pc" })] })
-  expect(el.textContent).toContain("Studio PC does 2 at a time and has 1 going, so some wait their turn")
+  expect(el.textContent).toContain("Studio PC does 2 at a time and has 1 going, so some may wait their turn")
   await now({ coders: [{ ...pc, folders, online: false } as Work["coders"][number]] })
   expect(el.textContent).toContain("Studio PC is offline, so its tasks wait")
 })

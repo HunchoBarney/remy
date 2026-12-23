@@ -24,8 +24,8 @@ export class Plans {
     return this.ask(plan, `${DRAFT}\n${goal}`);
   }
 
-  draft(name: string, text?: string): Plan {
-    const plan = this.open(name);
+  draft(name: string, text?: string, expect?: number): Plan {
+    const plan = this.open(name, expect);
     if (plan.state === "drafting") throw new CoreError("refused", "Remy is still writing this plan.");
     return this.ask(plan, text ?? `${DRAFT}\n${plan.goal}`);
   }
@@ -50,6 +50,8 @@ export class Plans {
     const plan = this.open(name, expect);
     if (plan.state === "drafting") throw new CoreError("refused", "Remy is still writing this plan.");
     this.check(pieces);
+    // What still runs there could write over this.
+    this.quiet(plan);
     return this.store.set("plan", plan, { state: "ready", reason: undefined, pieces });
   }
 
@@ -69,7 +71,7 @@ export class Plans {
     const piece = plan.pieces.find((piece) => piece.id === id);
     if (!piece) throw new CoreError("not_found", "That piece is gone.");
     if (piece.state !== "blocked") return plan;
-    const why = this.unable(piece);
+    const why = this.held(plan, piece);
     if (why) throw new CoreError("refused", why);
     const later = new Set([id]);
     for (let size = 0; size < later.size;) {
@@ -82,9 +84,15 @@ export class Plans {
 
   remove(name: string): void {
     const plan = this.store.need("plan", name);
-    if (plan.state === "drafting" && plan.thread) this.work.stopRuns(this.work.activeRuns(plan.thread).map(({ id }) => id));
     if (plan.pieces.some(({ state }) => state === "going")) throw new CoreError("refused", "Stop its work before removing this plan.");
+    // Without its plan, what still runs there would be ordinary work.
+    this.quiet(plan);
     this.drop(this.store.need("plan", name));
+  }
+
+  /** Stops whatever still writes `plan`. */
+  private quiet({ thread }: Plan): void {
+    if (thread) this.work.stopRuns(this.work.activeRuns(thread).map(({ id }) => id));
   }
 
   drop(plan: Plan): void {
@@ -116,7 +124,7 @@ export class Plans {
     if (!name) {
       const plan = this.writtenIn(run.thread);
       if (plan?.state !== "drafting") return;
-      return void store.set("plan", plan, plan.pieces.length ? { state: "ready", reason: state === "failed" ? reason : undefined }
+      return void store.set("plan", plan, plan.pieces.length ? { state: "ready", reason: state === "failed" ? reason : state === "done" ? "Remy didn't change the plan." : undefined }
         : { state: "failed", reason: state === "stopped" ? "You stopped this before the plan was written." : state === "failed" && reason ? reason : "Remy didn't come up with a plan." });
     }
     const plan = store.get("plan", name);
@@ -137,7 +145,7 @@ export class Plans {
         const lost = before.find(({ state }) => state === "failed" || state === "stopped" || state === "blocked");
         if (!lost && !before.every(({ state }) => state === "done")) return piece;
         moved = true;
-        const why = lost ? `“${lost.title}” ${lost.state === "failed" ? "failed" : lost.state === "stopped" ? "was stopped" : "is blocked"}.` : this.unable(piece);
+        const why = lost ? `“${lost.title}” ${lost.state === "failed" ? "failed" : lost.state === "stopped" ? "was stopped" : "is blocked"}.` : this.held(plan, piece);
         return why ? { ...piece, state: "blocked" as const, reason: why } : this.begin({ ...plan, pieces }, piece);
       });
     }
@@ -157,6 +165,11 @@ export class Plans {
     const plan = this.work.current("plan", name, expect);
     if (plan.state === "started" || plan.state === "done") throw new CoreError("refused", "This plan already started.");
     return plan;
+  }
+
+  /** Why `piece` of a started plan can't start now. */
+  private held({ project }: Plan, piece: PlanDraftPiece): string | undefined {
+    return this.store.need("project", project).archived ? "This project is archived." : this.unable(piece);
   }
 
   /** Why `piece` can't start as it is. */

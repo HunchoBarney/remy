@@ -43,7 +43,7 @@ test("one goal becomes a plan he changes on one screen and sees on another, and 
   await goal.fill("Launch the new page")
   await goal.press("Enter")
   await button(other, "Start 4 tasks").waitFor()
-  await main(other).getByText("MacBook Pro does 2 at a time, so some wait their turn").waitFor()
+  await main(other).getByText("MacBook Pro does 2 at a time, so some may wait their turn").waitFor()
 
   const title = main(me).getByRole("listitem", { name: "Draw the icon" }).getByRole("textbox", { name: "Task" })
   await title.fill("Draw two icons")

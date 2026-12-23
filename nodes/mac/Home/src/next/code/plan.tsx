@@ -7,7 +7,7 @@ import { homeCache } from "@/lib/home-cache"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import { coderFor, codes, takes } from "@/work/from-core"
-import { BRAIN, draftOf, live, MAX_PIECES, stepsOf, type Command, type Plan, type PlanDraftPiece, type PlanPiece, type Thread, type Work } from "@/work/model"
+import { BRAIN, draftOf, live, MAX_PIECES, samePieces, stepsOf, type Command, type Plan, type PlanDraftPiece, type PlanPiece, type Thread, type Work } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
 import { agentChoices, Pick, Since, stateWords, useLine } from "../bits"
 import type { Route } from "../route"
@@ -104,15 +104,30 @@ export function PlanGoal({ goal, project }: { goal: ReturnType<typeof useGoal>; 
   )
 }
 
+/** The most of these that can be going at once, which is the most of them that never wait for each other. */
+function widest(pieces: PlanDraftPiece[], all: PlanDraftPiece[]): number {
+  const [first, ...rest] = pieces
+  if (!first) return 0
+  const after = waitsFor(first, all)
+  const beside = rest.filter((p) => !after.has(p.id) && !waitsFor(p, all).has(first.id))
+  return beside.length === rest.length ? 1 + widest(rest, all) : Math.max(1 + widest(beside, all), widest(rest, all))
+}
+/** Every piece this one waits for, through others too. */
+function waitsFor(piece: PlanDraftPiece, all: PlanDraftPiece[]) {
+  const before = new Set(piece.after)
+  for (const id of before) all.find((p) => p.id === id)?.after.forEach((other) => before.add(other))
+  return before
+}
+
 /** What of these waits for a computer, and why. */
 export function outlook(work: Work, pieces: PlanDraftPiece[]): string[] {
   const lines: string[] = []
   for (const coder of work.coders) {
-    const widest = Math.max(...stepsOf(pieces).map((step) => step.filter((p) => p.runner === coder.id).length))
-    if (!widest) continue
+    const together = widest(pieces.filter((p) => p.runner === coder.id), pieces)
+    if (!together) continue
     const most = work.parallel?.[coder.id], busy = work.threads.filter((t) => t.runner_id === coder.id && t.state === "running").length
     if (!coder.online) lines.push(`${coder.name} is offline, so its tasks wait`)
-    else if (most && widest + busy > most) lines.push(`${coder.name} does ${most} at a time${busy ? ` and has ${busy} going` : ""}, so some wait their turn`)
+    else if (most && together + busy > most) lines.push(`${coder.name} does ${most} at a time${busy ? ` and has ${busy} going` : ""}, so some may wait their turn`)
   }
   return lines
 }
@@ -130,9 +145,8 @@ export function PlanDraft({ plan, open: first, name, onStarted }: { plan: Plan; 
   const run = useRun()
   const [open, setOpen] = useState(first)
   const [starting, setStarting] = useState(false)
-  /** Words in a field that aren't saved, by piece and field. */
-  const [typed, setTyped] = useState<Record<string, string>>({})
-  const [unsaved, setUnsaved] = useState(false)
+  /** Words in a field that aren't saved, by piece and field, and what was there when he began. */
+  const [typed, setTyped] = useState<Record<string, { text: string; was: string }>>({})
   const [different, write, send] = useLine(plan.id)
   const [more, writeMore, sendMore] = useLine("more:" + plan.id)
   const drafting = plan.state === "drafting"
@@ -140,22 +154,38 @@ export function PlanDraft({ plan, open: first, name, onStarted }: { plan: Plan; 
   const still = drafting || starting || Boolean(work.offline)
   const save = (next: PlanDraftPiece[]) => run({ type: "plan.update", plan: plan.id, pieces: next, was: pieces })
   const change = (id: string, patch: Partial<PlanDraftPiece>) => save(pieces.map((p) => (p.id === id ? { ...p, ...patch } : p)))
-  /** Saves every field's words together, and keeps them in their fields if that fails. */
-  const settle = async () => {
-    const words = Object.entries(typed)
-    const next = pieces.map((p) => ({ ...p, title: typed[p.id + ".title"]?.trim() || p.title, text: typed[p.id + ".text"]?.trim() || p.text }))
-    const changed = next.some((p, i) => p.title !== pieces[i].title || p.text !== pieces[i].text)
-    const saved = !changed || await save(next)
-    setUnsaved(!saved)
-    if (saved) setTyped((now) => Object.fromEntries(Object.entries(now).filter(([key, value]) => !words.some(([was, text]) => was === key && text === value))))
+  const [saving, setSaving] = useState(false)
+  /** What someone else made of a field while his words were in it, which only he can choose between. */
+  const theirs = (piece: PlanDraftPiece, key: "title" | "text") => {
+    const mine = typed[`${piece.id}.${key}`]
+    return mine && !saving && mine.was !== piece[key] && mine.text.trim() !== piece[key] ? piece[key] : undefined
   }
-  const field = (piece: PlanDraftPiece, key: "title" | "text") => ({
-    value: typed[`${piece.id}.${key}`] ?? piece[key], disabled: still,
-    onChange: (e: { target: { value: string } }) => setTyped((now) => ({ ...now, [`${piece.id}.${key}`]: e.target.value })),
-    onBlur: () => void settle(),
-  })
+  const worded = pieces.map((p) => ({ ...p, title: typed[p.id + ".title"]?.text.trim() || p.title, text: typed[p.id + ".text"]?.text.trim() || p.text }))
+  const unsaved = !samePieces(worded, pieces)
+  const torn = pieces.some((p) => theirs(p, "title") !== undefined || theirs(p, "text") !== undefined)
+  /** Saves every field's words together, and keeps them in their fields if that fails. */
+  const settle = async (mine = false) => {
+    if (saving || (torn && !mine)) return
+    if (!unsaved) return setTyped({})
+    setSaving(true)
+    const saved = await save(worded)
+    setSaving(false)
+    // What he typed meanwhile began from what was just saved.
+    if (saved) setTyped((now) => Object.fromEntries(Object.entries(now).flatMap(([key, value]) => {
+      const p = worded.find((p) => key.startsWith(p.id + "."))
+      return !p || value.text === typed[key]?.text ? [] : [[key, { ...value, was: key.endsWith(".title") ? p.title : p.text }]]
+    })))
+  }
+  const field = (piece: PlanDraftPiece, key: "title" | "text") => {
+    const name = `${piece.id}.${key}`
+    const set = (text?: string) => setTyped(({ [name]: before, ...rest }) => (text === undefined ? rest : { ...rest, [name]: { text, was: before?.was ?? piece[key] } }))
+    return {
+      value: typed[name]?.text ?? piece[key], disabled: still, theirs: theirs(piece, key), take: () => set(),
+      onChange: (e: { target: { value: string } }) => set(e.target.value), onBlur: () => void settle(),
+    }
+  }
   const remove = <Sure ask="Remove this plan?" yes="Remove" label="Remove plan" icon={<X />} disabled={work.offline} onYes={() => run({ type: "plan.delete", plan: plan.id })} />
-  const again = (text?: string) => run({ type: "plan.draft", plan: plan.id, text })
+  const again = (text?: string) => run({ type: "plan.draft", plan: plan.id, text, was: pieces })
   const add = (words: string) => {
     const at = work.projects.find((p) => p.id === plan.project), remy = work.agents.find((a) => a.id === "remy")
     const id = "h" + crypto.randomUUID().slice(0, 8)
@@ -195,8 +225,8 @@ export function PlanDraft({ plan, open: first, name, onStarted }: { plan: Plan; 
         <Line icon={<RotateCw />} label="Ask Remy to change the plan" value={different} write={write} disabled={still} send={() => void send(again)} />
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t py-2 pr-2 pl-4">
           <div className="min-w-40 flex-1 text-small text-muted-foreground">{outlook(work, pieces).map((line) => <p key={line}>{line}</p>)}</div>
-          {unsaved ? <Button size="sm" className="rounded-full" disabled={still} onClick={() => void settle()}>Save changes</Button>
-            : <Button size="sm" className="rounded-full" disabled={still || wrong} onClick={() => void start()}><ArrowUp />{starting ? "Starting…" : "Start " + count(pieces.length)}</Button>}
+          {unsaved ? <Button key="save" size="sm" className="rounded-full" disabled={still || saving} onClick={() => void settle(true)}>Save changes</Button>
+            : <Button key="start" size="sm" className="rounded-full" disabled={still || wrong} onClick={() => void start()}><ArrowUp />{starting ? "Starting…" : "Start " + count(pieces.length)}</Button>}
         </div>
       </>}
     </Card>
@@ -213,7 +243,7 @@ function Line({ icon, label, value, write, send, disabled }: { icon: ReactNode; 
   )
 }
 
-type Field = { value: string; disabled: boolean; onChange: (e: { target: { value: string } }) => void; onBlur: () => void }
+type Field = { value: string; disabled: boolean; theirs?: string; take: () => void; onChange: (e: { target: { value: string } }) => void; onBlur: () => void }
 function Piece({ piece, all, project, still, title, text, change, remove }: { piece: PlanDraftPiece; all: PlanDraftPiece[]; project: string; still: boolean; title: Field; text: Field; change: (patch: Partial<PlanDraftPiece>) => void; remove?: () => void }) {
   const work = useWork()
   const [open, setOpen] = useState(false)
@@ -221,15 +251,14 @@ function Piece({ piece, all, project, still, title, text, change, remove }: { pi
   const coder = work.coders.find((c) => c.id === piece.runner)
   const wrong = misplaced(work, piece, project)
   // One that waits for this one, through others too, can't also go before it.
-  const later = new Set([piece.id])
-  for (let size = 0; size < later.size;) { size = later.size; for (const p of all) if (p.after.some((id) => later.has(id))) later.add(p.id) }
-  const others = all.filter((p) => !later.has(p.id))
+  const others = all.filter((p) => p !== piece && !waitsFor(p, all).has(piece.id))
   const before = all.filter((p) => piece.after.includes(p.id))
+  const { theirs: newTitle, take: takeTitle, ...titled } = title, { theirs: newText, take: takeText, ...worded } = text
   const pill = "max-w-56 rounded-full font-normal text-muted-foreground"
   return (
     <li aria-label={piece.title} className="px-4 py-2">
       <div className="flex items-center gap-1">
-        <input aria-label="Task" maxLength={120} {...title} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur() }} className="-mx-1 h-7 min-w-0 flex-1 truncate rounded px-1 text-body font-medium outline-none hover:bg-muted/60 focus-visible:bg-muted/60" />
+        <input aria-label="Task" maxLength={120} {...titled} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur() }} className="-mx-1 h-7 min-w-0 flex-1 truncate rounded px-1 text-body font-medium outline-none hover:bg-muted/60 focus-visible:bg-muted/60" />
         <Button size="icon-xs" variant="ghost" className="text-muted-foreground" aria-expanded={open} aria-label={"Instructions: " + piece.title} title="Instructions" onClick={() => setOpen(!open)}><ChevronDown className={cn("transition-transform", open && "rotate-180")} /></Button>
         {remove && <Button size="icon-xs" variant="ghost" className="text-muted-foreground" aria-label={"Remove " + piece.title} disabled={still} onClick={remove}><X /></Button>}
       </div>
@@ -249,7 +278,11 @@ function Piece({ piece, all, project, still, title, text, change, remove }: { pi
           </DropdownMenuContent>
         </DropdownMenu>}
       </div>
-      {open && <Textarea aria-label={"What " + nameOf(work, piece) + " is asked"} maxLength={4000} {...text} className="mt-1 max-h-60 text-body md:text-body" />}
+      {([[newTitle, takeTitle], [newText, takeText]] as const).map(([changed, take], n) => changed !== undefined && (
+        <div key={n} className={cn("flex items-start gap-2 text-small", warn)}><p className="min-w-0 flex-1 whitespace-pre-wrap">Changed meanwhile: {changed}</p><Button size="xs" variant="pill" disabled={still} onClick={take}>Use this</Button></div>
+      ))}
+      {!open && <button onClick={() => setOpen(true)} aria-label={"Read the instructions: " + piece.title} className="line-clamp-2 w-full rounded text-left text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">{text.value}</button>}
+      {open && <Textarea aria-label={"What " + nameOf(work, piece) + " is asked"} maxLength={4000} {...worded} className="mt-1 max-h-60 text-body md:text-body" />}
     </li>
   )
 }

@@ -117,7 +117,7 @@ const command = z.union([
   z.strictObject({ op: z.literal("thread.import"), threads: z.array(importedThread).min(1).max(100).refine((threads) => threads.reduce((sum, { messages }) => sum + messages.length, 0) <= 1000) }),
   z.strictObject({ op: z.literal("run.tell"), project: id, runs: z.array(id).min(1).max(MAX_TOLD), text: words }),
   z.strictObject({ op: z.literal("plan.create"), project: id, goal: z.string().trim().min(1).max(MAX_GOAL) }),
-  z.strictObject({ op: z.literal("plan.draft"), plan: id, text: words.optional() }),
+  z.strictObject({ op: z.literal("plan.draft"), plan: id, expect, text: words.optional() }),
   z.strictObject({ op: z.literal("plan.update"), plan: id, expect, pieces: z.array(planPiece).min(1).max(MAX_PIECES) }),
   z.strictObject({ op: z.literal("plan.start"), plan: id, expect: z.number().int().nonnegative() }),
   z.strictObject({ op: z.literal("plan.go"), plan: id, piece }),
@@ -178,7 +178,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "thread.import": return { imported_threads: command.threads.map((thread) => work.importThread(thread)) };
     case "run.tell": return { made: work.tell(command.project, command.runs, command.text).id };
     case "plan.create": return { made: work.plans.create(command.project, command.goal).id };
-    case "plan.draft": return { made: work.plans.draft(command.plan, command.text).id };
+    case "plan.draft": return { made: work.plans.draft(command.plan, command.text, command.expect).id };
     case "plan.update": return { made: work.plans.update(command.plan, command.pieces, command.expect).id };
     case "plan.start": return { made: work.plans.start(command.plan, command.expect).id };
     case "plan.go": return { made: work.plans.go(command.plan, command.piece).id };

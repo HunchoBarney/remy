@@ -718,6 +718,7 @@ it("never saves over or starts a plan that changed somewhere else since he saw i
   await vi.waitFor(() => expect(h.shown(id).pieces[1].text).toBe("Do b well"))
   expect(await h.store.run({ type: "plan.start", plan: id, pieces: h.pieces })).toBeUndefined()
   expect(await h.store.run({ type: "plan.update", plan: id, pieces: h.pieces.slice(0, 1), was: h.pieces })).toBeUndefined()
+  expect(await h.store.run({ type: "plan.draft", plan: id, text: "Shorter", was: h.pieces })).toBeUndefined()
   expect(h.saved(id)).toMatchObject({ state: "ready", pieces: theirs })
   expect(h.shown(id).pieces).toEqual(theirs)
   expect(h.core.store.all("thread").filter((t) => t.plan)).toEqual([])

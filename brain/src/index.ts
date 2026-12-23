@@ -4588,7 +4588,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const { agent, readOnly } = job;
         const { home, timeZone } = await this.coreSeat();
         // Nothing here can start or change anything, whatever this agent may do elsewhere.
-        if (job.plan) return [...memoryTools(this.memoryFor(home), turn).filter(({ name }) => name === "recall"), ...workTools(this.core(), job, ask).filter(({ name }) => name === "look"), draftTool(this.core(), job.plan)];
+        if (job.plan) return [...memoryTools(this.memoryFor(home), turn).filter(({ name }) => name === "recall"), ...workTools(this.core(), job, ask).filter(({ name }) => name === "look"), draftTool(this.core(), job.plan, job.run)];
         turn.learning = (await this.ctx.storage.get<boolean>("learning")) !== false;
         const apps = await appsFor(job);
         const by = { ...rows.coreBy(agent, job.run, this.core().store), gone: this.gone() };

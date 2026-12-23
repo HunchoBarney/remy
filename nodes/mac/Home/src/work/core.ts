@@ -272,7 +272,10 @@ export class CoreSource implements WorkSource {
         const { made } = await this.change({ op: "plan.create", project: command.project, goal: command.goal }, command.key)
         return { id: made }
       }
-      case "plan.draft": await this.change({ op: "plan.draft", plan: command.plan, text: command.text }); return {}
+      case "plan.draft": {
+        await this.inTurn(command.plan, () => this.change({ op: "plan.draft", plan: command.plan, expect: this.seenPlan(command.plan, command.was).revision, text: command.text }))
+        return {}
+      }
       case "plan.update": {
         await this.inTurn(command.plan, () => this.change({ op: "plan.update", plan: command.plan, expect: this.seenPlan(command.plan, command.was).revision, pieces: command.pieces.map(draftOf) }))
         return {}

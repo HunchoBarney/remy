@@ -270,8 +270,8 @@ export type Command =
   | { type: "tell"; project: string; runs: string[]; text: string; key: string }
   /** Has Remy split a goal into pieces, and starts none of them. */
   | { type: "plan.create"; project: string; goal: string; key: string }
-  /** Has Remy write it again, with what he wants different. */
-  | { type: "plan.draft"; plan: string; text?: string }
+  /** Has Remy write it again, with what he wants different from `was`, the pieces he saw. */
+  | { type: "plan.draft"; plan: string; text?: string; was: PlanDraftPiece[] }
   /** `was` is what he started from: a change made to it meanwhile is never written over. */
   | { type: "plan.update"; plan: string; pieces: PlanDraftPiece[]; was: PlanDraftPiece[] }
   /** Starts exactly these `pieces`, the ones he saw, and never twice. */

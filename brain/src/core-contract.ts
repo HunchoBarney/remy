@@ -407,7 +407,7 @@ export type CoreCommand =
   /** Has Remy draft a plan for `goal`. This and `plan.draft` start only that, which can read but change and start nothing. `made` is the `plan`. */
   | { op: "plan.create"; project: string; goal: string }
   /** Has Remy draft it again, with what he wants different in `text`. The pieces stay until the new ones are there. */
-  | { op: "plan.draft"; plan: string; text?: string }
+  | { op: "plan.draft"; plan: string; expect?: number; text?: string }
   /** All of its pieces as he wants them. Refused once it started. */
   | { op: "plan.update"; plan: string; expect?: number; pieces: PlanDraftPiece[] }
   /** Starts exactly the copy with the revision `expect`. A newer one is refused, and one that started already stays as it is. */
