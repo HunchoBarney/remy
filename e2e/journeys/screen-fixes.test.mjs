@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { after, before, test } from "node:test"
+import { ahead } from "../lib/life.mjs"
 import { person } from "../lib/person.mjs"
 import { Runner } from "../lib/runner.mjs"
 import { startRig } from "../rig.mjs"
@@ -43,7 +44,7 @@ test("a Coming up row opens in place, with no card over the window behind it", a
   assert.equal(await me.page.getByRole("dialog").count(), 0)
   assert.equal(await row.getAttribute("aria-expanded"), "true")
   const card = coming.locator("[data-press-row]").filter({ hasText: "Add to to-dos" }).first()
-  await card.getByText("Pay PG&E bill, due Tue, Jan 5").first().click()
+  await card.getByText(`Pay PG&E bill, due ${ahead(14, { weekday: "short", month: "short" })}`).first().click()
   assert.equal(await me.page.getByRole("dialog").count(), 0)
 })
 
