@@ -8,7 +8,7 @@ export const ME = { name: "Sam Rivera", email: "sam@riverastudio.dev" }
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
 /** The day that many days from now, as an email writes it. */
-const ahead = (days, format) => new Date(Date.now() + days * DAY).toLocaleDateString("en-US", { month: "long", day: "numeric", ...format })
+export const ahead = (days, format) => new Date(Date.now() + days * DAY).toLocaleDateString("en-US", { month: "long", day: "numeric", ...format })
 const YEAR = { year: "numeric" }
 const FULL = { weekday: "long", year: "numeric" }
 
