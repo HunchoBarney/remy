@@ -103,3 +103,13 @@ it("says when a conversation started and when it picked up again", async () => {
   expect(times[0]).toMatch(/^Yesterday/)
   expect(times[1]).toMatch(/^1:59/)
 })
+
+it("shows no time for a question he has answered, only for his answer", async () => {
+  vi.useFakeTimers({ now: AT })
+  const el = await show([
+    { id: "a", at: AT - 5 * 3_600_000, kind: "you", text: "Send it" },
+    { id: "b", at: AT - 3 * 3_600_000, kind: "request", request: "gone" } as Entry,
+    { id: "c", at: AT - 3_600_000, kind: "notice", text: "You said yes" },
+  ])
+  expect([...el.querySelectorAll("[role=log] time")].map((one) => one.textContent)).toEqual(["9:00 AM", "1:00 PM"])
+})

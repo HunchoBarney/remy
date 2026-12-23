@@ -6,6 +6,7 @@ import { RemyClient } from "@/bridge/client"
 import type { Inbound } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
+import { task } from "@/work/from-core"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { Bar } from "./bar"
@@ -275,4 +276,14 @@ it("counts his devices the same in Settings as in Devices, with the PCs that onl
   const { part } = await open(Settings, { type: "settings", settings: { account: { name: "Karanvir Kang", home: "Home", mac: "Mac" }, apps: [] } }, devices)
   await vi.waitFor(() => expect(part("This home")).toContain("Devices" + count))
   expect(count).not.toContain("of 2")
+})
+
+it("offers in the list only what can be done from here on a to-do from another app", async () => {
+  source.read().issues.push(task({ id: "x", list: "l", title: "Pay the gas bill", priority: "high" }, [{ id: "l", name: "Inbox", source: "todoist" } as never]))
+  const { el } = await open(({ route }) => <Issues route={route} container={null} todos />)
+  const row = [...el.querySelectorAll("[role=option]")].find((one) => one.textContent!.includes("Pay the gas bill"))!
+  const controls = [...row.querySelectorAll("button")]
+  expect(controls.map((one) => one.getAttribute("aria-label"))).toEqual(["Move"])
+  await act(async () => controls[0].click())
+  expect([...document.querySelectorAll("[cmdk-item]")].map((one) => one.textContent)).toEqual(["To do", "Done"])
 })

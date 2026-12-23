@@ -184,9 +184,9 @@ it("still leads to the finished work when a later try failed, and not while one 
 })
 
 it("says where a to-do came from and opens it there, and names what a smaller issue is part of", async () => {
-  await open("t1")
-  await press("Open in Todoist")
-  expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "open", target: "https://todoist.com" }))
+  await open("t2")
+  await press("Open in Asana")
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "open", target: "https://app.asana.com" }))
   expect(button("Remove to-do")).toBeDefined()
 
   await open("i215")

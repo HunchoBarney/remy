@@ -41,7 +41,7 @@ export interface Pull {
   state: "draft" | "open" | "merged" | "closed"
   url?: string
   checks: Check[]
-  /** When it was opened. */
+  /** When a task first reported it. */
   at?: number
   comments?: { by: string; text: string; file?: string }[]
 }

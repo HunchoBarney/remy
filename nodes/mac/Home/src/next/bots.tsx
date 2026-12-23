@@ -8,7 +8,7 @@ import { dayWords, every, nextAt, scheduleWords, weekdays } from "@/lib/schedule
 import { cn } from "@/lib/utils"
 import { useRemyState } from "@/state"
 import { Confirm } from "@/views/settings"
-import { childrenOf, closed, live, type Access, type Agent, type NewAgent, type Thread, type Work } from "@/work/model"
+import { childrenOf, closed, live, type Access, type Agent, type Did, type NewAgent, type Thread, type Work } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { Ask } from "./ask"
 import { agentOf, AppMark, Dot, Face, Since, Pick, stateWords, useMinute } from "./bits"
@@ -272,10 +272,10 @@ function When({ agent }: { agent: Agent }) {
   )
 }
 
-/** What a finished task came to, unless its title already says so. */
-const cameOf = (t: Thread) => {
-  const said = t.state === "failed" ? t.step ?? stateWords.failed : t.result ?? t.step
-  return said === t.title ? undefined : said
+/** What a task is doing or came to, unless its title or what is listed below already says so. */
+const cameOf = (t: Thread, did: Did[]) => {
+  const said = t.state === "failed" ? t.step ?? stateWords.failed : live(t.state) ? t.step : t.result ?? t.step
+  return said === t.title || did.some((d) => d.thread === t.id && [d.text, d.about, d.why].includes(said)) ? undefined : said
 }
 
 function Room({ agent, route }: { agent: Agent; route: Route }) {
@@ -326,7 +326,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
             {issues.length > 0 && <section aria-label="Issues"><h3 className="mb-1 text-small font-semibold">On its list</h3>{issues.map((i) => <button key={i.id} onClick={() => route.go(issuePlace(i))} className="-mx-2 flex h-8 w-[calc(100%+16px)] items-center gap-2.5 rounded-lg px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50"><Dot state={i.state === "doing" ? "running" : i.state === "review" ? "needs_you" : "queued"} /><span className="text-small text-muted-foreground tabular">{i.key}</span><span className="min-w-0 flex-1 truncate">{i.title}</span></button>)}</section>}
             <section aria-label="Work">
               <h3 className="mb-1 text-small font-semibold">Past work</h3>
-              {threads.map((t) => <button key={t.id} onClick={() => route.open(t)} className="-mx-2 flex w-[calc(100%+16px)] items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">{t.state && <Dot state={t.state} />}<span className="min-w-0 flex-1"><span className="block truncate">{t.title}</span>{cameOf(t) && <span className="block truncate text-small text-muted-foreground" title={cameOf(t)}>{cameOf(t)}</span>}</span>{t.pull && <span className="text-small text-muted-foreground tabular">#{t.pull.number}</span>}<span className="text-small text-faint tabular">{ago(t.at, now)}</span></button>)}
+              {threads.map((t) => <button key={t.id} onClick={() => route.open(t)} className="-mx-2 flex w-[calc(100%+16px)] items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">{t.state && <Dot state={t.state} />}<span className="min-w-0 flex-1"><span className="block truncate">{t.title}</span>{cameOf(t, did) && <span className="block truncate text-small text-muted-foreground" title={cameOf(t, did)}>{cameOf(t, did)}</span>}</span>{t.pull && <span className="text-small text-muted-foreground tabular">#{t.pull.number}</span>}<span className="text-small text-faint tabular">{ago(t.at, now)}</span></button>)}
               {!threads.length && !did.length && <p className="text-body text-muted-foreground">Nothing yet</p>}
               <Older />
               {did.length > 0 && <div className="mt-2 -mx-2">{did.map((d) => <DidRow key={d.id} did={d} route={route} />)}</div>}

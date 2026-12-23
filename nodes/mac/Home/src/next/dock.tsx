@@ -10,7 +10,7 @@ import { agentOf, Face, useToday } from "./bits"
 import { areaInfo } from "./nav"
 import { threadPlace, usePlace, type Place, type Route } from "./route"
 import { useBeside } from "./talk"
-import { Line, Moment, Working } from "./thread"
+import { Line, Moment, shown, Working } from "./thread"
 
 const icons: Record<About["kind"], LucideIcon> = { mail: Mail, thread: MessageCircle, issue: CircleDot, agent: MessageCircle, event: MessageCircle, area: MessageCircle }
 const offers: Record<About["kind"], string[]> = {
@@ -36,11 +36,11 @@ export const latestChat = (work: Work) => work.threads.reduce<Thread | undefined
 
 function Talk({ thread, route }: { thread: string; route: Route }) {
   const work = useWork()
-  const entries = useEntries(thread)
+  const all = useEntries(thread), entries = shown(all, work)
   const state = work.threads.find((t) => t.id === thread)
   const today = useToday()
   const log = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight }, [entries, state?.state])
+  useLayoutEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight }, [all, state?.state])
   return (
     <div ref={log} role="log" aria-label="Remy" className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-2">
       {entries?.map((e, i) => <Fragment key={e.id}><Moment before={entries[i - 1]?.at} at={e.at} today={today} /><Line entry={e} route={route} lead={i === 0 || entries[i - 1].kind === "you"} /></Fragment>)}

@@ -8,7 +8,7 @@ import { usePhone } from "@/hooks/use-phone"
 import { onCard } from "@/lib/phone"
 import { apart, whenOf } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { checksState, childrenOf, live, type Entry, type Thread } from "@/work/model"
+import { checksState, childrenOf, live, type Entry, type Thread, type Work } from "@/work/model"
 import { useEntries, useStore, useWork } from "@/work/store"
 import { Ask } from "./ask"
 import { agentOf, Dot, Face, IssueGlyph, Since, stateWords, useToday } from "./bits"
@@ -93,6 +93,9 @@ export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead:
   )
 }
 
+/** What a conversation shows. A question he has answered is there as his answer. */
+export const shown = (entries: Entry[] | undefined, work: Work) => entries?.filter((e) => e.kind !== "request" || work.requests.some((r) => r.id === e.request))
+
 /** When what follows was said, where the conversation starts or picks up again. */
 export function Moment({ before, at, today }: { before?: number; at: number; today: number }) {
   return before === undefined || apart(before, at) ? <p className="text-center text-meta text-muted-foreground tabular"><time dateTime={new Date(at).toISOString()}>{whenOf(at, today)}</time></p> : null
@@ -139,7 +142,8 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const children = childrenOf(work, id).filter((c) => live(c.state))
   const toggle = (next: Pane, from?: HTMLElement) => { opener.current = from ?? document.activeElement as HTMLElement; setPane(pane === next ? undefined : next) }
   const chip = "flex h-6 min-w-0 items-center gap-1 rounded-full px-2 text-small text-muted-foreground"
-  const last = entries?.at(-1)
+  const said = shown(entries, work)?.filter((e) => e.kind !== "request" || !on || !onCard(phone, id))
+  const last = said?.at(-1)
   const earlier = source.earlier?.(id)
   /** Keeps what he is reading where it is while older lines arrive above it. */
   const back = async () => {
@@ -177,13 +181,12 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
             <div ref={log} role="log" aria-label="Conversation" tabIndex={0} onScroll={({ currentTarget: el }) => { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; if (following.current) setBelow(false) }} className="h-full overflow-y-auto outline-none [overflow-anchor:none]">
               <div className="mx-auto w-full max-w-[720px] space-y-3.5 px-6 pt-3 pb-4">
                 {earlier && <Button size="xs" variant="ghost" className="mx-auto flex rounded-full text-muted-foreground" onClick={() => void back()}>Earlier</Button>}
-                {!entries ? <><Skeleton className="ml-auto h-9 w-56 rounded-2xl" /><Skeleton className="h-14 w-96" /></> : entries.map((entry, i) => {
-                  if (entry.kind === "request" && on && onCard(phone, id)) return null
-                  const before = entries[i - 1]
+                {!said ? <><Skeleton className="ml-auto h-9 w-56 rounded-2xl" /><Skeleton className="h-14 w-96" /></> : said.map((entry, i) => {
+                  const before = said[i - 1]
                   const mine = "agent" in entry ? entry.agent : undefined
                   return <Fragment key={entry.id}><Moment before={before?.at} at={entry.at} today={today} /><Line entry={entry} route={route} lead={!before || !("agent" in before) || before.agent !== mine} /></Fragment>
                 })}
-                {entries && (busy || children.length > 0) && <Working thread={thread} helpers={busy ? 0 : children.length} lead={!last || !("agent" in last) || last.agent !== thread.agent} />}
+                {said && (busy || children.length > 0) && <Working thread={thread} helpers={busy ? 0 : children.length} lead={!last || !("agent" in last) || last.agent !== thread.agent} />}
               </div>
             </div>
             {below && <Button size="sm" variant="outline" className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full shadow-sm" onClick={latest}><ArrowDown /> Latest</Button>}

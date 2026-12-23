@@ -5,15 +5,15 @@ import { DetailCard, Group } from "@/components/detail-card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ago, dayLabel, dueAt, hasTime, isoDay, taskDeadline } from "@/lib/format"
-import { appName } from "@/lib/tool-words"
+import { appTitle } from "@/lib/tool-words"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import type { IssueState, Thread } from "@/work/model"
 import { cantCode, closed, live } from "@/work/model"
-import { TASK } from "@/work/from-core"
+import { isTask } from "@/work/from-core"
 import { useRun, useStore, useWork, type Draft } from "@/work/store"
 import { taker } from "../ask"
-import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, issueStates, nameOf, Pick, priorities, Priority, stateLabel, stateWords, useLine, useMinute } from "../bits"
+import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, movesOf, nameOf, Pick, priorities, Priority, stateLabel, stateWords, useLine, useMinute } from "../bits"
 import { PullIcon } from "../pane"
 import { issuePlace, threadPlace, type Route } from "../route"
 
@@ -45,7 +45,7 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   const running = threads.some((t) => live(t.state))
   const idle = !closed(issue) && !running
   /** A task from one of his to-do apps is changed there. Here it can only be ticked off. */
-  const own = !issue.id.startsWith(TASK)
+  const own = !isTask(issue)
   const todo = own && (!issue.project || issue.assignee === "me")
   const noun = issue.key ? "issue" : "to-do"
   const from = issue.source === "remy" ? undefined : issue.source
@@ -75,7 +75,7 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
     <DetailCard open onOpenChange={(o) => !o && close()} container={container} layoutId={"issue-" + issue.id} eyebrow={<>{issue.key || "To-do"}{project && <> · {project.name}</>}</>}
       title={own ? <Words key={issue.id} label="title" value={issue.title} kept={{ in: drafts, at: issue.id + ":title" }} onSave={(text, was) => rewrite("title", text, was)} /> : issue.title}
       aside={<>
-        <Group title="Status"><Pick label="Move to" value={issue.state} choices={issueStates.filter((s) => own || s.state === "todo" || s.state === "done").map((s) => ({ value: s.state, label: s.label, icon: <IssueGlyph state={s.state} /> }))} onPick={(s) => set({ state: s as IssueState })}><button className={field}><IssueGlyph state={issue.state} /> {stateLabel(issue.state)}</button></Pick></Group>
+        <Group title="Status"><Pick label="Move to" value={issue.state} choices={movesOf(issue)} onPick={(s) => set({ state: s as IssueState })}><button className={field}><IssueGlyph state={issue.state} /> {stateLabel(issue.state)}</button></Pick></Group>
         {own && <Group title="With"><Pick label="Give it to" value={issue.assignee} choices={agentChoices(work, true, issue.project)} onPick={(assignee) => set({ assignee, ...(assignee !== "me" && { state: "doing" as const }) })}><button className={field}>{issue.assignee === "me" ? "You" : agent ? <><Face agent={agent} size={18} /> {agent.name}</> : <span className="text-muted-foreground">Nobody</span>}</button></Pick></Group>}
         {own ? <Group title="Priority"><Pick label="Priority" value={String(issue.priority)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}><button className={field}><Priority level={issue.priority} /> {priorities[issue.priority]}</button></Pick></Group>
           : issue.priority > 0 && <Group title="Priority"><span className="flex h-7 items-center gap-2 text-body"><Priority level={issue.priority} /> {priorities[issue.priority]}</span></Group>}
@@ -83,8 +83,8 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
         {todo ? <Group title="Due"><DueDate key={issue.id} due={issue.due} now={now} onSave={async (due) => Boolean(await run({ type: "issue.update", issue: issue.id, patch: { due } }))} /></Group>
           : issue.due && <Group title="Due"><span className="text-body">{own ? dayLabel(issue.due, now) : taskDeadline(issue.due, !hasTime(issue.due), now)!.label}</span></Group>}
         {from && <Group title="From">{issue.url?.startsWith("https://")
-          ? <button className={field} onClick={() => client.send({ type: "open", target: issue.url! })}><AppMark slug={from} className="size-3.5" /> <span className="truncate">Open in {appName(from)}</span> <ArrowUpRight className="size-3.5 shrink-0 text-faint" /></button>
-          : <span className="flex h-7 items-center gap-2 text-body"><AppMark slug={from} className="size-3.5" /> {appName(from)}</span>}</Group>}
+          ? <button className={field} onClick={() => client.send({ type: "open", target: issue.url! })}><AppMark slug={from} className="size-3.5" /> <span className="truncate">Open in {appTitle(from)}</span> <ArrowUpRight className="size-3.5 shrink-0 text-faint" /></button>
+          : <span className="flex h-7 items-center gap-2 text-body"><AppMark slug={from} className="size-3.5" /> {appTitle(from)}</span>}</Group>}
         {parent && <Group title="Part of"><button className={field} title={parent.title} onClick={() => route.go(issuePlace(parent))}><IssueGlyph state={parent.state} /> <span className="truncate">{parent.title}</span></button></Group>}
         {blockers.length > 0 && <Group title="Blocked by">{blockers.map((b) => <button key={b.id} className={field} onClick={() => route.go(issuePlace(b))}><IssueGlyph state={b.state} /> <span className="truncate">{b.title}</span></button>)}</Group>}
         {issue.labels.length > 0 && <Group title="Labels"><span className="flex flex-wrap gap-1">{issue.labels.map((l) => <span key={l} className="rounded-full border px-2 text-small text-muted-foreground">{l}</span>)}</span></Group>}
