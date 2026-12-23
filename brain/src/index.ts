@@ -4828,7 +4828,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       if (this.wiped) return;
       if (!live() || !this.receiptOpen(id) || !this.receiptDispatch(id)) this.unhear(hearing);
       hearing.waits = false;
-      const answer = passportNumberInput(text) ? { state: "done", text: PASSPORT_WITHHELD } as const : said(this.core(), {
+      if (passportNumberInput(text)) drops(this.core(), node, key, PASSPORT_WITHHELD);
+      const answer = said(this.core(), {
         id: key, text, node, aloud: this.aloud, stop: abort.signal, gone: () => this.wiped,
         shows: (thread) => {
           const to = this.reach(ws) ?? ws;

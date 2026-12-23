@@ -330,10 +330,10 @@ export class CoreStore {
     this.sql.exec("UPDATE core_events SET taker = ?, command = ? WHERE log = ? AND seq = ?", run, command ?? null, log, seq);
   }
 
-  /** Who wrote the message that `command` hands over. */
+  /** The agent that wrote the message `command` hands over. None when he did, or Chat for him. */
   sender(log: string, command: string): string | undefined {
     const row = this.sql.exec("SELECT body FROM core_events WHERE log = ? AND command = ?", log, command).toArray()[0];
-    return row && JSON.parse(String(row.body)).from;
+    return row && JSON.parse(String(row.body)).agent;
   }
 
   /** `run` does what `from`, a run or a command, was to do. */

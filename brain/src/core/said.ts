@@ -33,8 +33,8 @@ interface Asked {
   /** The home is gone. */
   gone(): boolean;
 }
-/** How things were as he spoke, so that whatever happens before his words are handled doesn't change what they mean. `open`: what waited for him. `runs` is missing when his last words are still on their way to that thread. `stops`: he said to stop. */
-interface Spoke { thread: string; about?: About; there: boolean; open: string[]; cards: number; runs?: string[]; stops?: true }
+/** How things were as he spoke, so that whatever happens before his words are handled doesn't change what they mean. `open`: what waited for him. `runs` is missing when his last words are still on their way to that thread. */
+interface Spoke { thread: string; about?: About; there: boolean; open: string[]; cards: number; runs?: string[] }
 /** What one request did, kept so that sending it again does nothing more. `command` is how his words were handed to work that was already going. */
 type Did = { reply: string } | { stopped: string[]; title: string } | { thread: string; run: string; command?: string; from: number; old: string[] };
 
@@ -43,8 +43,9 @@ export const SAID_MS = 45_000;
 /** How long a Stop waits to hear that the work has ended before he is told that it hasn't said so. */
 const STOP_MS = 1500;
 const STILL = "I'm still working on it. You'll find the answer in the conversation.";
+const WAITS = "It's waiting for you. You'll find what it needs in the conversation.";
 const STOPPED = "Okay, I stopped.";
-const CANCELED = "That was canceled before I stopped anything. Say stop again if you still want that.";
+const CANCELED = "That was canceled before it did anything.";
 const FINISHED = "That had already finished.";
 const GONE = "That conversation is gone.";
 const LONGEST = 1200;
@@ -78,11 +79,10 @@ export function takes({ store, work }: Core, node: string, id: string, text: str
   const next = here !== undefined && coming(here);
   const open = there ? waiting(work, here) : [], runs = there ? going(work, here).map((run) => run.id) : [];
   const cards = open.filter(({ kind }) => kind === "approval").length;
-  const stops = stopsThis(text);
-  const chat = talk === undefined || stopsEverything(text) || (phone && callStop(text) !== undefined) || (stops && !next && !runs.length && !cards);
+  const chat = talk === undefined || stopsEverything(text) || (phone && callStop(text) !== undefined) || (stopsThis(text) && !next && !runs.length && !cards);
   // Another install may have used the same id.
   const fresh = `thr_said_${id}`, made = store.get("thread", fresh) || coming(fresh) ? `thr_said_${crypto.randomUUID()}` : fresh;
-  const spoke: Partial<Spoke> = chat ? {} : { thread: there || next ? here : made, ...(talk && typeof talk === "object" ? { about: talk } : {}), there, open: open.map((request) => request.id), cards, ...(next ? {} : { runs }), ...(stops ? { stops } : {}) };
+  const spoke: Partial<Spoke> = chat ? {} : { thread: there || next ? here : made, ...(talk && typeof talk === "object" ? { about: talk } : {}), there, open: open.map((request) => request.id), cards, ...(next ? {} : { runs }) };
   store.change(() => store.keep(key, "said", spoke));
   return spoke.thread === undefined ? undefined : { thread: spoke.thread, first: true };
 }
@@ -95,10 +95,10 @@ export function stopsOnce({ store }: Core, node: string, id: string): boolean {
   return true;
 }
 
-/** A request stopped before its words reached the thread stays stopped, also when it is sent again. A Stop among those stopped nothing. */
-export function drops({ store }: Core, node: string, id: string): void {
-  const key = keyOf(node, id), spoke: Spoke | undefined = store.answered(`${key}:at`)?.answer;
-  if (!store.answered(key)) store.change(() => store.keep(key, "said", { reply: spoke?.stops ? CANCELED : STOPPED }));
+/** Words that won't reach the thread keep this as their answer, also when they are sent again. */
+export function drops({ store }: Core, node: string, id: string, reply = CANCELED): void {
+  const key = keyOf(node, id);
+  if (!store.answered(key)) store.change(() => store.keep(key, "said", { reply }));
 }
 
 /**
@@ -166,10 +166,11 @@ function stopFor(work: Work, key: string, run: string): void {
   if (!stopOf(work.store, key)) work.store.keep(`${key}:stop`, "said", told);
 }
 
-/** Stops what one spoken request began, also when nothing waits for its answer any more: the Brain restarted, or he was already told that it goes on. */
+/** Stops what one spoken request began, also when nothing waits for its answer any more: the Brain restarted, or he was already told that it goes on. Words the Brain restarted before handling do nothing any more. */
 export function stopsLate(core: Core, node: string, id: string): void {
   const { store } = core, key = keyOf(node, id);
   const did: Did | undefined = store.answered(key)?.answer;
+  if (!did && store.answered(`${key}:at`)?.answer.thread) return drops(core, node, id);
   if (!did || !("run" in did) || stopOf(store, key)) return;
   const run = holder(store, did);
   if (store.get("run", run)) core.change((work) => stopFor(work, key, run));
@@ -182,7 +183,11 @@ export async function stands(core: Core, node: string, id: string, gone: () => b
   if (!did || gone()) return undefined;
   if ("reply" in did) return { state: "done", text: did.reply };
   const stop = stopOf(store, key);
-  if (!stop) return "run" in did ? answer(core, did, holder(store, did)) ?? { state: "done", text: STILL } : undefined;
+  if (!stop) {
+    if (!("run" in did)) return undefined;
+    const run = holder(store, did);
+    return answer(core, did, run) ?? { state: "done", text: store.get("run", run)?.state === "needs_you" ? WAITS : STILL };
+  }
   const { runs, title } = stop, it = title ? `“${title}”` : "it";
   const left = () => runs.some((name) => [store.get("run", name), ...core.work.under(name)].some((run) => run && isActive(run)));
   await until(core, STOP_MS, () => gone() || !left() || undefined);
