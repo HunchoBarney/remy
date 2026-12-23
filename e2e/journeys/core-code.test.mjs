@@ -29,13 +29,15 @@ const addRepository = async (typed, repo) => {
   const main = me.page.getByRole("main"), box = main.getByRole("textbox", { name: "Repository" })
   await main.getByRole("button", { name: "Add a repository" }).click()
   await box.fill(typed)
+  await me.page.evaluate(() => { const bridge = window.remy, receive = bridge.receive; window.heard = []; bridge.receive = (message) => { receive(message); window.heard.push(message.id) } })
   const from = rig.mac.pageFrames.length
   await box.press("Enter")
   await main.getByText(repo, { exact: true }).waitFor()
-  // It shows before it is saved, and no work starts until then.
+  // It shows before it is saved, and no work starts until the page has heard that it is.
   await until("the repository never finished saving", () => {
-    const frames = rig.mac.pageFrames.slice(from), sent = frames.find((one) => one.message.command?.op === "project.update")
-    return sent && frames.some((one) => one.to === "page" && one.message.id === sent.message.id)
+    const frames = rig.mac.pageFrames.slice(from), sent = frames.filter((one) => one.message.command?.op === "project.update").map((one) => one.message.id)
+    const saved = frames.find((one) => one.to === "page" && one.message.type !== "error" && sent.includes(one.message.id))
+    return saved && me.page.evaluate((id) => window.heard.includes(id), saved.message.id)
   })
 }
 
