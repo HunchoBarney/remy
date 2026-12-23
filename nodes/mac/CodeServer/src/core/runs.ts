@@ -96,8 +96,10 @@ export interface Host {
   publish(threadId: string, offer: Offer, signal: AbortSignal): Promise<{ readonly pull: Pull; readonly why?: string }>;
   /** Says what merging this pull request of the task's would do. The pull request instead when it is merged already or `why` it can't be. */
   proposeMerge(threadId: string, url: string, signal: AbortSignal): Promise<{ readonly offer: MergeOffer; readonly question: Question } | { readonly pull: Pull; readonly why?: string }>;
-  /** Merges exactly that, however often it is asked to, or says why not. `sending` comes right before anything goes out. */
+  /** Merges exactly that, or says why not. `sending` comes right before it goes out, and nothing calls this again once that may have worked. */
   merge(threadId: string, offer: MergeOffer, signal: AbortSignal, sending: () => void): Promise<{ readonly pull: Pull; readonly why?: string }>;
+  /** Only looks whether that was merged. Undefined while it isn't known. */
+  mergeOutcome(threadId: string, offer: MergeOffer, signal: AbortSignal): Promise<{ readonly pull: Pull; readonly why?: string } | undefined>;
   /** Removes the task and its folder, or says why it stays. */
   remove(threadId: string): Promise<string | undefined>;
   /** The helper may not be needed any more. */
@@ -166,6 +168,7 @@ const RETRY_MAX_MS = 60_000;
 const NOT_ALLOWED = "Remy may not publish from this computer any more, so nothing was published.";
 const NO_MERGES = "Remy may not merge from this computer any more, so nothing was merged.";
 const MERGE_UNSURE = "GitHub's answer didn't arrive, so this may be merged already. Look at it on GitHub.";
+const MERGE_CUT = "Remy was cut off too often before it could merge this, so nothing was merged.";
 const MOVED_ON = "Something newer began in this task, so the question to merge was taken back.";
 const UNREAD = "Remy couldn't check whether the changes and tests are still what you said yes to, so nothing was published. Write here to be asked again.";
 const UNSURE = "Remy was cut off while it published this, so some of it may be on GitHub already.";
@@ -265,6 +268,7 @@ export class CoreRuns {
     this.publishes = publishes;
     if (publishes !== before) {
       for (const run of this.runs.values()) {
+        if (run.journal.saved.merge) continue;
         run.recheck = true;
         if (publishes) continue;
         run.hold?.();
@@ -809,6 +813,7 @@ export class CoreRuns {
   /** Asks him whether to merge a pull request as it is now, once, and does it after his yes. Whatever else happens ends it. */
   private async merging(run: Run, merge: Merging): Promise<void> {
     const { journal } = run;
+    if (merge.came) return this.merged(run, merge.came);
     if (merge.state === "over") return this.end(run, "stopped");
     const unsure = merge.sent ? MERGE_UNSURE : undefined;
     if (!this.merges) return this.end(run, "failed", unsure ?? NO_MERGES);
@@ -831,40 +836,52 @@ export class CoreRuns {
     } catch (error) {
       if (left.signal.aborted || !this.mayGo(run)) return;
       this.host.log(`core: ${messageOf(error)}`);
-      this.end(run, "failed", whyOf(error));
+      this.end(run, "failed", journal.saved.merge?.sent ? MERGE_UNSURE : whyOf(error));
     } finally {
       run.hold = undefined;
     }
   }
 
   /**
-   * Does what he said yes to. While GitHub's answers get lost nobody can say whether it worked, so GitHub is asked again, by the
-   * next helper too, until that is known or it was tried often enough.
+   * Does what he said yes to, and sends that once. While GitHub's answer to it is missing nobody can say whether it worked, so
+   * from then on it is only looked up, by the next helper too, until that is known or it was looked up often enough.
    */
   private async merge(run: Run, threadId: string, offer: MergeOffer, signal: AbortSignal): Promise<void> {
     const { journal } = run;
     const now = () => journal.saved.merge!;
     let wait = RETRY_MS;
     for (;;) {
-      const tries = (now().tries ?? 0) + 1;
+      const { sent, tries: before = 0 } = now();
+      if (signal.aborted) {
+        // His Stop ends it itself when nothing went out.
+        if (!sent && journal.saved.stopping) return;
+        return this.merged(run, { why: sent ? MERGE_UNSURE : NO_MERGES });
+      }
       // Counted before each one, so that a helper which dies over it every time doesn't go on forever.
-      if (tries > PUBLISH_TRIES) return this.end(run, "failed", MERGE_UNSURE);
+      const tries = before + 1;
+      if (tries > PUBLISH_TRIES) return this.merged(run, { why: sent ? MERGE_UNSURE : MERGE_CUT });
       journal.save({ merge: { ...now(), tries } });
-      const before = now().sent === true;
+      let why = MERGE_UNSURE;
       try {
-        return this.merged(run, await this.host.merge(threadId, offer, signal, () => journal.save({ merge: { ...now(), sent: true } })));
+        const found = sent
+          ? await this.host.mergeOutcome(threadId, offer, signal)
+          : await this.host.merge(threadId, offer, signal, () => journal.save({ merge: { ...now(), sent: true, tries: 0 } }));
+        if (found) return this.merged(run, found);
       } catch (error) {
         // The next helper goes on with it when this one was only closed.
         if (this.closing) return;
         const known = error instanceof ProtocolError ? error : undefined;
         if (!signal.aborted || error !== signal.reason) this.host.log(`core: ${messageOf(error)}`);
-        // GitHub said no to this one itself, which says nothing about one before it.
-        if (!before && known !== undefined && known.code !== "unavailable") journal.save({ merge: { ...now(), sent: false } });
-        const why = now().sent ? MERGE_UNSURE : signal.aborted ? NO_MERGES : whyOf(error);
-        // His Stop ends it, once it is known that nothing went out.
-        if (signal.aborted && !now().sent && journal.saved.stopping) return;
-        if (signal.aborted || !(known?.code === "unavailable" || known?.code === "busy") || tries === PUBLISH_TRIES) return this.end(run, "failed", why);
+        // GitHub's own no says that it isn't merged. Its no to a look says nothing about that.
+        const answered = known !== undefined && (known.code !== "unavailable" || known.extra.reason === "rateLimited");
+        if (!sent && (!now().sent || answered)) {
+          why = whyOf(error);
+          if (!signal.aborted && known?.code !== "unavailable" && known?.code !== "busy") return this.merged(run, { why });
+          journal.save({ merge: { ...now(), sent: false, tries } });
+        }
       }
+      if (signal.aborted) continue;
+      if (now().tries! >= PUBLISH_TRIES) return this.merged(run, { why });
       // Without a link this computer may be offline, and nobody could be told, so GitHub isn't asked again until it is back.
       do {
         await new Promise<void>((resolve) => {
@@ -877,10 +894,12 @@ export class CoreRuns {
     }
   }
 
-  /** Tells what GitHub has at the end, each part once, also when a crash comes in between. */
-  private merged(run: Run, { pull, why }: { readonly pull: Pull; readonly why?: string }) {
+  /** Keeps what became of a merge and tells it, each part once, also when a crash comes in between. */
+  private merged(run: Run, came: Pick<Came, "pull" | "why">) {
     const { journal } = run;
-    if (!journal.told.has("pull")) journal.add("pull", { id: "pull", ...pull });
+    if (!journal.saved.merge!.came) journal.save({ merge: { ...journal.saved.merge!, came } });
+    const { pull, why } = journal.saved.merge!.came!;
+    if (pull && !journal.told.has("pull")) journal.add("pull", { id: "pull", ...pull });
     if (why !== undefined) return this.end(run, "failed", why);
     if (!journal.told.has("merged")) journal.add("step", { id: "merged", title: journal.saved.merge?.state === "yes" ? `Merged into ${journal.saved.merge.offer!.base}` : "It was merged already" });
     this.end(run, "done");
@@ -1057,7 +1076,11 @@ export class CoreRuns {
         const at = this.look(run);
         if (at && !(await this.host.stop(at.threadId))) return false;
       }
-      if (!journal.ended) this.end(run, "stopped");
+      const { merge } = journal.saved;
+      if (journal.ended) return true;
+      // A merge that may have gone out isn't stopped by that.
+      if (merge?.came || merge?.sent) this.merged(run, { why: MERGE_UNSURE });
+      else this.end(run, "stopped");
       return true;
     })().finally(() => (run.halting = undefined)));
   }

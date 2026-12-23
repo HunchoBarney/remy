@@ -464,6 +464,10 @@ export class Adapter {
         const { pullRequest, why } = await harness.mergeAgreed(threadId, offer, signal, sending);
         return { pull: pullOf(pullRequest), ...(why !== undefined && { why }) };
       },
+      mergeOutcome: async (threadId, offer, signal) => {
+        const found = await harness.mergeOutcome(threadId, offer, signal);
+        return found && { pull: pullOf(found.pullRequest), ...(found.why !== undefined && { why: found.why }) };
+      },
       remove: async (threadId) => {
         try {
           // T3 says a moment after a turn's end that its thread rests.

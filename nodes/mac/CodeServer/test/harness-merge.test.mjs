@@ -27,6 +27,7 @@ const onPull = async (state = {}) => {
   run.sent = 0;
   return Object.assign(run, {
     hub, stop, mine: hub.pulls[0],
+    outcome: (offer) => run.harness.mergeOutcome(threadId, offer, stop.signal),
     ask: (url = URL_1) => run.harness.proposeMerge(threadId, url, stop.signal),
     merge: (offer) => run.harness.mergeAgreed(threadId, offer, stop.signal, () => void run.sent++),
     valueOf: ({ question }, label) => question.details.find((one) => one.label === label)?.value,
@@ -122,6 +123,62 @@ test("nothing is merged once anything he was told has moved or got worse", async
   assert.deepEqual(passing.hub.calls, []);
 });
 
+test("a sum that stays the same hides no check that runs or failed again, and no new conversation", async () => {
+  const run = (id, name, conclusion) => ({ __typename: "CheckRun", name, status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion, detailsUrl: null, checkSuite: { databaseId: id } });
+  const of = (...nodes) => ({ state: "FAILURE", contexts: { nodes } });
+  const talk = (id, comment, isResolved = false) => ({ id, isResolved, comments: { nodes: [{ id: comment }] } });
+  const lint = run(1, "lint", "FAILURE");
+  const before = { checks: of(lint, run(1, "build", "SUCCESS"), run(2, "build", "FAILURE")), unresolved: [talk("t1", "c1"), talk("t2", "c2", true)] };
+  for (const [change, words] of [
+    [{ checks: of(lint, run(1, "build", null), run(2, "build", "FAILURE")) }, /check build is running again/],
+    [{ checks: of(lint, run(1, "build", "FAILURE"), run(2, "build", "SUCCESS")) }, /check build has failed since/],
+    [{ checks: of(lint, run(1, "build", "SUCCESS"), run(2, "build", "FAILURE"), run(3, "scan", null)) }, /check scan is running now/],
+    [{ checks: of(lint, run(2, "build", "FAILURE")) }, /check build is gone/],
+    [{ unresolved: [talk("t1", "c1", true), talk("t2", "c2")] }, /new review comments/],
+    [{ unresolved: [talk("t1", "c3"), talk("t2", "c2", true)] }, /new review comments/],
+  ]) {
+    const it = await onPull(before);
+    const { offer } = await it.ask();
+    Object.assign(it.mine, change);
+    assert.match(await why(it.merge(offer)), words);
+    assert.deepEqual(it.hub.calls, []);
+  }
+  const better = await onPull(before);
+  const { offer } = await better.ask();
+  Object.assign(better.mine, { checks: of(run(1, "lint", null), run(1, "build", "SUCCESS"), run(2, "build", "SUCCESS")), unresolved: [talk("t1", "c1", true), talk("t2", "c2", true)] });
+  assert.equal((await better.merge(offer)).pullRequest.state, "merged");
+});
+
+test("he isn't asked about more than can be compared", async () => {
+  const many = Array.from({ length: 101 }, (_, i) => ({ isResolved: true, id: `t${i}` }));
+  const run = await onPull({ unresolved: many });
+  assert.match((await run.ask()).why, /more checks or review conversations than Remy can compare/);
+  run.mine.unresolved = [];
+  const { offer } = await run.ask();
+  run.mine.checks = { state: "SUCCESS", contexts: { nodes: [], pageInfo: { hasNextPage: true } } };
+  assert.match(await why(run.merge(offer)), /than Remy can compare/);
+  assert.deepEqual(run.hub.calls, []);
+});
+
+test("a merge that went to another branch at the last moment, or can't be read, isn't called what he agreed to", async () => {
+  const run = await onPull();
+  const { offer } = await run.ask();
+  run.hub.onMerge = () => (run.mine.baseRefName = "release");
+  const moved = await run.merge(offer);
+  assert.deepEqual([moved.pullRequest.state, moved.pullRequest.base], ["merged", "release"]);
+  assert.match(moved.why, /into release, not main/);
+  assert.match((await run.outcome(offer)).why, /into release, not main/);
+  Object.assign(run.mine, { baseRefName: "main", headRefOid: "f".repeat(40) });
+  assert.match((await run.outcome(offer)).why, /another commit/);
+
+  const unread = await onPull();
+  const agreed = await unread.ask();
+  unread.hub.onMerge = () => (unread.mine.url = "http://github.test/other");
+  const found = await unread.merge(agreed.offer);
+  assert.equal(found.pullRequest.state, "merged");
+  assert.match(found.why, /couldn't check that it went into main/);
+});
+
 test("GitHub's own no is told with what it has, and a lost answer is looked up", async () => {
   const run = await onPull();
   const { offer } = await run.ask();
@@ -135,8 +192,11 @@ test("GitHub's own no is told with what it has, and a lost answer is looked up",
   run.hub.lose = [502, {}];
   await assert.rejects(run.merge(offer), ({ code }) => code === "unavailable");
   run.hub.calls.length = 0;
-  assert.equal((await run.merge(offer)).pullRequest.state, "merged");
-  assert.deepEqual(run.hub.calls, [], "it isn't sent twice");
+  const found = await run.outcome(offer);
+  assert.deepEqual([found.pullRequest.state, found.why], ["merged", undefined]);
+  run.mine.state = "OPEN";
+  assert.equal(await run.outcome(offer), undefined, "open says nothing yet");
+  assert.deepEqual(run.hub.calls, [], "a look sends nothing");
 });
 
 test("a merge that is stopped before it goes out never does, and the task's folder needn't be there", async () => {

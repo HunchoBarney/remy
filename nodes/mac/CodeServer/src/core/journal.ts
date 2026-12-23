@@ -56,8 +56,10 @@ export interface Merging {
   readonly offer?: MergeOffer;
   /** How often it was tried, by every helper together. */
   readonly tries?: number;
-  /** The merge may have gone out, and its answer isn't here. */
+  /** The merge may have gone out, and its answer isn't here. No other one goes out from then on. */
   readonly sent?: boolean;
+  /** What became of it. It is on disk before any of it is told, so a crash meanwhile changes nothing. */
+  readonly came?: Pick<Came, "pull" | "why">;
 }
 
 export interface Saved {

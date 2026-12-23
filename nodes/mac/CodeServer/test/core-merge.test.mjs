@@ -55,6 +55,7 @@ const done = (root = folder(), merges = true) => {
     propose: async () => void run.calls.push("propose"),
     proposeMerge: async () => (run.calls.push("ask"), { offer: OFFER, question: { title: "Merge pull request #1 into main?", yes: "Merge", details: [{ label: "Commit", value: "a" }] } }),
     merge: async (_, offer, signal, sending) => (sending(), run.calls.push(["merge", offer]), { pull: pull("merged") }),
+    mergeOutcome: async () => (run.calls.push("look"), { pull: pull("merged") }),
     next: async (threadId, { text }) => (run.calls.push(text), (run.at.active = true), { threadId, go() {} }),
     stop: async () => (run.calls.push("stop"), true),
   };
@@ -203,18 +204,104 @@ test("the question and his yes outlive a lost link and a helper that is killed, 
   }
   assert.equal(next.saved().state, "done");
   assert.ok(left.length >= 5);
+  const states = left.map((copy) => Journal.all(copy).find(({ runId }) => runId === RUN).saved.merge);
+  assert.ok(states.some(({ sent, came }) => !sent && !came) && states.some(({ sent, came }) => sent && !came) && states.some(({ came }) => came));
   for (const copy of left) {
     const last = done(copy);
     await last.ready(yes);
     assert.deepEqual([last.saved().state, last.told("pull").length, last.told("step").length, last.told("state").length], ["done", 1, 1, 2]);
+    const { sent, came } = states[left.indexOf(copy)];
+    assert.deepEqual(last.calls, came ? [] : sent ? ["look"] : [["merge", OFFER]], "it goes out only when it can't have before");
   }
+});
+
+/** Runs `what` and keeps what a helper killed right after each write of the merge would leave. */
+const killed = async (run, what) => {
+  const left = [];
+  const { save, add } = Journal.prototype;
+  for (const [name, write] of Object.entries({ save, add })) Journal.prototype[name] = function (...given) {
+    const made = write.apply(this, given);
+    if (this.runId === RUN) left.push(copyOf(run));
+    return made;
+  };
+  try {
+    await what();
+  } finally {
+    Object.assign(Journal.prototype, { save, add });
+  }
+  return left;
+};
+
+test("a refusal that was told stays one, whatever changes before the next helper", async () => {
+  const run = done();
+  run.host.merge = async () => ({ pull: pull("open"), why: "The check build has failed since, so nothing was merged." });
+  await run.ready(merge);
+  const left = (await killed(run, () => run.gets(yes))).filter((root) => Journal.all(root).find(({ runId }) => runId === RUN).told.has("pull"));
+  assert.ok(left.length > 0);
+  for (const root of left) {
+    const next = done(root);
+    await next.ready();
+    assert.deepEqual([next.calls, next.saved().state, next.told("state").at(-1).reason, next.told("pull").length], [[], "failed", "The check build has failed since, so nothing was merged.", 1]);
+  }
+});
+
+test("once it may have gone out, the next helper only looks, and a Stop never says that nothing happened", async () => {
+  const out = async () => {
+    const run = done();
+    run.host.merge = (_, offer, signal, sending) => (sending(), new Promise(() => {}));
+    await run.ready(merge);
+    await run.gets(yes);
+    assert.equal(run.saved().merge.sent, true);
+    return copyOf(run);
+  };
+  const looks = done(await out());
+  let shown = 0;
+  looks.host.mergeOutcome = async () => (looks.calls.push("look"), shown++ ? { pull: pull("merged") } : undefined);
+  await looks.ready();
+  await until(() => looks.saved().state === "done");
+  assert.deepEqual(looks.calls, ["look", "look"], "it isn't sent again while GitHub still shows it open");
+
+  const stopped = done(await out());
+  stopped.host.mergeOutcome = () => new Promise(() => {});
+  await stopped.ready(stop);
+  assert.deepEqual([stopped.saved().state, stopped.calls], ["failed", []]);
+  assert.match(stopped.told("state").at(-1).reason, /may be merged already/);
+
+  const root = await out();
+  Journal.all(root).find(({ runId }) => runId === RUN).save({ stopping: true });
+  const stopping = done(root);
+  await stopping.ready();
+  assert.match(stopping.told("state").at(-1).reason, /may be merged already/);
+
+  const often = done(await out());
+  often.journal().save({ merge: { ...often.saved().merge, tries: 8 } });
+  const last = done(copyOf(often));
+  await last.ready();
+  assert.deepEqual([last.calls, last.saved().state], [[], "failed"]);
+  assert.match(last.told("state").at(-1).reason, /may be merged already/);
+});
+
+test("a merge goes on when only publishing is turned off", async () => {
+  const run = done();
+  run.core.connect("Mac", [], true, true);
+  let finish;
+  run.host.merge = (_, offer, signal) => new Promise((yes, no) => {
+    finish = () => yes({ pull: pull("merged") });
+    signal.addEventListener("abort", () => no(signal.reason), { once: true });
+  });
+  await run.ready(merge);
+  await run.gets(yes);
+  run.core.connect("Mac", [], false, true);
+  await run.ready();
+  finish();
+  await tick();
+  assert.equal(run.saved().state, "done");
 });
 
 test("a lost answer is looked up again, and what can't be known is said so", async () => {
   const run = done();
   run.host.merge = async (_, offer, signal, sending) => {
     run.calls.push("merge");
-    if (run.calls.length > 2) return { pull: pull("merged") };
     sending();
     throw lost();
   };
@@ -222,7 +309,20 @@ test("a lost answer is looked up again, and what can't be known is said so", asy
   await run.gets(yes);
   assert.equal(run.saved().state, "running");
   await until(() => run.saved().state === "done");
-  assert.deepEqual(run.calls, ["ask", "merge", "merge"]);
+  assert.deepEqual(run.calls, ["ask", "merge", "look"]);
+
+  // GitHub answered, so that one didn't merge anything and it may go out again.
+  const slowed = done();
+  slowed.host.merge = async (_, offer, signal, sending) => {
+    slowed.calls.push("merge");
+    sending();
+    if (slowed.calls.length > 2) return { pull: pull("merged") };
+    throw new ProtocolError("unavailable", "Slow down.", { reason: "rateLimited", detail: "GitHub asked Remy to slow down." });
+  };
+  await slowed.ready(merge);
+  await slowed.gets(yes);
+  await until(() => slowed.saved().state === "done");
+  assert.deepEqual(slowed.calls, ["ask", "merge", "merge"]);
 
   // Stopped while nobody knows whether it went through.
   const stopped = done();

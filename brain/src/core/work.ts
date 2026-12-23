@@ -535,7 +535,7 @@ export class Work {
     if (state === "running" && run.issue) this.taken(run.issue, run.agent);
     if (state === "done" && run.issue) this.finished(run.issue);
     // A merge he turned down or that is done says nothing about how the thread's own work ended.
-    this.refresh(run.thread, run.merge && state !== "failed" ? store.all("run", { thread: run.thread }).find((other) => !other.merge && !isActive(other))?.state : state);
+    this.refresh(run.thread, run.merge && state !== "failed" ? this.lastEnd(run.thread) : state);
     return moved;
   }
 
@@ -630,6 +630,17 @@ export class Work {
   taker(thread: string): Run | undefined {
     const active = this.activeRuns(thread).filter((run) => !run.stopping && !run.merge);
     return active.find((run) => run.sent) ?? active.at(-1);
+  }
+
+  /** How the thread's own work ended last. */
+  private lastEnd(name: string): RunState | undefined {
+    for (let before: number | undefined; ;) {
+      const { events, more } = this.store.events(name, { before });
+      const end = events.flatMap(({ run, body }) => (body.type === "run" && !NEXT[body.state].length && run && !this.store.get("run", run)?.merge ? [body.state] : [])).at(-1);
+      if (end) return end;
+      if (!more) return undefined;
+      before = events[0].seq;
+    }
   }
 
   /** The thread's state is its runs': what needs him, then what is working, then `last`, how the one that just ended did. */

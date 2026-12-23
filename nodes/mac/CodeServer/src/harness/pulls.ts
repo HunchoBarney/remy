@@ -53,9 +53,19 @@ export interface Contents {
   readonly author: string;
 }
 
+/** Each check and open conversation of a pull request by itself, so that a sum can't hide what got worse. */
+export interface Details {
+  readonly checks: ReadonlyArray<{ readonly id: string; readonly name: string; readonly state: CheckState }>;
+  /** Each conversation that isn't resolved, with its newest comment. */
+  readonly open: readonly string[];
+  /** Whether that is all of them. */
+  readonly all: boolean;
+}
+
 /** A pull request as he is asked to merge it. */
 export interface Mergeable {
   readonly pullRequest: PullRequest;
+  readonly details: Details;
   readonly contents: Contents;
   /** How it would be merged. Undefined when the repository allows no way Remy knows. */
   readonly method: MergeMethod | undefined;
@@ -65,7 +75,7 @@ interface Page {
   pageInfo: { hasNextPage?: boolean; hasPreviousPage?: boolean; endCursor?: string | null; startCursor?: string | null };
 }
 
-type Threads = Page & { nodes: Array<{ isResolved: boolean }> };
+type Threads = Page & { nodes: Array<{ isResolved: boolean; id?: string; comments?: { nodes: Array<{ id: string }> } }> };
 
 interface PullNode {
   number: number;
@@ -83,13 +93,13 @@ interface PullNode {
   reviewRequests: { totalCount: number };
   updatedAt: string;
   reviewThreads: Threads;
-  commits: { nodes: Array<{ commit: { statusCheckRollup: { state: string; contexts: { nodes: ContextNode[]; checkRunCountsByState: Counts; statusContextCountsByState: Counts } } | null } }> };
+  commits: { nodes: Array<{ commit: { statusCheckRollup: { state: string; contexts: { nodes: ContextNode[]; pageInfo?: Page["pageInfo"]; checkRunCountsByState: Counts; statusContextCountsByState: Counts } } | null } }> };
 }
 
 type Counts = ReadonlyArray<{ state: string; count: number }> | null;
 
 type ContextNode =
-  | { __typename: "CheckRun"; name: string; status: string; conclusion: string | null; detailsUrl: string | null }
+  | { __typename: "CheckRun"; name: string; status: string; conclusion: string | null; detailsUrl: string | null; checkSuite?: { databaseId: number | null } }
   | { __typename: "StatusContext"; context: string; state: string; targetUrl: string | null };
 
 interface ContentsNode {
@@ -157,18 +167,22 @@ const MAX_PAGES = 20;
 /** Together they must fit in one line to Swift, where a character can take six bytes. */
 const MAX_COMMENTS_BYTES = 768 * 1024;
 
-const PULL = `number url title state isDraft isCrossRepository headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision updatedAt
-  reviewRequests { totalCount } reviewThreads(first: 100) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
-  commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { checkRunCountsByState { state count } statusContextCountsByState { state count } nodes { __typename
-    ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } } } } } }`;
+const pull = ({ check = "", checks = "", thread = "" } = {}) => `number url title state isDraft isCrossRepository headRefName headRefOid baseRefName mergeable mergeStateStatus reviewDecision updatedAt
+  reviewRequests { totalCount } reviewThreads(first: 100) { nodes { isResolved${thread} } pageInfo { hasNextPage endCursor } }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) {${checks} checkRunCountsByState { state count } statusContextCountsByState { state count } nodes { __typename
+    ... on CheckRun { name status conclusion detailsUrl${check} } ... on StatusContext { context state targetUrl } } } } } } }`;
+const PULL = pull();
+const DETAILED = pull({ check: " checkSuite { databaseId }", checks: " pageInfo { hasNextPage }", thread: " id comments(last: 1) { nodes { id } }" });
 const REPOSITORY = `query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) {
   defaultBranchRef { name } squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
   pullRequests(headRefName: $branch, first: 20, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ${PULL} } } } }`;
 const BY_NUMBER = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
   defaultBranchRef { name } squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed pullRequest(number: $number) { ${PULL} } } }`;
+/** What is compared right before a merge he agreed to, in one read, so that nothing moves in between. */
+const CHECKED = BY_NUMBER.replace(PULL, DETAILED);
 /** Everything he is asked about before a merge, all of it at one commit. */
 const FOR_MERGE = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
-  defaultBranchRef { name } squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed pullRequest(number: $number) { ${PULL}
+  defaultBranchRef { name } squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed pullRequest(number: $number) { ${DETAILED}
     additions deletions changedFiles newest: commits(last: 1) { totalCount nodes { commit { oid messageHeadline author { name } } } }
     files(first: 100) { nodes { path additions deletions changeType } } } } }`;
 const MORE_THREADS = `query($owner: String!, $name: String!, $number: Int!, $after: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
@@ -228,6 +242,16 @@ export const pullRequestOf = (node: PullNode): PullRequest => {
     review: node.reviewDecision ? REVIEW[node.reviewDecision] : node.reviewRequests.totalCount > 0 ? "pending" : "none",
     unresolved: node.reviewThreads.nodes.filter(({ isResolved }) => !isResolved).length,
     updatedAt: node.updatedAt,
+  };
+};
+
+const detailsOf = ({ commits, reviewThreads }: PullNode): Details => {
+  const contexts = commits.nodes[0]?.commit.statusCheckRollup?.contexts;
+  return {
+    // A check that runs again stays in its suite, and another workflow can have one of the same name.
+    checks: (contexts?.nodes ?? []).map((node) => ({ id: node.__typename === "CheckRun" ? `${node.checkSuite?.databaseId}:${node.name}` : node.context, name: checkOf(node).name, state: checkOf(node).state })),
+    open: reviewThreads.nodes.flatMap(({ isResolved, id, comments }) => (isResolved ? [] : [`${id}:${comments?.nodes[0]?.id}`])),
+    all: !contexts?.pageInfo?.hasNextPage && !reviewThreads.pageInfo.hasNextPage,
   };
 };
 
@@ -348,8 +372,8 @@ export class GitHub {
     return node?.url === url ? pullRequestOf(await this.whole(node)) : undefined;
   }
 
-  private async numbered(number: number): Promise<{ repository: Omit<RepositoryNode, "pullRequests">; node: PullNode | undefined }> {
-    const { pullRequest, ...repository } = await this.query<Omit<RepositoryNode, "pullRequests"> & { pullRequest: PullNode | null }>(BY_NUMBER, { number });
+  private async numbered(number: number, query = BY_NUMBER): Promise<{ repository: Omit<RepositoryNode, "pullRequests">; node: PullNode | undefined }> {
+    const { pullRequest, ...repository } = await this.query<Omit<RepositoryNode, "pullRequests"> & { pullRequest: PullNode | null }>(query, { number });
     return { repository, node: pullRequest ?? undefined };
   }
 
@@ -468,7 +492,8 @@ export class GitHub {
     const { additions, deletions, changedFiles: files, newest } = node;
     const { messageHeadline: headline = "", author = null } = newest.nodes[0]?.commit ?? {};
     return {
-      pullRequest: pullRequestOf(await this.whole(node)),
+      pullRequest: pullRequestOf(node),
+      details: detailsOf(node),
       contents: { additions, deletions, files, listed: (node.files?.nodes ?? []).map(({ changeType, ...file }) => ({ ...file, change: changeType.toLowerCase() })), commits: newest.totalCount, headline, author: author?.name ?? "" },
       method: methodsOf(repository)[0],
     };
@@ -478,9 +503,9 @@ export class GitHub {
    * Merges only what the person said yes to: this pull request, into this branch, at this commit. `check` throws when anything
    * else about it is against that, and right after it the merge is sent once, with that `token`.
    */
-  async merge(branch: string, seen: Seen & { base: string; head: string }, method: MergeMethod | undefined, guard?: { readonly token: string; check(now: PullRequest): void }): Promise<{ merged: true; commit?: string }> {
+  async merge(branch: string, seen: Seen & { base: string; head: string }, method: MergeMethod | undefined, guard?: { readonly token: string; check(now: PullRequest, details: Details): void }): Promise<{ merged: true; commit?: string }> {
     const moved = (): never => fail("stale", "The pull request has changed.", { reason: "headMoved", detail: "New commits arrived since you looked. Check them, then merge again." });
-    const { repository, node } = await this.numbered(seen.number);
+    const { repository, node } = await this.numbered(seen.number, guard && CHECKED);
     if (node?.url !== seen.url || node.isCrossRepository || node.headRefName !== branch) return refuse("noPullRequest", "This task has no such pull request.");
     const pullRequest = pullRequestOf(node);
     if (pullRequest.base !== seen.base) return fail("stale", "The pull request has changed.", { reason: "baseChanged", detail: `This pull request now goes to ${pullRequest.base}. Check it, then merge again.` });
@@ -492,7 +517,7 @@ export class GitHub {
     const allowed = methodsOf(repository);
     const chosen = method ?? allowed[0] ?? "merge";
     if (!allowed.includes(chosen)) return refuse("methodNotAllowed", `This repository doesn't allow merging with ${chosen}.`, { allowed });
-    guard?.check(pullRequestOf(await this.whole(node)));
+    guard?.check(pullRequest, detailsOf(node));
     try {
       const { sha } = await this.request<{ sha?: string }>("PUT", `${this.path}/pulls/${pullRequest.number}/merge`, { sha: seen.head, merge_method: chosen }, [], guard?.token);
       return { merged: true, ...(sha === undefined ? {} : { commit: sha }) };

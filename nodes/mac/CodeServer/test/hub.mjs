@@ -32,6 +32,7 @@ export const gitHub = (bare) => {
     }
     hub.calls.push([method, path, body]);
     if (hub.refuse) return hub.refuse;
+    if (method === "PUT") hub.onMerge?.();
     if (method === "POST") {
       const [number, sha] = [hub.pulls.length + 1, git(bare, "rev-parse", body.head)];
       hub.pulls.push({ number, title: body.title, body: body.body, isDraft: body.draft, headRefName: body.head, headRefOid: sha, baseRefName: body.base });

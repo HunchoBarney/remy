@@ -141,6 +141,7 @@ export class Runners {
         if (start) {
           // It goes out again below, as it was, unless that may not start any more.
           if (this.barred(run) || work.outdated(run, start)) work.again(run);
+        // A merge order goes out again only while nothing came of it: a computer that lost one could ask about something else by now.
         } else if (!store.ordersFor(run.id).some(({ op }) => op === "merge")) {
           work.unconfirmed(({ id }) => id === run.id, `${name} no longer has this work.`);
           if (!store.ordersFor(run.id).some((command) => command.op === "stop")) work.moveRun(run.id, run.stopping ? "stopped" : "failed", { reason: run.stopping ? undefined : `${name} no longer has this work.` });
@@ -272,6 +273,8 @@ export class Runners {
         else this.unread(work, run, raw);
       }
       store.setReported(id, last + fresh.length);
+      // It has that order, whether or not it could say so.
+      for (const { command, op } of store.ordersFor(id)) if (op === "merge") store.accepted(runner, command);
     });
     ack(last + fresh.length);
   }
@@ -323,8 +326,13 @@ export class Runners {
           store.add("result", { ...report.result, id, run: run.id, thread: run.thread });
           store.append(run.thread, { type: "result", result: id }, run.id);
         }
-        const issue = run.merge ? store.need("thread", run.thread).issue : run.issue;
-        if (report.result.kind === "pull_request" && url && issue && store.get("issue", issue)) {
+        if (report.result.kind !== "pull_request" || !url) return;
+        // A merge is news to the issues that have this pull request, whatever the thread is about by now.
+        const issues = run.merge
+          ? new Set(known.flatMap(({ run }) => (run && store.get("run", run)?.issue) || []).filter((issue) => store.get("issue", issue)?.links.some((link) => link.kind === "pull_request" && link.url === url)))
+          : [run.issue];
+        for (const issue of issues) {
+          if (!issue || !store.get("issue", issue)) continue;
           work.link(issue, { kind: "pull_request", url, title, ...(pull_request as PullRequest | undefined) });
           work.follow(issue);
         }
