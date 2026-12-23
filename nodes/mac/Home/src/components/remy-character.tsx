@@ -1,6 +1,8 @@
-import { useEffect, useId, useRef } from "react"
+import { useContext, useEffect, useId, useRef } from "react"
 import { animate, motion, useMotionValue, useReducedMotionConfig, useTransform, type MotionValue } from "motion/react"
 import { useAwake } from "@/hooks/use-awake"
+import { cn } from "@/lib/utils"
+import { FaceOnce } from "./remy-mark"
 
 /** The thinking wave moves an arm by about a pixel, slowly: more frames a second than this can't be seen. */
 const WAVE_FPS = 24
@@ -112,7 +114,17 @@ function glanceTo(el: SVGGElement | null, x: number) {
   el.animate?.([{ transform: from }, { transform: to }], { duration: 240, easing: "cubic-bezier(0.77, 0, 0.175, 1)" })
 }
 
-export function RemyCharacter({ state = "idle", level = 0, size = 28, className, label }: { state?: CharacterState; level?: number; size?: number; className?: string; label?: string }) {
+type CharacterProps = { state?: CharacterState; level?: number; size?: number; className?: string; label?: string }
+const dots: Partial<Record<CharacterState, string>> = { thinking: "bg-blue work-pulse", acting: "bg-blue work-pulse", confirm: "bg-coral", error: "bg-coral", done: "bg-lime-600 dark:bg-lime-500" }
+
+/** Where the new app keeps his face to one place, a state that has a name is a dot and the rest is nothing. */
+export function RemyCharacter(props: CharacterProps) {
+  if (!useContext(FaceOnce)) return <Character {...props} />
+  const { state = "idle", size = 28, className, label } = props
+  return label ? <span role="img" aria-label={label} className={cn("grid place-items-center", className)} style={{ width: size, height: size }}><span className={cn("size-[7px] rounded-full", dots[state] ?? "bg-faint")} /></span> : null
+}
+
+function Character({ state = "idle", level = 0, size = 28, className, label }: CharacterProps) {
   const id = useId().replace(/:/g, "")
   const reduce = Boolean(useReducedMotionConfig())
   const awake = useAwake()

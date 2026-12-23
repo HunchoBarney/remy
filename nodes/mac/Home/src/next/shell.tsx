@@ -2,6 +2,7 @@ import { Activity, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, u
 import { motion, useReducedMotionConfig } from "motion/react"
 import { ChevronLeft, ChevronRight, PanelLeft } from "lucide-react"
 import { toast } from "sonner"
+import { FaceOnce } from "@/components/remy-mark"
 import { ConnectionProgress } from "@/components/connection-progress"
 import { LiveCalls } from "@/components/live-calls"
 import { OfflineNotice } from "@/components/connection-notice"
@@ -94,6 +95,12 @@ function Title({ route }: { route: Route }) {
   return <h1 className="truncate text-body font-semibold">{page}{place.area === "code" && page && project && <span className="font-normal text-muted-foreground"> · {project.name}</span>}</h1>
 }
 
+/** An area, redrawn every half minute while he is in it, as a "5m ago" is as old as the last redraw. */
+function Timely({ of }: { of: () => ReactNode }) {
+  useMinute()
+  return of()
+}
+
 export function NextShell({ native, mail: slot, dayPreview, route: given }: { native: boolean; mail?: MailSlot; dayPreview?: ReactNode; route?: Route }) {
   const client = useClient()
   const work = useWork()
@@ -111,7 +118,6 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const [peek, setPeek] = useState(false)
   const reduce = Boolean(useReducedMotionConfig())
   const dither = useDither()
-  const minute = useMinute()
   const mail = slot?.useOn() ? slot : undefined
   const openMail = slot?.useOpen()
   const waiting = slot?.useWaiting() ?? 0
@@ -154,8 +160,8 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
     if (link?.error) toast(link.error === "unknown" ? "Remy couldn’t find that app" : link.error === "ambiguous" ? "More than one app matches " + (link.name ?? "that") : link.error === "unavailable" ? "Connecting apps isn’t available right now" : (link.name ?? "That app") + " isn’t available yet")
   }, [link])
 
-  // What follows for the areas is made again only for a new minute, as every "5m ago" is as old as the last redraw. They follow the work themselves, so one he left doesn't redraw behind the one he is in.
-  const sides = useMemo<Partial<Record<Area, ReactNode>>>(() => ({ home: <HomeSide route={route} />, code: <CodeSide route={route} />, bots: <BotsSide route={route} />, ...(mail && { mail: <mail.Side /> }) }), [route, mail, minute])
+  // The areas follow the work themselves, so they are made once here, and one he left doesn't redraw behind the one he is in.
+  const sides = useMemo<Partial<Record<Area, ReactNode>>>(() => ({ home: <Timely of={() => <HomeSide route={route} />} />, code: <Timely of={() => <CodeSide route={route} />} />, bots: <Timely of={() => <BotsSide route={route} />} />, ...(mail && { mail: <Timely of={() => <mail.Side />} /> }) }), [route, mail])
   const hasSide = Boolean(sides[place.area])
   const sideOpen = hasSide && (narrow ? peek : wide)
   const toggleSide = useCallback(() => { if (narrow) setPeek((p) => !p); else sideChoice.set(!sideChoice.read()) }, [narrow])
@@ -214,19 +220,20 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         case "settings": return <div className="h-full overflow-y-auto"><Settings route={route} /></div>
       }
     }
-    return new Map(visited.map((area) => [area, view(area)]))
-  }, [visited, route, mail, dayPreview, root, native, folders, minute])
+    return new Map(visited.map((area) => [area, <Timely of={() => view(area)} />]))
+  }, [visited, route, mail, dayPreview, root, native, folders])
   const spring = reduce ? { duration: 0 } : { type: "spring" as const, duration: 0.32, bounce: 0 }
   return (
+    <FaceOnce value>
     <div ref={setRoot} data-shell="next" data-area={place.area} className="relative isolate flex h-full min-h-0 flex-col bg-background text-foreground">
       {dither && <HomeDither palette={areaInfo(place.area).palette} />}
       {!native && <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>{["#FF5F57", "#FEBC2E", "#28C840"].map((c) => <span key={c} className="size-3 rounded-full shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" style={{ background: c }} />)}</span>}
-      <header className="flex h-[52px] shrink-0 items-center gap-2 pr-3 pl-[84px]" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
+      <header className="flex h-[52px] shrink-0 select-none items-center gap-2 pr-3 pl-[84px]" onMouseDown={(e) => native && e.button === 0 && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
         <Button variant="ghost" size="icon-sm" aria-label={sideOpen ? "Hide sidebar" : "Show sidebar"} aria-expanded={sideOpen} title="Sidebar (⌃⌘S)" disabled={!hasSide} onClick={toggleSide} className="text-muted-foreground"><PanelLeft /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Back" title="Back (⌘[)" onClick={() => route.step(-1)} className="text-muted-foreground"><ChevronLeft /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Forward" title="Forward (⌘])" onClick={() => route.step(1)} className="-ml-2 text-muted-foreground"><ChevronRight /></Button>
         <motion.span initial={false} animate={{ width: sideOpen && !narrow ? Math.max(0, SIDE - 118) : 4 }} transition={spring} className="shrink-0" />
-        <div className="min-w-0 flex-1"><Title route={route} /></div>
+        <div className="pointer-events-none min-w-0 flex-1"><Title route={route} /></div>
         <Bar route={route} search={() => setPalette(true)} stop={stop} dock={panel} setDock={(on) => { if (!on || !toBox()) setDock(on) }} />
       </header>
       <OfflineNotice />
@@ -249,11 +256,12 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         </main>
         {panel && <Dock route={route} about={about} close={() => setDock(false)} />}
       </div>
-      <DetailHost container={root} go={go} uber />
+      <DetailHost container={root} go={go} uber prep />
       <PlanEvents />
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
       <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => { if (!toBox()) setDock(true) }} feedback={() => setFeedback(true)} inbox={mail && (() => go("inbox"))} />
     </div>
+    </FaceOnce>
   )
 }
 export { areas }

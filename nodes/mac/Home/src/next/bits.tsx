@@ -1,8 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react"
-import { Check, ChevronsUp } from "lucide-react"
+import { useEffect, useState, type ComponentProps, type ReactNode } from "react"
+import { Check, ChevronsUp, MessageCircle } from "lucide-react"
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { RemyMark } from "@/components/remy-mark"
 import { SourceIcon } from "@/components/source-icon"
 import { useShown } from "@/hooks/use-awake"
 import { clock } from "@/lib/clock"
@@ -14,16 +13,23 @@ export { useMinute, useToday } from "@/hooks/use-minute"
 
 const faces = import.meta.glob<string>("../assets/bots/*.svg", { eager: true, import: "default", query: "?url" })
 
-/** An agent's face, with a mark on it for what it is doing. */
+const Plain = ({ size }: { size: number }) => size < 32
+  ? <MessageCircle size={size * 0.8} strokeWidth={1.75} className="text-muted-foreground" aria-hidden />
+  : <span className="grid size-full place-items-center rounded-[28%] bg-muted text-muted-foreground"><MessageCircle size={size * 0.5} strokeWidth={1.75} aria-hidden /></span>
+
+/** A bot's own icon, with a mark on it for what it is doing. Remy gets a plain one: his face is only on Ask Remy, in the bar. */
 export function Face({ agent, size = 20, state, className }: { agent?: Pick<Agent, "face" | "name" | "paused">; size?: number; state?: RunState; className?: string }) {
   if (!agent) return <span className={cn("shrink-0 rounded-full border border-dashed border-faint", className)} style={{ width: size, height: size }} />
   return (
-    <span className={cn("relative grid shrink-0 place-items-center", agent.paused && "opacity-50 grayscale", className)} style={{ width: size, height: size }}>
-      {agent.face < 0 ? <RemyMark size={size} blink={false} /> : <img src={faces["../assets/bots/" + agent.face + ".svg"]} width={size} height={size} alt="" draggable={false} />}
+    <span className={cn("relative grid shrink-0 place-items-center", agent.paused && "opacity-50 grayscale", className, agent.face < 0 && "[animation:none]")} style={{ width: size, height: size }}>
+      {agent.face < 0 ? <Plain size={size} /> : <img src={faces["../assets/bots/" + agent.face + ".svg"]} width={size} height={size} alt="" draggable={false} />}
       {state && state !== "done" && state !== "stopped" && <Dot state={state} className="absolute -right-0.5 -bottom-0.5 shadow-[0_0_0_1.5px_var(--background)]" />}
     </span>
   )
 }
+
+/** Where Remy's name says enough: a bot's icon, and nothing for him. */
+export const BotFace = (props: ComponentProps<typeof Face>) => props.agent && props.agent.face < 0 ? null : <Face {...props} />
 
 /** A line he types and sends. It empties at once, and gets the words back if they didn't go. */
 export function useLine(place = "") {

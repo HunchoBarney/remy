@@ -28,7 +28,7 @@ function Working({ route, stop }: { route: Route; stop: () => void }) {
   if (!running.length) return null
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild><button className={pill} aria-label={running.length + " working"}><span className="flex -space-x-1.5">{[...new Set(running.map((t) => t.agent))].slice(0, 3).map((a) => <Face key={a} agent={agentOf(work, a)} size={17} />)}</span>{running.length} working</button></PopoverTrigger>
+      <PopoverTrigger asChild><button className={pill} aria-label={running.length + " working"}><Dot state="running" />{running.length} working</button></PopoverTrigger>
       <PopoverContent align="end" className="w-[380px] gap-0 p-1.5">
         {list.map((t) => (
           <button key={t.id} onClick={() => { setOpen(false); route.go(threadPlace(t)) }} className={cn("flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-muted focus-visible:bg-muted", t.parent && list.some((p) => p.id === t.parent) && "pl-8")}>
@@ -81,7 +81,7 @@ export function Bar({ route, search, stop, dock, setDock }: { route: Route; sear
       <Broken />
       <Working route={route} stop={stop} />
       <Needs route={route} />
-      <button onClick={() => setDock(!dock)} aria-pressed={dock} title="Remy (⌘J)" className={cn(pill, "pl-1.5 aria-pressed:bg-foreground aria-pressed:text-background")}><RemyMark size={18} blink={false} /> Ask Remy</button>
+      <button onClick={() => setDock(!dock)} aria-pressed={dock} title="Remy (⌘J)" className={cn(pill, "pl-1.5 aria-pressed:bg-foreground aria-pressed:text-background")}><RemyMark size={18} blink={false} talk /> Ask Remy</button>
     </div>
   )
 }

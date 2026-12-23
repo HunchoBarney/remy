@@ -1,11 +1,8 @@
 import { AudioLines, BellDot, History, ListTodo, Search, SquarePen, Sun } from "lucide-react"
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
-import { createPortal } from "react-dom"
+import { useCallback, useEffect, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { later } from "@/components/later"
 import { Skeleton } from "@/components/ui/skeleton"
-import { ComingUp } from "@/components/coming-up"
-import { Fresh } from "@/components/stale"
 import { InlineError } from "@/components/inline-error"
 import { inboxItems } from "@/lib/inbox"
 import { useMailFallback } from "@/lib/mail-fallback"
@@ -107,40 +104,6 @@ function NeedsPage({ route }: { route: Route }) {
 /** Where a link from one of today's screens leads now. What they ask still goes to today's Chat, so its answer is there. With `mail`, his Gmail has the Mail area and what else waits for him is a page of Home. */
 export const placeFor = (view: View, mail = false): Place => mail && view === "inbox" ? { area: "home", page: "inbox" } : ({ home: { area: "home" }, chat: { area: "home", page: "earlier" }, code: { area: "code" }, tasks: { area: "home", page: "todos" }, inbox: { area: "mail" }, mail: { area: "mail" }, activity: { area: "home", page: "did" }, memory: { area: "notes" }, calendar: { area: "calendar" }, bots: { area: "bots" }, contacts: { area: "contacts" }, devices: { area: "devices" }, settings: { area: "settings" } } satisfies Record<View, Place>)[view]
 
-/** Whether there's room for a column beside Home. */
-function useWide() {
-  const ref = useRef<HTMLDivElement>(null)
-  const [wide, setWide] = useState(false)
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const measure = () => setWide(el.clientWidth >= 1080)
-    measure()
-    const resized = new ResizeObserver(measure)
-    resized.observe(el)
-    return () => resized.disconnect()
-  }, [])
-  return { ref, wide }
-}
-
-/** Something shown in one of two places that keeps its state and the focus when it moves: `place` goes where it should be now. The focus is only put back within the commit that moved it, not when a hidden Home shows again. */
-function useMovable(children: ReactNode) {
-  const [{ host, ref }] = useState(() => {
-    const host = document.createElement("div")
-    host.className = "contents"
-    let focused: HTMLElement | undefined
-    return { host, ref: (el: HTMLDivElement | null) => {
-      if (!el) {
-        focused = host.contains(document.activeElement) ? document.activeElement as HTMLElement : undefined
-        return queueMicrotask(() => { focused = undefined })
-      }
-      el.append(host)
-      focused?.focus({ preventScroll: true })
-    } }
-  })
-  return { place: <div ref={ref} className="contents" />, portal: createPortal(children, host) }
-}
-
 /** His own to-dos due today or overdue. One he ticks off here stays, so he can take it back. */
 export function useDueToDos(route: Route): OwnToDo[] {
   const work = useWork()
@@ -161,27 +124,19 @@ export function useDueToDos(route: Route): OwnToDo[] {
 function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const work = useWork()
   const todos = useDueToDos(route)
-  const { ref, wide } = useWide()
-  const coming = useMovable(<Fresh parts={["suggestions"]}><ComingUp /></Fresh>)
   const { requests, waiting } = useNeeds()
   const running = work.threads.filter((t) => t.state === "running")
   return (
-    <div ref={ref} data-wide={wide || undefined} className="home-wide"><div>
-      <div className="min-w-0"><Home todos={todos} coming={wide ? null : coming.place} done={wide ? null : <Done route={route} narrow />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
-        decided={requests.length + waiting}
-        decisions={requests.length ? <div className="space-y-2 pb-1">{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
-        working={running.length ? running.map((t) => (
-          <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
-            <Face agent={agentOf(work, t.agent)} size={26} className="face-work" />
-            <span className="min-w-0 flex-1"><span className="block truncate text-body font-medium">{t.title}</span><TextShimmer as="span" duration={2} className="block truncate text-small">{t.step ?? "Working"}</TextShimmer></span>
-            {t.started_at && <Since from={t.started_at} />}
-          </button>
-        )) : null} /></div>
-      {wide && <aside aria-label="Coming up and Remy’s work" className="flex min-h-0 flex-col gap-5 overflow-y-auto pt-1 pr-4 pb-6">
-        {coming.place}
-        <Done route={route} />
-      </aside>}
-    </div>{coming.portal}</div>
+    <Home dayRight todos={todos} done={<Done route={route} />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
+      decided={requests.length + waiting}
+      decisions={requests.length ? <div className="space-y-2 pb-1">{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
+      working={running.length ? running.map((t) => (
+        <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
+          <Face agent={agentOf(work, t.agent)} size={26} className="face-work" />
+          <span className="min-w-0 flex-1"><span className="block truncate text-body font-medium">{t.title}</span><TextShimmer as="span" duration={2} className="block truncate text-small">{t.step ?? "Working"}</TextShimmer></span>
+          {t.started_at && <Since from={t.started_at} />}
+        </button>
+      )) : null} />
   )
 }
 
