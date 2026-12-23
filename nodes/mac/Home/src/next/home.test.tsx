@@ -5,9 +5,11 @@ import { afterEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import { mockCardOffers } from "@/bridge/mock-cards"
 import { writeSnapshot } from "@/bridge/snapshot"
-import type { ConnectedApp, Inbound } from "@/bridge/types"
+import type { ConnectedApp, Inbound, Task, TaskList } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
+import { dueAt } from "@/lib/format"
+import { task } from "@/work/from-core"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { HomeArea, HomeSide } from "./home"
@@ -208,6 +210,36 @@ it("lists in Today his to-dos due today or overdue, to tick off and take back", 
   expect(state()).toBe("todo")
   await act(async () => { await work.run({ type: "issue.update", issue: work.read().issues.find((i) => i.title === "Water the plants")!.id, patch: { state: "canceled" } }); await new Promise((r) => setTimeout(r, 600)) })
   expect(rows()).toEqual(["Return the drill, overdue"])
+})
+
+it("lists a to-do for the whole day, one with a time and one from another app once each, and only one of his own rings", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 23, 13) })
+  try {
+    const work = new MockWork("empty"), at = (day: number, hour: number) => new Date(2026, 11, day, hour).getTime()
+    work.delay = 0
+    const add = async (title: string, due?: number, remind?: number) => {
+      const { id } = await work.run({ type: "issue.create", title, patch: { due } }) as { id: string }
+      if (remind) await work.run({ type: "issue.remind", issue: id, at: remind })
+    }
+    await add("Pay rent", dueAt("2026-12-23", ""), at(23, 12))
+    await add("Call the bank", at(23, 16), at(23, 15))
+    await add("Buy stamps", at(23, 9))
+    await add("Pack", at(25, 9), at(23, 18))
+    await add("Tidy the desk", dueAt("2026-12-23", ""))
+    await add("Order filters", dueAt("2026-12-24", ""))
+    const lists = [{ id: "l", name: "Home", source: "todoist", account: "", writable: true }]
+    const tasks = [{ id: "a", list: "l", title: "Water the plants", due: at(23, 0), due_all_day: true, done: false }, { id: "b", list: "l", title: "Send the form", due: at(23, 17), done: false }]
+    const read = work.read.bind(work), theirs = tasks.map((t) => task(t as Task, lists as TaskList[]))
+    let seen = read(), joined = { ...seen, issues: [...seen.issues, ...theirs] }
+    work.read = () => { if (read() !== seen) joined = { ...(seen = read()), issues: [...seen.issues, ...theirs] }; return joined }
+    const el = await open(undefined, work, { type: "tasks", lists, tasks })
+    const labels = (within: string) => [...el.querySelectorAll(within + " li")].map((li) => li.querySelector('[aria-label*=", "]')?.getAttribute("aria-label") ?? li.textContent)
+    expect(labels('[aria-label$="to-dos with a due date"]')).toEqual(["Water the plants, due Today", "Buy stamps, overdue", "Call the bank, due 4:00 PM", "Send the form, due 5:00 PM", "Tidy the desk, due Today", "Pack, due Fri"])
+    const due = el.querySelector('[aria-label="Reminders"]')!
+    expect(due.textContent).toContain("Pay rent")
+    expect(due.textContent).not.toMatch(/Call the bank|Water the plants|Send the form/)
+    for (const title of ["Pay rent", "Water the plants", "Send the form"]) expect(el.querySelector("main")!.textContent!.split(title)).toHaveLength(2)
+  } finally { vi.useRealTimers() }
 })
 
 it("puts a reminder above everything at its time, until he says done or snoozes it", async () => {
