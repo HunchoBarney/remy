@@ -68,7 +68,7 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
 /** Puts the words he changed on their requests. One that closed before he sent them stays with them, unless they are what went. */
 function withEdits(work: Work, edits: Map<string, Request>, dropped: Set<string>): Work {
   const closed = work.closed ?? []
-  const follows = (next: Request, r: Request) => next.at > r.at && next.thread === r.thread && next.mail?.about?.id === r.mail?.about?.id
+  const follows = (next: Request, r: Request) => next.at > r.at && next.thread === r.thread && !next.lapsed && next.mail?.about !== undefined && next.mail.about.id === r.mail?.about?.id
   // What he approved without it being sent stays until he drops it or has answered the next one for that conversation.
   const unsent = closed.filter((r) => r.unsent && !dropped.has(r.id) && !edits.has(r.id) && !closed.some((next) => follows(next, r)))
   if (!edits.size && !unsent.length) return work
