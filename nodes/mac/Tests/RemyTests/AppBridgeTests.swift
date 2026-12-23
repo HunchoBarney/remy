@@ -43,6 +43,7 @@ final class AppBridgeTests: XCTestCase {
             XCTAssertTrue(capabilities.contains("bots.v1"))
             XCTAssertTrue(capabilities.contains(BrainLink.coreCapability))
             XCTAssertTrue(capabilities.contains(BrainLink.coreAlertsCapability))
+            XCTAssertTrue(capabilities.contains(BrainLink.coreRemindersCapability))
             XCTAssertTrue(Set(capabilities).isDisjoint(with: BrainLink.localSpeechCapabilities + [BrainLink.windowLayoutCapability, BrainLink.typingVerifyCapability, BrainLink.offerAlertsCapability, SpokenConfirmations.capability]))
             brain.handle(.object(["type": .string("ready")]))
             brain.handle(.object(["type": .string("features"), "types": .array([.string("app-only.v1")])]))

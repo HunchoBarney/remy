@@ -217,6 +217,7 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationRouter()
     var onOpenOffer: ((String) -> Void)?
     var onOpenNeeds: ((NeedsAlerts.Target) -> Void)?
+    var onReminder: ((Reminder, ReminderAlerts.Press) -> Void)?
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async
         -> UNNotificationPresentationOptions {
@@ -226,6 +227,9 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         if let target = NeedsAlerts.target(response.actionIdentifier, response.notification.request.content) {
             return await MainActor.run { self.onOpenNeeds?(target) }
+        }
+        if let (reminder, press) = ReminderAlerts.press(response.actionIdentifier, response.notification.request.content) {
+            return await MainActor.run { self.onReminder?(reminder, press) }
         }
         guard let id = OfferAlerts.offer(response.actionIdentifier, response.notification.request.content) else { return }
         await MainActor.run { self.onOpenOffer?(id) }
@@ -288,7 +292,7 @@ final class OfferAlerts {
             identifier: category,
             actions: [UNNotificationAction(identifier: openAction, title: "Open", options: [.foreground]),
                       UNNotificationAction(identifier: notNowAction, title: "Not now", options: [])],
-            intentIdentifiers: [], options: []), NeedsAlerts.notificationCategory])
+            intentIdentifiers: [], options: []), NeedsAlerts.notificationCategory, ReminderAlerts.notificationCategory])
     }
 
     /// The offer a notification response opens: its body or Open. Not now and dismissing open nothing.

@@ -97,6 +97,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let codingTasks = CodingTasksItem()
     private lazy var offerAlerts = OfferAlerts()
     private lazy var needsAlerts = NeedsAlerts()
+    private lazy var reminderAlerts = ReminderAlerts()
     private lazy var localSpeech = LocalSpeech()
     private lazy var place = MacPlace.shared
     private lazy var eyes = Eyes()
@@ -180,7 +181,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let object = message.foundation as? [String: Any],
                self.remoteConfirmations.fromBrain(object) || self.deviceJoins.fromBrain(object) || self.resumeOffers.fromBrain(object)
                 || self.onboarding.fromBrainLink(object) { return }
-            if let object = message.foundation as? [String: Any], self.offerAlerts.fromBrain(object) || self.needsAlerts.fromBrain(object) { return }
+            if let object = message.foundation as? [String: Any], self.reminderAlerts.fromBrain(object) || self.offerAlerts.fromBrain(object) || self.needsAlerts.fromBrain(object) { return }
             if !self.paused, !self.held { self.buddyConfirmation.fromBrain(message) }
             self.home.fromBrain(message)
         }
@@ -369,6 +370,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                              updates: updates.available ? menuItem("Check for Updates…", #selector(checkForUpdates)) : nil,
                              reopen: menuItem("Open Remy", #selector(openRemy), key: "n"))
         wireOnboarding()
+        wireReminders()
         wireTV()
         wireSettings()
         home.paused(paused)
@@ -395,7 +397,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, !held, !paused else { return }
             if let object = message.foundation as? [String: Any],
                surface.confirmations.fromBrain(object) || surface.joins.fromBrain(object) || surface.resumes.fromBrain(object)
-                || onboarding.fromBrainLink(object) { return }
+                || onboarding.fromBrainLink(object) || reminderAlerts.fromBrain(object) { return }
             home.fromBrain(message)
         }
         brain.onRunStatus = { [weak self] message in self?.home.status(message) }
@@ -643,6 +645,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let message = status.signInMessage else { return }
         signInProblem = status
         onboarding.forgetAccount()
+        reminderAlerts.forget()
         if appOnly {
             home.accountChanged()
             return
@@ -1049,9 +1052,24 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             : "Mic off. Open Remy with ⌃⌥Space."
     }
 
+    /// Reminders of his to-dos, which he answers from the notification or on Home.
+    private func wireReminders() {
+        OfferAlerts.register()
+        NotificationRouter.shared.onReminder = { [weak self] reminder, press in
+            guard let self, !self.held else { return }
+            if press == .open { self.home.window.showHome() } else { self.reminderAlerts.answer(reminder, press) }
+        }
+        reminderAlerts.held = { [weak self] in self?.held ?? true }
+        reminderAlerts.allowed = { [weak self] wanted in await self?.offerAlerts.allowed(wanted) ?? false }
+        reminderAlerts.send = { [weak self] message in
+            guard let self, self.brain.connected else { return }
+            self.brain.forward(message) {}
+        }
+    }
+
     /// Important offers: notifications whose Open shows the offer in Home, and one spoken line when the moment allows.
     private func wireOfferAlerts() {
-        OfferAlerts.register()
+        wireReminders()
         NotificationRouter.shared.onOpenOffer = { [weak self] id in
             guard let self, !self.held else { return }
             self.home.window.showOffer(id)

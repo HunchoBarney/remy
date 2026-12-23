@@ -113,9 +113,14 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         window.makeKeyAndOrderFront(nil)
     }
 
-    func showSettings() {
+    func showSettings() { open(.settings) }
+
+    /// Where due reminders wait, from a notification of one.
+    func showHome() { open(.home) }
+
+    private func open(_ view: View) {
         showRevision += 1
-        requestedView = (.settings, { true })
+        requestedView = (view, { true })
         show()
         deliverViewRequest()
     }

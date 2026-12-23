@@ -1,0 +1,213 @@
+import Foundation
+import UserNotifications
+
+/// One reminder of a to-do. `at` is in milliseconds, and its id changes with it.
+struct Reminder: Equatable {
+    let id: String
+    let issue: String
+    let text: String
+    let at: Int
+
+    init(issue: String, text: String, at: Int) {
+        id = "remind:\(issue):\(at)"
+        self.issue = issue
+        self.text = text
+        self.at = at
+    }
+
+    init?(_ entry: [String: Any]) {
+        guard let id = entry["id"] as? String, !id.isEmpty, let issue = entry["issue"] as? String, !issue.isEmpty,
+              let text = entry["text"] as? String, !text.isEmpty, let at = (entry["at"] as? NSNumber)?.intValue else { return nil }
+        self.id = id
+        self.issue = issue
+        self.text = text
+        self.at = at
+    }
+
+    var date: Date { Date(timeIntervalSince1970: Double(at) / 1000) }
+}
+
+/// Reminds him of his to-dos at their time. The brain sends every reminder with `core.alerts` (docs/core-protocol.md) and
+/// macOS keeps those to come, so they reach him with Remy closed or offline. Each is told once, and goes away when it leaves
+/// the list, so an answer on one Mac clears the others. Done and Snooze pressed offline are kept until the brain has them.
+@MainActor
+final class ReminderAlerts {
+    nonisolated static let category = "remy.reminder"
+    nonisolated static let doneAction = "done"
+    nonisolated static let snoozes = [(action: "snooze.10", title: "Snooze 10 Minutes", minutes: 10), (action: "snooze.60", title: "Snooze 1 Hour", minutes: 60)]
+    static let givenKey = "reminders.given"
+    static let answersKey = "reminders.answers"
+    /// How many to come macOS keeps at once, soonest first.
+    static let most = 40
+    private static let prefix = "remy-reminder-"
+    private nonisolated static let sent = "reminder-"
+
+    enum Press: Equatable, Sendable { case open, done, snooze(minutes: Int) }
+
+    /// What he answered. Without `at` it is done.
+    private struct Answer: Codable {
+        var key = UUID().uuidString
+        let issue: String
+        let was: Int
+        let at: Int?
+
+        func applied(to reminder: Reminder) -> Reminder? {
+            guard reminder.issue == issue else { return reminder }
+            guard let at else { return nil }
+            return reminder.at == was ? Reminder(issue: issue, text: reminder.text, at: at) : reminder
+        }
+
+        var message: [String: Any] {
+            let command: [String: Any]
+            if let at {
+                command = ["op": "issue.remind", "issue": issue, "at": at, "was": was]
+            } else {
+                command = ["op": "issue.update", "issue": issue, "set": ["state": "done"]]
+            }
+            return ["type": "core.change", "id": ReminderAlerts.sent + key, "key": key, "command": command]
+        }
+    }
+
+    var defaults = UserDefaults.standard
+    var now: () -> Date = Date.init
+    /// Signed out or being set up: nothing is told, and no answer is taken.
+    var held: () -> Bool = { false }
+    /// Whether he lets Remy notify him, asking once if he was never asked. The closure says whether it's still wanted.
+    var allowed: @MainActor (@escaping @MainActor () -> Bool) async -> Bool = { _ in false }
+    /// Sends to the brain, or does nothing while there is no connection.
+    var send: ([String: Any]) -> Void = { _ in }
+    var add: @MainActor (String, UNNotificationContent, UNNotificationTrigger?, _ added: @escaping @MainActor @Sendable (Bool) -> Void) -> Void = { id, content, trigger, added in
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: trigger)) { error in
+            if let error { OfferAlerts.log.error("reminder_failed \(error.localizedDescription, privacy: .public)") }
+            let taken = error == nil
+            Task { @MainActor in added(taken) }
+        }
+    }
+    var remove: @MainActor ([String]) -> Void = { ids in
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
+    /// The brain's last list, unknown until it has said.
+    private var list: [Reminder]?
+    /// The ids macOS was given, to come or told.
+    private var given: Set<String> {
+        get { Set(defaults.stringArray(forKey: Self.givenKey) ?? []) }
+        set { defaults.set(newValue.sorted(), forKey: Self.givenKey) }
+    }
+    private var answers: [Answer] {
+        get { defaults.data(forKey: Self.answersKey).flatMap { try? JSONDecoder().decode([Answer].self, from: $0) } ?? [] }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: Self.answersKey) }
+    }
+    /// The list as his answers leave it.
+    private var current: [Reminder]? {
+        let kept = answers
+        return list?.compactMap { reminder in kept.reduce(Optional(reminder)) { left, answer in left.flatMap { answer.applied(to: $0) } } }
+    }
+
+    static var notificationCategory: UNNotificationCategory {
+        UNNotificationCategory(identifier: category, actions: [UNNotificationAction(identifier: doneAction, title: "Done", options: [])]
+                                + snoozes.map { UNNotificationAction(identifier: $0.action, title: $0.title, options: []) },
+                               intentIdentifiers: [], options: [])
+    }
+
+    /// What he pressed and on which reminder. nil when it isn't one of these, or he dismissed it.
+    nonisolated static func press(_ action: String, _ content: UNNotificationContent) -> (Reminder, Press)? {
+        guard content.categoryIdentifier == category, let info = content.userInfo as? [String: Any], let reminder = Reminder(info) else { return nil }
+        if action == UNNotificationDefaultActionIdentifier { return (reminder, .open) }
+        if action == doneAction { return (reminder, .done) }
+        return snoozes.first { $0.action == action }.map { (reminder, .snooze(minutes: $0.minutes)) }
+    }
+
+    static func content(_ reminder: Reminder) -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title = reminder.text
+        content.body = "Reminder"
+        content.sound = .default
+        content.categoryIdentifier = category
+        content.threadIdentifier = category
+        content.userInfo = ["id": reminder.id, "issue": reminder.issue, "text": reminder.text, "at": reminder.at]
+        return content
+    }
+
+    /// Rings at that moment whatever the time zone is by then. nil, which is at once, when it has come.
+    static func trigger(_ date: Date, now: Date) -> UNNotificationTrigger? {
+        guard date.timeIntervalSince(now) > 1 else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        var parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        parts.calendar = calendar
+        parts.timeZone = .gmt
+        return UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
+    }
+
+    /// Takes the reminders out of the brain's `core.alerts`, which is left for the others, and the replies to his answers.
+    @discardableResult
+    func fromBrain(_ frame: [String: Any]) -> Bool {
+        let type = frame["type"] as? String
+        if type == "core.alerts" {
+            guard !held(), let entries = frame["reminders"] as? [[String: Any]] else { return false }
+            list = entries.compactMap(Reminder.init)
+            for answer in answers { send(answer.message) }
+            Task { await keep() }
+            return false
+        }
+        guard type == "core" || type == "error", let id = frame["id"] as? String, id.hasPrefix(Self.sent) else { return false }
+        guard let answer = answers.first(where: { Self.sent + $0.key == id }) else { return true }
+        // Without a code the brain couldn't take it yet, so it goes again with the next list.
+        if type == "error", frame["code"] as? String == nil { return true }
+        if type == "core" { list = list?.compactMap { answer.applied(to: $0) } }
+        answers.removeAll { $0.key == answer.key }
+        Task { await keep() }
+        return true
+    }
+
+    func answer(_ reminder: Reminder, _ press: Press) {
+        guard !held(), press != .open else { return }
+        var at: Int?
+        if case .snooze(let minutes) = press { at = Int(now().timeIntervalSince1970 * 1000) + minutes * 60_000 }
+        let answer = Answer(issue: reminder.issue, was: reminder.at, at: at)
+        answers.append(answer)
+        drop([reminder.id])
+        if let later = answer.applied(to: reminder) { give(later) }
+        send(answer.message)
+    }
+
+    /// Another account may sign in next: nothing of this one's is told, kept or sent.
+    func forget() {
+        list = nil
+        drop(given)
+        answers = []
+    }
+
+    /// Gives macOS the reminders to come and those due that weren't told, and takes back those that are gone.
+    private func keep() async {
+        let may = await allowed { [weak self] in
+            guard let self, !self.held() else { return false }
+            return self.current?.isEmpty == false
+        }
+        guard !held(), let current else { return }
+        drop(given.subtracting(may ? current.map(\.id) : []))
+        guard may else { return }
+        // One less than a second away is given at once, so it counts as told already.
+        let date = now().addingTimeInterval(1), told = given
+        for reminder in current where reminder.date <= date && !told.contains(reminder.id) { give(reminder) }
+        for reminder in current.filter({ $0.date > date }).sorted(by: { $0.at < $1.at }).prefix(Self.most) { give(reminder) }
+    }
+
+    /// Giving one to come again replaces it, with the to-do's name as it is now.
+    private func give(_ reminder: Reminder) {
+        given.insert(reminder.id)
+        add(Self.prefix + reminder.id, Self.content(reminder), Self.trigger(reminder.date, now: now())) { [weak self] taken in
+            guard let self else { return }
+            if !taken { self.given.remove(reminder.id) } else if !self.given.contains(reminder.id) { self.remove([Self.prefix + reminder.id]) }
+        }
+    }
+
+    private func drop(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        given.subtract(ids)
+        remove(ids.sorted().map { Self.prefix + $0 })
+    }
+}

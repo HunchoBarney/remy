@@ -37,6 +37,7 @@ final class BrainLink {
     static let coreCapability = "core.v1"
     /// This Mac tells him when a bot needs him (NeedsAlerts).
     static let coreAlertsCapability = "core.alerts.v1"
+    static let coreRemindersCapability = "core.reminders.v1"
 
     /// A result as the brain reads it. A brain that doesn't hold unsure results gets exactly what main's Mac sent for that
     /// write: done for a minimize the window accepted, else a failure, so its own checks behave as they do today.
@@ -883,9 +884,9 @@ final class BrainLink {
             frame["tv_paired"] = tv.host != nil || tv.service != nil
             frame["capabilities"] = Self.capabilities(requiresReceipts: requiresReceipts)
                 + (offerClarification ? [ClarificationPrompt.capability] : [])
-                + ["bots.v1", Self.coreCapability, Self.coreAlertsCapability, Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])
+                + ["bots.v1", Self.coreCapability, Self.coreAlertsCapability, Self.coreRemindersCapability, Self.offerAlertsCapability, SpokenConfirmations.capability] + (LocalSpeech.available ? Self.localSpeechCapabilities : [])
         } else {
-            frame["capabilities"] = ["bots.v1", Self.coreCapability, Self.coreAlertsCapability, Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability, Self.partialReplyCapability]
+            frame["capabilities"] = ["bots.v1", Self.coreCapability, Self.coreAlertsCapability, Self.coreRemindersCapability, Self.receiptsCapability, Self.mailActionsCapability, Self.consentTiersCapability, Self.scanProgressCapability, Self.partialReplyCapability]
                 + (requiresReceipts ? [Self.requiredReceiptsCapability] : [])
                 + (offerVoice ? [AppVoice.capability, Self.pipelineCapability] : [])
                 + (chatTools == nil ? [] : [ChatTools.capability])
