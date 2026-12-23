@@ -107,7 +107,7 @@ export function NextEvent({ next }: { next: ReturnType<typeof useNextEvent> }) {
   return (
     <AnimatePresence initial={false} mode="popLayout">
       {e && !soon && (
-        <motion.div key={`next-${e.id}`} layout initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ type: "spring", duration: 0.4, bounce: 0 }} className="mb-1">
+        <motion.div key={`next-${e.id}`} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ type: "spring", duration: 0.4, bounce: 0 }} className="mb-1">
           <PressRow label={leaveLine ? `${leaveLine}, ${atTime(e.start, now)}` : `Next: ${e.title} ${atTime(e.start, now)}${place ? `, ${place}` : ""}`} detail={{ kind: "event", id: e.id }} className="flex-col items-stretch gap-0 px-2 py-1 text-small">
             <span className="flex w-full items-center gap-2">
               <span className="shrink-0 text-muted-foreground">Next</span>
@@ -124,7 +124,7 @@ export function NextEvent({ next }: { next: ReturnType<typeof useNextEvent> }) {
         </motion.div>
       )}
       {e && soon && (
-        <motion.div key={e.id} layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ type: "spring", duration: 0.4, bounce: 0 }} className="mb-3">
+        <motion.div key={e.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ type: "spring", duration: 0.4, bounce: 0 }} className="mb-3">
           <PressRow label={leaveLine ? `${leaveLine}, ${atTime(e.start, now)}` : `${e.title} ${atTime(e.start, now)}`} detail={{ kind: "event", id: e.id }} className="flex-col gap-0 border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
             <p className="flex w-full items-center gap-1.5 text-small font-medium tabular">
               <Starts e={e} now={now} leave={leave?.at} />

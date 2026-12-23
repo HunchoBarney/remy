@@ -250,7 +250,7 @@ export function Proactive({ limit = 3, cards, onChat, ready, skip = () => false 
       <ul className={cn(cards && "grid grid-cols-1 gap-2 px-3 @[480px]/home:grid-cols-3")}>
         <AnimatePresence initial={false}>
           {shown.map((s) => cards ? (
-            <motion.li key={s.id} className={cn((s.card || s.ticket_needs_date) && "@[480px]/home:col-span-3")} layout initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
+            <motion.li key={s.id} className={cn((s.card || s.ticket_needs_date) && "@[480px]/home:col-span-3")} layout layoutDependency={shown.map((x) => x.id).join()} initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
               <Card s={s} onChat={onChat} />
             </motion.li>
           ) : (

@@ -367,6 +367,7 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
   const bundle = items.filter((f) => f.bundle)
   const main = items.filter((f) => !f.bundle)
   const top = cards ? main.slice(0, 2) : []
+  const topIds = top.map((item) => item.id).join()
   const rows = main.slice(top.length, more ? main.length : limit)
   const count = needs + decided
   const empty = items.length === 0 && confirms.length === 0
@@ -449,10 +450,10 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
         ) : (
           <div>
             {top.length > 0 && (
-              <motion.div layout className="mb-1 grid grid-cols-1 gap-2 px-3 @[360px]/home:grid-cols-2">
+              <motion.div layout layoutDependency={topIds} className="mb-1 grid grid-cols-1 gap-2 px-3 @[360px]/home:grid-cols-2">
                 <AnimatePresence initial={false} mode="popLayout">
                   {top.map((item) => (
-                    <motion.div layout key={item.id} data-item={item.id} initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
+                    <motion.div layout layoutDependency={topIds} key={item.id} data-item={item.id} initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
                       <FeedCard item={item} app={byApp.get(item.app)} />
                     </motion.div>
                   ))}
