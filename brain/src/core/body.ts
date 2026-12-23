@@ -30,9 +30,9 @@ export interface Home {
   /** The tools this agent may use now. `turn` is this one call's; `ask` stops it for his answer. */
   tools(job: Job, turn: Turn, ask: (ask: Ask) => never): Promise<Tool[]>;
   /** Runs an action he said yes to, checked again against what this agent may use. */
-  act(job: Job, action: AppAction, signal: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean }>;
-  /** The email conversation an action answers and the account it was read with. Undefined when it answers none. */
-  answers(job: Job, action: AppAction, signal: AbortSignal): Promise<(Pick<RequestMail, "about" | "names"> & { account?: AccountRoute }) | undefined>;
+  act(job: Job, action: AppAction, signal: AbortSignal): ReturnType<Body["act"]>;
+  /** The email conversation an action answers, the account it was read with and the messages `seen` in it. Undefined when it answers none. */
+  answers(job: Job, action: AppAction, signal: AbortSignal): Promise<(Pick<RequestMail, "about" | "names"> & { account?: AccountRoute; seen: string[] }) | undefined>;
   wait(work: Promise<void>): void;
   wake(at: number): void;
   due(agent: Agent, at: number): void;
@@ -155,16 +155,17 @@ export function body(home: Home): Body {
         throw error;
       });
       const action = turn.consentAction;
+      if (action && isBulk(action) && action.arguments.tool === "GMAIL_REPLY_TO_THREAD") return { text: "Failed: he has to see each reply. Ask for them one at a time.", failed: true };
       if (action) {
         asked = { title: isBulk(action) ? (turn.consent ?? "Change all of these?") : actionTitle(action), details: details(action), yes: yes(action), action };
         if (MAILS.has(action.tool)) {
           const { include_signature: _, ...args } = action.arguments;
           const words = wordsOf(action);
-          const { account = action.account, ...conversation } = (await home.answers(job, action, signal).catch(() => undefined)) ?? {};
+          const { account = action.account, seen, ...conversation } = (await home.answers(job, action, signal).catch(() => undefined)) ?? {};
           if (action.tool === "GMAIL_REPLY_TO_THREAD" && !account) return { text: "Failed: Gmail didn't say which mailbox that conversation is in, so he wasn't asked. Try again.", failed: true as const };
           // What goes is what he saw: from the mailbox his card names, and without the signature Gmail adds unless told not to.
           asked = { ...asked, details: details({ ...action, arguments: args }), mail: { ...(words ? { edit: LABELS[words] } : {}), ...conversation }, words,
-            action: { ...action, arguments: { ...args, include_signature: false }, ...(account ? { account } : {}) } };
+            action: { ...action, arguments: { ...args, include_signature: false }, ...(account ? { account } : {}), ...(seen ? { seen } : {}) } };
         }
       }
       if (asked) return { text: "", ask: asked };

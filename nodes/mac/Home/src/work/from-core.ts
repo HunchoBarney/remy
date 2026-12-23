@@ -127,7 +127,7 @@ const ends: Record<Exclude<CoreRequest["state"], "open">, string> = { approved: 
 export const request = (r: CoreRequest, from: Lookup): Request => ({
   id: r.id, agent: r.agent ?? from.get("thread", r.thread)?.agent ?? "remy", kind: r.kind === "question" ? "question" : r.id.startsWith(r.run + ":start") ? "access" : kinds[r.yes?.split(" ")[0].toLowerCase() ?? ""] ?? "access",
   title: r.title, facts: r.details, yes: r.yes ?? "Approve", questions: r.questions, at: r.created_at, expires_at: r.expires_at, thread: r.thread, issue: r.issue,
-  ...(r.mail && { mail: r.mail }), ...(r.state !== "open" && { closed: ends[r.state] }),
+  ...(r.mail && { mail: r.mail }), ...(r.state !== "open" && { closed: r.unsent ?? ends[r.state] }), ...(r.unsent && { unsent: true }), ...((r.state === "canceled" || r.state === "expired") && { lapsed: true }),
 })
 
 export const issue = (i: CoreIssue, body?: string, events?: CoreEvent[]): Issue => ({

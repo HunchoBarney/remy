@@ -119,6 +119,12 @@ export interface Request {
   edited?: string
   /** It can't be answered any more, and why. It stays only while it holds words he hasn't sent. */
   closed?: string
+  /** He said yes, but it wasn't sent. */
+  unsent?: true
+  /** It closed without his answer. */
+  lapsed?: true
+  /** Why the one before it, with the same words, wasn't sent. */
+  before?: string
   /** What a question asks, answered all at once. */
   questions?: Question[]
   at: number

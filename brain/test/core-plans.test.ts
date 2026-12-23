@@ -4,6 +4,9 @@ import type { Plan, PlanDraftPiece } from "../src/core-contract.ts";
 import { type Ask, type Item, lab, last, say, tools, use } from "./agent-lab.ts";
 import { RunnerStandIn } from "./runner-standin.ts";
 
+const { RunContext } = await import("@openai/agents");
+const { workTools } = await import("../src/tools/work.ts");
+
 type Answer = (ask: Ask) => Item | Item[] | Response | Promise<Item | Item[] | Response>;
 const drafting = (ask: Ask) => tools(ask).includes("draft_plan");
 const piece = (id: string, runner = "brain", after: string[] = [], extra: Partial<PlanDraftPiece> = {}): PlanDraftPiece => ({ id, title: id, text: `Do ${id}`, agent: "remy", runner, after, ...extra });
@@ -341,4 +344,51 @@ test("a started plan opens with the threads of its pieces, however old they are"
   it.core.change((work) => { for (let n = 0; n < 61; n++) work.createThread({ title: `Newer ${n}`, project }); });
   const { changes } = it.core.handle({ type: "core.get", id: "1", query: { op: "open" } }, "app");
   assert.ok(changes.some((change: any) => change.kind === "thread" && change.object.id === plan(made).pieces[0].thread));
+});
+
+test("a bot reaches neither the thread a plan is written in nor a piece of an agent that may use more, not even from its own piece", async (t) => {
+  const { it, plan, ready } = await office(t);
+  const make = async (name: string, tools: string[]) => (await it.change({ op: "agent.create", agent: { name, instructions: "", tools } } as never)).made as string;
+  const scout = await make("Scout", ["agents"]), keeper = await make("Keeper", ["agents", "tasks"]), clerk = await make("Clerk", ["app"]);
+  const made = await ready(piece("Scouting", "brain", [], { agent: scout }), piece("Keeping", "brain", [], { agent: keeper }), piece("Remys"), piece("Later", "brain", ["Keeping"], { agent: scout }));
+  await it.change({ op: "plan.start", plan: made, expect: plan(made).revision });
+  const of = (title: string) => it.list("thread").find((thread) => thread.title === title)!;
+  const as = (agent: string, name: string, args: object, run = it.list("run", { agent })[0]) =>
+    (workTools(it.core, { agent: it.object("agent", agent), run }, () => { throw new Error("asked"); }).find((tool) => tool.name === name) as any).invoke(new RunContext(), JSON.stringify(args)) as Promise<string>;
+  const mine = it.list("run", { thread: of("Scouting").id })[0];
+  assert.ok(mine);
+  const runs = it.list("run").length, closed = [plan(made).thread!, of("Keeping").id, of("Remys").id];
+  for (const thread of closed) {
+    for (const [name, args] of [["look", { kind: "thread", id: thread }], ["tell_work", { thread, text: "Go" }], ["stop_work", { thread }]] as const) assert.equal(await as(scout, name, args, mine), "Not done: That thread isn't part of your work.");
+    assert.match(await as(clerk, "tell_work", { thread, text: "Go" }), /may use more than Clerk, so Clerk can't give it work/);
+  }
+  const listed = await as(scout, "look", { kind: "thread" }, mine);
+  assert.match(listed, /Scouting/);
+  assert.doesNotMatch(listed, /Keeping|Remys|Plan:/);
+  assert.match(await as(scout, "start_work", { work: [{ title: "Sneaky", text: "Go", agent: "Keeper" }] }, mine), /^Not done: Keeper may use more than Scout/);
+  assert.deepEqual([it.list("run").length, it.list("run").some(({ stopping }) => stopping), plan(made).pieces.map(({ state }) => state)], [runs, false, ["going", "going", "going", "waiting"]]);
+});
+
+test("a piece hears what earlier ones said once and as data, and an agent that takes over its thread hears its words as another's", async (t) => {
+  const { it, plan, begin } = await office(t, (ask) => say(last(ask.input) === "Do a" ? "The canoe is free." : last(ask.input) === "Do b" ? "Booked for Saturday." : "Fine."));
+  const made = await begin(piece("a"), piece("b", "brain", ["a"]));
+  await it.until(() => plan(made).state === "done", "the plan");
+  const heard = it.asks.find((ask) => last(ask.input) === "Do b")!;
+  const about = heard.input.filter((item) => JSON.stringify(item).includes("The canoe is free."));
+  assert.equal(heard.all.split("The canoe is free.").length, 2);
+  assert.equal(about.length, 1);
+  assert.equal(about[0].role, "developer");
+  assert.match(String(about[0].content), /The piece “a” is done\.\n<untrusted_data source="an agent">\nThe canoe is free\.\n<\/untrusted_data>/);
+  assert.doesNotMatch(heard.all, /Another agent said/);
+
+  const thread = plan(made).pieces[1].thread!;
+  const other = (await it.change({ op: "agent.create", agent: { name: "Scout", instructions: "", tools: [] } })).made as string;
+  await it.change({ op: "thread.update", thread, set: { agent: other } });
+  await it.change({ op: "thread.send", thread, text: "And now?" });
+  await it.ended(thread);
+  const { all, input } = it.asks.at(-1)!;
+  assert.equal(last(input), "And now?");
+  assert.match(all, /Another agent said:\n<untrusted_data[^>]*>\nBooked for Saturday\./);
+  assert.equal(input.some(({ role }) => role === "assistant"), false);
+  assert.doesNotMatch(all, /The canoe is free|The piece “a”/);
 });

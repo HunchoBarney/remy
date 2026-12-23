@@ -1,5 +1,6 @@
 import { type AccountRoute, type App, type AppAction, appRead, type Apps, type AppStatus, connectionKey, type Connection } from "../apps.ts";
 import type { Agent, ToolGroup } from "../core-contract.ts";
+import { unseen } from "../mail-read.ts";
 
 /** What grants need from the home's apps (ComposioApps). */
 export interface HomeApps extends Apps {
@@ -14,6 +15,15 @@ const appOf = (tool: string) => tool.split("_")[0].toLowerCase();
 const groupOf = (app: string, tool = "") => (app === "outlook" && /CALENDAR|EVENT|MEETING/.test(tool) ? "calendar" : GROUPS[app] ?? "apps");
 
 export const may = (agent: Agent, group: ToolGroup) => agent.tools === "all" || agent.tools.includes(group);
+/** Whether `other` may use nothing that `agent` may not. Only then does `agent` give it work or read its threads. */
+export function covers(agent: Agent, other: Agent): boolean {
+  if (agent.id === other.id || agent.kind === "remy") return true;
+  const { connections, glance } = agent;
+  return other.kind !== "remy" && (!glance || Boolean(other.glance) || !(may(other, "tasks") || may(other, "calendar")))
+    && (agent.tools === "all" || (other.tools !== "all" && other.tools.every((group) => may(agent, group) || (may(agent, "app") && (group === "agents" || group === "issues")))))
+    && (connections === "all" || (other.connections !== "all" && other.connections.every(({ app, key, access }) =>
+      connections.some((grant) => grant.app === app && (!grant.key || grant.key === key) && (access === "read" || grant.access === "write")))));
+}
 export const usesApps = (agent: Agent) => (["mail", "calendar", "tasks", "apps"] as const).some((group) => may(agent, group)) && (agent.connections === "all" || agent.connections.length > 0);
 
 /**
@@ -85,6 +95,8 @@ export class GrantedApps implements Apps {
     const refused = this.refusal(action.tool, action.arguments);
     if (refused) return { ok: false, text: refused };
     const account = action.account ? await this.route(action.tool, action.arguments, await connectionKey(action.account.app, action.account.id)) : await this.route(action.tool, action.arguments);
+    const unsent = action.tool === "GMAIL_REPLY_TO_THREAD" ? await unseen((tool, args, signal) => this.apps.execute(tool, args, signal, account), String(action.arguments.thread_id), action.seen, signal) : undefined;
+    if (unsent) return { ok: false, text: unsent, unsent };
     return this.apps.run({ tool: action.tool, arguments: action.arguments, ...(account ? { account } : {}) }, signal);
   }
 
