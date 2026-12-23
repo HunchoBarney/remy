@@ -18,7 +18,7 @@ import { Inbox } from "@/views/inbox"
 import type { View } from "@/shell"
 import { useRun, useStore, useWork } from "@/work/store"
 import { closed, live, type IssueState } from "@/work/model"
-import { TASK } from "@/work/from-core"
+import { isTask } from "@/work/from-core"
 import { hasTime } from "@/lib/format"
 import { Ask } from "./ask"
 import { Issues, matching } from "./code/issues"
@@ -146,7 +146,7 @@ export function useDueToDos(route: Route): OwnToDo[] {
   const tomorrow = new Date(useMinute()).setHours(24, 0, 0, 0)
   const [ticked, setTicked] = useState<Record<string, IssueState>>({})
   const mine = [...matching(work.issues, "mine", undefined, true), ...work.issues.filter((i) => i.id in ticked && i.state === "done" && i.assignee === "me")]
-  return mine.filter((i) => !i.id.startsWith(TASK) && i.due !== undefined && i.due < tomorrow).map((i) => ({
+  return mine.filter((i) => !isTask(i) && i.due !== undefined && i.due < tomorrow).map((i) => ({
     id: i.id, title: i.title, due: i.due, due_all_day: !hasTime(i.due!), done: closed(i),
     onPress: () => route.go(issuePlace(i)),
     onToggle: () => {

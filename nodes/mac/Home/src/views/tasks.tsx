@@ -18,13 +18,13 @@ import { clock } from "@/lib/clock"
 import { taskDrafts, type TaskDraft, type TaskFilter } from "@/lib/todos"
 import { undatedCount } from "@/lib/todos"
 import { appear } from "@/lib/motion"
+import { appTitle } from "@/lib/tool-words"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { Fresh, StaleLine } from "@/components/stale"
 
 const DAY = 86_400_000
 const startOf = (ms: number) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime() }
-const names: Record<string, string> = { mac: "Reminders", remy: "Remy", linear: "Linear", todoist: "Todoist", asana: "Asana", notion: "Notion", googletasks: "Google Tasks", microsoft_todo: "Microsoft To Do", ticktick: "TickTick", clickup: "ClickUp", trello: "Trello", jira: "Jira" }
 
 function dueLabel(t: Task, now: number) {
   if (!t.due) return ""
@@ -66,13 +66,13 @@ function Row({ task, list }: { task: Task; list?: TaskList }) {
         <p className={cn("truncate text-body transition-colors", task.done && "text-muted-foreground line-through decoration-faint")}>{task.title}</p>
         <p className="flex min-w-0 items-center gap-1.5 text-small text-muted-foreground">
           <SourceIcon source={list?.source ?? "remy"} mac="Reminders" className="size-3.5" />
-          <span className="truncate">{list ? (list.source === "mac" || list.source === "remy" ? list.name : `${names[list.source] ?? list.source} · ${list.name}`) : "Tasks"}</span>
+          <span className="truncate">{list ? (list.source === "mac" || list.source === "remy" ? list.name : `${appTitle(list.source)} · ${list.name}`) : "Tasks"}</span>
         </p>
         {errors[`task-${task.id}`] && <InlineError message={errors[`task-${task.id}`]} onDismiss={() => client.clearError(`task-${task.id}`)} />}
       </div>
       <RowActions>
       {task.url && (
-        <Button size="icon-xs" variant="ghost" aria-label={`Open in ${names[list?.source ?? ""] ?? "app"}`} className="rounded-full text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100" onClick={() => client.send({ type: "open", target: task.url! })}><ArrowUpRight /></Button>
+        <Button size="icon-xs" variant="ghost" aria-label={`Open in ${list ? appTitle(list.source) : "app"}`} className="rounded-full text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100" onClick={() => client.send({ type: "open", target: task.url! })}><ArrowUpRight /></Button>
       )}
       <Popover>
         <PopoverTrigger asChild>
@@ -154,7 +154,7 @@ export function Tasks() {
           <input value={text} onChange={(e) => updateDraft({ text: e.target.value })} placeholder={target || !data ? "Add a task" : "No list to add to"} disabled={Boolean(data) && !target} readOnly={Boolean(adding)} aria-label="New task" className="h-8 min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-faint" />
           {writable.length > 1 && (
             <select value={target?.id} onChange={(e) => updateDraft({ listId: e.target.value })} disabled={Boolean(adding)} aria-label="List" className="h-7 max-w-[160px] rounded-md bg-muted px-2 text-[12px] text-muted-foreground outline-none">
-              {writable.map((l) => <option key={l.id} value={l.id}>{l.source === "mac" || l.source === "remy" ? l.name : `${names[l.source] ?? l.source} · ${l.name}`}</option>)}
+              {writable.map((l) => <option key={l.id} value={l.id}>{l.source === "mac" || l.source === "remy" ? l.name : `${appTitle(l.source)} · ${l.name}`}</option>)}
             </select>
           )}
           <Button key={confirmed?.id} type="submit" size="sm" className="rounded-full px-3" disabled={Boolean(adding) || !title || !confirmed}>{adding ? "Adding…" : "Add"}</Button>
@@ -181,7 +181,7 @@ export function Tasks() {
         <ToggleGroup type="single" size="sm" variant="outline" spacing={4} value={source || "any"} onValueChange={(v) => setSource(!v || v === "any" ? "" : v)} aria-label="App" className="flex-wrap">
           <ToggleGroupItem value="any" className="rounded-full px-3">All apps</ToggleGroupItem>
           {sources.map((s) => (
-            <ToggleGroupItem key={s} value={s} className="gap-1.5 rounded-full px-2.5"><SourceIcon source={s} mac="Reminders" className="size-3.5" />{names[s] ?? s}</ToggleGroupItem>
+            <ToggleGroupItem key={s} value={s} className="gap-1.5 rounded-full px-2.5"><SourceIcon source={s} mac="Reminders" className="size-3.5" />{appTitle(s)}</ToggleGroupItem>
           ))}
         </ToggleGroup>
       </div>

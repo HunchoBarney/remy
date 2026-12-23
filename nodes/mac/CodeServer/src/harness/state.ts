@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { TurnMode, TurnOutcome } from "../protocol.ts";
+import { fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
 import type { Seen } from "./pulls.ts";
 import type { SavedSetup } from "./setup.ts";
+
+export const newTurnId = () => `turn-${randomUUID()}`;
 
 export interface Task {
   readonly threadId: string;
@@ -167,12 +170,23 @@ export class State {
 
   /**
    * With `said`, also the answers to the person's messages, in the same write: neither is ever there without the other.
-   * The first answer to a message stays.
+   * The first answer to a message stays. A message that couldn't be written, as on a full disk, is refused and never runs.
    */
   saveTask(task: Task, ...said: ReadonlyArray<{ readonly commandId: string | undefined; readonly turnId: string }>) {
-    this.saved.tasks[task.threadId] = task;
+    const { tasks, commands } = this.saved;
+    const before = { task: tasks[task.threadId], commands: { ...(said.length > 0 && commands) } };
+    tasks[task.threadId] = task;
     for (const { commandId, turnId } of said) if (commandId !== undefined && this.command(commandId) === undefined) this.remember(commandId, { turnId, threadId: task.threadId });
-    this.write();
+    try {
+      this.write();
+    } catch (error) {
+      if (said.length === 0) throw error;
+      if (before.task) tasks[task.threadId] = before.task;
+      else delete tasks[task.threadId];
+      this.saved.commands = before.commands;
+      const detail = (error as NodeJS.ErrnoException).code === "ENOSPC" ? "There isn't enough free space on this Mac to keep your message." : "Remy couldn't keep your message on this Mac.";
+      fail("busy", detail, { reason: "notKept", detail });
+    }
   }
 
   dropTask(threadId: string, receipt = true) {

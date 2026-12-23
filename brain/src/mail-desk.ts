@@ -7,7 +7,7 @@ import type { MailAnswer, MailCompose, MailFile, MailOut, MailRequest, MailView 
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sentWords, type Sorter, threadMessages } from "./mail-read.ts";
+import { draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
@@ -217,7 +217,10 @@ export class MailDesk {
   }
 
   private async deliver(mail: MailCompose): Promise<string | undefined> {
-    return deliver(this.writer(await this.route(mail.account)), mail, await this.host.timeZone?.()).finally(() => this.sent.delete(mail.account));
+    const route = await this.route(mail.account), timeZone = await this.host.timeZone?.();
+    const unsent = mail.thread && mail.seen && await unseen(this.reader(route), mail.thread, mail.seen);
+    if (unsent) throw new Refusal(unsent);
+    return deliver(this.writer(route), mail, timeZone).finally(() => this.sent.delete(mail.account));
   }
 
   /** The Gmail draft a message was saved as, once the message itself is in Sent. */

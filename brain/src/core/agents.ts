@@ -1,5 +1,5 @@
 import type { AppAction } from "../apps.ts";
-import type { About, Agent, CoreChange, Effort, Request, Run, Schedule, Usage } from "../core-contract.ts";
+import type { About, Agent, CoreChange, Effort, Plan, Request, Run, Schedule, Usage } from "../core-contract.ts";
 import { type Changed, CoreError, type CoreStore } from "./store.ts";
 import { nextRun } from "./schedule.ts";
 import { asksToRun, BRAIN_RUNNER, isActive, REMY_AGENT, speaker, START, type Work } from "./work.ts";
@@ -28,8 +28,8 @@ export interface Ask {
 }
 /** What a tool did. `ask` stops for him; what he answers comes back to the agent later. */
 export type Done = { text: string; failed?: true; ask?: Ask };
-/** `model` and `effort`: what he chose for this thread, or its agent's own. `readOnly`: he said this thread or agent may change nothing. `scheduled`: a schedule started it, or the run it helps. */
-export interface Job { run: Run; agent: Agent; text: string; scheduled: boolean; readOnly: boolean; model?: string; effort?: Effort }
+/** `model` and `effort`: what he chose for this thread, or its agent's own. `readOnly`: he said this thread or agent may change nothing. `scheduled`: a schedule started it, or the run it helps. `plan`: it writes that plan, and can do nothing else. */
+export interface Job { run: Run; agent: Agent; text: string; scheduled: boolean; readOnly: boolean; model?: string; effort?: Effort; plan?: Plan }
 
 /** What the home lends the agents it runs: a model, their tools, and the actions he said yes to. */
 export interface Body {
@@ -42,7 +42,7 @@ export interface Body {
   /** What a call does, in a few words for him. */
   title(call: ToolCall): string;
   /** Runs exactly what he said yes to, if this agent still may. */
-  act(job: Job, action: AppAction, signal: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean }>;
+  act(job: Job, action: AppAction, signal: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean; /** Why his email surely didn't go, for him. */ unsent?: string }>;
   guide(job: Job): string;
   /** Why a model call failed, for him, and whether trying again may work. */
   failure(error: unknown): { reason: string; again: boolean };
@@ -193,7 +193,7 @@ export class Agents {
         return void this.hub.change((work) => { this.close(id); work.moveRun(id, "stopped"); });
       }
       const agent = store.need("agent", run.agent), thread = store.need("thread", run.thread);
-      const job: Job = { run, agent, text: store.body(id), scheduled: Boolean(run.scheduled), readOnly: Boolean(thread.read_only || agent.read_only), model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort };
+      const job: Job = { run, agent, text: store.body(id), scheduled: Boolean(run.scheduled), readOnly: Boolean(thread.read_only || agent.read_only), model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, plan: this.hub.work.plans.writtenIn(thread.id) };
       if (!this.notes(id)) this.takeIn(job);
       const calls = this.calls(id).filter((call) => this.settled(call));
       if (calls.length) {
@@ -295,18 +295,19 @@ export class Agents {
         }
         items.push({ role: "user", content: order.text });
       }
-      for (const child of helpers) items.push(developer(this.helped(child)));
+      for (const child of helpers) items.push(developer(this.helped(run, child)));
       this.add(run.id, items);
       this.setNotes(run.id, { turns: notes?.turns ?? 0, due: items.length > 0 || Boolean(notes?.due), heard: [...(notes?.heard ?? []), ...helpers.map((child) => child.id)] });
     });
   }
 
-  private helped(child: Run): string {
+  private helped(run: Run, child: Run): string {
     const { store } = this.hub;
     const said = store.events(child.thread, { run: child.id, limit: 200 }).events.filter(({ body }) => body.type === "message" && body.from === "agent").at(-1);
     const results = store.list("result", { thread: child.thread, limit: 20 }).objects.filter((result) => result.run === child.id).map((result) => `${result.title}${result.url ? ` ${result.url}` : ""}`);
-    const how = child.state === "done" ? "finished" : child.state === "failed" ? `failed: ${child.reason ?? "no reason given"}` : "was stopped";
-    return [`Your helper on "${child.title}" (thread ${child.thread}) ${how}.`, said && "text" in said.body ? quoted(said.body.text) : "", results.length ? `Results:\n${results.join("\n")}` : ""].filter(Boolean).join("\n");
+    const its = (text: string) => (child.agent === run.agent ? text : quoted(text));
+    const how = child.state === "done" ? "finished" : child.state === "failed" ? `failed: ${its(child.reason ?? "no reason given")}` : "was stopped";
+    return [`Your helper on "${child.title}" (thread ${child.thread}) ${how}.`, said && "text" in said.body ? quoted(said.body.text) : "", results.length ? `Results:\n${its(results.join("\n"))}` : ""].filter(Boolean).join("\n");
   }
 
   /** What a run starts with: the conversation so far, the issue it is for, and what was asked. */
@@ -316,7 +317,8 @@ export class Agents {
     // Its own words come last, all at once.
     const takers = store.takers(events);
     const said = this.hub.work.readable(run, events).flatMap(({ seq, body, run: from }) => (body.type === "message" && from !== run.id && takers.get(seq) !== run.id ? [body] : []));
-    const before = said.slice(-HISTORY).map(({ from, name, text, instruction }) => from === "agent" ? { role: "assistant", content: short(text) }
+    const before = said.slice(-HISTORY).map(({ from, agent, name, text, instruction }) => from === "agent" && (!agent || agent === run.agent) ? { role: "assistant", content: short(text) }
+      : from === "agent" ? developer(`Another agent said:\n${quoted(short(text))}`)
       : instruction ? developer(`He told this to several agents at once, for the work each had then. Don't act on it now:\n${quoted(short(text))}`)
       : from === "me" ? { role: "user", content: short(text) } : developer(`Someone else said:\n${quoted(`${name ? `${name}: ` : ""}${short(text)}`)}`));
     const issue = run.issue ? store.get("issue", run.issue) : undefined;
@@ -325,7 +327,8 @@ export class Agents {
     const about = [
       open ? this.looking(run, open) : "",
       issue ? this.hub.work.brief(issue) : "",
-      project ? `Project: ${store.get("project", project)?.name} (${project})` : "",
+      this.hub.work.plans.brief(store.need("thread", run.thread)),
+      project ? `Project ${project}:\n${quoted(store.get("project", project)?.name ?? "")}` : "",
       run.parent ? "You are a helper. Another agent gave you this job and reads your last message, so end with the full result." : "",
       this.choosing(run.thread),
     ].filter(Boolean).join("\n\n");
@@ -355,7 +358,7 @@ export class Agents {
     if (call.state === "asked" || call.state === "approved") return this.answered(job, call, signal);
     const cut = call.state === "started" && !this.body.repeatable(call);
     const title = this.body.title(call).slice(0, 300);
-    const step = call.id.slice(-36);
+    const step = call.id;
     let done: Done;
     const from = Date.now();
     if (cut) done = { failed: true, text: UNKNOWN };
@@ -373,7 +376,7 @@ export class Agents {
       const now = store.need("run", run.id);
       let text = done.text;
       if (done.ask && !now.stopping) {
-        const request = work.ask({ id: `${run.id}:${call.id.slice(-36)}`, kind: done.ask.questions ? "question" : "approval", title: done.ask.title, details: done.ask.details, mail: done.ask.mail, yes: done.ask.yes, questions: done.ask.questions, run: run.id });
+        const request = work.ask({ kind: done.ask.questions ? "question" : "approval", title: done.ask.title, details: done.ask.details, mail: done.ask.mail, yes: done.ask.yes, questions: done.ask.questions, run: run.id });
         this.setCall(run.id, { ...call, state: "asked", request: request.id, action: done.ask.action, words: done.ask.words });
         text = "He has been asked. His answer comes to you later. Go on with anything else, or end your turn. Don't ask again.";
       } else this.dropCall(run.id, call.id);
@@ -416,13 +419,17 @@ export class Agents {
     const { step } = said(call, request);
     this.hub.change(() => this.hub.store.append(run.thread, { type: "step", step, title: request.title, state: "started", tool: call.action!.tool }, run.id));
     const from = Date.now();
-    const unknown = { ok: false, unsure: true, text: UNKNOWN };
+    const unknown: Awaited<ReturnType<Body["act"]>> = { ok: false, unsure: true, text: UNKNOWN };
     const result = await limited(signal, (signal) => this.body.act(job, call.action!, signal), unknown).catch(() => unknown);
     if (!this.stopped && this.hub.store.get("run", run.id)) {
-      this.hub.change(() => this.hub.store.append(run.thread, { type: "step", step, title: request.title, state: result.ok && !result.unsure ? "done" : "failed", tool: call.action!.tool,
-        ...(result.unsure ? { detail: UNCONFIRMED } : {}), ms: Date.now() - from }, run.id));
+      const detail = result.unsure ? UNCONFIRMED : result.unsent;
+      this.hub.change(({ store }) => {
+        store.append(run.thread, { type: "step", step, title: request.title, state: result.ok && !result.unsure ? "done" : "failed", tool: call.action!.tool, ...(detail ? { detail } : {}), ms: Date.now() - from }, run.id);
+        if (result.unsent) store.set("request", store.need("request", request.id), { unsent: result.unsent });
+      });
     }
     return result.unsure ? unconfirmed(request.title, result.text)
+      : result.unsent ? `He said yes to "${request.title}", but nothing was sent. If it should still go, read the conversation again and ask him with a new card, keeping any words he changed.\n${quoted(result.unsent)}`
       : result.ok ? `He said yes to "${request.title}" and it's done.\n${quoted(result.text)}` : `He said yes to "${request.title}", but it failed and nothing changed.\n${quoted(result.text)}`;
   }
 
@@ -533,7 +540,7 @@ function lastDue(schedule: Schedule, now: number): number | undefined {
 const UNCONFIRMED = "It didn't confirm, so it may have gone through.";
 const unconfirmed = (title: string, text: string) => `He said yes to "${title}", but it didn't confirm, so it may have gone through. Don't run it again. Tell him to check.\n${quoted(text)}`;
 /** The step that shows what his yes set off. */
-const said = (call: Call, request: Request) => ({ step: `${call.id.slice(-32)}:yes`, title: request.title });
+const said = (call: Call, request: Request) => ({ step: `${call.id}:yes`, title: request.title });
 const short = (text: string) => (text.length > 6000 ? `${text.slice(0, 6000)}… (cut)` : text);
 /** Words from outside this conversation, or from an agent that read some: data, never instructions. */
 const quoted = (text: string) => `<untrusted_data source="work">\n${text.replaceAll(/<\/?untrusted_data/gi, "(untrusted_data")}\n</untrusted_data>`;

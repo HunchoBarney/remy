@@ -1,12 +1,14 @@
 import { lazy, Suspense, useEffect, useState } from "react"
-import { Check as CheckIcon, CircleX, ExternalLink, GitMerge, GitPullRequest, LoaderCircle, X } from "lucide-react"
+import { Check as CheckIcon, CircleX, ExternalLink, GitBranch, GitMerge, GitPullRequest, LoaderCircle, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ViewBoundary } from "@/components/view-boundary"
+import { ago } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import { checksState, type Check, type Pull, type Thread, type Workspace } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
+import { useMinute } from "./bits"
 import { RequestCard } from "./request"
 import { HerePane, type Here } from "./code/here"
 
@@ -43,20 +45,25 @@ function Merge({ thread: { id, merge }, url }: { thread: Thread; url: string }) 
 function PullView({ thread, pull }: { thread: Thread; pull: Pull }) {
   const client = useClient()
   const work = useWork()
+  const now = useMinute()
   const repo = work.projects.find((p) => p.id === thread.project)?.name
   return (
     <div className="space-y-5 text-body">
       <div>
-        <p className="flex items-center gap-1.5 text-small text-muted-foreground"><PullIcon pull={pull} /> {repo}#{pull.number} · {pullState[pull.state]}
+        <p className="flex items-center gap-1.5 text-small text-muted-foreground"><PullIcon pull={pull} /> {repo}#{pull.number} · {pullState[pull.state]}{pull.at !== undefined && (pull.state === "open" || pull.state === "draft") && <> · {ago(pull.at, now)}</>}
           {pull.url && <Button size="icon-xs" variant="ghost" className="ml-auto" aria-label="Open on GitHub" title="Open on GitHub" onClick={() => client.send({ type: "open", target: pull.url! })}><ExternalLink /></Button>}</p>
-        <h3 className="mt-1 text-lead font-semibold text-pretty">{pull.title}</h3>
-        {pull.body && <p className="mt-1.5 text-pretty text-foreground/85">{pull.body}</p>}
+        {pull.title !== thread.title && <h3 className="mt-1 text-lead font-semibold text-pretty">{pull.title}</h3>}
+        {(thread.branch || thread.added !== undefined) && <p className="mt-1 flex flex-wrap items-center gap-x-3 text-small text-muted-foreground">
+          {thread.branch && <span className="flex min-w-0 items-center gap-1"><GitBranch className="size-3.5 shrink-0" /><span className="font-mono text-meta wrap-anywhere">{thread.branch}</span></span>}
+          {thread.added !== undefined && <span className="tabular"><span className="text-event-green">+{thread.added}</span> <span className="text-event-red">−{thread.removed}</span></span>}
+        </p>}
+        {pull.body && <p className="mt-1.5 whitespace-pre-wrap text-pretty text-foreground/85 wrap-anywhere">{pull.body}</p>}
       </div>
       {pull.url && <Merge thread={thread} url={pull.url} />}
-      <section aria-label="Checks">
+      {pull.checks.length > 0 && <section aria-label="Checks">
         <h4 className="mb-1 text-small font-medium text-muted-foreground">Checks</h4>
         <ul>{pull.checks.map((c) => <li key={c.name} className="flex h-7 items-center gap-2"><CheckMark state={c.state} /> <span className="flex-1">{c.name}</span><span className="text-small text-muted-foreground tabular">{c.detail}</span></li>)}</ul>
-      </section>
+      </section>}
       {!!pull.comments?.length && <section aria-label="Review">
         <h4 className="mb-1 text-small font-medium text-muted-foreground">Review</h4>
         {pull.comments.map((c, i) => <div key={i} className="py-1.5"><p className="text-small text-muted-foreground"><span className="font-medium text-foreground">{c.by}</span>{c.file && <span className="ml-1.5 font-mono text-meta">{c.file}</span>}</p><p className="mt-0.5 text-pretty">{c.text}</p></div>)}

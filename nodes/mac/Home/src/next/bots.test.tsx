@@ -6,6 +6,7 @@ import { RemyClient } from "@/bridge/client"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
+import type { Work } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { Bots } from "./bots"
 import { Route } from "./route"
@@ -16,8 +17,9 @@ Element.prototype.scrollIntoView ??= () => {}
 let root: Root | undefined
 afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = "" })
 
-async function open(id: string, features: string[] = []) {
+async function open(id: string, features: string[] = [], change: (work: Work) => void = () => {}) {
   const source = new MockWork("live"), route = new Route()
+  change(source.read())
   route.go({ area: "bots", id })
   let receive: (message: never) => void = () => {}
   const client = new RemyClient({ send: vi.fn(), subscribe: (l) => { receive = l; return () => {} } })
@@ -149,4 +151,19 @@ it("keeps a conversation started on a bot's page in Bots, with the page behind i
   await act(async () => route.step(-1))
   expect(route.read()).toEqual({ area: "bots", id: "scout" })
   expect(el.textContent).toContain("What is cheap today?")
+})
+
+it("says how its past work ended", async () => {
+  const { part, source } = await open("pixel")
+  const text = part("Work")!.textContent!
+  const failed = source.read().threads.find((t) => t.agent === "pixel" && t.state === "failed")!
+  expect(text).toContain(failed.title + failed.step)
+  expect(text).not.toContain("Nothing yet")
+})
+
+it("says what another running task is doing now, not what it made before", async () => {
+  const { source, part } = await open("patch", [], (work) => work.threads.push({ ...work.threads.find((t) => t.id === "reconnect")!, id: "second", title: "Second task", parent: undefined, at: 1, step: "Running the tests now", result: "Yesterday’s pull request" }))
+  expect(source.read().threads.some((t) => t.id === "second")).toBe(true)
+  expect(part("Work")!.textContent).toContain("Second taskRunning the tests now")
+  expect(part("Work")!.textContent).not.toContain("Yesterday’s pull request")
 })

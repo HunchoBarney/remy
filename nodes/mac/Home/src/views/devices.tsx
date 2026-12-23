@@ -13,7 +13,7 @@ import { InlineError } from "@/components/inline-error"
 import { DeviceShape } from "@/components/device-shape"
 import { ShimmerText } from "@/vendor/boardui/agent-log"
 import type { Device, DeviceAction, DeviceLinkError, DeviceState, Run, TvSettings } from "@/bridge/types"
-import { acts, kindOf, useDevices, type DeviceKind, type Seen } from "@/lib/devices"
+import { acts, kindOf, onlineWords, pairs, useDevices, type DeviceKind, type Seen } from "@/lib/devices"
 import { morphId, openDetail } from "@/lib/detail"
 import { ago, clock as timeOf } from "@/lib/format"
 import { clock } from "@/lib/clock"
@@ -38,18 +38,6 @@ type Entry = { id: string; kind: DeviceKind; name: string; status: string; dim: 
 export interface Coder { id: string; name: string; /** Not a rented machine. */ pc: boolean; status: string; online: boolean; detail: (part: boolean) => ReactNode; leave?: (device?: string) => ReactNode; remove?: () => Promise<boolean> }
 /** The computers that code, and how one is added. `ready`: the list is current. `show` opens the one that was added. */
 export interface Computers { list: Coder[]; ready: boolean; add: (show: (id: string) => void) => ReactNode }
-
-/** Which device each coding computer is, by what Windows calls both. A PC whose app was set up again is listed twice for a while, so the one in use counts. */
-function pairs(devices: Seen[], coders: Coder[]): Map<string, Coder> {
-  const found = new Map<string, Coder>()
-  for (const coder of [...coders].reverse().sort((a, b) => Number(b.online) - Number(a.online))) {
-    if (!coder.pc) continue
-    const [same] = devices.filter(({ d }) => d.kind === "windows" && d.computer?.toLowerCase() === coder.name.toLowerCase() && !found.has(d.id))
-      .sort((a, b) => Number(b.online) - Number(a.online) || (b.d.linked_at ?? 0) - (a.d.linked_at ?? 0))
-    if (same) found.set(same.d.id, coder)
-  }
-  return found
-}
 
 function useControl(id: string) {
   const client = useClient()
@@ -365,7 +353,6 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
   // A coding PC he had open can turn out to be one with Remy. It stays open under that one's id.
   const opened = current?.codes && current.codes.id === chosen ? current.id : undefined
   useEffect(() => { if (opened) setChosen(opened) }, [opened])
-  const online = all.filter((e) => !e.dim).length
   const links = features.includes("devices.link")
   const canAdd = links && connection === "online"
   // A PC can use its code while this Mac's connection is away for a moment.
@@ -377,7 +364,7 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
   return (
     <div className="grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] @[760px]/view:grid-cols-[292px_minmax(0,1fr)]">
       <aside className="flex min-h-0 flex-col px-3 pt-1 pb-4">
-        <p className="mb-2 h-5 px-2 text-small text-muted-foreground tabular">{offline ? "Offline" : !seen || listError ? "" : online + " of " + all.length + " online"}</p>
+        <p className="mb-2 h-5 px-2 text-small text-muted-foreground tabular">{offline ? "Offline" : !seen || listError ? "" : onlineWords(seen, coders)}</p>
         <nav aria-label="Your devices" className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
           {!offline && listError && <div className="mb-2 rounded-lg bg-card wrap-anywhere"><InlineError message={listError} onRetry={() => client.loadDevices()} /></div>}
           {!seen && [0, 1, 2].map((i) => <Skeleton key={i} className="h-[52px] rounded-[12px]" />)}
