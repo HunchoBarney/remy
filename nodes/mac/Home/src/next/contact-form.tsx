@@ -24,7 +24,7 @@ const UNDO_MS = 10_000
 const FORM = "contact-form"
 const two = (n: number) => String(n).padStart(2, "0")
 const quiet = "w-full rounded-lg pr-5 text-muted-foreground hover:text-foreground"
-const boxed = "w-full rounded-lg border border-input pr-6 pl-2.5 text-sm aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:bg-input/30 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40"
+const boxed = "w-full rounded-lg border border-input bg-popover pr-6 pl-2.5 text-sm aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40"
 
 /** The last one said, which the next replaces: taking back an edit of someone since deleted can't work. */
 let said: string | number | undefined
@@ -125,7 +125,7 @@ export function ContactForm({ route, container }: { route: Route; container: HTM
         <Button type="submit" form={FORM} className="rounded-full px-3.5" disabled={!ready || saving}>{saving ? "Saving…" : "Save"}</Button>
       </>}>
       <form id={FORM} noValidate onSubmit={(e) => void save(e)}>
-        <fieldset disabled={saving} className="space-y-2.5">
+        <fieldset disabled={saving} className="space-y-2.5 [&_[data-slot=input]]:bg-popover! [&_[data-slot=textarea]]:bg-popover!">
           <Rows fields={fields} set={set} kept={kept} wrong={wrong} tried={tried} clash={changes?.clash ?? []} matches={matches} show={show} join={join} />
         </fieldset>
       </form>
@@ -183,7 +183,7 @@ function Rows({ fields, set, kept, wrong, tried, clash, matches, show, join }: {
         return <Labelled key={i} label={
           i && !row.value && !row.label ? "" : <Select wrap="text-small" aria-label={"Label for " + name.toLowerCase()} className={quiet} value={row.label ?? ""} onChange={(e) => change(i, { value: row.value, ...(e.target.value && { label: e.target.value }) })}>
             <option value="">{word}</option>
-            {[...new Set([...labels, ...(row.label ? [row.label] : [])])].map((label) => <option key={label} value={label}>{label}</option>)}
+            {[...new Set([...labels, ...(row.label ? [row.label] : [])])].map((label) => <option key={label} value={label}>{label.charAt(0).toUpperCase() + label.slice(1)}</option>)}
           </Select>}>
           <div className="flex items-center gap-1">
             <Input aria-label={name} placeholder={i ? "Add " + word.toLowerCase() : undefined} type={key === "phones" ? "tel" : "email"} autoComplete="off" spellCheck={false} maxLength={key === "phones" ? 60 : 254} value={row.value} aria-invalid={bad(at) ? true : undefined}

@@ -100,7 +100,7 @@ export function ContactFields({ person, handles, openPerson }: { person: Contact
         const others = (person.keys.get(key) ?? (key ? person.cards : undefined))?.filter(holder => holder.id !== person.ids[0] && holder.id !== person.id) ?? []
         return (
           <div key={kind + value} className="group/field col-span-2 grid grid-cols-subgrid items-center">
-            <dt className="self-start py-1.5 text-small leading-4 text-muted-foreground">{person.labels[value] ?? kind}</dt>
+            <dt className="self-start py-1.5 first-letter:uppercase text-small leading-4 text-muted-foreground">{person.labels[value] ?? kind}</dt>
             <dd className="flex min-h-7 min-w-0 items-center gap-1 text-body">
               {press ? <button type="button" dir="auto" aria-label={`${verb} ${value}`} onClick={press} className="min-w-0 rounded-md text-left wrap-anywhere tabular outline-none select-text hover:text-blue focus-visible:ring-2 focus-visible:ring-ring/60">{value}</button>
                 : <span dir="auto" className="min-w-0 py-1 wrap-anywhere whitespace-pre-line select-text">{value}</span>}
