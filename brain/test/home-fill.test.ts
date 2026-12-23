@@ -559,7 +559,8 @@ test("a whole Gmail conversation logs nothing, and an empty one still sends", as
 
 test("a Gmail read that fails, times out or lists nothing never authorizes a reply", async (t) => {
   let answer: () => unknown = () => ({});
-  const { say, settle, sent, inside, calls, mail: rows } = await digest(t, [{ app: "gmail", id: "ca_mail", mail: [ask()], tools: { GMAIL_FETCH_MESSAGE_BY_THREAD_ID: () => answer() } }]);
+  const account: FakeAccount = { app: "gmail", id: "ca_mail", mail: [ask()], tools: { GMAIL_FETCH_MESSAGE_BY_THREAD_ID: () => answer() } };
+  const { say, settle, sent, inside, calls, mail: rows } = await digest(t, [account]);
   inside.mayApprove = () => true;
   const item = rows()[0].id;
   for (const [i, one] of [() => ({}), () => ({ messages: null }), () => { throw new Error("down"); }].entries()) {
@@ -570,6 +571,17 @@ test("a Gmail read that fails, times out or lists nothing never authorizes a rep
     assert.match(sent.find((one) => one.id === "failed" + i).error, /Couldn't check for a draft/);
     assert.ok(!calls.some(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD"));
   }
+  answer = () => ({ messages: conversation() });
+  account.delay = 60_000;
+  calls.length = 0;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const slow = say({ type: "feed.send", id: "slow", replies: [{ item, text: "Yes" }] });
+  while (!calls.length) await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(20_000);
+  await slow;
+  await settle();
+  assert.match(sent.find((one) => one.id === "slow").error, /Couldn't check for a draft/);
+  assert.deepEqual(calls.map(({ tool }) => tool), ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
 });
 
 test("an uncertain Gmail send is never repeated while the conversation can't be proven whole, and only a sent copy settles it", async (t) => {
@@ -589,7 +601,9 @@ test("an uncertain Gmail send is never repeated while the conversation can't be 
   assert.deepEqual(calls.map(({ tool }) => tool), ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
   const copy = { ...asked, messageId: "copy", labelIds: ["DRAFT", "SENT"], messageText: "Yes", to: ask().from, messageTimestamp: Date.now() + 1000 };
   const { labelIds, ...bare } = copy;
-  for (const [i, result] of [{ messages: [asked, copy] }, { messages: [asked, bare] }, {}, { messages: [] }, ...UNPROVEN.map(([, shape]) => shape([asked]))].entries()) {
+  for (const [i, result] of [{ messages: [asked, copy] }, { messages: [asked, bare] }, { messages: [asked, { ...bare, labelIds: [] }] },
+    { messages: [asked, { ...copy, labelIds: ["SENT"], messageText: "", messageTimestamp: undefined }] }, { messages: [asked, { ...copy, labelIds: ["SENT"], messageText: "", to: undefined }] },
+    {}, { messages: [] }, ...UNPROVEN.map(([, shape]) => shape([asked]))].entries()) {
     data = result;
     assert.equal((await press("again" + i)).failed[0].maybe_sent, true, JSON.stringify(result));
     assert.deepEqual(calls.map(({ tool }) => tool), ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
@@ -629,28 +643,28 @@ test("an answer that reached the person by Cc, Bcc or their Reply-To address blo
     { to, payload: { headers: [{ name: "Cc", value: "Priya <Priya@studio.test>" }] } },
     { to, bcc: ["priya@studio.test"] },
     { to: "desk@studio.test" },
+    { to: "priya@studio.test", messageTimestamp: undefined, internalDate: "1700000000000" },
+    { messageTimestamp: undefined, payload: { headers: [{ name: "To", value: "priya@studio.test" }, { name: "Date", value: "Tue, 14 Nov 2023 22:13:20 +0000" }] } },
   ]) assert.match((await check(answer)).refusal ?? "", /Check the sent messages/, JSON.stringify(answer));
   for (const answer of [{ to }, {}, { to: "priya@studio.test", messageTimestamp: undefined }]) assert.equal((await check(answer)).refusal, undefined, JSON.stringify(answer));
 });
 
-test("a message Gmail gives without labels stays in the conversation and never blocks a reply", async (t) => {
-  const row = (id: string, at: number, labelIds?: string[]) => ({ messageId: id, threadId: "ask", sender: "Priya <priya@studio.test>", messageText: id, messageTimestamp: new Date(at).toISOString(), ...(labelIds ? { labelIds } : {}) });
+for (const [name, labelIds] of [["a message", ["INBOX"]], ["a conversation", undefined]] as const) test(name + " Gmail gives without labels stays in the conversation and never blocks a reply", async (t) => {
+  const row = (id: string, at: number, labelIds?: readonly string[]) => ({ messageId: id, threadId: "ask", sender: "Priya <priya@studio.test>", messageText: id, messageTimestamp: new Date(at).toISOString(), ...(labelIds ? { labelIds } : {}) });
   const asked = ask();
-  let messages = [row("old", asked.at - DAY), row("ask", asked.at, ["INBOX"]), row("new", asked.at + HOUR)];
+  const messages = [row("old", asked.at - DAY), row("ask", asked.at, labelIds), row("new", asked.at + HOUR)];
   const { say, settle, sent, inside, calls, mail: rows } = await digest(t, [{ app: "gmail", id: "ca_mail", mail: [asked],
     tools: { GMAIL_FETCH_MESSAGE_BY_THREAD_ID: () => ({ messages }), GMAIL_REPLY_TO_THREAD: { labelIds: ["SENT"] } } }]);
   inside.mayApprove = () => true;
   const item = rows()[0].id;
-  const press = async (id: string) => { await say({ type: "feed.send", id, replies: [{ item, text: "Yes" }] }); await settle(); return sent.find((one) => one.id === id); };
   await say({ type: "feed.detail", id: "open", item });
   await settle();
   const detail = sent.find((one) => one.id === "open").item;
   assert.deepEqual([detail.thread.map((one: any) => one.text), detail.reply_expected === false], [["old", "ask", "new"], false]);
-  assert.deepEqual((await press("newer")).sent, [item]);
-  messages = [row("old", asked.at - DAY), row("ask", asked.at)];
-  inside.feed.unhide?.(item);
-  assert.deepEqual((await press("no labels")).sent, [item]);
-  assert.equal(calls.filter(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD").length, 2);
+  await say({ type: "feed.send", id: "send", replies: [{ item, text: "Yes" }] });
+  await settle();
+  assert.deepEqual(sent.find((one) => one.id === "send").sent, [item]);
+  assert.equal(calls.filter(({ tool }) => tool === "GMAIL_REPLY_TO_THREAD").length, 1);
 });
 
 test("a card held for a Gmail draft drafts nothing, never says a reply may have gone, and is free once the draft is", async (t) => {

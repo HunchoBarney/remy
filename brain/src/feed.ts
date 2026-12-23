@@ -8,7 +8,7 @@ import { humanMailSender, type IncomingMail, mailBody, type MailProvider, type M
 import { contactWork, type ContactWork } from "./contacts.ts";
 import { recentItem } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
-import { sentProof, shown } from "./mail-read.ts";
+import { messageAt, sentProof, shown } from "./mail-read.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
 
@@ -250,8 +250,8 @@ function unproven(data: any, item: Kept): string[] {
     id: !messages.every((message) => gmailId(message?.messageId)) || new Set(messages.map((message) => message?.messageId)).size < messages.length,
     thread: messages.some((message) => message?.threadId !== item.ref?.thread),
     // Gmail may leave out empty labels, which says nothing about the card's own email or an older one beside labelled mail.
-    labels: messages.some((message) => Array.isArray(message?.labelIds) ? !message.labelIds.every((label: unknown) => typeof label === "string" && label.trim())
-      : message?.labelIds != null || (message?.messageId !== item.ref?.message && !(labels && time(message?.messageTimestamp, Infinity) <= item.at))),
+    labels: messages.some((message) => Array.isArray(message?.labelIds) && message.labelIds.length ? !message.labelIds.every((label: unknown) => typeof label === "string" && label.trim())
+      : (message?.labelIds != null && !Array.isArray(message.labelIds)) || (message?.messageId !== item.ref?.message && !(labels && time(message?.messageTimestamp, Infinity) <= item.at))),
   };
   return Object.entries(checks).filter(([, failed]) => failed).map(([name]) => name);
 }
@@ -260,7 +260,7 @@ function logUnproven(read: "detail" | "send", checks: string[]) {
   if (checks.length) console.log(JSON.stringify({ event: "gmail_thread_unproven", read, checks }));
 }
 
-/** Looks for what should stop a reply to `item`. `earlier` is a send that may have gone, or with `hidden` only a card put away, which doesn't need the whole conversation. */
+/** Looks for what should stop a reply to `item`. `earlier` is a send that may have gone, or with `hidden` only a card he put away or already answered, which doesn't need the whole conversation. */
 export async function checkGmailReply(run: Execute, item: Kept, earlier?: { text: string; at: number; hidden?: true }) {
   if (!item.ref?.thread) throw new Error("That email can't be answered here.");
   const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: item.ref.thread }) as any;
@@ -269,14 +269,15 @@ export async function checkGmailReply(run: Execute, item: Kept, earlier?: { text
   const named = (message: unknown, ...fields: string[]) => gmailAddresses(fields.flatMap((field) => shown(message, field)).join(" "));
   const [from] = gmailAddresses(item.from?.handle);
   const them = from ? [from, ...named(messages.find((message) => message.messageId === item.ref?.message), "reply-to", "replyto")] : [];
-  const answers = messages.filter((message) => message.messageId !== item.ref?.message && labelled(message, "SENT") && !draftInGmail(message) && time(message.messageTimestamp, Infinity) > item.at)
-    .map((message) => ({ dated: time(message.messageTimestamp, Infinity) < Infinity, to: named(message, "to", "cc", "bcc") }));
-  const checks = [...unproven(data, item), ...(answers.some(({ dated, to }) => !dated || !to.length || !from) ? ["answer"] : [])];
+  const answers = messages.filter((message) => message.messageId !== item.ref?.message && labelled(message, "SENT") && !draftInGmail(message))
+    .map((message) => ({ at: time(message.messageTimestamp, 0) || messageAt(message) || Infinity, to: named(message, "to", "cc", "bcc") }))
+    .filter(({ at }) => at > item.at);
+  const checks = [...unproven(data, item), ...(answers.some(({ at, to }) => at === Infinity || !to.length || !from) ? ["answer"] : [])];
   logUnproven("send", checks);
   const proof = earlier && gmailProof(messages, item, earlier.text, earlier.at);
   if (proof) return { proof };
   if (messages.some(draftInGmail)) return { refusal: finishInGmail };
-  if (answers.some(({ dated, to }) => dated && to.some((one) => them.includes(one)))) return { refusal: "Check the sent messages in this conversation in Gmail before replying." };
+  if (answers.some(({ at, to }) => at < Infinity && to.some((one) => them.includes(one)))) return { refusal: "Check the sent messages in this conversation in Gmail before replying." };
   if (earlier && !earlier.hidden && checks.length) throw new Error("Nothing says whether that sent.");
   return {};
 }
