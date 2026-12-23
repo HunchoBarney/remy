@@ -17,7 +17,8 @@ function Icon({ code, day, size }: { code: number; day: boolean; size: number })
   return <img src={icons[path] ?? wetIcons[path]} alt="" width={size} height={size} draggable={false} className="shrink-0" style={{ width: size, height: size }} />
 }
 
-export function WeatherChip({ agenda, now, departure }: { agenda: AgendaItem[]; now: number; departure?: Departure }) {
+/** `small` is the temperature alone; the rest is in what it opens. */
+export function WeatherChip({ agenda, now, departure, small }: { agenda: AgendaItem[]; now: number; departure?: Departure; small?: boolean }) {
   const client = useClient()
   const { weather: w, place } = useRemyState()
   if (!w || now - w.at >= WEATHER_MAX_AGE_MS) return null
@@ -31,8 +32,8 @@ export function WeatherChip({ agenda, now, departure }: { agenda: AgendaItem[]; 
     <Popover>
       <PopoverTrigger asChild>
         <button className="day-weather" aria-label={`Weather in ${w.place.city}: ${w.now.temp} degrees, ${w.now.text}. ${summary}${departure ? `. ${departure.title}, leave at ${clock(departure.at)}` : ""}`}>
-          <Icon code={w.now.code} day={isDay(w, now)} size={36} />
-          <span className="min-w-0">
+          <Icon code={w.now.code} day={isDay(w, now)} size={small ? 26 : 36} />
+          {small ? <b>{w.now.temp}°</b> : <><span className="min-w-0">
             <span><b>{w.now.temp}°</b> now</span>
             <span className="block truncate" title={summary}>{summary}</span>
           </span>
@@ -45,10 +46,10 @@ export function WeatherChip({ agenda, now, departure }: { agenda: AgendaItem[]; 
               <span className="block truncate font-medium">{departure.title}</span>
               <span className="block truncate">Leave at {clock(departure.at)}</span>
             </span>
-          )}
+          )}</>}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" collisionPadding={10} aria-label="Weather details" className="max-h-(--radix-popover-content-available-height) w-[min(300px,calc(100vw-20px))] gap-0 overflow-y-auto p-0 motion-reduce:animate-none">
+      <PopoverContent align={small ? "end" : "start"} collisionPadding={10} aria-label="Weather details" className="max-h-(--radix-popover-content-available-height) w-[min(300px,calc(100vw-20px))] gap-0 overflow-y-auto p-0 motion-reduce:animate-none">
         <div className="flex items-start gap-3 px-4 pt-4">
           <Icon code={w.now.code} day={isDay(w, now)} size={44} />
           <div className="min-w-0 flex-1">
