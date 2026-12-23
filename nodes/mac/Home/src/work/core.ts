@@ -208,7 +208,8 @@ export class CoreSource implements WorkSource {
 
   workspace = async (thread: string, what: keyof Workspace): Promise<Workspace> => {
     if (what !== "patch") return {}
-    const diff = from.changesOf(this.copy.get("thread", thread) ?? {}, this.copy.all("result").filter((r) => r.thread === thread), this.copy.all("run").filter((r) => r.thread === thread))
+    const { copy } = this, t = copy.get("thread", thread)
+    const diff = t && from.changesOf(t, copy.all("result").filter((r) => r.thread === thread), copy)
     if (!diff?.full) return {}
     let patch = ""
     for (let offset: number | undefined = 0; offset !== undefined && patch.length < MAX_PATCH;) {
@@ -548,6 +549,7 @@ export class CoreSource implements WorkSource {
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 }),
         // His latest chat with Remy may be older than everything opened.
         ...(reply.more ? [this.list({ op: "list", kind: "thread", agent: "remy", project: "", limit: 20 })] : [])])
+      void this.count()
     } catch {
       if (turn === this.starting && this.ready && !this.loaded) this.timers.set("retry", setTimeout(() => void this.begin(), RETRY_MS))
     }
@@ -566,14 +568,17 @@ export class CoreSource implements WorkSource {
   /** An imported one has the time its own app gave it, which says nothing about its runs. */
   private whole = (thread: Thread) => (!thread.source && thread.created_at > this.history.since) || this.history.whole.has(thread.id)
 
-  /** Gets the runs still missing from the projects' tasks: the newest of all first, then the rest of each task that has older ones. */
+  /** Something says what a task changed, but not yet whether that is where it works now. */
+  private unsure = (thread: Thread) => this.copy.all("result").some((r) => r.kind === "diff" && r.thread === thread.id && from.isHere(thread, r, this.copy) === undefined)
+
+  /** Gets the runs still missing from the projects' tasks: the newest of all first, then the rest of each task that has older ones. Also those of any other task whose changes can't be placed without. */
   private async count() {
     if (this.counting || !this.loaded) return
     this.counting = true
     const { copy, history } = this
     try {
       if (history.since === Infinity && copy.all("project").length) await this.list({ op: "list", kind: "run", limit: 200 })
-      for (let next: Thread | undefined; history === this.history && (next = copy.all("thread").find((t) => t.project && !t.archived && !this.whole(t)));) {
+      for (let next: Thread | undefined; history === this.history && (next = copy.all("thread").find((t) => !t.archived && !this.whole(t) && (t.project || this.unsure(t))));) {
         for (let cursor: string | undefined, more = true; more; more = Boolean(cursor)) {
           const reply: Reply = await this.get({ op: "list", kind: "run", thread: next.id, limit: 200, cursor })
           if (history !== this.history) return

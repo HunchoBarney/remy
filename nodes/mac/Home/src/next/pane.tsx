@@ -60,7 +60,7 @@ export function WorkPane({ thread, here, pane: asked, show, close }: { thread: T
         {tabs.filter((t) => has(t.pane)).map((t) => <button key={t.pane} role="tab" aria-selected={pane === t.pane} onClick={() => show(t.pane)} className="h-7 rounded-md px-2.5 text-small font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-muted aria-selected:text-foreground">{t.label}</button>)}
       </div>
       <div className="min-h-0 flex-1 overflow-auto p-3 text-body" role="tabpanel">
-        {here ? <ViewBoundary key={pane}><HerePane here={here} pane={pane} /></ViewBoundary> : pane === "pull" ? thread.pull && <PullView thread={thread} pull={thread.pull} /> : <Sent key={thread.id + pane} thread={thread} pane={pane} />}
+        {here ? <ViewBoundary key={pane}><HerePane here={here} pane={pane} /></ViewBoundary> : pane === "pull" ? thread.pull && <PullView thread={thread} pull={thread.pull} /> : <Sent key={[thread.id, pane, thread.diff?.workspace].join()} thread={thread} pane={pane} />}
       </div>
     </aside>
   )

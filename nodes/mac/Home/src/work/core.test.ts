@@ -795,6 +795,51 @@ it("counts nothing yet while a task's older runs are still missing, and goes on 
   await vi.waitFor(() => expect(h.read().threads[0].spent).toEqual({ tokens: 211, runs: 211, reported: 211 }))
 })
 
+it("shows and fetches no changes from where a task worked before, and those from where it works now once its runs are here", async () => {
+  const h = await open()
+  const { store } = h.core
+  h.core.change(() => { for (const id of ["dev_a", "dev_b"]) store.add("runner", { id, name: id, kind: "mac", engines: ["codex"], parallel: 4, online: true }) })
+  const work = (thread: string, runner: string, changed: boolean) => h.core.change((work) => {
+    const { id } = store.all("run", { thread, state: ["queued"] }).at(0)!
+    work.moveRun(id, "running")
+    store.set("run", store.need("run", id), { runner })
+    const now = store.need("thread", thread)
+    if (now.workspace?.runner !== runner) store.set("thread", now, { workspace: { runner, id } })
+    if (changed) store.add("result", { id: "res_" + id, kind: "diff", title: runner, full: true, run: id, thread })
+    work.moveRun(id, "done")
+    return id
+  }).value
+  const make = (text: string) => h.elsewhere({ op: "thread.create", text }).made!
+  const again = (thread: string) => h.elsewhere({ op: "thread.send", thread, text: "Go on" })
+  const moved = make("Fix the sum"), stayed = make("Fix the total")
+  work(moved, "dev_a", true)
+  again(moved)
+  work(moved, "dev_b", false)
+  work(stayed, "dev_a", false)
+  again(stayed)
+  const last = work(stayed, "dev_a", true)
+  await settle()
+
+  const diff = (id: string) => h.read().threads.find((t) => t.id === id)?.diff?.title
+  const fetched = () => h.mac.sent.flatMap((m) => (m.type === "core.fetch" ? [m.result] : []))
+  h.before((message) => { if (message.type === "core.get" && message.query.op === "list" && message.query.kind === "run") h.mac.deaf = true })
+  await h.connect()
+  h.mac.deaf = false
+  expect([diff(moved), diff(stayed)]).toEqual([undefined, undefined])
+  expect(await h.source.workspace(moved, "patch")).toEqual({})
+  expect(await h.source.workspace(stayed, "patch")).toEqual({})
+  expect(fetched()).toEqual([])
+
+  h.before(() => {})
+  h.drop()
+  await h.connect()
+  await vi.waitFor(() => expect(diff(stayed)).toBe("dev_a"))
+  await h.source.workspace(stayed, "patch").catch(() => undefined)
+  expect(diff(moved)).toBeUndefined()
+  expect(await h.source.workspace(moved, "patch")).toEqual({})
+  expect(fetched()).toEqual(["res_" + last])
+})
+
 it("counts a task that search brings in, and an imported one whatever time its own app gave it", async () => {
   const h = await open()
   const project = h.core.change((work) => work.createProject({ name: "Northstar" })).value.id
