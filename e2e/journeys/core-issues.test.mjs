@@ -140,7 +140,7 @@ test("he gives a to-do a day, sees it in Today and ticks it off", async () => {
   await card.getByRole("button", { name: /^Change due date/ }).click()
   await card.getByRole("button", { name: "Remove date" }).click()
   await until("the day was never cleared", async () => (await made()).due === undefined)
-  await card.getByRole("button", { name: "Remove issue" }).click()
+  await card.getByRole("button", { name: "Remove to-do" }).click()
   await until("it was never removed", async () => !(await made()))
   assert.deepEqual(me.errors, [])
 })
