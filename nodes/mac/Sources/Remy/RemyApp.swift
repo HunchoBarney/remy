@@ -82,7 +82,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var buddyConfirmation = BuddyConfirmation()
     private var buddyStatus: RemyState = .idle
     private var relinkTask: Task<Void, Never>?
-    private lazy var home: HomeLink = {
+    lazy var home: HomeLink = {
         let home = HomeLink(brain: brain)
         home.window.codeHost.terminal = ClaudeTerminalPane()
         if home.window.codeHost.harness() {
@@ -437,12 +437,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 brain.stop(pausing: true)
             } else { startServices() }
         }
-        home.native = {
+        home.native = { [weak self] in
             SettingsSnapshot(mac: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "This Mac",
                              version: SettingsSnapshot.version(Bundle.main.infoDictionary ?? [:]),
                              login: OpenAtLogin.state,
                              crashReports: UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey),
-                             floating: false, menuEvents: false)
+                             floating: false, menuEvents: false, alerts: .init(permission: self?.offerAlerts.permission ?? "ask"))
         }
         home.setNative = { [weak self] key, on in
             switch key {

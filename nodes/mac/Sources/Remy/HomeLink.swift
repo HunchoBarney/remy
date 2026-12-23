@@ -1012,7 +1012,7 @@ final class HomeLink {
         return !web.isEmpty && URL(string: web).map { workspace.open($0) } == true
     }
 
-    private func settings() -> [String: Any] {
+    func settings() -> [String: Any] {
         var apps = brain.appOnly ? [] : Permission.allCases.map { ["app": $0.title, "granted": $0.granted] as [String: Any] }
         apps.append(["app": "Calendar", "granted": eventKit.calendarAllowed])
         apps.append(["app": "Reminders", "granted": eventKit.remindersAllowed])

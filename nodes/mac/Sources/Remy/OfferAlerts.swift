@@ -284,7 +284,7 @@ final class OfferAlerts {
               focusReadable: FocusFiles.current() != .unknown)
     }
 
-    func refreshPermission() async { permission = await Self.permission() }
+    func refreshPermission() async { permission = Self.permission(await authorizationStatus()) }
 
     static func register() {
         let center = UNUserNotificationCenter.current()
@@ -404,8 +404,8 @@ final class OfferAlerts {
     }
 
     /// What Settings shows for notifications: on, off in System Settings, or not asked yet.
-    static func permission() async -> String {
-        switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
+    static func permission(_ status: UNAuthorizationStatus) -> String {
+        switch status {
         case .authorized, .provisional, .ephemeral: "on"
         case .notDetermined: "ask"
         default: "off"

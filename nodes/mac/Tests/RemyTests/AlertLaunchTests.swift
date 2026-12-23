@@ -54,5 +54,10 @@ struct AlertLaunchTests {
         #expect(NotificationRouter.shared.onOpenNeeds != nil)
         NotificationRouter.shared.onReminder?(mom, .done)
         #expect(told.removed == ["remy-reminder-" + mom.id])
+
+        #expect(app.home.settings()["notifications_off"] == nil)
+        app.offerAlerts.authorizationStatus = { .denied }
+        await app.offerAlerts.refreshPermission()
+        #expect(app.home.settings()["notifications_off"] as? Bool == true)
     }
 }
