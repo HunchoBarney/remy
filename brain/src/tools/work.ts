@@ -101,7 +101,7 @@ export function remindTools(core: Core, { agent, run, readOnly }: Asker, timeZon
       at: { type: "string", description: "When, in his time zone, such as 2026-05-01T17:00. A bare hour is the next one to come. \"none\" takes the reminder away." },
     }, ["at"]),
     strict: false,
-    execute: async ({ title, issue, at }: any) => {
+    execute: async ({ title, issue, at }: Record<string, unknown>) => {
       const named = String(title ?? "").replace(/\p{Cc}+/gu, " ").trim().slice(0, 300), clear = at === "none";
       if (!named === !issue) return "Not done: give either title or issue.";
       const time = clear ? null : /T\d{2}:\d{2}/.test(String(at)) ? instant(at, timeZone) : NaN;
