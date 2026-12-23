@@ -543,7 +543,20 @@ describe("Code workspace", () => {
     expect(v.field().value).toBe("")
   })
 
-  it("says why a waiting message came back when he had left it, until he sends it again", async () => {
+  it("clears a waiting draft from Chat once it was sent, also when Code closed and opened again", async () => {
+    const v = mount({ codex: "starting", open: { nonce: 3, draft: "From Chat" } })
+    await act(async () => { v.enter() })
+    await v.reopen()
+    expect(v.el.textContent).toContain("Waiting for Codex")
+    expect(v.field().value).toBe("From Chat")
+    await act(async () => v.push({ codex: "ready" }))
+    expect(v.send.mock.calls.filter(([c]) => c.type === "send")).toHaveLength(1)
+    expect(v.field().value).toBe("")
+    await v.reopen()
+    expect(v.field().value).toBe("")
+  })
+
+  it("says why a waiting message came back when he had left it, until he changes or sends it", async () => {
     const v = mount({ codex: "starting" })
     v.type("Fix the cart")
     await act(async () => { v.enter() })
@@ -561,6 +574,8 @@ describe("Code workspace", () => {
     await v.click("Cart, Completed")
     expect(alert()).toBe("Connect ChatGPT first.")
     expect(v.field().value).toBe("Fix the cart")
+    v.type("Fix the header")
+    expect(alert()).toBeUndefined()
   })
 
   it("opens a finished task's working copy in Claude only behind its flag, and only once Claude Code is ready", async () => {

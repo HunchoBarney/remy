@@ -121,6 +121,10 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
       restore: (key: string, text: string) => setDrafts(all => all[key]?.text ? all : { ...all, [key]: { ...empty, text } }),
       signingIn: () => setSigningIn(true),
       unsent: redraw,
+      sent: (key: string, text: string) => setDrafts(all => {
+        const { [key]: draft, ...others } = all
+        return draft?.text === text ? others : all
+      }),
     }
     kept.view = view
     return () => {
@@ -224,6 +228,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
         if (command.type === "send" && target.handoff != null && client.handoff?.nonce === target.handoff) {
           client.handoff = undefined
         }
+        if (command.type === "send" && keeps && client.kept === kept && !alive.current) kept.view?.sent(key, draft.text)
         setDrafts(all => {
           if (command.type === "send" && command.threadId && draft.selection && !draft.attached)
             return { ...all, [key]: { ...draft, text: "" } }
@@ -356,7 +361,10 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
             </div>}
             {!running && (!unavailable || target.handoff != null) &&
               <textarea aria-label="Task" className="code-input" rows={2} value={waiting?.text ?? draft.text} readOnly={sending}
-                placeholder={thread ? "Follow up…" : "What needs changing?"} onChange={e => edit({ text: e.target.value })}
+                placeholder={thread ? "Follow up…" : "What needs changing?"} onChange={e => {
+                  if (kept?.unsent) delete kept.unsent[key]
+                  edit({ text: e.target.value })
+                }}
                 onKeyDown={e => {
                   if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
                   e.preventDefault()
