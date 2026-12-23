@@ -278,14 +278,9 @@ final class AppBridgeTests: XCTestCase {
         drop()
         say("held here")
         connect()
-        let again = order
-        XCTAssertEqual(Set(again), ["thr_b", "held there", "thr_c", "first back", "second back", "held here"])
-        for (words, place) in [("held there", "thr_b"), ("first back", "thr_c"), ("second back", "thr_c"), ("held here", "thr_c")] {
-            let at = again.firstIndex(of: words) ?? 0
-            XCTAssertEqual(again[..<at].last { $0.hasPrefix("thr_") }, place, "\(words) went out again behind where he said it")
-        }
+        XCTAssertEqual(order, ["thr_b", "held there", "thr_c", "first back", "second back", "held here"], "again in the order he said them")
         XCTAssertEqual(Set(sent.filter { $0["text"] != nil }.compactMap { $0["id"] as? String }).subtracting(ids).count, 1, "sent again under the same names")
-        XCTAssertEqual(home.said.count, 4, "each is named once")
+        XCTAssertEqual(home.said.count, 3, "each is named once, and what he said before he moved no longer opens")
 
         for id in ["2", "3"] { answer(id) }
         look("4", "thr_d")
@@ -294,8 +289,15 @@ final class AppBridgeTests: XCTestCase {
         drop()
         connect()
         say("after it")
-        XCTAssertEqual(Array(order.suffix(2)), ["thr_e", "after it"])
-        XCTAssertEqual(order.firstIndex(of: "into a dead line").map { order[..<$0].last { $0.hasPrefix("thr_") } }, "thr_d")
+        XCTAssertEqual(Array(order.suffix(4)), ["thr_d", "into a dead line", "thr_e", "after it"])
+
+        home.window.onMessage?(["type": "core.watch", "id": "6", "logs": [String](), "talk": "thr_f", "aim": "move"])
+        answer("6")
+        home.window.onMessage?(["type": "core.watch", "id": "7", "logs": [String](), "talk": "thr_f", "aim": "move"])
+        drop()
+        connect()
+        say("the same place")
+        XCTAssertEqual(Array(order.suffix(2)), ["after it", "the same place"], "the brain already took that move")
     }
 
     func testAPageHearsWhatHeAskedForInThisTalkOnly() {

@@ -67,19 +67,21 @@ export class Mac {
   talk(state, partial = "") {
     const opens = !this.talking && state !== "standby"
     this.talking = state !== "standby"
-    if (opens) this.spoken = []
+    if (opens) Object.assign(this, { spoken: [], unnamed: new Set() })
     this.voice = { type: "voice", state, partial, said: this.spoken }
     this.send(this.voice)
     if (!opens || this.aimed) return
-    this.aim = { type: "core.watch", id: "core-talk-" + randomUUID(), logs: [], talk: null }
+    this.aim = { type: "core.watch", id: "core-talk-" + randomUUID(), logs: [], talk: null, aim: randomUUID() }
     this.sendAim(this.aim)
   }
 
   sendAim(aim) {
     if (!this.features?.includes("core.v1")) return
-    this.aimSent = { id: aim.id, answered: false }
+    this.sending(aim)
     this.write(aim)
   }
+
+  sending({ id, aim }) { this.aimSent = { aim, id, answered: this.aimSent?.aim === aim && this.aimSent.answered } }
 
   /** He says `text` to an open microphone, and Live hands it over as a request (`AppVoice.wired`). Returns what is read out. */
   async speak(text, { wait = 30_000 } = {}) {
@@ -91,6 +93,7 @@ export class Mac {
     const turn = { id, text, at: Date.now() }
     this.said.push(turn)
     this.asked.set(id, { text, at: turn.at, aim: this.aim })
+    this.unnamed.add(id)
     this.update(id, { title: text, state: "running", started_at: turn.at })
     this.sent.set(id, turn.at)
     this.submit(id, { type: "request", id, text, via: "voice", final: true })
@@ -310,7 +313,7 @@ export class Mac {
     if (type === "core.watch" && message.talk !== undefined) {
       this.aimed = true
       this.aim = message
-      if (this.features) this.aimSent = { id, answered: false }
+      if (this.features) this.sending(message)
     }
     if (type === "confirm.answer") {
       const card = this.confirms.get(id)
@@ -567,9 +570,12 @@ export class Mac {
   /** A spoken request is leaving, maybe again after a drop (`HomeLink.spoke`). */
   spoke(id, request) {
     const { aim } = this.asked.get(id) ?? {}
-    if (aim && aim.id !== this.aimSent?.id) this.sendAim(aim)
-    if (this.spoken?.includes(request)) return
-    this.spoken?.push(request)
+    if (aim && aim.aim !== this.aimSent?.aim) this.sendAim(aim)
+    if (!this.unnamed.delete(id)) return
+    if (aim?.aim !== this.spokenAim) this.spoken = []
+    this.spokenAim = aim?.aim
+    this.spoken.push(request)
+    this.voice = { ...this.voice, said: this.spoken }
     this.send(this.voice)
   }
 

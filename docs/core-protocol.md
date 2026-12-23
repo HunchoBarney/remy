@@ -30,7 +30,7 @@ A thread or an issue also has a **log** of events, named by its id. Files, full 
 |---|---|
 | `core.get {id, query}` | `core {id, revision, changes?, events?, …}` |
 | `core.change {id, key, command}` | `core {id, revision, changes, events, made?, unconfirmed?, imported?, imported_threads?}` |
-| `core.watch {id, logs, talk?}` | `core {id, revision, heads}` |
+| `core.watch {id, logs, talk?, aim?}` | `core {id, revision, heads}` |
 | `core.fetch {id, result, offset?}` | `core {id, revision, text, next?}`: a part of a `full` result, read from its runner now |
 
 Any of them can answer `error {id, error, code, current?}`. `error` is a sentence to show. `code` is `invalid`, `not_found`, `conflict`, `limit` or `refused`, and a conflict carries the newer copy.
@@ -56,7 +56,7 @@ The brain also sends, with no `id`:
 
 ## Talking
 
-A window that also takes speech (docs/node-protocol.md, "Talking in the app") says where his words go with `talk` in `core.watch`: the thread he is looking at, an `about` for a new thread on what he has open, or null for a new thread. Left out, they go to Chat. The page says it again as the microphone opens and closes, and the Mac sends null itself when a talk starts before any open page has said. After a dropped connection his words can leave before the page says it again, so the Mac sends where he was looking when he said them ahead of them, unless the brain was last sent the same. `brain/src/core/said.ts` does the rest.
+A window that also takes speech (docs/node-protocol.md, "Talking in the app") says where his words go with `talk` in `core.watch`: the thread he is looking at, an `about` for a new thread on what he has open, or null for a new thread. Left out, they go to Chat. The page says it again as the microphone opens and closes, and the Mac sends null itself when a talk starts before any open page has said. After a dropped connection his words can leave before the page says it again, so the Mac sends where he was looking when he said them ahead of them, unless the brain was last sent the same. `aim` names each time he moved there, so hearing of one twice doesn't take him out of a conversation he has begun there since. `brain/src/core/said.ts` does the rest.
 
 - Which thread they go to is settled as they arrive, and so is what was waiting or going there: nothing that happens before they are handled changes what they mean. The same request sent again keeps its first answer and starts nothing.
 - His words are sent as if typed there. A new thread is named `thr_said_` and the request's id, so the window that is talking can open it, and what he says next goes there too.

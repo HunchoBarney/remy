@@ -640,7 +640,7 @@ final class BrainLink {
 
     /// The new connection's features are in: ask what became of each request the old one dropped,
     /// and send the requests that never reached a socket. A pipelined request the brain hadn't accepted goes out again
-    /// under the same UUID, which the brain runs at most once.
+    /// under the same UUID, which the brain runs at most once. They go in the order he said them, each behind where he was.
     private func resume(asking: Bool) {
         var stopped: Set<String> = []
         for case .receipt(let request) in owed.keys where receipts {
@@ -654,7 +654,9 @@ final class BrainLink {
             }
             send(["type": "request.resume", "id": id])
         }
-        for (id, var receipt) in receiptOf.sorted(by: { $0.value.stopping && !$1.value.stopping }) where receipt.lost {
+        let now = ContinuousClock.now
+        func order(_ id: String, _ stopping: Bool) -> (Int, ContinuousClock.Instant) { (stopping ? 0 : 1, sentAt[id] ?? now) }
+        for (id, var receipt) in receiptOf.sorted(by: { order($0.key, $0.value.stopping) < order($1.key, $1.value.stopping) }) where receipt.lost {
             guard receipts else {
                 if receipt.stopping { owe(.receipt(receipt.request)) }
                 close(id, Self.disconnectedMessage)
@@ -675,7 +677,6 @@ final class BrainLink {
             }
             send(["type": "request.status", "request": receipt.request])
         }
-        let now = ContinuousClock.now
         for (id, message) in held.sorted(by: { (sentAt[$0.key] ?? now) < (sentAt[$1.key] ?? now) }) {
             held[id] = nil
             submit(id, message)

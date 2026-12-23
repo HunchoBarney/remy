@@ -22,6 +22,8 @@ const conversation = async () => {
   if (!aim()) await area("Home")
   return until("no conversation opened", aim)
 }
+/** Until the Mac holds this many things he said while it has no connection. */
+const holds = (count) => until("the Mac never held his words", () => rig.mac.held.size === count)
 /** Holds what the page says to the Mac, as a busy page would, until `release`. */
 const holdPage = async () => {
   const path = "**/native/remy?*", waiting = []
@@ -46,7 +48,7 @@ test("what he says while the connection is down goes to the conversation he is l
   await area("Calendar")
   await until("the page never said he moved", () => aim() === null)
   const answer = rig.mac.speak("Find the parking permit email")
-  await new Promise((done) => setTimeout(done, 500))
+  await holds(1)
   rig.mac.setOnline(true)
   await answer
   const [now, ...more] = await since(before)
@@ -68,7 +70,7 @@ test("coming back to where he was while the connection is down counts too", asyn
   await area("Home")
   await until("the page never said he moved", () => aim() === there)
   const answer = rig.mac.speak("What's on my calendar tomorrow?")
-  await new Promise((done) => setTimeout(done, 500))
+  await holds(1)
   await area("Calendar")
   await until("the page never said he came back", () => aim() === null)
   rig.mac.setOnline(true)
@@ -93,7 +95,7 @@ test("what he says before the page hears the connection is back goes where he is
     await area(place)
     await until("the page never said he moved", () => (aim() === null) === (place === "Calendar"))
     held.push(rig.mac.speak(text))
-    await new Promise((done) => setTimeout(done, 500))
+    await holds(held.length)
   }
   await area("Calendar")
   await until("the page never said he moved", () => aim() === null)
@@ -128,11 +130,62 @@ test("a second drop that loses where he went doesn't send his next words to wher
   await until("the connection never dropped", () => !rig.mac.features)
   delete rig.mac.write
   const answer = rig.mac.speak("What's on my calendar tomorrow?")
-  await new Promise((done) => setTimeout(done, 500))
+  await holds(1)
   rig.mac.setOnline(true)
   await answer
   assert.equal((await his(there)).length, words)
   assert.deepEqual(await Promise.all((await since(before)).map(({ id }) => his(id))), [["What's on my calendar tomorrow?"]])
+  rig.mac.talk("standby")
+})
+
+test("what he says next goes on in the conversation his held words began, also once the page has said again where he is", async () => {
+  await conversation()
+  await area("Calendar")
+  await until("the page never said he moved", () => aim() === null)
+  const before = (await threads()).map(({ id }) => id)
+  rig.mac.talk("listening")
+  await pill().waitFor()
+  rig.mac.setOnline(false)
+  await until("the connection never dropped", () => !rig.mac.features)
+  await area("Home")
+  await area("Calendar")
+  await until("the page never said he came back", () => aim() === null)
+  const first = rig.mac.speak("Find the parking permit email")
+  await holds(1)
+  const { id } = aimed()
+  rig.mac.setOnline(true)
+  await until("the page never said it again", () => aimed().id !== id)
+  await rig.mac.speak("What's on my calendar today?")
+  await first
+  assert.deepEqual(await Promise.all((await since(before)).map(({ id }) => his(id))), [["Find the parking permit email", "What's on my calendar today?"]])
+  await until("the new conversation never opened", aim)
+  rig.mac.talk("standby")
+})
+
+test("a conversation he moved on from while the connection was down doesn't take him back", async () => {
+  const there = await conversation()
+  await area("Calendar")
+  await until("the page never said he moved", () => aim() === null)
+  const words = (await his(there)).length, before = (await threads()).map(({ id }) => id)
+  rig.mac.talk("listening")
+  await pill().waitFor()
+  rig.mac.setOnline(false)
+  await until("the connection never dropped", () => !rig.mac.features)
+  await area("Home")
+  await area("Calendar")
+  await until("the page never said he came back", () => aim() === null)
+  const held = [rig.mac.speak("Find the parking permit email")]
+  await holds(1)
+  await area("Home")
+  await until("the page never said he moved", () => aim() === there)
+  held.push(rig.mac.speak("What's on my calendar tomorrow?"))
+  await holds(2)
+  rig.mac.setOnline(true)
+  await Promise.all(held)
+  await rig.mac.speak("What's on my calendar today?")
+  assert.deepEqual((await his(there)).slice(words), ["What's on my calendar tomorrow?", "What's on my calendar today?"])
+  assert.deepEqual(await Promise.all((await since(before)).map(({ id }) => his(id))), [["Find the parking permit email"]])
+  assert.equal(aim(), there)
   rig.mac.talk("standby")
 })
 

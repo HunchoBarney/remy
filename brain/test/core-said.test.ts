@@ -191,6 +191,28 @@ test("what he said before a dropped window came back still goes where he was loo
   assert.deepEqual([threads(), it.said(thread).at(-1)], [[thread], "Heard: Add Rome"]);
 });
 
+test("where he moved, said again after a drop, doesn't leave the conversation his words began there", async (t) => {
+  const { it, send, speak, threads } = await talking(t, (ask) => say(`Heard: ${last(ask.input)}`));
+  const moves = (aim: string, talk: unknown = null) => send({ type: "core.watch", id: crypto.randomUUID(), logs: [], talk, aim });
+  await moves("one");
+  await speak("Find flights to Rome", "mac-1");
+  await moves("one");
+  await speak("Only direct ones", "mac-2");
+  await moves("one");
+  await speak("And a hotel");
+  assert.deepEqual(threads(), ["thr_said_mac-1"]);
+  await moves("two");
+  await speak("Plan my week", "mac-3");
+  assert.equal(threads().length, 2, "a new move to a new conversation starts one");
+  for (const [aim, id, text] of [["one", "mac-1", "Find flights to Rome"], ["two", "mac-3", "Plan my week"]]) {
+    await moves(aim);
+    await speak(text, id);
+  }
+  await speak("Start with Monday");
+  assert.equal(threads().length, 2, "everything sent again leaves him where he was");
+  assert.deepEqual(it.log("thr_said_mac-3").filter((body) => body.from === "me").map((body) => body.text), ["Plan my week", "Start with Monday"]);
+});
+
 test("a no that is sent again changes nothing more, and an answer after many steps is still found", async (t) => {
   const { it, looks, speak } = await talking(t, (ask) => ask.input.at(-1)!.role === "user" ? email("ada@example.com") : say(/He said no/.test(last(ask.input)) ? "Okay, I won't." : "Waiting."));
   await looks(null);

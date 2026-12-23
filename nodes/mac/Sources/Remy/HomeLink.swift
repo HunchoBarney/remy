@@ -104,13 +104,14 @@ final class HomeLink {
     /// This talk's requests, by this Mac's ids and by the brain's.
     private var askedInTalk: Set<String> = []
     private(set) var said: [String] = []
+    private var saidAim: String?
     /// The page that last said where his words go.
     private var aimed: Int?
     /// Where it said they go, which each request keeps from when he spoke (`asked`), and the last of these the brain was
     /// sent. What he says around a drop can leave before the page hears that the brain is back, so where it goes is sent
     /// ahead of it unless the brain was last sent the same. One it never answered may be lost with the connection.
     private var aim: [String: Any]?
-    private var aimSent: (id: String?, answered: Bool)?
+    private var aimSent: (name: String?, id: String?, answered: Bool)?
     private(set) var features: [String]?
     /// The brain sends its place once, as it connects; Home may open later.
     private var place: [String: Any]?
@@ -371,21 +372,33 @@ final class HomeLink {
         sendTalk()
         // Until a page has said where his words go, the brain would still use the last one's conversation.
         guard opens, aimed != window.page else { return }
-        let new: [String: Any] = ["type": "core.watch", "id": "core-talk-" + UUID().uuidString, "logs": [String](), "talk": NSNull()]
+        let new: [String: Any] = ["type": "core.watch", "id": "core-talk-" + UUID().uuidString, "logs": [String](), "talk": NSNull(), "aim": UUID().uuidString]
         aim = new
         send(aim: new)
     }
 
     private func send(aim: [String: Any]) {
         guard features?.contains(BrainLink.coreCapability) == true else { return }
-        aimSent = (aim["id"] as? String, false)
+        sending(aim)
         forward(aim) {}
+    }
+
+    /// The name of his move, which every message about it carries (docs/core-protocol.md, "Talking").
+    private func nameOf(_ aim: [String: Any]) -> String? { (aim["aim"] ?? aim["id"]) as? String }
+
+    private func sending(_ aim: [String: Any]) {
+        let name = nameOf(aim)
+        aimSent = (name, aim["id"] as? String, aimSent?.answered == true && aimSent?.name == name)
     }
 
     /// A spoken request is leaving, maybe again after a drop. The name the brain knows it by also names the conversation it starts.
     func spoke(id: String, as request: String) {
-        if let aim = asked[id]?.aim, aim["id"] as? String != aimSent?.id { send(aim: aim) }
-        guard askedInTalk.contains(id), !said.contains(request) else { return }
+        let aim = asked[id]?.aim, name = aim.flatMap(nameOf)
+        if let aim, name != aimSent?.name { send(aim: aim) }
+        guard askedInTalk.remove(id) != nil else { return }
+        // Only what he said since he last moved, so that the page doesn't open a conversation he left.
+        if name != saidAim { said = [] }
+        saidAim = name
         said.append(request)
         sendTalk()
     }
@@ -555,7 +568,7 @@ final class HomeLink {
         if type == "core.watch", message["talk"] != nil {
             aimed = window.page
             aim = message
-            if features != nil { aimSent = (id, false) }
+            if features != nil { sending(message) }
         }
         /// The run a card's yes continues when the brain keeps the same one (docs/node-protocol.md, request receipts).
         var answering: String?
