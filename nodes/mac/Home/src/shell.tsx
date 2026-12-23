@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
 import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
@@ -26,6 +26,7 @@ import { HomeDither } from "@/components/home-dither"
 import { useDither } from "@/lib/dither"
 import { useMailCheck } from "@/hooks/use-mail-check"
 import { useMediaQuery } from "@/hooks/use-media-query"
+import { useMinute } from "@/hooks/use-minute"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import { codeClient } from "@/bridge/code"
@@ -284,6 +285,8 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   useEffect(() => { if (!palette) setQuery("") }, [palette])
   const m = useMotions(Boolean(useReducedMotionConfig()))
   const dither = useDither()
+  // Every "5m ago" and "due in 2h" below is as old as the last redraw.
+  useMinute()
 
   useLayoutEffect(() => {
     sidebar.setPeek(false)
@@ -370,7 +373,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   const threads = needle && stale.feed === undefined ? feed.filter((item) => !(item.kind === "reply" && (item.app === "gmail" || item.app === "outlook"))).filter((item) =>
     matches(item.title) || matches(item.from?.name) || matches(item.snippet) || item.thread?.some((message) => matches(message.text))
   ) : []
-  const openCode = () => setView("code")
+  const openCode = useCallback(() => setView("code"), [])
   const unavailable = <Unavailable name={titles[view]} back={() => setView("home")} />
   const contacts = nav.find((item) => String(item.view) === "contacts")
 

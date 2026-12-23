@@ -1,7 +1,8 @@
 import { ArrowUp, Check, CircleAlert, Clock, X } from "lucide-react"
-import { useLayoutEffect, useReducer, useRef, type ReactNode } from "react"
+import { useReducer, useRef, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
+import { useGrow } from "@/hooks/use-grow"
 import { homeCache } from "@/lib/home-cache"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
@@ -108,12 +109,7 @@ export function TellSeveral({ several }: { several: Several }) {
   const work = useWork()
   const area = useRef<HTMLTextAreaElement>(null)
   const { able, picked, sent, sending, text } = several
-  useLayoutEffect(() => {
-    const el = area.current
-    if (!el) return
-    el.style.height = "auto"
-    el.style.height = Math.min(el.scrollHeight, 180) + "px"
-  }, [text])
+  useGrow(area, text, 180)
   const count = `${able.length} ${able.length === 1 ? "task" : "tasks"}`
   const place = work.projects.find((p) => p.id === several.project)?.name
   return (
@@ -141,7 +137,7 @@ export function TellSeveral({ several }: { several: Several }) {
             e.preventDefault()
             if (!e.repeat) void several.send()
           }}
-          className="block min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint"
+          className="field-sizing-content block max-h-[180px] min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint"
         />
         <Button size="sm" className="mb-0.5 rounded-full" disabled={!text.trim() || !able.length || sending || work.offline || !work.tells} onClick={() => void several.send()}><ArrowUp />{sending ? "Sending…" : sent ? "Send again" : able.length ? `Send to ${count}` : "Send"}</Button>
       </div>

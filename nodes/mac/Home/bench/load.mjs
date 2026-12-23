@@ -8,6 +8,10 @@
 //   npm run bench:load -- --compare before.json         prints Before | After from an earlier --json run
 //   npm run bench:load -- --soak 30 --browser chromium  30 minutes idle, heap and memory every minute
 //   npm run bench:load -- --dist ../before-dist --no-build  measures another build of Home, for before/after
+//   npm run bench:load -- --only use-  how it feels in use, in today's layout (use-now-) and the new app (use-next-):
+//     frames dropped, key or click to the frame that shows it, longest task, and what the page spent its time on.
+//     Chromium's processor is slowed (--throttle, 2 by default). --renders counts components drawn again instead of
+//     time; build with --minify false to read their names. --trace <folder> keeps a Chrome trace of each
 //   --no-dither turns Home's dither off, to see what everything else costs
 //   npm run bench:load -- --guard                       CI: fails if anything wakes the page while hidden
 //
@@ -31,6 +35,7 @@ const guard = flag("guard")
 const runs = Number(opt("runs", guard ? 1 : 3))
 const browsers = (opt("browser", guard ? "chromium" : "chromium,webkit")).split(",")
 const only = opt("only", "")
+const throttle = Number(opt("throttle", 2))
 const soak = Number(opt("soak", 0))
 const settleMs = Number(opt("settle", 6000))
 const windowMs = Number(opt("window", guard ? 8000 : 15000))
@@ -40,11 +45,12 @@ const { build } = await import("vite")
 if (!flag("no-build")) await build({ root, configFile: join(root, "vite.config.ts"), logLevel: "warn" })
 const brainDir = await mkdtemp(join(tmpdir(), "remy-load-brain-"))
 await build({
-  root, configFile: join(root, "vite.config.ts"), logLevel: "warn",
+  root, configFile: join(root, "vite.config.ts"), logLevel: "warn", define: { "process.env.NODE_ENV": '"production"' },
   build: { outDir: brainDir, emptyOutDir: true, copyPublicDir: false, lib: { entry: join(root, "bench/brain.ts"), formats: ["iife"], name: "RemyBenchBrain", fileName: () => "brain.js" } },
 })
 const brainJs = await readFile(join(brainDir, "brain.js"), "utf8")
 const probeJs = await readFile(join(root, "bench/probe.js"), "utf8")
+const feelJs = await readFile(join(root, "bench/feel.js"), "utf8") + ";\n" + (flag("renders") ? await readFile(join(root, "bench/renders.js"), "utf8") + ";\n" : "")
 await rm(brainDir, { recursive: true, force: true })
 
 const dist = resolve(opt("dist", join(root, "dist")))
@@ -154,27 +160,95 @@ scenarios["notes-graph-hidden"] = async (page, measure) => {
   return { idle: await measure("idle") }
 }
 
+// ---- in use: the same things done in today's layout and in the new app ----
+const words = "Can you find the invoice from the kitchen people and tell me what is still open? "
+const answer = ("Here is what I found. **Three things** are still open:\n\n- The invoice from March\n- The change to the island, with `2.1 m` instead of 1.9\n- The date for the counter\n\nI can write to them if you like. ").repeat(8)
+/** Every 100 ms, as the brain sends an answer while it is written. */
+const stream = (page, ms, each) => page.evaluate(([ms, each, answer]) => new Promise((done) => {
+  const send = new Function("bench", "text", "n", each)
+  const count = Math.round(ms / 100)
+  let n = 0
+  __load.quietly(() => { const timer = setInterval(() => { n++; send(window.__bench, answer.slice(0, Math.ceil(answer.length * n / count)), n); if (n >= count) { clearInterval(timer); done() } }, 100) })
+}), [ms, each, answer])
+const wheelDown = async (page, selector, ms) => {
+  const box = await page.locator(selector).first().boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + Math.min(box.height / 2, 300))
+  for (const end = Date.now() + ms; Date.now() < end;) { await page.mouse.wheel(0, 120); await page.waitForTimeout(16) }
+}
+const switching = (labels) => async (page, measure) => {
+  const round = async () => { for (const label of labels) { await nav(page, label); await page.waitForTimeout(700) } }
+  // Each area's first opening is a load; the second round is what going back and forth costs.
+  const first = await measure("first", round, 0)
+  return { first, again: await measure("again", round, 0) }
+}
+const typing = (page, box) => async () => { await box.click(); await box.pressSequentially(words, { delay: 60, timeout: 60_000 }); await page.waitForTimeout(100) }
+const mailScroll = async (page, measure) => {
+  await nav(page, "Mail"); await page.locator("section[aria-label=Conversations] [role=listitem]").first().waitFor(); await page.waitForTimeout(1500)
+  return { scroll: await measure("scroll", () => wheelDown(page, "section[aria-label=Conversations] [role=list]", 5000), 0) }
+}
+const use = {
+  "use-now-switch": switching(["Chat", "Mail", "Calendar", "Tasks", "Notes & Memory", "Settings", "Home"]),
+  "use-now-mail": mailScroll,
+  "use-now-type": async (page, measure) => { await nav(page, "Chat"); await page.waitForTimeout(1000); return { type: await measure("type", typing(page, page.getByPlaceholder("Ask Remy").last()), 0) } },
+  "use-now-answer": async (page, measure) => {
+    await nav(page, "Chat"); await page.waitForTimeout(1000)
+    await page.evaluate(() => __bench.push({ type: "run", id: "run-bench", title: "What is still open?", state: "running", started_at: Date.now(), step: "Reading" }))
+    return { answer: await measure("answer", () => stream(page, 6000, "bench.push({ type: 'reply.partial', id: 'run-bench', text })"), 0) }
+  },
+  // The month he is looking at, while an answer comes in elsewhere.
+  "use-now-calendar": async (page, measure) => {
+    await nav(page, "Calendar"); await page.waitForTimeout(2000)
+    await page.evaluate(() => __bench.push({ type: "run", id: "run-bench", title: "What is still open?", state: "running", started_at: Date.now(), step: "Reading" }))
+    return { open: await measure("open", () => stream(page, 6000, "bench.push({ type: 'reply.partial', id: 'run-bench', text })"), 0) }
+  },
+  "use-now-talk": async (page, measure) => ({ talk: await measure("talk", () => stream(page, 5000, "bench.push({ type: 'voice', state: 'listening', partial: text.slice(0, n * 4) })"), 0) }),
+  "use-next-switch": switching(["Mail", "Create", "Bots", "Calendar", "Notes", "Settings", "Home"]),
+  "use-next-mail": mailScroll,
+  "use-next-type": async (page, measure) => { await openChat(page); return { type: await measure("type", typing(page, page.getByRole("combobox", { name: "Reply" }).or(page.getByRole("textbox", { name: "Reply" })).first()), 0) } },
+  "use-next-answer": async (page, measure) => {
+    await openChat(page); await page.evaluate(() => __bench.core.begin()); await page.waitForTimeout(500)
+    return { answer: await measure("answer", () => stream(page, 6000, "bench.core.write(text)"), 0) }
+  },
+  // 24 bots at work, ten steps a second between them.
+  "use-next-create": async (page, measure) => {
+    await nav(page, "Create"); await page.waitForTimeout(2000)
+    return { working: await measure("working", () => stream(page, 6000, "bench.core.tick()"), 0) }
+  },
+  "use-next-create-type": async (page, measure) => {
+    await nav(page, "Create"); await page.waitForTimeout(2000)
+    const box = page.locator("[data-shell=code] textarea").first()
+    return { type: await measure("type", () => Promise.all([typing(page, box)(), stream(page, 6000, "bench.core.tick()")]), 0) }
+  },
+}
+const openChat = async (page) => { await nav(page, "Home"); await page.locator("aside, nav, [aria-label=Home]").getByText(/ 160$/).first().click(); await page.waitForTimeout(1500) }
+Object.assign(scenarios, use)
+
 async function run(engine, browserType, name) {
   const executablePath = engine === "chromium" ? process.env.CHROME : undefined
   const browser = await browserType.launch({ executablePath })
   try {
     const context = await browser.newContext({ viewport: { width: 1080, height: 720 }, deviceScaleFactor: 2, reducedMotion: name === "idle-reduce-motion" ? "reduce" : "no-preference" })
     const page = await context.newPage()
+    page.setDefaultTimeout(10_000)
     const errors = []
     page.on("pageerror", (e) => errors.push(e.message))
     const cdp = engine === "chromium" ? await context.newCDPSession(page) : null
     if (cdp) await cdp.send("Performance.enable")
-    await page.addInitScript((flag("no-dither") || name === "idle-still" ? 'localStorage.setItem("remy.dither", "off");\n' : "") + (name === "idle-still" ? "window.__benchStill = true;\n" : "") + probeJs + "\nwindow.__benchProfile = " + JSON.stringify(profile) + ";\nwindow.__benchNotes = true;\nwindow.__benchBots = true;\n" + brainJs)
+    await page.addInitScript((flag("no-dither") || name === "idle-still" ? 'localStorage.setItem("remy.dither", "off");\n' : "") + (name === "idle-still" ? "window.__benchStill = true;\n" : "") + (name in use ? "window.__benchMail = true;\n" : "") + (name.startsWith("use-next") ? "window.__benchCore = true;\nlocalStorage.setItem('remy.core', 'on');\n" : "") + feelJs + probeJs + "\nwindow.__benchProfile = " + JSON.stringify(profile) + ";\nwindow.__benchNotes = true;\nwindow.__benchBots = true;\n" + brainJs)
     await page.goto(origin + "/index.html")
     await page.waitForTimeout(settleMs)
     const metrics = async () => cdp ? Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map((m) => [m.name, m.value])) : {}
-    const measure = async (label, act) => {
-      await page.evaluate(() => __load.reset())
+    if (cdp && name in use && throttle > 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: throttle })
+    const measure = async (label, act, ms = windowMs) => {
+      const inUse = name in use
+      await page.evaluate((inUse) => { __load.reset(); if (window.__renders) Object.assign(__renders, { commits: 0, components: 0, by: {} }); if (inUse) __feel.start() }, inUse)
       const m0 = await metrics(), s0 = sample(), t0 = Date.now()
       if (act) await act()
-      const rest = windowMs - (Date.now() - t0)
+      const rest = ms - (Date.now() - t0)
       if (rest > 0) await page.waitForTimeout(rest)
       const s1 = sample(), m1 = await metrics()
+      const feel = inUse ? await page.evaluate(() => __feel.stop()) : {}
+      const renders = await page.evaluate(() => window.__renders && { commits: __renders.commits, components: __renders.components, drawn: Object.entries(__renders.by).sort((a, b) => b[1] - a[1]).slice(0, 40) })
       const r = await page.evaluate(() => __load.read())
       const sec = (s1.at - s0.at) / 1000
       const d = between(s0, s1)
@@ -187,14 +261,21 @@ async function run(engine, browserType, name) {
         jsWakeups: +(fired / sec).toFixed(1),
         rafPerSec: +(r.fired.raf / sec).toFixed(1),
         timersPerSec: +((r.fired.timeout + r.fired.interval) / sec).toFixed(1),
-        heldRaf: r.heldRaf, running: r.running, infinite: r.infinite, infiniteNames: r.infiniteNames, top: r.top, nodes: r.nodes,
+        heldRaf: r.heldRaf, running: r.running, infinite: r.infinite, infiniteNames: r.infiniteNames, top: r.top, nodes: r.nodes, ...feel, ...renders,
         ...(cdp ? {
           scriptMs: Math.round(1000 * (m1.ScriptDuration - m0.ScriptDuration)), taskMs: Math.round(1000 * (m1.TaskDuration - m0.TaskDuration)),
+          styleMs: Math.round(1000 * (m1.RecalcStyleDuration - m0.RecalcStyleDuration)), layoutMs: Math.round(1000 * (m1.LayoutDuration - m0.LayoutDuration)),
           layouts: m1.LayoutCount - m0.LayoutCount, styles: m1.RecalcStyleCount - m0.RecalcStyleCount, heapMB: +(m1.JSHeapUsedSize / 2 ** 20).toFixed(1),
         } : {}),
       }
     }
-    const result = await scenarios[name](page, measure)
+    if (cdp && opt("trace")) await browser.startTracing(page, { path: join(opt("trace"), name + ".json"), categories: ["devtools.timeline", "disabled-by-default-devtools.timeline", "disabled-by-default-v8.cpu_profiler", "toplevel"] })
+    const result = await scenarios[name](page, measure).catch(async (error) => {
+      const shot = join(tmpdir(), "remy-load-" + name + ".png")
+      await page.screenshot({ path: shot }).catch(() => {})
+      throw new Error(name + " stopped; its page is in " + shot + (errors.length ? " and said " + errors[0] : ""), { cause: error })
+    })
+    if (cdp && opt("trace")) await browser.stopTracing()
     return { ...result, errors: errors.slice(0, 3) }
   } finally { await browser.close() }
 }
@@ -205,6 +286,7 @@ async function runSoak(engine, browserType, minutes) {
   try {
     const context = await browser.newContext({ viewport: { width: 1080, height: 720 }, deviceScaleFactor: 2 })
     const page = await context.newPage()
+    page.setDefaultTimeout(10_000)
     const cdp = engine === "chromium" ? await context.newCDPSession(page) : null
     if (cdp) await cdp.send("Performance.enable")
     await page.addInitScript((flag("no-dither") ? 'localStorage.setItem("remy.dither", "off");\n' : "") + probeJs + "\nwindow.__benchProfile = " + JSON.stringify(profile) + ";\nwindow.__benchNotes = true;\nwindow.__benchBots = true;\n" + brainJs)
@@ -244,7 +326,7 @@ try {
       for (let i = 0; i < runs; i++) {
         const r = await run(engine, engines[engine], name)
         ;(results[engine + " " + name] ??= []).push(r)
-        console.error(engine, name, i + 1, JSON.stringify(Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v?.cpu !== undefined ? { cpu: v.cpu, js: v.jsWakeups, raf: v.rafPerSec, inf: v.infinite } : v]))))
+        console.error(engine, name, i + 1, JSON.stringify(Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v?.cpu !== undefined ? { cpu: v.cpu, js: v.jsWakeups, raf: v.rafPerSec, inf: v.infinite, ...(v.frames !== undefined && { dropped: v.droppedPct, gap: v.worstGapMs, press: v.pressP95Ms, task: v.taskMs, script: v.scriptMs, style: v.styleMs, layout: v.layoutMs, long: v.longestTaskMs, commits: v.commits, components: v.components }) } : v]))))
       }
     }
     // The budget counts each page's own timers and frames, so its pages can wait side by side. CPU and memory can't be told apart then.
@@ -269,6 +351,13 @@ function rows(res, b) {
     }
     for (const phase of Object.keys(list[0]).filter((k) => k !== "errors")) {
       const m = (f) => median(list.map((r) => r[phase][f]))
+      if (list[0][phase].frames !== undefined) {
+        const cells = ["cpu % " + m("cpu"), "dropped frames " + m("droppedPct") + "%", "worst gap " + m("worstGapMs") + " ms", "press p95 " + m("pressP95Ms") + " ms"]
+        if (m("taskMs") !== null) cells.push("longest task " + m("longestTaskMs") + " ms", "main thread " + m("taskMs") + " ms (script " + m("scriptMs") + ", style " + m("styleMs") + ", layout " + m("layoutMs") + ")")
+        if (m("commits") !== null) cells.push("commits " + m("commits"), "components drawn " + m("components"))
+        out.push([key + " · " + phase, cells.join(" · ")])
+        continue
+      }
       const cells = ["cpu % " + m("cpu"), "PSS " + m("pssMB") + " MB", "os wakeups/s " + m("osWakeups"), "js wakeups/s " + m("jsWakeups"), "rAF/s " + m("rafPerSec"), "infinite anims " + m("infinite")]
       if (m("heapMB") !== null) cells.push("heap " + m("heapMB") + " MB", "script " + m("scriptMs") + " ms")
       out.push([key + " · " + phase, cells.join(" · ")])

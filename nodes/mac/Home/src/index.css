@@ -438,8 +438,7 @@
   background-size: 300% 100%;
   background-clip: text;
   -webkit-background-clip: text;
-  animation: ai-chat-text-shimmer 3.4s linear infinite;
-  will-change: background-position;
+  animation: ai-chat-text-shimmer 3.4s steps(82) infinite;
 }
 
 @keyframes text-shimmer {
@@ -449,10 +448,10 @@
 
 .text-shimmer {
   background-position: 100% center;
-  animation: text-shimmer 2s linear infinite;
+  animation: text-shimmer 2s steps(48) infinite;
 }
 
-/* Endless shimmers repaint every frame: they hold still while the window is hidden or in the background (use-awake.ts). */
+/* Endless shimmers repaint on every step, about 24 a second rather than every frame: they hold still while the window is hidden or in the background (use-awake.ts). */
 :root[data-asleep] .agent-progress-loading-text,
 :root[data-asleep] .text-shimmer {
   animation-play-state: paused;

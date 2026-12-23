@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react"
+import { memo, useState, useSyncExternalStore, type ReactNode } from "react"
 import type { LucideIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import type { Thread } from "@/work/model"
@@ -45,14 +45,14 @@ export function ordered(threads: Thread[]) {
 }
 
 /** One conversation in a sidebar: a name for a chat; its live line, branch and pull request too for coding. */
-export function ThreadItem({ thread, place, route, child }: { thread: Thread; place: Place; route: Route; child?: boolean }) {
+export const ThreadItem = memo(function ThreadItem({ thread, place, route, child }: { thread: Thread; place: Place; route: Route; child?: boolean }) {
   const work = useWork()
   const current = place.page === "chat" && place.id === thread.id
   const active = live(thread.state)
   const loud = active || thread.state === "failed"
   const rich = Boolean(thread.project)
   return (
-    <button onClick={() => route.go(threadPlace(thread))} aria-current={current ? "page" : undefined} title={thread.title} className={cn("relative flex w-full items-start gap-2 rounded-lg py-[5px] pr-2 pl-2.5 text-left outline-none transition-colors duration-100 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60", child && "pl-7")}>
+    <button onClick={() => route.go(threadPlace(thread))} aria-current={current ? "page" : undefined} title={thread.title} className={cn("relative flex w-full items-start gap-2 rounded-lg [contain-intrinsic-size:auto_30px] [content-visibility:auto] py-[5px] pr-2 pl-2.5 text-left outline-none transition-colors duration-100 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60", child && "pl-7")}>
       {current && <span className="nav-pill absolute inset-0 rounded-lg bg-sidebar-accent" />}
       <Face agent={agentOf(work, thread.agent)} size={child ? 15 : 18} className="relative mt-px" />
       <span className="relative min-w-0 flex-1">
@@ -70,11 +70,13 @@ export function ThreadItem({ thread, place, route, child }: { thread: Thread; pl
       </span>
     </button>
   )
-}
+})
 /** The rest of the conversations, which stay with Remy until he looks for them. */
 export function Older() {
   const [loading, setLoading] = useState(false)
-  const older = useStore().source.older?.()
+  const { source, subscribe } = useStore()
+  const more = () => Boolean(source.older?.())
+  const older = useSyncExternalStore(subscribe, more, more) && source.older?.()
   if (!older) return null
   return <button disabled={loading} onClick={() => { setLoading(true); void older().catch(() => undefined).finally(() => setLoading(false)) }} className="h-[30px] w-full rounded-lg px-2.5 text-left text-small text-sidebar-foreground/55 outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{loading ? "Loading…" : "Show older"}</button>
 }

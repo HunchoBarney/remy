@@ -9,7 +9,8 @@
 .agent-map [data-state=needs_you], .agent-map [data-state=failed] { --signal: light-dark(#b54a20, #ffab82); }
 .agent-map [data-state=done] { --signal: light-dark(#147357, #6cd7af); }
 .agent-state { color: var(--signal); background: color-mix(in srgb, currentColor 10%, transparent); }
-.agent-node { min-width: 0; border-color: color-mix(in srgb, var(--signal) 28%, var(--border)); }
+/* One scrolled out of view isn't laid out or drawn, and its marks stand still. */
+.agent-node { content-visibility: auto; contain-intrinsic-size: auto 150px; min-width: 0; border-color: color-mix(in srgb, var(--signal) 28%, var(--border)); }
 .agent-children { margin-left: 12px; }
 .agent-children > li { position: relative; padding: 12px 0 0 18px; }
 .agent-children > li::before, .agent-children > li:not(:last-child)::after {

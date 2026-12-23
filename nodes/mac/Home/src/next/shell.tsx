@@ -16,6 +16,7 @@ import { useMediaQuery } from "@/hooks/use-media-query"
 import { useDither } from "@/lib/dither"
 import { MAIL_EVENT } from "@/lib/mail"
 import { cn } from "@/lib/utils"
+import { useMinute } from "@/hooks/use-minute"
 import { useClient, useRemyState } from "@/state"
 import type { View } from "@/shell"
 import { Inbox as TodayInbox } from "@/views/inbox"
@@ -109,6 +110,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const [peek, setPeek] = useState(false)
   const reduce = Boolean(useReducedMotionConfig())
   const dither = useDither()
+  const minute = useMinute()
   const mail = slot?.useOn() ? slot : undefined
   const openMail = slot?.useOpen()
   const waiting = slot?.useWaiting() ?? 0
@@ -151,7 +153,8 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
     if (link?.error) toast(link.error === "unknown" ? "Remy couldn’t find that app" : link.error === "ambiguous" ? "More than one app matches " + (link.name ?? "that") : link.error === "unavailable" ? "Connecting apps isn’t available right now" : (link.name ?? "That app") + " isn’t available yet")
   }, [link])
 
-  const sides: Partial<Record<Area, ReactNode>> = { home: <HomeSide route={route} />, code: <CodeSide route={route} />, bots: <BotsSide route={route} />, ...(mail && { mail: <mail.Side /> }) }
+  // What follows for the areas is made again only for a new minute, as every "5m ago" is as old as the last redraw. They follow the work themselves, so one he left doesn't redraw behind the one he is in.
+  const sides = useMemo<Partial<Record<Area, ReactNode>>>(() => ({ home: <HomeSide route={route} />, code: <CodeSide route={route} />, bots: <BotsSide route={route} />, ...(mail && { mail: <mail.Side /> }) }), [route, mail, minute])
   const hasSide = Boolean(sides[place.area])
   const sideOpen = hasSide && (narrow ? peek : wide)
   const toggleSide = useCallback(() => { if (narrow) setPeek((p) => !p); else sideChoice.set(!sideChoice.read()) }, [narrow])
@@ -194,20 +197,24 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   }, [client])
 
   const go = (view: View) => route.go(placeFor(view, Boolean(mail)))
-  const inbox = <div className="h-full overflow-y-auto"><TodayInbox onChat={() => go("chat")} /></div>
-  const view = (area: Area) => {
-    switch (area) {
-      case "home": return <HomeArea route={route} preview={dayPreview} inbox={mail && inbox} container={root} />
-      case "code": return <Code route={route} container={root} native={native} />
-      case "bots": return <Bots route={route} container={root} />
-      case "mail": return mail ? <mail.Main active={() => route.read().area === "mail"} folders={sideOpen && !narrow} /> : inbox
-      case "calendar": return <CalendarArea route={route} container={root} />
-      case "contacts": return <People route={route} />
-      case "notes": return <NotesArea route={route} />
-      case "devices": return <Devices route={route} />
-      case "settings": return <div className="h-full overflow-y-auto"><Settings route={route} /></div>
+  const folders = sideOpen && !narrow
+  const views = useMemo(() => {
+    const inbox = <div className="h-full overflow-y-auto"><TodayInbox onChat={() => route.go(placeFor("chat", Boolean(mail)))} /></div>
+    const view = (area: Area) => {
+      switch (area) {
+        case "home": return <HomeArea route={route} preview={dayPreview} inbox={mail && inbox} container={root} />
+        case "code": return <Code route={route} container={root} native={native} />
+        case "bots": return <Bots route={route} container={root} />
+        case "mail": return mail ? <mail.Main active={() => route.read().area === "mail"} folders={folders} /> : inbox
+        case "calendar": return <CalendarArea route={route} container={root} />
+        case "contacts": return <People route={route} />
+        case "notes": return <NotesArea route={route} />
+        case "devices": return <Devices route={route} />
+        case "settings": return <div className="h-full overflow-y-auto"><Settings route={route} /></div>
+      }
     }
-  }
+    return new Map(visited.map((area) => [area, view(area)]))
+  }, [visited, route, mail, dayPreview, root, native, folders, minute])
   const spring = reduce ? { duration: 0 } : { type: "spring" as const, duration: 0.32, bounce: 0 }
   return (
     <div ref={setRoot} data-shell="next" data-area={place.area} className="relative isolate flex h-full min-h-0 flex-col bg-background text-foreground">
@@ -234,7 +241,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
           {visited.map((a) => (
             <Activity key={a} mode={a === place.area ? "visible" : "hidden"}>
               <div className="@container/view absolute inset-0 flex flex-col overflow-hidden [&>*]:min-h-0 [&>*]:flex-1" data-shell={a}>
-                <ViewBoundary><Suspense>{view(a)}</Suspense></ViewBoundary>
+                <ViewBoundary><Suspense>{views.get(a)}</Suspense></ViewBoundary>
               </div>
             </Activity>
           ))}

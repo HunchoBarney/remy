@@ -53,6 +53,23 @@ it("draws at 8 fps, rests 30 s after the last input, and moves again at the next
   expect(canvas().dataset.moving).toBe("true")
 })
 
+it("holds the band still while he types or scrolls, and moves it again once he stops", async () => {
+  const el = mount()
+  await advance(1000)
+  const moving = () => el.querySelector("canvas")!.dataset.moving
+  const press = (type: string) => act(() => { window.dispatchEvent(new Event(type)) })
+  for (const type of ["keydown", "wheel"]) {
+    press(type)
+    expect(moving()).toBe("true")
+    for (let i = 0; i < 10; i++) { await advance(100); press(type); expect(moving()).toBe("false") }
+    await advance(600)
+    expect(moving()).toBe("false")
+    await advance(200)
+    expect(moving()).toBe("true")
+    await advance(1000)
+  }
+})
+
 it("keeps the band still under Reduce Motion", async () => {
   env.reduce = true
   const el = mount()

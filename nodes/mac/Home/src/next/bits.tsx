@@ -9,6 +9,8 @@ import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
 import { cantCode, type Agent, type IssueState, type RunState, type Work } from "@/work/model"
 
+export { useMinute } from "@/hooks/use-minute"
+
 const faces = import.meta.glob<string>("../assets/bots/*.svg", { eager: true, import: "default", query: "?url" })
 
 /** An agent's face, with a mark on it for what it is doing. */
@@ -87,19 +89,6 @@ function lasted(from: number, now: number) {
   const s = Math.max(0, Math.round((now - from) / 1000))
   return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m" : s < 86_400 ? Math.floor(s / 3600) + "h" : Math.floor(s / 86_400) + "d"
 }
-/** The time, renewed every half minute while the window is on screen. */
-export function useMinute() {
-  const shown = useShown()
-  const [now, setNow] = useState(clock)
-  useEffect(() => {
-    if (!shown) return
-    setNow(clock())
-    const timer = setInterval(() => setNow(clock()), 30_000)
-    return () => clearInterval(timer)
-  }, [shown])
-  return now
-}
-
 /** How long work has gone on, by the second for the first minute. */
 export function Since({ from }: { from: number }) {
   const shown = useShown()

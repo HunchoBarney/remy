@@ -1,5 +1,5 @@
 import { Check, CircleAlert, FileDiff, MessageSquarePlus, Square } from "lucide-react"
-import { useState } from "react"
+import { memo, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { live, type Spent, type Thread } from "@/work/model"
@@ -41,9 +41,12 @@ export function Usage({ threads, of, name }: { threads: Thread[]; of?: "shown"; 
 }
 
 /** `picking` while he picks the tasks one message goes to, when nothing else on the map acts on them. */
-type Controls = { route: Route; inspect: Inspect; message: (thread: Thread) => void; picking?: Several }
+export type Controls = { route: Route; inspect: Inspect; message: (thread: Thread) => void; picking?: Several }
 
-function Node({ thread: t, team, group, controls }: { thread: Thread; team: Thread[]; group: boolean; controls: Controls }) {
+interface Shown { thread: Thread; team: Thread[]; group: boolean; controls: Controls }
+const sameNode = (a: Shown, b: Shown) => a.thread === b.thread && a.group === b.group && a.controls === b.controls && a.team.length === b.team.length && a.team.every((t, i) => t === b.team[i])
+
+const Node = memo(function Node({ thread: t, team, group, controls }: Shown) {
   const work = useWork()
   const stop = useStopThread()
   const [confirm, setConfirm] = useState(false)
@@ -91,7 +94,7 @@ function Node({ thread: t, team, group, controls }: { thread: Thread; team: Thre
       </div>}
     </article>
   )
-}
+}, sameNode)
 
 /** Who works for whom. `team`: all the work a task started, and what that started. */
 export function family(threads: Thread[]) {

@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useRef, useState } from "react"
+import { Fragment, memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { ArrowDown, ChevronRight, FileDiff, Folder, GitBranch, Phone, SquareTerminal } from "lucide-react"
 import { LiveCalls } from "@/components/live-calls"
 import { Button } from "@/components/ui/button"
@@ -53,7 +53,7 @@ function Team({ threads, route }: { threads: Thread[]; route: Route }) {
   )
 }
 
-export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead: boolean }) {
+export const Line = memo(function Line({ entry, route, lead }: { entry: Entry; route: Route; lead: boolean }) {
   const work = useWork()
   if (entry.kind === "you") return <p className="ml-auto w-fit max-w-[82%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere">{entry.text}</p>
   if (entry.kind === "other") return <div className="flex gap-2.5"><span className="w-[22px] shrink-0"><Phone className="mt-1 ml-1 size-3.5 text-muted-foreground" /></span><p className="min-w-0 flex-1 border-l-2 pl-2.5 text-[13.5px] leading-[20px] whitespace-pre-wrap text-pretty wrap-anywhere"><span className="block text-small font-medium text-muted-foreground">{entry.name}</span>{entry.text}</p></div>
@@ -90,7 +90,7 @@ export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead:
       </div>
     </div>
   )
-}
+})
 
 /** What it is doing now, in its place in the conversation. */
 export function Working({ thread, lead, helpers }: { thread: Thread; lead: boolean; helpers?: number }) {
@@ -111,7 +111,9 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const work = useWork()
   const stop = useStopThread()
   const entries = useEntries(id)
-  const { source } = useStore()
+  const { source, subscribe } = useStore()
+  const before = () => Boolean(source.earlier?.(id))
+  const more = useSyncExternalStore(subscribe, before, before)
   const thread = work.threads.find((t) => t.id === id)
   const { on, phone } = usePhone()
   const [pane, setPane] = useState<Pane>()
@@ -133,7 +135,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const toggle = (next: Pane, from?: HTMLElement) => { opener.current = from ?? document.activeElement as HTMLElement; setPane(pane === next ? undefined : next) }
   const chip = "flex h-6 min-w-0 items-center gap-1 rounded-full px-2 text-small text-muted-foreground"
   const last = entries?.at(-1)
-  const earlier = source.earlier?.(id)
+  const earlier = more ? source.earlier?.(id) : undefined
   /** Keeps what he is reading where it is while older lines arrive above it. */
   const back = async () => {
     const el = log.current!

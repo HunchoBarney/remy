@@ -1,7 +1,9 @@
 import { MockBrain } from "@/bridge/mock"
 import { withBotFixtures } from "@/bridge/mock-bots"
+import { withMailDesk } from "@/bridge/mock-mail-desk"
 import { previewNotes } from "@/bridge/preview-notes"
 import type { Bridge, Inbound, Outbound } from "@/bridge/types"
+import { benchCore } from "./core"
 
 /**
  * The benchmark's stand-in for the Mac and its brain: the preview's MockBrain, reached the way the Mac app reaches
@@ -13,7 +15,7 @@ type Log = { t: number; dir: "out" | "in"; type: string; id?: string }
 
 declare global {
   interface Window {
-    __bench: { profile: Profile; log: Log[]; push(message: Inbound): void; brain: MockBrain }
+    __bench: { profile: Profile; log: Log[]; push(message: Inbound): void; brain: MockBrain; core?: ReturnType<typeof benchCore> }
   }
 }
 
@@ -35,16 +37,20 @@ proto.emit = function (this: MockBrain, message: Inbound, delay?: number) {
   quietly(() => emit.call(this, message, read ? profile.reads[read] ?? profile.mac : delay === undefined || delay < 300 ? profile.mac : delay))
 }
 
-const deliver = (message: Inbound) => {
+const bench = window as unknown as { __benchNotes?: boolean; __benchBots?: boolean; __benchStill?: boolean; __benchMail?: boolean; __benchCore?: boolean }
+const deliver = (heard: Inbound) => {
+  const message = bench.__benchCore && heard.type === "features" ? { ...heard, types: [...heard.types, "core.v1"] } : heard
   log.push({ t: performance.now(), dir: "in", type: message.type, id: "id" in message ? (message.id as string) : undefined })
   loudly(() => window.remy?.receive(message))
 }
 // bench/load.mjs also opens Notes, which the Mac serves over its own handler, and Bots, which the preview's bot
 // fixtures answer; the open benchmark leaves both out.
-const bench = window as unknown as { __benchNotes?: boolean; __benchBots?: boolean; __benchStill?: boolean }
+// The in-use scenarios also open Mail, over a long Gmail, and the new app, over a stand-in for the brain's shared core.
 // The still scenario: a Home with no running work and nothing waiting on a countdown.
 if (bench.__benchStill) brain.data = { ...brain.data, runs: [], confirms: [] }
-const bridge: Bridge = bench.__benchBots ? withBotFixtures(brain, false) : brain
+const bots: Bridge = bench.__benchBots ? withBotFixtures(brain, false) : brain
+const bridge: Bridge = bench.__benchMail ? withMailDesk(bots, "long") : bots
+const core = bench.__benchCore ? benchCore((message) => setTimeout(() => deliver(message), profile.mac)) : undefined
 bridge.subscribe(deliver)
 
 const notes = bench.__benchNotes ? previewNotes() : undefined
@@ -59,6 +65,7 @@ window.webkit = {
         const m = message as Outbound & { id?: string }
         log.push({ t: performance.now(), dir: "out", type: m.type, id: m.id })
         if (m.type === ("view.rendered" as string)) return
+        if (core && String(m.type).startsWith("core.")) return quietly(() => core.receive(message as Parameters<typeof core.receive>[0]))
         if (m.id && m.type in profile.reads) asked.set(m.id, m.type)
         void quietly(() => bridge.send(m))
       },
@@ -66,4 +73,4 @@ window.webkit = {
   },
 }
 
-window.__bench = { profile, log, push: deliver, brain }
+window.__bench = { profile, log, push: deliver, brain, core }

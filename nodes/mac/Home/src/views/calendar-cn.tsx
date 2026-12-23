@@ -132,21 +132,23 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
     return () => client.closeCalendarGrid()
   }, [client, range, settings?.epoch])
   const byId = useMemo(() => new Map(events.map((e) => [calendarEventKey(e), e])), [events])
-  const infos: CalendarInfo[] = calendars.map((c) => ({ id: c.id, name: c.name, color: colorName(c.color), email: c.account }))
-  const shown = new Set(calendars.filter((c) => c.shown).map((c) => c.id))
-  const mapped: DetailedCalendarEvent[] = events.filter((e) => shown.has(e.calendar)).map((e) => ({
-    id: calendarEventKey(e),
-    title: e.title,
-    start: new Date(e.start),
-    end: new Date(e.end),
-    isAllDay: e.all_day,
-    calendarId: e.calendar,
-    location: e.place,
-    conference: e.link ? { provider: conferenceProvider(e.link), url: href(e.link) } : undefined,
-    description: e.notes,
-    leaveBy: e.leave_by ? new Date(e.leave_by) : undefined,
-    travel: e.travel,
-  }))
+  const infos: CalendarInfo[] = useMemo(() => calendars.map((c) => ({ id: c.id, name: c.name, color: colorName(c.color), email: c.account })), [calendars])
+  const mapped: DetailedCalendarEvent[] = useMemo(() => {
+    const shown = new Set(calendars.filter((c) => c.shown).map((c) => c.id))
+    return events.filter((e) => shown.has(e.calendar)).map((e) => ({
+      id: calendarEventKey(e),
+      title: e.title,
+      start: new Date(e.start),
+      end: new Date(e.end),
+      isAllDay: e.all_day,
+      calendarId: e.calendar,
+      location: e.place,
+      conference: e.link ? { provider: conferenceProvider(e.link), url: href(e.link) } : undefined,
+      description: e.notes,
+      leaveBy: e.leave_by ? new Date(e.leave_by) : undefined,
+      travel: e.travel,
+    }))
+  }, [events, calendars])
   const requestDelete = (id: string) => {
     const event = byId.get(id)
     if (event) client.send({ type: "calendar.delete", event: eventDeletion(event) }, "calendar-edit")

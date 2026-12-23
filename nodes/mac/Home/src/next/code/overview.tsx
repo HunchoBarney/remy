@@ -1,5 +1,5 @@
 import { ArrowRight, Folder, FolderPlus, Layers, MessagesSquare, Plus, X } from "lucide-react"
-import { useEffect, useRef, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { ago } from "@/lib/format"
 import { cn } from "@/lib/utils"
@@ -13,7 +13,7 @@ import { RequestCard } from "../request"
 import { addDevice, threadPlace, useAreaPlace, type Route } from "../route"
 import { Repositories } from "./repos"
 import { useMessageTarget, useProject } from "./side"
-import { Agents, family, Results, Usage, type Inspect } from "./agents"
+import { Agents, family, Results, Usage, type Controls, type Inspect } from "./agents"
 import { useHere } from "./here"
 import { canTellSeveral, TellSeveral, ToldSeveral, useSeveral } from "./several"
 
@@ -126,7 +126,9 @@ export function CodeOverview({ route, native }: { route: Route; native: boolean 
   const told = work.told?.find((t) => t.id === several.told)
   const looking = place.page === "changes" || place.page === "pull" ? work.threads.find((t) => t.id === place.id) : undefined
   const here = useHere(looking)
-  const inspect: Inspect = (t, page) => { setPane(undefined); route.go({ area: "code", page, id: t.id }) }
+  const inspect: Inspect = useCallback((t, page) => { setPane(undefined); route.go({ area: "code", page, id: t.id }) }, [route])
+  const picking = several.on ? several : undefined
+  const controls: Controls = useMemo(() => ({ inspect, route, message: (t) => route.go({ area: "code", page: "message", id: t.id }), picking }), [inspect, route, picking])
   const decisions = useRef<HTMLDivElement>(null)
   const start = useRef<HTMLDivElement>(null)
   const started = (thread: Pick<Thread, "id" | "project">) => {
@@ -159,7 +161,7 @@ export function CodeOverview({ route, native }: { route: Route; native: boolean 
               {!several.on && canTellSeveral(work, threads) && <Button size="xs" variant="pill" onClick={() => { several.start(); route.go({ area: "code" }) }}><MessagesSquare />Message several</Button>}
               <Usage threads={threads} of="shown" />
             </div>}>
-              {active && <Agents threads={threads} all={!project && work.projects.length > 1} controls={{ inspect, route, message: (t) => route.go({ area: "code", page: "message", id: t.id }), picking: several.on ? several : undefined }} />}
+              {active && <Agents threads={threads} all={!project && work.projects.length > 1} controls={controls} />}
               {told && <div className="mt-3"><ToldSeveral told={told} route={route} close={several.close} /></div>}
               <div className={active ? "mt-3" : "agent-map rounded-[22px] border px-5 py-8"}>
                 {!active && !recipient && !several.on && <div className="mb-7 flex flex-wrap items-center justify-center gap-5">

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react"
+import { Fragment, memo, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type Ref } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { ArrowDown, Ellipsis, Keyboard, Mic, Square } from "lucide-react"
 import { toast } from "sonner"
@@ -23,6 +23,7 @@ import { Prose } from "@/components/prose"
 import { StuckRunActions } from "@/components/cards"
 import { actionWords } from "@/lib/tool-words"
 import type { Run, Turn } from "@/bridge/types"
+import { codeClient } from "@/bridge/code"
 import { UseInCode } from "./code-chat"
 import { clock, dayLabel } from "@/lib/format"
 import { spring, useClient, useRemyState } from "@/state"
@@ -69,6 +70,36 @@ function Actions({ actions = [] }: { actions?: Turn["actions"] }) {
     </div>
   )
 }
+
+/** One message. It stays as it is while the answer after it is being written. */
+const Message = memo(function Message({ turn, turns, at, found, enters, connect, openCode }: { turn: Turn; turns: Turn[]; at?: Ref<HTMLLIElement>; found: boolean; enters: boolean; connect: boolean; openCode?: () => void }) {
+  return (
+    <motion.li ref={at} data-chat-match={found || undefined} initial={enters ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }} transition={spring}>
+      {turn.who === "you" ? (
+        <div className="flex flex-col items-end">
+          <p className="max-w-[78%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere">{turn.text}</p>
+          <p className="mt-1 flex items-center gap-1 pr-1 text-[11px] text-faint">
+            {turn.via === "voice" ? <Mic className="size-3" /> : <Keyboard className="size-3" />}
+            {turn.via === "voice" ? "Said" : "Typed"} · <span className="tabular">{clock(turn.at)}</span>
+            {openCode && <UseInCode text={turn.text} openCode={openCode} />}
+          </p>
+        </div>
+      ) : (
+        <div className="flex gap-2.5">
+          <RemyMark size={22} blink={false} className="mt-px shrink-0" />
+          <div className="min-w-0 flex-1">
+            <Prose text={turn.markdown ?? turn.text} />
+            <SourceChips sources={turn.sources} className="mt-2" />
+            {openCode && <UseInCode text={turn.text} openCode={openCode} />}
+            <Actions actions={turn.actions} />
+            <AskAgain turn={turn} turns={turns} />
+            {connect && <ConnectHere turn={turn} asked={turns.filter((one) => one.who === "you" && one.conversation === turn.conversation).at(-1)?.text} />}
+          </div>
+        </div>
+      )}
+    </motion.li>
+  )
+})
 
 export function Chat({ openCode, target }: { openCode?: () => void; target?: { id: string } } = {}) {
   const client = useClient()
@@ -180,30 +211,7 @@ export function Chat({ openCode, target }: { openCode?: () => void; target?: { i
                           </DropdownMenu>}
                         </li>
                       )}
-                      <motion.li ref={i === 0 ? firstMessage : undefined} data-chat-match={target?.id === turn.id || undefined} initial={loaded.history ? { opacity: 0, y: 8 } : false} animate={{ opacity: 1, y: 0 }} transition={spring}>
-                        {turn.who === "you" ? (
-                          <div className="flex flex-col items-end">
-                            <p className="max-w-[78%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere">{turn.text}</p>
-                            <p className="mt-1 flex items-center gap-1 pr-1 text-[11px] text-faint">
-                              {turn.via === "voice" ? <Mic className="size-3" /> : <Keyboard className="size-3" />}
-                              {turn.via === "voice" ? "Said" : "Typed"} · <span className="tabular">{clock(turn.at)}</span>
-                              {openCode && <UseInCode text={turn.text} openCode={openCode} />}
-                            </p>
-                          </div>
-                        ) : (
-                          <div className="flex gap-2.5">
-                            <RemyMark size={22} blink={false} className="mt-px shrink-0" />
-                            <div className="min-w-0 flex-1">
-                              <Prose text={turn.markdown ?? turn.text} />
-                              <SourceChips sources={turn.sources} className="mt-2" />
-                              {openCode && <UseInCode text={turn.text} openCode={openCode} />}
-                              <Actions actions={turn.actions} />
-                              <AskAgain turn={turn} turns={turns} />
-                              {i === turns.length - 1 && !working.length && <ConnectHere turn={turn} asked={turns.filter((one) => one.who === "you" && one.conversation === turn.conversation).at(-1)?.text} />}
-                            </div>
-                          </div>
-                        )}
-                      </motion.li>
+                      <Message turn={turn} turns={turns} at={i === 0 ? firstMessage : undefined} found={target?.id === turn.id} enters={loaded.history} connect={i === turns.length - 1 && !working.length} openCode={codeClient.connected() ? openCode : undefined} />
                     </Fragment>
                   )
                 })}
