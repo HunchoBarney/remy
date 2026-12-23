@@ -32,6 +32,7 @@ import {
   replaceTimeZone,
 } from "@/lib/time-zones";
 import { getTimeZoneCity } from "@/lib/timezone-label";
+import { TIME_AXIS_WIDTH } from "./week-view-time-axis";
 import type { TimeZoneAxisLabelProps } from "./week-view-types";
 
 /** The menu surface the labels' menus share with the details' menus */
@@ -287,11 +288,12 @@ export function TimeZoneAxisLabel({
   return (
     <div
       className={cn(
-        "relative flex w-16 flex-shrink-0 items-center justify-end pr-1",
+        "relative flex flex-shrink-0 items-center justify-end pr-1",
         isTravel
           ? "bg-primary text-primary-foreground"
           : "text-muted-foreground",
       )}
+      style={{ width: TIME_AXIS_WIDTH }}
       onClick={stopClick}
     >
       {/* Empty on the server and during hydration, where zones are unknown */}

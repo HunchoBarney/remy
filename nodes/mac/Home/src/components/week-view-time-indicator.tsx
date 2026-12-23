@@ -6,10 +6,8 @@ import { cn } from "@/lib/utils";
 import { useNow } from "@/hooks/use-now";
 import { formatNowLineTime } from "@/lib/event-utils";
 import { useCalendarConfig } from "./calendar-provider";
+import { TIME_AXIS_WIDTH } from "./week-view-time-axis";
 import type { WeekViewTimeIndicatorProps } from "./week-view-types";
-
-/** Width of the badge column in pixels (4rem), the viewer's column of the time axis */
-const BADGE_COLUMN_WIDTH = 64;
 
 /**
  * Current time indicator showing time badge and horizontal lines
@@ -27,7 +25,7 @@ export function WeekViewTimeIndicator({
   scrollDays,
   scrollStyle,
   behindSelection,
-  timeAxisWidth = BADGE_COLUMN_WIDTH,
+  timeAxisWidth = TIME_AXIS_WIDTH,
   className,
 }: WeekViewTimeIndicatorProps) {
   const { dayStartHour, dayEndHour, hourCycle, locale, timeZone } =
@@ -102,14 +100,17 @@ export function WeekViewTimeIndicator({
     >
       <div className="flex -translate-y-1/2 items-center">
         {/* Room for a second time zone's column, which has no badge */}
-        {timeAxisWidth > BADGE_COLUMN_WIDTH && (
+        {timeAxisWidth > TIME_AXIS_WIDTH && (
           <div
             className="flex-shrink-0"
-            style={{ width: timeAxisWidth - BADGE_COLUMN_WIDTH }}
+            style={{ width: timeAxisWidth - TIME_AXIS_WIDTH }}
           />
         )}
         {/* Time badge - positioned in the viewer's column of the time axis */}
-        <div className="flex w-16 flex-shrink-0 items-center justify-end pr-1">
+        <div
+          className="flex flex-shrink-0 items-center justify-end pr-1"
+          style={{ width: TIME_AXIS_WIDTH }}
+        >
           <span className="bg-primary text-primary-foreground rounded-xs px-1 py-0.5 text-xxs font-medium">
             {formattedTime}
           </span>
