@@ -5,13 +5,14 @@ import type { About, Contact, ContactDraft, CoreCommand, CoreInbound, CoreOutbou
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
 import * as from from "./from-core"
-import { cantCode, emptyWork, withRepo, type About as Open, type Answer, type Command, type Entry, type Invite, type IssuePatch, type SavedContact, type Work, type Workspace } from "./model"
+import { cantCode, draftOf, emptyWork, samePieces, withRepo, type About as Open, type Answer, type Command, type Entry, type Invite, type IssuePatch, type PlanDraftPiece, type SavedContact, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 export const CORE = "core.v1"
 const RUNNERS = "runners"
 const TELL = "run.tell"
 const CONTACTS = "core.contacts"
+const PLAN = "plan.start"
 type Reply = Extract<CoreOutbound, { type: "core" }>
 type Failure = Extract<CoreOutbound, { type: "error" }>
 /** Adding and removing computers is asked beside the core, on the same connection (docs/core-protocol.md). */
@@ -151,6 +152,8 @@ export class CoreSource implements WorkSource {
       tells: state.features.includes(TELL),
       contacts: state.features.includes(CONTACTS) && this.people ? this.contacts() : undefined,
       told: copy.all("instruction").sort((a, b) => b.created_at - a.created_at).map(from.told),
+      plans: state.features.includes(PLAN) ? copy.all("plan").sort((a, b) => b.created_at - a.created_at).map(from.plan) : undefined,
+      parallel: Object.fromEntries(copy.all("runner").map((r) => [r.id, r.parallel])),
       offline: state.connection !== "online",
     }
   }
@@ -268,6 +271,7 @@ export class CoreSource implements WorkSource {
 
   run = async (command: Command): Promise<Answer> => {
     const { copy } = this
+    if (command.type.startsWith("plan.") && !this.client.state.features.includes(PLAN)) throw new Refused("Remy can’t plan work right now.", "unsent")
     switch (command.type) {
       case "thread.start": {
         this.saved(command.project ?? copy.get("issue", command.issue)?.project, command.issue)
@@ -283,6 +287,29 @@ export class CoreSource implements WorkSource {
         const { made } = await this.change({ op: "run.tell", project: command.project, runs: command.runs, text: command.text }, command.key)
         return { id: made }
       }
+      case "plan.create": {
+        const { made } = await this.change({ op: "plan.create", project: command.project, goal: command.goal }, command.key)
+        return { id: made }
+      }
+      case "plan.draft": {
+        await this.inTurn(command.plan, () => this.change({ op: "plan.draft", plan: command.plan, expect: this.seenPlan(command.plan, command.was).revision, text: command.text }))
+        return {}
+      }
+      case "plan.update": {
+        await this.inTurn(command.plan, () => this.change({ op: "plan.update", plan: command.plan, expect: this.seenPlan(command.plan, command.was).revision, pieces: command.pieces.map(draftOf) }))
+        return {}
+      }
+      case "plan.start": {
+        // His last edit is saved first, so what starts is what he saw.
+        await this.inTurn(command.plan, async () => {
+          const plan = this.seenPlan(command.plan, command.pieces)
+          this.saved(plan.project)
+          await this.change({ op: "plan.start", plan: plan.id, expect: plan.revision })
+        })
+        return {}
+      }
+      case "plan.go": await this.change({ op: "plan.go", plan: command.plan, piece: command.piece }); return {}
+      case "plan.delete": await this.change({ op: "plan.delete", plan: command.plan }); return {}
       case "pull.merge": await this.change({ op: "pull.merge", thread: command.thread, url: command.url }); return {}
       case "stop": {
         const { unconfirmed = [] } = await this.change(command.thread ? { op: "run.stop", thread: command.thread } : { op: "run.stop", all: true })
@@ -358,14 +385,23 @@ export class CoreSource implements WorkSource {
       }
       case "contact.create": {
         const { made } = await this.change({ op: "contact.create", contact: command.contact }, command.key)
+        // Trying again answers with the one made the first time, which may not be here yet, or may be deleted since.
+        if (made && !copy.get("contact", made)) this.take(await this.get({ op: "read", kind: "contact", id: made }))
         return { id: made }
       }
       case "contact.update": return this.inTurn(command.contact, () => this.updateContact(command))
       case "contact.delete": return this.inTurn(command.contact, async () => {
         // Undo brings back everything it held, so nothing goes until all of it is here.
         const { revision, was } = await this.wholeContact(command.contact)
-        await this.change({ op: "contact.delete", contact: command.contact, expect: revision })
-        return { undo: { type: "contact.restore", contact: command.contact, was } }
+        const undo = { type: "contact.restore", contact: command.contact, was } as const
+        try {
+          await this.change({ op: "contact.delete", contact: command.contact, expect: revision })
+        } catch (error) {
+          // It may be gone, and this is the only copy left. Bringing back one that is still there changes nothing.
+          if (error instanceof Refused && error.message === UNSURE) return { undo, unconfirmed: [command.contact] }
+          throw error
+        }
+        return { undo }
       })
       case "contact.restore": await this.change({ op: "contact.restore", contact: command.contact, was: command.was }); return {}
       case "computer.remove": await this.ask({ type: "runners.remove", runner: command.computer }); return {}
@@ -406,7 +442,7 @@ export class CoreSource implements WorkSource {
 
   private contact(id: string) {
     const contact = this.copy.get("contact", id)
-    if (!contact) throw new Refused("That contact is gone.")
+    if (!contact) throw new Refused("That contact is gone.", "not_found")
     return contact
   }
 
@@ -422,20 +458,31 @@ export class CoreSource implements WorkSource {
     const now = this.contact(id)
     if (keys.some((key) => !same(now[key], was[key]) && !same(now[key], set[key]))) throw new Refused("That was changed somewhere else, so nothing was written over.", "conflict")
     const before: ContactDraft = from.contactDraft(now, now.photo && "photo" in set ? await this.photo(id) : undefined)
+    let reply: Reply
     try {
-      await this.change({ op: "contact.update", contact: id, expect: now.revision, set })
+      reply = await this.change({ op: "contact.update", contact: id, expect: now.revision, set })
     } catch (error) {
       if (again && error instanceof Refused && error.code === "conflict") return this.updateContact({ type: "contact.update", contact: id, set, was }, false)
       throw error
     }
-    const made = this.contact(id)
-    return { undo: { type: "contact.update", contact: id, set: Object.fromEntries(keys.map((key) => [key, before[key] ?? null])), was: Object.fromEntries(keys.map((key) => [key, made[key]])) } }
+    // What he sent, not what is here now, which another device may have changed since. Only the answer says which picture is his.
+    const photo = reply.changes?.flatMap((c) => ("object" in c && c.kind === "contact" && c.object.id === id ? [(c.object as Contact).photo] : [])).at(0)
+    if (set.photo && !photo) return {}
+    return { undo: { type: "contact.update", contact: id, set: Object.fromEntries(keys.map((key) => [key, before[key] ?? null])), was: Object.fromEntries(keys.map((key) => [key, key === "photo" ? photo : set[key] ?? undefined])) } }
   }
 
   /** Refuses while his edits to this project's repositories or this issue's words are on their way, because work would start with ones he doesn't see. */
   private saved(project?: string, issue?: string) {
     if (project && this.saving.has(project)) throw new Refused("The project’s repositories are still being saved. Try again in a moment.", "unsent")
     if (issue && this.saving.has(issue)) throw new Refused("Your edit to this issue is still being saved. Try again in a moment.", "unsent")
+  }
+
+  /** This plan, unless its pieces are no longer the ones he saw. */
+  private seenPlan(id: string, pieces: PlanDraftPiece[]) {
+    const plan = this.copy.get("plan", id)
+    if (!plan) throw new Refused("That plan is gone.", "not_found")
+    if (!samePieces(plan.pieces, pieces)) throw new Refused("This plan changed somewhere else. Check it and try again.", "conflict")
+    return plan
   }
 
   /** Makes his edits to one thing one after the other. */
@@ -607,7 +654,8 @@ export class CoreSource implements WorkSource {
       void this.count()
       void this.listContacts(turn)
       // A brain without it would turn down what the last one may have done.
-      if (!this.client.state.features.includes(TELL)) this.drop(({ message }) => message.type === "core.change" && message.command.op === "run.tell", UNSURE)
+      const { features } = this.client.state
+      this.drop(({ message }) => message.type === "core.change" && (message.command.op === "run.tell" ? !features.includes(TELL) : message.command.op.startsWith("plan.") ? !features.includes(PLAN) : message.command.op.startsWith("contact.") && !features.includes(CONTACTS)), UNSURE)
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
       for (const log of this.shown.keys()) void this.load(log)
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 }),

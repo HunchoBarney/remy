@@ -17,10 +17,13 @@ export interface Fields {
 }
 export type Field = keyof Fields
 /** What he changed and hasn't saved, with what each of those fields said when he began on it. */
-export interface ContactEdit { set: Partial<Fields>; seen: ContactSeen; /** The last try at adding it, so trying the same again never adds two. */ sent?: { said: string; key: string } }
+export interface ContactEdit { set: Partial<Fields>; seen: ContactSeen; /** The first try at adding it, which may have got there, so trying again never adds two. */ sent?: { contact: ContactDraft; key: string } }
 
 export const newContact = { area: "contacts", page: "new" } as const
 export const MAX_VALUES = 30
+export const MAX_ACCOUNTS = 20
+/** The most a name, a job title or a company may take. */
+export const MAX_LINE = 200
 const ADDRESS = /^[^\s@,;:<>"()[\]\\]+@[^\s@,;:<>"()[\]\\]+\.[^\s@,;:<>"()[\]\\]+$/
 
 export function fieldsOf(card?: Partial<Omit<SavedContact, "id">>): Fields {
@@ -35,8 +38,8 @@ export function fieldsOf(card?: Partial<Omit<SavedContact, "id">>): Fields {
 export function fieldsFrom(person: Contact): Partial<Fields> {
   const named = person.name !== person.emails[0] && person.name !== person.phones[0]
   return {
-    ...(named && { name: person.name }), ...(person.title && { title: person.title }), ...(person.organization && { company: person.organization }),
-    phones: person.phones.map((value) => ({ value })), emails: person.emails.map((value) => ({ value })), accounts: accountsOf(person),
+    ...(named && { name: person.name.slice(0, MAX_LINE) }), ...(person.title && { title: person.title.slice(0, MAX_LINE) }), ...(person.organization && { company: person.organization.slice(0, MAX_LINE) }),
+    phones: person.phones.slice(0, MAX_VALUES).map((value) => ({ value })), emails: person.emails.slice(0, MAX_VALUES).map((value) => ({ value })), accounts: accountsOf(person).slice(0, MAX_ACCOUNTS),
   }
 }
 export const accountsOf = (person: Contact) => person.ids.filter((id) => !/^(?:email|phone|mac|saved):/.test(id))

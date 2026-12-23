@@ -17,10 +17,12 @@ import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import type { Command, SavedContact } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
-import { accountsOf, already, changesOf, draftOf, enough, fieldsFrom, fieldsOf, MAX_VALUES, problems, type ContactEdit, type Field, type Fields } from "./contact-edit"
+import { accountsOf, already, changesOf, draftOf, enough, fieldsFrom, fieldsOf, MAX_ACCOUNTS, MAX_LINE, MAX_VALUES, problems, type ContactEdit, type Field, type Fields } from "./contact-edit"
 import { useAreaPlace, type Route } from "./route"
 
 const UNDO_MS = 10_000
+/** Where Undo holds what may be the only copy left. */
+const ONLY_COPY_MS = 60_000
 const FORM = "contact-form"
 const two = (n: number) => String(n).padStart(2, "0")
 const quiet = "w-full rounded-lg pr-5 text-muted-foreground hover:text-foreground"
@@ -28,17 +30,26 @@ const boxed = "w-full rounded-lg border border-input bg-popover pr-6 pl-2.5 text
 
 /** The last one said, which the next replaces: taking back an edit of someone since deleted can't work. */
 let said: string | number | undefined
-/** Says it is done, with the way back. */
+/** Says it is done, with the way back. It belongs to this home, and stays when Undo didn't get there. */
 function useUndo() {
   const run = useRun()
-  const { contacts } = useClient()
-  return (words: string, contact: string, undo?: Command) => {
+  const { failure } = useStore()
+  const client = useClient()
+  const say = (words: string, contact: string, undo?: Command, ms = UNDO_MS) => {
+    const home = client.state.homeGeneration
+    const here = () => client.state.homeGeneration === home
+    const back = async () => {
+      if (!undo || !here()) return
+      const answer = await run(undo)
+      if (!here()) return
+      if (answer) client.contacts.select(savedId(contact))
+      else if (failure(undo) !== "refused") say(words, contact, undo, ONLY_COPY_MS)
+    }
     toast.dismiss(said)
-    said = toast(words, {
-      duration: UNDO_MS,
-      ...(undo && { action: { label: "Undo", onClick: () => void run(undo).then((answer) => { if (answer) contacts.select(savedId(contact)) }) } }),
-    })
+    const off = client.subscribe(() => { if (!here()) { off(); toast.dismiss(id) } })
+    const id = said = toast(words, { duration: ms, onDismiss: off, onAutoClose: off, ...(undo && { action: { label: "Undo", onClick: () => void back() } }) })
   }
+  return say
 }
 
 /** Adds someone, or changes someone he saved. What he typed and didn't save is still there when it opens again. */
@@ -52,7 +63,8 @@ export function ContactForm({ route, container }: { route: Route; container: HTM
   const { people, named } = useDirectory()
   const undoable = useUndo()
   const [, redraw] = useReducer((n: number) => n + 1, 0)
-  const [saving, setSaving] = useState(false)
+  /** The form being saved, which may not be the one on screen by the time it is. */
+  const [sending, setSending] = useState<string>()
   const [tried, setTried] = useState(false)
   const adding = place.page === "new"
   const at = work.contacts && (adding ? "new:" + (place.id ?? "") : place.page === "edit" && place.id ? place.id : undefined)
@@ -62,9 +74,11 @@ export function ContactForm({ route, container }: { route: Route; container: HTM
   const kept = card ?? (last.current?.id === place.id ? last.current : undefined)
   const from = adding && place.id ? peopleIn(named).byId.get(place.id) : undefined
   const start: ContactEdit = useMemo(() => ({ set: from ? fieldsFrom(from) : {}, seen: {} }), [at]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setTried(false); setSaving(false) }, [at])
+  useEffect(() => setTried(false), [at])
   const self = adding ? place.id : place.id && savedId(place.id)
-  const edit = (at && store.contacts.get(at)) || start
+  const typed = () => (at && store.contacts.get(at)) || start
+  const edit = typed()
+  const saving = Boolean(at) && sending === at
   const fields: Fields = { ...fieldsOf(kept), ...edit.set }
   const matches = useMemo(() => already(fields, people, self), [people, self, JSON.stringify([fields.name, fields.emails, fields.phones, fields.accounts])]) // eslint-disable-line react-hooks/exhaustive-deps
   const close = () => route.close({ area: "contacts" })
@@ -75,7 +89,11 @@ export function ContactForm({ route, container }: { route: Route; container: HTM
     else store.contacts.delete(at)
     redraw()
   }
-  const set = <K extends Field>(key: K, value: Fields[K]) => put({ ...edit, set: { ...edit.set, [key]: value }, seen: key in edit.set || !kept ? edit.seen : { ...edit.seen, [key]: kept[key] } })
+  /** Goes on from what he has typed by now, because a picture is ready only later. */
+  const set = <K extends Field>(key: K, value: Fields[K]) => {
+    const now = typed()
+    put({ ...now, set: { ...now.set, [key]: value }, seen: key in now.set || !kept ? now.seen : { ...now.seen, [key]: kept[key] } })
+  }
   const wrong = problems(fields, new Date(clock()).getFullYear())
   const changes = kept && changesOf(edit, kept)
   const ready = enough(fields) && (!changes || changes.changed)
@@ -86,25 +104,45 @@ export function ContactForm({ route, container }: { route: Route; container: HTM
     if (saving || !ready) return
     setTried(true)
     if (Object.keys(wrong).length) return void requestAnimationFrame(() => document.querySelector<HTMLElement>("#" + FORM + " [aria-invalid=true]")?.focus())
-    setSaving(true)
-    if (kept) {
-      const answer = await run({ type: "contact.update", contact: kept.id, set: changes!.set, was: changes!.was })
-      if (answer && here()) { put(); close(); undoable("Contact saved", kept.id, answer.undo) }
-    } else {
-      const contact = draftOf(fields), said = JSON.stringify(contact)
-      const sent = edit.sent?.said === said ? edit.sent : { said, key: crypto.randomUUID() }
-      put({ ...edit, sent })
-      const answer = await run({ type: "contact.create", contact, key: sent.key })
-      if (answer && here()) { put(); close(); if (answer.id) client.contacts.select(savedId(answer.id)) }
+    setSending(at)
+    const saved = kept ? run({ type: "contact.update", contact: kept.id, set: changes!.set, was: changes!.was }) : add()
+    const mine = store.contacts.get(at)
+    const answer = await saved
+    setSending((now) => (now === at ? undefined : now))
+    if (!answer || !here()) return
+    if (store.contacts.get(at) === mine) {
+      const { area, page, id } = route.read()
+      const open = area === "contacts" && page === place.page && id === place.id
+      put()
+      if (open) close()
+      if (open && !kept && answer.id) client.contacts.select(savedId(answer.id))
     }
-    setSaving(false)
+    if (kept) undoable("Contact saved", kept.id, answer.undo)
+  }
+  /** Adds them once. A first try may have got there without an answer, so it is asked for again, and what he changed since then is a change to it. */
+  const add = async () => {
+    const sent = edit.sent ?? { contact: draftOf(fields), key: crypto.randomUUID() }
+    put({ ...edit, sent })
+    const create: Command = { type: "contact.create", contact: sent.contact, key: sent.key }
+    const answer = await run(create)
+    if (!here()) return
+    if (!answer?.id) {
+      const now = store.contacts.get(at)
+      if (now && store.failure(create) === "refused") put({ ...now, sent: undefined })
+      return answer
+    }
+    const photo = store.read().contacts?.find((c) => c.id === answer.id)?.photo
+    const { set, was, changed } = changesOf({ set: { ...fields, photo: fields.photo === sent.contact.photo ? photo : fields.photo }, seen: {} }, { emails: [], phones: [], ...sent.contact, id: answer.id, photo })
+    return changed ? (await run({ type: "contact.update", contact: answer.id, set, was })) && answer : answer
   }
   const remove = async () => {
     const name = fields.name || fields.company || "contact"
-    put()
     close()
     const answer = await run({ type: "contact.delete", contact: kept!.id })
-    if (answer && here()) undoable("Deleted " + name, kept!.id, answer.undo)
+    if (!answer || !here()) return
+    put()
+    if (answer.unconfirmed) undoable("Remy didn’t confirm that " + name + " was deleted", kept!.id, answer.undo, ONLY_COPY_MS)
+    else undoable("Deleted " + name, kept!.id, answer.undo)
   }
   const show = (person: Contact) => { close(); client.contacts.select(person.id) }
   /** The addresses and accounts of someone with this name, which are this person's too. */
@@ -114,7 +152,7 @@ export function ContactForm({ route, container }: { route: Route; container: HTM
     const filled = (rows: Fields["emails"]) => rows.filter((r) => r.value.trim())
     put({
       ...edit, seen: { ...(kept && { emails: kept.emails, phones: kept.phones, accounts: kept.accounts }), ...edit.seen },
-      set: { ...edit.set, emails: more(filled(fields.emails), emails!, (v) => v.value.toLowerCase()), phones: more(filled(fields.phones), phones!, (v) => v.value), accounts: more(fields.accounts, accountsOf(person), String) },
+      set: { ...edit.set, emails: more(filled(fields.emails), emails!, (v) => v.value.toLowerCase()).slice(0, MAX_VALUES), phones: more(filled(fields.phones), phones!, (v) => v.value).slice(0, MAX_VALUES), accounts: more(fields.accounts, accountsOf(person), String).slice(0, MAX_ACCOUNTS) },
     })
   }
   return (
@@ -126,7 +164,7 @@ export function ContactForm({ route, container }: { route: Route; container: HTM
       </>}>
       <form id={FORM} noValidate onSubmit={(e) => void save(e)}>
         <fieldset disabled={saving} className="space-y-2.5 [&_[data-slot=input]]:bg-popover! [&_[data-slot=textarea]]:bg-popover!">
-          <Rows fields={fields} set={set} kept={kept} wrong={wrong} tried={tried} clash={changes?.clash ?? []} matches={matches} show={show} join={join} />
+          <Rows key={at} fields={fields} set={set} kept={kept} wrong={wrong} tried={tried} clash={changes?.clash ?? []} matches={matches} show={show} join={join} />
         </fieldset>
       </form>
     </DetailCard>
@@ -200,11 +238,11 @@ function Rows({ fields, set, kept, wrong, tried, clash, matches, show, join }: {
     <div className="grid grid-cols-[76px_minmax(0,1fr)] items-center gap-x-2 pb-1">
       <Picture fields={fields} kept={kept} set={(photo) => set("photo", photo)} />
       <div className="min-w-0 space-y-1.5 pr-7">
-        <Input autoFocus aria-label="Name" placeholder="Name" autoComplete="off" spellCheck={false} maxLength={200} value={fields.name} onChange={(e) => set("name", e.target.value)} />
+        <Input autoFocus aria-label="Name" placeholder="Name" autoComplete="off" spellCheck={false} maxLength={MAX_LINE} value={fields.name} onChange={(e) => set("name", e.target.value)} />
         {elsewhere("name")}
-        <Input aria-label="Job title" placeholder="Job title" autoComplete="off" spellCheck={false} maxLength={200} value={fields.title} onChange={(e) => set("title", e.target.value)} />
+        <Input aria-label="Job title" placeholder="Job title" autoComplete="off" spellCheck={false} maxLength={MAX_LINE} value={fields.title} onChange={(e) => set("title", e.target.value)} />
         {elsewhere("title")}
-        <Input aria-label="Company" placeholder="Company" autoComplete="off" spellCheck={false} maxLength={200} value={fields.company} onChange={(e) => set("company", e.target.value)} />
+        <Input aria-label="Company" placeholder="Company" autoComplete="off" spellCheck={false} maxLength={MAX_LINE} value={fields.company} onChange={(e) => set("company", e.target.value)} />
         {elsewhere("company")}
       </div>
     </div>
@@ -265,10 +303,17 @@ function Picture({ fields, kept, set }: { fields: Fields; kept?: SavedContact; s
   useEffect(() => { if (person) contacts.loadPicture(person) }, [contacts, person])
   const picture = typeof fields.photo === "string" ? fields.photo : fields.photo && person ? photos[photoKey(person) ?? ""] : undefined
   const name = fields.name.trim() || fields.company.trim()
+  /** The latest he chose while this form is open. */
+  const latest = useRef(0)
+  useEffect(() => () => { latest.current++ }, [])
   const choose = async (chosen?: File) => {
     if (!chosen) return
+    const mine = ++latest.current
     setError(false)
-    try { set(await squarePicture(chosen)) } catch { setError(true) }
+    const made = await squarePicture(chosen).catch(() => undefined)
+    if (mine !== latest.current) return
+    if (made) set(made)
+    else setError(true)
   }
   return (
     <div className="flex shrink-0 flex-col items-start gap-0.5">

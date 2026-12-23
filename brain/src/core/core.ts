@@ -16,6 +16,8 @@ export const FLUSH_MS = 50;
 const OPEN_THREADS = 60;
 /** The last things he told several at once, so a window that opens again still shows who got them. */
 const RECENT_TOLD = 10;
+/** The last plans he is done with. */
+const RECENT_PLANS = 10;
 
 /** One client that negotiated `core.v1`: the logs it shows, and a way to reach it. */
 export interface Window { logs: readonly string[]; send(message: CoreOutbound): void }
@@ -161,12 +163,15 @@ export class Core {
         const issues = store.list("issue", { state: ["backlog", "todo", "in_progress", "in_review"], limit: 200 });
         const runs = store.all("run", { state: ACTIVE });
         const shown = new Set(threads.objects.map((thread) => thread.id));
-        const working = [...new Set(runs.map((run) => run.thread))].filter((id) => !shown.has(id)).map((id) => store.need("thread", id));
+        const plans = [...store.all("plan", { state: ["drafting", "ready", "failed", "started"] }), ...store.list("plan", { state: ["done"], limit: RECENT_PLANS }).objects];
+        const planned = plans.flatMap(({ state, pieces }) => (state === "started" ? pieces.flatMap(({ thread }) => thread ?? []) : []));
+        const working = [...new Set([...runs.map((run) => run.thread), ...planned])].filter((id) => !shown.has(id)).map((id) => store.need("thread", id));
         return {
           changes: [
             ...as("agent", store.all("agent")), ...as("project", store.all("project")), ...as("runner", store.all("runner")),
             ...as("request", store.all("request", { state: ["open"] })), ...as("run", runs), ...as("thread", [...threads.objects, ...working]), ...as("issue", issues.objects),
             ...as("instruction", store.list("instruction", { limit: RECENT_TOLD }).objects),
+            ...as("plan", plans),
           ],
           more: Boolean(threads.cursor || issues.cursor),
         };

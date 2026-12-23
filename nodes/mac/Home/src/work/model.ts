@@ -1,5 +1,5 @@
-import type { Contact, ContactDraft, Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
-export type { ContactDraft, ContactValue, Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
+import type { Contact, ContactDraft, PlanDraftPiece, PlanPiece, Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
+export type { ContactDraft, ContactValue, PlanDraftPiece, PlanPiece, Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
 
 /** The one shape every screen reads: a conversation, who is working in it, what it needs and what it made. */
 export type RunState = "queued" | "running" | "needs_you" | "done" | "failed" | "stopped"
@@ -198,6 +198,25 @@ export interface Told { id: string; at: number; /** The start of it. */ text: st
 /** The most tasks one message goes to, as in the brain. */
 export const MAX_TOLD = 24
 
+/** One goal split into pieces of work, which are his to change until he starts them. */
+export interface Plan {
+  id: string
+  at: number
+  /** The start of `goal`. */
+  title: string
+  goal: string
+  project: string
+  state: "drafting" | "ready" | "failed" | "started" | "done"
+  reason?: string
+  /** Where Remy writes it. */
+  thread?: string
+  pieces: PlanPiece[]
+}
+/** Where work that needs none of his computers runs. */
+export const BRAIN = "brain"
+/** The most pieces one plan has, as in the brain. */
+export const MAX_PIECES = 12
+
 export interface Work {
   agents: Agent[]
   /** Deleted bots, who are in no list or picker. */
@@ -228,6 +247,10 @@ export interface Work {
   told?: Told[]
   /** Everyone he saved in Remy. Left out where the brain can't keep them. */
   contacts?: SavedContact[]
+  /** Goals split into work for several agents, the newest first. Left out where the brain doesn't offer it. */
+  plans?: Plan[]
+  /** How many tasks each computer does at once. */
+  parallel?: Record<string, number>
   offline?: boolean
   /** Nothing has arrived yet, so empty lists say nothing. */
   loading?: boolean
@@ -263,6 +286,18 @@ export type Command =
   | { type: "thread.say"; thread: string; text: string; key?: string }
   /** The same words to each of these runs of one project, and to nothing that starts after them. */
   | { type: "tell"; project: string; runs: string[]; text: string; key: string }
+  /** Has Remy split a goal into pieces, and starts none of them. */
+  | { type: "plan.create"; project: string; goal: string; key: string }
+  /** Has Remy write it again, with what he wants different from `was`, the pieces he saw. */
+  | { type: "plan.draft"; plan: string; text?: string; was: PlanDraftPiece[] }
+  /** `was` is what he started from: a change made to it meanwhile is never written over. */
+  | { type: "plan.update"; plan: string; pieces: PlanDraftPiece[]; was: PlanDraftPiece[] }
+  /** Starts exactly these `pieces`, the ones he saw, and never twice. */
+  | { type: "plan.start"; plan: string; pieces: PlanDraftPiece[] }
+  /** Starts a blocked piece without what it waits for. */
+  | { type: "plan.go"; plan: string; piece: string }
+  /** What its pieces did stays. */
+  | { type: "plan.delete"; plan: string }
   /** Asks him about a pull request of this thread's, and merges nothing: only his yes to that does. */
   | { type: "pull.merge"; thread: string; url: string }
   | { type: "stop"; thread?: string }
@@ -291,7 +326,7 @@ export type Command =
   | { type: "contact.update"; contact: string; set: ContactPatch; was: ContactSeen }
   | { type: "contact.delete"; contact: string }
   | { type: "contact.restore"; contact: string; was: ContactDraft }
-/** What a command came back with. `unconfirmed` names anything Stop couldn't confirm. `undo` takes back what it did. */
+/** What a command came back with. `unconfirmed` names what it couldn't confirm. `undo` takes back what it did. */
 export interface Answer { id?: string; unconfirmed?: string[]; undo?: Command }
 /** What stays where the work runs and is fetched only when looked at. */
 export interface Workspace { patch?: string; terminal?: string }
@@ -304,6 +339,21 @@ export const closed = (issue: Pick<Issue, "state">) => issue.state === "done" ||
 /** Waiting for another issue. One that isn't here has been closed for a while. */
 export const blocked = (work: Work, issue: Issue) => Boolean(issue.blocked_by?.some((id) => { const other = work.issues.find((i) => i.id === id); return other && !closed(other) }))
 export const checksState = (pull: Pull): Check["state"] => pull.checks.some((c) => c.state === "fail") ? "fail" : pull.checks.some((c) => c.state === "running") ? "running" : "pass"
+/** What he can change of a piece. */
+export const draftOf = ({ id, title, text, agent, runner, after }: PlanDraftPiece): PlanDraftPiece => ({ id, title, text, agent, runner, after })
+export const samePieces = (a: PlanDraftPiece[], b: PlanDraftPiece[]) => JSON.stringify(a.map(draftOf)) === JSON.stringify(b.map(draftOf))
+/** The pieces in the order they can start: those in one step wait for none of each other. */
+export function stepsOf<P extends PlanDraftPiece>(pieces: P[]): P[][] {
+  const steps: P[][] = [], placed = new Set<string>()
+  for (let left = pieces; left.length;) {
+    const next = left.filter((p) => p.after.every((id) => placed.has(id) || !left.some((other) => other.id === id)))
+    if (!next.length) return [...steps, left]
+    steps.push(next)
+    next.forEach((p) => placed.add(p.id))
+    left = left.filter((p) => !placed.has(p.id))
+  }
+  return steps
+}
 export const childrenOf = (work: Work, thread: string) => work.threads.filter((t) => t.parent === thread)
 /** The thread that says most about an issue now: one that is live, or the latest. */
 export const issueThread = (work: Work, issue: Issue) => {

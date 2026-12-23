@@ -3,7 +3,7 @@ import { Check, ChevronDown, Copy, Mail, MessageCircle, Phone, Users, Video, typ
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { ChatMessage } from "@/bridge/types"
-import { callPerson, dialable, emailPerson, messagePerson } from "@/lib/call"
+import { callPerson, dialable, emailable, emailPerson, messagePerson } from "@/lib/call"
 import { emailKey, phoneKey, type Contact } from "@/lib/contacts"
 import { sayBirthday } from "@/lib/format"
 import type { MailRow } from "@/lib/mail"
@@ -52,13 +52,14 @@ export function byUse(emails: string[], rows: MailRow[]) {
 export function ContactActions({ person, mail, chat }: { person: Contact; mail: MailRow[]; chat: ChatMessage[] }) {
   const client = useClient()
   const phones = person.phones.filter(dialable)
+  const emails = person.emails.filter(emailable)
   const last = chat[0]?.handle
   const same = (value: string) => Boolean(last) && (last!.includes("@") ? emailKey(value) === emailKey(last!) : phoneKey(value) === phoneKey(last!))
-  const texted = [...phones, ...person.emails].find(same)
+  const texted = [...phones, ...emails].find(same)
   const several = phones.length > 1
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {person.emails.length > 0 && <Reach label="Email" icon={Mail} primary values={byUse(person.emails, mail)} labels={person.labels} pick={to => emailPerson(client, to)} />}
+      {emails.length > 0 && <Reach label="Email" icon={Mail} primary values={byUse(emails, mail)} labels={person.labels} pick={to => emailPerson(client, to)} />}
       {(texted || phones.length > 0) && <Reach label="Message" icon={MessageCircle} values={texted ? [texted] : phones} labels={person.labels} pick={to => messagePerson(client, to)} />}
       {phones.length > 0 && (
         <Reach label="Call" icon={Phone} values={phones} labels={person.labels} pick={to => callPerson(client, to)}>
@@ -89,7 +90,7 @@ export function ContactFields({ person, handles, openPerson }: { person: Contact
   const client = useClient()
   const rows = [
     ...person.phones.map(value => ({ value, kind: "Phone", key: phoneKey(value), press: dialable(value) ? () => callPerson(client, value) : undefined, verb: "Call" })),
-    ...person.emails.map(value => ({ value, kind: "Email", key: emailKey(value), press: () => emailPerson(client, value), verb: "Email" })),
+    ...person.emails.map(value => ({ value, kind: "Email", key: emailKey(value), press: emailable(value) ? () => emailPerson(client, value) : undefined, verb: "Email" })),
     ...handles.map(([kind, value]) => ({ value, kind, key: "", press: undefined, verb: "" })),
     ...[["Birthday", sayBirthday(person.saved?.birthday)], ["Address", person.saved?.address], ["Notes", person.saved?.notes]].flatMap(([kind, value]) => value ? [{ value, kind: kind!, key: "", press: undefined, verb: "" }] : []),
   ]

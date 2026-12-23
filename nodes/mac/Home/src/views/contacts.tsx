@@ -93,7 +93,7 @@ function Nobody({ data, make }: { data: ReturnType<typeof useDirectory>; make?: 
           {status === "denied" ? <Button className="rounded-full px-3.5" onClick={() => openContactsSettings(client)}>Open System Settings</Button>
             : status !== "ready" && <Button className="rounded-full px-3.5" disabled={status === "reading"} onClick={() => contacts.readMac()}>Show Mac Contacts</Button>}
           {!gmail && connection === "online" && <Button variant="pill" className="rounded-full px-3.5" disabled={phase === "opening" || phase === "browser"} onClick={() => client.connectApp("gmail")}>Connect Gmail</Button>}
-          {make && <Button variant="pill" className="rounded-full px-3.5 @[800px]/contacts:hidden" onClick={make}><Plus />New contact</Button>}
+          {make && <Button variant="pill" data-morph="contact-new" className="rounded-full px-3.5 @[800px]/contacts:hidden" onClick={make}><Plus />New contact</Button>}
         </div>
       </div>
     </section>
@@ -214,7 +214,7 @@ function Directory({ focusId, more, tools, make }: { focusId?: string } & Extras
       {nobody && !loading ? <Nobody data={data} make={make} /> : <><section aria-label="Contact directory" onKeyDown={move} className="flex min-h-0 min-w-0 flex-col gap-1">
         <div className="flex shrink-0 items-center gap-1 @[800px]/contacts:hidden">
           <ScopeMenu groups={groups} scope={query ? "all" : scope} go={go} />
-          {make && <Button variant="ghost" size="icon-sm" aria-label="New contact" title="New contact (⌘N)" className="ml-auto shrink-0 rounded-full" onClick={make}><Plus /></Button>}
+          {make && <Button variant="ghost" size="icon-sm" aria-label="New contact" title="New contact (⌘N)" data-morph="contact-new" className="ml-auto shrink-0 rounded-full" onClick={make}><Plus /></Button>}
         </div>
         <div className="flex shrink-0 items-center gap-1 pb-1">
           <InputGroup className="h-8 rounded-full bg-background/75">

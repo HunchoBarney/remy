@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { CoreCommand, CoreInbound, CoreKind, CoreQuery, Run } from "../core-contract.ts";
 import { runNow } from "./agents.ts";
 import { CoreError } from "./store.ts";
+import { MAX_GOAL, MAX_PIECES, MAX_PIECE_WORDS } from "./plans.ts";
 import { MAX_FOLDERS, MAX_TOLD, MAX_WORDS, type Work } from "./work.ts";
 
 /** The most a contact's picture may take, as a data URL. */
@@ -107,6 +108,8 @@ const contact = z.strictObject({
   accounts: z.array(line(300)).max(20).optional(),
   photo: z.string().max(MAX_PHOTO).regex(/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/).optional(),
 });
+const piece = z.string().regex(/^[\w-]{1,40}$/);
+export const planPiece = z.strictObject({ id: piece, title: line(120), text: z.string().trim().min(1).max(MAX_PIECE_WORDS), agent: id, runner: id, after: z.array(piece).max(MAX_PIECES) });
 const thread = z.strictObject({ title: line(200), agent: id, project: id, issue: id, runner: id, base: line(200), read_only: on, model: line(80), effort, pinned: on, archived: on });
 /** Every field optional, and null to clear it. */
 const patch = <T extends z.ZodRawShape>(shape: z.ZodObject<T>) =>
@@ -142,6 +145,12 @@ const command = z.union([
   z.strictObject({ op: z.literal("contact.delete"), contact: id, expect }),
   z.strictObject({ op: z.literal("contact.restore"), contact: id, was: contact }),
   z.strictObject({ op: z.literal("run.tell"), project: id, runs: z.array(id).min(1).max(MAX_TOLD), text: words }),
+  z.strictObject({ op: z.literal("plan.create"), project: id, goal: z.string().trim().min(1).max(MAX_GOAL) }),
+  z.strictObject({ op: z.literal("plan.draft"), plan: id, expect, text: words.optional() }),
+  z.strictObject({ op: z.literal("plan.update"), plan: id, expect, pieces: z.array(planPiece).min(1).max(MAX_PIECES) }),
+  z.strictObject({ op: z.literal("plan.start"), plan: id, expect: z.number().int().nonnegative() }),
+  z.strictObject({ op: z.literal("plan.go"), plan: id, piece }),
+  z.strictObject({ op: z.literal("plan.delete"), plan: id }),
   z.strictObject({ op: z.literal("pull.merge"), thread: id, url }),
   z.strictObject({ op: z.literal("run.stop"), run: id }),
   z.strictObject({ op: z.literal("run.stop"), thread: id }),
@@ -151,7 +160,7 @@ const command = z.union([
 ]);
 
 const count = z.number().int().nonnegative();
-const kind = z.enum(["project", "agent", "thread", "run", "issue", "request", "result", "runner", "instruction", "contact"]) satisfies z.ZodType<CoreKind>;
+const kind = z.enum(["project", "agent", "thread", "run", "issue", "request", "result", "runner", "instruction", "contact", "plan"]) satisfies z.ZodType<CoreKind>;
 const query = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("open") }),
   z.strictObject({ op: z.literal("sync"), revision: count }),
@@ -197,6 +206,12 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     }
     case "thread.import": return { imported_threads: command.threads.map((thread) => work.importThread(thread)) };
     case "run.tell": return { made: work.tell(command.project, command.runs, command.text).id };
+    case "plan.create": return { made: work.plans.create(command.project, command.goal).id };
+    case "plan.draft": return { made: work.plans.draft(command.plan, command.text, command.expect).id };
+    case "plan.update": return { made: work.plans.update(command.plan, command.pieces, command.expect).id };
+    case "plan.start": return { made: work.plans.start(command.plan, command.expect).id };
+    case "plan.go": return { made: work.plans.go(command.plan, command.piece).id };
+    case "plan.delete": work.plans.remove(command.plan); return {};
     case "pull.merge": return { made: work.merge(command.thread, command.url).id };
     case "run.stop": {
       /** A thread's finished runs count too: what they started may still be going. */

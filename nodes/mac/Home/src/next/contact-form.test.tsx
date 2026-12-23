@@ -4,12 +4,15 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound } from "@/bridge/types"
+import type { Answer, Command } from "@/work/model"
 import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import type { Contact } from "@/lib/contacts"
 import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import { useWork, WorkProvider, WorkStore } from "@/work/store"
-import { newContact } from "./contact-edit"
+vi.mock("@/lib/picture", () => ({ squarePicture: () => new Promise((done) => setTimeout(() => done("data:image/jpeg;base64,AAAA"), 200)) }))
+import { fieldsFrom, newContact } from "./contact-edit"
 import { People } from "./person"
 import { Route } from "./route"
 
@@ -45,7 +48,7 @@ afterEach(() => { act(() => root.unmount()); document.body.innerHTML = ""; refus
 const card = () => document.querySelector<HTMLElement>("[role=dialog]")
 const named = (b: Element) => b.getAttribute("aria-label") ?? b.textContent!.trim()
 const button = (name: string, within: ParentNode = document) => [...within.querySelectorAll("button")].find((b) => named(b) === name)
-const settle = () => act(() => new Promise<void>((done) => setTimeout(done, 60)))
+const settle = (ms = 60) => act(() => new Promise<void>((done) => setTimeout(done, ms)))
 const press = async (name: string) => { await act(async () => button(name)!.click()); await settle() }
 const field = (name: string) => [...card()!.querySelectorAll<HTMLInputElement>("input, textarea")].find((f) => f.getAttribute("aria-label") === name || card()!.querySelector(`label[for="${f.id}"]`)?.textContent === name)!
 const type = (name: string, text: string) => act(async () => {
@@ -138,4 +141,91 @@ it("sends a Mac card to the Contacts app, and offers no form for it", async () =
   expect([shown(), button("Edit"), button("Add to contacts")]).toEqual(["Omar Reyes", undefined, undefined])
   await press("Edit in Contacts")
   expect(sent).toHaveBeenCalledWith(expect.objectContaining({ type: "contacts.open", how: "card", to: "A-1:ABPerson" }))
+})
+
+it("leaves him where he went while a save was on its way", async () => {
+  source.delay = 300
+  await press("New contact")
+  await type("Name", "Nadia Osei")
+  await act(async () => button("Save")!.click())
+  await act(async () => route.close({ area: "contacts" }))
+  await act(async () => route.go({ area: "mail" }))
+  await settle(500)
+  expect(route.read()).toEqual({ area: "mail" })
+  expect(contacts().some((c) => c.name === "Nadia Osei")).toBe(true)
+
+  await act(async () => route.go(newContact))
+  await type("Name", "Ivo Petrov")
+  await act(async () => button("Save")!.click())
+  await act(async () => route.close({ area: "contacts" }))
+  await act(async () => route.go({ area: "contacts", page: "edit", id: "con_rose" }))
+  await type("Company", "Harbour Books")
+  await settle(500)
+  expect(contacts().some((c) => c.name === "Ivo Petrov")).toBe(true)
+  expect([route.read().id, field("Company").value]).toEqual(["con_rose", "Harbour Books"])
+})
+
+it("keeps what he types while a picture is made ready", async () => {
+  await press("New contact")
+  await type("Name", "Na")
+  const file = card()!.querySelector<HTMLInputElement>("input[type=file]")!
+  Object.defineProperty(file, "files", { value: [new File(["x"], "nadia.png", { type: "image/png" })], configurable: true })
+  await act(async () => { file.dispatchEvent(new Event("change", { bubbles: true })) })
+  await type("Name", "Nadia Osei")
+  await type("Company", "Harbour Books")
+  await settle(300)
+  expect([field("Name").value, field("Company").value, Boolean(button("Change picture"))]).toEqual(["Nadia Osei", "Harbour Books", true])
+})
+
+it("adds someone once when the first try got no answer and he changed the form since", async () => {
+  const run = source.run
+  source.run = async (command: Command): Promise<Answer> => { await run(command); throw new Error("Remy didn’t confirm that.") }
+  await press("New contact")
+  await type("Name", "Nadia Osei")
+  await press("Save")
+  expect(field("Name").value).toBe("Nadia Osei")
+  const made = contacts().find((c) => c.name === "Nadia Osei")!
+  source.run = async (command: Command) => (command.type === "contact.create" ? { id: made.id } : run(command))
+  await type("Company", "Harbour Books")
+  await press("Save")
+  await gone()
+  expect(contacts().filter((c) => c.name === "Nadia Osei")).toEqual([{ ...made, company: "Harbour Books" }])
+})
+
+it("keeps Undo until it gets there, and drops it in another home", async () => {
+  const [was] = contacts()
+  await pick("saved:" + was.id)
+  await press("Edit")
+  await press("Delete contact")
+  const run = source.run
+  source.run = async () => { throw new Error("Remy is offline. Nothing was sent.") }
+  await press("Undo")
+  await settle(400)
+  source.run = run
+  await press("Undo")
+  expect(contacts().find((c) => c.id === was.id)?.name).toBe(was.name)
+
+  await settle(400)
+  await press("Edit")
+  await press("Delete contact")
+  expect(button("Undo")).toBeDefined()
+  await act(async () => (client as unknown as { forgetSaved(): void }).forgetSaved())
+  await settle(500)
+  expect(button("Undo")).toBeUndefined()
+})
+
+it("fills in no more of a name than can be kept", async () => {
+  expect(fieldsFrom({ ids: [], name: "N".repeat(300), emails: [], phones: [] } as unknown as Contact).name).toHaveLength(200)
+})
+
+it("offers Email only for an address it can write to", async () => {
+  const rose = contacts().find((c) => c.id === "con_rose")!
+  await pick("saved:" + rose.id)
+  expect(button("Email")).toBeDefined()
+  await press("Edit")
+  await type("Email", "jörg@exämple.de")
+  await press("Save")
+  await gone()
+  expect(el.textContent).toContain("jörg@exämple.de")
+  expect([button("Email"), button("Email jörg@exämple.de")]).toEqual([undefined, undefined])
 })

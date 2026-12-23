@@ -1,7 +1,7 @@
 import { clock } from "@/lib/clock"
 import { every, weekdays } from "@/lib/schedule"
 import { coderFor, codes, contactDraft, refusal } from "./from-core"
-import { editRepo, live, type About, type Answer, type Command, type Computer, type ContactDraft, type Entry, type Issue, type NewAgent, type Request, type SavedContact, type Thread, type Told, type Work, type Workspace } from "./model"
+import { editRepo, live, type About, type Answer, BRAIN, type Command, type Computer, type ContactDraft, type Entry, type Issue, type NewAgent, type Plan, type PlanPiece, type Request, type SavedContact, type Thread, type Told, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR
@@ -219,7 +219,7 @@ export class MockWork implements WorkSource {
   constructor(mode: "live" | "empty" | "offline" = "live", private act?: (about: About, text: string) => { say: string; did?: { text: string; app: string }; todo?: string } | undefined) {
     const { work, entries } = seed(clock())
     this.log = entries
-    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [], adds: "now", tells: true, contacts: [] } : { ...work, contacts, threads: work.threads.map(this.going), tells: true, offline: mode === "offline" }
+    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [], adds: "now", tells: true, contacts: [], plans: [] } : { ...work, contacts, threads: work.threads.map(this.going), tells: true, plans: [], parallel: { [BRAIN]: 16, rnr_studio: 4, dev_pc: 2, dev_mac: 3 }, offline: mode === "offline" }
     if (mode === "live") this.drift()
   }
 
@@ -275,6 +275,7 @@ export class MockWork implements WorkSource {
   private set(change: Partial<Work>) {
     this.work = { ...this.work, ...change, ...(change.threads && { threads: change.threads.map(this.going) }) }
     this.listeners.forEach((l) => l())
+    if (change.threads) this.advance()
   }
   private later(ms: number, fn: () => void) {
     const timer = setTimeout(() => { this.timers.delete(timer); fn() }, ms)
@@ -363,6 +364,28 @@ export class MockWork implements WorkSource {
         }))
         return { id: command.key }
       }
+      case "plan.create": {
+        const id = "pln-" + command.key
+        if (!this.work.plans!.some((p) => p.id === id)) {
+          this.set({ plans: [{ id, at: now, title: command.goal.split("\n")[0].slice(0, 160), goal: command.goal, project: command.project, state: "drafting", pieces: [] }, ...this.work.plans!] })
+          this.draft(id)
+        }
+        return { id }
+      }
+      case "plan.draft": this.plan(command.plan, { state: "drafting", reason: undefined }); this.draft(command.plan); return {}
+      case "plan.update": this.plan(command.plan, { pieces: command.pieces }); return {}
+      case "plan.start": {
+        const plan = this.work.plans!.find((p) => p.id === command.plan)!
+        if (plan.state === "ready") this.plan(plan.id, { state: "started", pieces: plan.pieces.map((p) => ({ ...p, state: "waiting" })) })
+        this.advance()
+        return {}
+      }
+      case "plan.go": {
+        const plan = this.work.plans!.find((p) => p.id === command.plan)!
+        this.plan(plan.id, { pieces: plan.pieces.map((p) => (p.id === command.piece && p.state === "blocked" ? this.begin(plan, p) : p)) })
+        return {}
+      }
+      case "plan.delete": this.set({ plans: this.work.plans!.filter((p) => p.id !== command.plan) }); return {}
       case "pull.merge": {
         const t = this.work.threads.find((x) => x.id === command.thread)!, { merge, pull } = t
         if (merge?.state !== "ready" || !pull) return {}
@@ -507,6 +530,55 @@ export class MockWork implements WorkSource {
       case "did.undo":
         this.set({ did: this.work.did.map((d) => (d.id === command.did ? { ...d, undone: true } : d)) })
         return {}
+    }
+  }
+
+  private plan(id: string, change: Partial<Plan>) {
+    this.set({ plans: this.work.plans!.map((p) => (p.id === id ? { ...p, ...change } : p)) })
+  }
+  /** Remy's plan, a moment after he asks. */
+  private draft(id: string) {
+    this.later(2200, () => {
+      const plan = this.work.plans!.find((p) => p.id === id)
+      if (plan?.state !== "drafting") return
+      const at = this.work.projects.find((p) => p.id === plan.project), bot = this.work.agents.find((a) => a.kind === "code" && a.project === plan.project)
+      const coder = coderFor(this.work.coders, at, bot)?.id ?? BRAIN, codes = coder === BRAIN ? "remy" : bot?.id ?? "remy"
+      this.plan(id, { state: "ready", pieces: [
+        { id: "p1", title: "Find what people ask for", text: "Read the last month of feedback mail. List the five things people ask for most, with a link to each.", agent: "scout", runner: BRAIN, after: [] },
+        { id: "p2", title: "Check how it works now", text: "Read the code around this and write down how it works today, what it depends on and what could break.", agent: codes, runner: coder, after: [] },
+        { id: "p3", title: "Build the change", text: "Make the change that answers the top request. Keep it small, add tests and open a pull request.", agent: codes, runner: coder, after: ["p1", "p2"] },
+        { id: "p4", title: "Write the announcement", text: "Write three plain sentences about what changed and who it helps.", agent: "remy", runner: BRAIN, after: ["p3"] },
+      ] })
+    })
+  }
+  private begin(plan: Plan, piece: PlanPiece): PlanPiece {
+    const thread = this.id("thread"), coder = this.work.coders.find((c) => c.id === piece.runner)
+    this.log.set(thread, [{ id: this.id("e"), at: clock(), kind: "you", text: piece.text }])
+    this.later(0, () => {
+      this.set({ threads: [{ id: thread, title: piece.title, agent: piece.agent, at: clock(), state: "running", step: "Thinking", started_at: clock(), spent: { tokens: 0, runs: 1, reported: 0 }, project: plan.project, ...(coder && { runner: coder.name, runner_id: coder.id }) }, ...this.work.threads] })
+      this.play(thread, piece.agent, Boolean(coder))
+    })
+    return { ...piece, state: "going", reason: undefined, thread }
+  }
+  /** Moves each started plan on from what its work did, as the brain does. */
+  private advance() {
+    for (const plan of this.work.plans ?? []) if (plan.state === "started") {
+      let pieces = plan.pieces.map((p): PlanPiece => {
+        const state = p.state === "going" ? this.work.threads.find((t) => t.id === p.thread)?.state : undefined
+        return state === "done" || state === "failed" || state === "stopped" ? { ...p, state } : p
+      })
+      for (let moved = true; moved;) {
+        moved = false
+        pieces = pieces.map((p): PlanPiece => {
+          if (p.state !== "waiting") return p
+          const before = pieces.filter((other) => p.after.includes(other.id))
+          const lost = before.find((other) => other.state === "failed" || other.state === "stopped" || other.state === "blocked")
+          if (!lost && !before.every((other) => other.state === "done")) return p
+          moved = true
+          return lost ? { ...p, state: "blocked", reason: `“${lost.title}” ${lost.state === "failed" ? "failed" : lost.state === "stopped" ? "was stopped" : "is blocked"}.` } : this.begin(plan, p)
+        })
+      }
+      if (pieces.some((p, i) => p !== plan.pieces[i])) this.plan(plan.id, { pieces, state: pieces.every((p) => p.state === "done") ? "done" : "started" })
     }
   }
 

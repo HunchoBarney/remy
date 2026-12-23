@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound } from "@/bridge/types"
-import type { CoreChange, CoreInbound, CoreObjects, CoreOutbound, Request, Result, Run } from "../../../../../brain/src/core-contract"
+import type { CoreChange, CoreInbound, CoreObjects, CoreOutbound, PlanDraftPiece, Request, Result, Run } from "../../../../../brain/src/core-contract"
 import { CORE, CoreSource } from "./core"
 import type { Entry } from "./model"
 import { WorkStore } from "./store"
@@ -19,6 +19,7 @@ interface Work {
   moveRun(run: string, state: Run["state"], more?: { reason?: string }): Run | undefined
   say(thread: string, text: string, from: "me" | "agent" | "other", run?: Run, who?: string): void
   ask(request: Partial<Request> & Pick<Request, "kind" | "title">): Request
+  plans: { drafted(plan: string, pieces: PlanDraftPiece[]): unknown }
 }
 interface Store {
   need<K extends keyof CoreObjects>(kind: K, id: string): CoreObjects[K]
@@ -659,6 +660,85 @@ it("keeps a message to several tasks as the same press while an older brain that
   await h.connect([CORE, "run.tell"])
   expect((await h.store.run(command))!.id).toBe(h.core.store.all("instruction")[0].id)
   expect(h.core.store.all("instruction")).toHaveLength(1)
+})
+
+/** A project with a plan he can start: two pieces at once on a computer, and one after them. */
+async function planned() {
+  const h = await open()
+  h.core.change(() => h.core.store.add("runner", { id: "dev_mac", name: "MacBook", kind: "mac", engines: ["codex"], parallel: 2, online: true }))
+  await h.connect([CORE, "plan.start"])
+  const project = h.core.change((work) => work.createProject({ name: "Northstar", repos: [{ repo: "acme/northstar" }] })).value.id
+  const make = { type: "plan.create" as const, project, goal: "Launch it", key: "one-press" }
+  const piece = (id: string, runner: string, after: string[] = []) => ({ id, title: id, text: "Do " + id, agent: "remy", runner, after })
+  const pieces = [piece("a", "dev_mac"), piece("b", "dev_mac"), piece("c", "brain", ["a", "b"])]
+  const saved = (id: string) => h.core.store.need("plan", id)
+  const shown = (id: string) => h.read().plans!.find((p) => p.id === id)!
+  const ready = async () => {
+    const { id } = (await h.store.run(make))!
+    h.core.change((work) => work.plans.drafted(id!, pieces))
+    await vi.waitFor(() => expect(shown(id!).pieces).toHaveLength(3))
+    return id!
+  }
+  return { ...h, make, pieces, saved, shown, ready }
+}
+
+it("offers plans only where the brain has them, and makes one plan of one press", async () => {
+  const h = await planned()
+  expect(h.read().plans).toEqual([])
+  expect(h.read().parallel).toMatchObject({ dev_mac: 2 })
+  h.mac.deaf = true
+  const first = h.store.run(h.make)
+  await settle()
+  h.drop()
+  h.mac.sent.length = 0
+  await h.connect([CORE])
+  expect(h.read().plans).toBeUndefined()
+  expect(await first).toBeUndefined()
+  expect(h.store.failure(h.make)).toBeUndefined()
+  expect(await h.store.run(h.make)).toBeUndefined()
+  expect(h.store.failure(h.make)).toBe("unsent")
+  expect(h.mac.sent.filter((message) => message.type === "core.change")).toEqual([])
+  h.drop()
+  await h.connect([CORE, "plan.start"])
+  const { id } = (await h.store.run(h.make))!
+  expect(h.core.store.all("plan").map((p) => p.id)).toEqual([id])
+  await vi.waitFor(() => expect(h.read().plans).toMatchObject([{ id, title: "Launch it", state: "drafting" }]))
+})
+
+it("never saves over or starts a plan that changed somewhere else since he saw it", async () => {
+  const h = await planned()
+  const id = await h.ready()
+  const theirs = h.pieces.map((p) => (p.id === "b" ? { ...p, text: "Do b well" } : p))
+  // It changes while his own press is on its way.
+  h.hold()
+  const start = h.store.run({ type: "plan.start", plan: id, pieces: h.pieces })
+  h.elsewhere({ op: "plan.update", plan: id, pieces: theirs })
+  h.release()
+  expect(await start).toBeUndefined()
+  await vi.waitFor(() => expect(h.shown(id).pieces[1].text).toBe("Do b well"))
+  expect(await h.store.run({ type: "plan.start", plan: id, pieces: h.pieces })).toBeUndefined()
+  expect(await h.store.run({ type: "plan.update", plan: id, pieces: h.pieces.slice(0, 1), was: h.pieces })).toBeUndefined()
+  expect(await h.store.run({ type: "plan.draft", plan: id, text: "Shorter", was: h.pieces })).toBeUndefined()
+  expect(h.saved(id)).toMatchObject({ state: "ready", pieces: theirs })
+  expect(h.shown(id).pieces).toEqual(theirs)
+  expect(h.core.store.all("thread").filter((t) => t.plan)).toEqual([])
+})
+
+it("starts his last edit once it is saved, and once however often he presses", async () => {
+  const h = await planned()
+  const id = await h.ready()
+  const mine = h.pieces.map((p) => (p.id === "a" ? { ...p, text: "Do a first" } : p))
+  h.hold()
+  const edit = h.store.run({ type: "plan.update", plan: id, pieces: mine, was: h.pieces })
+  expect(h.shown(id).pieces[0].text).toBe("Do a first")
+  const start = h.store.run({ type: "plan.start", plan: id, pieces: mine })
+  h.release()
+  expect(await edit).toBeDefined()
+  expect(await start).toBeDefined()
+  await h.store.run({ type: "plan.start", plan: id, pieces: mine })
+  expect(h.saved(id).pieces.map((p) => [p.text, p.state])).toEqual([["Do a first", "going"], ["Do b", "going"], ["Do c", "waiting"]])
+  expect(h.core.store.all("thread").filter((t) => t.plan)).toHaveLength(2)
+  await vi.waitFor(() => expect(h.shown(id).state).toBe("started"))
 })
 
 it("asks a new connection for nothing until that connection says it has the core", async () => {
@@ -1309,4 +1389,87 @@ it("runs a bot now once, and keeps a deleted one only to name it", async () => {
   expect(h.read().agents.map((a) => a.id)).not.toContain(h.id)
   expect(h.read().gone).toMatchObject([{ id: h.id, name: "Scout", deleted: true }])
   expect(h.read().threads.find((t) => t.id === first!.id)).toMatchObject({ agent: h.id })
+})
+
+const PEOPLE = [CORE, "core.contacts"]
+const contactsOf = (h: Awaited<ReturnType<typeof home>>) => h.core.store.all("contact")
+const addDana = async (h: Awaited<ReturnType<typeof home>>) => (await h.store.run({ type: "contact.create", contact: { name: "Dana", company: "Acme", notes: "Met in May" }, key: crypto.randomUUID() }))!.id!
+/** Presses while the brain's answers are lost, and waits until he is told so. */
+const unheard = async <T>(h: Awaited<ReturnType<typeof home>>, press: () => Promise<T>) => {
+  h.mac.deaf = true
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  const pressed = press()
+  await vi.advanceTimersByTimeAsync(21_000)
+  vi.useRealTimers()
+  h.mac.deaf = false
+  return pressed
+}
+
+it("shows the contacts he saved only where the brain keeps them", async () => {
+  const h = await open()
+  h.elsewhere({ op: "contact.create", contact: { name: "Dana" } })
+  await h.connect()
+  expect(h.read().contacts).toBeUndefined()
+  h.drop()
+  await h.connect(PEOPLE)
+  expect(h.read().contacts).toMatchObject([{ name: "Dana" }])
+})
+
+it("adds a contact once when the first try got no answer, and says so when it is deleted since", async () => {
+  const h = await open()
+  await h.connect(PEOPLE)
+  const create = { type: "contact.create", contact: { name: "Dana" }, key: crypto.randomUUID() } as const
+  expect(await unheard(h, () => h.store.run(create))).toBeUndefined()
+  expect(h.store.failure(create)).toBeUndefined()
+  const [{ id }] = contactsOf(h)
+  expect(await h.store.run(create)).toEqual({ id })
+  expect(contactsOf(h)).toHaveLength(1)
+  h.elsewhere({ op: "contact.delete", contact: id })
+  await settle()
+  const again = { ...create }
+  expect(await h.store.run(again)).toBeUndefined()
+  expect(h.store.failure(again)).toBe("refused")
+  expect(contactsOf(h)).toHaveLength(0)
+})
+
+it("can still bring back a contact when the brain's word that it is deleted never came", async () => {
+  const h = await open()
+  await h.connect(PEOPLE)
+  const id = await addDana(h)
+  const answer = await unheard(h, () => h.store.run({ type: "contact.delete", contact: id }))
+  expect(answer?.unconfirmed).toEqual([id])
+  expect(contactsOf(h)).toHaveLength(0)
+  await h.store.run(answer!.undo!)
+  expect(contactsOf(h)).toMatchObject([{ id, name: "Dana", company: "Acme", notes: "Met in May" }])
+})
+
+it("keeps both when two devices change different fields of a contact, and writes over neither's same field", async () => {
+  const h = await open()
+  await h.connect(PEOPLE)
+  const id = await addDana(h)
+  h.hold()
+  const mine = h.store.run({ type: "contact.update", contact: id, set: { company: "Bolt" }, was: { company: "Acme" } })
+  h.elsewhere({ op: "contact.update", contact: id, set: { notes: "Moved to Oslo" } })
+  h.release()
+  expect(await mine).toBeDefined()
+  expect(contactsOf(h)).toMatchObject([{ company: "Bolt", notes: "Moved to Oslo" }])
+  h.elsewhere({ op: "contact.update", contact: id, set: { company: "Crane" } })
+  await settle()
+  expect(await h.store.run({ type: "contact.update", contact: id, set: { company: "Delta" }, was: { company: "Bolt" } })).toBeUndefined()
+  expect(contactsOf(h)).toMatchObject([{ company: "Crane" }])
+})
+
+it("never takes back another device's change with his own, even when the answer to his came late", async () => {
+  const h = await open()
+  await h.connect(PEOPLE)
+  const id = await addDana(h)
+  h.mac.deaf = true
+  const mine = h.store.run({ type: "contact.update", contact: id, set: { company: "Bolt" }, was: { company: "Acme" } })
+  await settle()
+  h.drop()
+  h.elsewhere({ op: "contact.update", contact: id, set: { company: "Crane" } })
+  await h.connect(PEOPLE)
+  const { undo } = (await mine)!
+  expect(await h.store.run(undo!)).toBeUndefined()
+  expect(contactsOf(h)).toMatchObject([{ company: "Crane" }])
 })
