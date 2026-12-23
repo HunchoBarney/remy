@@ -21,6 +21,14 @@ const dinners = { labels: ["Protein", "Spice"], options: [
 const page = (url) => ({ url, title: new URL(url).hostname })
 const amazon = { service: "amazon", want: "USB-C charger for a laptop", max_price: 40, must: ["USB-C"] }
 const dinner = { service: "doordash", want: "Vegetarian dinner", place: "Kitsilano, Vancouver", country: "CA", max_price: 25, must: ["Vegetarian"], options: 2 }
+const PRO = "https://www.amazon.ca/dp/B01NAWKYZ0", GRAY = "https://www.amazon.ca/dp/B01N6QKT7H"
+const CHICKEN = "https://www.mcdonalds.com/us/en-us/product/mcchicken.html", FISH = "https://www.mcdonalds.com/us/en-us/product/filet-o-fish.html"
+function compared(entries, from = "") {
+  const options = entries.map(([name, url, price, label, text]) => ({
+    name, url, price, price_url: url, currency: from ? "USD" : "CAD", from, facts: [fact(label, text, url)],
+  }))
+  return { text: JSON.stringify({ labels: [entries[0][3]], options }), sources: options.map(({ url }) => page(url)) }
+}
 
 function shopper(body) {
   const items = Array.isArray(body.input) ? body.input : []
@@ -28,10 +36,17 @@ function shopper(body) {
   const from = items.findLastIndex((item) => item.role === "user")
   const said = text(items[from] ?? {}), after = items.slice(from + 1)
   if (body.text?.format?.name === "shortlist") {
+    if (/controllers/i.test(said)) return compared([
+      ["Nintendo Switch Pro Controller", PRO, 84.99, "Layout", "One controller"],
+      [/wrong color/i.test(said) ? "Neon Joy-Con" : "Nintendo Joy-Con (L/R) Gray", GRAY, 89.99, "Layout", "Left and right"],
+    ])
+    if (/sandwiches/i.test(said)) return compared([["McChicken", CHICKEN, 4.49, "Protein", "Chicken"], ["Filet-O-Fish", FISH, 5.49, "Protein", "Fish"]], "McDonald’s")
     if (/unicorn/i.test(said)) return { text: JSON.stringify({ labels: [], options: [{ ...chargers.options[0], name: "Unicorn-horn charger" }] }), sources: [page(UGREEN)] }
     return /dinner/i.test(said) ? { text: JSON.stringify(dinners), sources: [SAFFRON, GARDEN, DASH].map(page) } : { text: JSON.stringify(chargers), sources: [ANKER, UGREEN, US].map(page) }
   }
   if (!body.tools?.some(({ name }) => name === "shortlist")) return
+  if (/controllers/i.test(said)) return after.length ? "The Joy-Con split into two." : { tool: "shortlist", args: { service: "amazon", want: /wrong color/i.test(said) ? "Controllers, wrong color" : "Switch controllers", store: "amazon.ca" } }
+  if (/sandwiches/i.test(said)) return after.length ? "The McChicken costs less." : { tool: "shortlist", args: { service: "doordash", want: "Sandwiches", place: "Seattle", country: "US" } }
   if (/unicorn/i.test(said)) return after.length ? "I found nothing I can stand behind. Any USB-C charger would widen it." : { tool: "shortlist", args: { ...amazon, want: "unicorn-horn charger", store: "amazon.ca" } }
   if (/Amazon\.ca/.test(said)) return after.length ? "I'd take the Anker: it's 65 W and in budget. Its page doesn't say whether a cable comes with it." : { tool: "shortlist", args: { ...amazon, store: "amazon.ca" } }
   if (/on Amazon/.test(said)) {
@@ -62,6 +77,9 @@ journey("a charger to buy: compared by what their pages say, and opened in the A
   await shown.getByText("CA$39.99").waitFor()
   assert.deepEqual(await shown.getByRole("listitem").count(), 2)
   const [anker, ugreen] = [shown.getByRole("listitem").nth(0), shown.getByRole("listitem").nth(1)]
+  assert.equal(await shown.getByRole("img").count(), 0)
+  assert.equal(await anker.getByText("Not found", { exact: true }).isVisible(), false)
+  await shown.getByRole("button", { name: "Details" }).click()
   await anker.getByText("Not found", { exact: true }).waitFor()
   await ugreen.getByText("Price not found").waitFor()
   assert.equal(await anker.getByRole("link", { name: "Open on Amazon: Anker 735 GaNPrime 65W" }).getAttribute("href"), "https://www.amazon.ca/dp/B0C6DX66TN")
@@ -74,6 +92,7 @@ journey("dinner near him: two meals from the restaurants' menus, the exact order
   await me.context.grantPermissions(["clipboard-read", "clipboard-write"])
   await me.ask("Find two vegetarian dinner options near Kitsilano, Vancouver for under $25 and I'll use DoorDash")
   const shown = card("Vegetarian dinner")
+  await shown.getByRole("button", { name: "Details" }).click()
   await shown.getByText("Whole menu is vegetarian").waitFor()
   assert.deepEqual(await shown.getByRole("listitem").count(), 2)
   assert.deepEqual((await hrefs(shown)).filter((href) => /doordash/.test(href)), ["https://www.doordash.com/"])
@@ -82,6 +101,52 @@ journey("dinner near him: two meals from the restaurants' menus, the exact order
   await me.shot("dinner")
   assert.equal((await me.ask("Give me the exact order for the second one")).text, "Crispy tofu rice bowl\nGarden Bowl")
 })
+
+journey("an exact local controller photo opens in place and details are optional", async (me, card) => {
+  await me.ask("Compare two Switch controllers on Amazon.ca")
+  const shown = card("Switch controllers")
+  await shown.getByRole("img", { name: "Nintendo Switch Pro Controller" }).waitFor()
+  assert.deepEqual(await shown.getByRole("img").evaluateAll((photos) => Promise.all(photos.map(async (img) => {
+    await img.decode()
+    return new URL(img.currentSrc).origin === location.origin && img.naturalWidth > 400
+  }))), [true, true])
+  await me.shot("controllers")
+  const src = await shown.getByRole("img").first().getAttribute("src")
+  await shown.getByRole("button", { name: /Enlarge Nintendo Switch/ }).click()
+  const detail = me.page.getByRole("dialog", { name: "Nintendo Switch Pro Controller" })
+  await detail.getByRole("img").waitFor()
+  assert.equal(await detail.getByRole("img").getAttribute("src"), src)
+  await me.page.keyboard.press("Escape")
+  await detail.waitFor({ state: "hidden" })
+  const details = shown.getByRole("button", { name: "Details" })
+  await details.click()
+  await shown.getByText("Left and right", { exact: true }).waitFor()
+  await details.click()
+  assert.equal(await shown.getByText("Left and right", { exact: true }).isVisible(), false)
+})
+
+journey("a different finish cannot borrow the pictured variant, and a broken photo leaves both links usable", async (me, card) => {
+  await me.ask("Find controllers on Amazon.ca, even the wrong color")
+  const shown = card("Controllers, wrong color")
+  await shown.getByRole("img", { name: "Nintendo Switch Pro Controller" }).waitFor()
+  assert.equal(await shown.getByRole("img").count(), 1)
+  await me.shot("mixed")
+  await shown.getByRole("img").dispatchEvent("error")
+  await shown.getByRole("img").waitFor({ state: "detached" })
+  assert.equal(await shown.getByRole("link", { name: /Open on Amazon/ }).count(), 2)
+})
+
+journey("the restaurant’s exact dishes are pictured alongside menu prices and the DoorDash handoff", async (me, card) => {
+  await me.ask("Compare McDonald’s sandwiches in Seattle for DoorDash")
+  const shown = card("Sandwiches")
+  await shown.getByRole("img", { name: "Filet-O-Fish" }).waitFor()
+  await shown.getByText("$4.49").waitFor()
+  await shown.getByRole("button", { name: "Copy order: McChicken" }).waitFor()
+  await shown.getByRole("link", { name: /Open DoorDash/ }).waitFor()
+  assert.deepEqual(await shown.getByRole("img").evaluateAll((images) => images.map((img) => img.alt)), ["McChicken", "Filet-O-Fish"])
+  assert.ok(await shown.getByRole("img").evaluateAll((images) => images.every((img) => new URL(img.src).origin === location.origin)))
+  await me.shot("sandwiches")
+}, { dark: true })
 
 journey("with no store named he is asked which one, and his answer decides the link", async (me, card) => {
   const box = me.page.getByRole("main").getByRole("textbox").first()
