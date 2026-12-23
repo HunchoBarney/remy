@@ -295,18 +295,18 @@ export class Agents {
         }
         items.push({ role: "user", content: order.text });
       }
-      for (const child of helpers) items.push(developer(this.helped(child)));
+      for (const child of helpers) items.push(developer(this.helped(run, child)));
       this.add(run.id, items);
       this.setNotes(run.id, { turns: notes?.turns ?? 0, due: items.length > 0 || Boolean(notes?.due), heard: [...(notes?.heard ?? []), ...helpers.map((child) => child.id)] });
     });
   }
 
-  private helped(child: Run): string {
+  private helped(run: Run, child: Run): string {
     const { store } = this.hub;
     const said = store.events(child.thread, { run: child.id, limit: 200 }).events.filter(({ body }) => body.type === "message" && body.from === "agent").at(-1);
     const results = store.list("result", { thread: child.thread, limit: 20 }).objects.filter((result) => result.run === child.id).map((result) => `${result.title}${result.url ? ` ${result.url}` : ""}`);
     const how = child.state === "done" ? "finished" : child.state === "failed" ? `failed: ${child.reason ?? "no reason given"}` : "was stopped";
-    return [`Your helper on "${child.title}" (thread ${child.thread}) ${how}.`, said && "text" in said.body ? quoted(said.body.text) : "", results.length ? `Results:\n${results.join("\n")}` : ""].filter(Boolean).join("\n");
+    return [`Your helper on "${child.title}" (thread ${child.thread}) ${how}.`, said && "text" in said.body ? quoted(said.body.text) : "", results.length ? `Results:\n${child.agent === run.agent ? results.join("\n") : quoted(results.join("\n"))}` : ""].filter(Boolean).join("\n");
   }
 
   /** What a run starts with: the conversation so far, the issue it is for, and what was asked. */
@@ -316,7 +316,8 @@ export class Agents {
     // Its own words come last, all at once.
     const takers = store.takers(events);
     const said = this.hub.work.readable(run, events).flatMap(({ seq, body, run: from }) => (body.type === "message" && from !== run.id && takers.get(seq) !== run.id ? [body] : []));
-    const before = said.slice(-HISTORY).map(({ from, name, text, instruction }) => from === "agent" ? { role: "assistant", content: short(text) }
+    const before = said.slice(-HISTORY).map(({ from, agent, name, text, instruction }) => from === "agent" && (!agent || agent === run.agent) ? { role: "assistant", content: short(text) }
+      : from === "agent" ? developer(`Another agent said:\n${quoted(short(text))}`)
       : instruction ? developer(`He told this to several agents at once, for the work each had then. Don't act on it now:\n${quoted(short(text))}`)
       : from === "me" ? { role: "user", content: short(text) } : developer(`Someone else said:\n${quoted(`${name ? `${name}: ` : ""}${short(text)}`)}`));
     const issue = run.issue ? store.get("issue", run.issue) : undefined;

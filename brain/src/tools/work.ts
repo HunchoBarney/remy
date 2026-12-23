@@ -5,7 +5,7 @@ import type { Agent, CoreCommand, CoreKind, CoreObjects, Issue, Run, Runner, Thr
 import type { Ask } from "../core/agents.ts";
 import { apply, changeSchema } from "../core/commands.ts";
 import type { Core } from "../core/core.ts";
-import { may } from "../core/grants.ts";
+import { covers, may } from "../core/grants.ts";
 import { MAX_DEPTH } from "../core/runners.ts";
 import { CoreError } from "../core/store.ts";
 import { BRAIN_RUNNER, isActive, REMY_AGENT, speaker, type Work } from "../core/work.ts";
@@ -90,8 +90,8 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
   const helpers = may(agent, "agents") || all;
   const codes = may(agent, "code");
   const issues = may(agent, "issues") || all;
-  /** A bot that can't use the whole app reaches only its own threads and those of the work it is part of. */
-  const own = (thread: Thread) => all || thread.agent === agent.id || thread.id === run?.thread || (run !== undefined && store.all("run", { thread: thread.id }).some((other) => other.root === run.root));
+  /** A bot that can't use the whole app reaches only its own threads and, in the work it is part of, those of agents that may use no more than it. */
+  const own = (thread: Thread) => all || thread.agent === agent.id || thread.id === run?.thread || (run !== undefined && covers(agent, store.need("agent", thread.agent)) && store.all("run", { thread: thread.id }).some((other) => other.root === run.root));
   const reach = (id: unknown): Thread => {
     const thread = store.need("thread", String(id ?? ""));
     if (!own(thread)) throw new CoreError("refused", "That thread isn't part of your work.");
@@ -191,6 +191,10 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     if (!handed(issue.links, [run?.issue])) throw new CoreError("refused", `${issue.id} has an email linked that isn't shared with ${agent.name}. He can start it.`);
     if (issue.blocked_by.some((id) => !["done", "canceled"].includes(store.need("issue", id).state))) throw new CoreError("refused", `${issue.id} waits for ${issue.blocked_by.join(", ")}.`);
   };
+  /** An agent gives work only to one that may use no more than it. */
+  const checkReach = (who: Agent): void => {
+    if (!covers(agent, who)) throw new CoreError("refused", `${who.name} may use more than ${agent.name}, so ${agent.name} can't give it work. He or Remy can.`);
+  };
   const checkLimits = (): void => {
     if (!run) return;
     if (run.depth + 1 > MAX_DEPTH) throw new CoreError("limit", "Helpers can't go deeper than this. Do this part yourself.");
@@ -206,6 +210,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     const who = !wanted ? agent : store.all("agent").find((other) => !other.deleted && (other.id === args.agent || other.name.toLowerCase() === wanted));
     if (!who) throw new CoreError("not_found", `There's no bot called ${args.agent}.`);
     if (who.id !== agent.id && who.id === REMY_AGENT) throw new CoreError("refused", "A bot can't start Remy, which may use more than the bot may.");
+    checkReach(who);
     if (args.code === true && (!may(agent, "code") || !may(who, "code"))) throw new CoreError("refused", `${may(agent, "code") ? who.name : agent.name} isn't allowed to work on code.`);
     const issue = args.issue ? store.need("issue", String(args.issue)) : undefined;
     if (issue) checkIssue(issue);
@@ -244,12 +249,14 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
         return said.join("\n") || "Not done: say what to start.";
       }),
       make("tell_work", "Say something to work in another thread: a correction, an answer or a follow-up.", object({ thread: string("The thread's id."), text: string("What to say.") }, ["thread", "text"]), guarded(({ thread, text }) => {
-        const { id, read_only, issue } = reach(thread);
+        const { id, read_only, issue, agent: owner, runner, workspace } = reach(thread);
         if (id === run?.thread) throw new CoreError("invalid", "That's this thread. Just do it.");
         if (readOnly && !read_only) throw new CoreError("refused", "This work may change nothing, and that one may.");
         const said = String(text ?? "").trim();
         if (!said) throw new CoreError("invalid", "Say something.");
         const going = core.work.taker(id);
+        checkReach(store.need("agent", going?.agent ?? owner));
+        if (!codes && (going?.runner ?? runner ?? workspace?.runner ?? BRAIN_RUNNER) !== BRAIN_RUNNER) throw new CoreError("refused", `${agent.name} isn't allowed to work on code.`);
         if (!going) {
           if (issue) checkIssue(store.need("issue", issue));
           checkLimits();
