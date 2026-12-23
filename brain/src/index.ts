@@ -26,7 +26,7 @@ import { sum } from "./core/agents.ts";
 import { body as agentBody, type Home as AgentHome, usageOf } from "./core/body.ts";
 import { Core, CORE, CORE_ALERTS, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
-import { type Aim, drops, type Heard, said, stopsOnce, takes, watches } from "./core/said.ts";
+import { type Aim, drops, type Heard, missedStop, said, stopsLate, stopsOnce, takes, watches } from "./core/said.ts";
 import { RUNNER } from "./core/runners.ts";
 import { isActive } from "./core/work.ts";
 import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, Runner as CoreRunner, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
@@ -3761,10 +3761,30 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return kept.frames;
   }
 
+  /** Whether the answer to a spoken request is still to come, so it says what became of a Stop itself. */
+  private answersSoon(node: string, request: string): boolean {
+    return this.hearing.get(`${node}:${request}`)?.run !== undefined;
+  }
+
+  /** Stops what a spoken request began, also when its answer has gone or the Brain restarted since. */
+  private stopSaid(ws: WebSocket, node: string, request: string): void {
+    if (!this.wiped && this.speaks(ws) && !this.answersSoon(node, request)) stopsLate(this.core(), node, request);
+  }
+
+  /** What became of what a spoken request stopped, for an install that may have missed it. */
+  private async stopReply(ws: WebSocket, node: string, request: string, id: string): Promise<string[] | undefined> {
+    if (this.wiped || !this.speaks(ws) || this.answersSoon(node, request)) return;
+    const answer = await missedStop(this.core(), node, request, () => this.wiped);
+    if (answer) return [JSON.stringify({ type: "reply", id, ...answer, ms: 0, actions: [] })];
+  }
+
   /** Answers a receipt's status with the reply the install missed: the run as accepted, so the install knows whose reply it is, then the reply. False when there is none to give. */
-  private retell(ws: WebSocket, install: string, request: string, { run, state, outcome, stop_requested }: ReceiptView): boolean {
-    const frames = run && !stop_requested && outcome !== "stopped" && (state !== "accepted" || this.pendingRun?.id === run) ? this.missed(ws, install, run) : undefined;
+  private async retell(ws: WebSocket, install: string, request: string, { run, state, outcome, stop_requested, result_acknowledged }: ReceiptView): Promise<boolean> {
+    if (!run) return false;
+    const frames = (!stop_requested && outcome !== "stopped" && (state !== "accepted" || this.pendingRun?.id === run) ? this.missed(ws, install, run) : undefined)
+      ?? (!result_acknowledged ? await this.stopReply(ws, install, request, run) : undefined);
     if (!frames) return false;
+    if (ws.readyState >= 2) return true;
     for (const frame of [JSON.stringify({ type: "request.receipt", request, run, state: "accepted" }), ...frames]) ws.send(frame);
     return true;
   }
@@ -3779,22 +3799,26 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const before = this.requestReceipts.status(install, generation, request, () => false);
       if (before.state === "completed" && before.run === message.run) this.requestReceipts.acknowledge(install, generation, request);
     }
+    let telling = false;
     if (message.type === "request.stop") {
       const run = this.requestReceipts.stopRequest(install, generation, request);
       if (run) this.cancelReceipt(run);
       // His Mac takes the receipt as the last word on it, so what became of a spoken request goes first.
       const heard = run ? [...this.hearing.values()].find((heard) => heard.run === run && !heard.waits) : undefined;
       if (heard) {
+        telling = true;
         ws.send(JSON.stringify({ type: "request.receipt", request, run, state: "accepted" }));
         await heard.told;
-      }
+      } else this.stopSaid(ws, install, request);
     }
     const reserved = message.type === "request.reserve" ? this.requestReceipts.reserve(install, generation, request) : undefined;
     const status = reserved?.state === "reserved" ? reserved
       : this.requestReceipts.status(install, generation, request, (run) => this.receiptLive(run) && (this.speaks(ws) || ![...this.hearing.values()].some((heard) => heard.run === run)));
     if (message.type === "request.reserve" && status.state === "reserved") this.ctx.waitUntil(this.schedule());
     if (message.type === "request.result_ack" && status.run && message.run === status.run) this.unheard.delete(`${install}:${status.run}`);
-    if (message.type === "request.status" && this.retell(ws, install, request, status)) return;
+    if (message.type === "request.status" && await this.retell(ws, install, request, status)) return;
+    // The receipt of a Stop he said is done once it is handled, so pressing Stop on that leaves no mark there.
+    if (message.type === "request.stop" && !telling && await this.retell(ws, install, request, { ...status, stop_requested: true })) return;
     const { conn } = attached(ws);
     if (message.type === "request.status" && status.state === "accepted" && status.run && conn) this.toldRun.set(status.run, conn);
     ws.send(JSON.stringify({ type: "request.receipt", ...(typeof message.id === "string" && message.id.length <= 80 ? { id: message.id } : {}), request, ...status }));
@@ -4027,7 +4051,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       case "request.resume": {
         const { node } = attached(ws);
         if (!node || !this.outlives(ws) || typeof message.id !== "string" || !isRequestId(message.id) || isReceiptRun(message.id) || !(await this.allow("window")) || !(await this.admitted(ws, true)) || ws.readyState >= 2) break;
-        const frames = this.missed(ws, node, message.id);
+        const frames = this.missed(ws, node, message.id) ?? await this.stopReply(ws, node, message.id.toLowerCase(), message.id);
+        if (ws.readyState >= 2) break;
         const heard = this.hearing.get(`${node}:${message.id.toLowerCase()}`);
         if (frames) for (const frame of frames) ws.send(frame);
         else ws.send(JSON.stringify({ type: "request.resumed", id: message.id,
@@ -4098,6 +4123,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const run = typeof message.run === "string" ? this.runs.get(message.run)
           ?? (current ? [...this.runs.values()].find((going) => going.node === node && going.approvalFor === message.run) : undefined) : undefined;
         for (const heard of this.hearing.values()) if ((message.run === undefined || message.run === heard.run || (typeof message.run === "string" && message.run.toLowerCase() === heard.said)) && (heard.conn === conn || (installWide && heard.node === node))) this.unhear(heard);
+        if (node && current && typeof message.run === "string") this.stopSaid(ws, node, message.run.toLowerCase());
         if (message.run !== undefined && !run) break;
         const asked = (going: Run) => going.from === conn || (installWide && going.node === node);
         for (const going of run ? [run] : [...this.runs.values()].filter((going) => asked(going) || (conn !== undefined && going.on.has(conn)))) {
@@ -4191,7 +4217,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         if (early) {
           const known = this.requestReceipts.status(early.install, early.generation, message.id.toLowerCase(), (run) => this.receiptLive(run));
           if (known.run || known.state === "completed") {
-            if (this.retell(ws, early.install, message.id.toLowerCase(), known)) break;
+            if (await this.retell(ws, early.install, message.id.toLowerCase(), known)) break;
             ws.send(JSON.stringify({ type: "request.receipt", request: message.id.toLowerCase(), ...known }));
             break;
           }
@@ -4226,6 +4252,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           const run = this.requestReceipts.submit(source.install, source.generation, request);
           if (!run) {
             const status = this.requestReceipts.status(source.install, source.generation, request, (run) => this.receiptLive(run));
+            if (message.via === "voice" && await this.retell(ws, source.install, request, status)) break;
             ws.send(JSON.stringify({ type: "request.receipt", request, ...status }));
             break;
           }

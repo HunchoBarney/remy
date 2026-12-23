@@ -6,7 +6,7 @@ import { spoken } from "../tools/web-search.ts";
 import { scheduleThread } from "./agents.ts";
 import { inbound } from "./commands.ts";
 import type { Core, Listener } from "./core.ts";
-import { CoreError } from "./store.ts";
+import { CoreError, type CoreStore } from "./store.ts";
 import { BRAIN_RUNNER, isActive, tookBy, type Work } from "./work.ts";
 
 /** Where what he says goes: the thread on his screen, or what a new one is about; null for a new one about nothing. */
@@ -119,43 +119,79 @@ export async function said(core: Core, asked: Asked, wait = SAID_MS): Promise<He
     throw error;
   }
   if ("reply" in did) return { state: "done", text: did.reply };
-  if ("stopped" in did) return ended(core, did.stopped, gone, did.title);
+  if ("stopped" in did || stopOf(store, key)) return missedStop(core, node, id, gone);
 
-  const { command } = did, words = did;
+  const words = did;
   let run = did.run;
   aloud.add(run);
   try {
     const heard = await until(core, wait, () => {
-      const took = command && tookBy(store, command);
-      if (took && took !== run) {
+      const now = holder(store, words);
+      if (now !== run) {
         aloud.delete(run);
-        aloud.add(run = took);
+        aloud.add(run = now);
       }
       return gone() || stop.aborted || answer(core, words, run);
     }, stop);
     if (gone()) return undefined;
     if (!stop.aborted) return typeof heard === "object" ? heard : { state: "done", text: STILL };
     if (!going(core.work, words.thread).some((other) => other.id === run)) return { state: "done", text: FINISHED };
-    core.change((work) => work.stopRuns([run]));
-    return await ended(core, [run], gone);
+    core.change((work) => stopFor(work, key, run));
+    return await missedStop(core, node, id, gone);
   } finally {
     aloud.delete(run);
   }
 }
 
-/** What to tell him about runs that were asked to stop, once they have ended or it has waited long enough to hear. */
-async function ended(core: Core, runs: string[], gone: () => boolean, title?: string): Promise<Heard | undefined> {
+/** The run that has his words now: others may have taken over from the one that got them first. */
+function holder(store: CoreStore, { run, command }: Extract<Did, { run: string }>): string {
+  let now = (command && tookBy(store, command)) || run;
+  for (let next; (next = tookBy(store, now));) now = next;
+  return now;
+}
+
+/** What one request was told to stop, once it was: what was going in the thread for a spoken Stop, else the run that took its words. */
+function stopOf(store: CoreStore, key: string): { runs: string[]; title?: string } | undefined {
+  const did: Did | undefined = store.answered(key)?.answer;
+  if (did && "stopped" in did) return { runs: did.stopped, title: did.title };
+  const runs: string[] | undefined = store.answered(`${key}:stop`)?.answer;
+  return runs && { runs };
+}
+
+/** Stops these runs and every run under them, and gives each one whose end he is told about. */
+const stopAll = (work: Work, runs: string[]) => [...new Set([...runs, ...work.stopRuns(runs).map(({ id }) => id)])];
+
+/** Stops `run` for the request that began it, and keeps which runs were told, so what became of them can be said again. */
+function stopFor(work: Work, key: string, run: string): void {
+  const told = stopAll(work, [run]);
+  if (!stopOf(work.store, key)) work.store.keep(`${key}:stop`, "said", told);
+}
+
+/** Stops what one spoken request began when nothing waits for its answer any more: the Brain restarted, or he was already told that it goes on. */
+export function stopsLate(core: Core, node: string, id: string): void {
+  const { store } = core, key = keyOf(node, id);
+  const did: Did | undefined = store.answered(key)?.answer;
+  if (!did || !("run" in did) || stopOf(store, key)) return;
+  const run = holder(store, did);
+  if (store.get("run", run)) core.change((work) => stopFor(work, key, run));
+}
+
+/** What to tell him about what one request stopped, as that stands now, once it has ended or it has waited long enough to hear. Undefined when it stopped nothing. */
+export async function missedStop(core: Core, node: string, id: string, gone: () => boolean): Promise<Heard | undefined> {
+  const stop = stopOf(core.store, keyOf(node, id));
+  if (!stop) return undefined;
+  const { runs, title } = stop, it = title ? `“${title}”` : "it";
   const left = () => runs.some((name) => [core.store.get("run", name), ...core.work.under(name)].some((run) => run && isActive(run)));
   await until(core, STOP_MS, () => gone() || !left() || undefined);
   if (gone()) return undefined;
+  if (left()) return { state: "done", text: `I told ${it} to stop, but it hasn't said that it has, so it may still be going.` };
   const now = runs.flatMap((name) => core.store.get("run", name) ?? []);
-  if (!left() && !now.some(({ state }) => state === "stopped")) {
-    const failed = now.find(({ state }) => state === "failed");
-    if (failed) return { state: "done", text: `I can't say that ${title ? `“${title}”` : "it"} stopped. ${failed.reason ?? "It ended with an error."}` };
-    return { state: "done", text: title ? `“${title}” had already finished.` : FINISHED };
-  }
-  if (left()) return { state: "done", text: `I told ${title ? `“${title}”` : "it"} to stop, but it hasn't said that it has, so it may still be going.` };
-  return { state: "done", text: title ? `Stopped “${title}”.` : STOPPED };
+  if (!now.some(({ id }) => id === runs[0])) return { state: "done", text: GONE };
+  const failed = now.find(({ state }) => state === "failed");
+  const doubt = failed ? failed.reason ?? "It ended with an error." : now.length < runs.length ? "Part of it was deleted since." : undefined;
+  if (doubt) return { state: "done", text: `I can't say that ${it} stopped. ${doubt}` };
+  if (now.some(({ state }) => state === "stopped")) return { state: "done", text: title ? `Stopped “${title}”.` : STOPPED };
+  return { state: "done", text: title ? `“${title}” had already finished.` : FINISHED };
 }
 
 /** The first thing `found` gives as the core changes, or undefined after `ms`. */
@@ -192,8 +228,7 @@ function act(work: Work, { text, shows }: Asked, { thread, about, there, open: s
     const now = going(work, thread);
     const mine = runs ? now.filter((run) => runs.includes(run.id)) : now;
     if (mine.length) {
-      work.stopRuns(mine.map((run) => run.id));
-      return { stopped: mine.map((run) => run.id), title: here.title };
+      return { stopped: stopAll(work, mine.map((run) => run.id)), title: here.title };
     }
     return { reply: `“${here.title}” had already finished.${now.length ? " Something newer is going there now. Say stop again to stop that too." : ""}` };
   }

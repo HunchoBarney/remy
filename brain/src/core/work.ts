@@ -96,8 +96,8 @@ export interface NewRun { agent?: string; title?: string; text?: string; parent?
   /** He already asked for this, so it waits while its agent is paused instead of being refused: the commands that never reached the run he said it to. */
   owed?: string[] }
 
-/** The run that took what `command` told a run that ended or refused it first. */
-export const tookBy = (store: CoreStore, command: string): string | undefined => store.answered(`took:${command}`)?.answer;
+/** The run that took over from the run `name`, or that took what the command `name` told a run that ended or refused it first. */
+export const tookBy = (store: CoreStore, name: string): string | undefined => store.answered(`took:${name}`)?.answer;
 
 type Order = RunnerCommand extends infer C ? C extends unknown ? Omit<C, "command" | "run"> : never : never;
 
@@ -394,6 +394,7 @@ export class Work {
     const { store } = this;
     const [text, added] = JSON.parse(next) as [string, [string, string][]];
     const made = this.startRun(run.thread, { agent: run.agent, title: run.title, text, parent: store.get("run", run.parent ?? "")?.id, issue: run.issue, runner: run.runner, scheduled: run.scheduled, owed: added.map(([command]) => command) });
+    store.keep(`took:${run.id}`, "run", made.id);
     store.passOn(run.thread, run.id, made.id);
     // It keeps its place before what he sent after it.
     store.set("run", made, { repo: run.repo, created_at: run.created_at });
