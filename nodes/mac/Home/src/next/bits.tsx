@@ -87,18 +87,22 @@ function lasted(from: number, now: number) {
   const s = Math.max(0, Math.round((now - from) / 1000))
   return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m" : s < 86_400 ? Math.floor(s / 3600) + "h" : Math.floor(s / 86_400) + "d"
 }
-/** The time, renewed every half minute while the window is on screen. */
-export function useMinute() {
+function useClock(read: () => number) {
   const shown = useShown()
-  const [now, setNow] = useState(clock)
+  const [now, setNow] = useState(read)
   useEffect(() => {
     if (!shown) return
-    setNow(clock())
-    const timer = setInterval(() => setNow(clock()), 30_000)
+    setNow(read())
+    const timer = setInterval(() => setNow(read()), 30_000)
     return () => clearInterval(timer)
-  }, [shown])
+  }, [shown, read])
   return now
 }
+/** The time, renewed every half minute while the window is on screen. */
+export const useMinute = () => useClock(clock)
+const midnight = () => new Date(clock()).setHours(0, 0, 0, 0)
+/** When today began. It changes once a day, so a long page that only names days isn't drawn again every half minute. */
+export const useToday = () => useClock(midnight)
 
 /** How long work has gone on, by the second for the first minute. */
 export function Since({ from }: { from: number }) {

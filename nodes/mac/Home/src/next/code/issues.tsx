@@ -72,7 +72,7 @@ function Row({ issue, on, menu, setMenu, open, hover }: { issue: Issue; on: bool
       <Pick label="Move to" value={issue.state} open={menu === "state"} onOpenChange={(o) => setMenu(o ? "state" : undefined)} choices={issueStates.map((s) => ({ value: s.state, label: s.label, icon: <IssueGlyph state={s.state} /> }))} onPick={(s) => set({ state: s as IssueState })}>
         <button aria-label="Move" onClick={(e) => e.stopPropagation()} className="grid size-5 place-items-center rounded outline-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring/50"><IssueGlyph state={issue.state} /></button>
       </Pick>
-      <span className="w-[62px] shrink-0 truncate text-small text-muted-foreground tabular">{issue.key || (issue.source && <span className="flex items-center gap-1.5"><AppMark slug={issue.source} className="size-3.5" /> To-do</span>)}</span>
+      <span className="w-[62px] shrink-0 truncate text-small text-muted-foreground tabular">{issue.key || (issue.source && <span className="flex items-center gap-1.5">{issue.source !== "remy" && <AppMark slug={issue.source} className="size-3.5" />} To-do</span>)}</span>
       <span className={cn("min-w-0 shrink truncate font-medium", issue.state === "done" && "font-normal text-muted-foreground")}>{issue.title}</span>
       {held && <span className="shrink-0 text-small text-muted-foreground">Blocked</span>}
       <span className="flex-1" />
@@ -99,7 +99,7 @@ function Board({ issues, open }: { issues: Issue[]; open: (id: string) => void }
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-1">
               {cards.map((i) => (
                 <div key={i.id} draggable role="button" tabIndex={0} data-morph={"issue-" + i.id} onDragStart={(e) => e.dataTransfer.setData("text/issue", i.id)} onClick={() => open(i.id)} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(i.id) }} className="rounded-card border bg-card p-2.5 text-body shadow-[0_1px_2px_rgb(0_0_0/0.04)] outline-none transition-shadow duration-100 hover:shadow-[0_2px_8px_rgb(0_0_0/0.08)] focus-visible:ring-2 focus-visible:ring-ring/50">
-                  <div className="flex items-center gap-1.5 text-small text-muted-foreground"><Priority level={i.priority} />{i.key || (i.source && <AppMark slug={i.source} className="size-3.5" />)}<span className="flex-1" /><Assignee issue={i} /></div>
+                  <div className="flex items-center gap-1.5 text-small text-muted-foreground"><Priority level={i.priority} />{i.key || (i.source && i.source !== "remy" && <AppMark slug={i.source} className="size-3.5" />)}<span className="flex-1" /><Assignee issue={i} /></div>
                   <p className="mt-0.5 line-clamp-3 font-medium text-pretty">{i.title}</p>
                   <div className="mt-1.5 flex min-w-0 items-center gap-2 empty:hidden"><Live issue={i} /></div>
                 </div>
@@ -184,7 +184,7 @@ export function Issues({ route, container, todos }: { route: Route; container: H
                 </div>
               )
             })}
-            {!issues.length && <p className="px-3 py-2 text-body text-muted-foreground">{todos ? "Nothing on your list" : "No issues"}{project && <Button size="xs" variant="ghost" className="ml-2" onClick={() => projectChoice.set("")}>All projects</Button>}</p>}
+            {!issues.length && <p className="px-3 py-2 text-body text-muted-foreground">{show === "done" ? "Nothing done yet" : todos ? "Nothing on your list" : "No issues"}{project && <Button size="xs" variant="ghost" className="ml-2" onClick={() => projectChoice.set("")}>All projects</Button>}</p>}
           </div>
         )}
         </div>

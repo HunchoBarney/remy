@@ -50,7 +50,7 @@ export function agent(a: CoreAgent, from: Lookup): Agent {
 const number = (url = "") => Number(/\/(?:pull|merge_requests)\/(\d+)/.exec(url)?.[1] ?? 0)
 function pull(result: Result): Pull {
   const { state = "open", checks } = result.pull_request ?? {}
-  return { number: number(result.url), title: result.title, body: result.summary, state, url: result.url, checks: checks ? [{ name: "Checks", state: ({ pending: "running", passing: "pass", failing: "fail" } as const)[checks] }] : [] }
+  return { number: number(result.url), title: result.title, body: result.summary, state, url: result.url, at: result.created_at, checks: checks ? [{ name: "Checks", state: ({ pending: "running", passing: "pass", failing: "fail" } as const)[checks] }] : [] }
 }
 const newest = <T extends { updated_at: number }>(rows: T[]) => rows.reduce<T | undefined>((best, row) => (best && best.updated_at >= row.updated_at ? best : row), undefined)
 
@@ -131,7 +131,7 @@ export const request = (r: CoreRequest, from: Lookup): Request => ({
 export const issue = (i: CoreIssue, body?: string, events?: CoreEvent[]): Issue => ({
   id: i.id, key: i.project || i.source ? i.id : "", title: i.title, body: body ?? (i.excerpt || undefined), ...(body === undefined && i.excerpt && { partial: true as const }), state: states[i.state], priority: corePriority.indexOf(i.priority), labels: i.labels,
   assignee: i.assignee === "me" ? "me" : i.assignee?.agent ?? (i.project ? undefined : "me"), project: i.project, parent: i.parent, blocked_by: i.blocked_by.length ? i.blocked_by : undefined,
-  threads: i.links.flatMap((l) => (l.kind === "thread" ? [l.id] : [])), due: i.due, at: i.updated_at, source: i.source?.app ?? (i.project ? undefined : "remy"),
+  threads: i.links.flatMap((l) => (l.kind === "thread" ? [l.id] : [])), due: i.due, at: i.updated_at, source: i.source?.app ?? (i.project ? undefined : "remy"), url: i.source?.url,
   comments: events?.flatMap(({ seq, at, body }) => (body.type === "message" ? [{ id: i.id + ":" + seq, by: body.from === "me" ? "me" : body.agent, name: body.name, at, text: body.text }] : [])),
 })
 
@@ -144,11 +144,11 @@ export const connections = (apps: ConnectedApp[], agents: CoreAgent[]): Connecti
   })
 })
 
-/** His own to-do apps keep their to-dos; here they sit beside Remy's. */
+/** His own to-do apps keep their to-dos; here they sit beside Remy's. A day with no time is its last second, as `hasTime` reads it. */
 export const TASK = "task:"
 export const task = (t: Task, lists: TaskList[]): Issue => ({
   id: TASK + t.id, key: "", title: t.title, body: t.notes, state: t.done ? "done" : "todo", priority: { high: 3, medium: 2, low: 1 }[t.priority as "high"] ?? 0,
-  labels: [], assignee: "me", threads: [], due: t.due, at: t.due ?? 0, source: lists.find((l) => l.id === t.list)?.source ?? "remy",
+  labels: [], assignee: "me", threads: [], due: t.due_all_day && t.due !== undefined ? new Date(t.due).setHours(23, 59, 59, 0) : t.due, at: t.due ?? 0, source: lists.find((l) => l.id === t.list)?.source ?? "remy", url: t.url,
 })
 export const did = (a: ActivityItem): Did => ({ id: a.id, at: a.at, agent: "remy", app: a.app, text: a.text, state: a.verified === false ? "unconfirmed" : undefined, undo: a.undoable, undone: a.undone })
 /** A row of the brain's record. A bot copied from today's app keeps its face on what it did before. */

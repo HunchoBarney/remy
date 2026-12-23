@@ -41,6 +41,8 @@ export interface Pull {
   state: "draft" | "open" | "merged" | "closed"
   url?: string
   checks: Check[]
+  /** When it was opened. */
+  at?: number
   comments?: { by: string; text: string; file?: string }[]
 }
 /** The input and output `tokens` its runs reported, of the `runs` that started and the ones of those that `reported`. */
@@ -146,6 +148,8 @@ export interface Issue {
   at: number
   /** Where a personal to-do lives, such as todoist. Its own app stays the owner. */
   source?: string
+  /** Where it is in that app. */
+  url?: string
   /** `name` is what another app called whoever wrote it. */
   comments?: { id: string; by?: string; name?: string; at: number; text: string }[]
 }

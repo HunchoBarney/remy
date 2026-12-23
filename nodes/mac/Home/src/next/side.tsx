@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils"
 import type { Thread } from "@/work/model"
 import { childrenOf, live } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
-import { agentOf, Dot, Face } from "./bits"
+import { agentOf, Dot, Face, stateWords } from "./bits"
 import { PullIcon } from "./pane"
 import { threadPlace, type Place, type Route } from "./route"
 
@@ -44,13 +44,14 @@ export function ordered(threads: Thread[]) {
   return threads.filter((t) => !t.parent || !here.has(t.parent)).sort((a, b) => rank(a) - rank(b) || b.at - a.at)
 }
 
-/** One conversation in a sidebar: a name for a chat; its live line, branch and pull request too for coding. */
+/** One conversation in a sidebar: a name for a chat; what it is doing or why it failed; its branch and pull request too for coding. */
 export function ThreadItem({ thread, place, route, child }: { thread: Thread; place: Place; route: Route; child?: boolean }) {
   const work = useWork()
   const current = place.page === "chat" && place.id === thread.id
   const active = live(thread.state)
   const loud = active || thread.state === "failed"
   const rich = Boolean(thread.project)
+  const said = loud ? thread.step ?? (active ? undefined : stateWords.failed) : undefined
   return (
     <button onClick={() => route.go(threadPlace(thread))} aria-current={current ? "page" : undefined} title={thread.title} className={cn("relative flex w-full items-start gap-2 rounded-lg py-[5px] pr-2 pl-2.5 text-left outline-none transition-colors duration-100 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60", child && "pl-7")}>
       {current && <span className="nav-pill absolute inset-0 rounded-lg bg-sidebar-accent" />}
@@ -60,10 +61,10 @@ export function ThreadItem({ thread, place, route, child }: { thread: Thread; pl
           <span className={cn("min-w-0 flex-1 truncate text-body text-sidebar-foreground/85", (thread.unread || loud) && "font-medium text-sidebar-foreground")}>{thread.title}</span>
           {loud && thread.state ? <Dot state={thread.state} /> : thread.unread && <span role="img" aria-label="New" className="size-[7px] rounded-full bg-blue" />}
         </span>
-        {(active && thread.step) || rich ? (
+        {said || rich ? (
           <span className="mt-px flex items-center gap-1.5 text-meta text-sidebar-foreground/55">
-            <span className="min-w-0 flex-1 truncate">{active && thread.step ? thread.step : thread.branch ?? thread.step}</span>
-            {rich && thread.added !== undefined && !active && <span className="shrink-0 tabular"><span className="text-event-green">+{thread.added}</span> <span className="text-event-red">−{thread.removed}</span></span>}
+            <span className="min-w-0 flex-1 truncate">{said ?? thread.branch ?? thread.step}</span>
+            {rich && thread.added !== undefined && !loud && <span className="shrink-0 tabular"><span className="text-event-green">+{thread.added}</span> <span className="text-event-red">−{thread.removed}</span></span>}
             {thread.pull && <span className="flex shrink-0 items-center gap-0.5 tabular"><PullIcon pull={thread.pull} className="size-3" />{thread.pull.number}</span>}
           </span>
         ) : null}
