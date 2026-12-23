@@ -26,6 +26,7 @@ import { Bots, BotsSide } from "./bots"
 import { Bar } from "./bar"
 import { Issues } from "./code/issues"
 import { CodeSide, useProject } from "./code/side"
+import { IssueCard } from "./code/issue-card"
 import { carry, focusAsk } from "./ask"
 import { Dock, latestChat, onScreen } from "./dock"
 import { codeClient } from "@/bridge/code"
@@ -69,8 +70,11 @@ function Code({ route, container, native }: { route: Route; container: HTMLEleme
   return <Overview route={route} native={native} />
 }
 
-function CalendarArea({ route }: { route: Route }) {
-  return <CalendarView todos={useDueToDos(route)} todosLoading={useWork().loading} />
+/** Today's Calendar, where one of his to-dos due today opens over it. */
+function CalendarArea({ route, container }: { route: Route; container: HTMLElement | null }) {
+  const { id } = useAreaPlace(route, "calendar")
+  const todos = useDueToDos(route).map((t) => ({ ...t, onPress: () => route.go({ area: "calendar", id: t.id }) }))
+  return <><CalendarView todos={todos} todosLoading={useWork().loading} /><IssueCard id={id} route={route} container={container} /></>
 }
 
 function NotesArea({ route }: { route: Route }) {
@@ -197,7 +201,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       case "code": return <Code route={route} container={root} native={native} />
       case "bots": return <Bots route={route} container={root} />
       case "mail": return mail ? <mail.Main active={() => route.read().area === "mail"} folders={sideOpen && !narrow} /> : inbox
-      case "calendar": return <CalendarArea route={route} />
+      case "calendar": return <CalendarArea route={route} container={root} />
       case "contacts": return <People route={route} />
       case "notes": return <NotesArea route={route} />
       case "devices": return <Devices route={route} />

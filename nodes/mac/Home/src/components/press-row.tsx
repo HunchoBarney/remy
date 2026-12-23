@@ -4,9 +4,8 @@ import { morphId, openDetail, type Detail } from "@/lib/detail"
 import { cn } from "@/lib/utils"
 
 /** A row that opens something: the whole row is the target, and its own buttons stop the press from reaching it. A row that opens a detail is marked so the card can grow out of it. */
-export function PressRow({ onPress, detail, label, className, style, children }: { onPress?: () => void; detail?: NonNullable<Detail>; label: string; className?: string; style?: CSSProperties; children: ReactNode }) {
+export function PressRow({ onPress, detail, morph = detail && morphId(detail), label, className, style, children }: { onPress?: () => void; detail?: NonNullable<Detail>; /** The mark of a card `onPress` opens. */ morph?: string; label: string; className?: string; style?: CSSProperties; children: ReactNode }) {
   const present = useIsPresent()
-  const morph = detail && morphId(detail)
   const press = () => (detail ? openDetail(detail) : onPress?.())
   const separate = detail?.kind === "feed" || detail?.kind === "task" || detail?.kind === "suggestion"
   const opens = Boolean(detail || onPress)

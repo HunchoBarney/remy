@@ -161,11 +161,48 @@ test("in the new app a to-do due today is in Calendar and within reach on Home, 
     await card.getByRole("button", { name: "Close" }).click()
     await shows(1)
     await me.go("Calendar")
-    await due.getByRole("button", { name: title, exact: true }).click()
+    const open = () => due.getByRole("button", { name: title, exact: true }).click()
+    await open()
+    await card.getByRole("button", { name: "Close" }).click()
+    await card.waitFor({ state: "detached" })
+    assert.equal(await me.page.locator("[data-shell=next]").getAttribute("data-area"), "calendar", "opening a to-do left Calendar")
+    await open()
     await card.getByRole("button", { name: "Remove issue" }).click()
+    await shows(0)
+    const kept = async () => (await rig.mac.ask({ type: "core.get", query: { op: "list", kind: "issue" } })).changes.some(({ object }) => object.title === title)
+    for (let tries = 0; await kept(); tries++) { assert.ok(tries < 200, "it was never removed"); await settle(50) }
     await shows(0)
     assert.deepEqual(me.errors, [])
   } finally { await me.close() }
+})
+
+test("in the new app a reminder due today is on Home and in Calendar with three overdue ones ahead of it", async () => {
+  const { local, permissions } = rig.mac.saved
+  const was = { lists: local.lists, tasks: local.tasks, reminders: permissions.Reminders }
+  const reminder = (title, days) => ({ id: "mac:" + title, list: "mac:reminders", title, due: Date.now() + days * 86_400_000 })
+  local.lists = [{ id: "mac:reminders", name: "Reminders" }]
+  local.tasks = [reminder("Return the library books", -3), reminder("Pay the window cleaner", -2), reminder("Post the parcel", -1), reminder("Call the plumber", 0)]
+  permissions.Reminders = true
+  let me
+  try {
+    me = await person(rig)
+    const listed = me.page.locator(".day-todos li").filter({ hasText: "Call the plumber" })
+    await me.go("Home")
+    await listed.waitFor()
+    await listed.scrollIntoViewIfNeeded()
+    const tick = listed.getByRole("button", { name: "Complete Call the plumber" })
+    assert.ok(await tick.evaluate((button) => { const box = button.getBoundingClientRect(); return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)) }), "today's reminder cannot be reached")
+    await me.go("Calendar")
+    const due = me.page.getByRole("region", { name: "Due today" })
+    await due.getByRole("button", { name: "Complete Call the plumber" }).click()
+    await due.getByRole("button", { name: "Complete Call the plumber" }).waitFor({ state: "detached" })
+    for (let tries = 0; !local.tasks.at(-1).done; tries++) { assert.ok(tries < 200, "the Mac never ticked it off"); await settle(50) }
+    assert.deepEqual(me.errors, [])
+  } finally {
+    await me?.close()
+    Object.assign(local, { lists: was.lists, tasks: was.tasks })
+    permissions.Reminders = was.reminders
+  }
 })
 
 test("in the new app he answers an email in the Mail area, finds an old one with ⌘K, and writes to someone from People", async () => {
