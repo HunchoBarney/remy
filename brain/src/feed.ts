@@ -699,6 +699,8 @@ export class Feed {
     sql.exec("CREATE TABLE IF NOT EXISTS feed_drafts (item TEXT PRIMARY KEY, at INTEGER NOT NULL, draft TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS feed_unsure (item TEXT PRIMARY KEY, at INTEGER NOT NULL, text TEXT NOT NULL)");
     this.promises = new Promises(sql, now);
+    // Conversations read before saved replies were known list his drafts as sent.
+    if (!sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'feed_saved'").toArray().length) sql.exec("DELETE FROM feed_cache WHERE key LIKE 'gmail:%:detail:%'");
     this.saved = new SavedReplies(sql, now);
     this.facts = new MailFactsStore(sql, this.whole, now);
   }
@@ -852,7 +854,7 @@ export class Feed {
     this.sql.exec("DELETE FROM feed_cache WHERE key LIKE ? AND at < ?", "%:detail:%", now - DETAIL_CACHE_MS);
     this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, now, JSON.stringify(found));
     const mailbox = drafts && mailboxOf(item);
-    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, drafts, now, same);
+    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, drafts, now);
     return { ...base(), ...found };
   }
 
@@ -1206,6 +1208,7 @@ export class Feed {
   /** It's settled: readback says whether the reply posted. */
   sure(id: string): void {
     this.sql.exec("DELETE FROM feed_unsure WHERE item = ?", id);
+    this.saved.sure(id);
   }
 
   /** Stops `item`'s sender from reaching the feed in its app; false when it has no stable sender. */

@@ -785,6 +785,22 @@ describe("files", () => {
     expect(t.writer().draft).toBe("d2")
   })
 
+  it("keeps a draft Gmail saved again under the same id once his files are gone from it", async () => {
+    const t = await reply()
+    t.desk.attach(t.key, [file("Wrong.pdf")])
+    await flush()
+    t.say({ type: "mail.attached", id: t.attaches()[0].id, key: "k1" })
+    await flush()
+    void t.desk.saveDraft(composeOf(t.writer()))
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
+    await flush()
+    t.desk.unattach(t.key, t.writer().files![0].id)
+    void t.desk.saveDraft(composeOf(t.writer()))
+    t.say({ type: "mail.draft", id: t.last("mail.draft.save").id, draft: "d1" })
+    await flush()
+    expect(t.count("mail.draft.discard")).toBe(0)
+  })
+
   it("sends a Gmail draft with the files it already has, adding none, and lets him take a discard back", async () => {
     const t = await reply()
     t.desk.close(t.key)

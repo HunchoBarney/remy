@@ -1355,7 +1355,7 @@ export class MailDesk {
           const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.draftFiles.get(draft)?.length ? draft : undefined
           const answer: Answer<"mail.draft"> = await this.ask({ type: "mail.draft.save", compose: { ...next, draft: old ? undefined : draft } }, "mail.draft")
           draft = answer.draft || (old ? undefined : draft)
-          if (old) void this.discardDraft(next.account, old)
+          if (old && old !== draft) void this.discardDraft(next.account, old)
           if (next.account !== entry.account) {
             if (draft) void this.discardDraft(next.account, draft)
             draft = undefined

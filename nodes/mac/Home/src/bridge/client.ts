@@ -2049,11 +2049,14 @@ export class RemyClient {
         if (s.scan && s.scan.scan !== scan.scan && s.scan.started_at > scan.started_at) return
         return this.set({ scan })
       }
-      case "feed.detail":
+      case "feed.detail": {
         if (!message.id || !message.item || this.pending.get(message.id) !== feedDetailTarget(message.item.id)) return
         this.pending.delete(message.id)
         this.feedDetailPreviews.delete(message.id)
-        return this.set({ feed: s.feed.map((f) => (f.id === message.item.id ? { ...f, ...message.item } : f)), mail: s.mail && s.mail.map((f) => (f.id === message.item.id ? { ...f, ...message.item } : f)), foundMail: s.foundMail.map((f) => (f.id === message.item.id ? { ...f, ...message.item } : f)) })
+        // His own reply and its version only ever change together.
+        const read = <T extends FeedItem>(f: T): T => f.id !== message.item.id ? f : { ...f, ...(f.saved_reply && { draft: undefined, saved_reply: undefined }), ...message.item }
+        return this.set({ feed: s.feed.map(read), mail: s.mail && s.mail.map(read), foundMail: s.foundMail.map(read) })
+      }
       case "feed.found":
         if (this.pending.get(message.id) !== "mail-search" || !s.mailSearch) return
         this.pending.delete(message.id)

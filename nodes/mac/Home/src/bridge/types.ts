@@ -61,8 +61,8 @@ export type FeedKind = "reply" | "mention" | "review" | "assigned" | "due" | "in
 export interface TaughtSender { /** The mailbox he taught it in, as mail ids start. */ box: string; connection_key?: string; app: string; id: string; name: string; needs: boolean }
 /** One conversation in his inbox, whether or not it needs him. */
 export interface MailRow extends FeedItem { mail_kind: string; matters: boolean; unread?: true; answered?: true; can_reply?: true; needed?: "said" | "sender"; /** He put it off, marked it done or answered it from Remy. */ dealt?: true }
-/** The version of his own unsent reply that a reply from Home is (`saved`), or that he saw and is answering over (`over`). */
-export interface ReplyBase { saved?: number; over?: number }
+/** The version of his own unsent reply that a reply from Home is (`saved`, and `edited` once he changed it here), or that he saw and is answering over (`over`). */
+export interface ReplyBase { saved?: number; edited?: true; over?: number }
 export interface FeedItem { connection_key?: string; id: string; app: string; kind: FeedKind; from?: Person & { id?: string }; title: string; snippet?: string; at: number; due_at?: number; /** For an invite: when it ends, whether it takes whole days (midnight UTC), and his own event at the same time. */ end_at?: number; all_day?: boolean; clash?: string; url?: string; why?: string; ask?: string; draft?: string; /** He has begun a reply himself, in Mail or in Gmail: `draft` is then his own words, or nothing when only Mail can show them. */ saved_reply?: { version: number; thread: string }; reply_expected?: boolean | null; maybe_sent?: boolean; sent_at?: number; rank?: number; chip?: string; bundle?: boolean; thread?: Message[]; files?: FileRef[]; history?: Related[] }
 export interface Place { city: string; region?: string; country: string; lat: number; lon: number; tz?: string; source?: "mac" | "ip" | "set" }
 export interface Fact { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned"; fromNote?: boolean }

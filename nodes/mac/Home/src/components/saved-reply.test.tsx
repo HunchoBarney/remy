@@ -79,6 +79,25 @@ it.each(["card", "opened", "drafts"] as const)("won't send what he began here on
   expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off", saved: 5 }])
 })
 
+it("says so when he changed his reply from Mail here", () => {
+  const { client, press, replies } = mount(his(5, "Please hold off"), "opened")
+  act(() => client.setReplyDraft("gmail:a", "Please hold off, Dana"))
+  press(/^Send$/)
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off, Dana", saved: 5, edited: true }])
+})
+
+it("never takes the words of one read of an email with the version of another", () => {
+  const { client, sent, show, push, press, replies, box } = mount(remys, "opened")
+  act(() => { client.loadFeedDetail("gmail:a") })
+  const { id } = sent.filter((m) => m.type === "feed.detail").at(-1)!
+  show(his(5, "Please hold off"))
+  push({ type: "feed.detail", id: id!, item: { ...remys, thread: [] } })
+  expect(client.state.feed[0].saved_reply).toBeUndefined()
+  expect(box()).toBe("Both changes are fine")
+  press(/^Send$/)
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Both changes are fine" }])
+})
+
 it("sends the one he keeps, and asks again if he saves yet another", () => {
   const { client, show, button, press, replies, box } = mount(his(5, "Please hold off"), "opened")
   act(() => client.setReplyDraft("gmail:a", "Please hold off, Dana"))
