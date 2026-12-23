@@ -35,10 +35,10 @@ const SWIFTLINT = {
 
 const areaOf = (path) => Object.keys(AREAS).find((area) => AREAS[area].some((folder) => path.startsWith(folder + "/")))
 /** Code copied from others, kept as they wrote it. */
-const COPIED = ["nodes/mac/Home/src/vendor/"]
+const COPIED = ["boardui", "react-bits", "reactbits"].map((name) => `nodes/mac/Home/src/vendor/${name}/`)
 const ours = (path) => /\.([cm]?[jt]sx?|swift)$/.test(path) && !/\.test\.tsx?$|\.d\.ts$/.test(path) && !COPIED.some((folder) => path.startsWith(folder))
 /** A comment that turns the linter off is counted as a problem itself, or anything could be hidden with one. */
-const OFF = /\b(eslint|oxlint|swiftlint)[-:]disable\b/
+const OFF = /\b(eslint|oxlint|swiftlint)[-:]\s*disable\b/
 const sum = (numbers) => numbers.reduce((a, b) => a + b, 0)
 
 /**
@@ -216,9 +216,9 @@ export function better(now, allowed, was) {
 }
 
 /** Entries of `mine` that are higher than the base's baseline, or so low that the next change would be blamed for it. */
-export function wrong(mine, allowed, now, was) {
+export function wrong(mine, allowed, now, was, batch) {
   const right = tightened(now, allowed, was), out = []
-  const compare = (name, is, may, least = 0, room = is ?? 0) => { if ((is ?? 0) > (may ?? least)) out.push(`${name} went up`); else if (least > room) out.push(`${name} is lower than what is there`) }
+  const compare = (name, is, may, least = 0, room = is ?? 0) => { if ((is ?? 0) > (may ?? least)) out.push(`${name} went up`); else if (least > room && !batch) out.push(`${name} is lower than what is there`) }
   for (const kind of ["files", "functions"]) for (const key of new Set([...Object.keys(mine[kind]), ...Object.keys(right[kind])])) compare(key, mine[kind][key], allowed[kind][key], right[kind][key], ceiling(kind, mine[kind][key] ?? LIMITS[kind]))
   for (const area of Object.keys(AREAS)) for (const rule of new Set([mine, right].flatMap((from) => Object.keys(from.problems[area] ?? {})))) compare(`${area} ${rule}`, mine.problems[area]?.[rule], allowed.problems[area]?.[rule], right.problems[area]?.[rule])
   return out
@@ -282,11 +282,11 @@ function main(args) {
     for (const { file, line, message } of added.slice(0, 10)) said.push([file, line, `${item.rule}: ${message}`])
     said.push([undefined, undefined, `${item.area} may have ${item.may} of ${item.rule} and now has ${item.now}. Fix the new one, or one of the old ones.`])
   }
-  const off = rules || revert || update || at(head, BASELINE) === started ? [] : wrong(mine, allowed, now, was)
+  const off = rules || revert || update || at(head, BASELINE) === started ? [] : wrong(mine, allowed, now, was, batch)
   if (off.length) said.push([BASELINE, undefined, `baseline.json can only shrink, to what is there: ${off.join(", ")}. Take main's version, then run scripts/lint --update.`])
   if (said.length) return fail(said.map(([file, line, message]) => message && (file ? `${file}${line ? ":" + line : ""}: ${message}` : message)), said)
 
-  const good = update || batch ? [] : better(now, mine, was).filter((item) => value(now, item) < value(was(), item) || item.was === undefined)
+  const good = update || batch ? [] : better(now, mine, was).filter((item) => (item.was === undefined ? value(now, item) > value(was(), item) : value(now, item) < value(was(), item)))
   if (good.length) return fail([
     "This makes the code better. Write it down so that it stays that way: run `scripts/lint --update` and commit baseline.json.",
     ...good.map((item) => (item.kind === "problems" ? `${item.area}: ${item.rule}, ${item.was} to ${item.now}` : item.was === undefined ? `${named(item.key)}: ${n(item.now)} lines, moved here` : `${named(item.key)}: ${n(item.was)} to ${n(item.now)} lines`)),

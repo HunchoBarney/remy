@@ -134,10 +134,17 @@ test("a long file or function can move after main used some of the room", (t) =>
   assert.equal(repo.pull({}).code, 0)
 })
 
+test("a change isn't asked to write down what others grew over the limit", (t) => {
+  const repo = repository(t, { "brain/src/a.ts": body(150), "brain/src/b.ts": "export const b = 1\n" })
+  repo.write({ "brain/src/a.ts": body(200) })
+  repo.commit()
+  assert.equal(repo.pull({ "brain/src/b.ts": "export const b = 2\n" }).code, 0)
+})
+
 test("nothing can be hidden from the linter without that counting", (t) => {
   const repo = repository(t, { "brain/src/a.ts": "export const a = 1\n" })
   const bad = "export const b: any = 1\n"
-  for (const off of ["/* eslint-disable */", "/* oxlint-disable */", "// oxlint-disable-next-line"]) {
+  for (const off of ["/* eslint-disable */", "/* oxlint-disable */", "// oxlint-disable-next-line", "// swiftlint: disable all"]) {
     assert.match(repo.pull({ "brain/src/b.ts": `${off}\n${bad}` }).text, /b\.ts,line=1::linter-off/, off)
     repo.git("reset", "-q", "--hard", "origin/main")
   }
@@ -156,6 +163,9 @@ test("a batch of improvements passes, and so does a revert of one", (t) => {
   assert.equal(repo.pull(better).code, 1)
   repo.git("reset", "-q", "--hard", "origin/main")
   assert.equal(repo.pull(better, "land/1-2-x").code, 0)
+  repo.git("reset", "-q", "--hard", "origin/main")
+  const low = { ...old, problems: { ...old.problems, brain: { "no-explicit-any": 1 } } }
+  assert.equal(repo.pull({ "scripts/ci/lint/baseline.json": JSON.stringify(low) }, "land/1-2-x").code, 0)
   repo.git("reset", "-q", "--hard", "origin/main")
   repo.write(better)
   assert.equal(repo.lint(["--update"]).code, 0)

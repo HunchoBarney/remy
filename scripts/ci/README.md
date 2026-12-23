@@ -62,8 +62,8 @@ as more than one. What was already longer, and how often each rule was already b
 
 A change is only blamed for what it makes worse itself. Moving or splitting something long is fine while the parts together
 are no further over the limit than before. A comment that turns the linter off counts as a problem too. A batch from
-`scripts/land` isn't asked to write down improvements, and a branch called `revert-…`, as GitHub names them, may put the old
-numbers back. For now a file may still go 5% over its number, and a function 10% or 40
+`scripts/land` isn't asked to write down improvements. A branch called `revert-…`, as GitHub names them, brings its own
+numbers, so look at them in the review, and land it by itself rather than in a batch. For now a file may still go 5% over its number, and a function 10% or 40
 lines, all changes together, so that work already under way when the limits came can land. `ROOM` in `lint/lint.mjs` holds that. Set it to
 0 once that work is in.
 
