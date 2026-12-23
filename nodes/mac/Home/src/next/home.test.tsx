@@ -163,19 +163,24 @@ it("says nothing needs him only once everything was read and no card waits", asy
 })
 
 it("reads in one order with his day beside it, and shows each thing once", async () => {
-  const [first] = mockCardOffers(Date.now()), card = { ...first, card: { ...first.card!, ends_at: Date.now() + 86_400_000 } }
-  const names = (el: HTMLElement) => [...el.querySelectorAll(".day-work section[aria-label]")].map((s) => s.getAttribute("aria-label")).filter((name) => ["Needs you", "Coming up", "What Remy did"].includes(name!))
-  const el = await open(undefined, source, gmail, { type: "suggestions", suggestions: [card] })
-  expect(names(el)).toEqual(["Needs you", "Coming up", "What Remy did"])
-  const day = el.querySelector('aside[aria-label="Your day"]')!
-  expect(el.querySelector(".day-work")!.nextElementSibling).toBe(day)
-  for (const part of [".day-date", ".day-next", '[aria-label$="to-dos with a due date"]']) {
-    expect(el.querySelectorAll(part)).toHaveLength(1)
-    expect(day.querySelector(part)).not.toBeNull()
-  }
-  expect(day.querySelector(".day-gap")).toBeNull()
-  close()
-  expect(names(await open(undefined, source, gmail, { type: "suggestions", suggestions: [] }))).toEqual(["Needs you", "What Remy did"])
+  // The made-up to-do is due in an hour, so late at night it would be tomorrow's.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 23, 9) })
+  try {
+    const work = new MockWork("live")
+    const [first] = mockCardOffers(Date.now()), card = { ...first, card: { ...first.card!, ends_at: Date.now() + 86_400_000 } }
+    const names = (el: HTMLElement) => [...el.querySelectorAll(".day-work section[aria-label]")].map((s) => s.getAttribute("aria-label")).filter((name) => ["Needs you", "Coming up", "What Remy did"].includes(name!))
+    const el = await open(undefined, work, gmail, { type: "suggestions", suggestions: [card] })
+    expect(names(el)).toEqual(["Needs you", "Coming up", "What Remy did"])
+    const day = el.querySelector('aside[aria-label="Your day"]')!
+    expect(el.querySelector(".day-work")!.nextElementSibling).toBe(day)
+    for (const part of [".day-date", ".day-next", '[aria-label$="to-dos with a due date"]']) {
+      expect(el.querySelectorAll(part)).toHaveLength(1)
+      expect(day.querySelector(part)).not.toBeNull()
+    }
+    expect(day.querySelector(".day-gap")).toBeNull()
+    close()
+    expect(names(await open(undefined, work, gmail, { type: "suggestions", suggestions: [] }))).toEqual(["Needs you", "What Remy did"])
+  } finally { vi.useRealTimers() }
 })
 
 it("keeps his to-dos to five rows and says how many more there are", async () => {
