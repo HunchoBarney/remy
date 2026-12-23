@@ -20,6 +20,7 @@ import { useMediaQuery } from "@/hooks/use-media-query"
 import { Fresh, StaleLine } from "@/components/stale"
 import { PressRow, RowActions } from "@/components/press-row"
 import { Prose } from "@/components/prose"
+import type { RemyState } from "@/bridge/client"
 import type { ActivityItem, CalEvent, Task } from "@/bridge/types"
 import { clock as timeOf, whenOf } from "@/lib/format"
 import { dueText, nextToDos, openTasksOn, undatedCount } from "@/lib/todos"
@@ -62,27 +63,30 @@ function TaskRow({ t, source, onToggle, onPress }: { t: Omit<OwnToDo, "onPress" 
   )
 }
 
-/** The next three to-dos with a due date, overdue first, whether or not any is due today. With `own`, those are listed too, and so is every other one due today. One checked off here stays, struck through, so it can be unchecked. */
-function ToDo({ go, own }: { go: (view: View) => void; own?: OwnToDo[] }) {
+/** The next three to-dos with a due date, overdue first, whether or not any is due today. With `own`, those are listed too, and so is every other one due today, up to `limit` rows. One checked off here stays, struck through, so it can be unchecked. */
+function ToDo({ go, own, limit = Infinity }: { go: (view: View) => void; own?: OwnToDo[]; limit?: number }) {
   const client = useClient()
   const { tasks, connection, macFresh, errors } = useRemyState()
   const [checked, setChecked] = useState<string[]>([])
   const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
-  const { rows: theirs, shown, open } = nextToDos(tasks?.tasks ?? [], checked, own && currentTime())
+  const { rows: theirs, open } = nextToDos(tasks?.tasks ?? [], checked, own && currentTime())
   const toggle = (t: Task) => {
     if (!t.done) setChecked((c) => [...c, t.id])
     client.completeTask(t.id, !t.done)
   }
-  const rows = [
+  const all = [
     ...theirs.map((t) => ({ t, source: lists.get(t.list)?.source ?? "remy", live: macFresh.tasks && lists.get(t.list)?.source === "mac", onToggle: () => toggle(t), onPress: undefined })),
     ...(own ?? []).map((t) => ({ t, source: "remy", live: true, onToggle: t.onToggle, onPress: t.onPress })),
   ].sort((a, b) => a.t.due! - b.t.due!)
-  const ownOpen = own?.filter((t) => !t.done).length ?? 0
+  let room = limit
+  const rows = all.filter(({ t }) => t.done || room-- > 0)
+  const total = open + (own?.filter((t) => !t.done).length ?? 0)
+  const later = total - rows.filter(({ t }) => !t.done).length
   const undated = undatedCount(tasks?.tasks ?? [])
   const more = (
     <div data-live className="flex items-center text-muted-foreground">
       {undated > 0 && <Button size="xs" variant="ghost" className="rounded-full" onClick={() => { openTasksOn(client, "undated"); go("tasks") }}>No date <span className="tabular">{undated}</span></Button>}
-      <Button size="xs" variant="ghost" className="rounded-full" onClick={() => { openTasksOn(client, "all"); go("tasks") }}>{open > shown ? <><span className="tabular">{open - shown}</span> more</> : "All tasks"} <ArrowRight /></Button>
+      <Button size="xs" variant="ghost" className="rounded-full" onClick={() => { openTasksOn(client, "all"); go("tasks") }}>{later > 0 ? <><span className="tabular">{later}</span> more</> : "All tasks"} <ArrowRight /></Button>
     </div>
   )
   const wrap = "day-todos -mx-3 mt-2 max-h-[38%] min-h-0 overflow-y-auto border-t pt-2"
@@ -92,7 +96,7 @@ function ToDo({ go, own }: { go: (view: View) => void; own?: OwnToDo[] }) {
     <div className={wrap}>
       <Section title="To do" action={more}>
         {rows.length > 0 && (
-          <ul aria-label={`Next ${shown + ownOpen} of ${open + ownOpen} to-dos with a due date`}>
+          <ul aria-label={`Next ${total - later} of ${total} to-dos with a due date`}>
             <AnimatePresence initial={false}>
               {rows.map(({ t, live, ...row }) => (
                 <motion.li key={(row.onPress ? "issue:" : "task:") + t.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden" data-live={live || undefined}>
@@ -152,6 +156,19 @@ function useDay() {
 }
 
 const HOUR_PX = 44
+const HOUR = 3_600_000
+/** An event's block taller than this says its time under its name. */
+const TIME_PX = 34
+/** How long the hours stay where he scrolled them before they follow now again. */
+const HELD = 15 * 60_000
+
+/** Whether today's hours already say what this event is and when: long and wide enough for its name and time, and near enough to now to be in view. */
+export function inHours(event: CalEvent | undefined, { calendar, agenda }: Pick<RemyState, "calendar" | "agenda">, now: number) {
+  if (!event || (event.end - event.start) / HOUR * HOUR_PX - 2 <= TIME_PX || event.start - now > 6 * HOUR) return false
+  const today = timelineEvents(calendar, agenda, new Date(now).setHours(0, 0, 0, 0), new Date(now).setHours(24, 0, 0, 0))
+  const blocks = dayColumns(today.filter((e) => !e.all_day).sort((a, b) => a.start - b.start))
+  return blocks.some((b) => b.kind === "event" && b.e.id === event.id && b.columns < 3)
+}
 
 /** The hours the day timeline spans: 7 AM to 11 PM, widened to the whole hour of any event that starts earlier or ends later. */
 export function timelineHours(timed: Pick<CalEvent, "start" | "end">[], dayStart: number) {
@@ -166,7 +183,7 @@ export function timelineHours(timed: Pick<CalEvent, "start" | "end">[], dayStart
 export function DayTimeline() {
   const { calendar, agenda, loaded, travel } = useRemyState()
   const scroller = useRef<HTMLDivElement>(null)
-  const initialScroll = useRef<number | null>(null)
+  const moved = useRef(-Infinity)
   const now = currentTime()
   const start = new Date(now); start.setHours(0, 0, 0, 0)
   const tomorrow = new Date(start); tomorrow.setDate(tomorrow.getDate() + 1)
@@ -184,16 +201,16 @@ export function DayTimeline() {
     const el = scroller.current
     if (!el) return
     const position = () => {
-      if (initialScroll.current !== null && el.scrollTop !== initialScroll.current) return
-      el.scrollTop = Math.max(0, y(now) - 19)
-      initialScroll.current = el.scrollTop
+      if (currentTime() - moved.current >= HELD) el.scrollTop = Math.max(0, y(currentTime()) - 19)
     }
     position()
     const resize = new ResizeObserver(position)
     resize.observe(el)
-    return () => resize.disconnect()
+    const byHand = ["wheel", "touchmove", "pointerdown", "keydown"], mark = () => { moved.current = currentTime() }
+    for (const name of byHand) el.addEventListener(name, mark, { passive: true })
+    return () => { resize.disconnect(); for (const name of byHand) el.removeEventListener(name, mark) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [first])
+  }, [first, start.getTime(), Math.floor(now / HELD)])
   return (
     <div className="day-grid flex min-h-0 flex-1 flex-col">
       {allDay.length > 0 && (
@@ -249,7 +266,7 @@ export function DayTimeline() {
                 style={{ top, height, ...col(block.column, block.columns), background: `color-mix(in oklab, ${color} 13%, var(--background))`, borderLeftColor: color, borderRadius: 6 }}
               >
                 <span className="w-full truncate text-small font-medium" title={e.title}>{e.title}</span>
-                {height > 34 && <span className="w-full truncate text-meta text-muted-foreground tabular">{timeOf(e.start)}{e.place ? ` · ${e.place}` : ""}</span>}
+                {height > TIME_PX && <span className="w-full truncate text-meta text-muted-foreground tabular">{timeOf(e.start)}{e.place ? ` · ${e.place}` : ""}</span>}
                 {leave && height >= 54 && <span className="w-full truncate text-meta tabular">Leave {timeOf(leave.at)}{leave.travel && ` · ${leave.travel}`}</span>}
               </PressRow>
             )
@@ -264,56 +281,62 @@ export function DayTimeline() {
   )
 }
 
-export function Home({ go, preview, ask, reminders, decisions, decided, working, coming, done, todos, judged }: { go: (view: View) => void; todos?: OwnToDo[]; preview?: ReactNode; ask?: ReactNode; reminders?: ReactNode; decisions?: ReactNode; decided?: number; working?: ReactNode; coming?: ReactNode; done?: ReactNode; judged?: boolean }) {
+/** `dayRight` puts his day in a column on the right, under its date and weather, with what needs him first. */
+export function Home({ go, preview, ask, reminders, decisions, decided, working, done, todos, judged, dayRight }: { go: (view: View) => void; dayRight?: boolean; todos?: OwnToDo[]; preview?: ReactNode; ask?: ReactNode; reminders?: ReactNode; decisions?: ReactNode; decided?: number; working?: ReactNode; done?: ReactNode; judged?: boolean }) {
   const { needsConnect, needsEmail, agenda, next, minutes, departure, until } = useDay()
+  const state = useRemyState()
   const compact = useMediaQuery("(max-height: 600px)")
   const reduce = useReducedMotionConfig()
-  const date = new Date(next.now)
-  return (
-    <div data-home>
-      <header className="day-strip">
-        <button className="day-date" onClick={() => go("calendar")} aria-label={`Open Calendar, ${date.toLocaleDateString("en-US", { dateStyle: "full" })}`}>
-          <span>{date.toLocaleDateString("en-US", { weekday: "long" })} · {timeOf(next.now)}</span>
-          <span>{date.toLocaleDateString("en-US", { month: "long", day: "numeric" })} <ChevronRight size={16} /></span>
-        </button>
-        <div className="day-conditions">
-          <WeatherChip agenda={agenda} departure={departure} now={next.now} />
-          {preview}
-        </div>
-      </header>
-      <aside className="day-column">
-        <StaleLine parts={["calendar"]} />
-        <Fresh parts={["calendar"]}>
-          <div className="day-next">
-            <NextEvent next={next} />
-            {minutes !== undefined && minutes > 15 && (
-              <div className="day-gap">
-                <span>{reduce ? minutes : <Counter value={minutes} fontSize={13} fontWeight={550} tabular intro={false} duration={0.18} bounce={0} motionBlur={false} stagger={0} padding={0} gap={0} fade={0} />}<span className="truncate" title={until}>min until {until}</span></span>
-                {next.event?.prep?.length ? (
-                  <Popover>
-                    <PopoverTrigger asChild><button aria-label="Meeting prep" className="flex items-center gap-1 text-event-blue-strong">Prep <ChevronRight size={13} /></button></PopoverTrigger>
-                    <PopoverContent align="end" className="max-w-[calc(100vw-24px)] motion-reduce:animate-none" aria-label="Meeting prep">
-                      <h2 className="font-medium wrap-anywhere">{next.event.title}</h2>
-                      {next.event.prep.map((item, i) => <p key={i} className="text-body wrap-anywhere">{item.title}{item.meta && <span className="block text-small text-muted-foreground">{item.meta}</span>}</p>)}
-                    </PopoverContent>
-                  </Popover>
-                ) : null}
-              </div>
-            )}
-          </div>
-          <DayTimeline />
-        </Fresh>
-        <StaleLine parts={["tasks"]} />
-        <Fresh parts={["tasks"]}><ToDo go={go} own={todos} /></Fresh>
-      </aside>
-      <div className="day-work @container/home">
-        <div className="day-ask">
-          {ask ?? <><Composer />
-          <AnswerPeek go={go} />
-          <Starters go={go} /></>}
-        </div>
-        <HomeStream needsConnect={needsConnect} needsEmail={needsEmail} go={go} limit={compact ? 1 : 2} reminders={reminders} decisions={decisions} decided={decided} working={working} coming={coming} done={done} judged={judged} />
+  const at = new Date(next.now)
+  const date = (
+    <header className="day-strip">
+      <button className="day-date" onClick={() => go("calendar")} aria-label={`Open Calendar, ${at.toLocaleDateString("en-US", { dateStyle: "full" })}`}>
+        <span>{at.toLocaleDateString("en-US", { weekday: "long" })} · {timeOf(next.now)}</span>
+        <span>{at.toLocaleDateString("en-US", { month: "long", day: "numeric" })} <ChevronRight size={16} /></span>
+      </button>
+      <div className="day-conditions">
+        <WeatherChip agenda={agenda} departure={departure} now={next.now} small={dayRight} />
+        {preview}
       </div>
+    </header>
+  )
+  const day = (
+    <aside aria-label="Your day" className="day-column">
+      {dayRight && date}
+      <StaleLine parts={["calendar"]} />
+      <Fresh parts={["calendar"]}>
+        <div className="day-next">
+          <NextEvent next={next} hours={dayRight && inHours(next.event, state, next.now)} />
+          {!dayRight && minutes !== undefined && minutes > 15 && (
+            <div className="day-gap">
+              <span>{reduce ? minutes : <Counter value={minutes} fontSize={13} fontWeight={550} tabular intro={false} duration={0.18} bounce={0} motionBlur={false} stagger={0} padding={0} gap={0} fade={0} />}<span className="truncate" title={until}>min until {until}</span></span>
+              {next.event?.prep?.length ? (
+                <Popover>
+                  <PopoverTrigger asChild><button aria-label="Meeting prep" className="flex items-center gap-1 text-event-blue-strong">Prep <ChevronRight size={13} /></button></PopoverTrigger>
+                  <PopoverContent align="end" className="max-w-[calc(100vw-24px)] motion-reduce:animate-none" aria-label="Meeting prep">
+                    <h2 className="font-medium wrap-anywhere">{next.event.title}</h2>
+                    {next.event.prep.map((item, i) => <p key={i} className="text-body wrap-anywhere">{item.title}{item.meta && <span className="block text-small text-muted-foreground">{item.meta}</span>}</p>)}
+                  </PopoverContent>
+                </Popover>
+              ) : null}
+            </div>
+          )}
+        </div>
+        <DayTimeline />
+      </Fresh>
+      <StaleLine parts={["tasks"]} />
+      <Fresh parts={["tasks"]}><ToDo go={go} own={todos} limit={dayRight ? (compact ? 3 : 5) : undefined} /></Fresh>
+    </aside>
+  )
+  const work = (
+    <div className="day-work @container/home">
+      <div className="day-ask">
+        {ask ?? <><Composer />
+        <AnswerPeek go={go} />
+        <Starters go={go} /></>}
+      </div>
+      <HomeStream needsConnect={needsConnect} needsEmail={needsEmail} go={go} limit={compact ? 1 : 2} reminders={reminders} decisions={decisions} decided={decided} working={working} done={done} judged={judged} />
     </div>
   )
+  return <div data-home data-day={dayRight ? "right" : undefined}>{dayRight ? <>{work}{day}</> : <>{date}{day}{work}</>}</div>
 }

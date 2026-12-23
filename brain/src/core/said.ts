@@ -43,7 +43,9 @@ export const SAID_MS = 45_000;
 /** How long a Stop waits to hear that the work has ended before he is told that it hasn't said so. */
 const STOP_MS = 1500;
 const STILL = "I'm still working on it. You'll find the answer in the conversation.";
+const WAITS = "It's waiting for you. You'll find what it needs in the conversation.";
 const STOPPED = "Okay, I stopped.";
+const CANCELED = "That was canceled before it did anything.";
 const FINISHED = "That had already finished.";
 const GONE = "That conversation is gone.";
 const LONGEST = 1200;
@@ -93,10 +95,10 @@ export function stopsOnce({ store }: Core, node: string, id: string): boolean {
   return true;
 }
 
-/** A request stopped before its words reached the thread stays stopped, also when it is sent again. */
-export function drops({ store }: Core, node: string, id: string): void {
+/** Words that won't reach the thread keep this as their answer, also when they are sent again. */
+export function drops({ store }: Core, node: string, id: string, reply = CANCELED): void {
   const key = keyOf(node, id);
-  if (!store.answered(key)) store.change(() => store.keep(key, "said", { reply: STOPPED }));
+  if (!store.answered(key)) store.change(() => store.keep(key, "said", { reply }));
 }
 
 /**
@@ -107,10 +109,11 @@ export async function said(core: Core, asked: Asked, wait = SAID_MS): Promise<He
   const { store } = core;
   const { id, text, node, aloud, stop, gone } = asked;
   const key = keyOf(node, id);
+  if (stop.aborted) drops(core, node, id);
   let did: Did;
   try {
     did = store.answered(key)?.answer ?? core.change((work) => {
-      const next = stop.aborted ? { reply: STOPPED } : act(work, asked, store.answered(`${key}:at`)!.answer);
+      const next = act(work, asked, store.answered(`${key}:at`)!.answer);
       store.keep(key, "said", next);
       return next;
     }).value;
@@ -118,14 +121,13 @@ export async function said(core: Core, asked: Asked, wait = SAID_MS): Promise<He
     if (error instanceof CoreError) return { state: "error", text: error.message };
     throw error;
   }
-  if ("reply" in did) return { state: "done", text: did.reply };
-  if ("stopped" in did || stopOf(store, key)) return missedStop(core, node, id, gone);
+  if (!("run" in did) || stopOf(store, key)) return stands(core, node, id, gone);
 
   const words = did;
   let run = did.run;
   aloud.add(run);
   try {
-    const heard = await until(core, wait, () => {
+    await until(core, wait, () => {
       const now = holder(store, words);
       if (now !== run) {
         aloud.delete(run);
@@ -133,11 +135,8 @@ export async function said(core: Core, asked: Asked, wait = SAID_MS): Promise<He
       }
       return gone() || stop.aborted || answer(core, words, run);
     }, stop);
-    if (gone()) return undefined;
-    if (!stop.aborted) return typeof heard === "object" ? heard : { state: "done", text: STILL };
-    if (!going(core.work, words.thread).some((other) => other.id === run)) return { state: "done", text: FINISHED };
-    core.change((work) => stopFor(work, key, run));
-    return await missedStop(core, node, id, gone);
+    if (stop.aborted && !gone()) stopsLate(core, node, id);
+    return await stands(core, node, id, gone);
   } finally {
     aloud.delete(run);
   }
@@ -167,25 +166,34 @@ function stopFor(work: Work, key: string, run: string): void {
   if (!stopOf(work.store, key)) work.store.keep(`${key}:stop`, "said", told);
 }
 
-/** Stops what one spoken request began when nothing waits for its answer any more: the Brain restarted, or he was already told that it goes on. */
+/** Stops what one spoken request began, also when nothing waits for its answer any more: the Brain restarted, or he was already told that it goes on. Words the Brain restarted before handling do nothing any more. */
 export function stopsLate(core: Core, node: string, id: string): void {
   const { store } = core, key = keyOf(node, id);
   const did: Did | undefined = store.answered(key)?.answer;
+  if (!did && store.answered(`${key}:at`)?.answer.thread) return drops(core, node, id);
   if (!did || !("run" in did) || stopOf(store, key)) return;
   const run = holder(store, did);
   if (store.get("run", run)) core.change((work) => stopFor(work, key, run));
 }
 
-/** What to tell him about what one request stopped, as that stands now, once it has ended or it has waited long enough to hear. Undefined when it stopped nothing. */
-export async function missedStop(core: Core, node: string, id: string, gone: () => boolean): Promise<Heard | undefined> {
-  const stop = stopOf(core.store, keyOf(node, id));
-  if (!stop) return undefined;
+/** What to tell him about one request as its work stands now, however often he asks. What it stopped gets a moment to end first. Undefined when it isn't known here. */
+export async function stands(core: Core, node: string, id: string, gone: () => boolean): Promise<Heard | undefined> {
+  const { store } = core, key = keyOf(node, id);
+  const did: Did | undefined = store.answered(key)?.answer;
+  if (!did || gone()) return undefined;
+  if ("reply" in did) return { state: "done", text: did.reply };
+  const stop = stopOf(store, key);
+  if (!stop) {
+    if (!("run" in did)) return undefined;
+    const run = holder(store, did);
+    return answer(core, did, run) ?? { state: "done", text: store.get("run", run)?.state === "needs_you" ? WAITS : STILL };
+  }
   const { runs, title } = stop, it = title ? `“${title}”` : "it";
-  const left = () => runs.some((name) => [core.store.get("run", name), ...core.work.under(name)].some((run) => run && isActive(run)));
+  const left = () => runs.some((name) => [store.get("run", name), ...core.work.under(name)].some((run) => run && isActive(run)));
   await until(core, STOP_MS, () => gone() || !left() || undefined);
   if (gone()) return undefined;
   if (left()) return { state: "done", text: `I told ${it} to stop, but it hasn't said that it has, so it may still be going.` };
-  const now = runs.flatMap((name) => core.store.get("run", name) ?? []);
+  const now = runs.flatMap((name) => store.get("run", name) ?? []);
   if (!now.some(({ id }) => id === runs[0])) return { state: "done", text: GONE };
   const failed = now.find(({ state }) => state === "failed");
   const doubt = failed ? failed.reason ?? "It ended with an error." : now.length < runs.length ? "Part of it was deleted since." : undefined;
@@ -224,7 +232,7 @@ function act(work: Work, { text, shows }: Asked, { thread, about, there, open: s
   const here = store.get("thread", thread);
   if (there && !here) return { reply: GONE };
   if (stopsThis(text) && (!runs || runs.length)) {
-    if (!here) return { reply: STOPPED };
+    if (!here) return { reply: "Nothing was going there, so there was nothing to stop." };
     const now = going(work, thread);
     const mine = runs ? now.filter((run) => runs.includes(run.id)) : now;
     if (mine.length) {
@@ -258,14 +266,14 @@ function act(work: Work, { text, shows }: Asked, { thread, about, there, open: s
 }
 
 /** What came of it, once there is something to tell him: a new request, an end, or an agent that said something and now waits for its helpers. */
-function answer({ store, agents }: Core, { thread, from, old }: Extract<Did, { run: string }>, name: string): Heard | undefined {
+function answer({ store, agents, work }: Core, { thread, from, old }: Extract<Did, { run: string }>, name: string): Heard | undefined {
   const run = store.get("run", name);
   if (!run) return { state: "done", text: GONE };
   // It hasn't read everything he added yet, and that takes back what it asked before.
   if (isActive(run) && !run.stopping && store.ordersFor(name).some(({ op }) => op === "message")) return undefined;
   const asked = store.all("request", { state: ["open"], thread }).find((request) => !old.includes(request.id) && (request.run ?? name) === name);
   if (asked) return asks(asked);
-  if (run.stopping) return { state: "done", text: "It's stopping." };
+  if (run.stopping) return work.goesOn(name) ? undefined : { state: "done", text: "It's stopping." };
   const { events } = store.events(thread, { run: name, limit: 200 });
   const words = events.flatMap(({ seq, body }) => (seq > from && body.type === "message" && body.from === "agent" ? [body.text] : [])).at(-1);
   if (isActive(run)) return words && idle(run, agents) ? { state: "done", text: short(words) } : undefined;

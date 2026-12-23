@@ -1,10 +1,18 @@
-import { useEffect, useId, useRef } from "react"
+import { createContext, useContext, useEffect, useId, useRef } from "react"
 import { useReducedMotionConfig } from "motion/react"
 import { useAwake } from "@/hooks/use-awake"
 
 const eye = "M0,5.6 C0,1.6 2,0 4.3,0 C6.6,0 8.6,1.6 8.6,5.6 C8.6,9.6 6.6,11.2 4.3,11.2 C2,11.2 0,9.6 0,5.6Z"
 
-export function RemyMark({ size = 28, blink = true, className }: { size?: number; blink?: boolean; className?: string }) {
+/** The new app shows Remy's face once, where he talks to him. Inside this, only a mark with `talk` is drawn. */
+export const FaceOnce = createContext(false)
+
+export function RemyMark({ talk, ...mark }: MarkProps & { talk?: boolean }) {
+  return useContext(FaceOnce) && !talk ? null : <Mark {...mark} />
+}
+
+type MarkProps = { size?: number; blink?: boolean; className?: string }
+function Mark({ size = 28, blink = true, className }: MarkProps) {
   const id = useId().replace(/:/g, "")
   const reduce = useReducedMotionConfig()
   const eyes = useRef<(SVGPathElement | null)[]>([])

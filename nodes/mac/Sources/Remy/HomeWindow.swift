@@ -260,11 +260,32 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         forgetStoredPage()
     }
 
-    /// Moves the window from the page's title areas, with the mouse-down the
-    /// page just saw.
+    /// What a press on the page's title areas does, as on any title bar: one
+    /// moves the window, a double-click follows his choice in System Settings.
+    enum TitlePress: Equatable {
+        case drag, zoom, minimize, nothing
+
+        init(clicks: Int, doubleClick: String?) {
+            guard clicks == 2 else { self = .drag; return }
+            switch doubleClick {
+            case "Minimize": self = .minimize
+            case "None": self = .nothing
+            default: self = .zoom
+            }
+        }
+    }
+
+    /// Answers a press on the page's title areas, with the mouse-down the page
+    /// just saw. Each one is answered once, however late the page's word is.
     func drag() {
-        guard let window, let event = (webView as? HomeWebView)?.lastMouseDown else { return }
-        window.performDrag(with: event)
+        guard let window, !window.styleMask.contains(.fullScreen), let page = webView as? HomeWebView, let event = page.lastMouseDown else { return }
+        page.lastMouseDown = nil
+        switch TitlePress(clicks: event.clickCount, doubleClick: UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick")) {
+        case .drag: window.performDrag(with: event)
+        case .zoom: window.performZoom(nil)
+        case .minimize: window.performMiniaturize(nil)
+        case .nothing: break
+        }
     }
 
     private func make(dataStore: WKWebsiteDataStore? = nil) -> NSWindow {
