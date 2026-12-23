@@ -5820,7 +5820,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               did: (entry) => this.did(entry, by) }) ?? apps?.run(action, stop?.signal);
           const result: { ok: boolean; text: string; data?: unknown; unsure?: boolean } = isCleanup(action) && ran ? await archiveResult(ran) : ran ? await settle(ran)
             : { ok: false, text: expired ? "Remote approval expired before the step was sent." : stopped ? "Stopped before the step was sent." : held ? held.text : "Cloud apps aren't available." };
-          const kept = held && !expired && !stopped ? held.text : undefined;
+          const kept = held && !expired && !stopped ? `${held.text}.` : undefined;
           if (receiptRun && !result.unsure) this.receiptDone(receiptRun, result.ok ? "done" : "error");
           return { apps, result, kept };
         })().finally(() => {

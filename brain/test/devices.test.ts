@@ -1359,6 +1359,40 @@ test("daily remote notices count successful sends per requester and allow retry 
   assert.equal(sent, 3, "the next UTC day can notify again");
 });
 
+test("a reply he approves from another device isn't sent once someone has written since, and he is told who", async (t) => {
+  const executed: string[] = [];
+  t.mock.method(globalThis, "fetch", (async (input, init) => {
+    const path = String(input).replace("https://backend.composio.dev/api/v3.1", "");
+    if (path === "/tool_router/session") return Response.json({ session_id: "test-session" }, { status: 201 });
+    if (path.startsWith("/tool_router/session/test-session/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "test-connection" } }] });
+    if (path.startsWith("/tools/")) return Response.json({ toolkit: { slug: "gmail", name: "Gmail" } });
+    assert.ok(path.endsWith("/execute"));
+    const tool = JSON.parse(String(init?.body)).tool_slug;
+    if (tool !== "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") executed.push(tool);
+    return Response.json({ result_type: "completed", data: { messages: [
+      { messageId: "a1", threadId: "18a", sender: "Sam <sam@example.com>", labelIds: ["INBOX"], messageText: "Lunch?", messageTimestamp: new Date(Date.now() - 60_000).toISOString() },
+      { messageId: "a2", threadId: "18a", sender: "Dana Wu <dana@example.com>", labelIds: ["INBOX"], messageText: "Please wait.", messageTimestamp: new Date(Date.now() + 60_000).toISOString() },
+    ] } });
+  }) as typeof fetch);
+  const { tell, settled, connect, directory } = home((body) => outputs(body).has("app") ? [say("Done.")]
+    : [call("app", "apps", { action: "run", tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "18a", recipient_email: "sam@example.com", message_body: "Yes" } })],
+  { REMOTE_YES_HOMES: "owner@2099-04-20", COMPOSIO_API_KEY: "test-composio" });
+  const keys = new ApprovalKeys(memorySql());
+  directory.callsTake = async () => ({ granted: 30 });
+  directory.prepareRemote = async (step: RemoteStep) => remoteConfirm(keys, step);
+  directory.verifyRemote = (step: RemoteStep & RemoteFields, signature: unknown) => remoteYes(keys, step, signature, false);
+  const pc = await connect("pc-1", { device: { kind: "windows", name: "PC" } }, 1);
+  pc.serializeAttachment({ ...pc.deserializeAttachment(), keyed: true });
+  await tell(pc, { type: "request", id: "send", text: "Reply yes to Sam", via: "typed" });
+  await settled();
+  const card = pc.sent.findLast((message) => message.type === "confirm");
+  assert.equal(card.remote, true);
+  await tell(pc, { type: "confirm.answer", id: card.id, yes: true, action: card.action, source: "tap" });
+  await settled();
+  assert.deepEqual(executed, []);
+  assert.equal(pc.sent.findLast((message) => message.type === "turn")?.turn.text, "Dana Wu wrote after you were asked, so nothing was sent.");
+});
+
 test("a Windows request that omits remote:true still gets action-bound cloud consent; a pay step stays closed", async (t) => {
   const expiry = Date.parse("2099-04-20T00:00:00Z");
   const now = Date.now;
