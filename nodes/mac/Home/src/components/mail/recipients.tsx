@@ -33,7 +33,7 @@ export function Recipients({ ref, label, value, onChange, autoFocus, children }:
   useImperativeHandle(ref, () => ({ settle: () => { const all = commit(); if (!all) field.current?.focus(); return all } }))
   return (
     <div className="relative flex min-h-8 items-start gap-2 py-1" onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); field.current?.focus() } }}>
-      <label htmlFor={id} className="w-8 shrink-0 pt-[3px] text-small text-muted-foreground">{label}</label>
+      <label htmlFor={id} className="w-9 shrink-0 pt-[3px] text-small text-muted-foreground">{label}</label>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
         {value.map((email) => (
           <span key={email} title={email} className={cn("flex h-6 max-w-full items-center gap-1 rounded-full bg-foreground/[0.07] pr-1 pl-2.5 text-[12px]/[16px]", !isAddress(email) && "text-destructive")}>
