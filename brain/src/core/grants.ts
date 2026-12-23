@@ -18,7 +18,7 @@ export const may = (agent: Agent, group: ToolGroup) => agent.tools === "all" || 
 export function covers(agent: Agent, other: Agent): boolean {
   if (agent.id === other.id || agent.kind === "remy") return true;
   const { connections, glance } = agent;
-  return other.kind !== "remy" && (!glance || Boolean(other.glance))
+  return other.kind !== "remy" && (!glance || Boolean(other.glance) || !(may(other, "tasks") || may(other, "calendar")))
     && (agent.tools === "all" || (other.tools !== "all" && other.tools.every((group) => may(agent, group) || (may(agent, "app") && (group === "agents" || group === "issues")))))
     && (connections === "all" || (other.connections !== "all" && other.connections.every(({ app, key, access }) =>
       connections.some((grant) => grant.app === app && (!grant.key || grant.key === key) && (access === "read" || grant.access === "write")))));
