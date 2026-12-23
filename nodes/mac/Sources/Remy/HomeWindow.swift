@@ -271,9 +271,10 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
     }
 
     /// Answers a press on the page's title areas, with the mouse-down the page
-    /// just saw.
+    /// just saw. Each one is answered once, however late the page's word is.
     func drag() {
-        guard let window, let event = (webView as? HomeWebView)?.lastMouseDown else { return }
+        guard let window, !window.styleMask.contains(.fullScreen), let page = webView as? HomeWebView, let event = page.lastMouseDown else { return }
+        page.lastMouseDown = nil
         switch TitlePress(clicks: event.clickCount, doubleClick: UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick")) {
         case .drag: window.performDrag(with: event)
         case .zoom: window.performZoom(nil)

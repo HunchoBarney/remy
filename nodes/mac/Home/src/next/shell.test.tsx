@@ -340,6 +340,9 @@ it("lets a press on the open area's name through to the bar that moves the windo
   const bar = el.querySelector("header")!
   expect(bar.querySelector("h1")!.closest(".pointer-events-none")).not.toBeNull()
   expect(bar.querySelectorAll(".pointer-events-none button")).toHaveLength(0)
+  const moves = () => send.mock.calls.filter(([m]) => m.type === "window.drag").length
+  await act(async () => { bar.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 2 })) })
+  expect(moves()).toBe(0)
   await act(async () => { bar.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })) })
-  expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "window.drag" }))
+  expect(moves()).toBe(1)
 })

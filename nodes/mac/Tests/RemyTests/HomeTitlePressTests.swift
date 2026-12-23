@@ -11,6 +11,7 @@ struct HomeTitlePressTests {
     @Test func aDoubleClickFollowsHisChoiceAndZoomsWithoutOne() {
         #expect(Press(clicks: 2, doubleClick: nil) == .zoom)
         #expect(Press(clicks: 2, doubleClick: "Maximize") == .zoom)
+        #expect(Press(clicks: 2, doubleClick: "Fill") == .zoom)
         #expect(Press(clicks: 2, doubleClick: "Minimize") == .minimize)
         #expect(Press(clicks: 2, doubleClick: "None") == .nothing)
     }
