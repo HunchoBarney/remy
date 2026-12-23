@@ -27,6 +27,9 @@ export interface WorkSource {
   older?(): (() => Promise<void>) | undefined
 }
 
+/** Words typed into a field and not saved: what he started from, and the save while it is on its way. */
+export interface Draft { text: string; was: string; sending?: Promise<boolean> }
+
 interface Pending { command: Command; at: number; /** The issue's last comment when he added one. */ last?: string }
 /** What is left to show of `older` once `newer`, pressed after it, is confirmed. */
 function under(older: Command, newer: Command): Command | undefined {
@@ -77,6 +80,8 @@ export class WorkStore {
   private pending: Pending[] = []
   /** Requests whose words he changed, as he last saw them. Every place a request shows has the same words. */
   private edits = new Map<string, Request>()
+  /** Unsaved words by where they go, so closing a card doesn't lose them. */
+  readonly drafts = new Map<string, Draft>()
   private listeners = new Set<() => void>()
   private base?: Work
   private shown: Work = emptyWork
@@ -100,7 +105,7 @@ export class WorkStore {
     if (base !== this.base) {
       this.base = base
       // Another home starts empty, and nothing he typed follows.
-      if (base.loading) this.edits.clear()
+      if (base.loading) { this.edits.clear(); this.drafts.clear() }
       this.shown = this.pending.reduce(ahead, withEdits(base, this.edits))
     }
     return this.shown
