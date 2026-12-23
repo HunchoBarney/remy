@@ -310,3 +310,63 @@ it("opens only the card for a picked event, with no way to create, edit or dupli
   key("d", document.body, { metaKey: true, ctrlKey: true })
   expect(sent.filter((m) => /^(event\.|calendar\.(create|update|delete|show))/.test(m.type))).toEqual([])
 })
+
+const guests = [{ name: "Avery", email: "avery@example.test", status: "yes" as const }, { name: "drew@example.test", email: "drew@example.test", status: "pending" as const }]
+const shared: CalendarSource = { id: "googlecalendar-view:k2:pool", name: "Pool", source: "googlecalendar", connection_key: "k2", color: "#123456", writable: false, shown: true }
+const shown = (card: Element) => [...card.querySelectorAll("li[title]")].map((row) => [row.getAttribute("title"), row.querySelector(".truncate")!.textContent])
+const writes = (sent: Outbound[]) => sent.filter((m) => /^(event\.|calendar\.(create|update|delete|show))/.test(m.type))
+
+function openOnGrid(calendar: CalendarSource, more: Partial<CalEvent>) {
+  const events = [held("Guest check", 0.05, { calendar: calendar.id, ...more })]
+  const screen = mount({ view: true, calendars: [calendar], events, accounts: [work, home] })
+  screen.type("")
+  const read = screen.sent.filter((m) => m.type === "calendar.get").at(-1)!
+  if (read.type === "calendar.get") screen.push({ type: "calendar", id: read.id, from: read.from, to: read.to, calendars: [calendar], events })
+  act(() => document.querySelector<HTMLElement>("[data-event-id]")!.click())
+  act(() => vi.advanceTimersByTime(300))
+  return { ...screen, popover: () => document.querySelector("[role=dialog]")! }
+}
+
+it.each([["writable", family, { attendees: guests }], ["view-only", shared, { guest_list: guests }]])("shows the same guests on a %s grid event and on the card search opens, and writes nothing", (_, calendar, more) => {
+  const { type, answer, press, popover, sent } = openOnGrid(calendar, more)
+  expect(popover().querySelector("[aria-label=Guests]")!.textContent).toContain("2 people · 1 going")
+  const onGrid = shown(popover())
+  expect(onGrid).toEqual([["avery@example.test", "Avery"], ["drew@example.test", "drew@example.test"]])
+  act(() => { popover().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) })
+  act(() => vi.advanceTimersByTime(300))
+  type("guest")
+  answer([found("held", "Guest check", 0.05, { id: "googlecalendar:k1:p:held", calendar: calendar.id, connection_key: calendar.connection_key, attendees: guests })])
+  press("Guest check")
+  act(() => vi.advanceTimersByTime(300))
+  const card = [...document.querySelectorAll("[role=dialog]")].at(-1)!
+  expect(card.textContent).toContain("2 people · 1 going")
+  expect(shown(card)).toEqual(onGrid)
+  expect(writes(sent)).toEqual([])
+})
+
+it("takes a grid event's guests away when its account has to sign in again", () => {
+  const { popover, apps, client } = openOnGrid(shared, { guest_list: guests })
+  expect(popover().textContent).toContain("Avery")
+  act(() => client.loadApps())
+  apps([work, { ...home, status: "needs_auth" }])
+  expect(popover().textContent).toContain("Pool")
+  expect(popover().textContent).not.toContain("Avery")
+})
+
+it("shows a grid event's guests after an older search answer left out an account that is signed in", () => {
+  const { type, finds, push, popover } = openOnGrid(shared, { guest_list: guests })
+  type("guest")
+  push({ type: "calendar.found", id: finds().at(-1)!.id!, events: [], accounts: ["k1"] })
+  expect(popover().textContent).toContain("Avery")
+})
+
+it("adds no guests to a card opened from outside search on a view-only calendar", () => {
+  openOnGrid(shared, { guest_list: guests })
+  act(() => { document.querySelector("[role=dialog]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) })
+  act(() => vi.advanceTimersByTime(300))
+  act(() => openDetail({ kind: "event", id: "googlecalendar:k1:p:held" }))
+  act(() => vi.advanceTimersByTime(300))
+  const card = [...document.querySelectorAll("[role=dialog]")].at(-1)!
+  expect(card.textContent).toContain("Guest check")
+  expect(card.textContent).not.toContain("Avery")
+})

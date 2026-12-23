@@ -104,6 +104,18 @@ test("on someone else's calendar, only his own address is him", async () => {
   assert.deepEqual((await find("me@example.com", { route })).events, []);
 });
 
+test("the calendar read shows the same \"you\" as search on someone else's calendar, and keeps Google's marks for replies", async () => {
+  const jordan = { email: "jordan@example.com", displayName: "Jordan", self: true };
+  for (const writable of [true, false]) {
+    const { route } = account("one", { "me@example.com": [], "jordan@example.com": [event("review", 1, { summary: "Review", attendees: [jordan, { email: "me@example.com" }] })] }, { writable });
+    const read = await new Calendar(memorySql(), () => NOW).get(["googlecalendar"], route.run, NOW, NOW + 3 * DAY, "UTC", false, route);
+    const found = (await find("jordan", { route })).events[0];
+    const marks = (guests?: { email?: string; you?: true }[]) => guests?.map((one) => [one.email, one.you === true]);
+    assert.deepEqual(marks(read.events[0].guest_list), marks(found.attendees));
+    assert.deepEqual(marks(read.events[0].attendees), writable ? [["jordan@example.com", true], ["me@example.com", true]] : undefined);
+  }
+});
+
 test("hidden calendars, later pages of the calendar list and calendars past the tenth are searched too", async () => {
   const names = Array.from({ length: 14 }, (_, n) => `c${n}`);
   const asked: Record<string, unknown>[] = [];
