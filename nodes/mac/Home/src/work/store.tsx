@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ReactNode } from "react"
+import { Words } from "@/bridge/words"
 import { editRepo, emptyWork, wordsOf, type About, type Answer, type Command, type Entry, type Issue, type Request, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
@@ -67,7 +68,7 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
 
 /** Puts the words he changed on their requests. One that closed before he sent them stays with them, unless they are what went. */
 function withEdits(work: Work, edits: Map<string, Request>): Work {
-  if (!edits.size) return work
+  if (!edits.size || work.loading) return work
   const open = work.requests.map((r) => ({ ...r, edited: edits.get(r.id)?.edited }))
   const left = [...edits.values()].flatMap((kept): Request[] => {
     if (open.some((r) => r.id === kept.id) || !kept.edited?.trim()) return []
@@ -79,15 +80,14 @@ function withEdits(work: Work, edits: Map<string, Request>): Work {
 
 export class WorkStore {
   private pending: Pending[] = []
-  /** Requests whose words he changed, as he last saw them. Every place a request shows has the same words. */
-  private edits = new Map<string, Request>()
-  /** Unsaved words by where they go, so closing a card doesn't lose them. */
-  readonly drafts = new Map<string, Draft>()
   private listeners = new Set<() => void>()
   private base?: Work
+  private filled = false
   private shown: Work = emptyWork
   private failed = new WeakMap<Command, "refused" | "unsent">()
-  constructor(readonly source: WorkSource, private onError: (message: string) => void = () => {}, private now = () => Date.now()) {}
+  private own = new Words()
+  /** `words` is where what he typed is kept, new for another home. */
+  constructor(readonly source: WorkSource, private onError: (message: string) => void = () => {}, private now = () => Date.now(), private words = () => this.own) {}
 
   subscribe = (listener: () => void) => {
     const first = !this.listeners.size
@@ -105,17 +105,20 @@ export class WorkStore {
     const base = this.source.read()
     if (base !== this.base) {
       this.base = base
-      // Another home starts empty, and nothing he typed follows.
-      if (base.loading) { this.edits.clear(); this.drafts.clear() }
-      this.shown = this.pending.reduce(ahead, withEdits(base, this.edits))
+      // Once there was something, only another home starts empty again, and nothing he typed follows.
+      if (base.loading && this.filled) for (const [id] of this.edits()) this.words().set("request:" + id, undefined)
+      this.filled = !base.loading
+      this.shown = this.pending.reduce(ahead, withEdits(base, new Map(this.edits())))
     }
     return this.shown
   }
 
+  /** Requests whose words he changed, as he last saw them. Every place a request shows has the same words. */
+  private edits = () => this.words().all<Request>("request:")
+
   /** Keeps the words he wants sent instead, or drops them. */
   edit = (request: Request, text?: string) => {
-    if (text === undefined || text === wordsOf(request)) this.edits.delete(request.id)
-    else this.edits.set(request.id, { ...request, edited: text })
+    this.words().set("request:" + request.id, text === undefined || text === wordsOf(request) ? undefined : { ...request, edited: text })
     this.base = undefined
     this.tell()
   }
@@ -138,7 +141,7 @@ export class WorkStore {
     this.tell()
     try {
       const answer = await this.source.run(command)
-      if (command.type === "request.answer" && "yes" in command && command.yes) this.edits.delete(command.request)
+      if (command.type === "request.answer" && "yes" in command && command.yes) this.words().set("request:" + command.request, undefined)
       const at = this.pending.indexOf(entry)
       this.pending = this.pending.flatMap((p, i) => { const left = i < at ? under(p.command, command) : p.command; return left ? [Object.assign(p, { command: left })] : [] })
       return answer

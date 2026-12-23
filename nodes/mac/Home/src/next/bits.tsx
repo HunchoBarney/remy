@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react"
 import { Check, ChevronsUp } from "lucide-react"
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -7,6 +7,7 @@ import { SourceIcon } from "@/components/source-icon"
 import { useShown } from "@/hooks/use-awake"
 import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
+import { useClient } from "@/state"
 import { cantCode, type Agent, type IssueState, type RunState, type Work } from "@/work/model"
 
 const faces = import.meta.glob<string>("../assets/bots/*.svg", { eager: true, import: "default", query: "?url" })
@@ -22,24 +23,35 @@ export function Face({ agent, size = 20, state, className }: { agent?: Pick<Agen
   )
 }
 
-/** A line he types and sends. It empties at once, and gets the words back if they didn't go. */
+/** `key` is that of a press that didn't go, kept until he changes the words, so sending them again is the same press. */
+interface Line { text: string; key?: string }
+/** The field's words, then any that didn't go while he had started others. `going` are on their way: out of the field, and back in it if the window closes before they are taken. */
+interface Lines { all: Line[]; going: Line[] }
+const NO_LINES: Lines = { all: [], going: [] }
+
+/** A line he types at `place` and sends. It empties at once, and gets the words back if they didn't go. */
 export function useLine(place = "") {
-  /** By place: the field's words, then any that didn't go while he had started others. */
-  const [lines, setLines] = useState<Record<string, string[]>>({})
-  const line = lines[place]?.[0] ?? ""
+  const { words } = useClient()
+  const at = "line:" + place
+  const get = () => words.get<Lines>(at) ?? NO_LINES
+  const line = useSyncExternalStore(words.subscribe, get, get).all[0]?.text ?? ""
+  const set = (change: (now: Lines) => Lines) => {
+    const now = change(get())
+    const left = [...now.all, ...now.going].filter((one) => one.text)
+    words.set(at, now.all.some((one) => one.text) || now.going.length ? now : undefined, left.length ? { all: left, going: [] } : undefined)
+  }
   // Emptying the field brings up the words still waiting behind it
-  const write = (text: string) => setLines((all) => {
-    const kept = all[place]?.slice(1) ?? []
-    return { ...all, [place]: text || !kept.length ? [text, ...kept] : kept }
-  })
-  const send = async (go: (line: string) => Promise<unknown>) => {
-    if (!line.trim()) return
-    setLines((all) => ({ ...all, [place]: all[place].slice(1) }))
-    if (await go(line.trim())) return
-    setLines((all) => {
-      const [now, ...kept] = all[place] ?? []
-      return { ...all, [place]: now ? [now, line, ...kept] : [line, ...kept] }
-    })
+  const write = (text: string) => set(({ all: [, ...kept], going }) => ({ all: text || !kept.length ? [{ text }, ...kept] : kept, going }))
+  const send = async (go: (line: string, key: string) => Promise<unknown>) => {
+    const now = get().all[0]
+    if (!now?.text.trim()) return
+    const sent = { text: now.text, key: now.key ?? crypto.randomUUID() }
+    set(({ all, going }) => ({ all: all.slice(1), going: [...going, sent] }))
+    const taken = await go(sent.text.trim(), sent.key)
+    set(({ all: [first, ...kept], going }) => ({
+      all: taken ? (first ? [first, ...kept] : []) : first?.text ? [first, sent, ...kept] : [sent, ...kept],
+      going: going.filter((one) => one !== sent),
+    }))
   }
   return [line, write, send] as const
 }

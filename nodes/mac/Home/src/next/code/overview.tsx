@@ -30,15 +30,17 @@ export const Sheet = ({ children }: { children: ReactNode }) => <div className="
 function NewProject({ cancel }: { cancel?: () => void }) {
   const work = useWork()
   const run = useRun()
-  const [name, setName] = useState("")
+  const [{ name, key } = { name: "" }, setTyped] = useWords<{ name: string; key?: string }>("new project")
   const [saving, setSaving] = useState(false)
-  const key = useRef<string>(undefined)
   const create = async () => {
     if (!name.trim() || saving || work.offline) return
     setSaving(true)
-    const answer = await run({ type: "project.create", name: name.trim(), key: key.current ??= crypto.randomUUID() })
+    const press = key ?? crypto.randomUUID()
+    setTyped({ name, key: press })
+    const answer = await run({ type: "project.create", name: name.trim(), key: press })
     setSaving(false)
     if (answer?.id) {
+      setTyped(undefined)
       projectChoice.set(answer.id)
       cancel?.()
     }
@@ -46,7 +48,7 @@ function NewProject({ cancel }: { cancel?: () => void }) {
   return (
     <form className="flex flex-wrap items-center gap-2 rounded-2xl border bg-card p-2 pl-4 shadow-sm" onSubmit={(e) => { e.preventDefault(); void create() }}>
       <FolderPlus className="size-4 text-muted-foreground" />
-      <input autoFocus aria-label="Project name" placeholder="Project name" maxLength={80} disabled={saving} value={name} onChange={(e) => { setName(e.target.value); key.current = undefined }} onKeyDown={(e) => { if (e.key === "Escape" && !saving) cancel?.() }} className="min-w-24 flex-1 bg-transparent py-1 text-body outline-none" />
+      <input autoFocus aria-label="Project name" placeholder="Project name" maxLength={80} disabled={saving} value={name} onChange={(e) => setTyped(e.target.value ? { name: e.target.value } : undefined)} onKeyDown={(e) => { if (e.key === "Escape" && !saving) cancel?.() }} className="min-w-24 flex-1 bg-transparent py-1 text-body outline-none" />
       {cancel && <Button type="button" size="sm" variant="ghost" disabled={saving} onClick={cancel}>Cancel</Button>}
       <Button size="sm" disabled={saving || work.offline || !name.trim()}>{saving ? "Creating…" : "Create project"}</Button>
     </form>

@@ -125,14 +125,14 @@ export function Issues({ route, container, todos }: { route: Route; container: H
   const board = boardChoice.use()
   const [cursor, setCursor] = useState<string>()
   const [menu, setMenu] = useState<Menu>()
-  const [adding, setAdding] = useState(false)
-  const [title, setTitle, sendTitle] = useLine()
+  const [title, setTitle, sendTitle] = useLine(todos ? "new to-do" : "new issue")
+  const [adding, setAdding] = useState(Boolean(title.trim()))
   const issues = useMemo(() => matching(work.issues, show, project?.id, todos), [work.issues, show, project, todos])
   const at = Math.max(0, issues.findIndex((i) => i.id === cursor))
   const current = issues[at]
   const open = (id: string) => { setCursor(id); route.go({ area, page, id }) }
-  const create = () => sendTitle(async (text) => {
-    const answer = await run({ type: "issue.create", title: text, patch: todos ? { assignee: "me" } : { ...(show === "mine" && { assignee: "me" }), project: project?.id ?? work.projects[0]?.id } })
+  const create = () => sendTitle(async (text, key) => {
+    const answer = await run({ type: "issue.create", key, title: text, patch: todos ? { assignee: "me" } : { ...(show === "mine" && { assignee: "me" }), project: project?.id ?? work.projects[0]?.id } })
     if (answer?.id) setCursor(answer.id)
     return answer
   })

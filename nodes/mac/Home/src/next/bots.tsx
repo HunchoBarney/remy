@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { useWords } from "@/hooks/use-words"
 import { CalendarClock, Folder, MonitorSmartphone, Pause, Play, Plus, Square, X, Zap } from "lucide-react"
 import { DetailCard } from "@/components/detail-card"
 import { Button } from "@/components/ui/button"
@@ -184,15 +185,20 @@ function Limits({ agent }: { agent: Agent }) {
 }
 
 /** What he typed and what he started from, until it is saved. One that changed elsewhere meanwhile is shown to him before his can replace it. */
-function useTyped(value: string, save: (text: string, was: string) => Promise<boolean>) {
-  const [edit, setEdit] = useState<{ text: string; was: string }>()
+function useTyped(place: string, value: string, save: (text: string, was: string) => Promise<boolean>) {
+  const [edit, setEdit] = useWords<{ text: string; was: string }>(place)
   const [saving, setSaving] = useState(false)
+  const [writing, setWriting] = useState(false)
   // While it is on its way `value` is already his.
   const changed = Boolean(edit) && !saving && value !== edit!.was && value !== edit!.text.trim()
   return {
     text: edit?.text ?? value,
     changed,
     saving,
+    /** Left here from before, and the bot doesn't have it. */
+    left: Boolean(edit) && !saving && !changed && !writing && edit!.text.trim() !== value,
+    focus: () => setWriting(true),
+    blur: () => setWriting(false),
     type: (text: string) => setEdit({ text, was: edit?.was ?? value }),
     drop: () => setEdit(undefined),
     save: async (replace = false) => {
@@ -214,13 +220,23 @@ function Elsewhere({ now, onReplace, onDrop }: { now: string; onReplace: () => v
   )
 }
 
+function Unsaved({ onSave, onDrop }: { onSave: () => void; onDrop: () => void }) {
+  return (
+    <div className="flex items-center gap-1.5 text-small">
+      <span role="status" className="text-muted-foreground">Not saved yet</span>
+      <Button size="xs" className="rounded-full px-3" onClick={onSave}>Save</Button><Button size="xs" variant="ghost" className="rounded-full px-3" onClick={onDrop}>Undo</Button>
+    </div>
+  )
+}
+
 function Instructions({ agent }: { agent: Agent }) {
   const run = useRun()
-  const typed = useTyped(agent.instructions, async (instructions, was) => Boolean(await run({ type: "agent.update", agent: agent.id, patch: { instructions }, was: { instructions: was } })))
+  const typed = useTyped("bot:" + agent.id + ":instructions", agent.instructions, async (instructions, was) => Boolean(await run({ type: "agent.update", agent: agent.id, patch: { instructions }, was: { instructions: was } })))
   return (
     <>
-      <textarea aria-label="Instructions" value={typed.text} readOnly={typed.saving} rows={5} onChange={(e) => typed.type(e.target.value)} onBlur={() => void typed.save()} onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) e.currentTarget.blur() }} className="-mx-2 field-sizing-content w-[calc(100%+16px)] resize-none rounded-lg bg-transparent px-2 py-1.5 text-body leading-[19px] outline-none hover:bg-muted/50 focus:bg-muted/70" />
+      <textarea aria-label="Instructions" value={typed.text} readOnly={typed.saving} rows={5} onChange={(e) => typed.type(e.target.value)} onFocus={typed.focus} onBlur={() => { typed.blur(); void typed.save() }} onKeyDown={(e) => { if (e.key === "Enter" && e.metaKey) e.currentTarget.blur() }} className="-mx-2 field-sizing-content w-[calc(100%+16px)] resize-none rounded-lg bg-transparent px-2 py-1.5 text-body leading-[19px] outline-none hover:bg-muted/50 focus:bg-muted/70" />
       {typed.changed && <Elsewhere now={agent.instructions} onReplace={() => void typed.save(true)} onDrop={typed.drop} />}
+      {typed.left && <Unsaved onSave={() => void typed.save()} onDrop={typed.drop} />}
     </>
   )
 }
@@ -234,7 +250,7 @@ function When({ agent }: { agent: Agent }) {
   const on = useSchedules()
   const { schedule } = agent
   const set = async (next: Agent["schedule"], was?: Agent["schedule"]) => Boolean(await run({ type: "agent.update", agent: agent.id, patch: { schedule: next }, ...(was && { was: { schedule: was } }) }))
-  const time = useTyped(schedule ? clockText(schedule.minute) : "", async (text) => {
+  const time = useTyped("bot:" + agent.id + ":time", schedule ? clockText(schedule.minute) : "", async (text) => {
     const [hour, minute] = text.split(":").map(Number)
     // The time is read by the clock where the schedule was made, so that stays.
     return set({ ...schedule!, minute: hour * 60 + minute }, schedule)
@@ -259,7 +275,7 @@ function When({ agent }: { agent: Agent }) {
         <CalendarClock className="size-4 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate text-body">When</span>
         <Pick label="When it runs" align="end" value={value} choices={choices} onPick={pick}><Button size="xs" variant="ghost" className="text-muted-foreground">{choices.find((c) => c.value === value)?.label}</Button></Pick>
-        {schedule && <input type="time" aria-label="Time" value={time.text} readOnly={time.saving} onChange={(e) => time.type(e.target.value)} onBlur={() => void time.save()} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur() }} className="rounded-md bg-transparent px-1 text-small text-muted-foreground tabular outline-none hover:bg-muted/60 focus:bg-muted/70" />}
+        {schedule && <input type="time" aria-label="Time" value={time.text} readOnly={time.saving} onChange={(e) => time.type(e.target.value)} onFocus={time.focus} onBlur={() => { time.blur(); void time.save() }} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur() }} className="rounded-md bg-transparent px-1 text-small text-muted-foreground tabular outline-none hover:bg-muted/60 focus:bg-muted/70" />}
       </div>
       <p className="text-small text-muted-foreground">
         {!schedule ? "Only runs when you ask."
@@ -268,6 +284,7 @@ function When({ agent }: { agent: Agent }) {
           : next && "Next run " + (day === "Today" || day === "Tomorrow" ? day.toLowerCase() : "on " + day) + " at " + timeOf(next) + "."}
       </p>
       {time.changed && schedule && <Elsewhere now={scheduleWords(schedule)} onReplace={() => void time.save(true)} onDrop={time.drop} />}
+      {time.left && schedule && <Unsaved onSave={() => void time.save()} onDrop={time.drop} />}
     </section>
   )
 }
@@ -294,7 +311,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
         <header className="flex items-center gap-4 pb-4">
           <Face agent={agent} size={76} className={busy ? "face-work" : undefined} />
           <div className="min-w-0 flex-1">
-            <h2 className="text-display font-semibold">{bot ? <Words label="name" value={agent.name} onSave={async (name, was) => Boolean(await run({ type: "agent.update", agent: agent.id, patch: { name }, was: { name: was } }))} /> : agent.name}</h2>
+            <h2 className="text-display font-semibold">{bot ? <Words place={"bot:" + agent.id + ":name"} label="name" value={agent.name} onSave={async (name, was) => Boolean(await run({ type: "agent.update", agent: agent.id, patch: { name }, was: { name: was } }))} /> : agent.name}</h2>
             <p className="text-body text-muted-foreground">{agent.role}</p>
           </div>
           {bot && <>
@@ -348,24 +365,27 @@ const examples = ["A coding bot that fixes failing tests in remy every night", "
 function NewBot({ route, container, open }: { route: Route; container: HTMLElement | null; open: boolean }) {
   const work = useWork()
   const run = useRun()
-  const [text, setText] = useState("")
-  const [edits, setEdits] = useState<Partial<NewAgent>>({})
+  /** `key` is that of a press that didn't go, kept until he changes something, so trying again never makes two. */
+  const [{ text, edits, key } = { text: "", edits: {} }, setTyped] = useWords<{ text: string; edits: Partial<NewAgent>; key?: string }>("new bot")
+  const write = (text: string) => setTyped(text || Object.keys(edits).length ? { text, edits } : undefined)
   const [busy, setBusy] = useState(false)
   const bot = text.trim().length > 3 ? { ...draftBot(text, work), ...edits } : undefined
   const place = useAreaPlace(route, "bots")
-  const close = () => { route.go({ area: "bots", id: place.id }); setText(""); setEdits({}) }
+  const close = () => route.go({ area: "bots", id: place.id })
   const create = async () => {
     if (!bot || !bot.name.trim() || busy) return
     setBusy(true)
-    const answer = await run({ type: "agent.create", agent: bot })
+    const press = key ?? crypto.randomUUID()
+    setTyped({ text, edits, key: press })
+    const answer = await run({ type: "agent.create", agent: bot, key: press })
     setBusy(false)
-    if (answer?.id) { setText(""); setEdits({}); route.go({ area: "bots", id: answer.id }) }
+    if (answer?.id) { setTyped(undefined); route.go({ area: "bots", id: answer.id }) }
   }
-  const change = (patch: Partial<NewAgent>) => setEdits((e) => ({ ...e, ...patch }))
+  const change = (patch: Partial<NewAgent>) => setTyped({ text, edits: { ...edits, ...patch } })
   return (
     <DetailCard open={open} onOpenChange={(o) => !o && close()} container={container} layoutId="new-bot" title="New bot" footer={bot && <Button className="ml-auto rounded-full px-4" disabled={busy || !bot.name.trim()} onClick={() => void create()}>Create {bot.name}</Button>}>
-      <textarea autoFocus aria-label="What should it do?" placeholder="What should it do?" rows={2} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void create() } }} className="field-sizing-content min-h-16 w-full resize-none rounded-card border bg-card px-3.5 py-2.5 text-[14px] leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
-      {!bot ? <div className="mt-3 flex flex-col items-start gap-1">{examples.map((e) => <Button key={e} size="sm" variant="ghost" className="max-w-full rounded-full font-normal text-muted-foreground" onClick={() => setText(e)}><span className="truncate">{e}</span></Button>)}</div> : (
+      <textarea autoFocus aria-label="What should it do?" placeholder="What should it do?" rows={2} value={text} readOnly={busy} onChange={(e) => write(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void create() } }} className="field-sizing-content min-h-16 w-full resize-none rounded-card border bg-card px-3.5 py-2.5 text-[14px] leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
+      {!bot ? <div className="mt-3 flex flex-col items-start gap-1">{examples.map((e) => <Button key={e} size="sm" variant="ghost" className="max-w-full rounded-full font-normal text-muted-foreground" onClick={() => write(e)}><span className="truncate">{e}</span></Button>)}</div> : (
         <div className="mt-5 flex gap-5">
           <button aria-label="Another face" title="Another face" onClick={() => change({ face: (bot.face + 1) % 6 })} className="size-[84px] shrink-0 rounded-2xl outline-none transition-transform duration-150 ease-out hover:-translate-y-0.5 active:scale-95 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={bot} size={84} /></button>
           <div className="min-w-0 flex-1 space-y-3">
