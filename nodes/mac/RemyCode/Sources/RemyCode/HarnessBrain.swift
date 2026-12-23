@@ -72,6 +72,9 @@ extension HarnessSessions {
             try await helper.joinBrain(link: link, projects: now.projects, terms: terms)
             guard link == brainLink, helper === current else { return }
             told = now
+            // Or while this was on its way.
+            guard await stopSaved(on: helper) else { throw CodeError.unavailable }
+            guard link == brainLink, helper === current else { return }
             // Another way led here first, and what the Brain says from now on counts.
             returning?.cancel()
             returning = nil

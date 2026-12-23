@@ -1129,14 +1129,18 @@ export class CoreRuns {
   }
 
   /** He stopped the task on this computer. */
-  async stop(threadId: string): Promise<boolean> {
-    const runs = [...this.runs.values()].filter((run) => run.threadId === threadId && !run.journal.ended);
+  async stop(threadId?: string): Promise<boolean> {
+    const runs = this.unended(threadId);
     return (await Promise.all(runs.map((run) => this.halt(run)))).every(Boolean);
   }
 
-  /** The same, also before this helper heard from the Brain. False while it isn't over, but once this answers it is on disk, and nothing of it goes on. */
-  async stopFirst(threadId: string): Promise<boolean> {
-    const runs = [...this.runs.values()].filter((run) => run.threadId === threadId && !run.journal.ended);
+  private unended(threadId: string | undefined): Run[] {
+    return [...this.runs.values()].filter((run) => !run.journal.ended && (threadId === undefined || run.threadId === threadId));
+  }
+
+  /** The same, or every task's, also before this helper heard from the Brain. False while it isn't over, but once this answers it is on disk, and nothing of it goes on. */
+  async stopFirst(threadId?: string): Promise<boolean> {
+    const runs = this.unended(threadId);
     const over = this.stop(threadId).catch((error) => {
       if (!runs.every(({ journal }) => journal.ended || journal.saved.stopping)) throw error;
       this.host.log(`core: stop: ${messageOf(error)}`);

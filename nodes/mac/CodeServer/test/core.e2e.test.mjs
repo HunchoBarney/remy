@@ -440,13 +440,32 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     await mac.start({ FAKE_CODEX_SCENARIOS: `turn_interrupt,${SCENARIOS}` });
     assert.deepEqual(answers, [{ stopped: true }, { stopped: true }, { stopped: true }]);
     assert.equal((await core.ended(mac.first(stops))).state, "stopped");
-    const goingOn = () => mac.begun().filter((text) => /Go on\.$/.test(text)).length;
+    // With "Go on.", or his words again when it was killed before T3 said that their turn began.
+    const goingOn = () => mac.begun().filter((text) => text.startsWith("<remy_note>")).length;
     await core.wait("the other one goes on", () => goingOn() === 1);
     await steady(() => mac.given().length);
     assert.equal(goingOn(), 1);
     assert.equal(core.runs(goes)[0].state, "running");
     mac.send(stops, SIMPLE);
     assert.equal((await core.ended(core.runs(stops)[1].id)).state, "done", "what he writes later goes on");
+  });
+
+  test("Stop everything ends every run a new helper still has, and nothing goes on", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const both = [mac.thread(LONG), mac.thread(`${LONG} This one too.`)];
+    await mac.working(both[0]);
+    await mac.working(both[1], 2);
+    await mac.kill();
+    let answer;
+    mac.unlinked = async (helper) => (answer = await helper.ok("runner.stop", {}, 30_000));
+    await mac.start({ FAKE_CODEX_SCENARIOS: `turn_interrupt,${SCENARIOS}` });
+    assert.deepEqual(answer, { stopped: true });
+    for (const thread of both) assert.equal((await core.ended(mac.first(thread))).state, "stopped");
+    await steady(() => mac.given().length);
+    assert.equal(mac.begun().length, 2);
+    mac.send(both[0], SIMPLE);
+    assert.equal((await core.ended(core.runs(both[0])[1].id)).state, "done", "what he writes later goes on");
   });
 
   test("words for a task whose project he removed here are refused, and go on once it is open again", async () => {

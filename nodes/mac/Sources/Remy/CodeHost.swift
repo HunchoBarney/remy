@@ -358,6 +358,8 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
             if self.page != nil, !self.sealed, !self.terminalRunning {
                 do {
                     try self.open(account)
+                    // Theirs count from the start again.
+                    self.sent = nil
                     self.attachment = UUID()
                     self.announce()
                 } catch {

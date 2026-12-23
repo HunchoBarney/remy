@@ -292,6 +292,14 @@ final class CodeHarnessHostTests: XCTestCase {
     }
 
     @MainActor func testAfterAQuitHeCancelledTheBrainsWorkComesAgainOnceNothingRuns() async throws {
+        try await cancelledQuit(page: nil)
+    }
+
+    @MainActor func testAnOpenPageShowsWhatComesAfterAQuitHeCancelled() async throws {
+        try await cancelledQuit(page: open())
+    }
+
+    @MainActor private func cancelledQuit(page: WKWebView?) async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "CodeHarnessHostTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let (host, account, base) = try made(directory, harness: true)
@@ -310,9 +318,24 @@ final class CodeHarnessHostTests: XCTestCase {
         host.close = { await $0.close() }
         host.unseal()
         XCTAssertTrue(host.kept, "its task still runs")
+        func status(_ page: WKWebView) async throws -> String? {
+            (try await post("refresh", to: page)["threads"] as? [[String: Any]])?.first?["status"] as? String
+        }
+        if let page {
+            try host.attach(to: page, account: account)
+            for _ in 0..<20 { _ = try await status(page) }
+        }
         try await wait("the helper is there") { text(base, "joined").contains("Studio Mac") }
         brain.handle(.object(["type": .string("runner.command"), "command": .string("finish")]))
         try await wait("Code opens again") { !host.kept && text(base, "starts") == "started\nstarted\n" }
+        if let page {
+            var shown: String?
+            for _ in 0..<250 where shown != "running" {
+                shown = try await status(page)
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(shown, "running", "the new helper's task, not what the page had before")
+        }
         let closed = await host.shutdown()
         XCTAssertTrue(closed)
     }

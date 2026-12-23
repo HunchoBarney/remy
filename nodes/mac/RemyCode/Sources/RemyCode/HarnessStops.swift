@@ -69,6 +69,8 @@ extension HarnessSessions {
         // One he sent just now may not even show as a task yet.
         store.revoke { $0.ended == nil }
         for id in unclaimed { owe(id) }
+        // A run of the Brain's that was cut off shows as over, or isn't listed yet, and would go on all the same.
+        store.stopAll()
         // Before the first list only the helper knows what waits behind his tasks, and it would go on with it.
         let known = listed || !snapshot.threads.contains { $0.readOnly != true }
         if !known { _ = try? await engine() }
@@ -79,6 +81,10 @@ extension HarnessSessions {
         let stopped = await withTaskGroup(of: Bool.self) { group in
             for one in pressed { group.addTask { await self.carryOut(one) } }
             for id in tests { group.addTask { await self.stopTests(id, number) } }
+            group.addTask {
+                await self.handOver()
+                return true
+            }
             var all = true
             for await one in group { all = one && all }
             return all
@@ -87,7 +93,8 @@ extension HarnessSessions {
         for id in back { _ = await takenBack(id) }
         await handOver()
         publish()
-        return stopped && over && store.stopped.isEmpty && (known || listed) && saved() && !snapshot.threads.contains { busy($0) || $0.restored }
+        if store.behind { try? store.keep() }
+        return stopped && over && store.stopped.isEmpty && (!store.stoppedAll || (told == nil && !store.behind)) && (known || listed) && saved() && !snapshot.threads.contains { busy($0) || $0.restored }
     }
 
     /// Whether a task that was only waiting to be sent again surely never is. If not, he sees that.
@@ -219,8 +226,8 @@ extension HarnessSessions {
 
     private func answered(_ pressed: Pressed, _ reply: CodeHelper.Stopped?, whole: Bool) -> Bool {
         let id = pressed.id, yes = reply?.stopped == true
+        if reply != nil { heard(id) }
         if yes {
-            heard(id)
             // These went with it, whatever came later.
             lives[id]?.messages.removeAll { pressed.commands.contains($0.id) || (whole ? pressed.waiting.contains($0.work) : $0.work == pressed.work) }
             showQueue(id)
@@ -292,7 +299,8 @@ extension HarnessSessions {
 
     /// The list calls it over, but its helper would still go on with it for the Brain.
     private func handOver() async {
-        if let current { _ = await stopSaved(on: current) }
+        // One the Brain isn't connected to yet hears it before that by itself.
+        if let current, told != nil || !store.stopped.isEmpty { _ = await stopSaved(on: current) }
     }
 
     func heard(_ id: String) { if let thread = lives[id]?.thread { store.heard(thread) } }

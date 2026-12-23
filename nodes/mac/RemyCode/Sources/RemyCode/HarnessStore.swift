@@ -55,6 +55,8 @@ struct HarnessStore {
         var revoked: [String: String]?
         /// The Brain's tasks he stopped, by the helper's id, until a helper answered: the next one would go on with them by itself.
         var stopped: [String]?
+        /// He stopped everything, also what of the Brain's no list shows as at work: kept the same way.
+        var stoppedAll: Bool?
     }
 
     let old: SessionStore
@@ -123,6 +125,7 @@ struct HarnessStore {
     var starts: [Start] { index.starts ?? [] }
     var revoked: [String: String] { index.revoked ?? [:] }
     var stopped: [String] { index.stopped ?? [] }
+    var stoppedAll: Bool { index.stoppedAll == true }
     func start(_ commandId: String) -> Start? { starts.first { $0.commandId == commandId } }
 
     func folder(_ id: String) -> Folder? { index.folders.first { $0.id == id || $0.aliases.contains(id) } }
@@ -212,6 +215,14 @@ struct HarnessStore {
 
     mutating func stop(_ thread: String) {
         if !stopped.contains(thread) { note { $0.stopped = ($0.stopped ?? []) + [thread] } }
+    }
+
+    mutating func stopAll() {
+        if !stoppedAll { note { $0.stoppedAll = true } }
+    }
+
+    mutating func heardAll() {
+        if stoppedAll { note { $0.stoppedAll = nil } }
     }
 
     /// A helper has that Stop, or something newer runs there.

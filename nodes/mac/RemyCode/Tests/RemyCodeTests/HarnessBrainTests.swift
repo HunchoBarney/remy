@@ -279,9 +279,46 @@ func aStopWhileTheHelperIsDownReachesTheNextOneBeforeTheBrainDoes(_ everything: 
     #expect(await pressed.value)
     _ = try await trial.world.connected(2)
     let asked = helper.methods
-    #expect(helper.calls("runner.stop").map { $0["threadId"] as? String } == ["t9"])
+    #expect(helper.calls("runner.stop").first?["threadId"] as? String == (everything ? nil : "t9"))
     #expect(asked.firstIndex(of: "runner.stop")! < asked.firstIndex(of: "runner.connect")!)
     #expect(await sessions.snapshot.threads[0].status == .interrupted)
+    #expect(await sessions.store.stopped.isEmpty)
+    #expect(await sessions.close())
+}
+
+/// A run that was cut off is listed as stopped until the Brain is there again, or isn't listed yet right after a launch.
+@MainActor
+@Test(arguments: [false, true])
+func stopEverythingReachesARunTheListCallsOver(_ launched: Bool) async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let link = Link(trial.account)
+    trial.world.record("t9", ["title": "Fix the cart", "status": "stopped", "commandId": "core-r1", "core": "thread-1"])
+    let sessions = try trial.sessions(brain: link.runner)
+    if !launched {
+        _ = try await trial.ready(sessions)
+        try await sessions.until { $0.threads.first?.status == .interrupted }
+    }
+    #expect(await sessions.stopAll())
+    #expect(trial.world.spawned.count == (launched ? 0 : 1), "no helper starts only for that")
+    link.up()
+    _ = try await trial.world.connected(1)
+    let helper = trial.world.helper, asked = helper.methods
+    #expect(helper.calls("runner.stop").count == 1 && helper.calls("runner.stop")[0]["threadId"] == nil)
+    #expect(asked.firstIndex(of: "runner.stop")! < asked.firstIndex(of: "runner.connect")!)
+    #expect(await !sessions.store.stoppedAll)
+    #expect(await sessions.close())
+}
+
+@MainActor
+@Test func aStopTheHelperHasIsNotKeptThoughItIsntOverYet() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let link = Link(trial.account)
+    let sessions = try await working(trial, link)
+    trial.world.helper.on("turn.stop") { helper, id, _ in helper.reply(id, ["stopped": false, "unconfirmed": ["t9"]]) }
+    let id = await sessions.snapshot.threads[0].id
+    await #expect(throws: CodeError.unconfirmed) { try await sessions.run(["type": "stop", "threadId": id], turnId: "turn-9") }
     #expect(await sessions.store.stopped.isEmpty)
     #expect(await sessions.close())
 }

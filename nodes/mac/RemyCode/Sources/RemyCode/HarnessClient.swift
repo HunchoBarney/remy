@@ -258,8 +258,8 @@ extension CodeHelper {
     /// Ends everything on a task: its turn, what waits behind it and its children.
     func stop(thread: String) async throws -> Stopped { try await ask("thread.stop", ["threadId": .string(thread)]) }
 
-    /// Ends the Brain's work on a task, also what this helper hasn't gone on with yet.
-    func stopWork(thread: String) async throws -> Bool { (try await ask("runner.stop", ["threadId": .string(thread)]) as Halted).stopped }
+    /// Ends the Brain's work on a task, or on all of them, also what this helper hasn't gone on with yet.
+    func stopWork(thread: String?) async throws -> Bool { (try await ask("runner.stop", thread.map { ["threadId": .string($0)] } ?? [:]) as Halted).stopped }
 
     func changes(thread: String) async throws -> HarnessChanges { try await ask("changes.status", ["threadId": .string(thread)]) }
 
