@@ -1,0 +1,3 @@
+#!/bin/bash
+# Checks that a change makes the code no worse: scripts/lint, or scripts/lint --update after making it better. scripts/ci/README.md explains.
+cd "$(dirname "$0")/ci/lint" && { [ node_modules/.package-lock.json -nt package-lock.json ] || npm ci --no-audit --no-fund >&2; } && exec node lint.mjs "$@"

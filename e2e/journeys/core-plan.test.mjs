@@ -1,0 +1,84 @@
+import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
+import { after, before, test } from "node:test"
+import { person } from "../lib/person.mjs"
+import { Runner } from "../lib/runner.mjs"
+import { startRig } from "../rig.mjs"
+
+let rig, me, other, runner, project
+const until = async (what, look) => { for (let tries = 0; tries < 200; tries++) { const found = await look(); if (found) return found; await new Promise((done) => setTimeout(done, 50)) } assert.fail(what) }
+/** The Mac reconnects as one that also takes coding runs. */
+const codes = async () => {
+  runner ??= new Runner(rig.mac)
+  rig.mac.runner = runner
+  runner.write = (message) => rig.mac.write(message)
+  rig.mac.setOnline(false)
+  await until("the Mac still online", () => !rig.mac.features)
+  rig.mac.setOnline(true)
+  await until("the Mac never came online", () => rig.mac.features?.includes("runner.v1"))
+  runner.hello()
+}
+const change = (command) => rig.mac.ask({ type: "core.change", key: randomUUID(), command })
+const plans = async () => (await rig.mac.ask({ type: "core.get", query: { op: "open" } })).changes.filter(({ kind }) => kind === "plan").map(({ object }) => object)
+const planThreads = async () => (await rig.mac.ask({ type: "core.get", query: { op: "list", kind: "thread", project } })).changes.map(({ object }) => object).filter((one) => one.plan)
+const main = (who) => who.page.getByRole("main")
+const button = (who, name) => main(who).getByRole("button", { name, exact: true })
+/** What a row of the started plan says. */
+const row = (who, title) => main(who).getByRole("listitem", { name: title, exact: true })
+const ends = (title, state) => runner.report(runner.started.find((one) => one.title === title).run, { type: "state", state })
+
+before(async () => {
+  rig = await startRig({ core: true })
+  await codes()
+  project = (await change({ op: "project.create", project: { name: "Northstar", repos: [{ repo: "acme/northstar" }] } })).made
+  me = await person(rig)
+  other = await person(rig)
+  for (const who of [me, other]) await who.go("Create")
+})
+after(async () => { await me?.close(); await other?.close(); await rig?.stop() })
+
+test("one goal becomes a plan he changes on one screen and sees on another, and nothing starts yet", async () => {
+  await button(me, "Plan a goal").click()
+  const goal = main(me).getByRole("textbox", { name: "Goal" })
+  await goal.fill("Launch the new page")
+  await goal.press("Enter")
+  await button(other, "Start 4 tasks").waitFor()
+  await main(other).getByText("MacBook Pro does 2 at a time, so some may wait their turn").waitFor()
+
+  const title = main(me).getByRole("listitem", { name: "Draw the icon" }).getByRole("textbox", { name: "Task" })
+  await title.fill("Draw two icons")
+  await title.press("Enter")
+  await main(other).getByRole("listitem", { name: "Draw two icons" }).waitFor()
+  assert.equal((await plans()).length, 1)
+  assert.deepEqual([(await planThreads()).length, runner.started.length], [0, 0])
+})
+
+test("one press starts what he saw once, and the rest waits its turn on both screens", async () => {
+  await button(other, "Start 4 tasks").dblclick()
+  await row(me, "Write the page").getByText("Working").waitFor()
+  await row(me, "Check the links").getByText("Working").waitFor()
+  await row(me, "Draw two icons").getByText("Queued · Waiting for other work on MacBook Pro to finish.").waitFor()
+  await row(me, "Publish the page").getByText("After Write the page, Check the links").waitFor()
+  assert.deepEqual(runner.started.map((one) => one.title), ["Write the page", "Check the links"])
+
+  await rig.restart()
+  await codes()
+  await until("the plan never came back", async () => (await plans()).length === 1)
+  assert.deepEqual([(await planThreads()).length, runner.started.length], [3, 2], "nothing started again")
+  for (const who of [me, other]) { await who.reopen(); await who.go("Create") }
+})
+
+test("what waits for failed work says so, and starts only on his press", async () => {
+  ends("Write the page", "done")
+  await row(me, "Write the page").getByText("Done").waitFor()
+  await row(me, "Draw two icons").getByText("Working").waitFor()
+  ends("Check the links", "failed")
+  await row(me, "Publish the page").getByText(/^Blocked · .*Check the links/).waitFor()
+  await main(other).getByText("1 of 4 done").waitFor()
+  await me.shot("core-plan-blocked")
+  assert.equal(runner.started.length, 3)
+  await row(me, "Publish the page").getByRole("button", { name: "Start anyway" }).click()
+  await row(other, "Publish the page").getByText("Working").waitFor()
+  assert.deepEqual(runner.started.map((one) => one.title), ["Write the page", "Check the links", "Draw two icons", "Publish the page"])
+  assert.deepEqual([...me.errors, ...other.errors].filter((error) => !/WebSocket|ERR_/.test(error)), [])
+})

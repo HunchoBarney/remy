@@ -1,0 +1,17 @@
+# Only rules that catch faults. Formatting and taste stay out.
+only_rules:
+  # Each of these can end the app.
+  - force_cast
+  - force_try
+  - force_unwrapping
+  - unowned_variable_capture
+  # Work that fails without anyone knowing, and things that are never let go.
+  - unhandled_throwing_task
+  - discarded_notification_center_observer
+  - weak_delegate
+  # Mistakes that are wrong wherever they appear.
+  - duplicate_conditions
+  - identical_operands
+  # Measured by lint.mjs, which holds the real limit.
+  - function_body_length
+function_body_length: { warning: 50, error: 100000 }

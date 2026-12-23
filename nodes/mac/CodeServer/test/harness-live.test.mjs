@@ -1,7 +1,7 @@
 // Tasks while they run: adding to one, answering its questions, waiting for a place, and the agents it starts.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { agentTools, codexFrames, codexPids, descendants, isAlive, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
@@ -221,6 +221,101 @@ describe("adding to a task", { timeout: 900_000 }, () => {
       assert.equal(existsSync((await helper.thread(threadId)).path), true);
     });
   }
+
+  for (const delivery of ["steer", "queue"]) {
+    test(`a ${delivery === "steer" ? "message to" : "message that waited behind"} a task he stopped before it began stays when its folder can't be made`, async () => {
+      const run = scratch();
+      const one = ["--max-running", "1"];
+      let helper = await start(run, one);
+      const blocker = await helper.task(RUNS_ON);
+      await reached(run, RUNS_ON);
+      const { turnId, threadId } = await helper.task("Second.");
+      const { turnId: held } = await helper.say(threadId, "Held.", "queue");
+      for (const stopped of [turnId, blocker.turnId]) await helper.ok("turn.stop", { turnId: stopped }, 60_000);
+      const shown = async () => {
+        const { status, queue } = await helper.thread(threadId);
+        return [status, queue.map(({ text }) => text)];
+      };
+      const folders = join(run.worktrees, readdirSync(run.worktrees)[0]);
+      chmodSync(folders, 0o500);
+      try {
+        const { turnId: next } = await helper.say(threadId, "Go on.", delivery);
+        assert.equal(await helper.ended(delivery === "steer" ? next : held), "failed");
+        const failed = helper.events("turn.setup").at(-1).params;
+        assert.deepEqual([failed.status, failed.detail], ["failed", "Git couldn't make a folder for this task. Your message waits, and goes after your next one."]);
+        const waits = ["failed", delivery === "steer" ? ["Go on.", "Held."] : ["Held.", "Go on."]];
+        assert.deepEqual(await shown(), waits);
+        for (let again = 0; again < 2; again++) {
+          await helper.ok("shutdown", {}, 60_000);
+          await helper.exited;
+          helper = await start(run, one);
+          assert.deepEqual(await shown(), waits);
+        }
+        await sleep(2_000);
+        assert.deepEqual(inputs(run), [RUNS_ON], "nothing he was told failed starts by itself");
+      } finally {
+        chmodSync(folders, 0o700);
+      }
+      const { turnId: last } = await helper.say(threadId, "Last.", "queue");
+      assert.equal(await helper.ended(last), "completed");
+      assert.deepEqual(inputs(run), [RUNS_ON, ...(delivery === "steer" ? ["Go on.", "Held."] : ["Held.", "Go on."]), "Last."]);
+      assert.equal((await helper.thread(threadId)).queue, undefined);
+    });
+  }
+
+  test("a message whose folder can't be made at the next launch waits for him, who can still stop it", async () => {
+    const run = scratch();
+    const one = ["--max-running", "1"];
+    let helper = await start(run, one);
+    await helper.task(RUNS_ON);
+    await reached(run, RUNS_ON);
+    const { turnId, threadId } = await helper.task("Second.");
+    await helper.event("turn.queued", (event) => event.turnId === turnId, 60_000);
+    // Without its folder the next helper has to make another one.
+    const saved = join(run.base, "harness", "state.json");
+    await helper.ok("shutdown", {}, 60_000);
+    await helper.exited;
+    const state = JSON.parse(readFileSync(saved, "utf8"));
+    delete state.tasks[threadId].ready;
+    writeFileSync(saved, JSON.stringify(state));
+    const folders = join(run.worktrees, readdirSync(run.worktrees)[0]);
+    chmodSync(folders, 0o500);
+    try {
+      helper = await start(run, one);
+      await helper.ok("thread.list", {});
+      assert.equal(await helper.ended(turnId), "failed");
+      const { status, queue } = await helper.thread(threadId);
+      assert.deepEqual([status, queue.map(({ text }) => text)], ["failed", ["Second."]]);
+      assert.notEqual(queue[0].turnId, turnId);
+    } finally {
+      chmodSync(folders, 0o700);
+    }
+    assert.equal((await helper.ok("turn.stop", { turnId }, 60_000)).stopped, true);
+    assert.equal((await helper.thread(threadId)).queue, undefined);
+    assert.deepEqual(inputs(run), [RUNS_ON]);
+  });
+
+  test("a task that ends while nothing can be saved leaves the helper at work, which saves it later", async () => {
+    const run = scratch();
+    let helper = await start(run);
+    const { turnId, threadId } = await helper.task(RUNS_ON);
+    await reached(run, RUNS_ON);
+    const folder = join(run.base, "harness");
+    chmodSync(folder, 0o500);
+    try {
+      for (const pid of codexPids(run).filter(isAlive)) try { process.kill(pid, "SIGKILL"); } catch {}
+      assert.equal(await helper.ended(turnId), "failed");
+      assert.equal((await helper.thread(threadId)).status, "failed");
+    } finally {
+      chmodSync(folder, 0o700);
+    }
+    const { turnId: next } = await helper.say(threadId, "Go on.", "queue");
+    assert.equal(await helper.ended(next), "completed");
+    await helper.ok("shutdown", {}, 60_000);
+    await helper.exited;
+    helper = await start(run);
+    assert.equal((await helper.thread(threadId)).status, "completed");
+  });
 
   test("what waited behind a stopped task runs in its own project, though his folder holds another one by now", async () => {
     const run = scratch();

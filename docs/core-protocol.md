@@ -21,6 +21,7 @@ A socket that must prove a device key to approve (`DEVICE_KEYS`) must prove it h
 | `result` | A draft, diff, pull request, file, call, note or shortlist a run made |
 | `runner` | Where runs execute: the Brain, a Mac, a PC, later the cloud |
 | `instruction` | One thing he told several runs of a project at once, and what became of it at each: `waiting`, `taken`, or `missed` or `unconfirmed` with a `reason` |
+| `plan` | One goal of a project, split into pieces for several agents: `drafting`, `ready`, `failed`, `started` or `done`. Each piece has its agent, its runner and the pieces it waits for |
 
 A thread or an issue also has a **log** of events, named by its id. Files, full diffs and terminal output stay on the runner.
 
@@ -48,7 +49,7 @@ The brain also sends, with no `id`:
 
 ## Keeping a copy
 
-1. On connect, send `core.get {op: "open"}`. It returns the agents, projects, runners, open requests, active runs, the 60 latest threads, up to 200 open issues and the last 10 instructions. `more: true` means `list` has older ones.
+1. On connect, send `core.get {op: "open"}`. It returns the agents, projects, runners, open requests, active runs, the 60 latest threads and those of started plans, up to 200 open issues the last 10 instructions, and every plan that isn't done with the last 10 that are. `more: true` means `list` has older ones.
 2. For each change, keep the copy with the higher `revision`. `{kind, gone, revision}` means it was deleted.
 3. After a reconnect, first send `core.get {op: "sync", revision}`. `reset: true` means open again. The revision to send is the last one that came with `open`, `sync` or `core.changed`. Don't count the one in the answer to `core.change`: it may be ahead of changes from elsewhere that you haven't received.
 4. To show a thread, send `core.watch` with its id, then `core.get {op: "read", kind: "thread", id}`, which returns its runs, open requests, results and last page of events in one answer.
@@ -62,9 +63,10 @@ A window that also takes speech (docs/node-protocol.md, "Talking in the app") sa
 - His words are sent as if typed there. A new thread is named `thr_said_` and the request's id, so the window that is talking can open it, and what he says next goes there too.
 - **A spoken yes approves nothing.** While an approval waits in that thread, only a clear no gets past it, and it turns down only the approval that was there when he spoke, when nothing else waits. Anything else is answered with what to tap and goes nowhere, so it can't be taken as a yes. With work going and nothing waiting, words that begin with a yes aren't passed on either, and what does go to work on a device says that it was spoken and approves nothing. A question isn't answered by voice: his words go in the thread like any others.
 - "Stop" stops what was going in that thread and what it started. He hears that it stopped, that it had already finished, or that it hasn't said so yet. "Stop everything" and "hang up" work as in Chat.
-  If his connection drops before he hears it, `request.resume`, `request.status`, `request.stop` or the same request sent again gets a `reply` with where that work stands by then, also after the Brain restarts. That the Stop was handled never counts as the work having stopped.
   A `stop` or `request.stop` for the spoken request stops the run that took his words, also when they reached a run that ended first and another took them over, after the Brain restarts, or once he was told that it goes on.
-- The spoken `reply` is the last message of the run that took his words, a request that opened, or why it failed. After 45 seconds he hears that it goes on, and the answer is in the thread. If the Brain restarts first, the work goes on but no `reply` comes.
+- The spoken `reply` is the last message of the run that took his words, a request that opened, or why it failed. After 45 seconds he hears that it goes on, and the answer is in the thread. Work that is queued again as a new run goes on too: he hears what that run says.
+- Words that are canceled before they are handled, a "Stop" too, do nothing, and he hears that they were canceled, not that anything stopped.
+- If his connection drops or the Brain restarts before he hears the `reply`, `request.resume`, `request.status`, `request.stop` or the same request sent again gets one with where that work stands by then. Words the Brain hadn't handled when it restarted get none. That his words were handled never counts as the work having finished or stopped.
 
 ## Changing things
 
@@ -77,6 +79,9 @@ A window that also takes speech (docs/node-protocol.md, "Talking in the app") sa
 - `run.stop` takes a run, a thread or `all: true`, and reaches every run underneath. A run nothing has started ends at once. Others get `stopping: true` and are listed in `unconfirmed` until whoever runs them confirms.
 - `run.tell {project, runs, text}` says one thing to each of up to 24 runs, and to nothing else. A client offers it when `features.types` has `run.tell`. `made` is the `instruction`, which says what became of it at each run. A run that hasn't started, has ended, is stopping, waits for his answer, is on a phone call or belongs to another project misses it at once, and the others still get it.
   One on its way to a device is `waiting` until the device accepts it, and only then is it in the thread. If the run ends or is stopped first, the device may still have it, so it stays `waiting`. Once the run is over the brain sends the same command again, and the answer says which: accepted is `taken`, an `error` is `missed`. If the device was removed, or connects again without the run in `runner.hello`, it is `unconfirmed`, and only an acceptance can still change that. Until the device has answered or was removed, the thread can't move to another project. It never goes to a later run in the thread, starts nothing, and answers no request. Agents don't have this command.
+- `plan.create {project, goal}` has Remy draft a plan in a thread of its own. Whatever runs in that thread can read and write the draft, and nothing else: it can't start work, change anything or ask for a yes. `plan.draft {plan, expect?, text?}` has it drafted again from the pieces it has. `plan.update {plan, expect?, pieces}` saves all of its pieces as he wants them, 12 at most, and stops what still writes it. A client offers this when `features.types` has `plan.start`. Agents don't have these commands.
+  `plan.start {plan, expect}` starts exactly the copy with that revision, in one change. A newer copy refuses it with `conflict`, and a plan that has started stays as it is, so no second press, retry or restart starts anything twice. A piece that waits for none gets its thread (`thread.plan`) and is queued like any other run, so the limits below are the same. The pieces can't be changed after that.
+  A piece is over when nothing is going in its thread any more, and is `done`, `failed` or `stopped` like its last run. `done` doesn't mean merged: a later piece hears what earlier ones said, their pull requests and branches, and starts from the project's usual branch. Once all of its `after` are done it starts by itself. If one failed, was stopped (also when it finished after he pressed Stop) or is itself blocked, or if its agent or runner can't take it any more or the project is archived, it is `blocked` with a `reason`. Only `plan.go {plan, piece}` starts it then; going on in the failed piece's thread doesn't.
 - `pull.merge {thread, url}` asks him whether to merge a pull request of the thread's, and merges nothing. A client offers it on a pull request in `result` when the thread's `workspace` is on a runner with `merges`. `made` is a run with `merge: <url>`, which is no part of the thread's own work: no message reaches it, and the thread's state is that of its own work again afterwards, unless the merge failed. Its computer looks the pull request up and opens a request with the repository, branches, commit, changes, checks and review. Only `request.answer` with a yes to that one merges it, at that commit.
   The same `url` while one is going is that one. It is refused while other work is going there, while the computer is offline and where it may not merge. New work in the thread takes back a merge he hasn't said yes to. If anything he was shown changed or got worse, the run fails with the reason and he isn't asked again until he presses again. Agents don't have this command, and publishing never leads to it.
 - `issue.import` brings in up to 100 issues from another app in one change, all or none, and answers `imported: [{issue, new}]` in the order sent. An issue already here from the same `source` is left as it is, with whatever he changed since, so sending a batch again, today or next month, never makes a copy. One he deleted here comes in again.
@@ -199,7 +204,7 @@ The tools are in `brain/src/tools/work.ts`. An agent gets them by its `tools`, c
 |---|---|---|
 | `look` | any of the below | Lists or reads threads, issues, bots, projects, devices and requests |
 | `start_work` | `agents` or `code` | Starts up to 20 pieces at once, each in its own thread, with a bot, for an issue, or as coding on his computer (`code`) |
-| `tell_work`, `stop_work` | `agents` or `code` | Steers or stops a thread and everything it started |
+| `tell_work`, `stop_work` | `agents` or `code` | Steers or stops a thread and everything it started. What one agent tells another answers nothing that agent asked him, so its request stays open. Only a request to publish from a computer is taken back, as its work is about to change |
 | `issues` | `issues` | The `issue.*` commands |
 | `manage` | `app` | The `agent.*`, `project.*`, `thread.update` and `thread.delete` commands |
 

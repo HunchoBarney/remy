@@ -1,5 +1,5 @@
 import type { AppAction } from "../apps.ts";
-import type { About, Agent, CoreChange, Effort, Request, Run, Schedule, Usage } from "../core-contract.ts";
+import type { About, Agent, CoreChange, Effort, Plan, Request, Run, Schedule, Usage } from "../core-contract.ts";
 import { type Changed, CoreError, type CoreStore } from "./store.ts";
 import { nextRun } from "./schedule.ts";
 import { asksToRun, BRAIN_RUNNER, isActive, REMY_AGENT, speaker, START, type Work } from "./work.ts";
@@ -28,8 +28,8 @@ export interface Ask {
 }
 /** What a tool did. `ask` stops for him; what he answers comes back to the agent later. */
 export type Done = { text: string; failed?: true; ask?: Ask };
-/** `model` and `effort`: what he chose for this thread, or its agent's own. `readOnly`: he said this thread or agent may change nothing. `scheduled`: a schedule started it, or the run it helps. */
-export interface Job { run: Run; agent: Agent; text: string; scheduled: boolean; readOnly: boolean; model?: string; effort?: Effort }
+/** `model` and `effort`: what he chose for this thread, or its agent's own. `readOnly`: he said this thread or agent may change nothing. `scheduled`: a schedule started it, or the run it helps. `plan`: it writes that plan, and can do nothing else. */
+export interface Job { run: Run; agent: Agent; text: string; scheduled: boolean; readOnly: boolean; model?: string; effort?: Effort; plan?: Plan }
 
 /** What the home lends the agents it runs: a model, their tools, and the actions he said yes to. */
 export interface Body {
@@ -193,7 +193,7 @@ export class Agents {
         return void this.hub.change((work) => { this.close(id); work.moveRun(id, "stopped"); });
       }
       const agent = store.need("agent", run.agent), thread = store.need("thread", run.thread);
-      const job: Job = { run, agent, text: store.body(id), scheduled: Boolean(run.scheduled), readOnly: Boolean(thread.read_only || agent.read_only), model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort };
+      const job: Job = { run, agent, text: store.body(id), scheduled: Boolean(run.scheduled), readOnly: Boolean(thread.read_only || agent.read_only), model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, plan: this.hub.work.plans.writtenIn(thread.id) };
       if (!this.notes(id)) this.takeIn(job);
       const calls = this.calls(id).filter((call) => this.settled(call));
       if (calls.length) {
@@ -281,14 +281,12 @@ export class Agents {
       for (const order of orders) {
         store.accepted(BRAIN_RUNNER, order.command);
         if (order.op !== "message") continue;
-        if (order.instruction) {
-          work.told(run, order.instruction);
-          // It wasn't written to this run alone, so it is no answer to what the run asked since.
-          if (this.calls(run.id).some((call) => call.state === "asked")) items.push(developer("He sent the next message to several agents at once. It answers nothing you asked him, so go on waiting for that."));
-          items.push({ role: "user", content: order.text });
-          continue;
-        }
-        for (const call of this.calls(run.id)) if (call.state === "asked") {
+        if (order.instruction) work.told(run, order.instruction);
+        const asked = this.calls(run.id).filter((call) => call.state === "asked");
+        // Only what he wrote to this run alone can be about what it asked him.
+        const other = order.instruction ? "He sent the next message to several agents at once." : store.sender(run.thread, order.command) ? "Another agent sent the next message." : undefined;
+        if (other && asked.length) items.push(developer(`${other} It answers nothing you asked him, so go on waiting for that.`));
+        else for (const call of asked) {
           work.withdraw(call.request!);
           this.dropCall(run.id, call.id);
           items.push(developer(`He wrote instead of answering "${store.get("request", call.request!)?.title}", so it was not done. Ask again only if he still wants it.`));
@@ -327,6 +325,7 @@ export class Agents {
     const about = [
       open ? this.looking(run, open) : "",
       issue ? this.hub.work.brief(issue) : "",
+      this.hub.work.plans.brief(store.need("thread", run.thread)),
       project ? `Project ${project}:\n${quoted(store.get("project", project)?.name ?? "")}` : "",
       run.parent ? "You are a helper. Another agent gave you this job and reads your last message, so end with the full result." : "",
       this.choosing(run.thread),
