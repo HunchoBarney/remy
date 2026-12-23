@@ -25,8 +25,10 @@ const pushFailure = (error: GitError): never => {
 const refusedToken = (error: GitError) => /Authentication failed|could not read (?:Username|Password)|error: 40[13]|Permission to .* denied|Repository not found/i.test(error.stderr);
 
 /** Whether the commits to push touch anything under a path. */
-const touches = async (git: Git, task: Task, known: string | undefined, paths: readonly string[]) =>
-  (await git.run(task.path, ["diff", "--name-only", "-z", known ?? task.baseCommit, "HEAD", "--", ...paths])).text !== "";
+const touches = async (git: Git, task: Task, known: string | undefined, commit: string, paths: readonly string[]) =>
+  (await git.run(task.path, ["diff", "--name-only", "-z", known ?? task.baseCommit, commit, "--", ...paths])).text !== "";
+
+const trackingOf = (remote: Remote, branch: string) => `refs/remotes/${remote.name}/${branch}`;
 
 /** Whether a commit the remote doesn't have brings a Git LFS pointer, whatever `.gitattributes` says by now. */
 const sendsLargeFiles = async (git: Git, task: Task, remote: Remote, commit: string) => {
@@ -62,19 +64,25 @@ export const fetchBranch = async (git: Git, root: string, remote: Remote, branch
   return git.line(root, ["rev-parse", "--verify", tracking]);
 };
 
-export const push = async (git: Git, task: Task, remote: Remote | undefined, tokens: Tokens): Promise<Record<string, unknown>> => {
-  if (!remote) return refuse("noRemote", "This repository has no remote to push to.");
-  const commit = await git.line(task.path, ["rev-parse", "HEAD"]);
-  const tracking = `refs/remotes/${remote.name}/${task.branch}`;
-  const known = await git.ask(task.path, ["rev-parse", "--verify", "--quiet", tracking]);
-  if (known === commit) return { branch: task.branch, commit };
-  if ((await git.line(task.path, ["rev-list", "--count", `${task.baseCommit}..HEAD`])) === "0") return refuse("nothingToPush", "There is nothing committed to push yet.");
+/** What a token needs for pushing this commit, which is refused when Remy can't push it at all. */
+export const pushNeeds = async (git: Git, task: Task, remote: Remote, commit: string): Promise<readonly Need[]> => {
+  if ((await git.line(task.path, ["rev-list", "--count", `${task.baseCommit}..${commit}`])) === "0") return refuse("nothingToPush", "There is nothing committed to push yet.");
   // The large files themselves travel separately, and Git LFS can't be given the token safely yet.
   if (await sendsLargeFiles(git, task, remote, commit)) return refuse("lfsPush", "This task changed Git LFS files, which Remy can't push yet. Push the branch from Terminal.");
-  const needs = (await touches(git, task, known, [".github/workflows"])) ? (["workflows"] as const) : [];
+  const known = await git.ask(task.path, ["rev-parse", "--verify", "--quiet", trackingOf(remote, task.branch)]);
+  return (await touches(git, task, known, commit, [".github/workflows"])) ? ["workflows"] : [];
+};
+
+/** Pushes what the task has committed, or `only` that commit, whatever came after it. */
+export const push = async (git: Git, task: Task, remote: Remote | undefined, tokens: Tokens, only?: { readonly commit: string; readonly signal: AbortSignal }): Promise<Record<string, unknown>> => {
+  if (!remote) return refuse("noRemote", "This repository has no remote to push to.");
+  const commit = only?.commit ?? (await git.line(task.path, ["rev-parse", "HEAD"]));
+  const tracking = trackingOf(remote, task.branch);
+  if (!only && (await git.ask(task.path, ["rev-parse", "--verify", "--quiet", tracking])) === commit) return { branch: task.branch, commit };
+  const needs = await pushNeeds(git, task, remote, commit);
   try {
     const args = ["push", "--no-verify", "--no-recurse-submodules", "--no-follow-tags", "--", remote.pushUrl, `${commit}:refs/heads/${task.branch}`];
-    await talk(git, task.path, remote, tokens, args, { needs, timeoutMs: 600_000 });
+    await talk(git, task.path, remote, tokens, args, { needs, timeoutMs: 600_000, ...(only && { signal: only.signal }) });
   } catch (error) {
     if (!(error instanceof GitError)) throw error;
     if (refusedToken(error)) return fail("authRequired", "GitHub didn't accept the push.", { reason: "github", detail: "GitHub didn't let Remy push to this repository." });

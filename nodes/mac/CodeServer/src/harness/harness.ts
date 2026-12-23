@@ -6,6 +6,7 @@ import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protoco
 import { Git, GitError, engineEnvironment, inside, isWorktree, real } from "./git.ts";
 import { Programs } from "./programs.ts";
 import { currentBranch, inspect, locate, pushRemote, refuse, repositoryAt, type Ignores, type ProjectInfo } from "./projects.ts";
+import { propose, publish, type Offer } from "./publish.ts";
 import { fetchBranch, push } from "./push.ts";
 import { planTests } from "./affected.ts";
 import { Checks } from "./checks.ts";
@@ -384,6 +385,20 @@ export class Harness {
   /** All of it as text. */
   async wholeDiff(threadId: string): Promise<string> {
     return (await wholeDiff(this.git, this.present({ threadId }))).toString("utf8");
+  }
+
+  /** Asks what publishing a task's work would do, for the Brain's runs. */
+  propose(threadId: string, input: Parameters<typeof propose>[2], signal: AbortSignal) {
+    return this.alone({ threadId }, (task) => propose({
+      ...{ git: this.git, tokens: this.tokens },
+      commit: (message) => this.commit(task, { message }),
+      changes: () => this.changes(threadId),
+    }, task, input, signal));
+  }
+
+  /** Publishes what he said yes to. */
+  publish(threadId: string, offer: Offer, signal: AbortSignal) {
+    return this.alone({ threadId }, (task) => publish({ git: this.git, tokens: this.tokens }, task, offer, signal));
   }
 
   private async commit(task: Task, params: Record<string, unknown>) {

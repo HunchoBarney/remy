@@ -74,14 +74,15 @@ export interface Folder { folder: string; name: string; repo?: string; branch?: 
 /** One part of a question. With `options` he picks one, `several` lets him pick more, and `open` lets him write his own. Without, he writes. */
 export interface QuestionPart { text: string; options?: string[]; several?: boolean; open?: boolean }
 
-export type EventKind = "state" | "text" | "step" | "request" | "answered" | "check" | "commit" | "push" | "usage";
+export type EventKind = "state" | "text" | "step" | "request" | "answered" | "check" | "commit" | "push" | "pull" | "usage";
 
 /**
  * One entry of a run's append-only log. `seq` counts from 1 with no gaps. Events are summaries: diffs, file
  * contents and command output stay on the runner until `run.read` asks for them, and nothing here is a credential.
  *
- * A `request` with `questions` (`QuestionPart[]`) asks those instead of for a yes. A `text` with `from: "me"` is what he
- * typed on the device itself.
+ * A `request` with `questions` (`QuestionPart[]`) asks those instead of for a yes. One for a yes can have `details`, each with
+ * a `label` and a `value`, and `yes`, the word on its button. A `text` with `from: "me"` is what he typed on the device
+ * itself. A `pull` is the run's pull request as GitHub has it: `url`, `title`, `state` and `head`, its newest commit.
  */
 export interface RunEvent { runId: string; seq: number; at: number; kind: EventKind; data: Record<string, unknown> }
 

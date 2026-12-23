@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Offer } from "../harness/publish.ts";
 import { ENDED, checkRunId, type EventKind, type FolderSpec, type RunEvent, type RunState } from "../../../../../runner/src/protocol.ts";
 
 /** What he wrote to a run that was going, by the Brain's name for it. */
@@ -10,6 +11,16 @@ export interface Said {
   readonly queue?: true;
   /** The task has it, and keeps it from here on. */
   readonly given?: true;
+}
+
+/** The question whether to publish what a run did. His yes is on disk before the Brain hears that it came, and is for `offer` alone. */
+export interface Asking {
+  readonly state: "asked" | "yes";
+  /** Its request's number. */
+  readonly seq: number;
+  readonly offer: Offer;
+  /** What the task had changed then. */
+  readonly mark: string;
 }
 
 export interface Saved {
@@ -38,6 +49,8 @@ export interface Saved {
   readonly stale?: boolean;
   /** The Brain was told all that it changed and used. */
   readonly counted?: true;
+  /** `over` once it was published, refused or couldn't be asked. The next turn may ask again. */
+  readonly publish?: Asking | { readonly state: "over" } | undefined;
 }
 
 /**
@@ -55,6 +68,8 @@ export class Journal {
   readonly open = new Set<number>();
   /** What the engine calls the things it reported, which it can tell again after a crash. */
   readonly told = new Set<unknown>();
+  /** The last thing the agent said. */
+  words = "";
   private readonly folder: string;
 
   private constructor(folder: string, runId: string, saved: Saved) {
@@ -135,6 +150,7 @@ export class Journal {
   private note({ seq, kind, data }: RunEvent) {
     this.seq = Math.max(this.seq, seq);
     if (data.id !== undefined) this.told.add(data.id);
+    if (kind === "text" && data.from !== "me") this.words = String(data.text);
     if (kind === "request") this.open.add(seq);
     if (kind === "answered") this.open.delete(Number(String(data.requestId).split(".").at(-1)));
   }

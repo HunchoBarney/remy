@@ -11,7 +11,7 @@ It has no runtime dependencies and needs Node 24. An `Engine` (`src/engine.ts`) 
 | Runner | One `Runner` with its `RunnerInfo`. This Mac, a paired computer and a cloud sandbox differ only in `kind` |
 | Run | One `RunSpec`, with the shared states `queued`, `running`, `needs_you`, `done`, `failed`, `stopped` and an append-only event log |
 | Request | A `request` event, answered once with `run.answer` |
-| Result | `commit`, `push` and `check` events. Diffs and output stay on the runner until `run.read` |
+| Result | `commit`, `push`, `pull` and `check` events. Diffs and output stay on the runner until `run.read` |
 
 ### Speaking to the Brain's core
 
@@ -25,6 +25,7 @@ With `RunnerOptions.core` set, the runner speaks `runner.v1`, the protocol in do
 | `step`, `check`, `push` | `step` |
 | `request`, `answered` | `request`, `request.closed`. One with `questions` asks those, and `run.answer` brings `answers` in the same order |
 | `commit` | the result `changes`, with `stats`, whose diff the Brain reads with `runner.fetch` |
+| `pull` | the result `pull`, a `pull_request` with its `url`, state and newest commit |
 | `usage` | `usage` |
 
 For a computer of his own, `hello` also has `folders`, the projects he chose there. A start then is a `FolderSpec`: it names one of those folders, may bring his uncommitted changes and lets the device choose the branch. One for another folder or repository is refused. A run that began on the device goes out as `begin`, until `seen` or a `run.stop` answers it. This runner has no folders and does none of that yet.

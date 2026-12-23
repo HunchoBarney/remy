@@ -89,6 +89,8 @@ interface RepositoryNode {
 }
 
 const TIMEOUT_MS = 30_000;
+const LOOKS = 5;
+const LOOK_MS = 1_000;
 const MAX_BODY_CHARS = 16 * 1024;
 const MAX_COMMENTS = 200;
 /** Of a hundred each. A pull request with more threads than that says at least so many. */
@@ -275,25 +277,46 @@ export class GitHub {
   async open(git: Git, task: Task, input: { title: string; body: string; draft: boolean; base: string | undefined }): Promise<PullRequest> {
     const { repository, pullRequest } = await this.find(task.branch);
     if (pullRequest?.state === "open" || pullRequest?.state === "draft") return pullRequest;
-    const { name } = this.remote;
     const head = await git.line(task.path, ["rev-parse", "HEAD"]);
-    if ((await git.ask(task.path, ["rev-parse", "--verify", "--quiet", `refs/remotes/${name}/${task.branch}`])) !== head) return refuse("notPushed", "Push this task's commits first.");
+    if ((await git.ask(task.path, ["rev-parse", "--verify", "--quiet", `refs/remotes/${this.remote.name}/${task.branch}`])) !== head) return refuse("notPushed", "Push this task's commits first.");
+    return this.create({ title: input.title, body: input.body, draft: input.draft, head: task.branch, base: input.base ?? (await this.target(git, task, repository)) });
+  }
+
+  /** Where a task's pull request goes: the branch it started from if the remote has that one, or else the main one. */
+  async target(git: Git, task: Task, repository: Pick<RepositoryNode, "defaultBranchRef">): Promise<string> {
+    const { name } = this.remote;
     const started = task.base.startsWith(`${name}/`) ? task.base.slice(name.length + 1) : task.base;
     const known = (await git.ask(task.path, ["rev-parse", "--verify", "--quiet", `refs/remotes/${name}/${started}`])) !== undefined;
-    const base = input.base ?? (known ? started : repository.defaultBranchRef?.name) ?? refuse("unknownBase", "Choose the branch this pull request goes to.");
+    return (known ? started : repository.defaultBranchRef?.name) ?? refuse("unknownBase", "Choose the branch this pull request goes to.");
+  }
+
+  /** Opens a pull request for a branch that has none open. */
+  async create(input: { title: string; body: string; draft: boolean; head: string; base: string }): Promise<PullRequest> {
+    const { base } = input;
+    const isOpen = (one: PullRequest | undefined) => one?.state === "open" || one?.state === "draft";
     try {
-      await this.request("POST", `${this.path}/pulls`, { title: input.title, body: input.body, draft: input.draft, head: task.branch, base });
+      await this.request("POST", `${this.path}/pulls`, input);
     } catch (error) {
+      // It was opened a moment ago, by a request whose answer never came. That can have been this one.
+      const there = await this.find(input.head).then(({ pullRequest }) => pullRequest, (failure) => (error instanceof Refusal ? Promise.reject(failure) : undefined));
+      if (there && isOpen(there)) return there;
       if (!(error instanceof Refusal)) throw error;
-      // It was opened a moment ago, by a request whose answer never came.
-      const { pullRequest: there } = await this.find(task.branch);
-      if (there?.state === "open" || there?.state === "draft") return there;
       if (/no commits between/i.test(error.said)) return refuse("nothingToOpen", `This task has nothing that isn't already in ${base}.`);
       if (/"field":\s*"base"/.test(error.said)) return refuse("unknownBase", `GitHub has no branch named ${base}.`);
       if (/draft pull requests are not supported/i.test(error.said)) return refuse("draftUnsupported", "This repository doesn't take drafts. Open it as an ordinary pull request.");
       return refuse("pullRequestRefused", "GitHub refused this pull request.");
     }
-    return (await this.find(task.branch)).pullRequest ?? fail("unavailable", "GitHub doesn't show the pull request yet.", { reason: "offline", detail: "The pull request is open, but GitHub doesn't show it yet. Try again in a moment." });
+    const opened = await this.shown(input.head, isOpen);
+    return opened && isOpen(opened) ? opened : fail("unavailable", "GitHub doesn't show the pull request yet.", { reason: "offline", detail: "The pull request is open, but GitHub doesn't show it yet. Try again in a moment." });
+  }
+
+  /** A branch's pull request once it `fits`, or as it is after a while: GitHub can take a moment to show what just changed. */
+  async shown(branch: string, fits: (pullRequest: PullRequest | undefined) => boolean): Promise<PullRequest | undefined> {
+    for (let look = 1; ; look++) {
+      const { pullRequest } = await this.find(branch);
+      if (fits(pullRequest) || look === LOOKS) return pullRequest;
+      await new Promise((done) => setTimeout(done, LOOK_MS));
+    }
   }
 
   /** What people and tools wrote on a pull request, oldest first. */

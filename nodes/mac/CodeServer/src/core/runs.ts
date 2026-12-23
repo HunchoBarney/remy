@@ -1,9 +1,10 @@
 import { randomInt } from "node:crypto";
 import { CoreWire } from "../../../../../runner/src/core-wire.ts";
 import { PROTOCOL, RunnerError, type Command, type Down, type Folder, type FolderSpec, type QuestionPart } from "../../../../../runner/src/protocol.ts";
+import type { Offer, Question } from "../harness/publish.ts";
 import type { Used } from "../t3results.ts";
-import type { ApprovalKind, TurnMode, TurnOutcome } from "../protocol.ts";
-import { Journal, type Said } from "./journal.ts";
+import { ProtocolError, type ApprovalKind, type TurnMode, type TurnOutcome } from "../protocol.ts";
+import { Journal, type Asking, type Said } from "./journal.ts";
 
 /** What a task has changed by now. */
 export interface Changes {
@@ -21,6 +22,14 @@ interface Found {
   readonly used: Used | undefined;
   /** The changes couldn't be read. */
   readonly unread: boolean;
+}
+
+/** A pull request as GitHub has it. */
+export interface Pull {
+  readonly url: string;
+  readonly title: string;
+  readonly state: "draft" | "open" | "merged" | "closed";
+  readonly head: string;
 }
 
 /** Where a run's task stands. */
@@ -80,6 +89,10 @@ export interface Host {
   diff(threadId: string): Promise<string>;
   /** What its whole conversation used, unless some of that wasn't counted. */
   usage(threadId: string): Promise<Used | undefined>;
+  /** Commits what a task changed, here only, and says what publishing that would do. The pull request when it has all of it already. */
+  propose(threadId: string, input: { readonly title: string; readonly words: string; readonly repo: string | undefined }, signal: AbortSignal): Promise<{ readonly offer: Offer; readonly question: Question; readonly mark: string } | { readonly pull: Pull } | undefined>;
+  /** Publishes exactly that, however often it is asked to. */
+  publish(threadId: string, offer: Offer, signal: AbortSignal): Promise<Pull>;
   /** Removes the task and its folder, or says why it stays. */
   remove(threadId: string): Promise<string | undefined>;
   /** The helper may not be needed any more. */
@@ -100,6 +113,10 @@ interface Run {
   counting?: Promise<Found> | undefined;
   /** Goes on without that, for his Stop or his words. */
   letGo?: (() => void) | undefined;
+  /** Stops what is being published, for his Stop. */
+  hold?: (() => void) | undefined;
+  /** What he is asked to publish may not be what is there by now. */
+  recheck?: boolean;
   /** Its turn ended, or its helper did, and nobody has looked how yet. */
   fresh: boolean;
   /** Why its folder couldn't be made. */
@@ -184,6 +201,8 @@ export class CoreRuns {
   private readonly runs = new Map<string, Run>();
   private readonly wire: CoreWire;
   private info: { readonly name: string; readonly folders: Folder[] } | undefined;
+  /** The app lets runs ask to publish what they did. */
+  private publishes = false;
   /** Its link to the Brain is there. */
   private linked = false;
   /** The Brain has answered hello, so reports may go. */
@@ -210,7 +229,8 @@ export class CoreRuns {
     for (const journal of Journal.all(this.root)) {
       const run = this.add(journal);
       run.fresh = true;
-      // The engine asks again if it still needs to know.
+      run.recheck = true;
+      // The engine asks again if it still needs to know. What he is asked to publish is on disk whole, so that stays.
       if (!journal.ended) this.close(run);
     }
   }
@@ -218,8 +238,10 @@ export class CoreRuns {
   // ---- the link
 
   /** The Brain can be reached, or his folders changed. */
-  connect(name: string, folders: Folder[]) {
+  connect(name: string, folders: Folder[], publishes = false) {
     this.info = { name, folders };
+    if (publishes !== this.publishes) for (const run of this.runs.values()) run.recheck = true;
+    this.publishes = publishes;
     this.linked = true;
     this.parts = "";
     this.patience = ANSWER_MS;
@@ -557,6 +579,13 @@ export class CoreRuns {
         continue;
       }
       if (!at) return this.fail(run, run.why ?? "This work's folder isn't on this computer any more.");
+      if (saved.publish?.state === "yes") {
+        const why = await this.publish(run, at.threadId, saved.publish);
+        if (why === undefined || !this.mayGo(run)) continue;
+        if (journal.saved.said.every(({ given }) => given)) return this.end(run, "failed", why);
+        journal.add("step", { title: why, ok: false });
+        continue;
+      }
       if (!at.active) {
         if (run.fresh) {
           run.fresh = false;
@@ -577,6 +606,8 @@ export class CoreRuns {
       }
       const word = saved.said.find(({ given }) => !given);
       if (word) {
+        this.withdraw(run);
+        if (saved.publish) journal.save({ publish: undefined });
         const commandId = nameOf(word.queue ? `${word.key}:own` : word.key);
         const given = () => this.mark(run, word, { given: true });
         if (this.host.had(commandId)) given();
@@ -593,15 +624,96 @@ export class CoreRuns {
         }
         continue;
       }
-      if (at.active || at.agents) return;
+      if (at.active || at.agents || (saved.publish?.state === "asked" && !run.recheck)) return;
+      run.recheck = false;
       const found = await Promise.race([this.count(run, at.threadId, true), new Promise<undefined>((resolve) => (run.letGo = () => resolve(undefined)))]);
       run.letGo = undefined;
       // Something may have come meanwhile, also a turn of his that is over by now.
-      if (!found || !this.mayGo(run) || run.fresh || !same(this.look(run), at) || journal.saved.said.some(({ given }) => !given)) continue;
+      if (!found || !this.mayGo(run) || run.fresh || !same(this.look(run), at) || journal.saved.said.some(({ given }) => !given)) {
+        run.recheck = true;
+        continue;
+      }
+      const { publish } = journal.saved;
+      if (publish?.state === "yes") continue;
+      if (at.outcome === "completed" && this.publishes && spec.access === "write") {
+        if (publish?.state === "asked" && (found.unread || found.changes?.mark === publish.mark)) return;
+        this.withdraw(run);
+        if (!journal.saved.publish && found.changes?.mark) {
+          this.tell(run, found, false);
+          await this.propose(run, at.threadId, spec);
+          continue;
+        }
+      }
       this.tell(run, found, true);
       if (at.outcome === "completed") return this.end(run, "done", undefined, true);
       return this.end(run, "failed", FAILED[at.outcome!] ?? at.why ?? run.why ?? "Codex stopped with an error.", true);
     }
+  }
+
+  /** Asks him whether to publish what it did, or says why he can't be. */
+  private async propose(run: Run, threadId: string, { title, repo }: FolderSpec) {
+    const { journal } = run;
+    const left = new AbortController();
+    run.letGo = () => left.abort();
+    try {
+      const found = await this.host.propose(threadId, { title: title ?? "", words: journal.words, repo }, left.signal);
+      if (left.signal.aborted || !this.mayGo(run)) return;
+      if (found && "offer" in found) {
+        const { offer, question, mark } = found;
+        const { seq } = journal.add("request", { ...question });
+        journal.save({ publish: { state: "asked", seq, offer, mark } });
+        return this.report(run);
+      }
+      if (found) journal.add("pull", { ...found.pull });
+    } catch (error) {
+      if (left.signal.aborted || !this.mayGo(run)) return;
+      this.host.log(`core: ${messageOf(error)}`);
+      journal.add("step", { title: `Remy couldn't ask you to publish this. ${whyOf(error)}`, ok: false });
+    } finally {
+      run.letGo = undefined;
+    }
+    journal.save({ publish: { state: "over" } });
+    this.report(run);
+  }
+
+  /** Does what he said yes to, or says why it couldn't. */
+  private async publish(run: Run, threadId: string, { offer }: Asking): Promise<string | undefined> {
+    const { journal } = run;
+    const left = new AbortController();
+    run.hold = () => left.abort();
+    try {
+      if (!this.publishes) return "Remy may not publish from this computer any more, so nothing was published.";
+      journal.add("pull", { ...(await this.host.publish(threadId, offer, left.signal)) });
+      return undefined;
+    } catch (error) {
+      if (error === left.signal.reason) return undefined;
+      this.host.log(`core: ${messageOf(error)}`);
+      const why = whyOf(error) || "Remy couldn't publish this.";
+      // What had gone out before his Stop.
+      if (left.signal.aborted) journal.add("step", { title: why, ok: false });
+      return why;
+    } finally {
+      run.hold = undefined;
+      // The next helper goes on with it when this one was only closed.
+      if (!this.closing) journal.save({ publish: { state: "over" } });
+      this.report(run);
+    }
+  }
+
+  /** He isn't asked any more to publish what it did. */
+  private withdraw(run: Run) {
+    const { publish } = run.journal.saved;
+    if (publish?.state !== "asked") return;
+    run.journal.save({ publish: undefined });
+    this.close(run, publish.seq);
+  }
+
+  /** He committed, pushed or opened something himself, so what he is asked to publish may be done or another. */
+  moved(threadId: string) {
+    const run = this.at(threadId);
+    if (run?.journal.saved.publish?.state !== "asked") return;
+    this.withdraw(run);
+    this.kick(run);
   }
 
   /** What its task has changed and, for its `last` report, used by now. One look after another, so an older one is never told last. */
@@ -653,6 +765,10 @@ export class CoreRuns {
     const run = [...this.runs.values()].findLast((one) => one.journal.saved.started && this.look(one)?.threadId === threadId);
     if (!run) return;
     run.journal.save({ stale: true });
+    if (run.journal.saved.publish?.state === "asked") {
+      run.recheck = true;
+      this.kick(run);
+    }
     if (this.ready) await this.recount(run);
   }
 
@@ -715,6 +831,7 @@ export class CoreRuns {
       if (journal.ended) return true;
       journal.save({ stopping: true });
       run.letGo?.();
+      run.hold?.();
       const begun = journal.saved.started || run.going !== undefined || this.host.had(nameOf(journal.runId));
       if (begun) {
         if (run.threadId !== undefined) await this.host.stop(run.threadId);
@@ -729,6 +846,7 @@ export class CoreRuns {
   }
 
   private end(run: Run, state: "done" | "failed" | "stopped", reason?: string, counted = false) {
+    this.withdraw(run);
     this.close(run);
     if (counted) run.journal.save({ counted: true });
     run.journal.add("state", { state, ...(reason !== undefined && { reason }) });
@@ -769,6 +887,7 @@ export class CoreRuns {
     for (const run of this.runs.values()) {
       if (run.threadId !== threadId || run.journal.ended) continue;
       run.fresh = true;
+      run.recheck = true;
       this.kick(run);
     }
   }
@@ -893,9 +1012,11 @@ export class CoreRuns {
     this.report(run);
   }
 
-  /** Closes one request, or all that are open: nobody waits for the answer any more. */
+  /** Closes one request, or all that are open but the one to publish: nobody waits for the answer any more. */
   private close(run: Run, only?: number) {
-    for (const seq of only === undefined ? [...run.journal.open] : [only]) {
+    const { publish } = run.journal.saved;
+    const asked = publish?.state === "asked" ? publish.seq : undefined;
+    for (const seq of only === undefined ? [...run.journal.open].filter((one) => one !== asked) : [only]) {
       run.asked.delete(seq);
       if (run.journal.open.has(seq)) run.journal.add("answered", { requestId: `${run.journal.runId}.${seq}` });
     }
@@ -904,6 +1025,14 @@ export class CoreRuns {
 
   private async answer(run: Run, given: { requestId: string } & ({ allow: boolean } | { answers: string[][] })): Promise<{ accepted: boolean }> {
     const seq = Number(given.requestId.split(".").at(-1));
+    const { publish, stopping } = run.journal.saved;
+    if (publish?.state === "asked" && publish.seq === seq) {
+      if (stopping || !("allow" in given)) return { accepted: false };
+      run.journal.save({ publish: given.allow ? { ...publish, state: "yes" } : { state: "over" } });
+      this.close(run, seq);
+      this.kick(run);
+      return { accepted: true };
+    }
     const asked = run.asked.get(seq);
     if (!asked || asked.answered) return { accepted: false };
     asked.answered = true;
@@ -929,3 +1058,6 @@ const unknownRun = (): never => {
 const same = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other);
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : "");
+
+/** The same, for him to read. */
+const whyOf = (error: unknown) => (error instanceof ProtocolError ? String(error.extra.detail ?? error.message) : "Something went wrong on this computer.");
