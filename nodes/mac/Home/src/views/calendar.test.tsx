@@ -84,10 +84,10 @@ it("keeps the first five where it is handed no to-dos, and tells a task from a t
   const { el, push } = open()
   const due = (title: string, hour: number, id = title) => ({ id, list: "errands", title, due: at(hour) })
   const titles = () => [...el.querySelectorAll('[aria-label="Due today"] li')].map(li => li.textContent)
-  push({ type: "tasks", lists: [{ id: "errands", source: "brain", name: "Errands" }], tasks: [...[1, 2, 3, 4, 5].map(n => due("Late " + n, n - 48)), due("Today", 15)] })
+  push({ type: "tasks", lists: [{ id: "errands", source: "brain", name: "Errands", writable: true }], tasks: [...[1, 2, 3, 4, 5].map(n => due("Late " + n, n - 48)), due("Today", 15)] })
   expect(titles()).toEqual(["Late 1", "Late 2", "Late 3", "Late 4", "Late 5"])
 
-  push({ type: "tasks", lists: [{ id: "errands", source: "brain", name: "Errands" }], tasks: [due("Task", 15, "t2")] })
+  push({ type: "tasks", lists: [{ id: "errands", source: "brain", name: "Errands", writable: true }], tasks: [due("Task", 15, "t2")] })
   const other = document.createElement("div")
   const root = createRoot(other)
   const client = new RemyClient({ send: () => {}, subscribe: fn => { fn({ type: "tasks", lists: [], tasks: [due("Task", 15, "t2")] }); return () => {} } })
