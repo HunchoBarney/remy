@@ -181,6 +181,25 @@ const switching = (labels) => async (page, measure) => {
   const first = await measure("first", round, 0)
   return { first, again: await measure("again", round, 0) }
 }
+// What one more pixel of width costs each screen, which it pays on every frame while he drags the window's edge or a sidebar slides.
+const resizing = (areas) => async (page) => {
+  const costs = {}
+  for (const area of areas) {
+    await nav(page, area); await page.waitForTimeout(1500)
+    costs[area] = await page.evaluate(() => {
+      const root = document.getElementById("root"), took = []
+      for (let i = 0; i < 40; i++) {
+        root.style.width = innerWidth - 1 - i + "px"
+        const from = performance.now()
+        root.offsetHeight
+        took.push(performance.now() - from)
+      }
+      root.style.width = ""
+      return took.sort((a, b) => a - b)[20]
+    })
+  }
+  return { resize: { msPerWidth: costs } }
+}
 const typing = (page, box) => async () => { await box.click(); await box.pressSequentially(words, { delay: 60, timeout: 60_000 }); await page.waitForTimeout(100) }
 const mailScroll = async (page, measure) => {
   await nav(page, "Mail"); await page.locator("section[aria-label=Conversations] [role=listitem]").first().waitFor(); await page.waitForTimeout(1500)
@@ -202,6 +221,8 @@ const use = {
     return { open: await measure("open", () => stream(page, 6000, "bench.push({ type: 'reply.partial', id: 'run-bench', text })"), 0) }
   },
   "use-now-talk": async (page, measure) => ({ talk: await measure("talk", () => stream(page, 5000, "bench.push({ type: 'voice', state: 'listening', partial: text.slice(0, n * 4) })"), 0) }),
+  "use-now-resize": resizing(["Home", "Mail", "Calendar", "Notes & Memory", "Settings"]),
+  "use-next-resize": resizing(["Home", "Mail", "Create", "Bots", "Calendar", "Notes", "Settings"]),
   "use-next-switch": switching(["Mail", "Create", "Bots", "Calendar", "Notes", "Settings", "Home"]),
   "use-next-mail": mailScroll,
   "use-next-type": async (page, measure) => { await openChat(page); return { type: await measure("type", typing(page, page.getByRole("combobox", { name: "Reply" }).or(page.getByRole("textbox", { name: "Reply" })).first()), 0) } },

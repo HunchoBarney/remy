@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { ago, clock as timeOf, dayLabel } from "@/lib/format"
 import { dayWords, every, nextAt, scheduleWords, weekdays } from "@/lib/schedule"
+import { room } from "@/lib/room"
 import { cn } from "@/lib/utils"
 import { useRemyState } from "@/state"
 import { Confirm } from "@/views/settings"
@@ -22,6 +23,8 @@ import { Older, Side, SideItem } from "./side"
 import { useStopThread } from "./stop"
 import { ThreadView } from "./thread"
 import { UsersRound } from "lucide-react"
+
+const wide = room(720, 820)
 
 /** What an agent is on right now: the thread that is live, or nothing. */
 export function nowOf(work: Work, agent: Agent) {
@@ -73,8 +76,8 @@ function Everyone({ route }: { route: Route }) {
   const coming = work.agents.flatMap((agent) => { const at = startsAt(agent, now, on); return at ? [{ agent, at }] : [] }).sort((a, b) => a.at - b.at)
   const finished = work.threads.filter((t) => t.state && !live(t.state)).sort((a, b) => b.at - a.at).slice(0, 6)
   return (
-    <div className="@container h-full overflow-y-auto px-6 pb-10">
-      <div className="mx-auto grid max-w-[1080px] gap-x-8 gap-y-8 @min-[820px]:grid-cols-[minmax(0,1fr)_320px]">
+    <div ref={wide} className="group/wide h-full overflow-y-auto px-6 pb-10">
+      <div className="mx-auto grid max-w-[1080px] gap-x-8 gap-y-8 group-data-[room~=820]/wide:grid-cols-[minmax(0,1fr)_320px]">
         <div className="min-w-0"><ul aria-label="Everyone">
           {work.agents.map((a) => {
             const { thread, more } = nowOf(work, a)
@@ -295,7 +298,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
   const runNow = async () => { setStarting(true); await run({ type: "agent.run", agent: agent.id }); setStarting(false) }
   const remove = async () => { if (await run({ type: "agent.delete", agent: agent.id })) route.go({ area: "bots" }) }
   return (
-    <div className="@container h-full overflow-y-auto px-6 pb-10">
+    <div ref={wide} className="group/wide h-full overflow-y-auto px-6 pb-10">
       <div className="mx-auto max-w-[1000px]">
         <header className="flex items-center gap-4 pb-4">
           <Face agent={agent} size={76} className={busy ? "face-work" : undefined} />
@@ -320,7 +323,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
           </div>
         )}
         <Ask key={agent.id} place={"bot:" + agent.id} agent={agent.id} quiet placeholder={"Ask " + agent.name} onStarted={route.open} onAddDevice={() => route.go(addDevice)} />
-        <div className="mt-6 grid gap-x-10 gap-y-7 @min-[720px]:grid-cols-[minmax(0,1fr)_280px]">
+        <div className="mt-6 grid gap-x-10 gap-y-7 group-data-[room~=720]/wide:grid-cols-[minmax(0,1fr)_280px]">
           <div className="space-y-7">
             {requests.length > 0 && <section aria-label="Needs you" className="space-y-2"><h3 className="text-small font-semibold">Needs you</h3>{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</section>}
             {issues.length > 0 && <section aria-label="Issues"><h3 className="mb-1 text-small font-semibold">On its list</h3>{issues.map((i) => <button key={i.id} onClick={() => route.go(issuePlace(i))} className="-mx-2 flex h-8 w-[calc(100%+16px)] items-center gap-2.5 rounded-lg px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50"><Dot state={i.state === "doing" ? "running" : i.state === "review" ? "needs_you" : "queued"} /><span className="text-small text-muted-foreground tabular">{i.key}</span><span className="min-w-0 flex-1 truncate">{i.title}</span></button>)}</section>}

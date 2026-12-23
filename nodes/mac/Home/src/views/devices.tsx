@@ -360,7 +360,7 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
   useEffect(() => { if (!keepsAdding) close() }, [keepsAdding])
   const show = (id: string) => { setAdding(false); setChosen(id) }
   return (
-    <div className="grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] @[760px]/view:grid-cols-[292px_minmax(0,1fr)]">
+    <div className="grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] group-data-[room~=760]/view:grid-cols-[292px_minmax(0,1fr)]">
       <aside className="flex min-h-0 flex-col px-3 pt-1 pb-4">
         <p className="mb-2 h-5 px-2 text-small text-muted-foreground tabular">{offline ? "Offline" : !seen || listError ? "" : onlineWords(seen, coders)}</p>
         <nav aria-label="Your devices" className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
@@ -374,7 +374,7 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
           </button>
         )}
       </aside>
-      <div className="@container/detail min-h-0 overflow-y-auto px-5 pt-1 pb-12 @[760px]/view:px-8">
+      <div className="@container/detail min-h-0 overflow-y-auto px-5 pt-1 pb-12 group-data-[room~=760]/view:px-8">
         <div className="mx-auto max-w-[620px]">
           {!seen && !current && !adding ? <div className="space-y-3 pt-3"><Skeleton className="h-[140px] w-[260px] max-w-full rounded-[12px]" /><Skeleton className="h-24 rounded-[14px]" /></div> : (
             <AnimatePresence mode="popLayout" initial={false}>

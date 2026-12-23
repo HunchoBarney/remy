@@ -1,5 +1,4 @@
 .agent-map {
-  container: agents / inline-size;
   background-color: color-mix(in srgb, var(--muted) 44%, transparent);
   background-image: radial-gradient(color-mix(in srgb, var(--foreground) 12%, transparent) .8px, transparent 1px);
   background-size: 15px 15px;
@@ -19,19 +18,17 @@
 .agent-children > li::before {
   bottom: calc(50% - 6px); width: 18px; border-bottom: 1.5px solid color-mix(in srgb, var(--signal) 60%, transparent); border-bottom-left-radius: 12px;
 }
-@container agents (min-width: 520px) {
-  .agent-map > section > .agent-branch[data-group] { display: grid; grid-template-columns: 41% minmax(0, 1fr); align-items: center; }
-  .agent-map > section > .agent-branch > .agent-children { position: relative; margin: 0 0 0 24px; }
-  .agent-map > section > .agent-branch > .agent-children::before {
-    content: ""; position: absolute; top: 50%; left: -24px; width: 24px; border-top: 2px solid var(--muted-foreground);
-  }
-  .agent-map > section > .agent-branch > .agent-children > li { padding: 6px 0 6px 24px; }
-  .agent-map > section > .agent-branch > .agent-children > li::before {
-    width: 24px; bottom: 50%; border-width: 0 0 2px 2px; border-bottom-left-radius: 14px;
-  }
-  .agent-map > section > .agent-branch > .agent-children > li::after {
-    top: 50%; width: 24px; border-left-width: 2px; border-top: 2px solid color-mix(in srgb, var(--signal) 60%, transparent); border-top-left-radius: 14px;
-  }
-  .agent-map > section > .agent-branch > .agent-children > li:first-child::before { display: none; }
-  .agent-map > section > .agent-branch > .agent-children > li:only-child::before { display: block; border-left: 0; }
+.agent-map:where([data-room~="520"]) > section > .agent-branch[data-group] { display: grid; grid-template-columns: 41% minmax(0, 1fr); align-items: center; }
+.agent-map:where([data-room~="520"]) > section > .agent-branch > .agent-children { position: relative; margin: 0 0 0 24px; }
+.agent-map:where([data-room~="520"]) > section > .agent-branch > .agent-children::before {
+  content: ""; position: absolute; top: 50%; left: -24px; width: 24px; border-top: 2px solid var(--muted-foreground);
 }
+.agent-map:where([data-room~="520"]) > section > .agent-branch > .agent-children > li { padding: 6px 0 6px 24px; }
+.agent-map:where([data-room~="520"]) > section > .agent-branch > .agent-children > li::before {
+  width: 24px; bottom: 50%; border-width: 0 0 2px 2px; border-bottom-left-radius: 14px;
+}
+.agent-map:where([data-room~="520"]) > section > .agent-branch > .agent-children > li::after {
+  top: 50%; width: 24px; border-left-width: 2px; border-top: 2px solid color-mix(in srgb, var(--signal) 60%, transparent); border-top-left-radius: 14px;
+}
+.agent-map:where([data-room~="520"]) > section > .agent-branch > .agent-children > li:first-child::before { display: none; }
+.agent-map:where([data-room~="520"]) > section > .agent-branch > .agent-children > li:only-child::before { display: block; border-left: 0; }

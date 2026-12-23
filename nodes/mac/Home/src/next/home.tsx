@@ -98,7 +98,7 @@ function NeedsPage({ route }: { route: Route }) {
     return () => clearTimeout(timer)
   }, [reading, late])
   return (
-    <div className="@container/view h-full overflow-y-auto">
+    <div className="h-full overflow-y-auto">
       <Inbox onChat={() => route.go(placeFor("chat"))} judged decided={requests.length + waiting} decisions={calls || requests.length || reading ? <>{calls && <PhoneCards />}{(requests.length > 0 || reading) && <div className="space-y-2.5 px-3 pb-1">{reading && (late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="h-[62px] rounded-row" />)}{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div>}</> : undefined} />
     </div>
   )
@@ -167,7 +167,7 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const running = work.threads.filter((t) => t.state === "running")
   return (
     <div ref={ref} data-wide={wide || undefined} className="home-wide"><div>
-      <div className="@container/view min-w-0"><Home todos={todos} coming={wide ? null : coming.place} done={wide ? null : <Done route={route} narrow />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
+      <div className="min-w-0"><Home todos={todos} coming={wide ? null : coming.place} done={wide ? null : <Done route={route} narrow />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
         decided={requests.length + waiting}
         decisions={requests.length ? <div className="space-y-2 pb-1">{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div> : null}
         working={running.length ? running.map((t) => (

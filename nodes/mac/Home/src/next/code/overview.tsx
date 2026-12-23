@@ -2,6 +2,7 @@ import { ArrowRight, Folder, FolderPlus, Layers, ListTree, MessagesSquare, Plus,
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { ago } from "@/lib/format"
+import { room } from "@/lib/room"
 import { cn } from "@/lib/utils"
 import { blocked, checksState, live, type Thread } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
@@ -17,6 +18,8 @@ import { Agents, family, Results, Usage, type Controls, type Inspect } from "./a
 import { useHere } from "./here"
 import { PlanBoard, PlanDraft, PlanGoal, useGoal, usePlans } from "./plan"
 import { canTellSeveral, TellSeveral, ToldSeveral, useSeveral } from "./several"
+
+const wide = room(916)
 
 export function Panel({ title, action, children, className }: { title: string; action?: ReactNode; children: ReactNode; className?: string }) {
   return (
@@ -155,13 +158,13 @@ export function CodeOverview({ route, native }: { route: Route; native: boolean 
   return (
     <>
     {showing && <WorkPane key={looking.id} thread={looking} here={here} pane={pane ?? showing} show={setPane} close={() => route.go({ area: "code" })} />}
-    <div hidden={!!showing} className="@container h-full overflow-y-auto px-4 pb-10 @min-[740px]/view:px-6">
+    <div hidden={!!showing} ref={wide} className="group/wide h-full overflow-y-auto px-4 pb-10 group-data-[room~=740]/view:px-6">
       <div className="mx-auto max-w-[1280px]">
         <Projects />
-        <div className="mt-4 grid items-start gap-5 @min-[916px]:grid-cols-[minmax(0,1fr)_minmax(324px,32%)]">
+        <div className="mt-4 grid items-start gap-5 group-data-[room~=916]/wide:grid-cols-[minmax(0,1fr)_minmax(324px,32%)]">
           <div ref={start} className="min-w-0 space-y-5 scroll-mt-16">
             <Panel title={active ? "Agents" : "New task"} action={(threads.length > 0 || goal.offered) && <div className="flex flex-wrap items-center gap-2">
-              {waiting.length > 0 && <Button size="xs" variant="pill" className="@min-[916px]:hidden" onClick={() => decisions.current?.scrollIntoView({ block: "start" })}>{waiting.length} to answer</Button>}
+              {waiting.length > 0 && <Button size="xs" variant="pill" className="group-data-[room~=916]/wide:hidden" onClick={() => decisions.current?.scrollIntoView({ block: "start" })}>{waiting.length} to answer</Button>}
               {!several.on && canTellSeveral(work, threads) && <Button size="xs" variant="pill" onClick={() => { several.start(); route.go({ area: "code" }) }}><MessagesSquare />Message several</Button>}
               {goal.offered && !goal.on && !several.on && <Button size="xs" variant="pill" onClick={() => { goal.start(); route.go({ area: "code" }) }}><ListTree />Plan a goal</Button>}
               <Usage threads={threads} of="shown" />

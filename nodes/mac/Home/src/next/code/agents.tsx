@@ -1,6 +1,7 @@
 import { Check, CircleAlert, FileDiff, MessageSquarePlus, Square } from "lucide-react"
 import { memo, useState } from "react"
 import { Button } from "@/components/ui/button"
+import { room } from "@/lib/room"
 import { cn } from "@/lib/utils"
 import { live, type Spent, type Thread } from "@/work/model"
 import { useWork } from "@/work/store"
@@ -39,6 +40,8 @@ export function Usage({ threads, of, name }: { threads: Thread[]; of?: "shown"; 
   ]
   return <span className="text-small text-muted-foreground tabular" title={NOTE}>{[...(name ? [name] : []), ...parts].join(" · ")}</span>
 }
+
+const map = room(520)
 
 /** `picking` while he picks the tasks one message goes to, when nothing else on the map acts on them. */
 export type Controls = { route: Route; inspect: Inspect; message: (thread: Thread) => void; picking?: Several }
@@ -134,7 +137,7 @@ export function Agents({ threads, controls, all }: { threads: Thread[]; controls
       </div>
     )
   }
-  return <div className="agent-map grid grid-cols-[repeat(auto-fit,minmax(min(100%,260px),1fr))] gap-4 rounded-[22px] border px-4 py-4">
+  return <div ref={map} className="agent-map grid grid-cols-[repeat(auto-fit,minmax(min(100%,260px),1fr))] gap-4 rounded-[22px] border px-4 py-4">
     {roots.map((t) => <section key={t.id} className={cn("min-w-0", below.has(t.id) && "col-span-full")} aria-label={t.title}>
       {all && <button className="mb-1 block max-w-full truncate rounded px-1 text-small font-semibold text-muted-foreground hover:text-foreground" onClick={() => projectChoice.set(t.project!)}>{work.projects.find((p) => p.id === t.project)?.name}</button>}
       {branch(t)}

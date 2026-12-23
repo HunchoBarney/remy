@@ -86,11 +86,11 @@ function Workspace({ target, openCode }: Props) {
           <MemoryGraph notes={notes} facts={facts} focus={focus} onNote={openNote} onFact={showFacts} />
         </Suspense> : <Memory target={fact} onMakeNote={status === "ready" ? create : undefined} />}
       </TabsContent>
-      <TabsContent value="notes" className="flex min-h-0 gap-6 @min-[800px]/view:gap-10">
+      <TabsContent value="notes" className="flex min-h-0 gap-6 group-data-[room~=800]/view:gap-10">
         {!book.session ? <p>Sign in to open notes.</p> : status === "error" ? <div role="alert">
           Couldn’t open notes. <Button size="sm" onClick={() => void book.load()}>Retry</Button>
         </div> : status !== "ready" ? <p>Loading…</p> : <>
-          <div className={cn("flex w-full min-w-0 flex-col @min-[610px]/view:w-[27%]", expanded && note && "@max-[610px]/view:hidden")}>
+          <div className={cn("flex w-full min-w-0 flex-col group-data-[room~=610]/view:w-[27%]", expanded && note && "group-not-data-[room~=610]/view:hidden")}>
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input type="search" placeholder="Search notes" aria-label="Search notes" value={query} onChange={e => { select(undefined); setQuery(e.target.value) }} className="h-8 bg-background/75 pl-8 text-[13px]" />
@@ -119,8 +119,8 @@ function Workspace({ target, openCode }: Props) {
               {trash ? <><ChevronLeft />All notes</> : <><Trash2 />Trash</>}
             </Button>
           </div>
-          {note && <div className={cn("flex min-w-0 flex-1 flex-col", !expanded && "@max-[610px]/view:hidden")}>
-            <Button variant="ghost" size="xs" className="w-fit @min-[610px]/view:hidden" onClick={() => setExpanded(false)}><ChevronLeft />{trash ? "Trash" : "Notes"}</Button>
+          {note && <div className={cn("flex min-w-0 flex-1 flex-col", !expanded && "group-not-data-[room~=610]/view:hidden")}>
+            <Button variant="ghost" size="xs" className="w-fit group-data-[room~=610]/view:hidden" onClick={() => setExpanded(false)}><ChevronLeft />{trash ? "Trash" : "Notes"}</Button>
             <NoteDocument key={note.id} note={note} book={book} openNote={openNote} openCode={openCode} reviewFacts={() => showFacts()} localGraph={() => {
               setFocus(note.id)
               setTab("memory")

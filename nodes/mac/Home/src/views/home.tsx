@@ -29,9 +29,12 @@ import { timelineEvents } from "@/lib/calendar-adapt"
 import { dayColumns } from "@/lib/day-columns"
 import { openDetail } from "@/lib/detail"
 import { spring, useClient, useRemyState } from "@/state"
+import { room, workRoom } from "@/lib/room"
 import { cn } from "@/lib/utils"
 import type { View } from "@/shell"
 import "./home.css"
+
+const homeRoom = room(791)
 
 const Counter = later<CounterProps & { value: number }>(() => import("@/vendor/react-bits/Counter").then((m) => m.default), ({ value }) => value)
 
@@ -269,7 +272,7 @@ export function Home({ go, preview, ask, decisions, decided, working, coming, do
   const reduce = useReducedMotionConfig()
   const date = new Date(next.now)
   return (
-    <div data-home>
+    <div ref={homeRoom} data-home>
       <header className="day-strip">
         <button className="day-date" onClick={() => go("calendar")} aria-label={`Open Calendar, ${date.toLocaleDateString("en-US", { dateStyle: "full" })}`}>
           <span>{date.toLocaleDateString("en-US", { weekday: "long" })} · {timeOf(next.now)}</span>
@@ -305,7 +308,7 @@ export function Home({ go, preview, ask, decisions, decided, working, coming, do
         <StaleLine parts={["tasks"]} />
         <Fresh parts={["tasks"]}><ToDo go={go} own={todos} /></Fresh>
       </aside>
-      <div className="day-work @container/home">
+      <div ref={workRoom} className="group/home day-work">
         <div className="day-ask">
           {ask ?? <><Composer />
           <AnswerPeek go={go} />

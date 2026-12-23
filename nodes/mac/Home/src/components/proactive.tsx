@@ -246,10 +246,10 @@ export function Proactive({ limit = 3, cards, onChat, ready, skip = () => false 
       action={ready === undefined && sourced.length > 0 ? <span className="text-small text-muted-foreground tabular" aria-label={`${sourced.length} from Remy`}>{sourced.length}</span> : undefined}
     >
       {ready && <div data-live className="day-slot">{ready}</div>}
-      <ul className={cn(cards && "grid grid-cols-1 gap-2 px-3 @[480px]/home:grid-cols-3")}>
+      <ul className={cn(cards && "grid grid-cols-1 gap-2 px-3 group-data-[room~=480]/home:grid-cols-3")}>
         <AnimatePresence initial={false}>
           {shown.map((s) => cards ? (
-            <motion.li key={s.id} className={cn((s.card || s.ticket_needs_date) && "@[480px]/home:col-span-3")} layout initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
+            <motion.li key={s.id} className={cn((s.card || s.ticket_needs_date) && "group-data-[room~=480]/home:col-span-3")} layout initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
               <Card s={s} onChat={onChat} />
             </motion.li>
           ) : (

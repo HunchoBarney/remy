@@ -15,6 +15,7 @@ import { useMailCheck } from "@/hooks/use-mail-check"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { useDither } from "@/lib/dither"
 import { MAIL_EVENT } from "@/lib/mail"
+import { viewRoom } from "@/lib/room"
 import { cn } from "@/lib/utils"
 import { useMinute } from "@/hooks/use-minute"
 import { useClient, useRemyState } from "@/state"
@@ -240,7 +241,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         <main className="relative min-w-0 flex-1">
           {visited.map((a) => (
             <Activity key={a} mode={a === place.area ? "visible" : "hidden"}>
-              <div className="@container/view absolute inset-0 flex flex-col overflow-hidden [&>*]:min-h-0 [&>*]:flex-1" data-shell={a}>
+              <div ref={viewRoom} className="group/view absolute inset-0 flex flex-col overflow-hidden [&>*]:min-h-0 [&>*]:flex-1" data-shell={a}>
                 <ViewBoundary><Suspense>{views.get(a)}</Suspense></ViewBoundary>
               </div>
             </Activity>
