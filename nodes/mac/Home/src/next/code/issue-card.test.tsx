@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
+import { task } from "@/work/from-core"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { Route } from "../route"
@@ -13,11 +14,13 @@ import { Issues } from "./issues"
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
 let root: Root, source: MockWork, route: Route
+const send = vi.fn()
 beforeEach(async () => {
   source = new MockWork("live")
   source.delay = 20
   route = new Route({ area: "code", page: "issues" })
-  const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  const client = new RemyClient({ send, subscribe: () => () => {} })
+  client.start()
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
   await act(async () => root.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source, vi.fn())}><Issues route={route} container={el} /></WorkProvider></RemyProvider></TooltipProvider>))
@@ -178,4 +181,28 @@ it("still leads to the finished work when a later try failed, and not while one 
   later.state = "running" as never
   await open("i209")
   expect(button("See the result")).toBeUndefined()
+})
+
+it("says where a to-do came from and opens it there, and names what a smaller issue is part of", async () => {
+  await open("t2")
+  await press("Open in Asana")
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "open", target: "https://app.asana.com" }))
+  expect(button("Remove to-do")).toBeDefined()
+
+  await open("i215")
+  expect(button("Remove issue")).toBeDefined()
+  await press(source.read().issues.find((i) => i.id === "i214")!.title)
+  expect(route.read().id).toBe("i214")
+})
+
+it("offers on a to-do from another app only what can be done from here", async () => {
+  const issue = task({ id: "x", list: "l", title: "Pay the gas bill", priority: "high", url: "javascript:alert(1)" }, [{ id: "l", name: "Inbox", source: "todoist" } as never])
+  source.read().issues.push(issue)
+  await open(issue.id)
+  expect(card().textContent).toContain("Todoist")
+  expect(card().textContent).toContain("High")
+  expect(button("Open in Todoist")).toBeUndefined()
+  expect(button("Remove to-do")).toBeUndefined()
+  expect(field("Comment")).toBeNull()
+  expect(card().textContent).not.toContain("With")
 })

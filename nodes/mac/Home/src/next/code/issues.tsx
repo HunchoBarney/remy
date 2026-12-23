@@ -3,9 +3,10 @@ import { Calendar, Columns3, List, Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { dayLabel } from "@/lib/format"
+import { isTask } from "@/work/from-core"
 import { blocked, closed, live, issueThread, type Issue, type IssuePatch, type IssueState } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
-import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, issueStates, Pick, priorities, Priority, useLine, useMinute } from "../bits"
+import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, issueStates, movesOf, Pick, priorities, Priority, useLine, useMinute } from "../bits"
 import { keptChoice, projectChoice } from "../nav"
 import { PullIcon } from "../pane"
 import { useAreaPlace, type Route } from "../route"
@@ -47,10 +48,12 @@ function Assignee({ issue, open, onOpenChange }: { issue: Issue; open?: boolean;
   const work = useWork()
   const run = useRun()
   const agent = agentOf(work, issue.assignee)
+  const face = issue.assignee === "me" ? <span className="grid size-[20px] place-items-center rounded-full bg-foreground/80 text-[9px] font-semibold text-background">You</span> : <Face agent={agent} size={20} />
+  if (isTask(issue)) return <span className="grid size-7 shrink-0 place-items-center">{face}</span>
   return (
     <Pick label="Give it to" align="end" value={issue.assignee} open={open} onOpenChange={onOpenChange} choices={agentChoices(work, true, issue.project)} onPick={(assignee) => void run({ type: "issue.update", issue: issue.id, patch: { assignee, ...(assignee !== "me" && issue.state !== "done" && { state: "doing" as const }) } })}>
       <button aria-label={issue.assignee ? "With " + (agent?.name ?? "you") : "Give it to someone"} onClick={(e) => e.stopPropagation()} className="grid size-7 shrink-0 place-items-center rounded-full outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50">
-        {issue.assignee === "me" ? <span className="grid size-[20px] place-items-center rounded-full bg-foreground/80 text-[9px] font-semibold text-background">You</span> : <Face agent={agent} size={20} />}
+        {face}
       </button>
     </Pick>
   )
@@ -66,13 +69,13 @@ function Row({ issue, on, menu, setMenu, open, hover }: { issue: Issue; on: bool
   const held = blocked(work, issue)
   return (
     <div ref={ref} role="option" aria-selected={on} data-morph={"issue-" + issue.id} onClick={open} onMouseMove={on ? undefined : hover} className={cn("group flex h-9 items-center gap-2.5 rounded-lg px-3 text-body", on && "bg-muted/80")}>
-      <Pick label="Priority" value={String(issue.priority)} open={menu === "priority"} onOpenChange={(o) => setMenu(o ? "priority" : undefined)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}>
+      {isTask(issue) ? <span className="grid size-5 place-items-center"><Priority level={issue.priority} /></span> : <Pick label="Priority" value={String(issue.priority)} open={menu === "priority"} onOpenChange={(o) => setMenu(o ? "priority" : undefined)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}>
         <button aria-label={priorities[issue.priority]} onClick={(e) => e.stopPropagation()} className="grid size-5 place-items-center rounded outline-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring/50"><Priority level={issue.priority} /></button>
-      </Pick>
-      <Pick label="Move to" value={issue.state} open={menu === "state"} onOpenChange={(o) => setMenu(o ? "state" : undefined)} choices={issueStates.map((s) => ({ value: s.state, label: s.label, icon: <IssueGlyph state={s.state} /> }))} onPick={(s) => set({ state: s as IssueState })}>
+      </Pick>}
+      <Pick label="Move to" value={issue.state} open={menu === "state"} onOpenChange={(o) => setMenu(o ? "state" : undefined)} choices={movesOf(issue)} onPick={(s) => set({ state: s as IssueState })}>
         <button aria-label="Move" onClick={(e) => e.stopPropagation()} className="grid size-5 place-items-center rounded outline-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring/50"><IssueGlyph state={issue.state} /></button>
       </Pick>
-      <span className="w-[62px] shrink-0 truncate text-small text-muted-foreground tabular">{issue.key || (issue.source && <span className="flex items-center gap-1.5"><AppMark slug={issue.source} className="size-3.5" /> To-do</span>)}</span>
+      <span className="w-[62px] shrink-0 truncate text-small text-muted-foreground tabular">{issue.key || (issue.source && <span className="flex items-center gap-1.5">{issue.source !== "remy" && <AppMark slug={issue.source} className="size-3.5" />} To-do</span>)}</span>
       <span className={cn("min-w-0 shrink truncate font-medium", issue.state === "done" && "font-normal text-muted-foreground")}>{issue.title}</span>
       {held && <span className="shrink-0 text-small text-muted-foreground">Blocked</span>}
       <span className="flex-1" />
@@ -99,7 +102,7 @@ function Board({ issues, open }: { issues: Issue[]; open: (id: string) => void }
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-1">
               {cards.map((i) => (
                 <div key={i.id} draggable role="button" tabIndex={0} data-morph={"issue-" + i.id} onDragStart={(e) => e.dataTransfer.setData("text/issue", i.id)} onClick={() => open(i.id)} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(i.id) }} className="rounded-card border bg-card p-2.5 text-body shadow-[0_1px_2px_rgb(0_0_0/0.04)] outline-none transition-shadow duration-100 hover:shadow-[0_2px_8px_rgb(0_0_0/0.08)] focus-visible:ring-2 focus-visible:ring-ring/50">
-                  <div className="flex items-center gap-1.5 text-small text-muted-foreground"><Priority level={i.priority} />{i.key || (i.source && <AppMark slug={i.source} className="size-3.5" />)}<span className="flex-1" /><Assignee issue={i} /></div>
+                  <div className="flex items-center gap-1.5 text-small text-muted-foreground"><Priority level={i.priority} />{i.key || (i.source && i.source !== "remy" && <AppMark slug={i.source} className="size-3.5" />)}<span className="flex-1" /><Assignee issue={i} /></div>
                   <p className="mt-0.5 line-clamp-3 font-medium text-pretty">{i.title}</p>
                   <div className="mt-1.5 flex min-w-0 items-center gap-2 empty:hidden"><Live issue={i} /></div>
                 </div>
@@ -130,6 +133,7 @@ export function Issues({ route, container, todos }: { route: Route; container: H
   const issues = useMemo(() => matching(work.issues, show, project?.id, todos), [work.issues, show, project, todos])
   const at = Math.max(0, issues.findIndex((i) => i.id === cursor))
   const current = issues[at]
+  const own = current && !isTask(current)
   const open = (id: string) => { setCursor(id); route.go({ area, page, id }) }
   const create = () => sendTitle(async (text, key) => {
     const answer = await run({ type: "issue.create", key, title: text, patch: todos ? { assignee: "me" } : { ...(show === "mine" && { assignee: "me" }), project: project?.id ?? work.projects[0]?.id } })
@@ -143,7 +147,7 @@ export function Issues({ route, container, todos }: { route: Route; container: H
       const step = (by: number) => { const next = issues[Math.min(issues.length - 1, Math.max(0, at + by))]; if (next) setCursor(next.id) }
       const act: Record<string, () => void> = {
         j: () => step(1), ArrowDown: () => step(1), k: () => step(-1), ArrowUp: () => step(-1),
-        Enter: () => current && open(current.id), s: () => setMenu("state"), a: () => setMenu("assignee"), p: () => setMenu("priority"),
+        Enter: () => current && open(current.id), s: () => setMenu("state"), a: () => own && setMenu("assignee"), p: () => own && setMenu("priority"),
         c: () => setAdding(true), b: () => boardChoice.set(!board),
       }
       if (!act[e.key] || (e.key === "Enter" && target.closest("button"))) return
@@ -184,7 +188,7 @@ export function Issues({ route, container, todos }: { route: Route; container: H
                 </div>
               )
             })}
-            {!issues.length && <p className="px-3 py-2 text-body text-muted-foreground">{todos ? "Nothing on your list" : "No issues"}{project && <Button size="xs" variant="ghost" className="ml-2" onClick={() => projectChoice.set("")}>All projects</Button>}</p>}
+            {!issues.length && <p className="px-3 py-2 text-body text-muted-foreground">{show === "done" ? "Nothing done yet" : todos ? "Nothing on your list" : "No issues"}{project && <Button size="xs" variant="ghost" className="ml-2" onClick={() => projectChoice.set("")}>All projects</Button>}</p>}
           </div>
         )}
         </div>
