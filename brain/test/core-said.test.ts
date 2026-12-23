@@ -808,24 +808,27 @@ async function dropping(t: Parameters<typeof lab>[0], under: boolean) {
   const work = crypto.randomUUID(), stop = crypto.randomUUID(), more = under ? { reserve: true } : {};
   void send(spoken(work, "Fix the test", more));
   await it.until(() => mac.started.length, "the Mac to start");
+  const drops = () => {
+    ws.readyState = 3;
+    it.close();
+  };
   /** Stops it by voice or by hand; his connection is gone before he is told anything. */
   const stops = async (how: string) => {
     if (how === "said") void send(spoken(stop, "Stop", more));
     else void send(under ? { type: "request.stop", request: work } : { type: "stop", run: work });
     await it.until(() => it.list("run")[0].stopping || it.list("run")[0].state !== "running", "the stop");
-    ws.readyState = 3;
-    it.close();
+    drops();
   };
-  /** What his Mac hears about it on a new connection, asking as it does. */
+  /** What his Mac hears about it on a new connection, asking as it does: `said` and `pressed` as in `stops`, or `both` when he pressed Stop on the "Stop" he said. */
   const hears = async (how: string, resent = false) => {
     const now = await it.open(["core.v1", "app-only.voice.v1"]);
     if (under) receipts(now);
     now.sent.length = 0;
-    const id = how === "said" ? stop : work;
+    const id = how === "pressed" ? work : stop;
     const ask = (message: object) => it.home.webSocketMessage(now, JSON.stringify(message));
-    if (resent) await ask(spoken(id, "Stop", more));
+    if (resent) await ask(spoken(id, how === "pressed" ? "Fix the test" : "Stop", more));
     else if (!under) {
-      if (how === "pressed") await ask({ type: "stop", run: id });
+      if (how !== "said") await ask({ type: "stop", run: id });
       await ask({ type: "request.resume", id });
     }
     else await ask({ type: how === "said" ? "request.status" : "request.stop", request: id });
@@ -836,7 +839,7 @@ async function dropping(t: Parameters<typeof lab>[0], under: boolean) {
     return reply?.text ?? told[0];
   };
   const left = () => it.until(() => !it.home.hearing.size, "the first answer, which nobody heard");
-  return { ...at, mac, runner, work, stops, hears, left };
+  return { ...at, mac, runner, work, drops, stops, hears, left };
 }
 
 for (const under of [false, true]) for (const how of ["said", "pressed"]) test(`a Stop ${how} as his connection drops, for work on a Mac that is away, is never called done before it is${under ? ", under receipts" : ""}`, async (t) => {
@@ -847,10 +850,72 @@ for (const under of [false, true]) for (const how of ["said", "pressed"]) test(`
   assert.match(await hears(how), /hasn't said that it has, so it may still be going/);
   it.restart();
   assert.match(await hears(how), /hasn't said that it has, so it may still be going/);
-  if (how === "said") assert.match(await hears(how, true), /hasn't said that it has/, "and when the same words are sent again");
+  assert.match(await hears(how, true), /hasn't said that it has/, "and when the same words are sent again");
+  if (how === "said") assert.match(await hears("both"), /hasn't said that it has/, "and when he presses Stop on that too");
   assert.deepEqual(it.list("run").map((run) => [run.state, run.stopping]), [["running", true]]);
 
   await it.mac(mac);
   await it.until(() => it.list("run")[0].state === "stopped", "the Mac to say so");
   assert.equal(await hears(how), how === "said" ? "Stopped “Fix the test”." : "Okay, I stopped.");
+});
+
+for (const under of [false, true]) for (const before of ["the Brain restarted", "he was told that it goes on"]) test(`a Stop pressed once ${before}, which he didn't hear, still stops the work${under ? ", under receipts" : ""}`, async (t) => {
+  const { it, mac, runner, drops, hears, left } = await dropping(t, under);
+  drops();
+  if (before === "the Brain restarted") {
+    // The home before it would otherwise still answer in this test.
+    it.home.wiped = true;
+    it.restart();
+  } else {
+    const now = Date.now;
+    const clock = t.mock.method(Date, "now", () => now() + 46_000);
+    await left();
+    clock.mock.restore();
+  }
+  it.core.runners.gone(runner);
+  assert.deepEqual(it.list("run").map((run) => [run.state, run.stopping]), [["running", undefined]]);
+  assert.match(await hears("pressed"), /hasn't said that it has, so it may still be going/);
+  assert.deepEqual(it.list("run").map((run) => [run.state, run.stopping]), [["running", true]]);
+
+  await it.mac(mac);
+  await it.until(() => it.list("run")[0].state === "stopped", "the Mac to say so");
+  assert.equal(await hears("pressed"), "Okay, I stopped.");
+});
+
+test("a Stop pressed after the work finished, whose answer he missed, isn't called stopped", async (t) => {
+  const { it, mac, drops, hears, left } = await dropping(t, false);
+  drops();
+  mac.report(mac.started[0].run, { type: "state", state: "done" });
+  await left();
+  assert.equal(await hears("pressed"), "That had already finished.");
+});
+
+test("a Stop for a conversation that was deleted since says that it is gone", async (t) => {
+  const { it, stops, hears, left } = await dropping(t, false);
+  await stops("said");
+  await left();
+  await it.open(["core.v1", "app-only.voice.v1"]);
+  await it.change({ op: "thread.delete", thread: it.list("thread")[0].id });
+  assert.equal(await hears("said"), "That conversation is gone.");
+});
+
+for (const how of ["said", "pressed"]) test(`a Stop ${how} isn't called done when a helper's computer was taken away before it said so`, async (t) => {
+  const { it, send, looks, ws } = await talking(t, never);
+  const mac = new RunnerStandIn();
+  const runner = await it.mac(mac);
+  await looks((await it.change({ op: "thread.create", title: "Fix the test" })).made);
+  const work = crypto.randomUUID(), stop = crypto.randomUUID();
+  void send(spoken(work, "Fix the test"));
+  await it.until(() => it.list("run")[0]?.state === "running", "the work to start");
+  const lead = it.list("run")[0].id;
+  const helper = it.core.change((core) => core.startRun(core.createThread({ title: "Part", runner }).id, { text: "Part", parent: lead })).value.id;
+  await it.until(() => mac.started.length, "the helper to start");
+  it.core.runners.gone(runner);
+  void send(how === "said" ? spoken(stop, "Stop") : { type: "stop", run: work });
+  await it.until(() => it.object("run", lead).state === "stopped" && it.object("run", helper).stopping, "only the helper to be left");
+  it.core.runners.removed(runner);
+  const id = how === "said" ? stop : work;
+  const told = () => ws.sent.find((message: any) => message.type === "reply" && message.id === id);
+  await it.until(told, "an answer");
+  assert.match(told().text, /^I can't say that .* stopped\. .*removed before/);
 });
