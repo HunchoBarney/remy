@@ -63,9 +63,9 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
         didSet { brain?.arrived = { [weak self] _ in self?.serveBrain() } }
     }
     /// What the helper is told of this Mac for the Brain's work. Publishing and merging each have a hidden default of their own, both off.
-    static func terms() -> BrainRunner.Terms {
+    static func terms(_ defaults: UserDefaults = .standard) -> BrainRunner.Terms {
         .init(name: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "This Mac",
-              publish: UserDefaults.standard.bool(forKey: "code.publish"), merge: UserDefaults.standard.bool(forKey: "code.merge"))
+              publish: defaults.bool(forKey: "code.publish"), merge: defaults.bool(forKey: "code.merge"))
     }
     /// What the open document was last sent, so the harness sends only what changed since.
     private var sent: (any CodePayload)?

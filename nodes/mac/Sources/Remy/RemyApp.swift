@@ -87,7 +87,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.window.codeHost.terminal = ClaudeTerminalPane()
         if home.window.codeHost.harness() {
             home.window.codeHost.github = brain.offerGitHub()
-            let work = brain.offerWork(terms: CodeHost.terms)
+            let work = brain.offerWork { CodeHost.terms() }
             work.account = { [weak window = home.window] in window?.codeAccount() }
             home.window.codeHost.brain = work
             codingTasks.open = { [weak window = home.window] in window?.show() }

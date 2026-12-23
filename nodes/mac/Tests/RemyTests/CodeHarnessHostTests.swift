@@ -291,15 +291,14 @@ final class CodeHarnessHostTests: XCTestCase {
     }
 
     @MainActor func testPublishingAndMergingAreOffUntilEachIsTurnedOn() {
-        let defaults = UserDefaults.standard
-        for key in ["code.publish", "code.merge"] { defaults.removeObject(forKey: key) }
-        defer { for key in ["code.publish", "code.merge"] { defaults.removeObject(forKey: key) } }
-        XCTAssertFalse(CodeHost.terms().publish || CodeHost.terms().merge)
+        let suite = "remy.codeTerms.\(UUID().uuidString)", defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertFalse(CodeHost.terms(defaults).publish || CodeHost.terms(defaults).merge)
         defaults.set(true, forKey: "code.publish")
-        XCTAssertTrue(CodeHost.terms().publish && !CodeHost.terms().merge)
+        XCTAssertTrue(CodeHost.terms(defaults).publish && !CodeHost.terms(defaults).merge)
         defaults.set(false, forKey: "code.publish")
         defaults.set(true, forKey: "code.merge")
-        XCTAssertTrue(CodeHost.terms().merge && !CodeHost.terms().publish)
+        XCTAssertTrue(CodeHost.terms(defaults).merge && !CodeHost.terms(defaults).publish)
     }
 
     @MainActor func testGitHubFramesStopAtTheLinkAndAreOfferedOnlyWithTheHarness() async throws {
