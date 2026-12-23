@@ -194,6 +194,7 @@ private extension HarnessWorld {
         _ = try await trial.world.connected(n)
     }
     #expect(await sessions.falls == 5)
+    #expect(await sessions.nextWait == .milliseconds(160), "each wait is twice the one before")
     await sessions.retryAfter(.milliseconds(20))
     trial.world.helper.crash()
     link.runner.disconnected()
@@ -238,6 +239,133 @@ private extension HarnessWorld {
     trial.world.helper.event("github.needed", ["host": "github.com", "repository": "acme/shop", "reason": "missing"])
     try await eventually { trial.world.calls("github.token").contains { $0["token"] as? String == FakeGitHub.secret } }
     #expect(trial.github.requests.count == 1)
+    #expect(await sessions.close())
+}
+
+/// A task of the Brain's that runs, on a link that is up.
+@MainActor
+private func working(_ trial: HarnessTrial, _ link: Link) async throws -> HarnessSessions {
+    let sessions = try trial.sessions(brain: link.runner)
+    _ = try await trial.ready(sessions)
+    link.up()
+    _ = try await trial.world.connected(1)
+    trial.world.record("t9", ["title": "Fix the cart", "turnId": "turn-9", "commandId": "core-r1", "core": "thread-1"])
+    trial.world.helper.event("thread.started", trial.world.list[0])
+    try await sessions.until { $0.threads.first?.status == .running }
+    return sessions
+}
+
+@MainActor
+@Test(arguments: [false, true], [false, true])
+func aStopWhileTheHelperIsDownReachesTheNextOneBeforeTheBrainDoes(_ everything: Bool, _ listed: Bool) async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let link = Link(trial.account), held = Held()
+    let sessions = try await working(trial, link)
+    // Before the new helper says anything, or once it has said that the task is over.
+    trial.world.prepare = { held.hold($0, listed ? "thread.list" : "hello") }
+    trial.world.helper.crash()
+    try await eventually { held.ids.count == 1 }
+    #expect(await sessions.snapshot.working == ["Fix the cart"], "until the next one has it, it goes on")
+    let id = await sessions.snapshot.threads[0].id
+    let pressed = Task {
+        if everything { return await sessions.stopAll() }
+        return (try? await sessions.run(["type": "stop", "threadId": id], turnId: "turn-9")) != nil
+    }
+    while await sessions.store.stopped.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+    let helper = trial.world.helper
+    helper.on("thread.list", nil)
+    helper.answer(held.ids[0], listed ? "thread.list" : "hello", [:])
+    #expect(await pressed.value)
+    _ = try await trial.world.connected(2)
+    let asked = helper.methods
+    #expect(helper.calls("runner.stop").map { $0["threadId"] as? String } == ["t9"])
+    #expect(asked.firstIndex(of: "runner.stop")! < asked.firstIndex(of: "runner.connect")!)
+    #expect(await sessions.snapshot.threads[0].status == .interrupted)
+    #expect(await sessions.store.stopped.isEmpty)
+    #expect(await sessions.close())
+}
+
+@MainActor
+@Test func aStopNoHelperAnsweredIsKeptForTheNextTimeRemyRuns() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let link = Link(trial.account), held = Held()
+    let sessions = try await working(trial, link)
+    trial.world.prepare = { held.hold($0, "hello") }
+    trial.world.helper.crash()
+    try await eventually { held.ids.count == 1 }
+    let id = await sessions.snapshot.threads[0].id
+    Task { try? await sessions.run(["type": "stop", "threadId": id], turnId: "turn-9") }
+    try await sessions.until { $0.threads[0].status == .stopping }
+    #expect(await sessions.store.stopped == ["t9"])
+
+    // Remy is gone at this moment, and opened again.
+    trial.world.prepare = nil
+    let again = Link(trial.account)
+    let next = try trial.sessions(brain: again.runner)
+    again.up()
+    _ = try await trial.world.connected(2)
+    let asked = trial.world.helper.methods
+    #expect(asked.firstIndex(of: "runner.stop")! < asked.firstIndex(of: "runner.connect")!)
+    #expect(await next.store.stopped.isEmpty)
+    #expect(await next.close())
+}
+
+@MainActor
+@Test func aStopOfAWorkingHelperIsNotSentAgainByTheNext() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let link = Link(trial.account)
+    let sessions = try await working(trial, link)
+    let id = await sessions.snapshot.threads[0].id
+    try await sessions.run(["type": "stop", "threadId": id], turnId: "turn-9")
+    #expect(await sessions.store.stopped.isEmpty)
+    trial.world.helper.crash()
+    link.say("runner.command")
+    try await eventually { trial.world.spawned.count == 2 }
+    _ = try await trial.world.connected(2)
+    #expect(trial.world.calls("runner.stop").isEmpty)
+    #expect(await sessions.close())
+}
+
+@MainActor
+@Test func aHelperThatCameAnotherWayHearsTheBrainWhileARetryStillWaits() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let link = Link(trial.account)
+    let sessions = try trial.sessions(brain: link.runner)
+    link.up()
+    _ = try await trial.world.connected(1)
+    await sessions.retryAfter(.seconds(600))
+    trial.world.helper.crash()
+    while await sessions.returning == nil { try await Task.sleep(for: .milliseconds(5)) }
+    // He opens Code before the wait is over.
+    _ = try await trial.ready(sessions)
+    try await eventually { trial.world.helper.calls("runner.connect").count >= 1 }
+    while await sessions.returning != nil { try await Task.sleep(for: .milliseconds(5)) }
+    link.say("runner.ready")
+    try await eventually { trial.world.heard.count == 1 }
+    #expect(await sessions.close())
+}
+
+@MainActor
+@Test func aFrameThatMeetsAHelperGoingToSleepWakesTheNextAtOnce() async throws {
+    let trial = try HarnessTrial()
+    defer { trial.remove() }
+    let link = Link(trial.account)
+    let sessions = try trial.sessions(brain: link.runner)
+    link.up()
+    _ = try await trial.world.connected(1)
+    await sessions.retryAfter(.seconds(600))
+    trial.world.helper.on("runner.receive") { helper, id, _ in
+        helper.event("idle.exit", [:])
+        helper.error(id, "unavailable")
+        helper.exitIdle()
+    }
+    link.say("runner.command")
+    _ = try await trial.world.connected(2)
+    #expect(await sessions.falls == 0)
     #expect(await sessions.close())
 }
 

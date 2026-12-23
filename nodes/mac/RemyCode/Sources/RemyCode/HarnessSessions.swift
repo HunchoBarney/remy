@@ -284,7 +284,7 @@ public actor HarnessSessions: CodeServing {
             await lost(helper)
         }
         if let auth = await helper.auth { follow(auth) }
-        guard await revokeSaved(on: helper) else { return }
+        guard await revokeSaved(on: helper), await stopSaved(on: helper) else { return }
         beginUnsent()
         await openProjects(on: helper)
         await loadModels(on: helper)
@@ -424,7 +424,7 @@ public actor HarnessSessions: CodeServing {
     }
 
     /// Tasks shown as running whose start isn't still being made.
-    private var unclaimed: [String] { snapshot.threads.filter { $0.status.active && lives[$0.id]?.begin == nil }.map(\.id) }
+    var unclaimed: [String] { snapshot.threads.filter { $0.status.active && lives[$0.id]?.begin == nil }.map(\.id) }
 
     func adopt(_ record: HarnessRecord, fresh: Bool) {
         let id = byThread[record.threadId] ?? record.threadId
@@ -526,7 +526,7 @@ public actor HarnessSessions: CodeServing {
         guard !running.isEmpty else { return idled ? () : comeBack() }
         restarts += 1
         if gone, restarts <= 3, (try? await engine()) != nil { return }
-        for id in running where position(id).map({ snapshot.threads[$0].status.active }) == true { settle(id, gone ? .crashed : .stopUnconfirmed) }
+        for id in running where thread(id)?.status.active == true && !(gone && comesBack(id)) { settle(id, gone ? .crashed : .stopUnconfirmed) }
         publish()
         comeBack()
     }
@@ -663,6 +663,7 @@ public actor HarnessSessions: CodeServing {
             if !begun { $0.work = next?.work ?? count() }
             if let words, $0.loaded { $0.append(.user, words.text, at: words.at) }
         }
+        if let thread = thread(id), thread.work > thread.stop.number { heard(id) }
         showQueue(id)
     }
 
@@ -902,6 +903,8 @@ public actor HarnessSessions: CodeServing {
             closed = false
             saving = false
             kept = true
+            // It may have gone meanwhile, when nobody looked.
+            if let current, !(await current.isOpen) { await lost(current) }
             return false
         }
         news?.cancel()

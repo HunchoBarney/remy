@@ -95,12 +95,14 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
     }
 
     /// Opens Code for the account the Brain has work for, without a page. Another account's sessions must confirm they
-    /// stopped first; while a page is open the window sees to that.
+    /// stopped first; while a page is open the window sees to that. Kept ones make room once nothing of theirs runs.
     private func serveBrain() {
         guard let account = brain?.serving, closing == nil, !sealed, !terminalRunning, harness() else { return }
         if sessions == nil {
             do { try open(account) } catch { systemCodeLog(.refused(command: "work", reason: "unavailable")) }
-        } else if self.account != account, page == nil { retire() }
+        } else if self.account != account {
+            if page == nil { retire() }
+        } else if kept, !tasksRunning, let sessions { recover(sessions) }
     }
 
     private func open(_ account: UUID) throws {
@@ -190,6 +192,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
                 if self.sessions === sessions {
                     self.tasksRunning = !update.working.isEmpty
                     self.tasks = update.working
+                    if self.kept, !self.tasksRunning { self.serveBrain() }
                 }
                 // A reply may have carried this state already.
                 guard self.sessions === sessions, let page = self.page, Self.trusted(page.url), self.admits,
@@ -390,7 +393,7 @@ final class CodeHost: NSObject, WKScriptMessageHandlerWithReply {
                 }
             }
             self?.closing = nil
-            if self?.sessions == nil { self?.serveBrain() }
+            if self?.sessions == nil || self?.account == self?.brain?.serving { self?.serveBrain() }
             return stopped && ended
         }
     }

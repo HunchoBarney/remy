@@ -68,6 +68,7 @@ extension HarnessSessions {
         let back = withdraw()
         // One he sent just now may not even show as a task yet.
         store.revoke { $0.ended == nil }
+        for id in unclaimed { owe(id) }
         // Before the first list only the helper knows what waits behind his tasks, and it would go on with it.
         let known = listed || !snapshot.threads.contains { $0.readOnly != true }
         if !known { _ = try? await engine() }
@@ -84,8 +85,9 @@ extension HarnessSessions {
         }
         let over = await revoke(Set(store.revoked.keys))
         for id in back { _ = await takenBack(id) }
+        await handOver()
         publish()
-        return stopped && over && (known || listed) && saved() && !snapshot.threads.contains { busy($0) || $0.restored }
+        return stopped && over && store.stopped.isEmpty && (known || listed) && saved() && !snapshot.threads.contains { busy($0) || $0.restored }
     }
 
     /// Whether a task that was only waiting to be sent again surely never is. If not, he sees that.
@@ -145,6 +147,7 @@ extension HarnessSessions {
                               commands: commands, begins: commands.contains { command in store.start(command) != nil && lives[id]?.messages.contains { $0.id == command } != true },
                               agents: Dictionary(agents.map { ($0.id, $0.work) }, uniquingKeysWith: { $1 }), before: task.stop)
         snapshot.threads[i].stop = HarnessStop(number: number, work: task.work, turn: task.stop.work == task.work ? task.stop.turn : nil, state: .asked)
+        owe(id)
         if task.status.active {
             lives[id]?.requests = []
             edit(id) { ($0.status, $0.approval, $0.questions, $0.context, $0.waitingFor, $0.error) = (.stopping, nil, nil, nil, nil, nil) }
@@ -169,6 +172,7 @@ extension HarnessSessions {
             snapshot.threads[i].stop = pressed.before
             snapshot.threads[i].stop.number = pressed.number
             if pressed.before.state == .asked { snapshot.threads[i].stop.state = .refused }
+            await handOver()
             return await revoke(pressed.commands) && saved(id)
         }
         let turn = lives[id]?.turn ?? snapshot.threads[i].stop.turn
@@ -190,6 +194,7 @@ extension HarnessSessions {
                 reply = .init(stopped: true, unconfirmed: [])
             }
         } catch CodeError.stale {
+            await handOver()
             let over = await revoke(pressed.commands)
             return await look(pressed, whole: whole) && over && saved(id)
         } catch {}
@@ -215,6 +220,7 @@ extension HarnessSessions {
     private func answered(_ pressed: Pressed, _ reply: CodeHelper.Stopped?, whole: Bool) -> Bool {
         let id = pressed.id, yes = reply?.stopped == true
         if yes {
+            heard(id)
             // These went with it, whatever came later.
             lives[id]?.messages.removeAll { pressed.commands.contains($0.id) || (whole ? pressed.waiting.contains($0.work) : $0.work == pressed.work) }
             showQueue(id)
@@ -232,8 +238,8 @@ extension HarnessSessions {
             for agent in agents where agent.status == .stopping || (whole && agent.status.active) { settle(agent.id, .stopped) }
             return saved
         }
-        // The helper it was sent to is gone, and everything it ran with it.
-        if reply == nil, task.stop.state == .settled, !(covers && task.status.active) { return true }
+        // The helper it was sent to is gone, and everything it ran with it. The next one goes on with the Brain's.
+        if reply == nil, !owed(id), task.stop.state == .settled, !(covers && task.status.active) { return true }
         snapshot.threads[i].stop.state = .refused
         if covers {
             snapshot.threads[i].stop.work = task.work
@@ -274,6 +280,22 @@ extension HarnessSessions {
         }
         return !left && !(pressed.everything && lives[id]?.messages.contains { pressed.waiting.contains($0.work) } == true)
     }
+
+    /// Until a helper answers, he still wants this task of the Brain's stopped.
+    private func owe(_ id: String) {
+        guard let thread = thread(id), thread.status.active, thread.core != nil, let key = lives[id]?.thread else { return }
+        store.stop(key)
+    }
+
+    /// No helper has heard yet that he stopped this task of the Brain's.
+    private func owed(_ id: String) -> Bool { lives[id]?.thread.map(store.stopped.contains) == true }
+
+    /// The list calls it over, but its helper would still go on with it for the Brain.
+    private func handOver() async {
+        if let current { _ = await stopSaved(on: current) }
+    }
+
+    func heard(_ id: String) { if let thread = lives[id]?.thread { store.heard(thread) } }
 
     /// The task that started this one, or itself.
     private func root(_ id: String) -> String { snapshot.threads.first { $0.parentId == nil && descends(id, from: $0.id) }?.id ?? id }

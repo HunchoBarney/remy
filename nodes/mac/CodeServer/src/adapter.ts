@@ -147,6 +147,8 @@ export class Adapter {
   private links = 0;
   /** Swift's name for the link the Brain's runs were last connected on. What they send goes out on that one only. */
   private link: string | undefined;
+  /** The projects open in Swift when it was last connected. */
+  private offered: ReadonlySet<string> = new Set();
   /** What a task is asked, one at a time and in order. */
   private readonly asks = new Map<string, Promise<unknown>>();
   /** How often each task was stopped whole, so what was asked before a stop never starts after it. */
@@ -375,6 +377,8 @@ export class Adapter {
         this.core?.receive(params.text, params.more === true);
         if (this.core?.busy) this.disarmIdle();
         return { result: {} };
+      case "runner.stop":
+        return { result: { stopped: (await this.core?.stopFirst(optionalString(params.threadId, "threadId") ?? fail("invalid", "threadId is required."))) ?? true } };
       case "turn.unqueue":
         return { result: { removed: await this.unqueue(harness, params.turnId) } };
       default: {
@@ -398,6 +402,7 @@ export class Adapter {
       after: () => {
         if (link !== this.links) return;
         this.link = named;
+        this.offered = new Set(folders.map(({ projectId }) => projectId));
         this.core?.connect(name, folders.map(({ folder }) => folder), params.publish === true, params.merge === true);
       },
     };
@@ -439,6 +444,8 @@ export class Adapter {
         await harness.recover();
         return this.ask(threadId, async (task, still) => {
           if (this.activeByThread.has(threadId)) fail("busy", "A turn is already running on this thread.");
+          // Swift shows nothing of a project he removed, so he couldn't see or stop it here.
+          if (!this.offered.has(task.projectId)) fail("stale", "This task's project isn't open in Remy on this computer any more.");
           return begun(await this.nextTurn(harness, task, { turnId: newTurnId(), text, ...said({ commandId }) }, still, asked));
         });
       },

@@ -165,6 +165,8 @@ const STUCK = 3;
 const PUBLISH_TRIES = 8;
 const RETRY_MS = 1_000;
 const RETRY_MAX_MS = 60_000;
+/** How long a new helper takes at most to answer the Stop that it hears before anything else. */
+const STOP_FIRST_MS = 10_000;
 const NOT_ALLOWED = "Remy may not publish from this computer any more, so nothing was published.";
 const NO_MERGES = "Remy may not merge from this computer any more, so nothing was merged.";
 const MERGE_UNSURE = "GitHub's answer didn't arrive, so this may be merged already. Look at it on GitHub.";
@@ -1130,6 +1132,19 @@ export class CoreRuns {
   async stop(threadId: string): Promise<boolean> {
     const runs = [...this.runs.values()].filter((run) => run.threadId === threadId && !run.journal.ended);
     return (await Promise.all(runs.map((run) => this.halt(run)))).every(Boolean);
+  }
+
+  /** The same, also before this helper heard from the Brain. False while it isn't over, but once this answers it is on disk, and nothing of it goes on. */
+  async stopFirst(threadId: string): Promise<boolean> {
+    const runs = [...this.runs.values()].filter((run) => run.threadId === threadId && !run.journal.ended);
+    const over = this.stop(threadId).catch((error) => {
+      if (!runs.every(({ journal }) => journal.ended || journal.saved.stopping)) throw error;
+      this.host.log(`core: stop: ${messageOf(error)}`);
+      return false;
+    });
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), STOP_FIRST_MS)));
+    return Promise.race([over, late]).finally(() => clearTimeout(timer));
   }
 
   /** A turn of the task is over. */

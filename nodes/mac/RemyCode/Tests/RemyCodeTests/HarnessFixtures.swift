@@ -220,6 +220,9 @@ final class FakeHarness: HelperChannel, @unchecked Sendable {
         case "shutdown":
             reply(id, ["stopped": true])
             lock.withLock { gone = true }
+        case "runner.stop":
+            world.record(thread, ["status": "stopped"])
+            reply(id, ["stopped": true])
         case "runner.connect": reply(id, ["folders": params["folders"]!])
         case "runner.disconnect", "runner.receive", "github.changed", "terminal.write", "terminal.resize", "terminal.close": reply(id, [:])
         default: error(id, "unsupported")

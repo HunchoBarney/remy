@@ -24,14 +24,21 @@ extension HarnessSessions {
             told = nil
             returning?.cancel()
             returning = nil
-            if let current { try? await current.leaveBrain() }
+            if let current {
+                try? await current.leaveBrain()
+                return
+            }
+            // Nothing starts a helper for these now.
+            for id in unclaimed where thread(id)?.core != nil { settle(id, .crashed) }
+            publish()
         case .frame(let text):
             // While a helper that failed is waited for, the Brain keeps this and says it again to the next one.
             guard brainLink != nil, returning == nil, let helper = await takeWork() else { return }
             do { try await helper.pass(text) } catch {
                 // Part of it may be there, which only another hello clears.
                 told = nil
-                comeBack()
+                // One that just went to sleep is no failure.
+                if await helper.idled { await takeWork() } else { comeBack() }
             }
         }
     }
@@ -55,13 +62,19 @@ extension HarnessSessions {
         let before = telling
         let task = Task {
             _ = await before?.result
-            guard let brain, let link = brainLink, helper === current else { return }
+            guard let brain, let link = brainLink, helper === current, !kept else { return }
             let terms = await brain.terms()
             let now = Told(link: link, projects: store.folders.compactMap(\.projectId), terms: terms)
             // The helper may have gone to sleep meanwhile, which is no reason to wake it.
             guard now != told, link == brainLink, helper === current else { return }
+            // He may have stopped something while it started.
+            if told == nil { guard await stopSaved(on: helper) else { throw CodeError.unavailable } }
             try await helper.joinBrain(link: link, projects: now.projects, terms: terms)
-            if link == brainLink, helper === current { told = now }
+            guard link == brainLink, helper === current else { return }
+            told = now
+            // Another way led here first, and what the Brain says from now on counts.
+            returning?.cancel()
+            returning = nil
         }
         telling = task
         try await task.value
@@ -70,7 +83,7 @@ extension HarnessSessions {
     /// Tries again later, for as long as the link is up: the Brain goes on showing this Mac's work as running.
     func comeBack() {
         guard brainLink != nil, !closed, !kept, returning == nil else { return }
-        let wait = firstWait * (1 << min(falls, 6))
+        let wait = nextWait
         falls += 1
         returning = Task { [weak self] in
             try? await Task.sleep(for: wait)
@@ -78,6 +91,11 @@ extension HarnessSessions {
             await self?.cameBack()
         }
     }
+
+    var nextWait: Duration { firstWait * (1 << min(falls, 6)) }
+
+    /// A task of the Brain's whose helper is gone goes on with the next one, so until then he can still stop it.
+    func comesBack(_ id: String) -> Bool { brainLink != nil && !closed && !kept && thread(id)?.core != nil }
 
     private func cameBack() async {
         returning = nil

@@ -138,6 +138,22 @@ test("a Stop pressed while this Mac's helper is down ends the work before it can
   assert.equal(turns(), had, "Codex went on with stopped work")
 })
 
+test("a Stop pressed on this Mac while its helper is down ends the work in Create before it can go on", async () => {
+  const id = await start("Explain the logger slowly")
+  await working("Explain the logger slowly")
+  await onThisMac()
+  await listed("Explain the logger slowly").click()
+  const stop = task().getByRole("button", { name: "Stop", exact: true })
+  await stop.waitFor()
+  const turns = () => rig.mac.code.codexFrames().filter(({ direction, frame }) => direction === "in" && frame.method === "turn/start").length
+  const had = turns()
+  await rig.mac.code.kill("helper")
+  await stop.click()
+  await ended(id, "stopped")
+  await new Promise((done) => setTimeout(done, 3_000))
+  assert.equal(turns(), had, "Codex went on with stopped work")
+})
+
 test("after quitting, a new task still reaches this Mac without its page being opened", async () => {
   await rig.restart()
   await me.reopen()

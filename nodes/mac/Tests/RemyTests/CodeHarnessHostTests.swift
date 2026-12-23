@@ -25,7 +25,8 @@ final class CodeHarnessHostTests: XCTestCase {
         *'"runner.connect"'*) printf '%s\n' "$line" >> "$2/joined"; link=${line#*\"link\":\"}; link=${link%%\"*}
           say "{\"id\":$id,\"result\":{\"folders\":[]}}"
           say "{\"event\":\"runner.send\",\"params\":{\"text\":\"{\\\"type\\\":\\\"runner.hello\\\"}\",\"link\":\"$link\"}}";;
-        *'"runner.receive"'*) printf '%s\n' "$line" >> "$2/heard"; say "{\"id\":$id,\"result\":{}}";;
+        *'"runner.receive"'*) printf '%s\n' "$line" >> "$2/heard"; say "{\"id\":$id,\"result\":{}}"
+          case "$line" in *finish*) say '{"event":"turn.finished","params":{"turnId":"u","outcome":"completed"}}';; esac;;
         *'"runner.disconnect"'*) say "{\"id\":$id,\"result\":{}}";;
         *'"shutdown"'*) say "{\"id\":$id,\"result\":{\"stopped\":true}}"; exit 0;;
         *) say "{\"id\":$id,\"error\":{\"code\":\"unsupported\",\"message\":\"no\"}}";;
@@ -286,6 +287,32 @@ final class CodeHarnessHostTests: XCTestCase {
         brain.disconnect(message: "Gone")
         features("core.v1", BrainRunner.capability, to: brain)
         try await wait("the other account's Code opens once the first one's stopped") { host.account == other }
+        let closed = await host.shutdown()
+        XCTAssertTrue(closed)
+    }
+
+    @MainActor func testAfterAQuitHeCancelledTheBrainsWorkComesAgainOnceNothingRuns() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "CodeHarnessHostTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (host, account, base) = try made(directory, harness: true)
+        let brain = BrainLink()
+        brain.frames = { _ in }
+        let work = brain.offerWork { .init(name: "Studio Mac", publish: false, merge: false) }
+        work.account = { account }
+        host.brain = work
+        features("core.v1", BrainRunner.capability, to: brain)
+        try await wait("a task runs") { host.tasks == ["Fix the cart"] }
+
+        host.close = { _ in false }
+        host.seal()
+        let stopped = await host.shutdown()
+        XCTAssertFalse(stopped)
+        host.close = { await $0.close() }
+        host.unseal()
+        XCTAssertTrue(host.kept, "its task still runs")
+        try await wait("the helper is there") { text(base, "joined").contains("Studio Mac") }
+        brain.handle(.object(["type": .string("runner.command"), "command": .string("finish")]))
+        try await wait("Code opens again") { !host.kept && text(base, "starts") == "started\nstarted\n" }
         let closed = await host.shutdown()
         XCTAssertTrue(closed)
     }
