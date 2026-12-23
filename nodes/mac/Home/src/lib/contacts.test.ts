@@ -1,7 +1,7 @@
 import { expect, it } from "vitest"
 import type { CalendarSource, CalEvent, ConnectedApp, ContactWork, MacContact } from "@/bridge/types"
 import type { MailRow } from "@/lib/mail"
-import { directory, findContacts, mailWork, meetingWork, phoneKey } from "./contacts"
+import { directory, findContacts, mailWork, meetingWork, nameGuests, phoneKey } from "./contacts"
 import { byName, firstNames, isTheirs, letterOf, mailQuery, mentions } from "./person"
 
 const card = (id: string, name: string, more: Partial<MacContact> = {}): MacContact => ({ id, name, organization: "", emails: [], phones: [], ...more })
@@ -89,6 +89,14 @@ it("takes a first name for someone only when nobody else has it and it isn't an 
   expect(about("mac:2")("Ben is out")).toBe(false)
   expect(about("mac:2")("ben ito is out")).toBe(true)
   expect(about("mac:4")("Will this work?")).toBe(false)
+})
+
+it("names a guest a calendar gives only by address, and keeps the address when it could be two people", () => {
+  const guest = (email: string, name = email) => ({ name, email })
+  const people = directory([card("a", "Ana Ruiz", { emails: ["ana@example.com", "desk@example.com"] }), card("b", "Ben Ito", { emails: ["desk@example.com"] })],
+    [mail("p", "Priya@Example.com", "Priya Shah"), mail("s1", "shared@example.com", "Dana Wu"), mail("s2", "shared@example.com", "Jordan Lee"), mail("u", "unknown@example.com", "unknown@example.com")], apps, 10)
+  const guests = [guest("ana@example.com"), guest("priya@example.com"), guest("priya@example.com", "P. from Acme"), guest("desk@example.com"), guest("shared@example.com"), guest("unknown@example.com"), guest("new@example.com")]
+  expect(nameGuests(guests, people)).toEqual([guest("ana@example.com", "Ana Ruiz"), guest("priya@example.com", "Priya Shah"), ...guests.slice(2)])
 })
 
 it("asks Gmail for plain addresses only", () => {

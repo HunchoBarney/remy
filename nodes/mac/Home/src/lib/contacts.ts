@@ -175,6 +175,22 @@ export function directory(mac: MacContact[], work: Sighting[], apps: ConnectedAp
   return [...people.values()].sort((a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0) || (a.sort < b.sort ? -1 : a.sort > b.sort ? 1 : 0))
 }
 
+/**
+ * Guests a calendar gives only by address, named as Remy knows that address. The address stays when more than one card or
+ * person has it, or when, with no card, it has gone by more than one name.
+ */
+export function nameGuests<T extends { name: string; email?: string }>(guests: T[], people: Contact[]): T[] {
+  return guests.map(guest => {
+    const key = emailKey(guest.email ?? "")
+    if (!key || emailKey(guest.name) !== key) return guest
+    const [person, other] = people.filter(each => each.keys.has(key))
+    if (!person || other || person.keys.get(key)) return guest
+    const names = person.mac ? [person.name] : values(person.work.filter(row => emailKey(row.handle) === key).map(row => row.name))
+    const [name, second] = names.filter(each => !each.includes("@"))
+    return name && !second ? { ...guest, name } : guest
+  })
+}
+
 /** Whoever matches every word, names that start with it first, each group in the order it came. */
 export function findContacts(people: Contact[], query: string) {
   const text = fold(query.trim())

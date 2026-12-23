@@ -175,6 +175,27 @@ test("a quiet mailbox he keeps read still fills Home: mail already read and week
   assert.ok(rows().every((row) => row.connection_key && !("ref" in row) && !("gmailAccount" in row)));
 });
 
+test("someone he has answered is still named to People, and someone he muted isn't added", async (t) => {
+  const answeredBy = (id: string, to: string): FakeMail => ({ ...mail("re-" + id, "me@example.test", "Re: " + id, "Yes.", 0, ["SENT"]), thread: id, to });
+  const box = [{ ...ask(), labels: ["INBOX"] }];
+  const { say, settle, feeds, inside, mail: rows } = await digest(t, [{ app: "gmail", id: "ca_mail", mail: box, tools: { GMAIL_REPLY_TO_THREAD: (args: any) => {
+    box.push(answeredBy(args.thread_id, args.recipient_email));
+    return { id: "sent", threadId: args.thread_id, labelIds: ["SENT"] };
+  } } }]);
+  inside.mayApprove = () => true;
+  await say({ type: "feed.send", id: "reply", replies: [{ item: rows()[0].id, text: "Friday works." }] });
+  await settle();
+  await say({ type: "feed.get", id: "people", mail: true, contacts: true });
+  await settle();
+  const feed = feeds().at(-1);
+  assert.deepEqual(feed.items, []);
+  assert.deepEqual(feed.contacts.map((row: any) => [row.name, row.handle]), [["Priya Shah", "priya@studio.test"]]);
+  inside.feed.mute({ app: "gmail", from: { id: "priya@studio.test", name: "Priya Shah" } });
+  await say({ type: "feed.get", id: "muted", mail: true, contacts: true });
+  await settle();
+  assert.deepEqual(feeds().at(-1).contacts, []);
+});
+
 test("a mailbox of newsletters is shown as what it is, with nothing claimed to need him", async (t) => {
   const { feeds, mail: rows } = await digest(t, [{ app: "gmail", id: "ca_mail", mail: Array.from({ length: 30 }, (_, n) => newsletter(n, n * HOUR)) }]);
   assert.equal(rows().length, 30);

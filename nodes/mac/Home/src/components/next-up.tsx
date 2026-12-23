@@ -13,6 +13,7 @@ import { href, NEXT_LOOKAHEAD, todaySchedule } from "@/lib/calendar-adapt"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { AppLogo } from "./app-logo"
+import { useNamedGuests } from "./contact-search"
 import { Attendees } from "./evidence"
 import { logoOf, People } from "./person"
 import { PressRow, RowActions } from "./press-row"
@@ -99,7 +100,7 @@ export function NextEvent({ next }: { next: ReturnType<typeof useNextEvent> }) {
   const travel = useLeave(e, now)
   const leave = ready ? travel : undefined
   const you = e?.attendees?.find((p) => p.you)
-  const others = e?.attendees?.filter((p) => !p.you) ?? []
+  const others = useNamedGuests(e?.attendees?.filter((p) => !p.you) ?? [])
   const soon = ready && e && (e.start - now <= SOON || (leave !== undefined && leave.at - now <= SOON))
   const place = e && drivable(e.place) ? e.place!.trim() : undefined
   const leaveLine = e && leave ? `Leave by ${leaveTime(leave.at, now)} for ${e.title}${leave.minutes ? ` (${leave.minutes} min)` : ""}` : undefined

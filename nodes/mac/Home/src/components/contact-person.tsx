@@ -19,7 +19,7 @@ import { openMail } from "@/lib/mail"
 import { inMail, isTheirs, mailLines, mailQuery, meetingsWith, mentions, notesAbout, owedBetween, type Owed, type People } from "@/lib/person"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
-import type { useDirectory } from "@/components/contact-search"
+import { useNamedGuests, type useDirectory } from "@/components/contact-search"
 
 /** How long he stays on someone before the sources that have to be asked are asked, so arrowing past people asks nothing. */
 const SETTLE_MS = 120
@@ -78,7 +78,7 @@ function comingDay(at: number, now: number) {
 const answers: Partial<Record<string, string>> = { no: "Declined", maybe: "Maybe", pending: "No answer" }
 
 function Meeting({ event, person, now }: { event: CalEvent; person: Contact; now: number }) {
-  const others = (event.attendees ?? []).filter(p => !p.you && !isTheirs(person, p.email, p.name))
+  const others = useNamedGuests((event.attendees ?? []).filter(p => !p.you && !isTheirs(person, p.email, p.name)))
   const answer = answers[(event.attendees ?? []).find(p => isTheirs(person, p.email, p.name))?.status ?? ""]
   const ahead = event.end > now
   const time = event.all_day ? "" : ahead ? `${clock(event.start)} – ${clock(event.end)}` : clock(event.start)

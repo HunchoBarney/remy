@@ -3,7 +3,7 @@ import { UserRound } from "lucide-react"
 import { CommandItem, CommandShortcut } from "@/components/ui/command"
 import { PaletteGroup } from "@/components/palette-group"
 import { mailFinder } from "@/lib/contact-mail"
-import { findContacts } from "@/lib/contacts"
+import { findContacts, nameGuests } from "@/lib/contacts"
 import { useClient, useRemyState } from "@/state"
 
 export function useDirectory() {
@@ -12,6 +12,10 @@ export function useDirectory() {
   const data = useSyncExternalStore(contacts.subscribe, contacts.snapshot, contacts.snapshot)
   const { all, events } = contacts.people(apps)
   return { ...data, people: all, events, contacts }
+}
+
+export function useNamedGuests<T extends { name: string; email?: string }>(guests: T[]) {
+  return nameGuests(guests, useDirectory().people)
 }
 
 const sources = () => import("@/bridge/contact-sources")

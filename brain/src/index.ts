@@ -2,7 +2,7 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type { Bot } from "./bot-contract.ts";
 import { botAnswer, botInput, Bots, type BotUsage } from "./bots.ts";
 import { BotFollowups, type Followup } from "./bot-followups.ts";
-import type { ContactWork } from "./contacts.ts";
+import { type ContactWork, contactWork } from "./contacts.ts";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, type Tool, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn, windowHint } from "./agent.ts";
@@ -7291,6 +7291,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         if (this.feed.hidden(row.id)) row.dealt = true;
         if (row.dealt || muted.has(`${row.app}:${row.from?.id}`)) row.matters = false;
         else if (shown.has(row.id) && !row.answered && row.reply_expected !== false) row.matters = true;
+      }
+      // A thread he answered or cleared leaves what Home gets people from, and its sent copy may carry only an address.
+      if (contacts) for (const one of contactWork(mail.rows.filter((row) => (row.answered || row.dealt) && row.can_reply && !muted.has(`${row.app}:${row.from?.id}`)), [])) {
+        if (!contacts.some(({ id }) => id === one.id)) contacts.push(one);
       }
       this.mailTaught.apply(mail.rows.filter((row) => !this.feed.hidden(row.id)));
       for (const row of mail.rows) {
