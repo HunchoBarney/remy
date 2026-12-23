@@ -169,7 +169,7 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
       data-collapsed={collapsed || undefined}
       className="relative flex shrink-0 flex-col overflow-hidden"
     >
-      <div className="h-[52px] shrink-0" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })} />
+      <div className="h-[52px] shrink-0" onMouseDown={(e) => native && e.button === 0 && e.target === e.currentTarget && client.send({ type: "window.drag" })} />
       <div className="flex items-center gap-2 pt-1 pb-4 pl-[15px] [@media(max-height:600px)]:hidden">
         <RemyMark size={26} className="shrink-0" />
         <motion.span {...label} className="font-heading text-[15px] font-semibold whitespace-nowrap tracking-[-0.01em]">Remy</motion.span>
@@ -394,7 +394,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
         <TooltipContent side="bottom">{sidebar.collapsed ? "Show sidebar" : "Hide sidebar"} <Kbd className="ml-1">⌃⌘S</Kbd></TooltipContent>
       </Tooltip>
       <main inert={overlay} className="relative isolate flex min-w-0 flex-1 flex-col">
-        <motion.div initial={false} animate={{ paddingLeft: sidebar.collapsed ? 64 : 20 }} transition={m.width} className="flex h-[52px] shrink-0 items-center justify-between pr-5" onMouseDown={(e) => native && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
+        <motion.div initial={false} animate={{ paddingLeft: sidebar.collapsed ? 64 : 20 }} transition={m.width} className="flex h-[52px] shrink-0 select-none items-center justify-between pr-5" onMouseDown={(e) => native && e.button === 0 && e.target === e.currentTarget && client.send({ type: "window.drag" })}>
           <h1 ref={heading} onBlur={(e) => e.currentTarget.removeAttribute("tabindex")} className="text-body font-semibold outline-none">{view === "home" ? "" : titles[view]}</h1>
           <Button variant="ghost" size="sm" onClick={() => setPalette(true)} className="gap-2 rounded-full pr-1.5 pl-2.5 text-muted-foreground">
             <Search className="size-3.5" /> Search <Kbd>⌘K</Kbd>
