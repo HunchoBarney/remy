@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client"
 import { MotionConfig, MotionGlobalConfig } from "motion/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
-import type { CalEvent, FeedItem, Inbound, Outbound } from "@/bridge/types"
+import type { CalEvent, FeedItem, FoundEvent, Inbound, Outbound } from "@/bridge/types"
 import { eventInvite } from "@/lib/invite"
 import { RemyProvider, useRemyState } from "@/state"
 import { InviteAnswer } from "./invite-answer"
@@ -49,6 +49,7 @@ function home(events: CalEvent[], { feed = [], features = ["event.rsvp", "event.
   const button = (name: string) => [...el.querySelectorAll("button")].find(one => one.textContent === name)
   return {
     el, client, button, sent: () => sent.filter(message => message.type === "event.rsvp"),
+    all: sent,
     press: (name: string) => act(async () => button(name)!.click()),
     chosen: () => el.querySelector("[aria-checked=true]")?.textContent,
     statuses: () => client.state.calendar!.events.map(({ answer }) => answer?.status),
@@ -122,4 +123,55 @@ it("offers yes, maybe and no on Home only where Remy can send them", () => {
   dispose()
   const old = home([], { feed: [invite], features: ["event.rsvp"], view })
   expect(["Yes", "Maybe", "No", "Accept"].map(name => Boolean(old.button(name)))).toEqual([false, false, false, true])
+})
+
+it("doesn't choose the dates with the Enter that gave the answer, and gives the focus back", async () => {
+  const { button, press } = home([on("googlecalendar:a1:p:w1", { status: "pending", series: "weekly" })])
+  await press("Maybe")
+  const enter = (repeat: boolean) => { const key = new KeyboardEvent("keydown", { key: "Enter", repeat, bubbles: true, cancelable: true }); button("This event")!.dispatchEvent(key); return key.defaultPrevented }
+  expect([enter(true), enter(false)]).toEqual([true, false])
+  await press("Cancel")
+  expect(document.activeElement).toBe(button("Maybe"))
+})
+
+it("counts his press as answered when the answer comes to a new connection", async () => {
+  const { client, button, press, chosen, sent, receive } = home([on(board, { status: "pending" })])
+  await press("Yes")
+  await receive({ type: "event.answered", event: board, answer: "yes", scope: "one" })
+  expect(chosen()).toBe("Yes")
+  expect(client.state.writing).toMatchObject({ ["rsvp-" + board]: false })
+  now += 1000
+  await press("No")
+  expect(sent()).toHaveLength(2)
+  expect(button("No")).toBeDefined()
+})
+
+it("always says when an answer to every date wasn't confirmed", async () => {
+  const { el, press, sent, receive } = home([on("googlecalendar:a1:p:w1", { status: "no", series: "weekly" })])
+  await press("No")
+  await press("All events")
+  await receive({ type: "event.answered", id: sent()[0].id, event: "googlecalendar:a1:p:w1", answer: "no", scope: "all", series: "weekly", unconfirmed: true })
+  expect(el.textContent).toContain("Google hasn’t confirmed your no.")
+})
+
+it("reads search again when an answer lands during it, covers every date, or is refused", async () => {
+  const week = { status: "no", series: "weekly" } as const
+  const { client, all, press, sent, receive } = home([on("googlecalendar:a1:p:w1", week)], { features: ["event.rsvp", "event.answer", "calendar.find"] })
+  const found = (id: string, answer: CalEvent["answer"], title = "Board prep") => ({ ...on(id, answer), title, calendar_name: "Work", color: "#888" }) as FoundEvent
+  const finds = () => all.filter(message => message.type === "calendar.find")
+  act(() => client.searchEvents("board"))
+  await receive({ type: "event.answered", event: "googlecalendar:a1:p:w1", answer: "yes", scope: "one" })
+  expect(finds()).toMatchObject([{ query: "board" }, { query: "board" }])
+  await receive({ type: "calendar.found", id: finds()[0].id!, events: [found("googlecalendar:a1:p:w1", week)] } as Inbound)
+  expect(client.state.eventSearch?.rows).toBeNull()
+  await receive({ type: "calendar.found", id: finds()[1].id!, events: [found("googlecalendar:a1:p:w2", week)] } as Inbound)
+  act(() => client.keepEvent(client.state.eventSearch!.rows![0]))
+  await receive({ type: "event.answered", event: "googlecalendar:a1:p:w1", answer: "yes", scope: "all", series: "weekly" })
+  await receive({ type: "calendar.found", id: finds()[2].id!, events: [found("googlecalendar:a1:p:w2", week)] } as Inbound)
+  expect([client.state.foundEvents[0], client.state.eventSearch!.rows![0]].map(({ answer }) => answer?.status)).toEqual(["no", "no"])
+  await press("Maybe")
+  await press("This event")
+  act(() => client.keepEvent(found("googlecalendar:a1:p:w1", week)))
+  await receive({ type: "error", id: sent()[0].id, error: "That invite has changed. Check it, then answer again." })
+  expect(finds()).toHaveLength(4)
 })

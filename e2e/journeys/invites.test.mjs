@@ -103,6 +103,21 @@ test("a repeating event asks which dates, and sends only what he chose", async (
   await close()
 })
 
+test("a held Enter doesn't choose the dates for him, and Escape only takes the question away", async () => {
+  const sent = patches().length
+  const card = await search("Design critique")
+  await going(card).getByRole("radio", { name: "No", exact: true }).focus()
+  for (let n = 0; n < 4; n++) { await me.page.keyboard.down("Enter"); await settle(60) }
+  await me.page.keyboard.up("Enter")
+  await card.getByRole("button", { name: "This event" }).waitFor()
+  await settle(700)
+  assert.equal(patches().length, sent)
+  await me.page.keyboard.press("Escape")
+  await going(card).waitFor()
+  assert.equal(await me.page.evaluate(() => document.activeElement.textContent), "No")
+  await close()
+})
+
 test("an answer Google refuses leaves the old one and says so, and one it never confirms is never called sent", async () => {
   const card = await search("Budget check")
   const { faults } = rig.services
@@ -119,6 +134,24 @@ test("an answer Google refuses leaves the old one and says so, and one it never 
   assert.equal(await going(card).getByRole("radio", { checked: true }).count(), 0)
   assert.ok(patches().length <= sent + 1)
   await me.shot("invites-unconfirmed")
+  await close()
+})
+
+test("an answer Google takes while the link is down is his answer, not a failure", async () => {
+  const card = await search("Kickoff with Northwind")
+  const sent = patches().length
+  rig.services.faults.push({ match: "#GOOGLECALENDAR_PATCH_EVENT", delay: 6_000, times: 1 })
+  await going(card).getByRole("radio", { name: "Yes" }).click()
+  await settle(1_500)
+  rig.mac.setOnline(false)
+  await settle(500)
+  rig.mac.setOnline(true)
+  await says(card, "Yes")
+  await settle(700)
+  await going(card).getByRole("radio", { name: "Maybe" }).click()
+  await says(card, "Maybe")
+  assert.equal(await card.getByRole("alert").count(), 0)
+  assert.deepEqual(patches().slice(sent).map(({ rsvp_response }) => rsvp_response), ["accepted", "tentative"])
   await close()
 })
 
