@@ -51,7 +51,7 @@ const number = (url = "") => Number(/\/(?:pull|merge_requests)\/(\d+)/.exec(url)
 /** `all`: a later run that reports the same one again doesn't make it younger. */
 function pull(result: Result, all = [result]): Pull {
   const { state = "open", checks } = result.pull_request ?? {}
-  return { number: number(result.url), title: result.title, body: result.summary, state, url: result.url, at: Math.min(...all.filter((r) => r.url === result.url).map((r) => r.created_at)), checks: checks ? [{ name: "Checks", state: ({ pending: "running", passing: "pass", failing: "fail" } as const)[checks] }] : [] }
+  return { number: number(result.url), title: result.title, body: result.summary, state, url: result.url, at: Math.min(...all.filter((r) => r.kind === result.kind && r.url === result.url).map((r) => r.created_at)), checks: checks ? [{ name: "Checks", state: ({ pending: "running", passing: "pass", failing: "fail" } as const)[checks] }] : [] }
 }
 const newest = <T extends { updated_at: number }>(rows: T[]) => rows.reduce<T | undefined>((best, row) => (best && best.updated_at >= row.updated_at ? best : row), undefined)
 
