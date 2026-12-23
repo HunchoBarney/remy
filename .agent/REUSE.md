@@ -36,6 +36,10 @@ The synthetic gallery is Home's preview at `/?gallery=notes`. Use `&emptyNotes`,
 
 [Component notices](../nodes/mac/Home/public/notices/home-components.txt) ship with the Home web resources.
 
+# Remy Home · Calendar
+
+[CalendarCN](https://github.com/vmnog/calendarcn/tree/03a5dd3eca7d8bd8fb7262b44c03fcbd4b98f9a8) (MIT, © 2026 Victor Nogueira) is the Calendar screen: its views, event details, drag and keyboard handling, in `src/components`, `src/hooks` and `src/lib`. The registry it came from has no versions. The 80 files taken unchanged all match `03a5dd3eca7d8bd8fb7262b44c03fcbd4b98f9a8` (2026-11-24, one commit after v0.1.0), and some have been modified since. Its notice is in the component notices above.
+
 # Remy Home · Phone
 
 No new packages, icons or vendored code. Settings → Phone uses the existing `Group`, `Row`, `Confirm`, `Switch` and dialog; the call and request cards follow `ConfirmCard` and sit in Needs you; a call's details open in `DetailCard`. Cards and details load after Home, and show only once the server offers `phone.v1`. The synthetic gallery is Home's preview at `/?phone=<scene>`, with the scenes in `nodes/mac/Home/src/bridge/mock-phone.ts`.
