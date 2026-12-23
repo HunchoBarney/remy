@@ -9,7 +9,7 @@ import { contactWork, type ContactWork } from "./contacts.ts";
 import { gist, recentItem, scannedTriage } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 import { MailFactsStore, WholeMail } from "./mail-facts.ts";
-import { sentProof } from "./mail-read.ts";
+import { type Raw, sentProof } from "./mail-read.ts";
 import { SavedReplies, type SavedReply } from "./saved-replies.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
@@ -94,7 +94,7 @@ export interface Related { kind: "thread" | "event" | "task" | "pr"; app: string
 export type Detail = Pick<FeedItem, "thread" | "files" | "history" | "seen">;
 
 /** An email as a card's conversation shows it. */
-export const mailMessage = (raw: Record<string, any>, url?: string): Message => {
+export const mailMessage = (raw: Raw, url?: string): Message => {
   const from = person(raw.sender) ?? { name: "Unknown" };
   return { from: { name: from.name, ...(from.handle ? { email: from.handle } : {}), ...(labelled(raw, "SENT") ? { you: true } : {}) },
     at: time(raw.messageTimestamp, 0), text: own(raw.messageText ?? raw.preview?.body), app: "gmail", url };

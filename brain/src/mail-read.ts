@@ -5,7 +5,7 @@ import { gmailMailKind } from "./mail-kind.ts";
 
 /** One mailbox's Gmail tools: the brain's scoped Composio call, or a stand-in in tests. */
 export type MailRun = (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
-type Raw = Record<string, any>;
+export type Raw = Record<string, any>;
 
 /** The Mac's socket refuses a message over 1 MiB, so an answer stays well under it. */
 export const FRAME_BYTES = 700_000;

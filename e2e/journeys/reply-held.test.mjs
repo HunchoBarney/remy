@@ -12,7 +12,7 @@ const threadOf = (rig, sender, subject) => rig.services.world.gmail.all.find((on
 
 test("in Mail and on Home", async (t) => {
   const rig = await startRig({ connected: ["gmail", "googlecalendar"], next: true, keysVars })
-  const me = await person(rig, { width: 1440, height: 900 })
+  const me = await person(rig, { width: 1263, height: 686, dark: true })
   t.after(async () => { await me.close(); await rig.stop() })
   me.page.setDefaultTimeout(15_000)
   const { outbox } = rig.services
@@ -71,7 +71,7 @@ test("in Mail and on Home", async (t) => {
 
 for (const via of ["tapping yes", "typing yes"]) test("in Chat, " + via, async (t) => {
   const rig = await startRig({ connected: ["gmail"], keysVars })
-  const me = await person(rig)
+  const me = await person(rig, { width: 1263, height: 686, dark: true })
   t.after(async () => { await me.close(); await rig.stop() })
   const { outbox } = rig.services
   const NEW = "Wait, please keep PELICAN between us."
