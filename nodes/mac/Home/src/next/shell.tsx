@@ -218,7 +218,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         <Button variant="ghost" size="icon-sm" aria-label="Back" title="Back (⌘[)" onClick={() => route.step(-1)} className="text-muted-foreground"><ChevronLeft /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Forward" title="Forward (⌘])" onClick={() => route.step(1)} className="-ml-2 text-muted-foreground"><ChevronRight /></Button>
         <motion.span initial={false} animate={{ width: sideOpen && !narrow ? Math.max(0, SIDE - 118) : 4 }} transition={spring} className="shrink-0" />
-        <div className="min-w-0 flex-1"><Title route={route} /></div>
+        <div className="pointer-events-none min-w-0 flex-1"><Title route={route} /></div>
         <Bar route={route} search={() => setPalette(true)} stop={stop} dock={panel} setDock={(on) => { if (!on || !toBox()) setDock(on) }} />
       </header>
       <OfflineNotice />
