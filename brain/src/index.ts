@@ -7,10 +7,11 @@ import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, type Tool, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn, windowHint } from "./agent.ts";
 import { type AccountRoute, type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, UnconfirmedWrite, unknownOutcome } from "./apps.ts";
-import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, InviteMoved, invitePress, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
+import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, InviteMoved, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
+import { answerInvite, invitePress } from "./invites.ts";
 import { type Judged, judgeMail, MailJudge } from "./mail-judge.ts";
 import { triage } from "./triage.ts";
 import { type OpenMail, type RecentMail, RecentMails } from "./recent-mail.ts";
@@ -6506,12 +6507,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const client = await this.apps(home);
     const accounts = await client?.activeAccounts(AbortSignal.timeout(ACCEPT_MS.read)).catch(() => undefined);
     if (!client || !accounts) throw new Refusal("Couldn't check Google Calendar, so nothing was sent. Try again.");
-    const keys = await Promise.all(accounts.map(({ app, id }) => app === "googlecalendar" ? sha256(id) : undefined));
+    const keys = await Promise.all(accounts.map(async ({ app, id }) => app === "googlecalendar" ? sha256(id) : undefined));
     const account = accounts[keys.indexOf(press.key)];
     if (!account) throw new Refusal("That Google Calendar account isn't connected, so nothing was sent.");
     const google: GoogleCalendarRoute = { account, key: press.key, writable: true, run: (tool, args, deadline) => client.execute(tool, args, deadline, account) };
     const reread = () => this.feed.moved("googlecalendar", press.key).catch(() => {});
-    const sent = await this.calendar.answer(google, press, timeZone, () => ws.readyState >= 2 || live?.() === false).catch((error) => {
+    const sent = await answerInvite(this.calendar, google, press, timeZone, () => ws.readyState >= 2 || live?.() === false).catch((error) => {
       if (error instanceof InviteMoved) this.ctx.waitUntil(reread().then(() => this.feedChanged(home)));
       throw error;
     });
@@ -6523,7 +6524,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     this.pushToSocket(ws, JSON.stringify({ ...answered, id: message.id }));
     for (const other of this.coreSockets()) if (other !== ws && attached(other).home === home) this.pushToSocket(other, JSON.stringify(answered));
     if (unconfirmed) this.ctx.waitUntil(reread());
-    this.inviteAnswered(home, [...new Set([write.event, ...(scope === "all" ? this.feed.inSeries(press.key, series!) : [])])], unconfirmed ? UNCONFIRMED_HIDE_MS : undefined);
+    void this.inviteAnswered(home, [...new Set([write.event, ...(scope === "all" ? this.feed.inSeries(press.key, series!) : [])])], unconfirmed ? UNCONFIRMED_HIDE_MS : undefined);
     if (!(ws.readyState >= 2)) await this.changed(ws, home, timeZone, sent?.item, ["calendar"]);
   }
 

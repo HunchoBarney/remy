@@ -1,6 +1,6 @@
 import { type AccountRoute, type ActivityItem, type AppAction, connectionKey, unknownOutcome } from "./apps.ts";
 import type { ScanRead } from "./bulk.ts";
-import { endOfDay, type Execute, FEED_CACHE_MS, feedFailure, type Kept, googleCalendarPage, googleEventId, line, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
+import { endOfDay, type Execute, FEED_CACHE_MS, type Kept, googleCalendarPage, googleEventId, type ReadCheck, ReadFailure, type Related, time } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 
 /**
@@ -19,12 +19,6 @@ export interface CalEvent {
 }
 
 export interface InviteAnswer { status: "yes" | "no" | "maybe" | "pending"; series?: string }
-
-/** An answer he pressed on an invite, with what its row showed: `key` is its Google account's, `at` when he pressed. */
-export interface InvitePress {
-  key: string; event: string; answer: "yes" | "no" | "maybe"; scope: "one" | "all"; at: number;
-  shown: { title: string; start: number; end: number; all_day?: boolean; series?: string };
-}
 
 export interface Pin { lat: number; lon: number }
 
@@ -165,31 +159,27 @@ export type GoogleCalendarRoute = { account: AccountRoute; key: string; run: Sca
 const googleScope = (google: GoogleCalendarRoute) => `${google.writable ? "googlecalendar:" : GOOGLE_VIEW}${google.key}:`;
 const calendarKey = (app: string, google?: GoogleCalendarRoute) => google && app === "googlecalendar" ? `cal:${app}:${google.writable ? "" : "view:"}${google.key}` : `cal:${app}`;
 const eventKey = (app: string, google?: GoogleCalendarRoute) => `${calendarKey(app, google)}:events:`;
-const DAY = 24 * 60 * 60 * 1000;
+export const DAY = 24 * 60 * 60 * 1000;
 /** The window can ask for at most this much calendar at once. */
 export const MAX_RANGE = 93 * DAY;
 /** At most this many of an app's calendars are read. */
 const MAX_CALENDARS = 10;
 const CALENDAR_PAGE_SIZE = 50;
-const EVENT_PAGE_SIZE = 250;
+export const EVENT_PAGE_SIZE = 250;
 /** A search reads this many matching events a page and at most this many pages of one list, this many calendars at once, and answers at most this many. */
 const SEARCH_PAGE_SIZE = 2500;
 const SEARCH_CALENDAR_PAGE_SIZE = 250;
-const SEARCH_PAGES = 4;
+export const SEARCH_PAGES = 4;
 const SEARCH_CALENDARS_AT_ONCE = 4;
 const SEARCH_RESULTS = 30;
 const MAX_ATTENDEES = 50;
 /** How long accepting an invite may take before its answer goes, then for each call. Together they fit in the time Home waits (ACCEPT_WAIT_MS). */
 export const ACCEPT_MS = { before: 15_000, read: 10_000, write: 20_000, reread: 10_000 };
-/** All the calls of one answer, both writes to a series included, end this long after his press. */
-const ANSWER_MS = 55_000;
 /** Today's next meetings with guests that get a prep thread: one Gmail search each, kept for the day. */
 const PREP_EVENTS = 3;
 /** A failed prep search is tried again after this long, not on every read. */
 const PREP_RETRY_MS = 60 * 60 * 1000;
 const GOOGLE_STATUS: Record<string, Attendee["status"]> = { accepted: "yes", declined: "no", tentative: "maybe", needsAction: "pending" };
-const GOOGLE_ANSWER = { yes: "accepted", no: "declined", maybe: "tentative" };
-const SAID = { yes: "Accepted", no: "Declined", maybe: "Said maybe to" };
 const OUTLOOK_STATUS: Record<string, Attendee["status"]> = { accepted: "yes", organizer: "yes", declined: "no", tentativelyAccepted: "maybe", notResponded: "pending", none: "pending" };
 
 export const list = (value: unknown): Record<string, any>[] => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
@@ -464,7 +454,7 @@ function pinOf(point: any): Pin | undefined {
 }
 
 /** One Google Calendar event as the window shows it, without its calendar. */
-function googleEvent(event: Record<string, any>, timeZone: string): Omit<CalEvent, "calendar"> {
+export function googleEvent(event: Record<string, any>, timeZone: string): Omit<CalEvent, "calendar"> {
   return {
     id: `googlecalendar:${event.id}`, title: text(event.summary, 200) ?? "(no title)",
     start: instant(event.start?.dateTime ?? event.start?.date, timeZone), end: instant(event.end?.dateTime ?? event.end?.date, timeZone),
@@ -481,60 +471,16 @@ function googleEvent(event: Record<string, any>, timeZone: string): Omit<CalEven
   };
 }
 
-const himself = (event: Record<string, any> | undefined) => list(event?.attendees).find((attendee) => attendee.self === true);
+/** What answering an invite reads of an event as Google sends it. */
+export type GoogleRow = { id?: unknown; status?: unknown; eventType?: unknown; recurringEventId?: unknown; summary?: unknown; htmlLink?: unknown; organizer?: { self?: unknown }; start?: { date?: unknown }; end?: { date?: unknown }; attendees?: unknown };
+
+export const himself = (event: { attendees?: unknown } | undefined) => list(event?.attendees).find((attendee) => attendee.self === true);
 
 /** His answer to a Google event someone else invited him to. It holds only on his main calendar: on any other, `self` is that calendar's holder. */
-function inviteAnswer(event: Record<string, any>): InviteAnswer | undefined {
+function inviteAnswer(event: GoogleRow): InviteAnswer | undefined {
   const him = himself(event), status = GOOGLE_STATUS[him?.responseStatus];
   if (!status || him!.organizer || event.organizer?.self || event.status === "cancelled" || (event.eventType ?? "default") !== "default") return undefined;
   return { status, ...(event.recurringEventId ? { series: String(event.recurringEventId) } : {}) };
-}
-
-/** The answer a window pressed, checked; a refusal says what's wrong with it. */
-export function invitePress(message: { event?: unknown; answer?: unknown; scope?: unknown; shown?: unknown }, at: number): InvitePress {
-  const { answer, scope } = message;
-  const [, key, event] = /^googlecalendar(?:-view)?:([0-9a-f]{64}):p:(.+)$/.exec(String(message.event ?? "")) ?? [];
-  if (!event) throw new Refusal("Remy can't answer that invite.");
-  if (answer !== "yes" && answer !== "no" && answer !== "maybe") throw new Refusal("Answer yes, no or maybe.");
-  if (scope !== "one" && scope !== "all") throw new Refusal("Say whether that's for this event or for every one.");
-  const { title, start, end, all_day, series } = (message.shown ?? {}) as Record<string, unknown>;
-  if (typeof title !== "string" || typeof start !== "number" || typeof end !== "number" || !(Math.abs(start) < 8e15 && Math.abs(end) < 8e15 && end >= start)
-    || (series !== undefined && (typeof series !== "string" || !series))) throw new Refusal("Refresh the calendar first.");
-  if (scope === "all" && !series) throw new Refusal("That event doesn't repeat.");
-  return { key, event, answer, scope, at, shown: { title, start, end, ...(all_day === true ? { all_day } : {}), ...(series ? { series: series as string } : {}) } };
-}
-
-/** The event `press` names on the account's main calendar as Google has it this moment; undefined when nothing is there at the time shown. A list cut short is a failed read. */
-async function pressedEvent(run: Execute, { event, shown }: InvitePress): Promise<Record<string, any> | undefined> {
-  // A whole day starts at another hour in the calendar's own time zone, and a feed row keeps it at midnight UTC.
-  const around = shown.all_day ? DAY : 60 * 1000;
-  let pageToken: string | undefined;
-  for (let read = 0; read < SEARCH_PAGES; read++) {
-    const page = googleCalendarPage(await run("GOOGLECALENDAR_EVENTS_LIST", {
-      calendarId: "primary", timeMin: new Date(shown.start - around).toISOString(), timeMax: new Date(shown.end + around).toISOString(),
-      singleEvents: true, maxResults: EVENT_PAGE_SIZE, ...(pageToken ? { pageToken } : {}),
-    }));
-    const found = page.rows.find((row) => row.id === event);
-    if (found) return found;
-    if (page.malformed) break;
-    if (!page.cursor) return undefined;
-    pageToken = page.cursor;
-  }
-  throw new Error("Google Calendar's list was cut short.");
-}
-
-/** Why the invite he pressed can't be answered as its row showed it, or nothing when it can. */
-function notAsShown(row: Record<string, any> | undefined, shown: InvitePress["shown"], timeZone: string): string | undefined {
-  if (!row) return "That invite has moved or gone. Check it, then answer again.";
-  if (row.status === "cancelled") return "That event was cancelled.";
-  if (row.organizer?.self || himself(row)?.organizer) return "That's your own event.";
-  const event = googleEvent(row, timeZone);
-  if (!event.answer) return "That event isn't an invite.";
-  // A feed row has the title on one line and a whole day at midnight UTC, where the calendar has it in his time zone.
-  const titles = [event.title, line(row.summary, 200)];
-  const spans = [[event.start, event.end], ...(event.all_day ? [[time(row.start.date, NaN), time(row.end?.date, NaN)]] : [])];
-  if (!titles.includes(shown.title) || !spans.some(([start, end]) => start === shown.start && end === shown.end)
-    || Boolean(event.all_day) !== Boolean(shown.all_day) || event.answer.series !== shown.series) return "That invite has changed. Check it, then answer again.";
 }
 
 /** Google's calendar list rows as the window names them. */
@@ -991,59 +937,9 @@ export class Calendar {
     }
   }
 
-  /**
-   * Answers the invite he pressed on the main calendar of its own Google account, which tells its organizer. Google is read first:
-   * nothing is sent unless the event is still as its row showed it, and nothing needs to be when Google already has this answer.
-   * The receipt is `verified` only when Google shows the answer on it: otherwise it was sent, not confirmed. `said` is the line for the record.
-   */
-  async answer(google: GoogleCalendarRoute, press: InvitePress, timeZone: string, stopped: () => boolean): Promise<{ item: ActivityItem; said: string } | undefined> {
-    const { event, answer, scope, shown, at } = press;
-    const scoped = (id: string) => googleEventId(`googlecalendar:${google.key}:`, id);
-    const within = (ms: number) => AbortSignal.timeout(Math.max(0, Math.min(ms, at + ANSWER_MS - this.now())));
-    const read = (ms: number) => {
-      const signal = within(ms);
-      return pressedEvent((tool, args) => google.run(tool, args, signal), press);
-    };
-    const wanted = GOOGLE_ANSWER[answer];
-    const his = (row: Record<string, any> | undefined) => himself(row)?.responseStatus;
-    /** The event with his answer to `id` on it, once Google shows it; undefined when nobody can tell. `proves`: whether finding it on the pressed event would show this answer landed. */
-    const send = async (id: string, proves: boolean): Promise<Record<string, any> | undefined> => {
-      const data = await google.run("GOOGLECALENDAR_PATCH_EVENT", { calendar_id: "primary", event_id: id, rsvp_response: wanted }, within(ACCEPT_MS.write)).catch((error) => {
-        if (!unknownOutcome(error)) throw error;
-      }) as any;
-      const written = data?.response_data ?? data;
-      if (his(written) === wanted) return written;
-      if (his(written) !== undefined) throw new Refusal("Google Calendar didn't record your answer. Try again.");
-      const row = proves ? await read(ACCEPT_MS.reread).catch(() => undefined) : undefined;
-      return his(row) === wanted ? row : undefined;
-    };
-    return this.answerOnce(scoped(event), async () => {
-      const before = await read(ACCEPT_MS.read).catch((error) => {
-        console.error(JSON.stringify({ event: "invite_read_failed", ...feedFailure(error) }));
-        throw new Refusal("Couldn't check that invite in Google Calendar, so nothing was sent. Try again.");
-      });
-      try {
-        const problem = notAsShown(before, shown, timeZone);
-        if (problem) throw new InviteMoved(problem);
-        const already = his(before) === wanted;
-        if (scope === "one" && already) return undefined;
-        if (stopped()) throw new Refusal("Stopped before answering the invite.");
-        if (this.now() - at > ACCEPT_MS.before) throw new Refusal("That took too long, so nothing was sent. Try again.");
-        let row = await send(scope === "all" ? shown.series! : event, scope === "one" || !already);
-        if (row && scope === "all" && row.id !== event) {
-          // An answer he gave this one by itself stays when the series gets another, so it's sent again for this one.
-          const now = await read(ACCEPT_MS.reread).catch(() => undefined);
-          row = his(now) === wanted ? now : his(now) && await send(event, true).catch(() => undefined);
-        }
-        console.log(JSON.stringify({ event: "calendar_write", app: "googlecalendar", op: "rsvp" }));
-        const { title, start, all_day } = googleEvent(before!, timeZone);
-        const what = scope === "all" ? `every "${title}"` : `"${title}" on ${when(start, timeZone, all_day, this.now())}`;
-        const said = `${SAID[answer]} ${what}`;
-        return { said, item: activity({ app: "googlecalendar", text: row ? said : `Sent your ${answer} to ${what}, not confirmed`, undoable: false, ...(row ? { ...proof(row.htmlLink), verified: true } : { verified: false }) }) };
-      } finally {
-        for (const writable of [true, false]) this.cache.drop(eventKey("googlecalendar", { ...google, writable }));
-      }
-    }, shown.series && scoped(shown.series));
+  /** Forgets the events kept for a Google account, after a change to them. */
+  forget(google: GoogleCalendarRoute): void {
+    for (const writable of [true, false]) this.cache.drop(eventKey("googlecalendar", { ...google, writable }));
   }
 
   /**
