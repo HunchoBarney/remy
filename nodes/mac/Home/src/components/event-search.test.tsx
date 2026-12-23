@@ -353,6 +353,13 @@ it("takes a grid event's guests away when its account has to sign in again", () 
   expect(popover().textContent).not.toContain("Avery")
 })
 
+it("shows a grid event's guests after an older search answer left out an account that is signed in", () => {
+  const { type, finds, push, popover } = openOnGrid(shared, { guest_list: guests })
+  type("guest")
+  push({ type: "calendar.found", id: finds().at(-1)!.id!, events: [], accounts: ["k1"] })
+  expect(popover().textContent).toContain("Avery")
+})
+
 it("adds no guests to a card opened from outside search on a view-only calendar", () => {
   openOnGrid(shared, { guest_list: guests })
   act(() => { document.querySelector("[role=dialog]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) })

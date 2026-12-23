@@ -154,8 +154,8 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
   const guests = (id: string) => {
     const event = byId.get(id)
     const source = calendars.find((c) => c.id === event?.calendar)
-    // Guests go when search would drop the account: it needs signing in again, or has left.
-    if (source?.source === "googlecalendar" && !(among(calendarKeys(state), source.connection_key) && among(state.eventAccounts, source.connection_key))) return
+    // Cached guests go once their account needs signing in again, or has left.
+    if (source?.source === "googlecalendar" && !among(calendarKeys(state), source.connection_key)) return
     return event?.guest_list ?? event?.attendees
   }
   return (
