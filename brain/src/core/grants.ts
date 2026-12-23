@@ -1,5 +1,5 @@
 import { type AccountRoute, type App, type AppAction, appRead, type Apps, type AppStatus, connectionKey, type Connection } from "../apps.ts";
-import type { Agent, ConnectionGrant, ToolGroup } from "../core-contract.ts";
+import type { Agent, ToolGroup } from "../core-contract.ts";
 
 /** What grants need from the home's apps (ComposioApps). */
 export interface HomeApps extends Apps {
@@ -15,11 +15,14 @@ const groupOf = (app: string, tool = "") => (app === "outlook" && /CALENDAR|EVEN
 
 export const may = (agent: Agent, group: ToolGroup) => agent.tools === "all" || agent.tools.includes(group);
 /** Whether `other` may use nothing that `agent` may not. Only then does `agent` give it work or read its threads. */
-export const covers = (agent: Agent, other: Agent): boolean => agent.id === other.id || agent.kind === "remy" || (other.kind !== "remy"
-  && (agent.tools === "all" || (other.tools !== "all" && other.tools.every((group) => may(agent, group) || (may(agent, "app") && (group === "agents" || group === "issues")))))
-  && (agent.connections === "all" || (other.connections !== "all" && other.connections.every(({ app, key, access }) =>
-    (agent.connections as ConnectionGrant[]).some((grant) => grant.app === app && (!grant.key || grant.key === key) && (access === "read" || grant.access === "write")))))
-  && (!agent.glance || Boolean(other.glance)));
+export function covers(agent: Agent, other: Agent): boolean {
+  if (agent.id === other.id || agent.kind === "remy") return true;
+  const { connections, glance } = agent;
+  return other.kind !== "remy" && (!glance || Boolean(other.glance))
+    && (agent.tools === "all" || (other.tools !== "all" && other.tools.every((group) => may(agent, group) || (may(agent, "app") && (group === "agents" || group === "issues")))))
+    && (connections === "all" || (other.connections !== "all" && other.connections.every(({ app, key, access }) =>
+      connections.some((grant) => grant.app === app && (!grant.key || grant.key === key) && (access === "read" || grant.access === "write")))));
+}
 export const usesApps = (agent: Agent) => (["mail", "calendar", "tasks", "apps"] as const).some((group) => may(agent, group)) && (agent.connections === "all" || agent.connections.length > 0);
 
 /**
