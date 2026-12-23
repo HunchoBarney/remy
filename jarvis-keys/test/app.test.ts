@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createInstallAdmin, type InstallTier } from "../src/admin.ts";
 import { createApp, LIVE_CLIENT_EVENTS, type MeteredSession } from "../src/app.ts";
 import { loadConfig, RESPONSES_BOUNDS } from "../src/config.ts";
@@ -28,7 +28,7 @@ function harness(vars: Record<string, string> = {}, options: {
   const local = new Ledger(sql, config.metering);
   const ledger = Object.fromEntries(
     ([
-      "register", "registerSignedIn", "admit", "settle", "noteUnresolvedSettlement", "setPaused", "setRevoked", "usage", "lookup", "checkHostedAccess", "setTier", "installState", "addTopup", "addLiveUsage", "liveStatus",
+      "register", "registerSignedIn", "admit", "renew", "settle", "noteUnresolvedSettlement", "setPaused", "setRevoked", "usage", "lookup", "checkHostedAccess", "setTier", "installState", "addTopup", "addLiveUsage", "liveStatus",
       "linkAccount", "unlinkAccount", "account", "setAccountTier",
       "countCrashReport", "countSpeaksFirst", "noteWebhookFailure", "dueAlerts", "pruneResponseComparisons", "pruneReservations",
       "openLiveSession", "endLiveSession", "linkBillingInstall", "billingCustomer", "bindBillingCustomer",
@@ -1682,6 +1682,114 @@ describe("reservations", () => {
     await h.background[0];
     expect((await body(await h.admin("/admin/usage", "GET"))).globalCents).toBeCloseTo((10_000 * 200 + 1_000 * 1000) / 1e6, 6);
     expect((await pending).status).toBe(200);
+  });
+
+  describe("places of calls that were cut off", () => {
+    beforeEach(() => { vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] }); });
+    afterEach(() => { vi.useRealTimers(); });
+    /** Four calls of one install with OpenAI, and what the ledger and the renewals do as time passes. */
+    const running = async () => {
+      const h = harness({ RESPONSES_RESERVE_CENTS: "5" });
+      const { installID, token } = await h.signedIn();
+      const release = gate(h, { input_tokens: 5_000, output_tokens: 1_000 });
+      const calls = Array.from({ length: 4 }, () => h.request("/v1/responses", { token, body: terra }));
+      await until(() => h.calls.length === 4);
+      const pass = async (seconds: number) => {
+        for (let i = 0; i < seconds; i++) { h.advance(1_000); await vi.advanceTimersByTimeAsync(1_000); }
+      };
+      const admit = (id: string) => {
+        const result = h.local.admit({ tokenHash: hashed(token), route: "responses", reserveCents: 5, limits: h.config.limits, now: h.now(), inFlight: id, reservationID: id, renews: true });
+        return "status" in result ? result.code : "admitted";
+      };
+      const places = () => h.db.prepare("SELECT id FROM in_flight ORDER BY id").all().map((row) => row.id);
+      return { ...h, installID, token, release, answers: calls, pass, admit, places, cents: () => h.local.usage(h.now()).globalCents };
+    };
+
+    it("frees them a minute after they were last renewed and not before, for no more than the limit, and keeps their reserves", async () => {
+      const h = await running();
+      await h.pass(20);
+      vi.clearAllTimers();
+      await h.pass(54);
+      expect(h.admit("early")).toBe("too_many_in_flight");
+      await h.pass(1);
+      expect(["a", "b", "c", "d", "e"].map(h.admit)).toEqual(["admitted", "admitted", "admitted", "admitted", "too_many_in_flight"]);
+      expect(h.places()).toEqual(["a", "b", "c", "d"]);
+      expect(h.cents()).toBe(8 * 5);
+      expect(h.db.prepare("SELECT id FROM reservations").all()).toHaveLength(8);
+    });
+
+    it("keeps the place of a call for as long as it runs, through failed renewals, and stops renewing once it settles", async () => {
+      const h = await running();
+      const renew = vi.spyOn(h.ledger, "renew");
+      await h.pass(65);
+      expect(h.admit("minute")).toBe("too_many_in_flight");
+      for (let i = 0; i < 12; i++) renew.mockRejectedValueOnce(new Error("ledger unavailable"));
+      await h.pass(55);
+      expect(h.admit("failed")).toBe("too_many_in_flight");
+      await h.pass(25 * 60);
+      expect(h.admit("long")).toBe("too_many_in_flight");
+      h.release();
+      expect((await Promise.all(h.answers)).map(({ status }) => status)).toEqual([200, 200, 200, 200]);
+      expect([vi.getTimerCount(), h.places(), h.cents()]).toEqual([0, [], 4]);
+      const renewed = renew.mock.calls.length;
+      await h.pass(60);
+      expect(renew).toHaveBeenCalledTimes(renewed);
+    });
+
+    it("renews a streamed answer whose reader left, and stops when the provider's call fails", async () => {
+      const h = harness();
+      const { token } = await h.signedIn();
+      let end!: () => void;
+      h.setReply(() => new Response(new ReadableStream({ start(controller) { end = () => controller.close(); } }), { headers: { "content-type": "text/event-stream" } }));
+      void (await h.request("/v1/responses", { token, body: { ...terra, stream: true } })).body!.cancel();
+      expect(vi.getTimerCount()).toBe(1);
+      end();
+      await Promise.all(h.background);
+      expect(vi.getTimerCount()).toBe(0);
+
+      h.setReply(() => { throw new Error("connection reset"); });
+      expect((await h.request("/v1/responses", { token, body: terra })).status).toBe(500);
+      expect([vi.getTimerCount(), h.db.prepare("SELECT id FROM in_flight").all()]).toEqual([0, []]);
+    });
+
+    it("books a call that outlived its place once, and never gives the place back to it", async () => {
+      const h = await running();
+      const renew = vi.spyOn(h.ledger, "renew").mockRejectedValue(new Error("ledger unavailable"));
+      await h.pass(60);
+      expect(h.admit("next")).toBe("admitted");
+      renew.mockRestore();
+      await h.pass(30);
+      expect(h.places()).toEqual(["next"]);
+      expect(h.cents()).toBe(5 * 5);
+      const ids = h.db.prepare("SELECT id FROM reservations WHERE id != 'next'").all().map((row) => String(row.id));
+      h.release();
+      await Promise.all(h.answers);
+      for (const id of ids) {
+        h.local.settle({ reservationID: id, spentCents: 5 });
+        h.local.renew({ id, now: h.now() });
+      }
+      expect([h.places(), h.cents()]).toEqual([["next"], 4 + 5]);
+    });
+
+    it("keeps the ten minutes of calls from a Worker that doesn't renew, before and after the ledger is updated", async () => {
+      const h = harness();
+      const { installID, token } = await h.signedIn();
+      const sql: Sql = { all: (query, ...params) => h.db.prepare(query).all(...params) as any };
+      h.db.exec("DROP TABLE in_flight; CREATE TABLE in_flight (id TEXT PRIMARY KEY, install_id TEXT NOT NULL, started_at INTEGER NOT NULL)");
+      const start = h.now();
+      for (const id of ["a", "b"]) h.db.prepare("INSERT INTO in_flight VALUES (?, ?, ?)").run(id, installID, start);
+      const ledger = [1, 2].map(() => new Ledger(sql, h.config.metering))[1];
+      const admit = (inFlight: string, after: number, renews?: boolean) => {
+        const result = ledger.admit({ tokenHash: hashed(token), route: "responses", reserveCents: 0, limits: h.config.limits, now: start + after, inFlight, renews });
+        return "status" in result ? result.code : "admitted";
+      };
+      expect([admit("c", 0), admit("d", 0, true), admit("e", 59_999, true)]).toEqual(["admitted", "admitted", "too_many_in_flight"]);
+      expect([admit("e", 60_000, true), admit("f", 60_000)]).toEqual(["admitted", "too_many_in_flight"]);
+      ledger.renew({ id: "e", now: start + 599_999 });
+      expect(admit("f", 599_999)).toBe("too_many_in_flight");
+      expect(admit("f", 600_000)).toBe("admitted");
+      expect(h.db.prepare("SELECT id FROM in_flight ORDER BY id").all()).toEqual([{ id: "e" }, { id: "f" }]);
+    });
   });
 });
 
