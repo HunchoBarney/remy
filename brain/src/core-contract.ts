@@ -293,6 +293,26 @@ export interface Instruction extends Row {
 /** `waiting`: on its way, or the run ended first and its device hasn't said whether it got there. `taken`: the run has it. `missed`: it didn't get it and won't, for `reason`. `unconfirmed`: its device is gone, so nothing can say. `thread` is left out when it was gone already. */
 export interface InstructionTarget { run: string; thread?: string; title: string; state: "waiting" | "taken" | "missed" | "unconfirmed"; reason?: string }
 
+export interface ContactValue { value: string; label?: string }
+/** Someone he saved in Remy. Those in Mac Contacts, his mail and his meetings stay there and are never copied here by themselves. */
+export interface Contact extends Row {
+  /** Empty when it only has a company. */
+  name: string;
+  /** What they do, such as "Dentist". */
+  title?: string;
+  company?: string;
+  emails: ContactValue[];
+  phones: ContactValue[];
+  /** `1990-04-02`, or `--04-02` without the year. */
+  birthday?: string;
+  address?: string;
+  notes?: string;
+  /** Who he added this from, as `app:handle` (`slack:@sam`), so what that account does is this person's. */
+  accounts?: string[];
+  /** It has a picture, which only `read` returns, as `body`. The number changes with the picture. */
+  photo?: number;
+}
+
 /**
  * One goal of a project, split into pieces for several agents. Remy drafts it in `thread`, where it can start nothing, and he changes
  * what he likes. Nothing runs until he starts the exact copy he sees. From then on the pieces stay as they are.
@@ -326,7 +346,7 @@ export interface PlanDraftPiece {
 export interface PlanPiece extends PlanDraftPiece { state?: "waiting" | "going" | "blocked" | "done" | "failed" | "stopped"; reason?: string; thread?: string }
 
 export interface CoreObjects {
-  project: Project; agent: Agent; thread: Thread; run: Run; issue: Issue; request: Request; result: Result; runner: Runner; instruction: Instruction; plan: Plan;
+  project: Project; agent: Agent; thread: Thread; run: Run; issue: Issue; request: Request; result: Result; runner: Runner; instruction: Instruction; contact: Contact; plan: Plan;
 }
 export type CoreKind = keyof CoreObjects;
 
@@ -361,6 +381,8 @@ export type CoreQuery =
 export type AgentDraft = Pick<Agent, "name" | "instructions"> & Partial<Pick<Agent, "avatar" | "tools" | "connections" | "model" | "effort" | "project" | "runner" | "schedule" | "ask_first" | "ask_always" | "read_only" | "glance">>;
 export type ProjectDraft = Pick<Project, "name"> & Partial<Pick<Project, "prefix" | "repos" | "folders">>;
 export type IssueDraft = Pick<Issue, "title"> & { body?: string } & Partial<Pick<Issue, "state" | "priority" | "labels" | "assignee" | "project" | "parent" | "blocked_by" | "links" | "due">>;
+/** `photo` is a small JPEG, PNG or WebP as a data URL. */
+export type ContactDraft = Pick<Contact, "name"> & Partial<Pick<Contact, "title" | "company" | "emails" | "phones" | "birthday" | "address" | "notes" | "accounts">> & { photo?: string };
 /**
  * An issue as another app has it. `parent` and `blocked_by` are that app's ids of issues already here or earlier in the
  * same import. `key` keeps its name, such as REMY-12, unless another issue has it.
@@ -436,7 +458,12 @@ export type CoreCommand =
   | { op: "agent.run"; agent: string }
   | { op: "project.create"; project: ProjectDraft }
   | { op: "project.update"; project: string; expect?: number; set: Patch<ProjectDraft & { archived: true }> }
-  | { op: "project.delete"; project: string };
+  | { op: "project.delete"; project: string }
+  | { op: "contact.create"; contact: ContactDraft }
+  | { op: "contact.update"; contact: string; expect?: number; set: Patch<ContactDraft> }
+  | { op: "contact.delete"; contact: string; expect?: number }
+  /** Puts back one he deleted, under the same id. The home keeps nothing of a deleted contact, so all of it comes from the client. */
+  | { op: "contact.restore"; contact: string; was: ContactDraft };
 
 /** Client → brain. `key` names one press: sending it again returns what the first made and changes nothing more. */
 export type CoreInbound =

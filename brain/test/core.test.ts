@@ -567,3 +567,58 @@ test("a Mac that offers to run things is one runner across its connections, and 
   assert.equal(phone.sent.find((message: any) => message.type === "features").types.includes("runner.v1"), false);
   assert.equal(await online(phone), false);
 });
+
+const PNG = "data:image/png;base64,iVBORw0KGgo=";
+test("a contact keeps what he typed, and its picture comes only when asked for", () => {
+  const { change, get, object } = harness();
+  const id = change({ op: "contact.create", contact: { name: " Dana Fox ", title: "Head of design", company: "Northwind", emails: [{ value: "dana@example.com", label: "Work" }], phones: [{ value: "+1 503 555 0100" }], birthday: "--02-29", address: "1 Main St\nPortland", notes: "Met at the fair", accounts: ["slack:@dana"], photo: PNG } }).made!;
+  const { revision, created_at, updated_at, photo, ...kept } = object("contact", id);
+  assert.deepEqual(kept, { id, name: "Dana Fox", title: "Head of design", company: "Northwind", emails: [{ value: "dana@example.com", label: "Work" }], phones: [{ value: "+1 503 555 0100" }], birthday: "--02-29", address: "1 Main St\nPortland", notes: "Met at the fair", accounts: ["slack:@dana"] });
+  assert.equal(typeof photo, "number");
+  assert.equal(get({ op: "read", kind: "contact", id }).body, PNG);
+  assert.deepEqual(kinds(get({ op: "list", kind: "contact" }).changes, "contact"), [id]);
+  assert.deepEqual(kinds(get({ op: "open" }).changes, "contact"), []);
+});
+
+test("changing a contact keeps the rest, clears what is null and refuses an older copy", () => {
+  const { change, refused, get, object, tick } = harness();
+  const id = change({ op: "contact.create", contact: { name: "Dana", company: "Northwind", emails: [{ value: "dana@example.com" }], photo: PNG } }).made!;
+  const { revision, photo } = object("contact", id);
+  change({ op: "contact.update", contact: id, expect: revision, set: { name: "Dana Fox", emails: null } });
+  assert.deepEqual([object("contact", id).name, object("contact", id).emails, object("contact", id).company, object("contact", id).photo], ["Dana Fox", [], "Northwind", photo]);
+  assert.equal(refused({ op: "contact.update", contact: id, expect: revision, set: { name: "Other" } }).code, "conflict");
+  assert.equal(refused({ op: "contact.delete", contact: id, expect: revision }).code, "conflict");
+  change({ op: "contact.update", contact: id, set: { photo: PNG + "" } });
+  assert.notEqual(object("contact", id).photo, photo, "a picture changed within the same moment is still a new one");
+  tick(1);
+  change({ op: "contact.update", contact: id, set: { photo: null, name: null } });
+  assert.deepEqual([object("contact", id).photo, object("contact", id).name, get({ op: "read", kind: "contact", id }).body], [undefined, "", ""]);
+  assert.equal(refused({ op: "contact.update", contact: id, set: { company: null } }).code, "invalid");
+  assert.equal(object("contact", id).company, "Northwind");
+});
+
+test("deleting a contact leaves nothing of it in the home, and Undo brings the same one back", () => {
+  const data = database();
+  const { change, refused, get, object } = harness(data);
+  const was = { name: "Dana Fox", emails: [{ value: "dana@example.com" }], notes: "private words", photo: PNG };
+  const id = change({ op: "contact.create", contact: was }).made!;
+  const from = change({ op: "contact.create", contact: { name: "Ola" } }).revision;
+  change({ op: "contact.delete", contact: id });
+  assert.deepEqual(get({ op: "sync", revision: from }).changes, [{ kind: "contact", gone: id, revision: from + 1 }]);
+  const left = ["core_objects", "core_bodies", "core_keys", "core_events"].flatMap((table) => data.sql.exec(`SELECT * FROM ${table}`).toArray());
+  assert.doesNotMatch(JSON.stringify(left), /private words|dana@|iVBOR/);
+  assert.equal(change({ op: "contact.restore", contact: id, was }).made, id);
+  change({ op: "contact.restore", contact: id, was: { name: "Someone else" } });
+  assert.deepEqual([object("contact", id).name, object("contact", id).notes, get({ op: "read", kind: "contact", id }).body], ["Dana Fox", "private words", PNG]);
+  assert.equal(refused({ op: "contact.restore", contact: "con_never", was }).code, "not_found");
+});
+
+test("a contact with nothing to call it by, or a field that isn't one, is refused", () => {
+  const { refused, change } = harness();
+  for (const contact of [
+    { name: "  " }, { name: "", notes: "only a note" }, { name: "A", emails: [{ value: "not an address" }] }, { name: "A", emails: [{ value: "a@example.com, b@example.com" }] },
+    { name: "A", phones: [{ value: "call me" }] }, { name: "A", birthday: "2023-02-29" }, { name: "A", birthday: "--13-01" }, { name: "A\nB" },
+    { name: "A", photo: "https://example.com/a.png" }, { name: "A", photo: "data:image/svg+xml;base64,PHN2Zz4=" }, { name: "A", photo: "data:image/png;base64," + "A".repeat(120_000) }, { name: "A", id: "con_mine" },
+  ]) assert.equal(refused({ op: "contact.create", contact }).code, "invalid", JSON.stringify(contact).slice(0, 80));
+  for (const contact of [{ name: "", company: "Northwind" }, { name: "", emails: [{ value: "a@example.com" }] }, { name: "", phones: [{ value: "911" }] }, { name: "\u674e\u5c0f\u9f99", birthday: "1940-11-27" }]) assert.ok(change({ op: "contact.create", contact }).made);
+});

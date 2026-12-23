@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ReactNode } from "react"
+import type { ContactEdit } from "@/next/contact-edit"
 import { editRepo, emptyWork, wordsOf, type About, type Answer, type Command, type Entry, type Issue, type Request, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
@@ -15,6 +16,8 @@ export interface WorkSource {
   /** Loads what came before the first entry; undefined when there is nothing before it. */
   earlier?(thread: string): (() => Promise<void>) | undefined
   workspace(thread: string, what: keyof Workspace): Promise<Workspace>
+  /** The picture of someone he saved, as a data URL. */
+  photo?(contact: string): Promise<string>
   /** Brings what adds a computer into `read`, a new one if the last is used or nearly over, or he wants another. Rejects with a message a person can read. */
   invite?(another?: boolean): Promise<void>
   /** Brings conversations whose title has these words into `read`. */
@@ -36,6 +39,7 @@ function under(older: Command, newer: Command): Command | undefined {
   const rest = <T extends object>(patch: T, over: object) => Object.fromEntries(Object.entries(patch).filter(([key]) => !(key in over))) as T
   if (older.type === "issue.update" && newer.type === "issue.update" && older.issue === newer.issue) return { ...older, patch: rest(older.patch, newer.patch) }
   if (older.type === "agent.update" && newer.type === "agent.update" && older.agent === newer.agent) return { ...older, patch: rest(older.patch, newer.patch) }
+  if (older.type === "contact.update" && newer.type === "contact.update" && older.contact === newer.contact) return { ...older, set: rest(older.set, newer.set) }
   if (older.type === "connection.allow" && newer.type === "connection.allow" && older.agent === newer.agent && older.connection === newer.connection) return undefined
   return older
 }
@@ -62,6 +66,12 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
       return { ...c, allowed: command.access ? { ...rest, [command.agent]: command.access } : rest }
     }) }
     case "project.repo": return { ...work, projects: work.projects.map((p) => (p.id === command.project ? editRepo(p, command.repo, command.remove) : p)) }
+    case "contact.update": return { ...work, contacts: work.contacts?.map((c) => {
+      if (c.id !== command.contact) return c
+      const { photo, ...set } = command.set
+      return { ...c, ...Object.fromEntries(Object.entries(set).map(([key, value]) => [key, value ?? undefined])), name: set.name === undefined ? c.name : set.name ?? "", ...(photo === null && { photo: undefined }), emails: set.emails === undefined ? c.emails : set.emails ?? [], phones: set.phones === undefined ? c.phones : set.phones ?? [] }
+    }) }
+    case "contact.delete": return { ...work, contacts: work.contacts?.filter((c) => c.id !== command.contact) }
     case "did.undo": return { ...work, did: work.did.map((d) => (d.id === command.did ? { ...d, undone: true } : d)) }
     default: return work
   }
@@ -92,6 +102,8 @@ export class WorkStore {
   private dropped = new Set<string>()
   /** Unsaved words by where they go, so closing a card doesn't lose them. */
   readonly drafts = new Map<string, Draft>()
+  /** A contact he is adding or changing, by the form it is in. */
+  readonly contacts = new Map<string, ContactEdit>()
   private listeners = new Set<() => void>()
   private base?: Work
   private shown: Work = emptyWork
@@ -115,7 +127,7 @@ export class WorkStore {
     if (base !== this.base) {
       this.base = base
       // Another home starts empty, and nothing he typed follows.
-      if (base.loading) { this.edits.clear(); this.drafts.clear() }
+      if (base.loading) { this.edits.clear(); this.drafts.clear(); this.contacts.clear() }
       this.shown = this.pending.reduce(ahead, withEdits(base, this.edits, this.dropped))
     }
     return this.shown

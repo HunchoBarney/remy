@@ -1,5 +1,5 @@
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react"
-import { BookUser, RotateCw, Search, X } from "lucide-react"
+import { BookUser, Plus, RotateCw, Search, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ContactList, type ListItem } from "@/components/contact-list"
 import { ContactPage } from "@/components/contact-person"
@@ -17,6 +17,9 @@ import { useClient, useRemyState } from "@/state"
 
 export { ContactSearch } from "@/components/contact-search"
 
+/** What the new app adds: `more` is what else it knows about the person he opened, `tools` what he can do to them, and `make` starts a new contact. */
+interface Extras { more?: (person: Contact) => ReactNode; tools?: (person: Contact) => ReactNode; make?: () => void }
+
 const DAY = 86_400_000
 const PAGE = 10
 /** Fewer people than this fit on a screen or two, where letters would only spread them out. */
@@ -25,7 +28,8 @@ const LETTERS = 40
 /** The list under its headings: letters by name, or how long ago for the ones in order of when they last spoke. */
 function listed(people: People, scope: Scope, query: string, pinned: Set<Contact>): ListItem[] {
   if (query.trim()) return findContacts(people.all, query).map(person => ({ person }))
-  const app = scope.startsWith("app:") && scope !== "app:mac" ? scope.slice(4) : undefined
+  const cards = scope === "app:mac" || scope === "app:remy"
+  const app = scope.startsWith("app:") && !cards ? scope.slice(4) : undefined
   const items: ListItem[] = []
   let head = ""
   const under = (next: string, item: ListItem) => {
@@ -47,7 +51,7 @@ function listed(people: People, scope: Scope, query: string, pinned: Set<Contact
     return items
   }
   const rows = people.byName.filter(person => inScope(scope, person, one => pinned.has(one)))
-  if (scope !== "all" && scope !== "app:mac") return rows.map(person => ({ person }))
+  if (scope !== "all" && !cards) return rows.map(person => ({ person }))
   const pins = rows.filter(person => pinned.has(person))
   for (const person of pins) under("Pinned", { person })
   for (const person of rows) if (!pinned.has(person)) under(rows.length > LETTERS ? letterOf(person) : pins.length ? "Everyone" : "", { person })
@@ -73,7 +77,7 @@ function Notice({ data, waiting }: { data: ReturnType<typeof useDirectory>; wait
   )
 }
 
-function Nobody({ data }: { data: ReturnType<typeof useDirectory> }) {
+function Nobody({ data, make }: { data: ReturnType<typeof useDirectory>; make?: () => void }) {
   const client = useClient()
   const { connection, apps, connectingApps } = useRemyState()
   const { status, contacts } = data
@@ -89,6 +93,7 @@ function Nobody({ data }: { data: ReturnType<typeof useDirectory> }) {
           {status === "denied" ? <Button className="rounded-full px-3.5" onClick={() => openContactsSettings(client)}>Open System Settings</Button>
             : status !== "ready" && <Button className="rounded-full px-3.5" disabled={status === "reading"} onClick={() => contacts.readMac()}>Show Mac Contacts</Button>}
           {!gmail && connection === "online" && <Button variant="pill" className="rounded-full px-3.5" disabled={phase === "opening" || phase === "browser"} onClick={() => client.connectApp("gmail")}>Connect Gmail</Button>}
+          {make && <Button variant="pill" data-morph="contact-new" className="rounded-full px-3.5 @[800px]/contacts:hidden" onClick={make}><Plus />New contact</Button>}
         </div>
       </div>
     </section>
@@ -101,7 +106,7 @@ const Rows = ({ count }: { count: number }) => (
   </div>
 )
 
-function Directory({ focusId, more }: { focusId?: string; more?: (person: Contact) => ReactNode }) {
+function Directory({ focusId, more, tools, make }: { focusId?: string } & Extras) {
   const data = useDirectory()
   const { contacts, pinned: marks, status, work, mac, photos } = data
   const people = peopleIn(data.named)
@@ -131,10 +136,16 @@ function Directory({ focusId, more }: { focusId?: string; more?: (person: Contac
   const scope: Scope = outside ? "all" : known
   const items = useMemo(() => listed(people, scope, query, pinned), [people, scope, query, pinned])
   const rows = useMemo(() => items.flatMap(item => item.person ?? []), [items])
+  const at = useRef(0)
   const chosen = useMemo(() => {
     const person = people.byId.get((query ? hit : selected) ?? "")
-    return person && rows.includes(person) ? person : rows[0]
+    if (person && rows.includes(person)) return person
+    // Whoever took the place of someone who is gone.
+    return rows[!query && selected && !person ? Math.min(at.current, rows.length - 1) : 0]
   }, [people, rows, query, hit, selected])
+  useEffect(() => { if (!query && chosen) at.current = rows.indexOf(chosen) }, [query, rows, chosen])
+  // The list he was shown someone in stays when they go.
+  useEffect(() => { if (outside) setPicked("all") }, [outside])
   const shown = useDeferredValue(chosen)
   const own = shown && (peopleIn(data.people).byId.get(shown.id) ?? shown)
 
@@ -199,10 +210,11 @@ function Directory({ focusId, more }: { focusId?: string; more?: (person: Contac
   const loading = nobody && (waiting || (online && !loaded.apps && !errors["load-apps"]) || status === "reading")
   return (
     <div ref={box} className="grid h-full min-h-0 grid-cols-[minmax(208px,34%)_minmax(0,1fr)] gap-x-3 pr-2 pl-3 @[660px]/contacts:grid-cols-[264px_minmax(0,1fr)] @[660px]/contacts:gap-x-6 @[800px]/contacts:grid-cols-[168px_236px_minmax(0,1fr)] @[800px]/contacts:gap-x-3 @[1000px]/contacts:grid-cols-[180px_288px_minmax(0,1fr)] @[1000px]/contacts:gap-x-6">
-      <div className="hidden min-h-0 flex-col pt-1 @[800px]/contacts:flex"><ContactSidebar groups={groups} scope={query ? "all" : scope} go={go} /></div>
-      {nobody && !loading ? <Nobody data={data} /> : <><section aria-label="Contact directory" onKeyDown={move} className="flex min-h-0 min-w-0 flex-col gap-1">
+      <div className="hidden min-h-0 flex-col pt-1 @[800px]/contacts:flex"><ContactSidebar groups={groups} scope={query ? "all" : scope} go={go} make={make} /></div>
+      {nobody && !loading ? <Nobody data={data} make={make} /> : <><section aria-label="Contact directory" onKeyDown={move} className="flex min-h-0 min-w-0 flex-col gap-1">
         <div className="flex shrink-0 items-center gap-1 @[800px]/contacts:hidden">
           <ScopeMenu groups={groups} scope={query ? "all" : scope} go={go} />
+          {make && <Button variant="ghost" size="icon-sm" aria-label="New contact" title="New contact (⌘N)" data-morph="contact-new" className="ml-auto shrink-0 rounded-full" onClick={make}><Plus /></Button>}
         </div>
         <div className="flex shrink-0 items-center gap-1 pb-1">
           <InputGroup className="h-8 rounded-full bg-background/75">
@@ -223,19 +235,18 @@ function Directory({ focusId, more }: { focusId?: string; more?: (person: Contac
           : rows.length ? <ContactList key={query ? "found" : scope} items={items} chosen={chosen} choose={choose} open={openPage} isPinned={person => pinned.has(person)} photos={photos} scroll={query ? 0 : focusId && !picked ? undefined : place.list} onScroll={top => { if (!query) place.list = top }} />
             : <p role="status" className="px-2.5 pt-3 text-body text-muted-foreground">{query.trim() ? "No matching contacts" : scope === "pinned" ? "No pinned contacts" : "No contacts yet"}</p>}
       </section>
-      {shown ? <ContactPage key={shown.ids[0]} person={own!} label={shown} people={people} data={data} more={more?.(own!)} pinned={pinned.has(shown)} scroll={place.pages.get(shown.ids[0]) ?? 0}
+      {shown ? <ContactPage key={shown.ids[0]} person={own!} label={shown} people={people} data={data} more={more?.(own!)} tools={tools?.(own!)} pinned={pinned.has(shown)} scroll={place.pages.get(shown.ids[0]) ?? 0}
         onScroll={top => place.pages.set(shown.ids[0], top)} openPerson={openPerson} openCompany={organization => go(`org:${fold(organization)}`)} />
         : loading ? <div aria-hidden className="mx-auto w-full max-w-[560px] animate-in space-y-6 px-2.5 pt-1 duration-200 fill-mode-backwards fade-in-0 delay-150"><div className="flex items-center gap-4"><Skeleton className="size-16 rounded-full" /><Skeleton className="h-6 w-44 rounded-full" /></div><Skeleton className="h-40 rounded-[14px]" /></div> : null}</>}
     </div>
   )
 }
 
-/** `more` adds what else the app knows about the person he opened. */
-export function ContactsView({ more }: { more?: (person: Contact) => ReactNode }) {
+export function ContactsView(extras: Extras) {
   const { contacts } = useClient()
   const { focus } = useSyncExternalStore(contacts.subscribe, contacts.snapshot, contacts.snapshot)
   const [first] = useState(() => contacts.place.focused)
   const fresh = focus && focus.revision !== first ? focus : undefined
   useEffect(() => { if (focus) contacts.place.focused = focus.revision }, [contacts, focus])
-  return <div className="@container/contacts h-full"><Directory key={fresh?.revision} focusId={fresh?.id} more={more} /></div>
+  return <div className="@container/contacts h-full"><Directory key={fresh?.revision} focusId={fresh?.id} {...extras} /></div>
 }

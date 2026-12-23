@@ -3,8 +3,9 @@ import { Check, ChevronDown, Copy, Mail, MessageCircle, Phone, Users, Video, typ
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { ChatMessage } from "@/bridge/types"
-import { callPerson, dialable, emailPerson, messagePerson } from "@/lib/call"
+import { callPerson, dialable, emailable, emailPerson, messagePerson } from "@/lib/call"
 import { emailKey, phoneKey, type Contact } from "@/lib/contacts"
+import { sayBirthday } from "@/lib/format"
 import type { MailRow } from "@/lib/mail"
 import { useClient } from "@/state"
 
@@ -51,13 +52,14 @@ export function byUse(emails: string[], rows: MailRow[]) {
 export function ContactActions({ person, mail, chat }: { person: Contact; mail: MailRow[]; chat: ChatMessage[] }) {
   const client = useClient()
   const phones = person.phones.filter(dialable)
+  const emails = person.emails.filter(emailable)
   const last = chat[0]?.handle
   const same = (value: string) => Boolean(last) && (last!.includes("@") ? emailKey(value) === emailKey(last!) : phoneKey(value) === phoneKey(last!))
-  const texted = [...phones, ...person.emails].find(same)
+  const texted = [...phones, ...emails].find(same)
   const several = phones.length > 1
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {person.emails.length > 0 && <Reach label="Email" icon={Mail} primary values={byUse(person.emails, mail)} labels={person.labels} pick={to => emailPerson(client, to)} />}
+      {emails.length > 0 && <Reach label="Email" icon={Mail} primary values={byUse(emails, mail)} labels={person.labels} pick={to => emailPerson(client, to)} />}
       {(texted || phones.length > 0) && <Reach label="Message" icon={MessageCircle} values={texted ? [texted] : phones} labels={person.labels} pick={to => messagePerson(client, to)} />}
       {phones.length > 0 && (
         <Reach label="Call" icon={Phone} values={phones} labels={person.labels} pick={to => callPerson(client, to)}>
@@ -88,8 +90,9 @@ export function ContactFields({ person, handles, openPerson }: { person: Contact
   const client = useClient()
   const rows = [
     ...person.phones.map(value => ({ value, kind: "Phone", key: phoneKey(value), press: dialable(value) ? () => callPerson(client, value) : undefined, verb: "Call" })),
-    ...person.emails.map(value => ({ value, kind: "Email", key: emailKey(value), press: () => emailPerson(client, value), verb: "Email" })),
+    ...person.emails.map(value => ({ value, kind: "Email", key: emailKey(value), press: emailable(value) ? () => emailPerson(client, value) : undefined, verb: "Email" })),
     ...handles.map(([kind, value]) => ({ value, kind, key: "", press: undefined, verb: "" })),
+    ...[["Birthday", sayBirthday(person.saved?.birthday)], ["Address", person.saved?.address], ["Notes", person.saved?.notes]].flatMap(([kind, value]) => value ? [{ value, kind: kind!, key: "", press: undefined, verb: "" }] : []),
   ]
   if (!rows.length) return null
   return (
@@ -98,10 +101,10 @@ export function ContactFields({ person, handles, openPerson }: { person: Contact
         const others = (person.keys.get(key) ?? (key ? person.cards : undefined))?.filter(holder => holder.id !== person.ids[0] && holder.id !== person.id) ?? []
         return (
           <div key={kind + value} className="group/field col-span-2 grid grid-cols-subgrid items-center">
-            <dt className="text-small text-muted-foreground">{person.labels[value] ?? kind}</dt>
+            <dt className="self-start py-1.5 first-letter:uppercase text-small leading-4 text-muted-foreground">{person.labels[value] ?? kind}</dt>
             <dd className="flex min-h-7 min-w-0 items-center gap-1 text-body">
               {press ? <button type="button" dir="auto" aria-label={`${verb} ${value}`} onClick={press} className="min-w-0 rounded-md text-left wrap-anywhere tabular outline-none select-text hover:text-blue focus-visible:ring-2 focus-visible:ring-ring/60">{value}</button>
-                : <span dir="auto" className="min-w-0 wrap-anywhere select-text">{value}</span>}
+                : <span dir="auto" className="min-w-0 py-1 wrap-anywhere whitespace-pre-line select-text">{value}</span>}
               <CopyButton value={value} />
               {others.slice(0, 2).map(holder => <Button key={holder.id} size="xs" variant="ghost" className="min-w-0 shrink rounded-full text-muted-foreground" onClick={() => openPerson(holder.id)}><Users /><span className="truncate">{holder.name}</span></Button>)}
             </dd>
