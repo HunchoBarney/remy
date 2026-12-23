@@ -321,6 +321,41 @@ test("no means no, and writing instead of answering drops the question", async (
   assert.equal(it.object("thread", thread).state, "done");
 });
 
+test("what another agent writes to a bot leaves what it asked him open, and his yes still counts", async (t) => {
+  const it = lab(t, ({ all }) => {
+    if (/it's done/.test(all)) return say("Sent.");
+    if (all.includes("He has been asked")) return say("Waiting.");
+    return use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: { recipient_email: "priya@example.com", body: "Hi" } });
+  });
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Write to Priya" })).made;
+  const [card] = await it.asked();
+  await it.until(() => it.said(thread).length === 1);
+  const other = (await it.change({ op: "thread.create", text: "Read the list" })).made;
+  const before = it.asks.length;
+  await work(it, "remy", it.list("run", { thread: other })[0].id)("tell_work", { thread, text: "The list is ready" });
+  await it.until(() => it.asks.slice(before).some(({ all }) => all.includes("The list is ready")), "the bot to read it");
+  assert.equal(it.object("request", card.id).state, "open");
+  const read = it.asks.slice(before).find(({ all }) => all.includes("The list is ready"))!.all;
+  assert.match(read, /Another agent sent the next message[^]*The list is ready/);
+  assert.doesNotMatch(read, /He wrote instead of answering/);
+  await it.change({ op: "request.answer", request: card.id, yes: true });
+  await it.ended(thread);
+  assert.equal(it.ran.length, 1);
+});
+
+test("an answer he has Chat pass on is his, so the question it answers is over", async (t) => {
+  const it = lab(t, ({ input, all }) => /the red one/.test(last(input)) ? say("Red it is.") : all.includes("He has been asked") ? say("Waiting.") : use("ask_him", { questions: [{ text: "Which one?", options: ["Red", "Blue"] }] }));
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Order the bike" })).made;
+  const [question] = await it.asked();
+  await it.until(() => it.said(thread).length === 1);
+  await work(it, "remy")("tell_work", { thread, text: "He says the red one" });
+  await it.ended(thread);
+  assert.equal(it.object("request", question.id).state, "canceled");
+  assert.match(it.asks.at(-1)!.all, /He wrote instead of answering[^]*the red one/);
+});
+
 test("what he tells several agents at once reaches a bot's next step, and neither answers nor drops what it asked since", async (t) => {
   let ask!: () => void;
   const told = new Promise<void>((resolve) => { ask = resolve; });
