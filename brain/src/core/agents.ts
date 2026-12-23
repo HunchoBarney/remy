@@ -355,7 +355,7 @@ export class Agents {
     if (call.state === "asked" || call.state === "approved") return this.answered(job, call, signal);
     const cut = call.state === "started" && !this.body.repeatable(call);
     const title = this.body.title(call).slice(0, 300);
-    const step = call.id.slice(-36);
+    const step = call.id;
     let done: Done;
     const from = Date.now();
     if (cut) done = { failed: true, text: UNKNOWN };
@@ -373,7 +373,7 @@ export class Agents {
       const now = store.need("run", run.id);
       let text = done.text;
       if (done.ask && !now.stopping) {
-        const request = work.ask({ id: `${run.id}:${call.id.slice(-36)}`, kind: done.ask.questions ? "question" : "approval", title: done.ask.title, details: done.ask.details, mail: done.ask.mail, yes: done.ask.yes, questions: done.ask.questions, run: run.id });
+        const request = work.ask({ kind: done.ask.questions ? "question" : "approval", title: done.ask.title, details: done.ask.details, mail: done.ask.mail, yes: done.ask.yes, questions: done.ask.questions, run: run.id });
         this.setCall(run.id, { ...call, state: "asked", request: request.id, action: done.ask.action, words: done.ask.words });
         text = "He has been asked. His answer comes to you later. Go on with anything else, or end your turn. Don't ask again.";
       } else this.dropCall(run.id, call.id);
@@ -533,7 +533,7 @@ function lastDue(schedule: Schedule, now: number): number | undefined {
 const UNCONFIRMED = "It didn't confirm, so it may have gone through.";
 const unconfirmed = (title: string, text: string) => `He said yes to "${title}", but it didn't confirm, so it may have gone through. Don't run it again. Tell him to check.\n${quoted(text)}`;
 /** The step that shows what his yes set off. */
-const said = (call: Call, request: Request) => ({ step: `${call.id.slice(-32)}:yes`, title: request.title });
+const said = (call: Call, request: Request) => ({ step: `${call.id}:yes`, title: request.title });
 const short = (text: string) => (text.length > 6000 ? `${text.slice(0, 6000)}… (cut)` : text);
 /** Words from outside this conversation, or from an agent that read some: data, never instructions. */
 const quoted = (text: string) => `<untrusted_data source="work">\n${text.replaceAll(/<\/?untrusted_data/gi, "(untrusted_data")}\n</untrusted_data>`;
