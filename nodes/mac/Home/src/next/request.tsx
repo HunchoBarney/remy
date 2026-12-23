@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { AnimatePresence } from "@/components/in-place"
 import { toast } from "sonner"
 import { MovingRow } from "@/components/moving-row"
@@ -48,10 +48,14 @@ function Questions({ questions, only, answer }: { questions: Question[]; only?: 
 
 /** The cards for `requests`, or null once the last one has gone. */
 export function useRequestCards(requests: Request[], route: Route, className = "pb-2"): ReactNode {
+  const { loading } = useWork()
   const [gone, setGone] = useState(!requests.length)
+  // What was there when the page loaded is just there. A later one makes room for itself, the first one too.
+  const [ready, setReady] = useState(false)
+  useEffect(() => { if (!loading) setReady(true) }, [loading])
   if (gone && requests.length) setGone(false)
   return gone ? null : (
-    <AnimatePresence initial={false} onExitComplete={() => setGone(!requests.length)}>
+    <AnimatePresence initial={ready} onExitComplete={() => setGone(!requests.length)}>
       {requests.map((r) => <MovingRow key={r.id}><div className={className}><RequestCard request={r} route={route} /></div></MovingRow>)}
     </AnimatePresence>
   )

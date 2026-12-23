@@ -1,5 +1,5 @@
-/* A press shows at once. Shared buttons shrink a little; every other button, a row or a tab, dims. */
-button:not([data-slot="button"], [data-slot^="toggle"], :disabled):active { opacity: 0.7; }
+/* A press shows at once. Shared buttons shrink a little; every other button, a row, a tab or a toggle, dims. */
+button:not([data-slot="button"], :disabled):active { opacity: 0.7; }
 
 @keyframes work-pulse { 50% { opacity: 0.35; } }
 .work-pulse { animation: work-pulse 1.6s ease-in-out infinite; }

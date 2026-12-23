@@ -89,6 +89,8 @@ function NeedsPage({ route }: { route: Route }) {
   const work = useWork()
   const { requests, calls, waiting } = useNeeds()
   const cards = useRequestCards(requests, route)
+  const [phone, setPhone] = useState(calls)
+  if (calls && !phone) setPhone(true)
   const { paused } = useRemyState()
   const { source } = useStore()
   const reading = Boolean(work.loading && !work.offline && !paused)
@@ -101,7 +103,7 @@ function NeedsPage({ route }: { route: Route }) {
   }, [reading, late])
   return (
     <div className="@container/view h-full overflow-y-auto">
-      <Inbox onChat={() => route.go(placeFor("chat"))} judged decided={requests.length + waiting} decisions={calls || cards || reading ? <>{calls && <PhoneCards />}{(cards || reading) && <div className="px-3">{reading && (late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="mb-2 h-[62px] rounded-row" />)}{cards}</div>}</> : undefined} />
+      <Inbox onChat={() => route.go(placeFor("chat"))} judged decided={requests.length + waiting} decisions={phone || cards || reading ? <>{phone && <PhoneCards onGone={() => setPhone(false)} />}{(cards || reading) && <div className="px-3">{reading && (late ? <InlineError message="Couldn’t load what your bots asked for" onRetry={() => { setLate(false); source.reload?.() }} /> : <Skeleton className="mb-2 h-[62px] rounded-row" />)}{cards}</div>}</> : undefined} />
     </div>
   )
 }

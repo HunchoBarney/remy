@@ -160,7 +160,8 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const hasSide = Boolean(sides[place.area])
   const sideOpen = hasSide && (narrow ? peek : wide)
   const toggleSide = useCallback(() => { if (narrow) setPeek((p) => !p); else sideChoice.set(!sideChoice.read()) }, [narrow])
-  useLayoutEffect(() => setPeek(false), [place])
+  const [at, setAt] = useState(place)
+  if (at !== place) { setAt(place); setPeek(false) }
   // Everything takes its final layout at once and slides there from where it was, so a page is never laid out again on the way. Another area just opens.
   const slide = useMotionValue(0)
   const was = useRef({ open: sideOpen, area: place.area, narrow })

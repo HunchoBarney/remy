@@ -63,7 +63,7 @@ function Cursors({ runs }: { runs: Run[] }) {
 function Item({ e, active, onSelect }: { e: Entry; active: boolean; onSelect: () => void }) {
   const { deviceStates } = useRemyState()
   return (
-    <button onClick={onSelect} aria-current={active ? "true" : undefined} className={cn("flex w-full items-center gap-3 rounded-[12px] px-2.5 py-2 text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/50", active ? "bg-card shadow-[0_1px_2px_rgb(0_0_0/0.06),0_0_0_1px_var(--border)]" : "hover:bg-card/60")}>
+    <button onClick={onSelect} aria-current={active ? "true" : undefined} className={cn("flex w-full items-center gap-3 rounded-[12px] px-2.5 py-2 text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring/50", active ? "bg-card shadow-[0_1px_2px_rgb(0_0_0/0.06),0_0_0_1px_var(--border)]" : "hover:bg-muted/70")}>
       <span className="grid w-11 shrink-0 place-items-center"><DeviceShape kind={e.kind} width={e.kind === "ios" ? 16 : e.kind === "tv" ? 42 : 36} dim={e.dim}><Screen e={e} state={deviceStates[e.id]} /></DeviceShape></span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[13.5px] font-medium">{e.name}</span>
@@ -371,7 +371,7 @@ export function DevicesView({ more, computers, adding: given }: { more?: (device
           {entries.map((e) => <Item key={e.id} e={e} active={!adding && e.id === current?.id} onSelect={() => show(e.id)} />)}
         </nav>
         {canAdd && (
-          <button onClick={() => setAdding(true)} disabled={adding} aria-pressed={adding} className={cn("mt-2 flex h-10 items-center gap-2 rounded-[12px] px-3 text-small text-muted-foreground outline-none transition-colors hover:bg-card/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-[0.99]", adding && "bg-card text-foreground shadow-[0_0_0_1px_var(--border)]")}>
+          <button onClick={() => setAdding(true)} disabled={adding} aria-pressed={adding} className={cn("mt-2 flex h-10 items-center gap-2 rounded-[12px] px-3 text-small text-muted-foreground outline-none transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-[0.99]", adding && "bg-card text-foreground shadow-[0_0_0_1px_var(--border)]")}>
             <Plus className="size-4" /> Add a device
           </button>
         )}

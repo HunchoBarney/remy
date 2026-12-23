@@ -70,7 +70,7 @@ function Projects() {
           const selected = (project?.id ?? "") === p.id
           const busy = p.id && work.threads.some((t) => t.project === p.id && live(t.state))
           return (
-            <button key={p.id} ref={selected ? selectedTab : undefined} aria-current={selected || undefined} className={cn("flex h-9 max-w-[min(100%,224px)] shrink-0 items-center gap-2 rounded-xl border px-3 text-body font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset", selected ? "bg-card shadow-xs" : "border-transparent text-muted-foreground hover:bg-card/60")} onClick={() => projectChoice.set(p.id)}>
+            <button key={p.id} ref={selected ? selectedTab : undefined} aria-current={selected || undefined} className={cn("flex h-9 max-w-[min(100%,224px)] shrink-0 items-center gap-2 rounded-xl border px-3 text-body font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset", selected ? "bg-card shadow-xs" : "border-transparent text-muted-foreground hover:bg-muted/70")} onClick={() => projectChoice.set(p.id)}>
               {p.id ? <Folder className="size-4 shrink-0 fill-current/15" /> : <Layers className="size-4" />}
               <span className="truncate">{p.name}</span>
               {busy && <span className="size-1.5 shrink-0 rounded-full bg-blue-500" />}

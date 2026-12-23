@@ -325,7 +325,7 @@ export function Approvals() {
 
 type NeedsYouProps = { title?: string; seeAll?: string; limit?: number; onMore?: (open: boolean) => void; onSeeAll?: () => void; onConnect?: () => void; full?: boolean; cards?: boolean; stream?: boolean; judged?: boolean; decisions?: ReactNode; decided?: number }
 
-/** `decisions` are the caller's own cards and `decided` how many of them count. */
+/** `decisions` are the caller's own cards and `decided` how many of them count. With `judged` each card brings the space below it. */
 export function NeedsYou(props: NeedsYouProps) {
   const { updates } = useRemyState()
   return (
@@ -433,8 +433,8 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
             ))}
           </div>
         )}
-        {decisions && <div data-live className="day-slot">{decisions}</div>}
-        <Approvals />
+        {decisions && <div data-live className={cn("day-slot", judged && "mb-0")}>{decisions}</div>}
+        <div className="mb-0 empty:hidden"><Approvals /></div>
         {bare ? null : empty && (connection === "offline" || (paused && !(loaded.feed && loaded.apps))) ? (
           <Empty>{emptyReason({ apps, connection, paused })}</Empty>
         ) : !loaded.feed || checkingApps || (empty && (pendingMail || reading.length > 0 || (stale.feed !== undefined && !paused && !errors["load-feed"]))) ? (

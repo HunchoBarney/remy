@@ -35,5 +35,7 @@ it("shows a page again with its rows in place, and still moves one that comes la
   expect(await partWay("b")).toBe(0)
   await show(true, ["a", "b", "c"])
   expect(await partWay("c")).toBeGreaterThan(0)
+  await act(async () => { await new Promise((done) => setTimeout(done, 400)) })
+  expect(document.getElementById("c")!.style.overflow).toBe("visible")
   await act(async () => root.unmount())
 })

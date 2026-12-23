@@ -266,14 +266,14 @@ export function RequestCard({ request, now }: { request: PhoneRequest; now: numb
   )
 }
 
-/** Home's phone cards, in Needs you: requests first since they expire, then calls. */
-export function PhoneCards() {
+/** Home's phone cards, in Needs you: requests first since they expire, then calls. `onGone` once the last one has left. */
+export function PhoneCards({ onGone }: { onGone?: () => void }) {
   const { phone, dismissed } = usePhone()
   const ticking = Boolean(phone?.requests.length || phone?.calls.some((c) => c.state === "starting" || c.state === "live"))
   const now = useSecond(ticking)
   const { requests, calls } = phoneNeeds(phone, dismissed, now)
   return (
-    <AnimatePresence initial={false}>
+    <AnimatePresence initial={false} onExitComplete={onGone}>
       {requests.map((r) => <MovingRow key={r.id}><div className="px-3 pb-2"><RequestCard request={r} now={now} /></div></MovingRow>)}
       {calls.map((c) => <MovingRow key={c.id}><div className="px-3 pb-2"><CallCard call={c} now={now} /></div></MovingRow>)}
     </AnimatePresence>
