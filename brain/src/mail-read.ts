@@ -366,8 +366,8 @@ export async function mailBody(run: MailRun, id: string, signal?: AbortSignal): 
   return found;
 }
 
-/** Every message Gmail has for a conversation, oldest first. */
-export async function threadMessages(run: MailRun, thread: string, signal?: AbortSignal): Promise<Raw[]> {
+/** Every message Gmail has for a conversation, oldest first. With `whole`, one too long to read to its end fails. */
+export async function threadMessages(run: MailRun, thread: string, signal?: AbortSignal, whole = false): Promise<Raw[]> {
   const found = new Map<string, Raw>();
   const seen = new Set<string>();
   let cursor = "";
@@ -382,6 +382,7 @@ export async function threadMessages(run: MailRun, thread: string, signal?: Abor
     if (!cursor || seen.has(cursor)) break;
     seen.add(cursor);
   }
+  if (whole && cursor) throw new Error("Gmail did not return all of that conversation");
   return [...found.values()].sort((a, b) => messageAt(a) - messageAt(b));
 }
 
@@ -425,7 +426,7 @@ const UNSEEN_MS = 10_000;
  */
 export async function unseen(run: MailRun, thread: string, seen: string[] = [], signal?: AbortSignal): Promise<string | undefined> {
   const limit = AbortSignal.timeout(UNSEEN_MS);
-  const now = seen.length ? await threadMessages(run, thread, signal ? AbortSignal.any([signal, limit]) : limit).catch(() => []) : [];
+  const now = seen.length ? await threadMessages(run, thread, signal ? AbortSignal.any([signal, limit]) : limit, true).catch(() => []) : [];
   if (!now.length) return "That conversation couldn't be read, so nothing was sent";
   const newer = delivered(now).filter((raw) => !seen.includes(messageId(raw)!)).pop();
   if (!newer) return undefined;

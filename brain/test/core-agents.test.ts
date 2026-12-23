@@ -801,6 +801,7 @@ for (const [way, call] of WAYS) test(`through ${way}, a yes to a reply sends not
 for (const [way, call] of WAYS) for (const [when, change, why] of [
   ["he has answered it himself", (inbox: any) => inbox.messages.push(later("18s", { sender: "Me <me@home.com>", labelIds: ["SENT"] })), "You wrote after you were asked, so nothing was sent"],
   ["the conversation can't be read", (inbox: any) => { inbox.messages = undefined; }, "That conversation couldn't be read, so nothing was sent"],
+  ["there is more of the conversation than could be read", (inbox: any) => { inbox.nextPageToken = "more"; }, "That conversation couldn't be read, so nothing was sent"],
 ] as const) test(`through ${way}, an approved reply isn't sent when ${when}`, async (t) => {
   const inbox = { messages: [...FRIDAY.messages] };
   const it = lab(t, (ask) => /He said yes/.test(ask.all) ? say("OK.") : /has been asked/.test(ask.all) ? say("Waiting.") : call(), { MAIL_VIEW: "on" });
