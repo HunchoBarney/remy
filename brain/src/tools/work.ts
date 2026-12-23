@@ -94,7 +94,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
   const own = (thread: Thread): boolean => {
     if (all || thread.id === run?.thread) return true;
     const runs = store.all("run", { thread: thread.id });
-    const covered = (some: Run[]) => some.every((other) => covers(agent, store.need("agent", other.agent)));
+    const covered = (some: Run[]) => some.every((other) => (other.merge && !isActive(other)) || covers(agent, store.need("agent", other.agent)));
     if (thread.agent === agent.id) return covered(runs.filter(isActive));
     return run !== undefined && covers(agent, store.need("agent", thread.agent)) && runs.some((other) => other.root === run.root) && covered(runs) && shared(thread, runs);
   };
@@ -136,6 +136,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     if (command.op === "agent.create" && store.all("agent").some((other) => !other.deleted && other.name.toLowerCase() === command.agent.name.toLowerCase())) return "Not done: a bot already has that name.";
     const links = command.op === "issue.create" ? command.issue.links : command.op === "issue.update" ? command.set.links : undefined;
     if (links && !handed(links, [run?.issue, command.op === "issue.update" ? command.issue : undefined])) return "Not done: only he can link that email to an issue.";
+    if (links && command.op === "issue.update" && !handed(store.need("issue", command.issue).links.filter((link) => link.kind === "mail" && !links.some((kept) => kept.kind === "mail" && kept.account === link.account && kept.thread === link.thread)), [run?.issue])) return "Not done: only he can take that email off the issue.";
     const asked = question(core, command);
     if (asked) return ask(asked);
     changing?.();

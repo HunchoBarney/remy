@@ -435,6 +435,18 @@ test("an email he handed to one bot's work stays with it, and a thread he gives 
   assert.deepEqual(await ways(plain, part(keeper, "TODO-1").thread), [true, true, true]);
   assert.deepEqual(await ways(plain, part(keeper, "TODO-2").thread), [false, false, false]);
   assert.deepEqual(await ways(given, part(keeper, "TODO-1").thread), [false, false, false]);
+  await it.change({ op: "agent.update", agent: scout, set: { tools: ["agents", "mail", "issues"] } });
+  await it.change({ op: "agent.update", agent: keeper, set: { tools: ["agents", "mail", "issues"] } });
+  const unlink = (run: any) => as(run, "issues", { change: { op: "issue.update", issue: "TODO-1", set: { links: [] } } });
+  assert.equal(await unlink(plain), "Not done: only he can take that email off the issue.");
+  assert.deepEqual(it.object("issue", "TODO-1").links.filter(({ kind }) => kind === "mail"), [mail("lake")]);
+  assert.doesNotMatch(await as(plain, "issues", { change: { op: "issue.update", issue: "TODO-1", set: { links: [mail("lake")], title: "Handed over" } } }), /^Not done/);
+  assert.doesNotMatch(await unlink(given), /^Not done/);
+  const merged = part(keeper, "TODO-2");
+  it.core.change((work: any) => { work.moveRun(merged.id, "running"); work.moveRun(merged.id, "done"); const merge = work.startRun(merged.thread, { agent: "remy", text: "Merge" }); work.store.set("run", merge, { merge: "https://github.com/acme/site/pull/1" }); });
+  assert.match(await as(plain, "look", { kind: "thread", id: merged.thread }), /^Not done/);
+  it.core.change((work: any) => work.moveRun(it.list("run", { thread: merged.thread }).find((run: any) => run.merge).id, "failed"));
+  assert.doesNotMatch(await as(plain, "look", { kind: "thread", id: merged.thread }), /^Not done/);
   const about = (await it.change({ op: "thread.create", agent: scout, text: "Answer it", about: { kind: "mail", id: "lake", label: "Lake", account: "work" } })).made;
   assert.match(await as(plain, "tell_work", { thread: about, text: "Add the canoe" }), /^Not done: That work has an email that isn't shared with Scout/);
   const before = (await it.change({ op: "thread.create", text: "Plan the trip" })).made;
