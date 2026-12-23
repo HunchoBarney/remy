@@ -220,6 +220,15 @@ export interface Result extends Row {
   stats?: { files: number; added: number; removed: number };
   pull_request?: PullRequest;
   shortlist?: Shortlist;
+  shortlist_photos?: ShortlistPhoto[];
+}
+
+export interface ShortlistPhoto {
+  name: string;
+  page: string;
+  from?: string;
+  credit: string;
+  webp: string;
 }
 
 /** Things to buy on Amazon or meals to order on DoorDash, compared from public pages. He orders and pays there himself. */

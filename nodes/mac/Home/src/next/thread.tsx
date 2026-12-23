@@ -74,7 +74,7 @@ export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead:
       )}
     </div>
   )
-  if (entry.kind === "shortlist") return <ShortlistCard title={entry.title} list={entry.list} />
+  if (entry.kind === "shortlist") return <ShortlistCard title={entry.title} list={entry.list} photos={entry.photos} />
   if (entry.kind === "notice") return <p className="text-center text-small text-muted-foreground">{entry.text}</p>
   const request = entry.kind === "request" && work.requests.find((r) => r.id === entry.request)
   if (entry.kind === "request" && !request) return null

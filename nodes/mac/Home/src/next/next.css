@@ -24,14 +24,17 @@
 /* Options to choose from: one under another in the Dock, and side by side, row by row, where there is room. */
 .shortlist { container: shortlist / inline-size; }
 .shortlist-grid { display: grid; gap: 14px; padding: 8px 12px 12px; }
-.shortlist-labels { display: none; }
+.shortlist-photo { width: 100%; height: clamp(162px, 64cqw, 240px); margin-bottom: 5px; }
+.shortlist-name a { text-decoration: none; }
+.shortlist-name a:hover { text-decoration: underline; }
 .shortlist-option { display: grid; gap: 4px; min-width: 0; }
 .shortlist-option:not(:first-child) { border-top: 1px solid var(--border); padding-top: 12px; }
-.shortlist-fact { position: relative; display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: baseline; gap: 8px; }
+.shortlist-fact { display: grid; grid-template-columns: minmax(0, 34%) minmax(0, 1fr); align-items: baseline; gap: 8px; }
 @container shortlist (min-width: 560px) {
-  .shortlist-grid { grid-template-columns: fit-content(96px) repeat(var(--options), minmax(0, 1fr)); grid-template-rows: repeat(var(--rows), auto); gap: 7px 16px; }
-  .shortlist-labels, .shortlist-option { display: grid; grid-row: 1 / span var(--rows); grid-template-rows: subgrid; align-items: baseline; }
-  .shortlist-option:not(:first-child) { border-top: 0; padding-top: 0; }
-  .shortlist-fact { display: block; }
-  .shortlist-fact dt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .shortlist-grid:not([data-mixed]) { grid-template-columns: repeat(var(--options), minmax(0, 1fr)); gap: 5px 12px; }
+  .shortlist-grid:not([data-mixed]) .shortlist-option { grid-row: span var(--rows); grid-template-rows: subgrid; border-top: 0; padding-top: 0; }
+  .shortlist-photo { height: clamp(162px, 84cqw / var(--options), 248px); }
+  .shortlist-grid[data-mixed] .shortlist-option:has(.shortlist-photo) { grid-template: 1fr repeat(calc(var(--rows) - 2), auto) 1fr / auto minmax(0, 1fr); }
+  .shortlist-grid[data-mixed] .shortlist-name { align-self: end; }
+  .shortlist-grid[data-mixed] .shortlist-photo { grid-area: 1 / 1 / span var(--rows); width: 36cqw; height: 156px; margin: 0 8px 0 0; }
 }
