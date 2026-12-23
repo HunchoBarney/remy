@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
-import { AnimatePresence, motion, useIsPresent } from "motion/react"
+import { motion, useIsPresent } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { MovingRow } from "@/components/moving-row"
 import { ArrowUpRight, Check, ListPlus, Phone, TriangleAlert } from "lucide-react"
 import type { PhoneCall, PhoneQuestion, PhoneRequest } from "@/bridge/types"

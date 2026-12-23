@@ -32,7 +32,6 @@ async function open() {
   root = createRoot(el)
   await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={store}><NextShell native={false} route={route} /></WorkProvider></RemyProvider></TooltipProvider>))
   const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
-  await pass(50)
   const button = (name: string | RegExp, within: ParentNode = el) => {
     const found = [...within.querySelectorAll("button")].find((b) => { const n = b.getAttribute("aria-label") ?? b.textContent ?? ""; return typeof name === "string" ? n === name : name.test(n) })
     if (!found) throw new Error("no button " + name)

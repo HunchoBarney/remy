@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react"
 import { Dialog } from "radix-ui"
-import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
+import { motion, useReducedMotionConfig } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { Info, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"

@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react"
-import { AnimatePresence, motion } from "motion/react"
+import { motion } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { ChevronLeft, ChevronRight, Minus, Pause, Play, Plus, SkipBack, SkipForward, Square, Volume1, Volume2, VolumeX } from "lucide-react"
 import { Slider } from "radix-ui"
 import { QRCodeSVG } from "qrcode.react"

@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { AnimatePresence } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { MovingRow } from "@/components/moving-row"
 import { ChevronRight } from "lucide-react"
 import type { Suggestion, TypedCard } from "@/bridge/types"

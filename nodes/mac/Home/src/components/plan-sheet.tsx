@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react"
-import { AnimatePresence, motion } from "motion/react"
+import { motion } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { Check } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"

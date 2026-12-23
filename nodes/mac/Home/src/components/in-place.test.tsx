@@ -1,9 +1,8 @@
 // @vitest-environment happy-dom
 import { Activity, act } from "react"
 import { createRoot } from "react-dom/client"
-import { AnimatePresence } from "motion/react"
 import { afterEach, expect, it } from "vitest"
-import { InPlace } from "./in-place"
+import { AnimatePresence } from "./in-place"
 import { MovingRow } from "./moving-row"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -13,7 +12,7 @@ afterEach(() => { document.body.innerHTML = "" })
 it("shows a page again with its rows in place, and still moves one that comes later", async () => {
   const root = createRoot(document.body.appendChild(document.createElement("div")))
   const show = (visible: boolean, rows: string[]) => act(async () => root.render(
-    <Activity mode={visible ? "visible" : "hidden"}><InPlace /><AnimatePresence initial={false}>{rows.map((r) => <MovingRow key={r} id={r} />)}</AnimatePresence></Activity>,
+    <Activity mode={visible ? "visible" : "hidden"}><AnimatePresence initial={false}>{rows.map((r) => <MovingRow key={r} id={r} />)}</AnimatePresence></Activity>,
   ))
   /** How often the row was seen part way, until it has settled in view. */
   const partWay = async (id: string) => {
@@ -32,6 +31,7 @@ it("shows a page again with its rows in place, and still moves one that comes la
   expect(await partWay("b")).toBeGreaterThan(0)
   await show(false, ["a", "b"])
   await show(true, ["a", "b"])
+  expect(document.getElementById("b")!.style.opacity).toBe("1")
   expect(await partWay("b")).toBe(0)
   await show(true, ["a", "b", "c"])
   expect(await partWay("c")).toBeGreaterThan(0)

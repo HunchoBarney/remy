@@ -1,4 +1,5 @@
-import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
+import { motion, useReducedMotionConfig } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { MovingRow } from "@/components/moving-row"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { ArrowRight, Check, ChevronRight } from "lucide-react"

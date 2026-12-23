@@ -1,4 +1,5 @@
-import { AnimatePresence, motion } from "motion/react"
+import { motion } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { appear } from "@/lib/motion"
 import { CircleAlert, X } from "lucide-react"
 import { Button } from "@/components/ui/button"

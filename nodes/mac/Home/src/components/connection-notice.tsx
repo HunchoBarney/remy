@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
-import { AnimatePresence, motion } from "motion/react"
+import { motion } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { appear } from "@/lib/motion"
 import { WifiOff } from "lucide-react"
 import { Button } from "@/components/ui/button"

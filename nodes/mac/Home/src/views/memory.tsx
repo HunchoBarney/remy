@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { AnimatePresence } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { MovingRow } from "@/components/moving-row"
 import NumberFlow from "@number-flow/react"
 import { Pencil, Search, X } from "lucide-react"

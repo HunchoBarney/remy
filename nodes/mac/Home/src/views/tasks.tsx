@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { AnimatePresence, motion } from "motion/react"
+import { motion } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { MovingRow } from "@/components/moving-row"
 import * as chrono from "chrono-node"
 import { ArrowUpRight, CalendarDays, Check, Plus } from "lucide-react"

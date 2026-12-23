@@ -1,5 +1,6 @@
 import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
-import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
+import { motion, useReducedMotionConfig } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
 import { BookUser, Bot, CalendarDays, CodeXml, Inbox, ListChecks, History, House, Mail, MessageCircle, MonitorSmartphone, NotebookText, PanelLeft, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"

@@ -247,17 +247,18 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         {hasSide && narrow && peek && <button aria-label="Close sidebar" className="absolute inset-0 z-10 bg-black/15" onClick={() => setPeek(false)} />}
         <div className={cn("shrink-0", narrow ? "absolute top-[52px] bottom-0 left-[72px] z-20" : "relative")} style={{ width: sideOpen && !narrow ? SIDE : 0 }}>
           <div className="pointer-events-none absolute inset-y-0 left-0 [clip-path:inset(0_-40px_0_0)]" style={{ width: SIDE }}>
-          <motion.div inert={!sideOpen} style={{ x: sideX }} className={cn("pointer-events-auto h-full", narrow && "rounded-r-xl bg-background", narrow && sideOpen && "shadow-xl")}>{visited.map((a) => sides[a] && <Activity key={a} mode={a === place.area ? "visible" : "hidden"}><InPlace /><div className="h-full">{sides[a]}</div></Activity>)}</motion.div>
+          <motion.div inert={!sideOpen} style={{ x: sideX }} className={cn("pointer-events-auto h-full", narrow && "rounded-r-xl bg-background", narrow && sideOpen && "shadow-xl")}>{visited.map((a) => sides[a] && <Activity key={a} mode={a === place.area ? "visible" : "hidden"}><InPlace><div className="h-full">{sides[a]}</div></InPlace></Activity>)}</motion.div>
           </div>
         </div>
         <main className="relative min-w-0 flex-1 [clip-path:inset(0_0_0_-236px)]">
           <motion.div style={{ x: pageX }} className="absolute inset-0">
           {visited.map((a) => (
             <Activity key={a} mode={a === place.area ? "visible" : "hidden"}>
-              <InPlace />
-              <div className="@container/view absolute inset-0 flex flex-col overflow-hidden [&>*]:min-h-0 [&>*]:flex-1" data-shell={a}>
-                <ViewBoundary><Suspense>{view(a)}</Suspense></ViewBoundary>
-              </div>
+              <InPlace>
+                <div className="@container/view absolute inset-0 flex flex-col overflow-hidden [&>*]:min-h-0 [&>*]:flex-1" data-shell={a}>
+                  <ViewBoundary><Suspense>{view(a)}</Suspense></ViewBoundary>
+                </div>
+              </InPlace>
             </Activity>
           ))}
           </motion.div>

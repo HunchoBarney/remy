@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react"
-import { AnimatePresence, motion } from "motion/react"
+import { motion } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { MovingRow } from "@/components/moving-row"
 import { toast } from "sonner"
 import { Ellipsis, Mail, ThumbsDown, X } from "lucide-react"

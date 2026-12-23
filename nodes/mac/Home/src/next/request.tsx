@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react"
-import { AnimatePresence } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { toast } from "sonner"
 import { MovingRow } from "@/components/moving-row"
 import { Button } from "@/components/ui/button"

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
-import { AnimatePresence, motion } from "motion/react"
+import { motion } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { Car, MapPin, Video } from "lucide-react"
 import { Rolling } from "@/components/number"
 import { Button } from "@/components/ui/button"
