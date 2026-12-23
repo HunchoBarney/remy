@@ -113,7 +113,7 @@ function Preparing({ setup }: { setup: NonNullable<CodeThread["setup"]> }) {
       {setup.filter(s => s.status !== "skipped").map(({ stage, status, detail }) => (
         <li key={stage}>
           {status === "running" ? <TextShimmer as="span">{stages[stage]}</TextShimmer> :
-            status === "failed" ? <details><summary className="text-destructive outline-ring">{stages[stage]} failed</summary>
+            status === "failed" ? <details open={stage !== "install"}><summary className="text-destructive outline-ring">{stages[stage]} failed</summary>
               {detail && <pre tabIndex={0} className="mt-1 max-h-48 overflow-auto wrap-anywhere whitespace-pre-wrap">{detail}</pre>}</details> :
             <span>{stages[stage]} · Done</span>}
         </li>

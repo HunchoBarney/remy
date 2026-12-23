@@ -89,6 +89,25 @@ it("keeps an answer that is too long", async () => {
   expect(v.field("Answer").value).toHaveLength(8_193)
 })
 
+it("sends his next one first after a failure, also when what waits isn't listed yet", async () => {
+  mount({ status: "failed", setup: [{ stage: "worktree", status: "failed", detail: "Your message waits, and goes after your next one." }] })
+  await v.type("Message", "Try again")
+  await v.key("Message", { key: "Enter" })
+  await v.type("Message", "And again")
+  await v.key("Message", { key: "Enter", metaKey: true })
+  expect(v.asked()).toEqual([
+    { type: "message", threadId: "cart", text: "Try again", delivery: "steer" },
+    { type: "message", threadId: "cart", text: "And again", delivery: "steer" },
+  ])
+})
+
+it("keeps the order while a finished task's queue goes on", async () => {
+  mount({ status: "completed", queue: [{ turnId: "t2", text: "Second" }] })
+  await v.type("Message", "Third")
+  await v.key("Message", { key: "Enter" })
+  expect(v.asked()).toEqual([{ type: "message", threadId: "cart", text: "Third", delivery: "queue" }])
+})
+
 it("removes one queued message and keeps the rest", async () => {
   mount({ ...running, queue: [{ turnId: "t2", text: "Second" }, { turnId: "t3", text: "Third" }] })
   await v.click("Remove “Third”")
@@ -193,6 +212,20 @@ it("can skip a question", async () => {
   expect(v.find("Allow once")).toBeUndefined()
   await v.click("Skip")
   expect(v.asked()).toEqual([{ type: "answer", threadId: "cart", approvalId: "q", allow: false }])
+})
+
+it("takes a follow-up while Codex starts, and gives it back with the reason when it can't go", async () => {
+  mount({ status: "completed" }, { codex: "starting" })
+  const reply = held()
+  v.on("message", () => reply.promise)
+  await v.type("Message", "And the total")
+  await v.key("Message", { key: "Enter" })
+  await v.key("Message", { key: "Enter" })
+  expect(v.asked()).toEqual([{ type: "message", threadId: "cart", text: "And the total", delivery: "steer" }])
+  expect(v.field("Message").value).toBe("")
+  await act(async () => reply.reject(new Error("Connect ChatGPT first.")))
+  expect(v.field("Message").value).toBe("And the total")
+  expect(v.text()).toContain("Connect ChatGPT first.")
 })
 
 it("offers sign-in where Send would be, then waits for the browser", async () => {

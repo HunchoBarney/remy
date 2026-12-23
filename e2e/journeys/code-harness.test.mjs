@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, writeFileSync } from "node:fs"
-import { basename, join } from "node:path"
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { basename, dirname, join } from "node:path"
 import { after, before, beforeEach, describe, test } from "node:test"
 import { makeRepo } from "../code/index.mjs"
 import { person } from "../lib/person.mjs"
@@ -262,6 +262,57 @@ describe("Code with the harness: his real projects", () => {
   test("nothing in the page broke", () => assert.deepEqual(c.me.errors, []))
 })
 
+describe("Code with the harness: when a task's folder can't be made", () => {
+  let c
+  before(async () => { c = await coder({ slowSeconds: 20, maxRunning: 1 }); await c.open(); await c.choose() })
+  after(() => c?.quit())
+
+  test("what he wrote stays, says why, still waits after Remy opens again, and goes once", async () => {
+    const stopped = async () => /^Stopped$/m.test(await c.status())
+    await c.start("Explain the parser slowly")
+    await c.until("Codex working", async () => /Looking through the project/.test(await c.log()))
+    await c.start("Explain the router")
+    await c.until("Its place in line", async () => /Waiting/.test(await c.status()))
+    const folders = dirname(c.folder())
+    await c.message().fill("Describe the config")
+    await c.button("Queue").click()
+    await c.until("The queued message", async () => /Describe the config/.test(await c.text()))
+    await c.button("Stop").click()
+    await c.until("Stop", stopped)
+    await c.list().getByRole("button", { name: /^Explain the parser slowly/ }).click()
+    await c.button("Stop").click()
+    await c.until("Stop", stopped)
+    await c.list().getByRole("button", { name: /^Explain the router/ }).click()
+    chmodSync(folders, 0o500)
+    try {
+      await c.message().fill("Describe the seed script")
+      await c.message().press("Enter")
+      await c.until("The failure", async () => /^Failed$/m.test(await c.status()))
+      assert.match(await c.log(), /Git couldn't make a folder for this task\. Your message waits, and goes after your next one\./)
+      await c.me.shot("harness-folder-failed")
+      await c.message().fill("Describe the build")
+      await c.message().press("Enter")
+      await c.until("The second failure", async () => /Describe the build/.test(await c.log()) && /^Failed$/m.test(await c.status()))
+      assert.match(await c.log(), /Your message waits, and goes after your next one\./)
+      await c.restart()
+      await c.list().getByRole("button", { name: /^Explain the router/ }).click()
+      const held = c.task().getByRole("list", { name: "Queued messages" })
+      await c.until("All messages waiting", async () => await held.getByRole("listitem").count() === 3)
+      assert.match(await held.innerText(), /Held\s+Describe the build\s+Held\s+Describe the seed script\s+Held\s+Describe the config/)
+      await c.me.shot("harness-folder-failed-reopened")
+    } finally {
+      chmodSync(folders, 0o700)
+    }
+    await c.message().fill("Describe the changelog first")
+    await c.message().press("Enter")
+    await c.until("The queue going out", async () => !await c.task().getByRole("list", { name: "Queued messages" }).count(), 40_000)
+    await c.finish(40_000)
+    for (const words of ["Describe the changelog first", "Describe the build", "Describe the seed script", "Describe the config"])
+      assert.equal((await c.log()).split("\n").filter((line) => line.trim() === words).length, 1, words + " in:\n" + await c.log())
+    await c.me.shot("harness-folder-failed-sent")
+  })
+})
+
 describe("Code with the harness: day to day", () => {
   let c
   before(async () => { c = await coder({ slowSeconds: 5 }); await c.open(); await c.choose() })
@@ -274,6 +325,27 @@ describe("Code with the harness: day to day", () => {
     await c.list().getByRole("button", { name: /^Describe the seed script/ }).click()
     await c.until("The conversation", async () => ANSWER.test(await c.log()))
     await c.me.shot("harness-after-quit")
+  })
+
+  test("his first message goes out even while Codex is still starting, once", async () => {
+    const words = "Describe the project"
+    await c.rig.restart()
+    await c.me.reopen()
+    c.me.errors.length = 0
+    await c.me.go("Code")
+    await c.newTask()
+    assert.match(await c.text(), /Starting…/)
+    const box = c.task().getByRole("textbox", { name: "Task" })
+    await box.fill(words)
+    await box.press("Enter")
+    await c.me.shot("harness-sent-while-starting")
+    assert.equal(await box.inputValue(), "")
+    assert.match(await c.task().getByRole("list", { name: "Starting" }).innerText(), new RegExp("Waiting\\s+" + words))
+    await c.until("The task opening", () => c.message().count(), 30_000)
+    await c.finish()
+    assert.match(await c.log(), ANSWER)
+    await c.me.shot("harness-sent-while-starting-done")
+    assert.equal(await c.list().getByRole("button", { name: /^Describe the project/ }).count(), 1)
   })
 
   test("after npm install, Changes works and leaves node_modules out", async () => {
