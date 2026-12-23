@@ -98,8 +98,10 @@ test("Mail has Inbox's place in the sidebar, and he reads and answers an email t
   } finally { await me?.close(); await today.stop() }
 })
 
-test("in the new app a to-do due today is in Calendar and within reach on Home, and both follow what he does to it", async () => {
-  const me = await person(rig)
+test("in the new app a to-do due today is in Calendar and within reach on Home, and both follow what he does to it", async (t) => {
+  const own = await startRig({ connected: ["gmail", "googlecalendar"], next: true })
+  t.after(() => own.stop())
+  const me = await person(own)
   const title = "Water the ferns"
   const nav = (name, label) => me.page.getByRole("navigation", { name }).getByRole("button", { name: label }).click()
   const card = me.page.getByRole("dialog")
@@ -173,23 +175,24 @@ test("in the new app a to-do due today is in Calendar and within reach on Home, 
     await open()
     await card.getByRole("button", { name: "Remove issue" }).click()
     await shows(0)
-    const kept = async () => (await rig.mac.ask({ type: "core.get", query: { op: "list", kind: "issue" } })).changes.some(({ object }) => object.title === title)
+    const kept = async () => (await own.mac.ask({ type: "core.get", query: { op: "list", kind: "issue" } })).changes.some(({ object }) => object.title === title)
     for (let tries = 0; await kept(); tries++) { assert.ok(tries < 200, "it was never removed"); await settle(50) }
     await shows(0)
     assert.deepEqual(me.errors, [])
   } finally { await me.close() }
 })
 
-test("in the new app a reminder due today is on Home and in Calendar with three overdue ones ahead of it", async () => {
-  const { local, permissions } = rig.mac.saved
-  const was = { lists: local.lists, tasks: local.tasks, reminders: permissions.Reminders }
+test("in the new app a reminder due today is on Home and in Calendar with three overdue ones ahead of it", async (t) => {
+  const own = await startRig({ connected: ["gmail", "googlecalendar"], next: true })
+  t.after(() => own.stop())
+  const { local, permissions } = own.mac.saved
   const reminder = (title, days) => ({ id: "mac:" + title, list: "mac:reminders", title, due: Date.now() + days * 86_400_000 })
   local.lists = [{ id: "mac:reminders", name: "Reminders" }]
   local.tasks = [reminder("Return the library books", -3), reminder("Pay the window cleaner", -2), reminder("Post the parcel", -1), reminder("Call the plumber", 0)]
   permissions.Reminders = true
   let me
   try {
-    me = await person(rig)
+    me = await person(own)
     const listed = me.page.locator(".day-todos li").filter({ hasText: "Call the plumber" })
     await me.go("Home")
     await listed.waitFor()
@@ -202,11 +205,7 @@ test("in the new app a reminder due today is on Home and in Calendar with three 
     await due.getByRole("button", { name: "Complete Call the plumber" }).waitFor({ state: "detached" })
     for (let tries = 0; !local.tasks.at(-1).done; tries++) { assert.ok(tries < 200, "the Mac never ticked it off"); await settle(50) }
     assert.deepEqual(me.errors, [])
-  } finally {
-    await me?.close()
-    Object.assign(local, { lists: was.lists, tasks: was.tasks })
-    permissions.Reminders = was.reminders
-  }
+  } finally { await me?.close() }
 })
 
 test("in the new app he answers an email in the Mail area, finds an old one with ⌘K, and writes to someone from People", async () => {
