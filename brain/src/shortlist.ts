@@ -378,7 +378,7 @@ export function shortlistTool({ look, keep, made, his }: ShortlistHome): Tool {
       const found = before ?? await look(asked).catch((error: unknown) => ({ failed: limitReply(error) ?? "The search didn't finish." }));
       if (found && "failed" in found) return `Failed: ${found.failed} There is no card.`;
       const unchecked = asked.unchecked ? `\nNot checked: ${asked.unchecked.join(", ")}. A card can't check amounts, stock, delivery, hours or fees, or more than ${LABELS - 1} requirements. Unless max_price covers it, tell him.` : "";
-      if (!found) return `No option passed every check${asked.must.length ? `, including a read page showing it has ${asked.must.join(" and ")}` : ""}, so there is no card. That doesn't mean there is none. Tell him you found nothing you can stand behind, and name nothing from memory. Offer one way to widen it.${unchecked}`;
+      if (!found) return `No option passed every check${asked.must.length ? `, including read pages showing it has ${asked.must.join(" and ")}` : ""}, so there is no card. That doesn't mean there is none. Tell him you found nothing you can stand behind, and name nothing from memory. Offer one way to widen it.${unchecked}`;
       if (!before) keep(asked.want, found);
       return `He sees this on the card now. A fact without text is one no page said, and an option without a price has none he can count on.\n${untrusted("web", JSON.stringify(found))}${found.options.length < asked.count ? `\nOnly ${found.options.length} of ${asked.count} could be backed by a page.` : ""}${unchecked}`;
     },

@@ -427,7 +427,7 @@ test("with nothing found there is no card, and Remy is told to name nothing from
   const thread = (await it.change({ op: "thread.create", text: "Find dinner" })).made;
   await it.ended(thread);
   assert.deepEqual(it.list("result", { thread }), []);
-  assert.match(last(it.asks.at(-1)!.input), /including a read page showing it has Vegetarian, so there is no card[\s\S]*name nothing from memory/);
+  assert.match(last(it.asks.at(-1)!.input), /including read pages showing it has Vegetarian, so there is no card[\s\S]*name nothing from memory/);
   assert.deepEqual(it.said(thread), ["I found nothing I can stand behind."]);
 });
 
