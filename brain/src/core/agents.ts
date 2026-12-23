@@ -305,8 +305,9 @@ export class Agents {
     const { store } = this.hub;
     const said = store.events(child.thread, { run: child.id, limit: 200 }).events.filter(({ body }) => body.type === "message" && body.from === "agent").at(-1);
     const results = store.list("result", { thread: child.thread, limit: 20 }).objects.filter((result) => result.run === child.id).map((result) => `${result.title}${result.url ? ` ${result.url}` : ""}`);
-    const how = child.state === "done" ? "finished" : child.state === "failed" ? "failed" : "was stopped";
-    return [`Your helper on "${child.title}" (thread ${child.thread}) ${how}.`, child.state === "failed" ? `Why:\n${quoted(child.reason ?? "no reason given")}` : "", said && "text" in said.body ? quoted(said.body.text) : "", results.length ? `Results:\n${child.agent === run.agent ? results.join("\n") : quoted(results.join("\n"))}` : ""].filter(Boolean).join("\n");
+    const its = (text: string) => (child.agent === run.agent ? text : quoted(text));
+    const how = child.state === "done" ? "finished" : child.state === "failed" ? `failed: ${its(child.reason ?? "no reason given")}` : "was stopped";
+    return [`Your helper on "${child.title}" (thread ${child.thread}) ${how}.`, said && "text" in said.body ? quoted(said.body.text) : "", results.length ? `Results:\n${its(results.join("\n"))}` : ""].filter(Boolean).join("\n");
   }
 
   /** What a run starts with: the conversation so far, the issue it is for, and what was asked. */
