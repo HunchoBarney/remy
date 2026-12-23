@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
 import { after, before, test } from "node:test"
 import { person } from "../lib/person.mjs"
+import { addPc } from "../lib/runner.mjs"
 import { startRig } from "../rig.mjs"
 
 /** Talking in the new app while the connection to the Brain drops. */
@@ -33,7 +35,7 @@ const holdPage = async () => {
   return { release: async () => { release(); await Promise.all(waiting); await me.page.unroute(path) } }
 }
 
-before(async () => { rig = await startRig({ core: true, connected: ["gmail", "googlecalendar"], talk: true, keysVars: { RESPONSES_PER_MINUTE: "600" } }); me = await person(rig) })
+before(async () => { rig = await startRig({ core: true, connected: ["gmail", "googlecalendar"], talk: true, brainVars: { RUNNERS: "on" }, keysVars: { RESPONSES_PER_MINUTE: "600" } }); me = await person(rig) })
 after(async () => { await me?.close(); await rig?.stop() })
 
 test("what he says while the connection is down goes to the conversation he is looking at", async () => {
@@ -190,6 +192,32 @@ test("a conversation he moved on from while the connection was down doesn't take
   assert.deepEqual((await his(there)).slice(words), ["What's on my calendar tomorrow?", "What's on my calendar today?"])
   assert.deepEqual(await Promise.all((await since(before)).map(({ id }) => his(id))), [["Find the parking permit email"]])
   assert.equal(aim(), there)
+  rig.mac.talk("standby")
+})
+
+test("a Stop he says as the connection drops, for work on a PC that is offline, is never called done", async () => {
+  const pc = await addPc(rig, "Studio PC")
+  const { made } = await rig.mac.ask({ type: "core.change", key: randomUUID(), command: { op: "thread.create", title: "Rename the seed job", text: "Rename the seed job", runner: pc.id } })
+  await until("the PC never got it", () => pc.started.find(({ thread }) => thread === made))
+  const run = async () => (await get({ op: "list", kind: "run" })).changes.map(({ object }) => object).find(({ thread }) => thread === made)
+  await until("it never started", async () => (await run()).state === "running")
+  await area("Home")
+  await me.page.getByRole("button", { name: /Rename the seed job/ }).first().click()
+  await until("the conversation never opened", () => aim() === made)
+  pc.close()
+  await until("the PC still online", async () => (await get({ op: "list", kind: "runner" })).changes.find(({ object }) => object.id === pc.id)?.object.online === false)
+  rig.mac.talk("listening")
+  await pill().waitFor()
+  const stop = rig.mac.speak("Stop")
+  await until("he never stopped it", async () => (await run()).stopping)
+  rig.mac.setOnline(false)
+  await until("the connection never dropped", () => !rig.mac.features)
+  // Longer than the Brain waits for the PC, so its first answer reaches nobody.
+  await new Promise((done) => setTimeout(done, 3_000))
+  rig.mac.setOnline(true)
+  assert.match((await stop).answer, /hasn't said that it has, so it may still be going/)
+  const { state, stopping } = await run()
+  assert.deepEqual({ state, stopping }, { state: "running", stopping: true })
   rig.mac.talk("standby")
 })
 
