@@ -28,7 +28,7 @@ const two = (n: number) => String(n).padStart(2, "0")
 const quiet = "w-full rounded-lg pr-5 text-muted-foreground hover:text-foreground"
 const boxed = "w-full rounded-lg border border-input bg-popover pr-6 pl-2.5 text-sm aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40"
 
-/** The last one said, which the next replaces: taking back an edit of someone since deleted can't work. */
+/** The last one said about an edit, which the next replaces: taking back an edit of someone since deleted can't work. One that holds someone he deleted stays beside the next. */
 let said: string | number | undefined
 /** Says it is done, with the way back. It belongs to this home, and stays when Undo didn't get there. */
 function useUndo() {
@@ -38,16 +38,18 @@ function useUndo() {
   const say = (words: string, contact: string, undo?: Command, ms = UNDO_MS) => {
     const home = client.state.homeGeneration
     const here = () => client.state.homeGeneration === home
+    const holds = undo?.type === "contact.restore"
     const back = async () => {
       if (!undo || !here()) return
       const answer = await run(undo)
       if (!here()) return
       if (answer) client.contacts.select(savedId(contact))
-      else if (failure(undo) !== "refused") say(words, contact, undo, ONLY_COPY_MS)
+      else if (holds || failure(undo) !== "refused") say(words, contact, undo, ONLY_COPY_MS)
     }
-    toast.dismiss(said)
+    if (said !== undefined) toast.dismiss(said)
     const off = client.subscribe(() => { if (!here()) { off(); toast.dismiss(id) } })
-    const id = said = toast(words, { duration: ms, onDismiss: off, onAutoClose: off, ...(undo && { action: { label: "Undo", onClick: () => void back() } }) })
+    const id = toast(words, { duration: ms, onDismiss: off, onAutoClose: off, ...(undo && { action: { label: "Undo", onClick: () => void back() } }) })
+    said = holds ? undefined : id
   }
   return say
 }

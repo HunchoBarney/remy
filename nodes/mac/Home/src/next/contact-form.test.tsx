@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
+import { toast } from "sonner"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound } from "@/bridge/types"
@@ -43,7 +44,7 @@ beforeEach(async () => {
     { type: "feed", items: [], contacts: [{ id: "m1", app: "gmail", handle: "linda@example.com", name: "Linda Kang", title: "Dinner on Sunday?", at: Date.now() }] },
   ]) push(message as Inbound) })
 })
-afterEach(() => { act(() => root.unmount()); document.body.innerHTML = ""; refused.mockClear() })
+afterEach(() => { toast.dismiss(); act(() => root.unmount()); document.body.innerHTML = ""; refused.mockClear() })
 
 const card = () => document.querySelector<HTMLElement>("[role=dialog]")
 const named = (b: Element) => b.getAttribute("aria-label") ?? b.textContent!.trim()
@@ -212,6 +213,25 @@ it("keeps Undo until it gets there, and drops it in another home", async () => {
   await act(async () => (client as unknown as { forgetSaved(): void }).forgetSaved())
   await settle(500)
   expect(button("Undo")).toBeUndefined()
+})
+
+it("keeps everyone he deleted until each is back, also when Remy refuses or he goes on", async () => {
+  const [one, two] = contacts()
+  const undo = (name: string) => [...document.querySelectorAll<HTMLElement>("[data-sonner-toast]")].find((t) => t.textContent!.includes(name))?.querySelector<HTMLButtonElement>("[data-button]")
+  const remove = async (id: string) => { await pick("saved:" + id); await press("Edit"); await press("Delete contact"); await settle(400) }
+  await remove(one.id)
+  const run = source.run
+  source.run = async () => { throw Object.assign(new Error("Remy hit an error on its side, and nothing was changed. Try again."), { code: "refused" }) }
+  await act(async () => undo(one.name)!.click())
+  await settle(400)
+  source.run = run
+  await remove(two.id)
+  expect([undo(one.name), undo(two.name)].map(Boolean)).toEqual([true, true])
+  await act(async () => undo(two.name)!.click())
+  await settle(400)
+  await act(async () => undo(one.name)!.click())
+  await settle(400)
+  expect(contacts().map((c) => c.name).sort()).toEqual([one.name, two.name].sort())
 })
 
 it("fills in no more of a name than can be kept", async () => {
