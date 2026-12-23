@@ -232,7 +232,7 @@ function act(work: Work, { text, shows }: Asked, { thread, about, there, open: s
   const here = store.get("thread", thread);
   if (there && !here) return { reply: GONE };
   if (stopsThis(text) && (!runs || runs.length)) {
-    if (!here) return { reply: STOPPED };
+    if (!here) return { reply: "Nothing was going there, so there was nothing to stop." };
     const now = going(work, thread);
     const mine = runs ? now.filter((run) => runs.includes(run.id)) : now;
     if (mine.length) {

@@ -1106,3 +1106,17 @@ test("work that waits for him isn't called still working", async (t) => {
   assert.equal(it.list("run")[0].state, "needs_you");
   assert.match(told(), /^It's waiting for you/);
 });
+
+test("a Stop behind words that were canceled doesn't say it stopped something", async (t) => {
+  const { it, ws, send, looks } = await talking(t, never);
+  await looks(null);
+  const [first, stop] = [crypto.randomUUID(), crypto.randomUUID()];
+  const told = (id: string) => ws.sent.find((message: any) => message.type === "reply" && message.id === id)?.text;
+  const spoke = await held(it, () => send(spoken(first, "Plan travel")));
+  void send(spoken(stop, "Stop"));
+  await send({ type: "stop", run: first });
+  spoke.go();
+  await it.until(() => told(first) && told(stop), "both answers");
+  assert.deepEqual([told(first), told(stop)], [CANCELED, "Nothing was going there, so there was nothing to stop."]);
+  assert.equal(it.list("run").length, 0);
+});
