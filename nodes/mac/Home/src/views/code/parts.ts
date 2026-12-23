@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react"
-import type { CodeClient, CodeCommand, CodeFolder, CodeKept, CodeSnapshot, CodeThread } from "@/bridge/code"
+import type { CodeClient, CodeCommand, CodeFolder, CodeKept, CodeSnapshot, CodeThread, EngineState } from "@/bridge/code"
 import { tooLong } from "./limits"
 
 /** Reads one stable part of the snapshot, so a task that streams doesn't redraw the others. */
@@ -26,11 +26,13 @@ class Store {
 
 /** What is under way and what went wrong, by task and area, shared by every part showing that task. */
 class Actions extends Store {
-  private running = new Set<string>()
+  private running = new Map<string, CodeCommand>()
   private errors = new Map<string, string>()
   constructor(private client: CodeClient) { super() }
   pending = (key: string) => this.running.has(key)
   error = (key: string) => this.errors.get(key)
+  /** New tasks the Mac hasn't answered yet, oldest first. */
+  starts = () => [...this.running.values()].flatMap(c => c.type === "send" && !c.threadId ? [c.text] : [])
   /** Shows one action's error under another key, where the part that asked looks for it. */
   move = (from: string, to: string) => {
     const message = this.errors.get(from)
@@ -55,7 +57,7 @@ class Actions extends Store {
   /** One action at a time per key; a second press while it is under way does nothing. */
   run = async (key: string, command: CodeCommand) => {
     if (this.running.has(key) || !this.fits(key, command)) return false
-    this.running.add(key)
+    this.running.set(key, command)
     this.errors.delete(key)
     this.changed()
     try {
@@ -160,6 +162,9 @@ export function useKeepFocus(box: RefObject<HTMLElement | null>, next: string) {
     box.current?.querySelector<HTMLElement>(next)?.focus({ preventScroll: true })
   })
 }
+
+/** Whether a message can go to the Mac now. While Codex starts, the Mac keeps it and sends it once Codex is there. */
+export const takesMessages = (codex: EngineState) => codex === "ready" || codex === "starting"
 
 export const isActive = (thread: CodeThread) => ["starting", "running", "waiting", "stopping"].includes(thread.status)
 /** Whether anything still goes on in a task: its agent, its tests or an action such as a commit. */
