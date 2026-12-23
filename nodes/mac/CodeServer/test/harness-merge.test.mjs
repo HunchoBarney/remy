@@ -128,12 +128,16 @@ test("a sum that stays the same hides no check that runs or failed again, and no
   const of = (...nodes) => ({ state: "FAILURE", contexts: { nodes } });
   const talk = (id, comment, isResolved = false) => ({ id, isResolved, comments: { nodes: [{ id: comment }] } });
   const lint = run(1, "lint", "FAILURE");
-  const before = { checks: of(lint, run(1, "build", "SUCCESS"), run(2, "build", "FAILURE")), unresolved: [talk("t1", "c1"), talk("t2", "c2", true)] };
+  const slow = run(4, "slow", null);
+  const before = { checks: of(lint, slow, run(1, "build", "SUCCESS"), run(2, "build", "FAILURE")), unresolved: [talk("t1", "c1"), talk("t2", "c2", true)] };
   for (const [change, words] of [
-    [{ checks: of(lint, run(1, "build", null), run(2, "build", "FAILURE")) }, /check build is running again/],
-    [{ checks: of(lint, run(1, "build", "FAILURE"), run(2, "build", "SUCCESS")) }, /check build has failed since/],
-    [{ checks: of(lint, run(1, "build", "SUCCESS"), run(2, "build", "FAILURE"), run(3, "scan", null)) }, /check scan is running now/],
-    [{ checks: of(lint, run(2, "build", "FAILURE")) }, /check build is gone/],
+    [{ checks: of(lint, slow, run(1, "build", null), run(2, "build", "FAILURE")) }, /check build is running again/],
+    [{ checks: of(lint, slow, run(1, "build", "FAILURE"), run(2, "build", "SUCCESS")) }, /check build has failed since/],
+    [{ checks: of(lint, slow, run(1, "build", "SUCCESS"), run(2, "build", "FAILURE"), run(3, "scan", null)) }, /check scan is running now/],
+    [{ checks: of(lint, slow, run(2, "build", "FAILURE")) }, /check build is gone/],
+    [{ checks: of(lint, run(1, "build", "SUCCESS"), run(2, "build", "FAILURE")) }, /check slow is gone/],
+    [{ checks: of(slow, run(1, "build", "SUCCESS"), run(2, "build", "FAILURE")) }, /check lint is gone/],
+    [{ checks: of(run(1, "lint", null), slow, run(1, "build", "SUCCESS"), run(2, "build", "FAILURE")) }, /check lint is running again/],
     [{ unresolved: [talk("t1", "c1", true), talk("t2", "c2")] }, /new review comments/],
     [{ unresolved: [talk("t1", "c3"), talk("t2", "c2", true)] }, /new review comments/],
   ]) {
@@ -145,8 +149,19 @@ test("a sum that stays the same hides no check that runs or failed again, and no
   }
   const better = await onPull(before);
   const { offer } = await better.ask();
-  Object.assign(better.mine, { checks: of(run(1, "lint", null), run(1, "build", "SUCCESS"), run(2, "build", "SUCCESS")), unresolved: [talk("t1", "c1", true), talk("t2", "c2", true)] });
+  Object.assign(better.mine, { checks: of(run(1, "lint", "SUCCESS"), run(4, "slow", "SUCCESS"), run(1, "build", "SUCCESS"), run(2, "build", "SUCCESS"), run(3, "scan", "SUCCESS")), unresolved: [talk("t1", "c1", true), talk("t2", "c2", true)] });
   assert.equal((await better.merge(offer)).pullRequest.state, "merged");
+});
+
+test("a refusal is known from the look that refused it, before GitHub is read again", async () => {
+  const run = await onPull({ checks: checks(["build", "SUCCESS"]) });
+  const { offer } = await run.ask();
+  run.mine.checks = checks(["build", "FAILURE"]);
+  run.hub.onRead = () => queueMicrotask(() => (run.mine.checks = checks(["build", "SUCCESS"])));
+  run.hub.reads = 0;
+  const { pullRequest, why } = await run.merge(offer);
+  assert.deepEqual([pullRequest.checks.state, run.hub.reads, run.hub.calls, run.sent], ["failing", 1, [], 0]);
+  assert.match(why, /check build has failed since/);
 });
 
 test("he isn't asked about more than can be compared", async () => {
@@ -170,6 +185,16 @@ test("a merge that went to another branch at the last moment, or can't be read, 
   assert.match((await run.outcome(offer)).why, /into release, not main/);
   Object.assign(run.mine, { baseRefName: "main", headRefOid: "f".repeat(40) });
   assert.match((await run.outcome(offer)).why, /another commit/);
+
+  const late = await onPull();
+  const asked = await late.ask();
+  late.hub.onMerge = () => {
+    late.hub.reads = 0;
+    late.hub.onRead = () => Object.assign(late.mine, late.hub.reads === 1 ? { state: "OPEN" } : { state: "MERGED", baseRefName: "release" });
+  };
+  const old = await late.merge(asked.offer);
+  assert.deepEqual([late.hub.reads, old.pullRequest.base], [2, "release"], "an answer that still has it open doesn't say where it went");
+  assert.match(old.why, /into release, not main/);
 
   const unread = await onPull();
   const agreed = await unread.ask();

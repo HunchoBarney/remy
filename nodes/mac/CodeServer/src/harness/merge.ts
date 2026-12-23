@@ -38,12 +38,6 @@ const LOOKS = 5;
 const LOOK_MS = 1_000;
 const NAMES = 20;
 
-/** How often it is looked up where a merge went, which GitHub alone can say. */
-const READS = 3;
-
-const FAILING = ["failing"] as const;
-const UNFINISHED = ["pending", "failing"] as const;
-const PASSING = ["passing"] as const;
 const REVIEWS = ["approved", "none", "pending", "changesRequested"] as const;
 const REVIEW = { approved: "Approved", none: "None is required or asked for", pending: "Waiting for a review", changesRequested: "Changes are requested" } as const;
 
@@ -79,13 +73,13 @@ const hindrance = ({ state, mergeable, base }: PullRequest, { all }: Details): s
 const worse = (offer: MergeOffer, now: PullRequest, { checks, open }: Details): string | undefined => {
   if (now.title !== offer.title) return "The pull request has another title now";
   for (const { id, name } of [...checks, ...offer.checks]) {
-    const more = (states: readonly CheckState[]) => {
-      const [had, has] = [offer.checks, checks].map((all) => all.filter((check) => check.id === id && states.includes(check.state)).length);
+    const more = (state?: CheckState) => {
+      const [had, has] = [offer.checks, checks].map((all) => all.filter((check) => check.id === id && (state === undefined || check.state === state)).length);
       return has! - had!;
     };
-    if (more(FAILING) > 0) return `The check ${lineOf(name)} has failed since`;
-    if (more(UNFINISHED) > 0) return `The check ${lineOf(name)} is ${offer.checks.some((check) => check.id === id) ? "running again" : "running now"}`;
-    if (more(PASSING) < 0) return `The check ${lineOf(name)} is gone`;
+    if (more("failing") > 0) return `The check ${lineOf(name)} has failed since`;
+    if (more("pending") > 0) return `The check ${lineOf(name)} is ${offer.checks.some((check) => check.id === id) ? "running again" : "running now"}`;
+    if (more() < 0) return `The check ${lineOf(name)} is gone`;
   }
   if (REVIEWS.indexOf(now.review) > REVIEWS.indexOf(offer.review)) return now.review === "changesRequested" ? "A review asks for changes now" : now.review === "pending" ? "It waits for a review now" : "Its approval was taken back";
   if (open.some((conversation) => !offer.open.includes(conversation))) return "There are new review comments";
@@ -157,18 +151,22 @@ export const mergeAgreed = async ({ git, tokens }: Tools, task: Task, folder: st
   const remote = await remoteOf(git, folder);
   if (nameOf(remote) !== offer.repository || task.branch !== branch) return refuse("otherRepository", "This project's GitHub repository or branch is another one now, so nothing was merged.");
   const github = new GitHub(remote, tokens, signal);
+  // What was there when it was refused before it went out. Kept from that same look, so that nothing can change in between.
+  let before: PullRequest | undefined;
+  const saw = (now: PullRequest) => void (before = now);
   const check = (now: PullRequest, details: Details) => {
     const why = hindrance(now, details) ?? worse(offer, now, details);
     if (why !== undefined) return refuse("changed", `${why.replace(/\.$/, "")}, so nothing was merged.`);
     if (now.mergeable === "unknown") return fail("unavailable", "GitHub hasn't worked out yet whether this can be merged.", { reason: "offline", detail: "GitHub hasn't worked out yet whether this can be merged, so nothing was merged. Try again in a minute." });
     signal.throwIfAborted();
+    before = undefined;
     sending();
   };
   try {
     for (let refused = false; ; refused = true) {
       const token = await orStopped(signal, tokens.get(remote, { refused }));
       try {
-        await github.merge(branch, { number, url, base, head: commit }, method, { token, check });
+        await github.merge(branch, { number, url, base, head: commit }, method, { token, saw, check });
         break;
       } catch (error) {
         if (refused || signal.aborted || !(error instanceof ProtocolError && error.code === "authRequired")) throw error;
@@ -176,7 +174,7 @@ export const mergeAgreed = async ({ git, tokens }: Tools, task: Task, folder: st
     }
   } catch (error) {
     if (signal.aborted || !(error instanceof ProtocolError) || ["unavailable", "authRequired"].includes(error.code)) throw error;
-    const now = await github.at({ number, url }).catch(() => undefined);
+    const now = before ?? (await github.at({ number, url }).catch(() => undefined));
     if (!now) throw error;
     return now.state === "merged" ? landed(offer, now) : { pullRequest: now, why: String(error.extra.detail ?? error.message) };
   }
@@ -184,8 +182,9 @@ export const mergeAgreed = async ({ git, tokens }: Tools, task: Task, folder: st
   const after = new GitHub(remote, tokens);
   for (let reads = 1; ; reads++) {
     const now = await after.at({ number, url }).catch(() => undefined);
-    if (now) return landed(offer, { ...now, state: "merged" });
-    if (reads === READS) return { pullRequest: { number, url, title: offer.title, headCommit: commit, base, state: "merged" } as PullRequest, why: `GitHub merged this, but Remy couldn't check that it went into ${base}. Look at it on GitHub.` };
+    // An older answer can still have it open, and says nothing about where it went.
+    if (now?.state === "merged") return landed(offer, now);
+    if (reads === LOOKS) return { pullRequest: { number, url, title: offer.title, headCommit: commit, base, state: "merged" } as PullRequest, why: `GitHub merged this, but Remy couldn't check that it went into ${base}. Look at it on GitHub.` };
     await new Promise((done) => setTimeout(done, LOOK_MS));
   }
 };

@@ -500,14 +500,16 @@ export class GitHub {
   }
 
   /**
-   * Merges only what the person said yes to: this pull request, into this branch, at this commit. `check` throws when anything
-   * else about it is against that, and right after it the merge is sent once, with that `token`.
+   * Merges only what the person said yes to: this pull request, into this branch, at this commit. `saw` gets what is there before
+   * anything about it is refused. `check` throws when anything else about it is against that, and right after it the merge is sent
+   * once, with that `token`.
    */
-  async merge(branch: string, seen: Seen & { base: string; head: string }, method: MergeMethod | undefined, guard?: { readonly token: string; check(now: PullRequest, details: Details): void }): Promise<{ merged: true; commit?: string }> {
+  async merge(branch: string, seen: Seen & { base: string; head: string }, method: MergeMethod | undefined, guard?: { readonly token: string; saw(now: PullRequest): void; check(now: PullRequest, details: Details): void }): Promise<{ merged: true; commit?: string }> {
     const moved = (): never => fail("stale", "The pull request has changed.", { reason: "headMoved", detail: "New commits arrived since you looked. Check them, then merge again." });
     const { repository, node } = await this.numbered(seen.number, guard && CHECKED);
     if (node?.url !== seen.url || node.isCrossRepository || node.headRefName !== branch) return refuse("noPullRequest", "This task has no such pull request.");
     const pullRequest = pullRequestOf(node);
+    guard?.saw(pullRequest);
     if (pullRequest.base !== seen.base) return fail("stale", "The pull request has changed.", { reason: "baseChanged", detail: `This pull request now goes to ${pullRequest.base}. Check it, then merge again.` });
     if (pullRequest.headCommit !== seen.head) return moved();
     if (pullRequest.state === "merged") return { merged: true };
