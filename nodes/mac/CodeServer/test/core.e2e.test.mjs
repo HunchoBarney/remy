@@ -8,7 +8,8 @@ import { after, before, describe, test } from "node:test";
 import { coreBrain, hasCore } from "../../../../runner/test/core-brain.ts";
 import { bundle } from "../build.mjs";
 import { agentTools, codexFrames, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
-import { git, plainRepo } from "./repos.mjs";
+import { gitHub } from "./hub.mjs";
+import { git, gitServer, plainRepo } from "./repos.mjs";
 
 const SCENARIOS = "simple,turn_interrupt,tool_call_read_only_on_request,message_steering,plan_questions";
 const SIMPLE = "[replay:simple] Say it.";
@@ -31,7 +32,7 @@ after(async () => {
 });
 
 /** Passes the frames between a helper and the Brain, and saves, answers and repeats nothing. `lose` picks frames that get lost. */
-const link = (helper, url, folders) => {
+const link = (helper, url, folders, { publish, access } = {}) => {
   const swift = { lose: () => false, up: [], down: [], open: true };
   let socket;
   let read = 0;
@@ -39,7 +40,7 @@ const link = (helper, url, folders) => {
     if (!swift.open) return;
     const mine = new WebSocket(url);
     socket = mine;
-    mine.onopen = () => helper.send({ id: helper.nextId++, method: "runner.connect", params: { name: "Studio Mac", folders } });
+    mine.onopen = () => helper.send({ id: helper.nextId++, method: "runner.connect", params: { name: "Studio Mac", folders, ...(publish && { publish }) } });
     mine.onmessage = ({ data }) => {
       const frame = JSON.parse(data);
       if (swift.lose(frame)) return;
@@ -55,6 +56,7 @@ const link = (helper, url, folders) => {
   const pass = () => {
     for (; read < helper.lines.length; read++) {
       const { event, params } = helper.lines[read];
+      if (event === "github.needed" && access) helper.send({ id: helper.nextId++, method: "github.token", params: { host: params.host, repository: params.repository, ...access() } });
       if (event !== "runner.send" || socket?.readyState !== WebSocket.OPEN) continue;
       const frame = JSON.parse(params.text);
       if (swift.lose(frame)) continue;
@@ -72,22 +74,33 @@ const link = (helper, url, folders) => {
   return swift;
 };
 
-/** A Mac with one open project, on the Brain's list. A `local` one has no GitHub repository. */
-const setUp = async ({ env = {}, local = false, tools } = {}) => {
+/** A Mac with one open project, on the Brain's list. A `local` one has no GitHub repository, and `hub` is a stand-in for GitHub that has it. */
+const setUp = async ({ env = {}, hub = false, local = hub, tools, publish = hub } = {}) => {
   const run = makeScratch();
   const server = tools && serverAllowing(run, tools);
   const core = await coreBrain(brainCore);
   run.worktrees = join(run.root, "worktrees");
   run.repo = plainRepo(run.root, "app");
+  if (hub) {
+    run.bare = join(run.root, "bare.git");
+    git(run.root, "clone", "-q", "--bare", run.repo, run.bare);
+    git(run.bare, "config", "http.receivepack", "true");
+    run.server = await gitServer(run.root, run.bare, "stand-in-token");
+    run.hub = Object.assign(gitHub(run.bare), { site: "https://github.com/someone/thing/pull" });
+    run.server.api = run.hub.api;
+    git(run.repo, "remote", "add", "origin", `http://${run.server.host}/someone/thing.git`);
+    git(run.repo, "update-ref", "refs/remotes/origin/main", "main");
+    writeFileSync(join(run.home, ".gitconfig"), "[user]\n\tname = Test Person\n\temail = person@example.invalid\n");
+  }
   if (!local) git(run.repo, "remote", "add", "origin", "https://github.com/owner/app.git");
-  const mac = { ...run, core };
+  const mac = { ...run, core, publish, access: () => ({ token: "stand-in-token" }) };
   mac.start = async (more = {}) => {
     const helper = startHelper(run, { ...(server && { server }), env: { FAKE_CODEX_SCENARIOS: SCENARIOS, ...env, ...more }, args: ["--worktrees", run.worktrees, "--user-home", run.home] });
     await helper.ok("hello", { protocol: 1 }, 60_000);
     const { projectId } = await helper.ok("project.open", { path: run.repo });
     mac.opened = projectId;
     mac.helper = helper;
-    mac.swift = link(helper, core.url, [projectId]);
+    mac.swift = link(helper, core.url, [projectId], { publish: mac.publish, access: () => mac.access() });
     return helper;
   };
   mac.kill = async () => {
@@ -98,6 +111,7 @@ const setUp = async ({ env = {}, local = false, tools } = {}) => {
   cleanup.push(async () => {
     await mac.kill();
     await core.down();
+    run.server?.close();
     removeScratch(run);
   });
   await mac.start();
@@ -131,6 +145,11 @@ const setUp = async ({ env = {}, local = false, tools } = {}) => {
     core.change({ op: "request.answer", request: request.id, yes: true });
     return thread;
   };
+  /** The question whether to publish what a run did, another one than `before`. */
+  mac.asks = (thread, before) => core.wait("the question", () => core.requests().find(({ id, yes, run }) => yes && id !== before?.id && core.runs(thread).some((one) => one.id === run)));
+  mac.pulls = (thread) => core.results(thread).filter(({ kind }) => kind === "pull_request");
+  /** The branches GitHub has, and how often a pull request was opened. */
+  mac.out = () => ({ branches: git(run.bare, "branch", "--format=%(refname:short)").split("\n").filter((name) => name !== "main"), opened: run.hub.calls.filter(([method]) => method === "POST").length });
   mac.trees = () => (existsSync(run.worktrees) ? readdirSync(run.worktrees).flatMap((name) => readdirSync(join(run.worktrees, name))) : []);
   mac.tasks = async () => (await mac.helper.ok("thread.list", {})).threads;
   return mac;
@@ -877,5 +896,257 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     const thread = mac.thread(SIMPLE);
     await core.ended(mac.first(thread));
     assert.deepEqual(seen, [[SIMPLE]]);
+  });
+});
+
+describe("publishing what a run did", { skip, timeout: 900_000 }, () => {
+  const NOTHING = { branches: [], opened: 0 };
+  const detail = ({ details }, label) => details.find((one) => one.label === label)?.value;
+  const asked = (core, thread) => core.log(thread).filter(({ type, state }) => type === "request" && state === "open").length;
+  const answer = ({ core }, { id }, yes) => core.change({ op: "request.answer", request: id, yes });
+
+  test("one yes publishes the commit it names, and the pull request shows in the run's thread", async () => {
+    const mac = await setUp({ hub: true });
+    const { core } = mac;
+    const thread = await mac.makes();
+    const other = mac.thread(SIMPLE);
+    const question = await mac.asks(thread);
+    const [task] = (await mac.tasks()).filter(({ branch }) => branch === core.get("thread", thread).workspace.branch);
+    const commit = git(task.path, "rev-parse", "HEAD");
+    assert.deepEqual({ kind: question.kind, title: question.title, yes: question.yes }, { kind: "approval", title: "Publish this and open a pull request?", yes: "Publish" });
+    assert.equal(detail(question, "Repository"), `${mac.server.host}/someone/thing`);
+    assert.equal(detail(question, "Branch"), `${task.branch} into main`);
+    assert.ok(detail(question, "Commit").startsWith(`${commit} [replay:tool_call_read_only_on_request] Create`));
+    assert.match(detail(question, "Changes"), /^1 file, 1 line added, 0 removed\nNot tested\n\n\.codex-probe-write-action\.txt \(added\)$/);
+    assert.equal(core.runs(thread)[0].state, "needs_you");
+    assert.equal(mac.changes(thread).length, 1, "he can read the diff before he answers");
+    assert.deepEqual(mac.out(), NOTHING);
+
+    writeFileSync(join(task.path, "later.txt"), "later\n");
+    answer(mac, question, true);
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    assert.deepEqual(mac.out(), { branches: [task.branch], opened: 1 });
+    assert.equal(git(mac.bare, "rev-parse", task.branch), commit);
+    assert.deepEqual(mac.pulls(thread).map(({ run, title, url, pull_request }) => ({ run, title, url, pull_request })), [
+      { run: mac.first(thread), title: detail(question, "Pull request").replace(/ \(new\)$/, ""), url: "https://github.com/someone/thing/pull/1", pull_request: { state: "open", head: commit } },
+    ]);
+    assert.equal(asked(core, thread), 2, "Codex's own and this one");
+    await core.ended(mac.first(other));
+    assert.deepEqual(mac.pulls(other), []);
+    assert.equal(mac.begun().length, 2, "Codex has no part in it");
+
+    // What came later needs a yes of its own.
+    mac.send(thread, SIMPLE);
+    const more = await mac.asks(thread, question);
+    assert.equal(more.title, "Add this to pull request #1?");
+    assert.equal(git(mac.bare, "rev-parse", task.branch), commit);
+    answer(mac, more, false);
+    assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+    assert.equal(git(mac.bare, "rev-parse", task.branch), commit);
+    assert.deepEqual(mac.out(), { branches: [task.branch], opened: 1 });
+  });
+
+  test("nothing is asked, committed or sent when it is off, can only be read, changed nothing or GitHub isn't connected", async () => {
+    const off = await setUp({ hub: true, publish: false });
+    const quiet = await off.makes();
+    assert.equal((await off.core.ended(off.first(quiet))).state, "done");
+    const [{ path }] = await off.tasks();
+    assert.equal(git(path, "log", "--format=%s"), "first");
+    assert.deepEqual(off.helper.events("github.needed"), []);
+    assert.deepEqual(off.out(), NOTHING);
+    assert.equal(off.hub.reads, 0);
+
+    const mac = await setUp({ hub: true });
+    const { core } = mac;
+    const unchanged = mac.thread(SIMPLE);
+    assert.equal((await core.ended(mac.first(unchanged))).state, "done");
+    mac.access = () => ({ detail: "Connect GitHub to do this." });
+    const thread = await mac.makes();
+    assert.equal((await core.ended(mac.first(thread))).state, "done", "the work itself went well");
+    assert.ok(mac.steps(thread).includes("Remy couldn't ask you to publish this. Connect GitHub to do this.: failed"), mac.steps(thread).join("\n"));
+    const task = (await mac.tasks()).find(({ branch }) => branch === core.get("thread", thread).workspace.branch);
+    assert.equal(git(task.path, "log", "--format=%s"), "first");
+    mac.access = () => ({ token: "stand-in-token" });
+    core.change({ op: "thread.update", thread, set: { read_only: true } });
+    mac.send(thread, SIMPLE);
+    assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+    assert.deepEqual(core.requests(), []);
+    assert.deepEqual(mac.out(), NOTHING);
+
+    // Once it is connected, the next turn asks.
+    core.change({ op: "thread.update", thread, set: { read_only: null } });
+    mac.send(thread, SIMPLE);
+    answer(mac, await mac.asks(thread), true);
+    assert.equal((await core.ended(core.runs(thread)[2].id)).state, "done");
+    assert.equal(mac.pulls(thread).length, 1);
+  });
+
+  test("a no or a Stop publishes nothing, whenever it comes", async () => {
+    const mac = await setUp({ hub: true });
+    const { core } = mac;
+    const refused = await mac.makes();
+    answer(mac, await mac.asks(refused), false);
+    assert.equal((await core.ended(mac.first(refused))).state, "done");
+    await steady(() => core.requests());
+
+    const stopped = await mac.makes();
+    const question = await mac.asks(stopped);
+    core.change({ op: "run.stop", run: mac.first(stopped) });
+    assert.equal((await core.ended(mac.first(stopped))).state, "stopped");
+    assert.equal(core.get("request", question.id).state, "canceled");
+
+    // After his yes, before anything has gone out.
+    const late = await mac.makes();
+    const agreed = await mac.asks(late);
+    let looked, go;
+    const held = new Promise((done) => (go = done));
+    mac.server.api = async (...call) => {
+      looked = true;
+      await held;
+      return mac.hub.api(...call);
+    };
+    answer(mac, agreed, true);
+    await core.wait("it looks at GitHub", () => looked);
+    core.change({ op: "run.stop", run: mac.first(late) });
+    assert.equal((await core.ended(mac.first(late))).state, "stopped");
+    go();
+    await steady(() => mac.out());
+    assert.deepEqual(mac.out(), NOTHING);
+    assert.deepEqual([refused, stopped, late].flatMap(mac.pulls), []);
+  });
+
+  test("a question for work that isn't what is there any more is withdrawn, and an old yes counts for nothing", async () => {
+    const mac = await setUp({ hub: true });
+    const { core } = mac;
+    const thread = await mac.makes();
+    const first = await mac.asks(thread);
+    const [{ threadId, path, branch }] = await mac.tasks();
+
+    // His words go on in the same run.
+    writeFileSync(join(path, "more.txt"), "more\n");
+    mac.send(thread, SIMPLE);
+    const second = await mac.asks(thread, first);
+    assert.equal(core.get("request", first.id).state, "canceled");
+    assert.equal(core.runs(thread).length, 1);
+    assert.notEqual(detail(second, "Commit"), detail(first, "Commit"));
+    assert.match(detail(second, "Changes"), /more\.txt \(added\)/);
+    assert.throws(() => answer(mac, first, true));
+
+    // So do his own changes, once Remy sees them, and his own commit.
+    writeFileSync(join(path, "hand.txt"), "by hand\n");
+    await core.fetch(mac.changes(thread)[0].id);
+    const third = await mac.asks(thread, second);
+    assert.match(detail(third, "Changes"), /hand\.txt \(added\)/);
+    writeFileSync(join(path, "hand.txt"), "by hand again\n");
+    await mac.helper.ok("changes.commit", { threadId, message: "Mine" });
+    const fourth = await mac.asks(thread, third);
+    assert.match(detail(fourth, "Commit"), /Mine, by Test Person/);
+    assert.deepEqual(mac.out(), NOTHING);
+
+    // A pull request he opened himself needs no yes any more.
+    await mac.helper.ok("changes.push", { threadId });
+    const fifth = await mac.asks(thread, fourth);
+    await mac.helper.ok("pr.open", { threadId, title: "My own title", body: "" });
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    assert.equal(core.get("request", fifth.id).state, "canceled");
+    assert.deepEqual(mac.pulls(thread).map(({ title }) => title), ["My own title"]);
+    assert.deepEqual(mac.out(), { branches: [branch], opened: 1 });
+
+    // Turned off while he is asked.
+    const last = await mac.makes();
+    const question = await mac.asks(last);
+    await mac.helper.ok("runner.connect", { name: "Studio Mac", folders: [mac.opened] });
+    assert.equal((await core.ended(mac.first(last))).state, "done");
+    assert.equal(core.get("request", question.id).state, "canceled");
+    assert.equal(mac.out().opened, 1);
+  });
+
+  test("a yes publishes nothing while what is there can't be read, and he can be asked again", async () => {
+    const mac = await setUp({ hub: true });
+    const { core } = mac;
+    const thread = await mac.makes();
+    const question = await mac.asks(thread);
+    const [{ path }] = await mac.tasks();
+    const index = git(path, "rev-parse", "--path-format=absolute", "--git-path", "index");
+    const whole = readFileSync(index);
+    writeFileSync(index, "not an index");
+    await mac.kill();
+    await mac.start();
+    await core.online();
+    await core.wait("it says so", () => mac.steps(thread).some((step) => /couldn't check whether this question/.test(step)));
+    assert.deepEqual(core.requests().map(({ id }) => id), [question.id]);
+    answer(mac, question, true);
+    const run = await core.ended(mac.first(thread));
+    assert.equal(run.state, "failed");
+    assert.match(JSON.stringify(run), /couldn't check whether the changes and tests/);
+    assert.deepEqual(mac.out(), NOTHING);
+
+    writeFileSync(index, whole);
+    mac.send(thread, SIMPLE);
+    answer(mac, await mac.asks(thread, question), true);
+    assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+    assert.equal(mac.pulls(thread).length, 1);
+  });
+
+  test("the question and his yes last through lost links and killed helpers, and it is published once", async () => {
+    const mac = await setUp({ hub: true });
+    const { core } = mac;
+    const thread = await mac.makes();
+    const question = await mac.asks(thread);
+    const [{ branch, path }] = await mac.tasks();
+    const commit = git(path, "rev-parse", "HEAD");
+    await core.down();
+    await core.listen();
+    await core.online();
+    await mac.kill();
+    await mac.start();
+    await core.online();
+    await steady(() => core.requests());
+    assert.deepEqual(core.requests().map(({ id }) => id), [question.id], "it is the same one");
+
+    // He says yes while the helper is gone. The next one is killed right after the pull request was opened, and never hears so.
+    await mac.kill();
+    answer(mac, question, true);
+    let posts = 0;
+    mac.server.api = async (...call) => {
+      const reply = await mac.hub.api(...call);
+      if (call[0] === "POST" && call[1].endsWith("/pulls") && ++posts === 1) {
+        mac.helper.child.kill("SIGKILL");
+        await mac.helper.exited;
+      }
+      return reply;
+    };
+    await mac.start();
+    await core.wait("it was opened", () => posts === 1);
+    await mac.kill();
+    assert.equal(mac.pulls(thread).length, 0);
+    await mac.start();
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    assert.deepEqual(mac.out(), { branches: [branch], opened: 1 });
+    assert.deepEqual(mac.pulls(thread).map(({ url, pull_request }) => ({ url, head: pull_request.head })), [{ url: "https://github.com/someone/thing/pull/1", head: commit }]);
+    assert.equal(asked(core, thread), 2);
+    assert.equal(mac.begun().length, 1, "Codex isn't asked again");
+  });
+
+  test("what can't be published after his yes fails with the reason, and the next message asks again", async () => {
+    const mac = await setUp({ hub: true });
+    const { core } = mac;
+    const thread = await mac.makes();
+    const question = await mac.asks(thread);
+    const { branch } = core.get("thread", thread).workspace;
+    mac.hub.refuse = [422, { message: "Validation Failed", errors: [{ message: "Something else" }] }];
+    answer(mac, question, true);
+    const { state, reason } = await core.ended(mac.first(thread));
+    assert.equal(state, "failed");
+    assert.match(reason, /is on GitHub, but its pull request isn't there yet\. GitHub refused this pull request/);
+    assert.deepEqual(mac.pulls(thread), []);
+
+    mac.hub.refuse = undefined;
+    mac.send(thread, SIMPLE);
+    answer(mac, await mac.asks(thread), true);
+    assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+    assert.deepEqual(mac.out().branches, [branch]);
+    assert.equal(mac.pulls(thread).length, 1);
+    assert.equal(mac.hub.pulls.length, 1);
   });
 });

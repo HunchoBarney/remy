@@ -11,7 +11,7 @@ import {
 } from "@t3tools/contracts";
 import { join } from "node:path";
 import type { Options } from "./args.ts";
-import { CoreRuns, taskName, type Host } from "./core/runs.ts";
+import { CoreRuns, taskName, type Host, type Pull } from "./core/runs.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import { history } from "./harness/history.ts";
 import { Children } from "./harness/children.ts";
@@ -19,6 +19,7 @@ import { page, withNote } from "./harness/conversation.ts";
 import { engineEnvironment } from "./harness/git.ts";
 import { Harness, type Plan, type ThreadStatus } from "./harness/harness.ts";
 import { CODEX, effortOf, listModels, selectModel, type ModelChoice } from "./harness/models.ts";
+import type { PullRequest } from "./harness/pulls.ts";
 import { Slots, defaultLimit } from "./harness/slots.ts";
 import type { Queued, Sent, Task } from "./harness/state.ts";
 import { findTools } from "./harness/tools.ts";
@@ -322,6 +323,18 @@ export class Adapter {
   }
 
   private async harnessRequest(harness: Harness, method: string, params: Record<string, unknown>): Promise<Handled> {
+    if (!OWN_MOVES.has(method) || !this.core) return this.harnessHandled(harness, method, params);
+    // A yes that comes while this goes on is for what was there before.
+    const { core } = this;
+    core.moving(String(params.threadId));
+    try {
+      return await this.harnessHandled(harness, method, params);
+    } finally {
+      core.moved(String(params.threadId));
+    }
+  }
+
+  private async harnessHandled(harness: Harness, method: string, params: Record<string, unknown>): Promise<Handled> {
     switch (method) {
       case "models.list":
         return { result: listModels((await this.codex())?.models ?? []) };
@@ -376,7 +389,7 @@ export class Adapter {
     if (!Array.isArray(params.folders)) return fail("invalid", "folders must be a list of open projects.");
     const link = ++this.links;
     const folders = await harness.offered(params.folders);
-    return { result: { folders: folders.map(({ projectId }) => projectId) }, after: () => void (link === this.links && this.core?.connect(name, folders.map(({ folder }) => folder))) };
+    return { result: { folders: folders.map(({ projectId }) => projectId) }, after: () => void (link === this.links && this.core?.connect(name, folders.map(({ folder }) => folder), params.publish === true)) };
   }
 
   private hostFor(harness: Harness): Host {
@@ -435,6 +448,14 @@ export class Adapter {
       changes: (threadId) => harness.changes(threadId),
       diff: (threadId) => harness.wholeDiff(threadId),
       usage: async (threadId) => (harness.state.children(threadId).length > 0 ? undefined : usedBy(await this.countedTurns(threadId))),
+      propose: async (threadId, input, signal) => {
+        const found = await harness.propose(threadId, input, signal);
+        return found && "pullRequest" in found ? { pull: pullOf(found.pullRequest) } : found;
+      },
+      publish: async (threadId, offer, signal) => {
+        const { pullRequest, why } = await harness.publish(threadId, offer, signal);
+        return { pull: pullOf(pullRequest), ...(why !== undefined && { why }) };
+      },
       remove: async (threadId) => {
         try {
           // T3 says a moment after a turn's end that its thread rests.
@@ -1700,6 +1721,12 @@ export class Adapter {
     return { result: { forgotten } };
   }
 }
+
+/** What he does in a task himself, after which what a run asks him about can be done or another. */
+const OWN_MOVES: ReadonlySet<string> = new Set(["turn.message", "changes.commit", "changes.push", "pr.open", "pr.merge"]);
+
+/** Without its checks, which nobody would bring up to date yet. */
+const pullOf = ({ url, title, state, headCommit }: Pick<PullRequest, "url" | "title" | "state" | "headCommit">): Pull => ({ url, title, state, head: headCommit });
 
 const newTurnId = () => `turn-${randomUUID()}`;
 

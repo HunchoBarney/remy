@@ -43,7 +43,7 @@ export const setUp = async (make = plainRepo, workspace = {}) => {
   return run;
 };
 
-export const onServer = async (token = "first-token") => {
+export const onServer = async (token = "first-token", prepare = () => {}) => {
   let server;
   const run = await setUp(async (root) => {
     const seed = plainRepo(root, "seed");
@@ -54,6 +54,7 @@ export const onServer = async (token = "first-token") => {
     cleanup.push(server.close);
     git(root, "clone", "-q", bare, "repo");
     git(join(root, "repo"), "remote", "set-url", "origin", `http://${server.host}/someone/thing.git`);
+    prepare(join(root, "repo"));
     return join(root, "repo");
   });
   run.server = server;

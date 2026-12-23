@@ -13,6 +13,19 @@ interface Token {
 const FRESH_MS = 2 * 60_000;
 const WAIT_MS = 30_000;
 
+/** Goes on without `work` once `signal` says so. */
+export const orStopped = async <A>(signal: AbortSignal, work: Promise<A>): Promise<A> => {
+  let stop!: () => void;
+  const stopped = new Promise<never>((_, no) => (stop = () => no(signal.reason)));
+  signal.addEventListener("abort", stop, { once: true });
+  if (signal.aborted) stop();
+  try {
+    return await Promise.race([work, stopped]);
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
+};
+
 const keyOf = (host: string, repository: string) => `${host.toLowerCase()}/${repository.toLowerCase()}`;
 
 interface Waiting {
