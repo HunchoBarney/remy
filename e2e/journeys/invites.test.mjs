@@ -137,6 +137,35 @@ test("an answer Google refuses leaves the old one and says so, and one it never 
   await close()
 })
 
+test("an answer for every date that lands while he searches leaves his search working", async () => {
+  const { faults } = rig.services
+  const status = me.page.getByRole("dialog").getByRole("status")
+  await me.page.keyboard.press("Meta+k")
+  await me.page.getByPlaceholder(/^Search/).fill("Design critique")
+  await status.filter({ hasText: "Searching Calendar" }).waitFor()
+  await status.filter({ hasText: "Searching Calendar" }).waitFor({ state: "detached" })
+  await me.page.getByRole("option", { name: /Design critique/ }).first().click()
+  const card = me.page.getByRole("dialog").filter({ hasText: "Design critique" })
+  faults.push({ match: "#GOOGLECALENDAR_PATCH_EVENT", delay: 4_000, times: 1 })
+  await going(card).getByRole("radio", { name: "Yes" }).click()
+  await card.getByRole("button", { name: "All events" }).click()
+  await settle(700)
+  await close()
+  const slow = { match: "#GOOGLECALENDAR_EVENTS_LIST", delay: 3_500 }
+  faults.push(slow)
+  const asked = rig.mac.pageFrames.length
+  await me.page.keyboard.press("Meta+k")
+  await me.page.getByPlaceholder(/^Search/).fill("Budget check")
+  await status.filter({ hasText: "Searching Calendar" }).waitFor()
+  await status.filter({ hasText: "Searching Calendar" }).waitFor({ state: "detached" })
+  faults.splice(faults.indexOf(slow), 1)
+  assert.equal(await status.filter({ hasText: "Couldn’t search" }).count(), 0)
+  assert.deepEqual(rig.mac.pageFrames.slice(asked).filter(({ to, message }) => to === "mac" && message.type === "calendar.find").map(({ message }) => message.query), ["Budget check", "Budget check", "Design critique"])
+  await close()
+  await says(await search("Design critique"), "Yes")
+  await close()
+})
+
 test("an answer Google takes while the link is down is his answer, not a failure", async () => {
   const card = await search("Kickoff with Northwind")
   const sent = patches().length

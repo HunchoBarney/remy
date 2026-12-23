@@ -175,3 +175,27 @@ it("reads search again when an answer lands during it, covers every date, or is 
   await receive({ type: "error", id: sent()[0].id, error: "That invite has changed. Check it, then answer again." })
   expect(finds()).toHaveLength(4)
 })
+
+it("never has his search and its own out together, and reads again once his is done", async () => {
+  const week = { status: "no", series: "weekly" } as const
+  const { client, all, receive } = home([on("googlecalendar:a1:p:w1", week)], { features: ["event.rsvp", "event.answer", "calendar.find"] })
+  const row = (id: string, answer: CalEvent["answer"]) => ({ ...on(id, answer), title: "Board prep", calendar_name: "Work", color: "#888" }) as FoundEvent
+  const finds = () => all.filter(message => message.type === "calendar.find")
+  const queries = () => finds().map(message => message.query)
+  const found = (n: number, events: FoundEvent[]) => receive({ type: "calendar.found", id: finds()[n].id!, events } as Inbound)
+  act(() => client.keepEvent(row("googlecalendar:a1:p:w2", week)))
+  act(() => client.searchEvents("lunch"))
+  await receive({ type: "event.answered", event: "googlecalendar:a1:p:w1", answer: "yes", scope: "all", series: "weekly" })
+  expect(queries()).toEqual(["lunch", "lunch"])
+  await found(1, [])
+  expect(client.state.eventSearch).toMatchObject({ rows: [] })
+  expect(queries().slice(2)).toEqual(["Board prep"])
+  act(() => client.searchEvents("dinner"))
+  await receive({ type: "error", id: finds()[2].id!, error: "Stopped" })
+  await receive({ type: "error", id: finds()[3].id!, error: "Couldn't search" })
+  expect(queries().slice(3)).toEqual(["dinner", "Board prep"])
+  await found(4, [row("googlecalendar:a1:p:w2", week)])
+  expect(client.state.foundEvents[0].answer?.status).toBe("no")
+  act(() => client.searchEvents(""))
+  expect(queries()).toHaveLength(5)
+})

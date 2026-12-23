@@ -296,6 +296,8 @@ export class RemyClient {
   private writes = new Map<string, (message?: Inbound) => void>()
   /** The write each invite's last answer went out as, by `inviteKey`. */
   private rsvpWrites = new Map<string, string>()
+  /** The title of a found event to read again. */
+  private again?: string
   /** Lets go of the bots read in flight, so the next connection can ask again instead of waiting out its timer. */
   private dropBotsRead?: () => void
   private lateAdds = new Set<string>()
@@ -493,6 +495,7 @@ export class RemyClient {
     this.reviewed.clear()
     this.macReads = {}
     this.requested.clear()
+    this.again = undefined
     this.cancelReads("load-memory", "memory-search", "mail-search", "event-search", "event-again", "load-apps", "load-feed", "load-tasks", "load-calendar", "load-suggestions", "load-did", "earlier-did")
     for (const [id, target] of this.pending) {
       const confirmation = target === `confirm-${id}`
@@ -611,8 +614,9 @@ export class RemyClient {
     const { connection, features } = this.state
     if (!q || connection !== "online" || !features.includes("calendar.find")) {
       if (this.state.eventSearch) this.set({ eventSearch: null })
-      return
+      return this.readAgain()
     }
+    this.cancelReads("event-again")
     this.set({ eventSearch: { query: q, rows: null } })
     this.send({ type: "calendar.find", id: EVENT_SEARCH_PREFIX + nextId(), query: q }, "event-search")
   }
@@ -642,13 +646,22 @@ export class RemyClient {
     if (mine?.state === "unconfirmed") this.set({ answers })
   }
 
-  /** Searches again for an event he found, by its title, so its row and its open card show it as Google has it now. */
+  /** Reads an event he found again, by its title, so its row and its open card show it as Google has it now. */
   private findAgain(same: (id: string, series?: string) => boolean) {
-    const { connection, features, foundEvents, eventSearch } = this.state
+    const { foundEvents, eventSearch } = this.state
     const held = [...foundEvents, ...eventSearch?.rows ?? []].find((e) => same(e.id, e.answer?.series))
-    if (!held || connection !== "online" || !features.includes("calendar.find")) return
+    if (!held) return
+    this.again = held.title
     this.cancelReads("event-again")
-    this.send({ type: "calendar.find", id: EVENT_SEARCH_PREFIX + nextId(), query: held.title }, "event-again")
+    this.readAgain()
+  }
+
+  /** The brain drops a window's older search for a newer one, so this waits for his own to end. */
+  private readAgain() {
+    const { connection, features } = this.state
+    const reading = [...this.pending.values()]
+    if (!this.again || connection !== "online" || !features.includes("calendar.find") || reading.includes("event-search") || reading.includes("event-again")) return
+    this.send({ type: "calendar.find", id: EVENT_SEARCH_PREFIX + nextId(), query: this.again }, "event-again")
   }
 
   private answered(message: Extract<Inbound, { type: "event.answered" }>) {
@@ -1359,7 +1372,14 @@ export class RemyClient {
   private fail(target: string, error: string) {
     const s = this.state
     if (target === "mail-search") return this.set({ mailSearch: s.mailSearch && { query: s.mailSearch.query, rows: [], failed: true } })
-    if (target === "event-search") return this.set({ eventSearch: s.eventSearch && { query: s.eventSearch.query, rows: [], failed: true } })
+    if (target === "event-search") {
+      this.set({ eventSearch: s.eventSearch && { query: s.eventSearch.query, rows: [], failed: true } })
+      return this.readAgain()
+    }
+    if (target === "event-again") {
+      this.again = undefined
+      return
+    }
     if (target === "load-history") this.historyUpdates = undefined
     if (target === "tv") this.clearTvRequest()
     if (target === "load-feed") this.followFeed([], ["feed"])
@@ -2146,12 +2166,14 @@ export class RemyClient {
       case "calendar.found":
         if (this.pending.get(message.id) === "event-again") {
           this.pending.delete(message.id)
+          this.again = undefined
           const again = (rows: FoundEvent[]) => rows.map((row) => message.events.find(({ id }) => inviteKey(id) === inviteKey(row.id)) ?? row)
           return this.set({ foundEvents: again(s.foundEvents), ...(s.eventSearch?.rows && { eventSearch: { ...s.eventSearch, rows: again(s.eventSearch.rows) } }) })
         }
         if (this.pending.get(message.id) !== "event-search" || !s.eventSearch) return
         this.pending.delete(message.id)
-        return this.set({ eventSearch: { query: s.eventSearch.query, rows: message.events, accounts: message.accounts, ...(message.failed ? { failed: true } : {}) }, ...(message.accounts ? { eventAccounts: message.accounts } : {}) })
+        this.set({ eventSearch: { query: s.eventSearch.query, rows: message.events, accounts: message.accounts, ...(message.failed ? { failed: true } : {}) }, ...(message.accounts ? { eventAccounts: message.accounts } : {}) })
+        return this.readAgain()
       case "catchup": {
         if (message.id) this.pending.delete(message.id)
         const { type: _type, id: _id, suggestion, ...found } = message
