@@ -11,6 +11,8 @@ struct ContactsPageTests {
         #expect(ContactLink.url("message", to: "+15035550100")?.absoluteString == "imessage:+15035550100")
         #expect(ContactLink.url("message", to: "sam@example.com")?.scheme == "imessage")
         #expect(ContactLink.url("settings", to: "https://example.com")?.scheme == "x-apple.systempreferences")
+        #expect(ContactLink.url("card", to: "0C5B1F6E-33A1-4D0B-9A1E-2F1C7F0A9B11:ABPerson")?.absoluteString == "addressbook://0C5B1F6E-33A1-4D0B-9A1E-2F1C7F0A9B11%3AABPerson?edit")
+        for to in [nil, "", "a/b", "a?b", "a:b", "a%2Fb", "//example.com", "a\n"] { #expect(ContactLink.url("card", to: to) == nil) }
         for how in ["", "open", "tel", "https", "file"] { #expect(ContactLink.url(how, to: "+15035550100") == nil) }
         for to in [nil, "", "*72", "#31#5035550100", "+1503555010,,9", "+1 503 555 0100", "5035550100\n", "5035550100?body=hi", "//example.com", "sam@example.com"] {
             #expect(ContactLink.url("call", to: to) == nil)

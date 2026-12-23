@@ -7,6 +7,7 @@ import { SourceIcon } from "@/components/source-icon"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { sourcesOf } from "@/bridge/contact-sources"
+import { photoKey } from "@/bridge/contacts"
 import { useNotebook } from "@/bridge/notes"
 import type { CalEvent } from "@/bridge/types"
 import { messagePerson } from "@/lib/call"
@@ -96,12 +97,13 @@ const owedLine = (row: Owed) => <Line key={row.key} app={row.app} icon={row.app 
  * `more` is what the new app's shared work says about them, in place of his to-dos from other apps, which that has too.
  * `label` is `person` as People shows them. Mail, meetings, to-dos and notes go by `person`, so a shown name joins nobody.
  */
-export function ContactPage({ person, label, people, data, more, pinned, scroll, onScroll, openPerson, openCompany }: {
+export function ContactPage({ person, label, people, data, more, tools, pinned, scroll, onScroll, openPerson, openCompany }: {
   person: Contact
   label: Contact
   people: People
   data: ReturnType<typeof useDirectory>
   more?: ReactNode
+  tools?: ReactNode
   pinned: boolean
   scroll: number
   onScroll: (top: number) => void
@@ -125,11 +127,12 @@ export function ContactPage({ person, label, people, data, more, pinned, scroll,
   useEffect(() => {
     const timer = setTimeout(() => {
       if (card) sources.loadPhoto(card)
+      else contacts.loadPicture(person)
       if (card) sources.loadChat({ contact: card })
       else if (handle) sources.loadChat({ handle })
     }, SETTLE_MS)
     return () => clearTimeout(timer)
-  }, [sources, card, handle, data.status])
+  }, [sources, contacts, card, handle, data.status, photoKey(person)]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const find = gmail && query && mailFinder(client)
     if (!find) return
@@ -163,9 +166,10 @@ export function ContactPage({ person, label, people, data, more, pinned, scroll,
   const written = useMemo(() => notesAbout(notes, facts, about), [notes, facts, about])
   const chat = data.chats[card ?? handle ?? ""] ?? none
   const colleagues = useMemo(() => person.company ? people.byName.filter(other => !other.company && fold(other.organization) === fold(person.organization)) : none, [person, people])
-  const appWork = [...new Set(person.apps)].filter(app => !["mac", "gmail", "outlook", "googlecalendar"].includes(app))
+  const appWork = [...new Set(person.apps)].filter(app => !["mac", "remy", "gmail", "outlook", "googlecalendar"].includes(app))
   const names = new Map(apps.map(app => [app.slug, app.name]))
-  const handles = [...new Map(person.work.filter(row => appWork.includes(row.app)).map(row => [`${row.app}:${row.handle}`, [names.get(row.app) ?? row.app, row.handle] as [string, string]])).values()]
+  const accounts = person.saved?.accounts?.map(account => ({ app: account.slice(0, account.indexOf(":")), handle: account.slice(account.indexOf(":") + 1) })) ?? []
+  const handles = [...new Map([...accounts, ...person.work.filter(row => appWork.includes(row.app))].map(row => [`${row.app}:${row.handle}`, [names.get(row.app) ?? row.app, row.handle] as [string, string]])).values()]
   const items = new Map(feed.map(item => [item.id, item]))
   const calendars = apps.some(app => (app.slug === "googlecalendar" || app.slug === "outlook") && app.status === "connected")
   const lost = calendars && person.emails.length > 0 && data.meetings?.state === "failed"
@@ -176,7 +180,7 @@ export function ContactPage({ person, label, people, data, more, pinned, scroll,
     <section ref={box} aria-label="Contact details" tabIndex={-1} onScroll={e => onScroll(e.currentTarget.scrollTop)} className="@container/person h-full min-h-0 overflow-y-auto pb-10 outline-none [scrollbar-width:thin]">
       <div className="mx-auto max-w-[560px] @[700px]/person:max-w-[900px]">
         <header className="flex items-start gap-4 px-2.5 pt-1">
-          <ContactAvatar person={label} photo={card && data.photos[card]} className="size-16 [&_[data-slot=avatar-fallback]]:text-xl" />
+          <ContactAvatar person={label} photo={data.photos[photoKey(person) ?? ""]} className="size-16 [&_[data-slot=avatar-fallback]]:text-xl" />
           <div className="min-w-0 flex-1 self-center wrap-anywhere">
             <h2 dir="auto" className="text-display font-semibold text-balance">{label.name}</h2>
             {(person.title || (person.organization && !person.company)) && (
@@ -186,6 +190,7 @@ export function ContactPage({ person, label, people, data, more, pinned, scroll,
               </p>
             )}
           </div>
+          {tools}
           <Button variant="ghost" size="icon-sm" aria-label={pinned ? "Unpin contact" : "Pin contact"} aria-pressed={pinned} className="rounded-full" onClick={() => contacts.pin(person)}><Pin className={pinned ? "fill-current" : undefined} /></Button>
         </header>
         <div className="mt-4 px-2.5"><ContactActions person={person} mail={found ?? sent.filter(row => inMail(person, row))} chat={chat} /></div>

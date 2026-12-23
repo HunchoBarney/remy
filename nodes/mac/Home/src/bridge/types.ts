@@ -48,7 +48,7 @@ export type KnownName = Pick<ContactWork, "app" | "id" | "handle" | "name">
 export interface MacContact { id: string; name: string; organization: string; emails: string[]; phones: string[]; title?: string; labels?: Record<string, string> }
 /** One text in his one-on-one chat with `handle`, read from Messages on this Mac and never sent to the brain. */
 export interface ChatMessage { id: string; at: number; text: string; handle: string; you?: true }
-export type ContactLink = "call" | "facetime" | "facetime-audio" | "message" | "settings"
+export type ContactLink = "call" | "facetime" | "facetime-audio" | "message" | "card" | "settings"
 /** A file Remy found or a message carries; preview is a thumbnail URL when the app gives one. */
 export interface FileRef { name: string; kind: "pdf" | "slides" | "doc" | "sheet" | "image" | "file"; app: string; where: string; size?: number; pages?: number; modified?: number; url?: string; preview?: string }
 /** One message as it was written, where it was written. */

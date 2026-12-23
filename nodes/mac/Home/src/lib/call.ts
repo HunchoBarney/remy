@@ -35,4 +35,7 @@ export function emailPerson(client: RemyClient, address: string) {
   else client.send({ type: "open", target: `mailto:${encodeURIComponent(to)}` }, "open")
 }
 
+/** Opens someone's own card in the Mac's Contacts app, ready to edit. */
+export const openCard = (client: RemyClient, card: string) => open(client, "card", card)
+
 export const openContactsSettings = (client: RemyClient) => open(client, "settings")

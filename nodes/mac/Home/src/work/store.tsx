@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ReactNode } from "react"
+import type { ContactEdit } from "@/next/contact-edit"
 import { editRepo, emptyWork, wordsOf, type About, type Answer, type Command, type Entry, type Issue, type Request, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
@@ -99,6 +100,8 @@ export class WorkStore {
   private dropped = new Set<string>()
   /** Unsaved words by where they go, so closing a card doesn't lose them. */
   readonly drafts = new Map<string, Draft>()
+  /** A contact he is adding or changing, by the form it is in. */
+  readonly contacts = new Map<string, ContactEdit>()
   private listeners = new Set<() => void>()
   private base?: Work
   private shown: Work = emptyWork
@@ -122,7 +125,7 @@ export class WorkStore {
     if (base !== this.base) {
       this.base = base
       // Another home starts empty, and nothing he typed follows.
-      if (base.loading) { this.edits.clear(); this.drafts.clear() }
+      if (base.loading) { this.edits.clear(); this.drafts.clear(); this.contacts.clear() }
       this.shown = this.pending.reduce(ahead, withEdits(base, this.edits, this.dropped))
     }
     return this.shown
