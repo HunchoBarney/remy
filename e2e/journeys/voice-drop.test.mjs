@@ -152,12 +152,17 @@ test("what he says next goes on in the conversation his held words began, also o
   await until("the page never said he came back", () => aim() === null)
   const first = rig.mac.speak("Find the parking permit email")
   await holds(1)
-  const { id } = aimed()
+  const { id } = aimed(), { send } = rig.mac
+  // The page hasn't heard which conversation his words began.
+  rig.mac.send = function (message) { return send.call(this, message.type === "voice" ? { ...message, said: [] } : message) }
   rig.mac.setOnline(true)
   await until("the page never said it again", () => aimed().id !== id)
+  assert.equal(aim(), null)
   await rig.mac.speak("What's on my calendar today?")
   await first
   assert.deepEqual(await Promise.all((await since(before)).map(({ id }) => his(id))), [["Find the parking permit email", "What's on my calendar today?"]])
+  delete rig.mac.send
+  rig.mac.talk("listening")
   await until("the new conversation never opened", aim)
   rig.mac.talk("standby")
 })
@@ -174,14 +179,13 @@ test("a conversation he moved on from while the connection was down doesn't take
   await area("Home")
   await area("Calendar")
   await until("the page never said he came back", () => aim() === null)
-  const held = [rig.mac.speak("Find the parking permit email")]
+  const held = rig.mac.speak("Find the parking permit email")
   await holds(1)
   await area("Home")
   await until("the page never said he moved", () => aim() === there)
-  held.push(rig.mac.speak("What's on my calendar tomorrow?"))
-  await holds(2)
   rig.mac.setOnline(true)
-  await Promise.all(held)
+  await held
+  await rig.mac.speak("What's on my calendar tomorrow?")
   await rig.mac.speak("What's on my calendar today?")
   assert.deepEqual((await his(there)).slice(words), ["What's on my calendar tomorrow?", "What's on my calendar today?"])
   assert.deepEqual(await Promise.all((await since(before)).map(({ id }) => his(id))), [["Find the parking permit email"]])

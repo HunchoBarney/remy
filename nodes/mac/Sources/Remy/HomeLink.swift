@@ -395,8 +395,8 @@ final class HomeLink {
     func spoke(id: String, as request: String) {
         let aim = asked[id]?.aim, name = aim.flatMap(nameOf)
         if let aim, name != aimSent?.name { send(aim: aim) }
-        guard askedInTalk.remove(id) != nil else { return }
-        // Only what he said since he last moved, so that the page doesn't open a conversation he left.
+        // Only what he said where he still is, so that the page doesn't open a conversation he moved on from.
+        guard askedInTalk.remove(id) != nil, aim?["talk"] as? NSObject == self.aim?["talk"] as? NSObject else { return }
         if name != saidAim { said = [] }
         saidAim = name
         said.append(request)

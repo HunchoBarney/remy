@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import { createHash, generateKeyPairSync, createPrivateKey, createPublicKey, sign, randomUUID } from "node:crypto"
 import { createServer } from "node:http"
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
@@ -81,7 +82,7 @@ export class Mac {
     this.write(aim)
   }
 
-  sending({ id, aim }) { this.aimSent = { aim, id, answered: this.aimSent?.aim === aim && this.aimSent.answered } }
+  sending({ id, aim = id }) { this.aimSent = { aim, id, answered: this.aimSent?.aim === aim && this.aimSent.answered } }
 
   /** He says `text` to an open microphone, and Live hands it over as a request (`AppVoice.wired`). Returns what is read out. */
   async speak(text, { wait = 30_000 } = {}) {
@@ -570,10 +571,11 @@ export class Mac {
   /** A spoken request is leaving, maybe again after a drop (`HomeLink.spoke`). */
   spoke(id, request) {
     const { aim } = this.asked.get(id) ?? {}
-    if (aim && aim.aim !== this.aimSent?.aim) this.sendAim(aim)
-    if (!this.unnamed.delete(id)) return
-    if (aim?.aim !== this.spokenAim) this.spoken = []
-    this.spokenAim = aim?.aim
+    const name = aim?.aim ?? aim?.id
+    if (aim && name !== this.aimSent?.aim) this.sendAim(aim)
+    if (!this.unnamed.delete(id) || !isDeepStrictEqual(aim?.talk, this.aim?.talk)) return
+    if (name !== this.spokenAim) this.spoken = []
+    this.spokenAim = name
     this.spoken.push(request)
     this.voice = { ...this.voice, said: this.spoken }
     this.send(this.voice)

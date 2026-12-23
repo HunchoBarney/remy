@@ -259,28 +259,34 @@ final class AppBridgeTests: XCTestCase {
             home.requested(id: id, text: id)
             brain.request(id: id, text: id, speech: .final(quiet: true, confirmation: nil))
         }
+        func again(_ id: String) {
+            home.window.onMessage?(["type": "core.watch", "id": id, "logs": [String](), "talk": "thr_a", "aim": "move"])
+        }
         var order: [String] { sent.compactMap { $0["talk"] as? String ?? $0["text"] as? String } }
 
         connect()
-        look("1", "thr_a")
-        answer("1")
+        again("0")
+        answer("0")
+        again("1")
         home.show(AppVoice.Shown(phase: .listening))
         drop()
+        say("still here")
         look("2", "thr_b")
         say("held there")
         look("3", "thr_c")
         connect()
         say("first back")
         say("second back")
-        XCTAssertEqual(order, ["thr_b", "held there", "thr_c", "first back", "second back"])
+        XCTAssertEqual(order, ["still here", "thr_b", "held there", "thr_c", "first back", "second back"], "the brain already took his move to thr_a")
+        XCTAssertEqual(home.said.count, 2, "what he said before he moved on no longer opens")
 
         let ids = sent.filter { $0["text"] != nil }.compactMap { $0["id"] as? String }
         drop()
         say("held here")
         connect()
-        XCTAssertEqual(order, ["thr_b", "held there", "thr_c", "first back", "second back", "held here"], "again in the order he said them")
+        XCTAssertEqual(order, ["thr_a", "still here", "thr_b", "held there", "thr_c", "first back", "second back", "held here"], "again in the order he said them")
         XCTAssertEqual(Set(sent.filter { $0["text"] != nil }.compactMap { $0["id"] as? String }).subtracting(ids).count, 1, "sent again under the same names")
-        XCTAssertEqual(home.said.count, 3, "each is named once, and what he said before he moved no longer opens")
+        XCTAssertEqual(home.said.count, 3, "each is named once")
 
         for id in ["2", "3"] { answer(id) }
         look("4", "thr_d")
@@ -290,14 +296,6 @@ final class AppBridgeTests: XCTestCase {
         connect()
         say("after it")
         XCTAssertEqual(Array(order.suffix(4)), ["thr_d", "into a dead line", "thr_e", "after it"])
-
-        home.window.onMessage?(["type": "core.watch", "id": "6", "logs": [String](), "talk": "thr_f", "aim": "move"])
-        answer("6")
-        home.window.onMessage?(["type": "core.watch", "id": "7", "logs": [String](), "talk": "thr_f", "aim": "move"])
-        drop()
-        connect()
-        say("the same place")
-        XCTAssertEqual(Array(order.suffix(2)), ["after it", "the same place"], "the brain already took that move")
     }
 
     func testAPageHearsWhatHeAskedForInThisTalkOnly() {
