@@ -11,10 +11,12 @@ import { BRAIN_RUNNER, isActive, tookBy, type Work } from "./work.ts";
 
 /** Where what he says goes: the thread on his screen, or what a new one is about; null for a new one about nothing. */
 export type Talk = string | About | null;
-/** What a window's `core.watch` says about it, without `to` for Chat. Undefined when the message will be refused. */
-export function watches(message: unknown): { to?: Talk } | undefined {
+/** What a window's `core.watch` says about it, without `to` for Chat, and its name for when he moved there. */
+export interface Aim { to?: Talk; aim?: string }
+/** Undefined when the message will be refused. */
+export function watches(message: unknown): Aim | undefined {
   const { success, data } = inbound.safeParse(message);
-  return success && data.type === "core.watch" ? (data.talk === undefined ? {} : { to: data.talk as Talk }) : undefined;
+  return success && data.type === "core.watch" ? (data.talk === undefined ? {} : { to: data.talk as Talk, aim: data.aim }) : undefined;
 }
 /** Said to him for a spoken request. */
 export interface Heard { state: "done" | "error"; text: string }

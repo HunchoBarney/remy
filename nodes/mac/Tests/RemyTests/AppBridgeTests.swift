@@ -216,6 +216,7 @@ final class AppBridgeTests: XCTestCase {
         }
         connect()
         look("1", "thr_a")
+        brain.handle(.object(["type": .string("core"), "id": .string("1")]))
         home.show(AppVoice.Shown(phase: .listening))
         brain.disconnect(message: "lost", closeSocket: false, reconnecting: true)
         say("still here")
@@ -232,6 +233,69 @@ final class AppBridgeTests: XCTestCase {
         look("4", "thr_c")
         say("now")
         XCTAssertEqual(sent.compactMap { $0["talk"] as? String ?? $0["text"] as? String }, ["thr_c", "now"])
+    }
+
+    func testWordsAroundADropGoWhereHeIsLookingBeforeThePageHearsTheBrainIsBack() {
+        let brain = BrainLink()
+        brain.offerVoice = true
+        let home = HomeLink(brain: brain)
+        var sent: [[String: Any]] = []
+        brain.frames = { sent.append($0) }
+        brain.onHome = { home.fromBrain($0) }
+        brain.onConnected = { home.connected($0) }
+        brain.onSpoken = { home.spoke(id: $0, as: $1) }
+        let types = ["app-only.v1", AppVoice.capability, BrainLink.coreCapability, BrainLink.receiptsCapability, BrainLink.pipelineCapability]
+        func connect() {
+            sent = []
+            brain.handle(.object(["type": .string("ready")]))
+            brain.handle(.object(["type": .string("features"), "types": .array(types.map(JSONValue.string))]))
+        }
+        func drop() { brain.disconnect(message: "lost", closeSocket: false, reconnecting: true) }
+        func answer(_ id: String) { brain.handle(.object(["type": .string("core"), "id": .string(id)])) }
+        func look(_ id: String, _ thread: String) {
+            home.window.onMessage?(["type": "core.watch", "id": id, "logs": [String](), "talk": thread])
+        }
+        func say(_ id: String) {
+            home.requested(id: id, text: id)
+            brain.request(id: id, text: id, speech: .final(quiet: true, confirmation: nil))
+        }
+        func again(_ id: String) {
+            home.window.onMessage?(["type": "core.watch", "id": id, "logs": [String](), "talk": "thr_a", "aim": "move"])
+        }
+        var order: [String] { sent.compactMap { $0["talk"] as? String ?? $0["text"] as? String } }
+
+        connect()
+        again("0")
+        answer("0")
+        again("1")
+        home.show(AppVoice.Shown(phase: .listening))
+        drop()
+        say("still here")
+        look("2", "thr_b")
+        say("held there")
+        look("3", "thr_c")
+        connect()
+        say("first back")
+        say("second back")
+        XCTAssertEqual(order, ["still here", "thr_b", "held there", "thr_c", "first back", "second back"], "the brain already took his move to thr_a")
+        XCTAssertEqual(home.said.count, 2, "what he said before he moved on no longer opens")
+
+        let ids = sent.filter { $0["text"] != nil }.compactMap { $0["id"] as? String }
+        drop()
+        say("held here")
+        connect()
+        XCTAssertEqual(order, ["thr_a", "still here", "thr_b", "held there", "thr_c", "first back", "second back", "held here"], "again in the order he said them")
+        XCTAssertEqual(Set(sent.filter { $0["text"] != nil }.compactMap { $0["id"] as? String }).subtracting(ids).count, 1, "sent again under the same names")
+        XCTAssertEqual(home.said.count, 3, "each is named once")
+
+        for id in ["2", "3"] { answer(id) }
+        look("4", "thr_d")
+        say("into a dead line")
+        look("5", "thr_e")
+        drop()
+        connect()
+        say("after it")
+        XCTAssertEqual(Array(order.suffix(4)), ["thr_d", "into a dead line", "thr_e", "after it"])
     }
 
     func testAPageHearsWhatHeAskedForInThisTalkOnly() {

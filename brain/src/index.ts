@@ -26,7 +26,7 @@ import { sum } from "./core/agents.ts";
 import { body as agentBody, type Home as AgentHome, usageOf } from "./core/body.ts";
 import { Core, CORE, CORE_ALERTS, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
-import { drops, type Heard, said, stopsOnce, takes, type Talk, watches } from "./core/said.ts";
+import { type Aim, drops, type Heard, said, stopsOnce, takes, watches } from "./core/said.ts";
 import { RUNNER } from "./core/runners.ts";
 import { isActive } from "./core/work.ts";
 import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, Runner as CoreRunner, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
@@ -392,7 +392,7 @@ interface Attachment { appVoice?: boolean }
 /** `did`: it asked for the record of what was done, so it hears of changes to it. */
 interface Attachment { did?: boolean }
 /** `talk`: where what he says goes while the window works with threads (src/core/said.ts). */
-interface Attachment { talk?: { to?: Talk } }
+interface Attachment { talk?: Aim }
 /** `appTools`: the Mac tools an app-only Mac offered Chat, already cut to the allowed ones (src/app-tools.ts). */
 interface Attachment { appTools?: string[] }
 
@@ -3815,7 +3815,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const { conn, node, requestReceipts, voiceConfirmations } = connection;
     // In the order they arrive, before anything waits: what he says goes where the window last said, not where it says next.
     const watch = message.type === "core.watch" && this.usesCore(ws) ? watches(message) : undefined;
-    if (watch) this.talksTo(ws, watch);
+    // After a drop his Mac and its page both say it again, and he may have begun a conversation there since.
+    if (watch && (watch.aim === undefined || watch.aim !== this.aimOf(ws)?.aim)) this.talksTo(ws, watch);
     // What he said before "stop everything" and hasn't started yet doesn't start.
     if (message.type === "request" && typeof message.text === "string" && stopsEverything(message.text) && (message.via === "typed" || message.final === true)
         && node && !this.wiped && this.usesCore(ws) && stopsOnce(this.core(), node, String(message.id).slice(0, 80).toLowerCase())) {
@@ -4746,15 +4747,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** Whether what he just said is for a thread, settled as it arrives. Undefined when it is for Chat. */
   private hear(ws: WebSocket, id: string, text: string): Hearing | undefined {
-    const { conn, node = "", talk } = attached(ws);
+    const { conn, node = "" } = attached(ws);
     const said = id.toLowerCase(), key = `${node}:${said}`;
-    const known = this.hearing.get(key);
-    if (known) return Object.assign(known, { conn });
-    const to = (talk ?? this.ctx.storage.kv.get<{ to?: Talk }>(`talk:${node}`))?.to;
-    const taken = takes(this.core(), node, said, text, to, (thread) => [...this.hearing.values()].some((other) => other.waits && other.thread === thread), this.hasPhone(ws));
+    const known = this.hearing.get(key), { to, aim } = this.aimOf(ws) ?? {};
+    const taken = known ? { thread: known.thread, first: false } : takes(this.core(), node, said, text, to, (thread) => [...this.hearing.values()].some((other) => other.waits && other.thread === thread), this.hasPhone(ws));
     if (!taken) return undefined;
-    // What he says next goes there too, until the window says otherwise.
-    if (taken.first && taken.thread !== to) this.talksTo(ws, { to: taken.thread });
+    // What he says next goes there too, until the window says otherwise. Words sent again come right behind where he said them.
+    if (taken.thread !== to && (taken.first || (aim !== undefined && typeof to !== "string"))) this.talksTo(ws, { to: taken.thread, aim });
+    if (known) return Object.assign(known, { conn });
     const heard: Hearing = { key, said, thread: taken.thread, abort: new AbortController(), node, conn, waits: true, turn: this.heard, next: () => {} };
     this.heard = new Promise((resolve) => { heard.next = resolve; });
     this.hearing.set(key, heard);
@@ -4767,8 +4767,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (heard.waits && !this.wiped) drops(this.core(), heard.node, heard.said);
   }
 
+  private aimOf(ws: WebSocket): Aim | undefined {
+    const { node, talk } = attached(ws);
+    return talk ?? this.ctx.storage.kv.get<Aim>(`talk:${node ?? ""}`);
+  }
+
   /** Where an install's window says his words go, also for what he says before it is back after a reconnect. */
-  private talksTo(ws: WebSocket, talk: { to?: Talk }): void {
+  private talksTo(ws: WebSocket, talk: Aim): void {
     const { node, appVoice } = attached(ws);
     ws.serializeAttachment({ ...attached(ws), talk });
     if (node && appVoice && !this.wiped) this.ctx.storage.kv.put(`talk:${node}`, talk);

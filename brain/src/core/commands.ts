@@ -136,7 +136,7 @@ const query = z.discriminatedUnion("op", [
 export const inbound = z.discriminatedUnion("type", [
   z.object({ type: z.literal("core.get"), id, query }),
   z.object({ type: z.literal("core.change"), id, key: z.string().min(8).max(80), command: command as unknown as z.ZodType<CoreCommand> }),
-  z.object({ type: z.literal("core.watch"), id, logs: z.array(id).max(8), talk }),
+  z.object({ type: z.literal("core.watch"), id, logs: z.array(id).max(8), talk, aim: id.optional() }),
 ]) satisfies z.ZodType<Exclude<CoreInbound, { type: "core.fetch" }>>;
 
 /** What a command made or touched, and the runs its Stop is still waiting for. */

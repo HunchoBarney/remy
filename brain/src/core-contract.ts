@@ -379,7 +379,9 @@ export type CoreInbound =
   /** The logs whose events this window shows, replacing the last ones; objects always arrive. */
   | { type: "core.watch"; id: string; logs: string[];
       /** Where what he says goes: the thread he is looking at, what a new one is about, or null for a new one. Left out, it goes to Chat. */
-      talk?: string | About | null }
+      talk?: string | About | null;
+      /** Names the time he moved there. Said again with the same name, it changes nothing: he may be in a conversation he began there since. */
+      aim?: string }
   /** All of a `full` result, read from its runner now, one part at a time: `next` in the answer is the next `offset`. */
   | { type: "core.fetch"; id: string; result: string; offset?: number };
 

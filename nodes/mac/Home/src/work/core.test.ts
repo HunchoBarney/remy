@@ -931,6 +931,26 @@ it("tells the brain where his words go, and nothing until a window says so", asy
   expect(talks().slice(before + 2), "back where he was, though the Mac may have sent the other").toEqual([null, id, id])
 })
 
+it("names each move, and says it again under the same name", async () => {
+  const h = await open()
+  const moves = () => h.mac.sent.flatMap((m) => (m.type === "core.watch" && m.talk !== undefined ? [m.aim] : []))
+  await h.connect()
+  h.source.talk(null)
+  await settle()
+  h.drop()
+  h.source.talk(null)
+  const [first, second] = moves()
+  expect(first).toBeTruthy()
+  expect(second).not.toBe(first)
+  await h.connect()
+  await settle()
+  const id = await h.start("Plan my trip")
+  h.source.open(id)
+  await settle()
+  expect(moves().length).toBeGreaterThan(3)
+  expect(new Set(moves().slice(1)), "he hasn't moved since").toEqual(new Set([second]))
+})
+
 it("shows a code for a computer, keeps it while it is good, and makes another once a computer used it", async () => {
   vi.useFakeTimers({ toFake: ["Date"] })
   const h = await open()
