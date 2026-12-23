@@ -307,6 +307,78 @@ test("a yes that comes while his failed tests are being counted doesn't publish"
   assert.deepEqual(run.calls, ["propose"]);
 });
 
+/** From here on what its task changed can't be read. */
+const unreadable = (run) => {
+  run.reads = 0;
+  run.host.changes = async () => {
+    run.reads++;
+    throw new Error("Git failed.");
+  };
+};
+/** It ended without publishing, and says why. */
+const refusedFor = (run) => {
+  assert.deepEqual(run.calls, []);
+  assert.equal(run.saved().state, "failed");
+  assert.match(run.told("state").at(-1).reason, /couldn't check .* nothing was published/);
+};
+
+test("a yes that comes while his tests are being counted doesn't publish when that fails, nor with the next helper", async () => {
+  // His yes comes while the tests he ran again are being counted, and that fails.
+  const during = asking();
+  await during.ready();
+  let release;
+  const held = new Promise((done) => (release = done));
+  during.host.changes = async () => (await held, Promise.reject(new Error("Git failed.")));
+  const changed = during.core.changed("task");
+  await tick();
+  await during.gets(yes);
+  assert.equal(during.saved().publish.check, true);
+  const copy = folder();
+  cpSync(during.root, copy, { recursive: true });
+  release();
+  await changed;
+  await tick();
+  refusedFor(during);
+
+  // The next helper has that yes too.
+  const next = asking(copy);
+  unreadable(next);
+  await next.ready();
+  refusedFor(next);
+  assert.ok(next.reads <= 2, "it isn't read over and over");
+});
+
+test("a question that couldn't be compared stays, says so once, and a yes to it is compared first", async () => {
+  for (const [now, calls] of [[undefined, []], [{ tests: "Tests failed" }, ["propose"]], [{}, ["publish"]]]) {
+    const open = asking();
+    await open.ready();
+    unreadable(open);
+    await open.core.changed("task");
+    await open.core.changed("task");
+    await tick();
+    const { reads } = open;
+    await tick();
+    assert.equal(open.reads, reads, "it isn't read over and over");
+    assert.deepEqual([open.calls, open.saved().publish.state], [[], "asked"]);
+    assert.equal(open.told("step").filter(({ title }) => /couldn't check/.test(title)).length, 1);
+    if (now) open.host.changes = async () => ({ ...open.changes, ...now });
+    await open.gets(yes);
+    if (now) assert.deepEqual(open.calls, calls);
+    else refusedFor(open);
+  }
+});
+
+test("what may have gone out already is followed up, also when the changes can't be read", async () => {
+  const root = folder();
+  asking(root).core.shut();
+  const [journal] = Journal.all(root);
+  journal.save({ publish: { ...journal.saved.publish, state: "yes", sent: true, tries: 1 } });
+  const sent = asking(root);
+  unreadable(sent);
+  await sent.ready();
+  assert.deepEqual([sent.calls, sent.saved().state], [["publish"], "done"]);
+});
+
 test("while the link is gone nothing more is sent, and no helper tries it forever", async () => {
   const run = asking();
   run.host.publish = async () => {

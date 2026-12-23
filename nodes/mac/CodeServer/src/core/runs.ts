@@ -159,6 +159,7 @@ const PUBLISH_TRIES = 8;
 const RETRY_MS = 1_000;
 const RETRY_MAX_MS = 60_000;
 const NOT_ALLOWED = "Remy may not publish from this computer any more, so nothing was published.";
+const UNREAD = "Remy couldn't check whether the changes and tests are still what you said yes to, so nothing was published. Write here to be asked again.";
 const UNSURE = "Remy was cut off while it published this, so some of it may be on GitHub already.";
 /** What a yes can be about. Whatever else Codex asks, such as a form with values filled in, can't be shown whole. */
 const WANTS: Partial<Record<ApprovalKind, string>> = {
@@ -659,6 +660,13 @@ export class CoreRuns {
       const { publish } = journal.saved;
       if (publish?.state === "yes" || publish?.state === "came") continue;
       if (at.outcome === "completed" && this.publishes && spec.access === "write") {
+        if (publish?.state === "asked" && !found.changes) {
+          // Nobody knows whether it still holds, so a yes is compared before anything goes out.
+          run.recheck = true;
+          const id = `unread:${publish.seq}`;
+          if (!journal.told.has(id)) journal.add("step", { id, title: "Remy couldn't check whether this question still fits what is there, and looks again after a yes", ok: false });
+          return this.report(run);
+        }
         if (publish?.state === "asked" && holdsFor(publish, found)) return;
         this.withdraw(run);
         // Also without changes: it can have taken back what was published before.
@@ -709,6 +717,11 @@ export class CoreRuns {
     run.hold = undefined;
     // Then it is looked up once more.
     if (!found || !this.mayGo(run) || run.recheck) return false;
+    if (!found.changes) {
+      const { newer } = run.journal.saved.publish as Asking;
+      run.journal.save({ publish: { state: "came", seq: asking.seq, why: UNREAD, ...(newer && { newer }) } });
+      return false;
+    }
     if (holdsFor(asking, found)) return true;
     run.recheck = true;
     run.journal.save({ publish: undefined });
@@ -1155,8 +1168,8 @@ const unknownRun = (): never => {
 
 const same = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other);
 
-/** What he was told about the changes and their tests is still so, as far as that can be read. */
-const holdsFor = ({ mark, tests }: Asking, { changes, unread }: Found) => unread || (changes?.mark === mark && changes.tests === tests);
+/** What he was told about the changes and their tests is still so. */
+const holdsFor = ({ mark, tests }: Asking, { changes }: Found) => changes?.mark === mark && changes.tests === tests;
 
 /** Words of his haven't been given to its task yet. */
 const waiting = ({ journal }: Run) => journal.saved.said.some(({ given }) => !given);

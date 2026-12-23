@@ -1061,6 +1061,33 @@ describe("publishing what a run did", { skip, timeout: 900_000 }, () => {
     assert.equal(mac.out().opened, 1);
   });
 
+  test("a yes publishes nothing while what is there can't be read, and he can be asked again", async () => {
+    const mac = await setUp({ hub: true });
+    const { core } = mac;
+    const thread = await mac.makes();
+    const question = await mac.asks(thread);
+    const [{ path }] = await mac.tasks();
+    const index = git(path, "rev-parse", "--path-format=absolute", "--git-path", "index");
+    const whole = readFileSync(index);
+    writeFileSync(index, "not an index");
+    await mac.kill();
+    await mac.start();
+    await core.online();
+    await core.wait("it says so", () => mac.steps(thread).some((step) => /couldn't check whether this question/.test(step)));
+    assert.deepEqual(core.requests().map(({ id }) => id), [question.id]);
+    answer(mac, question, true);
+    const run = await core.ended(mac.first(thread));
+    assert.equal(run.state, "failed");
+    assert.match(JSON.stringify(run), /couldn't check whether the changes and tests/);
+    assert.deepEqual(mac.out(), NOTHING);
+
+    writeFileSync(index, whole);
+    mac.send(thread, SIMPLE);
+    answer(mac, await mac.asks(thread, question), true);
+    assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+    assert.equal(mac.pulls(thread).length, 1);
+  });
+
   test("the question and his yes last through lost links and killed helpers, and it is published once", async () => {
     const mac = await setUp({ hub: true });
     const { core } = mac;
