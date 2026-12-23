@@ -127,12 +127,15 @@ export function ContactPage({ person, label, people, data, more, tools, pinned, 
   useEffect(() => {
     const timer = setTimeout(() => {
       if (card) sources.loadPhoto(card)
-      else contacts.loadPicture(person)
       if (card) sources.loadChat({ contact: card })
       else if (handle) sources.loadChat({ handle })
     }, SETTLE_MS)
     return () => clearTimeout(timer)
-  }, [sources, contacts, card, handle, data.status, photoKey(person)]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sources, card, handle, data.status])
+  useEffect(() => {
+    const timer = setTimeout(() => contacts.loadPicture(person), SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [contacts, person])
   useEffect(() => {
     const find = gmail && query && mailFinder(client)
     if (!find) return

@@ -75,14 +75,14 @@ export function ContactForm({ route, container }: { route: Route; container: HTM
   if (card) last.current = card
   const kept = card ?? (last.current?.id === place.id ? last.current : undefined)
   const from = adding && place.id ? peopleIn(named).byId.get(place.id) : undefined
-  const start: ContactEdit = useMemo(() => ({ set: from ? fieldsFrom(from) : {}, seen: {} }), [at]) // eslint-disable-line react-hooks/exhaustive-deps
+  const start: ContactEdit = useMemo(() => ({ set: from ? fieldsFrom(from) : {}, seen: {} }), [from])
   useEffect(() => setTried(false), [at])
   const self = adding ? place.id : place.id && savedId(place.id)
   const typed = () => (at && store.contacts.get(at)) || start
   const edit = typed()
   const saving = Boolean(at) && sending === at
-  const fields: Fields = { ...fieldsOf(kept), ...edit.set }
-  const matches = useMemo(() => already(fields, people, self), [people, self, JSON.stringify([fields.name, fields.emails, fields.phones, fields.accounts])]) // eslint-disable-line react-hooks/exhaustive-deps
+  const fields: Fields = useMemo(() => ({ ...fieldsOf(kept), ...edit.set }), [kept, edit])
+  const matches = useMemo(() => already(fields, people, self), [fields, people, self])
   const close = () => route.close({ area: "contacts" })
   if (!at || (!adding && !kept)) return <DetailCard open={false} onOpenChange={() => {}} container={container} layoutId="contact-none" title="" />
 

@@ -19,7 +19,7 @@ import { Route } from "./route"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
-let root: Root, source: MockWork, route: Route, client: RemyClient, el: HTMLElement, sent: ReturnType<typeof vi.fn<(message: Outbound) => void>>
+let push: (message: Inbound) => void, root: Root, source: MockWork, route: Route, client: RemyClient, el: HTMLElement, sent: ReturnType<typeof vi.fn<(message: Outbound) => void>>
 const refused = vi.fn()
 /** What the window does for People: hands it the contacts he saved. */
 function Kept() {
@@ -31,7 +31,6 @@ beforeEach(async () => {
   source = new MockWork("live")
   source.delay = 10
   route = new Route({ area: "contacts" })
-  let push: (message: Inbound) => void = () => {}
   sent = vi.fn<(message: Outbound) => void>()
   client = new RemyClient({ send: sent, subscribe: (l) => { push = l; return () => {} } })
   client.start()
@@ -100,6 +99,13 @@ it("adds someone known only from mail with the address they wrote from", async (
   expect(shown()).toBe("Linda Kang")
   expect(button("Edit")).toBeDefined()
   expect(button("Add to contacts")).toBeUndefined()
+})
+
+it("fills in someone whose mail arrives after the form opened", async () => {
+  await act(async () => route.go({ ...newContact, id: "email:sam@example.com" }))
+  expect(field("Name").value).toBe("")
+  await act(async () => push({ type: "feed", items: [], contacts: [{ id: "m2", app: "gmail", handle: "sam@example.com", name: "Sam Reyes", title: "Keys", at: Date.now() }] } as Inbound))
+  expect([field("Name").value, field("Email").value]).toEqual(["Sam Reyes", "sam@example.com"])
 })
 
 it("changes someone he saved, and Undo puts back what was there", async () => {
