@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { coreBrain, hasCore } from "../../../../runner/test/core-brain.ts";
 import { bundle } from "../build.mjs";
-import { codexFrames, makeScratch, removeScratch, sleep, startHelper } from "./harness.mjs";
+import { agentTools, codexFrames, makeScratch, removeScratch, serverAllowing, sleep, startHelper } from "./harness.mjs";
 import { git, plainRepo } from "./repos.mjs";
 
 const SCENARIOS = "simple,turn_interrupt,tool_call_read_only_on_request,message_steering,plan_questions";
@@ -73,15 +73,16 @@ const link = (helper, url, folders) => {
 };
 
 /** A Mac with one open project, on the Brain's list. A `local` one has no GitHub repository. */
-const setUp = async ({ env = {}, local = false } = {}) => {
+const setUp = async ({ env = {}, local = false, tools } = {}) => {
   const run = makeScratch();
+  const server = tools && serverAllowing(run, tools);
   const core = await coreBrain(brainCore);
   run.worktrees = join(run.root, "worktrees");
   run.repo = plainRepo(run.root, "app");
   if (!local) git(run.repo, "remote", "add", "origin", "https://github.com/owner/app.git");
   const mac = { ...run, core };
   mac.start = async (more = {}) => {
-    const helper = startHelper(run, { env: { FAKE_CODEX_SCENARIOS: SCENARIOS, ...env, ...more }, args: ["--worktrees", run.worktrees, "--user-home", run.home] });
+    const helper = startHelper(run, { ...(server && { server }), env: { FAKE_CODEX_SCENARIOS: SCENARIOS, ...env, ...more }, args: ["--worktrees", run.worktrees, "--user-home", run.home] });
     await helper.ok("hello", { protocol: 1 }, 60_000);
     const { projectId } = await helper.ok("project.open", { path: run.repo });
     mac.opened = projectId;
@@ -118,6 +119,18 @@ const setUp = async ({ env = {}, local = false } = {}) => {
   mac.begun = () => mac.given(/^turn\/start$/);
   mac.times = (text) => mac.given().filter((given) => given.includes(text)).length;
   mac.said = (thread) => core.log(thread).filter(({ type, from }) => type === "message" && from === "agent").map(({ text }) => text);
+  mac.steps = (thread) => core.log(thread).filter(({ type }) => type === "step").map(({ title, state }) => (state === "failed" ? `${title}: failed` : title));
+  /** The newest first. */
+  mac.changes = (thread) => core.results(thread).filter(({ kind }) => kind === "diff").sort((a, b) => b.created_at - a.created_at);
+  /** His own test command for the project. */
+  mac.tests = (test) => mac.helper.ok("project.setup.set", { projectId: mac.opened, test });
+  /** A thread that makes one new file. */
+  mac.makes = async () => {
+    const thread = mac.thread(APPROVAL);
+    const request = await core.wait("its request", () => core.requests().find(({ run }) => run === mac.first(thread)));
+    core.change({ op: "request.answer", request: request.id, yes: true });
+    return thread;
+  };
   mac.trees = () => (existsSync(run.worktrees) ? readdirSync(run.worktrees).flatMap((name) => readdirSync(join(run.worktrees, name))) : []);
   mac.tasks = async () => (await mac.helper.ok("thread.list", {})).threads;
   return mac;
@@ -606,6 +619,217 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     core.change({ op: "run.stop", run: core.runs(thread)[2].id });
     assert.equal((await core.ended(core.runs(thread)[2].id)).state, "stopped");
     assert.equal((await mac.helper.event("checks.finished", (event) => event.runId === runId, 10_000)).params.outcome, "stopped");
+  });
+
+  test("what a run changed and used is in its thread, and the diff is read from the Mac", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const thread = await mac.makes();
+    const ended = await core.ended(mac.first(thread));
+    assert.equal(ended.state, "done");
+    const [task] = await mac.tasks();
+    assert.deepEqual(ended.usage, { input: 45_221, output: 315, cached: 44_544, session: task.threadId });
+    const [result, ...others] = mac.changes(thread);
+    assert.deepEqual(others, []);
+    assert.deepEqual({ run: result.run, title: result.title, stats: result.stats, full: result.full }, { run: ended.id, title: "1 file changed · Not tested", stats: { files: 1, added: 1, removed: 0 }, full: true });
+    assert.equal(core.heard.some((frame) => JSON.stringify(frame).includes("diff --git")), false, "no part of the diff is sent before he asks");
+    const { text, next } = await core.fetch(result.id);
+    assert.match(text, /^diff --git a\/\.codex-probe-write-action\.txt/);
+    assert.equal(next, undefined);
+
+    // The same conversation goes on and changes nothing more.
+    mac.send(thread, SIMPLE);
+    const second = await core.ended(core.runs(thread)[1].id);
+    assert.equal(mac.changes(thread).length, 1);
+    assert.deepEqual(second.usage, { input: 67_951, output: 322, cached: 51_456, session: task.threadId });
+
+    writeFileSync(join(task.path, "big.txt"), "a line \u0001 and more\n".repeat(20_000));
+    let whole = "";
+    for (let offset = 0; offset !== undefined; ) {
+      const part = await core.fetch(result.id, offset);
+      whole += part.text;
+      offset = part.next;
+    }
+    assert.equal(whole.split("\n+a line \uFFFD and more").length, 20_001);
+
+    const nothing = mac.thread(SIMPLE);
+    await core.ended(mac.first(nothing));
+    assert.deepEqual(mac.changes(nothing), []);
+  });
+
+  test("a run starts no tests, and says how his own went of exactly what it changed", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    await mac.tests("echo ran >> ../ran");
+    const thread = await mac.makes();
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    const says = (title) => core.wait(title, () => mac.changes(thread)[0]?.title === title);
+    await says("1 file changed · Not tested");
+    core.change({ op: "thread.update", thread, set: { read_only: true } });
+    mac.send(thread, SIMPLE);
+    const { state, access } = await core.ended(core.runs(thread)[1].id);
+    assert.deepEqual({ state, access }, { state: "done", access: "read" });
+    assert.deepEqual(mac.helper.events("checks.finished"), []);
+    const [{ threadId, path }] = await mac.tasks();
+    assert.equal(existsSync(join(path, "..", "ran")), false);
+
+    // He presses Test after its end.
+    const look = () => core.fetch(mac.changes(thread)[0].id);
+    await mac.helper.ok("checks.run", { threadId, scope: "all" });
+    await says("1 file changed · Tests passed");
+    assert.equal(readFileSync(join(path, "..", "ran"), "utf8"), "ran\n");
+
+    // Tests that saw files change count for none of them.
+    await mac.tests("echo made > made.txt");
+    await mac.helper.ok("checks.run", { threadId, scope: "all" });
+    await says("2 files changed · Not tested since the last change");
+    rmSync(join(path, "made.txt"));
+    await look();
+    await says("1 file changed · Tests passed");
+
+    // What he changes by hand is told before it shows.
+    writeFileSync(join(path, "more.txt"), "more\n");
+    assert.match((await look()).text, /more\.txt/);
+    assert.equal(mac.changes(thread)[0].title, "2 files changed · Not tested since the last change");
+    await mac.tests("exit 3");
+    await mac.helper.ok("checks.run", { threadId, scope: "all" });
+    await says("2 files changed · Tests failed");
+    rmSync(join(path, "more.txt"));
+    await look();
+    await says("1 file changed · Tests passed");
+
+    // Tests that failed don't fail the work.
+    await mac.helper.ok("checks.run", { threadId, scope: "all" });
+    await says("1 file changed · Tests failed");
+    core.change({ op: "thread.update", thread, set: { read_only: null } });
+    mac.send(thread, SIMPLE);
+    assert.equal((await core.ended(core.runs(thread)[2].id)).state, "done");
+    assert.equal(mac.helper.events("checks.finished").length, 4);
+    assert.equal(mac.changes(thread)[0].title, "1 file changed · Tests failed");
+    assert.deepEqual(core.runs(thread).map(({ state }) => state), ["done", "done", "done"]);
+  });
+
+  test("a long diff is read to its end as it was, also while someone opens a newer one", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const thread = await mac.makes();
+    await core.ended(mac.first(thread));
+    const [{ path }] = await mac.tasks();
+    const [{ id }] = mac.changes(thread);
+    const rest = async ({ text, next }) => {
+      for (let part; next !== undefined; next = part.next) text += (part = await core.fetch(id, next)).text;
+      return text;
+    };
+    writeFileSync(join(path, "big.txt"), "old\n".repeat(80_000));
+    const older = await core.fetch(id);
+    writeFileSync(join(path, "big.txt"), "new\n".repeat(80_000));
+    const newer = await core.fetch(id);
+    const [first, second] = [await rest(older), await rest(newer)];
+    assert.deepEqual([first.split("+old").length, first.includes("+new")], [80_001, false]);
+    assert.deepEqual([second.split("+new").length, second.includes("+old")], [80_001, false]);
+    assert.match((await core.fetch(id, 400_000)).error, /Open them again/);
+    const other = await mac.makes();
+    await core.ended(mac.first(other));
+    const { next } = await core.fetch(id);
+    assert.match((await core.fetch(mac.changes(other)[0].id, next)).error, /Open them again/);
+  });
+
+  test("neither his Stop nor his words wait until a run's changes are counted, and a helper that goes meanwhile counts them later", async () => {
+    const slow = makeScratch();
+    const flag = join(slow.root, "slow");
+    const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    writeFileSync(join(slow.root, "git"), `#!/bin/sh\ncase "$*" in *--intent-to-add*) [ -e "${flag}" ] && touch "${flag}.now" && sleep 15;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    const mac = await setUp({ env: { PATH: `${slow.root}:${process.env.PATH}` } });
+    const { core } = mac;
+    const thread = mac.thread(APPROVAL);
+    const request = await core.wait("its request", () => core.requests().find(({ run }) => run === mac.first(thread)));
+    writeFileSync(flag, "");
+    core.change({ op: "request.answer", request: request.id, yes: true });
+    await core.wait("it is counted", () => existsSync(`${flag}.now`));
+    const from = Date.now();
+    mac.send(thread, `${LONG} One more thing.`);
+    await core.wait("Codex has his words", () => mac.times("One more thing.") === 1);
+    assert.ok(Date.now() - from < 8_000);
+    assert.equal(core.runs(thread).length, 1);
+    core.change({ op: "run.stop", run: mac.first(thread) });
+    assert.equal((await core.ended(mac.first(thread))).state, "stopped");
+    rmSync(flag);
+    await core.wait("its changes", () => mac.changes(thread)[0]);
+
+    // How his tests went is still told when the helper goes before it has looked again.
+    const [{ threadId }] = await mac.tasks();
+    await mac.tests(`touch "${flag}"; exit 3`);
+    const { runId } = await mac.helper.ok("checks.run", { threadId, scope: "all" });
+    await mac.helper.event("checks.finished", (event) => event.runId === runId, 60_000);
+    await mac.kill();
+    assert.equal(mac.changes(thread)[0].title, "1 file changed · Not tested");
+    rmSync(flag);
+    await mac.start();
+    await later("how his tests went", () => mac.changes(thread)[0].title === "1 file changed · Tests failed");
+  });
+
+  test("a stopped run still says what it changed", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const thread = mac.thread(LONG);
+    await mac.working(thread);
+    await sleep(500);
+    const [{ path }] = await mac.tasks();
+    writeFileSync(join(path, "half.txt"), "half\n");
+    core.change({ op: "run.stop", run: mac.first(thread) });
+    assert.equal((await core.ended(mac.first(thread))).state, "stopped");
+    const result = await core.wait("its changes", () => mac.changes(thread)[0]);
+    assert.match((await core.fetch(result.id)).text, /half\.txt/);
+
+    // Codex never said all that the stopped turn used, so no later total has it.
+    mac.send(thread, SIMPLE);
+    const next = await core.ended(core.runs(thread)[1].id);
+    assert.deepEqual({ state: next.state, usage: next.usage }, { state: "done", usage: undefined });
+  });
+
+  test("results that are lost, or whose helper is killed over them, arrive once", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const lost = loseOne(mac, ({ type, reports }) => type === "runner.report" && reports.some(({ type }) => type === "result"));
+    const thread = await mac.makes();
+    assert.equal((await later("its end", () => core.runs(thread)[0].ended_at && core.runs(thread)[0])).state, "done");
+    assert.ok(lost());
+    assert.equal(mac.changes(thread).length, 1);
+    assert.equal(core.log(thread).filter(({ type }) => type === "result").length, 1);
+    assert.equal(core.runs(thread)[0].usage.input, 45_221);
+
+    // Nor does the news of his tests go missing. Tests that a crash cut off say nothing.
+    const [{ threadId }] = await mac.tasks();
+    await mac.tests("sleep 300");
+    await mac.helper.ok("checks.run", { threadId, scope: "all" });
+    await mac.kill();
+    await mac.start();
+    assert.equal(mac.changes(thread)[0].title, "1 file changed · Not tested");
+    await mac.tests("true");
+    const again = loseOne(mac, ({ type, reports }) => type === "runner.report" && reports.some(({ type }) => type === "result"));
+    await mac.helper.ok("checks.run", { threadId, scope: "all" });
+    await later("how his tests went", () => mac.changes(thread)[0].title === "1 file changed · Tests passed");
+    assert.ok(again());
+    assert.equal(core.log(thread).filter(({ type }) => type === "result").length, 1);
+    assert.equal(mac.begun().length, 1, "Codex isn't asked again");
+  });
+
+  test("the agents that a run's agent starts are steps of it, and its tokens aren't told without theirs", async () => {
+    const mac = await setUp({ tools: ["delegate_task"] });
+    const { core } = mac;
+    const thread = mac.thread(APPROVAL);
+    const request = await mac.request();
+    const tools = await agentTools(mac);
+    assert.ok((await tools.call("delegate_task", { task: LONG, mode: "async", target: { options: { remySandbox: "workspaceWrite" } } })).result);
+    await core.wait("it is told", () => mac.steps(thread).some((step) => step.startsWith("Started a helper")));
+    core.change({ op: "request.answer", request: request.id, yes: true });
+    await sleep(2_000);
+    assert.equal(core.runs(thread)[0].state, "running", "it goes on while a helper works");
+    core.change({ op: "run.stop", run: mac.first(thread) });
+    assert.equal((await core.ended(mac.first(thread))).state, "stopped");
+    assert.equal(mac.steps(thread).filter((step) => step.startsWith("Started a helper")).length, 1);
+    await core.wait("its changes", () => mac.changes(thread)[0]);
+    assert.equal(core.runs(thread)[0].usage, undefined);
   });
 
   test("a deleted thread's folder goes, unless something in it is only there", async () => {

@@ -24,7 +24,7 @@ const titleOf = ({ title, prompt }: OrchestrationV2Subagent) => {
 /** The agents a task's agent started: what they are called, how they are doing, and their own agents. */
 export class Children {
   private readonly state: State;
-  private readonly emit: (event: string, params: Record<string, unknown>) => void;
+  private readonly emit: (event: string, params: Record<string, unknown>, taskId: string) => void;
   private readonly subscribe: (threadId: string, onItem: (item: OrchestrationV2ThreadStreamItem) => void) => () => Promise<void>;
   /** Children at work, each with the task it belongs to. */
   private readonly live = new Map<string, { readonly taskId: string; readonly cancel: () => Promise<void> }>();
@@ -33,7 +33,7 @@ export class Children {
 
   constructor(input: {
     state: State;
-    emit: (event: string, params: Record<string, unknown>) => void;
+    emit: (event: string, params: Record<string, unknown>, taskId: string) => void;
     subscribe: (threadId: string, onItem: (item: OrchestrationV2ThreadStreamItem) => void) => () => Promise<void>;
   }) {
     this.state = input.state;
@@ -98,8 +98,8 @@ export class Children {
     this.send(threadId, child);
   }
 
-  private send(threadId: string, { parentThreadId, title, status }: Child) {
-    this.emit("turn.child", { threadId, parentThreadId, title, status });
+  private send(threadId: string, { taskId, parentThreadId, title, status }: Child) {
+    this.emit("turn.child", { threadId, parentThreadId, title, status }, taskId);
   }
 
   /** Says at most once a second that a child has more to read. */

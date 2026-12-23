@@ -61,7 +61,7 @@ export interface Thread {
   spent?: Spent
   detached?: boolean
   stopping?: boolean
-  diff?: { revision: number; full: boolean; files?: number }
+  diff?: { revision: number; full: boolean; /** How many files, and from a Mac how they were tested or that they weren't. */ title: string; workspace?: string }
   result?: string
   parent?: string
   project?: string

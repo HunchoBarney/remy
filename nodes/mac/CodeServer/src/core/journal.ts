@@ -30,6 +30,14 @@ export interface Saved {
   readonly attempts: number;
   /** What it was told ahead of his words. */
   readonly gave?: string;
+  /** Tells apart what its task had changed when the Brain was last told. */
+  readonly mark?: string;
+  /** What it was told then about his tests of that. */
+  readonly tests?: string;
+  /** Something may be different since then. */
+  readonly stale?: boolean;
+  /** The Brain was told all that it changed and used. */
+  readonly counted?: true;
 }
 
 /**

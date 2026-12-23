@@ -24,7 +24,7 @@ export interface GitOptions {
   readonly maxBytes?: number;
   /** Bytes for file descriptor 3, which only this Git and its credential helper can read. */
   readonly secret?: string;
-  readonly signal?: AbortSignal;
+  readonly signal?: AbortSignal | undefined;
 }
 
 export interface GitResult {

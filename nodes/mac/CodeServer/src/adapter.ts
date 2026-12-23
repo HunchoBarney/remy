@@ -36,7 +36,7 @@ import {
   type TurnOutcome,
 } from "./protocol.ts";
 import { T3Client } from "./t3client.ts";
-import { authFrom, isUnknownThread, unchecked } from "./t3results.ts";
+import { authFrom, isUnknownThread, unchecked, usedBy } from "./t3results.ts";
 import { T3Server, findCodex } from "./t3server.ts";
 import { WorkingThreads } from "./workingThreads.ts";
 import { Turn, isTerminalRun } from "./turns.ts";
@@ -59,6 +59,8 @@ const BEGIN_WAIT_MS = 60_000;
 const UNREAD_WAIT_MS = 10_000;
 const UNREAD_ANSWER_MS = 30_000;
 const T3_END_MS = 1_000;
+/** How long T3 may take to count what a turn used. */
+const COUNT_WAIT_MS = 3_000;
 const CHILDREN_STOP_CONFIRM_MS = 10_000;
 
 interface Connection {
@@ -176,15 +178,23 @@ export class Adapter {
         userHome,
         path: process.env.PATH ?? "",
         log: (message) => this.diagnostics.log(message),
-        emit: this.emit,
+        emit: (event, params) => {
+          // Whoever hears it may end this helper at once.
+          if (event === "checks.finished") void this.core?.changed(String(params.threadId));
+          this.emit(event, params);
+        },
         redact: (secret) => this.diagnostics.redact(secret),
         running: (threadId) => this.activeByThread.has(threadId) || this.straysOf(threadId).length > 0 || (this.children?.active(threadId).length ?? 0) > 0,
         idle: () => this.armIdle(),
+        tells: (threadId) => this.core?.tells(threadId) === true,
         codex: (path) => findCodex(this.options.serverEntry === undefined, path),
       });
       this.children = new Children({
         state: this.harness.state,
-        emit: this.emit,
+        emit: (event, params, taskId) => {
+          this.emit(event, params);
+          this.core?.helped(taskId, params);
+        },
         subscribe: (threadId, onItem) => {
           const client = this.connection?.client;
           if (!client) return async () => {};
@@ -422,6 +432,9 @@ export class Adapter {
         if (!this.activeByThread.has(threadId)) await harness.abandon(threadId);
         return stopped === true;
       },
+      changes: (threadId) => harness.changes(threadId),
+      diff: (threadId) => harness.wholeDiff(threadId),
+      usage: async (threadId) => (harness.state.children(threadId).length > 0 ? undefined : usedBy(await this.countedTurns(threadId))),
       remove: async (threadId) => {
         try {
           // T3 says a moment after a turn's end that its thread rests.
@@ -837,7 +850,10 @@ export class Adapter {
       if (this.core?.drives(threadId)) {
         this.again.delete(turnId);
         this.core.ended(threadId);
-      } else if (this.harness) void this.goOn(this.harness, turn, outcome);
+      } else {
+        void this.core?.changed(threadId);
+        if (this.harness) void this.goOn(this.harness, turn, outcome);
+      }
       this.armIdle();
     });
     return turn;
@@ -1214,6 +1230,15 @@ export class Adapter {
         throw error;
       }
     }, "Could not read the conversation.");
+  }
+
+  /** T3 may count a turn a moment after it said that the turn ended. None when it takes too long. */
+  private async countedTurns(threadId: string) {
+    for (const until = Date.now() + COUNT_WAIT_MS; ; await new Promise((resolve) => setTimeout(resolve, 200))) {
+      const read = this.call((client) => client.call(client.rpc["orchestration.getThreadProjection"]({ threadId: ThreadId.make(threadId), fields: ["providerTurns"] })), "Could not read what the conversation used.");
+      const { providerTurns } = (await within(read, Math.max(0, until - Date.now()))) ?? { providerTurns: [] };
+      if (Date.now() > until || !providerTurns.some(({ status, turnTokenUsage }) => !turnTokenUsage && (status === "pending" || status === "running"))) return providerTurns;
+    }
   }
 
   private async cancelWaiting(threadId: string, runId: RunId) {

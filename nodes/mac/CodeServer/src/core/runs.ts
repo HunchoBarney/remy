@@ -1,7 +1,27 @@
+import { randomInt } from "node:crypto";
 import { CoreWire } from "../../../../../runner/src/core-wire.ts";
 import { PROTOCOL, RunnerError, type Command, type Down, type Folder, type FolderSpec, type QuestionPart } from "../../../../../runner/src/protocol.ts";
+import type { Used } from "../t3results.ts";
 import type { ApprovalKind, TurnMode, TurnOutcome } from "../protocol.ts";
 import { Journal, type Said } from "./journal.ts";
+
+/** What a task has changed by now. */
+export interface Changes {
+  readonly files: number;
+  readonly additions: number;
+  readonly deletions: number;
+  /** Another one once any of it is, and empty without changes. */
+  readonly mark: string;
+  /** How his last tests of exactly this went, or that there were none. */
+  readonly tests: string;
+}
+
+interface Found {
+  readonly changes: Changes | undefined;
+  readonly used: Used | undefined;
+  /** The changes couldn't be read. */
+  readonly unread: boolean;
+}
 
 /** Where a run's task stands. */
 export interface Standing {
@@ -56,6 +76,10 @@ export interface Host {
   answer(params: { readonly turnId: string; readonly approvalId: string; readonly allow?: boolean; readonly answers?: Record<string, string[]> }): Promise<boolean>;
   /** Ends everything the task does. True once nothing of it runs. */
   stop(threadId: string): Promise<boolean>;
+  changes(threadId: string): Promise<Changes | undefined>;
+  diff(threadId: string): Promise<string>;
+  /** What its whole conversation used, unless some of that wasn't counted. */
+  usage(threadId: string): Promise<Used | undefined>;
   /** Removes the task and its folder, or says why it stays. */
   remove(threadId: string): Promise<string | undefined>;
   /** The helper may not be needed any more. */
@@ -72,6 +96,10 @@ interface Run {
   halting?: Promise<boolean> | undefined;
   /** It takes no more words. */
   ending?: boolean;
+  /** What it changed and used is being looked up. */
+  counting?: Promise<Found> | undefined;
+  /** Goes on without that, for his Stop or his words. */
+  letGo?: (() => void) | undefined;
   /** Its turn ended, or its helper did, and nobody has looked how yet. */
   fresh: boolean;
   /** Why its folder couldn't be made. */
@@ -117,11 +145,27 @@ const WANTS: Partial<Record<ApprovalKind, string>> = {
 const SHOWN_CHARS = 8_000;
 /** T3 takes 120,000 characters in one message. */
 const MESSAGE_CHARS = 115_000;
+/** How much of a diff goes at once. */
+const DIFF_CHARS = 200_000;
+/** Offsets into one that is read in parts have the number of that reading above this. */
+const READING = 2 ** 32;
+/** How long the rest of one is kept for who reads it. */
+const DIFF_KEPT_MS = 60_000;
+/** Each would take seven bytes on its way, and a part has to fit one line. */
+const CONTROL = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 const CUT = "Remy closed or lost its connection while you worked on this. Look at where the work stands before you go on.";
 
 const FAILED: Partial<Record<TurnOutcome, string>> = {
   authenticationRequired: "Remy isn't signed in to ChatGPT on this computer.",
   limitReached: "ChatGPT's usage limit is reached.",
+};
+
+const HELPED: Partial<Record<string, string>> = {
+  queued: "Started a helper",
+  running: "Started a helper",
+  completed: "A helper finished",
+  failed: "A helper failed",
+  stopped: "A helper stopped",
 };
 
 const nameOf = (id: string) => `core:${id}`;
@@ -154,6 +198,9 @@ export class CoreRuns {
   /** Runs that took words since the Brain last said which of its orders nobody has answered. */
   private readonly unsure = new Set<string>();
   private parts = "";
+  /** Long diffs that are being read, each as it was when its reading began. */
+  private readonly shown = new Map<number, { readonly work: string; readonly text: string; readonly timer: NodeJS.Timeout }>();
+  private reading = 0;
 
   constructor(input: { root: string; host: Host; send: (text: string) => void }) {
     this.root = input.root;
@@ -187,7 +234,7 @@ export class CoreRuns {
 
   /** Whether the helper has to stay for a run, or for a report nobody has yet. */
   get busy() {
-    return this.info !== undefined && [...this.runs.values()].some(({ journal }) => journal.live);
+    return this.info !== undefined && (this.reading > 0 || this.shown.size > 0 || [...this.runs.values()].some(({ journal, counting }) => journal.live || counting));
   }
 
   /** The app closes. What works now is cut off, and the next helper goes on with it. */
@@ -240,6 +287,8 @@ export class CoreRuns {
         const stops = commands.filter(({ method }) => method === "run.stop");
         for (const command of [...stops, ...commands.filter((one) => !stops.includes(one))]) this.take(command);
         this.welcomed = true;
+        // An earlier helper may have gone right after their end.
+        if (!this.ready) for (const run of this.runs.values()) if (run.journal.ended) void (run.journal.saved.stale ? this.recount(run) : this.settle(run));
         this.ready = true;
         this.patience = ANSWER_MS;
         for (const run of this.runs.values()) this.report(run);
@@ -355,6 +404,7 @@ export class CoreRuns {
         if (!said.some(({ key }) => key === command.key)) {
           if (run.journal.ended || run.ending || stopping) return { accepted: false };
           run.journal.save({ said: [...said, { key: command.key, text: command.params.text }] });
+          run.letGo?.();
         }
         this.unsure.add(command.params.runId);
         return { accepted: true };
@@ -369,6 +419,8 @@ export class CoreRuns {
         this.end(this.add(Journal.create(this.root, runId)), "stopped");
         return { stopped: true, unconfirmed: [] };
       }
+      case "run.read":
+        return this.read(this.find(command.params.runId), command.params);
       case "run.close":
         return this.clear(command.params.runId);
       default:
@@ -387,6 +439,37 @@ export class CoreRuns {
 
   private find(runId: string): Run {
     return this.runs.get(runId) ?? unknownRun();
+  }
+
+  /** A part of what its task has changed by now. The later parts are cut from the same text as the first one, which `next` names. */
+  private async read(run: Run, { what, offset = 0 }: { what: string; offset?: number }): Promise<{ text: string; truncated: boolean; next?: number }> {
+    if (what !== "diff") throw new RunnerError("refused", "This computer can't do that yet.");
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new RunnerError("invalid", "Bad offset.");
+    this.reading++;
+    try {
+      const at = this.look(run);
+      if (!at) throw new RunnerError("failed", "This work's folder isn't on this computer any more.");
+      const from = offset % READING;
+      let reading = Math.floor(offset / READING);
+      while (offset === 0 && (reading === 0 || this.shown.has(reading))) reading = randomInt(1, 2 ** 20);
+      const kept = this.shown.get(reading);
+      if (offset > 0 && kept?.work !== run.work) throw new RunnerError("failed", "These changes may be different now. Open them again.");
+      // What was told about them may be from before he changed something by hand, and has to be right once they show.
+      const text = kept?.text ?? (await Promise.all([this.host.diff(at.threadId), this.changed(at.threadId)]))[0].replace(CONTROL, "\uFFFD");
+      const end = from + DIFF_CHARS;
+      if (text.length <= DIFF_CHARS) return { text, truncated: false };
+      clearTimeout(this.shown.get(reading)?.timer);
+      // Also after the last part, which may be asked for again.
+      const timer = setTimeout(() => {
+        this.shown.delete(reading);
+        this.host.idle();
+      }, DIFF_KEPT_MS).unref();
+      this.shown.set(reading, { work: run.work, text, timer });
+      return { text: text.slice(from, end), truncated: text.length > end, next: reading * READING + end };
+    } finally {
+      this.reading--;
+      this.host.idle();
+    }
   }
 
   /** The thread was deleted, so its folder goes, unless something in it is only there. */
@@ -511,8 +594,88 @@ export class CoreRuns {
         continue;
       }
       if (at.active || at.agents) return;
-      if (at.outcome === "completed") return this.end(run, "done");
-      return this.end(run, "failed", FAILED[at.outcome!] ?? at.why ?? run.why ?? "Codex stopped with an error.");
+      const found = await Promise.race([this.count(run, at.threadId, true), new Promise<undefined>((resolve) => (run.letGo = () => resolve(undefined)))]);
+      run.letGo = undefined;
+      // Something may have come meanwhile, also a turn of his that is over by now.
+      if (!found || !this.mayGo(run) || run.fresh || !same(this.look(run), at) || journal.saved.said.some(({ given }) => !given)) continue;
+      this.tell(run, found, true);
+      if (at.outcome === "completed") return this.end(run, "done", undefined, true);
+      return this.end(run, "failed", FAILED[at.outcome!] ?? at.why ?? run.why ?? "Codex stopped with an error.", true);
+    }
+  }
+
+  /** What its task has changed and, for its `last` report, used by now. One look after another, so an older one is never told last. */
+  private count(run: Run, threadId: string, last: boolean): Promise<Found> {
+    const before = run.counting;
+    let unread = false;
+    const known = <A>(asked: Promise<A>, no?: () => void) => asked.catch((error) => {
+      this.host.log(`core: ${messageOf(error)}`);
+      no?.();
+      return undefined;
+    });
+    const mine: Promise<Found> = (async () => {
+      await before;
+      const [changes, used] = await Promise.all([known(this.host.changes(threadId), () => (unread = true)), last ? known(this.host.usage(threadId)) : undefined]);
+      return { changes: changes ?? undefined, used: used ?? undefined, unread };
+    })().finally(() => {
+      if (run.counting === mine) run.counting = undefined;
+      this.host.idle();
+    });
+    return (run.counting = mine);
+  }
+
+  /** The run that has begun last in the same place. */
+  private newest(run: Run): Run | undefined {
+    return [...this.runs.values()].findLast(({ work, journal }) => work === run.work && journal.saved.started);
+  }
+
+  /** Tells the Brain what is news of that. What it used is told once, at its end. */
+  private tell(run: Run, { changes, used, unread }: Found, last: boolean) {
+    const { journal } = run;
+    const told = [...this.runs.values()].findLast((other) => other.work === run.work && other.journal.saved.mark !== undefined)?.journal.saved;
+    if (unread && last && !journal.told.has("unread")) journal.add("step", { id: "unread", title: "Remy couldn't read what this changed" });
+    if (changes && (changes.mark !== (told?.mark ?? "") || changes.tests !== (told?.tests ?? ""))) {
+      const { files, additions: added, deletions: removed, mark, tests } = changes;
+      journal.add("commit", { files, added, removed, tests });
+      journal.save({ mark, tests });
+    }
+    if (used && last) journal.add("usage", { ...used, session: run.threadId });
+    this.report(run);
+  }
+
+  /** The same for one that ended early. The Brain takes that after its end too, so a Stop doesn't wait for it. */
+  private settle(run: Run) {
+    if (!run.journal.saved.counted) void this.recount(run);
+  }
+
+  /** Something may have changed in a task, or he tested it. Resolves once that is told. */
+  async changed(threadId: string) {
+    const run = [...this.runs.values()].findLast((one) => one.journal.saved.started && this.look(one)?.threadId === threadId);
+    if (!run) return;
+    run.journal.save({ stale: true });
+    if (this.ready) await this.recount(run);
+  }
+
+  /** Whether the Brain hears of what a task changed. */
+  tells(threadId: string): boolean {
+    return [...this.runs.values()].some((run) => run.journal.saved.started && this.look(run)?.threadId === threadId);
+  }
+
+  private async recount(run: Run) {
+    const { journal } = run;
+    const threadId = journal.saved.started && this.look(run)?.threadId;
+    // A later run in its place says it, with its own.
+    const gone = () => this.closing || this.runs.get(journal.runId) !== run || this.newest(run) !== run;
+    if (!threadId || gone()) return;
+    // One that ends while this looks is counted again after its end.
+    const last = journal.ended && !journal.saved.counted;
+    try {
+      const found = await this.count(run, threadId, last);
+      if (gone()) return;
+      this.tell(run, found, last);
+      journal.save({ stale: found.unread || run.counting !== undefined, ...(last && { counted: true }) });
+    } catch (error) {
+      this.host.log(`core: ${messageOf(error)}`);
     }
   }
 
@@ -551,6 +714,7 @@ export class CoreRuns {
       const { journal } = run;
       if (journal.ended) return true;
       journal.save({ stopping: true });
+      run.letGo?.();
       const begun = journal.saved.started || run.going !== undefined || this.host.had(nameOf(journal.runId));
       if (begun) {
         if (run.threadId !== undefined) await this.host.stop(run.threadId);
@@ -564,10 +728,12 @@ export class CoreRuns {
     })().finally(() => (run.halting = undefined)));
   }
 
-  private end(run: Run, state: "done" | "failed" | "stopped", reason?: string) {
+  private end(run: Run, state: "done" | "failed" | "stopped", reason?: string, counted = false) {
     this.close(run);
+    if (counted) run.journal.save({ counted: true });
     run.journal.add("state", { state, ...(reason !== undefined && { reason }) });
     this.report(run);
+    this.settle(run);
     // One that waited for its place.
     this.kickAll();
   }
@@ -637,6 +803,18 @@ export class CoreRuns {
   private told({ journal, telling }: Run) {
     const { cut, gave } = journal.saved;
     if (cut || (telling !== undefined && telling !== gave)) journal.save({ cut: false, ...(telling !== undefined && { gave: telling }) });
+  }
+
+  /** How an agent is doing that the task's agent started. */
+  helped(taskId: string, { threadId, title, status }: Record<string, unknown>) {
+    const run = this.at(taskId);
+    const what = HELPED[String(status)];
+    const id = `${String(threadId)}:${what}`;
+    if (!run || !what || run.journal.told.has(id)) return;
+    this.guard(() => {
+      run.journal.add("step", { id, title: `${what}: ${String(title)}` });
+      this.report(run);
+    });
   }
 
   private guard(note: () => void) {
@@ -747,5 +925,7 @@ export class CoreRuns {
 const unknownRun = (): never => {
   throw new RunnerError("unknown", "This computer doesn't have that run.");
 };
+
+const same = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other);
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : "");

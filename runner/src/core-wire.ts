@@ -80,8 +80,8 @@ export class CoreWire {
       else {
         this.replies.set(fetch, (reply) => {
           if ("error" in reply) return [{ type: "runner.part", fetch, error: reply.error.message.slice(0, 500) }];
-          const { text, truncated } = reply.result as { text: string; truncated: boolean };
-          return [{ type: "runner.part", fetch, text: text.slice(0, PART), ...((truncated || text.length > PART) && { next: offset + PART }) }];
+          const { text, truncated, next = offset + PART } = reply.result as { text: string; truncated: boolean; next?: number };
+          return [{ type: "runner.part", fetch, text: text.slice(0, PART), ...((truncated || text.length > PART) && { next }) }];
         });
         down.push({ type: "command", key: fetch, method: "run.read", params: { runId: run, what: "diff", offset } });
       }
@@ -212,8 +212,8 @@ export class CoreWire {
       case "answered": return { type: "request.closed", key: `q${String(data.requestId).split(".").at(-1)}` };
       case "check": return step(`Check: ${data.name}`, data.ok === true, { ms: data.ms });
       case "commit": {
-        const { files, added, removed } = data as Record<string, number>;
-        return { type: "result", key: "changes", result: { kind: "diff", title: `${files} ${files === 1 ? "file" : "files"} changed`, stats: { files, added, removed }, full: true } };
+        const { files, added, removed, tests } = data as Record<"files" | "added" | "removed", number> & { tests?: string };
+        return { type: "result", key: "changes", result: { kind: "diff", title: `${files} ${files === 1 ? "file" : "files"} changed${tests ? ` · ${tests}` : ""}`, stats: { files, added, removed }, full: true } };
       }
       case "push": return data.ok ? step(`Pushed to ${data.branch}`) : step(`Couldn't push to ${data.branch}`, false);
       case "usage": return { type: "usage", usage: { input: data.input, output: data.output, ...(typeof data.cached === "number" && { cached: data.cached }), ...(typeof data.session === "string" && { session: data.session }) } };

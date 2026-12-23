@@ -91,6 +91,8 @@ export interface Child {
 export interface Check {
   readonly runId: string;
   readonly threadId: string;
+  /** Which changes it ran on. */
+  readonly mark?: string;
   /** How it ended, as it was told. */
   readonly ended?: Record<string, unknown>;
 }
@@ -206,6 +208,10 @@ export class State {
     // As many as there are commands that can be repeated.
     for (const runId of Object.keys(checks).slice(0, -KEPT_COMMANDS)) delete checks[runId];
     this.write();
+  }
+
+  endCheck(runId: string, threadId: string, ended: Record<string, unknown>) {
+    this.saveCheck({ ...this.saved.checks?.[runId], runId, threadId, ended });
   }
 
   command(commandId: string): Record<string, unknown> | undefined {
