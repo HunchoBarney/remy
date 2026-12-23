@@ -2,7 +2,7 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type { Bot } from "./bot-contract.ts";
 import { botAnswer, botInput, Bots, type BotUsage } from "./bots.ts";
 import { BotFollowups, type Followup } from "./bot-followups.ts";
-import type { ContactWork } from "./contacts.ts";
+import { type ContactWork, contactWork, type KnownName } from "./contacts.ts";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, type Tool, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn, windowHint } from "./agent.ts";
@@ -7247,7 +7247,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
-  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false, retry = false, bots = false, includeContacts = false, digest = false): Promise<{ items: unknown[]; mail?: RecentMail[]; mail_more?: true; open?: OpenMail[]; at: number; partial?: string[]; reading?: string[]; checks?: ReadCheck[]; updates?: string[]; updates_discarded?: true; gmailCurrent?: () => boolean; contacts?: ContactWork[]; waitingOn?: Followup[]; botRevision?: number }> {
+  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false, retry = false, bots = false, includeContacts = false, digest = false): Promise<{ items: unknown[]; mail?: RecentMail[]; mail_more?: true; open?: OpenMail[]; at: number; partial?: string[]; reading?: string[]; checks?: ReadCheck[]; updates?: string[]; updates_discarded?: true; gmailCurrent?: () => boolean; contacts?: ContactWork[]; names?: KnownName[]; waitingOn?: Followup[]; botRevision?: number }> {
     const { feedApps, run, gmail, gmailCurrent, outlook = [], google, calendarUnavailable } = await this.cloudReads(home, !kinds?.length || kinds.includes("invite")).catch((error) => {
       console.error(JSON.stringify({ event: "feed_inventory_failed", ...feedFailure(error) }));
       if (error instanceof Refusal || (error instanceof ComposioError && error.refusedRemy)) throw error;
@@ -7261,6 +7261,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       throw new Refusal("Couldn't load the feed. Try again.");
     });
     const mail = await recents;
+    let names: KnownName[] | undefined;
     const reading = partial.filter((app) => !failed.includes(app) || this.feed.isReading(app));
     for (const source of [...gmail, ...outlook]) {
       if (this.recentMail.failed(source) || (source.app === "gmail" && this.feed.mailFailed("gmail", source.key))) this.mailNews.forget(source);
@@ -7297,6 +7298,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const draft = row.can_reply && !row.answered ? this.feed.draft(row) : undefined;
         if (draft) row.draft = draft;
       }
+      // A thread he answered or cleared leaves `contacts`, and its sent copy may carry only an address.
+      if (contacts) names = contactWork(mail.rows.filter((row) => (row.answered || row.dealt) && row.can_reply && !muted.has(`${row.app}:${row.from?.id}`)), [])
+        .flatMap(({ app, id, handle, name }) => name === handle ? [] : [{ app, id, handle, name }]);
     }
     if (calendarUnavailable) {
       partial.push("googlecalendar");
@@ -7317,7 +7321,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       this.followups.observe({ enabled: true, sources, items: kept, mail: this.feed.newMail(sources) });
     }
     return { items: shown.filter((item) => item.kind !== "reply" || !answered.has(item.id)), ...(mail ? { mail: mail.rows, ...(mail.more ? { mail_more: true as const } : {}), open: mail.open } : {}), at: Date.now(), gmailCurrent, ...(discarded ? { updates_discarded: true as const } : {}), ...(updates.length ? { updates } : {}), ...(partial.length ? { partial } : {}), ...(reading.length ? { reading } : {}), ...(checks.length ? { checks } : {}),
-      ...(contacts ? { contacts } : {}), ...(bots ? { waitingOn: tracking ? this.followups.list(sources) : [], botRevision: revision } : {}) };
+      ...(contacts ? { contacts } : {}), ...(names?.length ? { names } : {}), ...(bots ? { waitingOn: tracking ? this.followups.list(sources) : [], botRevision: revision } : {}) };
   }
 
   /** Turns deleted from the chat: what was learned from them goes, and so does the model's chat if they were in it. */

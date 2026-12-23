@@ -169,10 +169,60 @@ export function directory(mac: MacContact[], work: Sighting[], apps: ConnectedAp
       .find(value => value && value !== person.name) ?? ""
     person.search = fold([person.name, person.organization, person.title, ...person.emails, ...person.phones,
       ...person.phones.map(phone => phone.replace(/\D/g, "")), ...person.work.flatMap(row => [row.name, row.handle])].join("\n"))
-    const folded = fold(person.name)
-    person.sort = (/^[\p{L}]/u.test(folded) ? "0" : "1") + folded
+    person.sort = sortKey(person.name)
   }
-  return [...people.values()].sort((a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0) || (a.sort < b.sort ? -1 : a.sort > b.sort ? 1 : 0))
+  return [...people.values()].sort(newestFirst)
+}
+
+/** Newest heard from first, then by name. */
+const newestFirst = (a: Contact, b: Contact) => (b.last?.at ?? 0) - (a.last?.at ?? 0) || (a.sort < b.sort ? -1 : a.sort > b.sort ? 1 : 0)
+
+const alike = (name: string) => fold(name).replace(/\s+/g, " ").trim()
+
+/**
+ * The one name each address goes by: what the cards it's on call it, and with no card, what mail, meetings and Remy do.
+ * An address called two names has none.
+ */
+export function addressNames(mac: MacContact[], rows: Pick<ContactWork, "handle" | "name">[]) {
+  const collect = (all: Map<string, Map<string, string>>, address: string, name: string) => {
+    const key = emailKey(address)
+    const known = all.get(key) ?? new Map<string, string>()
+    all.set(key, known.set(alike(name), name))
+  }
+  const cards = new Map<string, Map<string, string>>()
+  for (const entry of mac) {
+    const name = entry.name.trim() || entry.organization.trim()
+    if (name && !name.includes("@")) for (const address of entry.emails) collect(cards, address, name)
+  }
+  const called = new Map<string, Map<string, string>>()
+  for (const row of rows) if (row.name.trim() && !row.name.includes("@")) collect(called, row.handle, row.name.trim())
+  return new Map([...new Map([...called, ...cards])].flatMap(([key, known]) => {
+    const [name, other] = known.values()
+    return name && other === undefined ? [[key, name] as const] : []
+  }))
+}
+
+/** Where a name sorts: letters first, then everything else. */
+const sortKey = (name: string) => (/^[\p{L}]/u.test(fold(name)) ? "0" : "1") + fold(name)
+
+/**
+ * The directory as People shows it: someone known only by an address goes by its name. It is for looking. Recipients and
+ * approvals read the directory itself.
+ */
+export function namedPeople(people: Contact[], names: Map<string, string>): Contact[] {
+  return people.map(person => {
+    const name = !person.mac && person.name === person.emails[0] ? names.get(emailKey(person.name)) : undefined
+    return name ? { ...person, name, subtitle: person.name, search: fold(name) + "\n" + person.search, sort: sortKey(name) } : person
+  }).sort(newestFirst)
+}
+
+/** Guests a calendar gives only by address, named as Remy knows that address. */
+export function nameGuests<T extends { name: string; email?: string }>(guests: T[], names: Map<string, string>): T[] {
+  return guests.map(guest => {
+    const key = emailKey(guest.email ?? "")
+    const name = emailKey(guest.name) === key ? names.get(key) : undefined
+    return name ? { ...guest, name } : guest
+  })
 }
 
 /** Whoever matches every word, names that start with it first, each group in the order it came. */

@@ -1,15 +1,16 @@
 import type { MailRow } from "@/lib/mail"
 import { clock } from "@/lib/clock"
-import { directory, mailWork, meetingWork, type Contact } from "@/lib/contacts"
+import { addressNames, directory, mailWork, meetingWork, namedPeople, type Contact } from "@/lib/contacts"
 import type { ContactSources } from "./contact-sources"
 import { homeKey } from "./snapshot"
-import type { CalEvent, CalendarSource, ChatMessage, ConnectedApp, ContactWork, Inbound, MacContact, NodeIn, NodeOut } from "./types"
+import type { CalEvent, CalendarSource, ChatMessage, ConnectedApp, ContactWork, Inbound, KnownName, MacContact, NodeIn, NodeOut } from "./types"
 
 /** What one source has said so far: rows show while it is asked again, and a failure keeps them. */
 export interface Read<T> { rows: T[]; state: "loading" | "ready" | "failed"; at: number }
 
 export interface Directory {
   work?: ContactWork[] | null
+  names?: KnownName[]
   mac: MacContact[]
   status: "off" | "reading" | "ready" | "denied" | "unavailable"
   pinned: string[]
@@ -29,7 +30,8 @@ export interface Directory {
 interface Place { scope?: "all" | "recent" | "pinned" | `org:${string}` | `app:${string}`; query: string; id?: string; /** Unset when the list should find its person instead. */ list?: number; pages: Map<string, number>; focused?: number }
 const start = (): Place => ({ query: "", list: 0, pages: new Map() })
 
-export interface Everyone { all: Contact[]; events: CalEvent[] }
+/** `named` and `names` are only for showing people; `all` is who he can write to. */
+export interface Everyone { all: Contact[]; named: Contact[]; names: Map<string, string>; events: CalEvent[] }
 
 const empty: Directory = { mac: [], status: "off", pinned: [], calendars: [], mail: {}, chats: {}, photos: {} }
 
@@ -112,7 +114,7 @@ export class ContactDirectory {
       if (!next || app.status !== "connected" || (removed?.mailKey && removed.slug === app.slug)) continue
       if (!next.some(a => a.slug === app.slug && a.status === "connected" && (a.accounts && app.accounts ? true : a.account === app.account))) retire(app.slug)
     }
-    if (this.state.work) this.set({ work: this.state.work.filter(row => this.visible(row.id, row.app)) })
+    if (this.state.work) this.set({ work: this.state.work.filter(row => this.visible(row.id, row.app)), names: this.state.names?.filter(row => this.visible(row.id, row.app)) })
   }
 
   private visible(id: string, app: string) {
@@ -125,14 +127,14 @@ export class ContactDirectory {
     return !scope || this.visible(scope[1], scope[2])
   }
 
-  update(work?: ContactWork[]) {
+  update(work?: ContactWork[], names?: KnownName[]) {
     for (const slug of this.refreshing) {
       if (!this.active?.has(slug)) continue
       this.changedApps.delete(slug)
       this.kept.delete(slug)
     }
     this.refreshing.clear()
-    this.set({ work: work?.filter(row => this.visible(row.id, row.app)) ?? null })
+    this.set({ work: work?.filter(row => this.visible(row.id, row.app)) ?? null, names: names?.filter(row => this.visible(row.id, row.app)) })
   }
 
   select(id: string) {
@@ -150,15 +152,17 @@ export class ContactDirectory {
 
   /** Everyone from every source, worked out once for as long as those sources stay as they are. */
   people(apps: ConnectedApp[]): Everyone {
-    const { mac, work, meetings, calendars, sent } = this.state
+    const { mac, work, names: called, meetings, calendars, sent } = this.state
     const live = apps.filter(app => app.status === "connected")
     const keys = live.map(app => [app.slug, app.name, ...app.accounts?.filter(a => a.status === "connected" && !a.removal).map(a => a.key) ?? ["any"]].join(" "))
     const today = new Date(clock()).setHours(0, 0, 0, 0)
-    const from = [mac, work, meetings?.rows, calendars, sent?.rows, keys.join("\n"), today]
+    const from = [mac, work, called, meetings?.rows, calendars, sent?.rows, keys.join("\n"), today]
     if (this.known?.from.every((part, i) => part === from[i])) return this.known.people
     const events = this.liveEvents(live)
-    const all = directory(mac, [...work ?? [], ...mailWork(this.liveMail(sent?.rows ?? [], live)), ...meetingWork(events, calendars)], apps, clock())
-    const people = { all, events }
+    const rows = [...work ?? [], ...mailWork(this.liveMail(sent?.rows ?? [], live)), ...meetingWork(events, calendars)]
+    const all = directory(mac, rows, apps, clock())
+    const names = addressNames(mac, [...rows, ...called ?? []])
+    const people = { all, named: namedPeople(all, names), names, events }
     this.known = { from, people }
     return people
   }

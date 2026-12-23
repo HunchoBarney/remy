@@ -8,6 +8,7 @@ import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import { AppLogo } from "./app-logo"
+import { useNamedGuests } from "./contact-search"
 import { logoOf, PersonAvatar } from "./person"
 
 const who = (p: Person) => (p.you ? "You" : p.name)
@@ -129,12 +130,13 @@ const statusIcon = { yes: Check, no: No, maybe: CircleHelp, pending: Clock3 }
 const statusTone = { yes: "text-lime-600 dark:text-lime-400", no: "text-coral", maybe: "text-amber-500", pending: "text-faint" }
 
 export function Attendees({ people }: { people: NonNullable<CalEvent["attendees"]> }) {
+  const named = useNamedGuests(people)
   return (
     <ul className="space-y-1.5">
-      {people.map((p) => {
+      {named.map((p) => {
         const Icon = statusIcon[p.status ?? "pending"]
         return (
-          <li key={p.name} className="flex items-center gap-2.5 text-body">
+          <li key={p.email ?? p.name} title={p.email} className="flex items-center gap-2.5 text-body">
             <PersonAvatar person={p} size="sm" />
             <span className="min-w-0 flex-1 truncate">{who(p)}{p.organizer && <span className="text-muted-foreground"> · organizer</span>}</span>
             <Icon className={cn("size-3.5 shrink-0", statusTone[p.status ?? "pending"])} aria-label={p.status ?? "pending"} />

@@ -104,7 +104,7 @@ const Rows = ({ count }: { count: number }) => (
 function Directory({ focusId, more }: { focusId?: string; more?: (person: Contact) => ReactNode }) {
   const data = useDirectory()
   const { contacts, pinned: marks, status, work, mac, photos } = data
-  const people = peopleIn(data.people)
+  const people = peopleIn(data.named)
   const { place } = contacts
   const { apps, connection, paused, errors, loaded } = useRemyState()
   const box = useRef<HTMLDivElement>(null)
@@ -136,6 +136,7 @@ function Directory({ focusId, more }: { focusId?: string; more?: (person: Contac
     return person && rows.includes(person) ? person : rows[0]
   }, [people, rows, query, hit, selected])
   const shown = useDeferredValue(chosen)
+  const own = shown && (peopleIn(data.people).byId.get(shown.id) ?? shown)
 
   const go = (next: Scope) => {
     setPicked(next)
@@ -222,7 +223,7 @@ function Directory({ focusId, more }: { focusId?: string; more?: (person: Contac
           : rows.length ? <ContactList key={query ? "found" : scope} items={items} chosen={chosen} choose={choose} open={openPage} isPinned={person => pinned.has(person)} photos={photos} scroll={query ? 0 : focusId && !picked ? undefined : place.list} onScroll={top => { if (!query) place.list = top }} />
             : <p role="status" className="px-2.5 pt-3 text-body text-muted-foreground">{query.trim() ? "No matching contacts" : scope === "pinned" ? "No pinned contacts" : "No contacts yet"}</p>}
       </section>
-      {shown ? <ContactPage key={shown.ids[0]} person={shown} people={people} data={data} more={more?.(shown)} pinned={pinned.has(shown)} scroll={place.pages.get(shown.ids[0]) ?? 0}
+      {shown ? <ContactPage key={shown.ids[0]} person={own!} label={shown} people={people} data={data} more={more?.(own!)} pinned={pinned.has(shown)} scroll={place.pages.get(shown.ids[0]) ?? 0}
         onScroll={top => place.pages.set(shown.ids[0], top)} openPerson={openPerson} openCompany={organization => go(`org:${fold(organization)}`)} />
         : loading ? <div aria-hidden className="mx-auto w-full max-w-[560px] animate-in space-y-6 px-2.5 pt-1 duration-200 fill-mode-backwards fade-in-0 delay-150"><div className="flex items-center gap-4"><Skeleton className="size-16 rounded-full" /><Skeleton className="h-6 w-44 rounded-full" /></div><Skeleton className="h-40 rounded-[14px]" /></div> : null}</>}
     </div>
