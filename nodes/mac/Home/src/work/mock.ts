@@ -199,7 +199,7 @@ function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
 }
 
 const contacts: SavedContact[] = [
-  { id: "con_elena", name: "Dr. Elena Fuentes", company: "Fuentes Dental", emails: [], phones: [{ value: "+1 (415) 555-0163", label: "work" }], address: "480 Castro St\nSan Francisco, CA 94114", notes: "Cleaning every six months. Ask for the morning." },
+  { id: "con_elena", name: "Dr. Elena Fuentes", title: "Dentist", company: "Fuentes Dental", emails: [], phones: [{ value: "+1 (415) 555-0163", label: "work" }], address: "480 Castro St\nSan Francisco, CA 94114", notes: "Cleaning every six months. Ask for the morning." },
   { id: "con_rose", name: "Rose Kang", emails: [{ value: "rose@example.org", label: "home" }], phones: [{ value: "+1 (604) 555-0171", label: "home" }], birthday: "--03-14" },
 ]
 

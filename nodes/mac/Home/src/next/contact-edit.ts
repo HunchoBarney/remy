@@ -4,6 +4,7 @@ import type { ContactDraft, ContactPatch, ContactSeen, ContactValue, SavedContac
 /** The form's fields as he types them. */
 export interface Fields {
   name: string
+  title: string
   company: string
   phones: { value: string; label?: string }[]
   emails: { value: string; label?: string }[]
@@ -25,7 +26,7 @@ const ADDRESS = /^[^\s@,;:<>"()[\]\\]+@[^\s@,;:<>"()[\]\\]+\.[^\s@,;:<>"()[\]\\]
 export function fieldsOf(card?: Partial<Omit<SavedContact, "id">>): Fields {
   const [, year = "", month = "", day = ""] = /^(\d{4}|-)-(\d\d)-(\d\d)$/.exec(card?.birthday ?? "") ?? []
   return {
-    name: card?.name ?? "", company: card?.company ?? "", phones: card?.phones ?? [], emails: card?.emails ?? [],
+    name: card?.name ?? "", title: card?.title ?? "", company: card?.company ?? "", phones: card?.phones ?? [], emails: card?.emails ?? [],
     birthday: { month, day, year: year === "-" ? "" : year }, address: card?.address ?? "", notes: card?.notes ?? "", accounts: card?.accounts ?? [], photo: card?.photo,
   }
 }
@@ -34,7 +35,7 @@ export function fieldsOf(card?: Partial<Omit<SavedContact, "id">>): Fields {
 export function fieldsFrom(person: Contact): Partial<Fields> {
   const named = person.name !== person.emails[0] && person.name !== person.phones[0]
   return {
-    ...(named && { name: person.name }), ...(person.organization && { company: person.organization }),
+    ...(named && { name: person.name }), ...(person.title && { title: person.title }), ...(person.organization && { company: person.organization }),
     phones: person.phones.map((value) => ({ value })), emails: person.emails.map((value) => ({ value })), accounts: accountsOf(person),
   }
 }
@@ -48,7 +49,7 @@ const list = (rows: Fields["emails"]): ContactValue[] => rows.flatMap(({ value, 
 export function draftOf(f: Fields): ContactDraft {
   const { month, day, year } = f.birthday
   return {
-    name: line(f.name), company: line(f.company) || undefined, phones: list(f.phones), emails: list(f.emails),
+    name: line(f.name), title: line(f.title) || undefined, company: line(f.company) || undefined, phones: list(f.phones), emails: list(f.emails),
     birthday: month || day || year ? `${year || "-"}-${month}-${day}` : undefined,
     address: lines(f.address) || undefined, notes: lines(f.notes) || undefined, accounts: f.accounts.length ? f.accounts : undefined,
     photo: typeof f.photo === "string" ? f.photo : undefined,

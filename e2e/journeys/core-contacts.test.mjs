@@ -12,6 +12,7 @@ const saved = async (name) => (await get({ op: "list", kind: "contact" })).chang
 const elsewhere = async (command) => { const reply = await rig.mac.ask({ type: "core.change", key: randomUUID(), command }); assert.notEqual(reply.type, "error", reply.error) }
 const details = () => me.page.getByRole("region", { name: "Contact details" })
 const heading = (name) => details().getByRole("heading", { name, exact: true }).waitFor()
+const all = () => me.page.getByRole("navigation", { name: "Contact groups" }).getByRole("button", { name: /^All/ })
 const card = () => me.page.getByRole("dialog")
 const field = (name) => card().getByRole("textbox", { name, exact: true })
 const save = async () => { await card().getByRole("button", { name: "Save" }).click(); await card().waitFor({ state: "hidden" }) }
@@ -24,6 +25,7 @@ test("someone he adds is in his home's record, and still there when the app open
   await me.go("Contacts")
   await me.page.getByRole("button", { name: "New contact" }).click()
   await field("Name").fill("Nadia Osei")
+  await field("Job title").fill("Buyer")
   await field("Company").fill("Harbour Books")
   await field("Phone").fill("+1 (415) 555-0199")
   await field("Email").fill("nadia@example.com")
@@ -39,8 +41,9 @@ test("someone he adds is in his home's record, and still there when the app open
   assert.match((await get({ op: "read", kind: "contact", id })).body, /^data:image\/jpeg;base64,/)
   await me.reopen()
   await me.go("Contacts")
-  await me.page.getByRole("button", { name: /^All/ }).click()
+  await all().click()
   await me.page.getByRole("option", { name: /^Nadia Osei/ }).click()
+  await details().getByText("Buyer, Harbour Books").waitFor()
   await details().getByText("Orders the picture books.").waitFor()
   await details().locator("header img").waitFor()
 })
@@ -64,14 +67,14 @@ test("deleting takes them out of the home, and Undo brings back the same person 
   await me.sees("Deleted Nadia Osei")
   assert.equal(await saved("Nadia Osei"), undefined)
   assert.equal(await me.page.getByRole("option", { name: /^Nadia Osei/ }).count(), 0)
-  await me.page.getByRole("button", { name: "Undo" }).click()
+  await me.page.getByRole("listitem").filter({ hasText: "Deleted Nadia Osei" }).getByRole("button", { name: "Undo" }).click()
   await heading("Nadia Osei")
   const back = await until("they never came back", () => saved("Nadia Osei"))
   assert.deepEqual([back.id, back.notes, (await get({ op: "read", kind: "contact", id })).body], [id, "Closed on Mondays.", body])
 })
 
 test("someone who wrote to him is added with the address they wrote from, and their mail stays with them", async () => {
-  await me.page.getByRole("button", { name: /^All/ }).click()
+  await all().click()
   await me.page.getByRole("option", { name: /^Marcus Bell/ }).first().click()
   await details().getByRole("button", { name: "Add to contacts" }).click()
   assert.equal(await field("Email").inputValue(), "marcus@northwindlabs.io")
@@ -83,8 +86,8 @@ test("someone who wrote to him is added with the address they wrote from, and th
 })
 
 test("a saved contact is found by search and when he writes an email", async () => {
-  await me.page.keyboard.press("ControlOrMeta+k")
-  await me.page.getByRole("dialog").getByRole("combobox").fill("nadia")
+  await me.page.getByRole("button", { name: /^Search/ }).first().click()
+  await me.page.getByPlaceholder("Search or ask Remy").fill("nadia")
   await me.page.getByRole("option", { name: /Nadia Osei/ }).click()
   await heading("Nadia Osei")
   await details().getByRole("button", { name: "Email", exact: true }).click()

@@ -21,7 +21,7 @@ A socket that must prove a device key to approve (`DEVICE_KEYS`) must prove it h
 | `result` | A draft, diff, pull request, file, call, note or shortlist a run made |
 | `runner` | Where runs execute: the Brain, a Mac, a PC, later the cloud |
 | `instruction` | One thing he told several runs of a project at once, and what became of it at each: `waiting`, `taken`, or `missed` or `unconfirmed` with a `reason` |
-| `contact` | Someone he saved in Remy: name, company, emails, phones, birthday, address and notes. People from Mac Contacts, mail and meetings are never copied here by themselves |
+| `contact` | Someone he saved in Remy: name, job title, company, emails, phones, birthday, address and notes. People from Mac Contacts, mail and meetings are never copied here by themselves |
 
 A thread or an issue also has a **log** of events, named by its id. Files, full diffs and terminal output stay on the runner.
 

@@ -63,6 +63,8 @@ it("adds someone and opens them", async () => {
   await press("New contact")
   expect(button("Save")!.disabled).toBe(true)
   await type("Name", "Nadia Osei")
+  await type("Job title", "Buyer")
+  await type("Company", "Harbour Books")
   await type("Email", "nadia@")
   await press("Save")
   expect(card()!.textContent).toContain("Not an email address")
@@ -71,6 +73,7 @@ it("adds someone and opens them", async () => {
   expect(contacts().filter((c) => c.name === "Nadia Osei")).toMatchObject([{ emails: [{ value: "nadia@example.com" }] }])
   await gone()
   expect(shown()).toBe("Nadia Osei")
+  expect(el.querySelector("header p")?.textContent).toBe("Buyer, Harbour Books")
 })
 
 it("keeps what he typed when the form closes by accident, and drops it on Cancel", async () => {

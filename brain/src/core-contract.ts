@@ -296,6 +296,8 @@ export interface ContactValue { value: string; label?: string }
 export interface Contact extends Row {
   /** Empty when it only has a company. */
   name: string;
+  /** What they do, such as "Dentist". */
+  title?: string;
   company?: string;
   emails: ContactValue[];
   phones: ContactValue[];
@@ -346,7 +348,7 @@ export type AgentDraft = Pick<Agent, "name" | "instructions"> & Partial<Pick<Age
 export type ProjectDraft = Pick<Project, "name"> & Partial<Pick<Project, "prefix" | "repos" | "folders">>;
 export type IssueDraft = Pick<Issue, "title"> & { body?: string } & Partial<Pick<Issue, "state" | "priority" | "labels" | "assignee" | "project" | "parent" | "blocked_by" | "links" | "due">>;
 /** `photo` is a small JPEG, PNG or WebP as a data URL. */
-export type ContactDraft = Pick<Contact, "name"> & Partial<Pick<Contact, "company" | "emails" | "phones" | "birthday" | "address" | "notes" | "accounts">> & { photo?: string };
+export type ContactDraft = Pick<Contact, "name"> & Partial<Pick<Contact, "title" | "company" | "emails" | "phones" | "birthday" | "address" | "notes" | "accounts">> & { photo?: string };
 /**
  * An issue as another app has it. `parent` and `blocked_by` are that app's ids of issues already here or earlier in the
  * same import. `key` keeps its name, such as REMY-12, unless another issue has it.

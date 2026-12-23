@@ -97,6 +97,7 @@ const values = (value: z.ZodType<string>) => z.array(z.strictObject({ value, lab
 const lines = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\p{Cc}\n\t]*(?:[\n\t][^\p{Cc}\n\t]*)*$/u);
 const contact = z.strictObject({
   name: z.string().trim().max(200).regex(/^[^\p{Cc}]*$/u),
+  title: line(200).optional(),
   company: line(200).optional(),
   emails: values(z.string().trim().max(254).regex(/^[^\s@,;:<>"()[\]\\]+@[^\s@,;:<>"()[\]\\]+\.[^\s@,;:<>"()[\]\\]+$/)).optional(),
   phones: values(line(60).regex(/\d/)).optional(),

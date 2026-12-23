@@ -571,9 +571,9 @@ test("a Mac that offers to run things is one runner across its connections, and 
 const PNG = "data:image/png;base64,iVBORw0KGgo=";
 test("a contact keeps what he typed, and its picture comes only when asked for", () => {
   const { change, get, object } = harness();
-  const id = change({ op: "contact.create", contact: { name: " Dana Fox ", company: "Northwind", emails: [{ value: "dana@example.com", label: "Work" }], phones: [{ value: "+1 503 555 0100" }], birthday: "--02-29", address: "1 Main St\nPortland", notes: "Met at the fair", accounts: ["slack:@dana"], photo: PNG } }).made!;
+  const id = change({ op: "contact.create", contact: { name: " Dana Fox ", title: "Head of design", company: "Northwind", emails: [{ value: "dana@example.com", label: "Work" }], phones: [{ value: "+1 503 555 0100" }], birthday: "--02-29", address: "1 Main St\nPortland", notes: "Met at the fair", accounts: ["slack:@dana"], photo: PNG } }).made!;
   const { revision, created_at, updated_at, photo, ...kept } = object("contact", id);
-  assert.deepEqual(kept, { id, name: "Dana Fox", company: "Northwind", emails: [{ value: "dana@example.com", label: "Work" }], phones: [{ value: "+1 503 555 0100" }], birthday: "--02-29", address: "1 Main St\nPortland", notes: "Met at the fair", accounts: ["slack:@dana"] });
+  assert.deepEqual(kept, { id, name: "Dana Fox", title: "Head of design", company: "Northwind", emails: [{ value: "dana@example.com", label: "Work" }], phones: [{ value: "+1 503 555 0100" }], birthday: "--02-29", address: "1 Main St\nPortland", notes: "Met at the fair", accounts: ["slack:@dana"] });
   assert.equal(typeof photo, "number");
   assert.equal(get({ op: "read", kind: "contact", id }).body, PNG);
   assert.deepEqual(kinds(get({ op: "list", kind: "contact" }).changes, "contact"), [id]);

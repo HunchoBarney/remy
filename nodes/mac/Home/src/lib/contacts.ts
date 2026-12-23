@@ -134,7 +134,7 @@ export function directory(mac: MacContact[], work: Sighting[], apps: ConnectedAp
     const organization = card.company ?? ""
     const name = card.name || organization || emails[0] || phones[0]
     const labels = Object.fromEntries([...card.emails, ...card.phones].flatMap(({ value, label }) => label ? [[value, label]] : []))
-    const person = add(savedId(card.id), { name, organization, company: name === organization, saved: card, phones, emails, labels })
+    const person = add(savedId(card.id), { name, organization, title: card.title ?? "", company: name === organization, saved: card, phones, emails, labels })
     hold(person)
     for (const account of card.accounts ?? []) byAccount.set(account, [...byAccount.get(account) ?? [], person])
   }

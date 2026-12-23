@@ -40,7 +40,7 @@ export function coderFor(coders: Coder[], project?: Project, agent?: Agent): Cod
 
 export const contact = ({ revision: _, created_at: _c, updated_at: _u, ...card }: Contact): SavedContact => card
 /** All of a contact as it is written, with its picture itself. */
-export const contactDraft = ({ name, company, emails, phones, birthday, address, notes, accounts }: Omit<SavedContact, "id">, photo?: string): ContactDraft => ({ name, company, emails, phones, birthday, address, notes, accounts, ...(photo && { photo }) })
+export const contactDraft = ({ name, title, company, emails, phones, birthday, address, notes, accounts }: Omit<SavedContact, "id">, photo?: string): ContactDraft => ({ name, title, company, emails, phones, birthday, address, notes, accounts, ...(photo && { photo }) })
 
 export function agent(a: CoreAgent, from: Lookup): Agent {
   const kind = kindOf(a)

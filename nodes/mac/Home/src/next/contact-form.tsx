@@ -24,16 +24,21 @@ const UNDO_MS = 10_000
 const FORM = "contact-form"
 const two = (n: number) => String(n).padStart(2, "0")
 const quiet = "w-full rounded-lg pr-5 text-muted-foreground hover:text-foreground"
-const boxed = "w-full rounded-lg border border-input pr-6 pl-2.5 text-sm aria-invalid:border-destructive dark:bg-input/30"
+const boxed = "w-full rounded-lg border border-input pr-6 pl-2.5 text-sm aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:bg-input/30 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40"
 
+/** The last one said, which the next replaces: taking back an edit of someone since deleted can't work. */
+let said: string | number | undefined
 /** Says it is done, with the way back. */
 function useUndo() {
   const run = useRun()
   const { contacts } = useClient()
-  return (words: string, contact: string, undo?: Command) => void toast(words, {
-    duration: UNDO_MS,
-    ...(undo && { action: { label: "Undo", onClick: () => void run(undo).then((answer) => { if (answer) contacts.select(savedId(contact)) }) } }),
-  })
+  return (words: string, contact: string, undo?: Command) => {
+    toast.dismiss(said)
+    said = toast(words, {
+      duration: UNDO_MS,
+      ...(undo && { action: { label: "Undo", onClick: () => void run(undo).then((answer) => { if (answer) contacts.select(savedId(contact)) }) } }),
+    })
+  }
 }
 
 /** Adds someone, or changes someone he saved. What he typed and didn't save is still there when it opens again. */
@@ -197,6 +202,8 @@ function Rows({ fields, set, kept, wrong, tried, clash, matches, show, join }: {
       <div className="min-w-0 space-y-1.5 pr-7">
         <Input autoFocus aria-label="Name" placeholder="Name" autoComplete="off" spellCheck={false} maxLength={200} value={fields.name} onChange={(e) => set("name", e.target.value)} />
         {elsewhere("name")}
+        <Input aria-label="Job title" placeholder="Job title" autoComplete="off" spellCheck={false} maxLength={200} value={fields.title} onChange={(e) => set("title", e.target.value)} />
+        {elsewhere("title")}
         <Input aria-label="Company" placeholder="Company" autoComplete="off" spellCheck={false} maxLength={200} value={fields.company} onChange={(e) => set("company", e.target.value)} />
         {elsewhere("company")}
       </div>
@@ -214,7 +221,7 @@ function Rows({ fields, set, kept, wrong, tried, clash, matches, show, join }: {
     {fields.accounts.map((account) => {
       const [app, ...handle] = account.split(":")
       return <Labelled key={account} label={appName(app)}>
-        <div className="flex h-8 items-center gap-1 text-body"><span className="min-w-0 flex-1 truncate pl-2.5">{handle.join(":")}</span>
+        <div className="flex h-8 items-center gap-1 text-sm"><span className="min-w-0 flex-1 truncate pl-2.5">{handle.join(":")}</span>
           <Button type="button" size="icon-xs" variant="ghost" aria-label={"Remove " + handle.join(":")} className="shrink-0 rounded-full text-muted-foreground" onClick={() => set("accounts", fields.accounts.filter((a) => a !== account))}><X /></Button></div>
       </Labelled>
     })}
