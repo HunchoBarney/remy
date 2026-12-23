@@ -17,6 +17,7 @@ import { EventDraft, QuickEvent } from "@/components/quick-event"
 import { SidebarProvider } from "@/components/ui/sidebar"
 import { getPeriodStart } from "@/lib/event-utils"
 import { askDay, useAskedDay } from "@/lib/show-day"
+import { among, calendarKeys } from "@/bridge/connections"
 import { isWeekend } from "date-fns"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
 import type { CalEvent, CalendarSource, NewEvent } from "@/bridge/types"
@@ -116,7 +117,8 @@ function Body({ filter, rail }: { filter: ReactNode; rail: ReactNode }) {
 
 export function CalendarCN({ events, calendars, fallback, rail, filter }: { events: CalEvent[]; calendars: CalendarSource[]; fallback: string; rail: ReactNode; filter: ReactNode }) {
   const client = useClient()
-  const { settings, connection, homeGeneration } = useRemyState()
+  const state = useRemyState()
+  const { settings, connection, homeGeneration } = state
   // The Mac writes its own calendars without a connection
   const offline = useCallback((event: object) => connection !== "online" && !((event as { calendarId?: string }).calendarId ?? fallback).startsWith("mac:"), [connection, fallback])
   const home = `${homeGeneration}:${settings?.epoch}`
@@ -149,6 +151,13 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
     const event = byId.get(id)
     if (event) client.send({ type: "calendar.delete", event: eventDeletion(event) }, "calendar-edit")
   }
+  const guests = (id: string) => {
+    const event = byId.get(id)
+    const source = calendars.find((c) => c.id === event?.calendar)
+    // Cached guests go once their account needs signing in again, or has left.
+    if (source?.source === "googlecalendar" && !among(calendarKeys(state), source.connection_key)) return
+    return event?.guest_list ?? event?.attendees
+  }
   return (
     <SidebarProvider className="!min-h-0 h-full" style={{ "--sidebar-width": "232px" } as React.CSSProperties}>
       <CalendarProvider
@@ -166,7 +175,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         onEventCreate={(e) => client.send({ type: "calendar.create", event: draftEvent(e, fallback) }, "calendar-edit")}
         onEventUpdate={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit") }}
       >
-        <HomeEventDetails.Provider value={{ requestDelete, offline }}>
+        <HomeEventDetails.Provider value={{ requestDelete, offline, guests }}>
           <CalendarShortcuts enabled viewOnly />
           <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border focus-visible:outline-ring">
             <Sidebar rail={rail} />

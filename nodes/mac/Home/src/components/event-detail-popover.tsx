@@ -8,6 +8,7 @@ import {
   limitShift,
   offset,
   shift,
+  size,
   useFloating,
 } from "@floating-ui/react-dom";
 import type { Placement } from "@floating-ui/react-dom";
@@ -199,6 +200,12 @@ export function EventDetailPopover({
         ...detectOverflowOptions,
       }),
       flip(detectOverflowOptions),
+      size({
+        ...detectOverflowOptions,
+        apply({ availableHeight, elements }) {
+          elements.floating.style.maxHeight = `min(80vh, ${availableHeight}px)`;
+        },
+      }),
     ],
   });
 

@@ -27,6 +27,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useCalendarConfig } from "./calendar-provider";
+import { Attendees, guestSummary } from "./evidence";
 import { EventDetailAvailability } from "./event-detail-availability";
 import { EventDetailCalendar } from "./event-detail-calendar";
 import { EventDetailConferencing } from "./event-detail-conferencing";
@@ -66,6 +67,7 @@ import {
   toZonedWallClock,
 } from "@/lib/time-zones";
 import { canEditEventDescription } from "@/lib/calendar-adapt";
+import type { CalEvent } from "@/bridge/types";
 import type {
   DetailedCalendarEvent,
   EventDetailClock,
@@ -185,6 +187,18 @@ function EventKindHelpIcon({ tooltip }: { tooltip?: string }) {
           document.body,
         )}
     </span>
+  );
+}
+
+function EventDetailGuests({ guests }: { guests: CalEvent["attendees"] }) {
+  if (!guests?.length) return null;
+  return (
+    <div role="group" aria-label="Guests" className="px-[15px] py-1.5">
+      <p className={cn("mb-1.5 text-small", EVENT_DETAIL_MUTED_CLASS)}>{guestSummary(guests)}</p>
+      <div className="max-h-40 overflow-y-auto" tabIndex={0}>
+        <Attendees people={guests} />
+      </div>
+    </div>
   );
 }
 
@@ -655,7 +669,7 @@ export function EventDetailPanel<
 
       {/* Who and where */}
       <EventDetailGroup name="who">
-        {!isHome && <EventDetailParticipants event={event} onEventChange={onEventChange} />}
+        {isHome ? <EventDetailGuests guests={isHome.guests(event.id)} /> : <EventDetailParticipants event={event} onEventChange={onEventChange} />}
         {conferencingSection}
         <EventDetailLocation event={event} onEventChange={onEventChange} />
         {event.leaveBy && (

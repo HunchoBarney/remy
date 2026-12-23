@@ -1,4 +1,4 @@
-import { Activity, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useState, type ComponentType, type ReactNode } from "react"
+import { Activity, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useState, type ComponentProps, type ComponentType, type ReactNode } from "react"
 import { motion, useReducedMotionConfig } from "motion/react"
 import { ChevronLeft, ChevronRight, PanelLeft } from "lucide-react"
 import { toast } from "sonner"
@@ -26,10 +26,11 @@ import { Bots, BotsSide } from "./bots"
 import { Bar } from "./bar"
 import { Issues } from "./code/issues"
 import { CodeSide, useProject } from "./code/side"
+import { IssueCard } from "./code/issue-card"
 import { carry, focusAsk } from "./ask"
 import { Dock, latestChat, onScreen } from "./dock"
 import { codeClient } from "@/bridge/code"
-import { HomeArea, HomeSide, placeFor } from "./home"
+import { HomeArea, HomeSide, placeFor, useDueToDos } from "./home"
 import { areaInfo, areas, arrange, keptChoice, layoutChoice } from "./nav"
 import { useNativeViews } from "./native"
 import { Palette } from "./palette"
@@ -42,7 +43,7 @@ import "./next.css"
 const TodayCode = retryableLazy<object>(() => import("@/views/code").then((m) => ({ default: m.CodeView })))
 const Overview = retryableLazy<{ route: Route; native: boolean }>(() => import("./code/overview").then((m) => ({ default: m.CodeOverview })))
 const Pulls = retryableLazy<{ route: Route }>(() => import("./code/overview").then((m) => ({ default: m.Pulls })))
-const CalendarView = retryableLazy<object>(() => import("@/views/calendar").then((m) => ({ default: m.CalendarView })))
+const CalendarView = retryableLazy<ComponentProps<typeof import("@/views/calendar").CalendarView>>(() => import("@/views/calendar").then((m) => ({ default: m.CalendarView })))
 const People = retryableLazy<{ route: Route }>(() => import("./person").then((m) => ({ default: m.People })))
 const NotesView = retryableLazy<{ openCode?: () => void; target?: { tab?: "notes"; id: string; query?: string } }>(() => import("@/views/notes").then((m) => ({ default: m.NotesView })))
 const Devices = retryableLazy<{ route: Route }>(() => import("./device").then((m) => ({ default: m.Devices })))
@@ -67,6 +68,13 @@ function Code({ route, container, native }: { route: Route; container: HTMLEleme
   if (place.page === "issues") return <Issues route={route} container={container} />
   if (place.page === "pulls") return <Pulls route={route} />
   return <Overview route={route} native={native} />
+}
+
+/** Today's Calendar, where one of his to-dos due today opens over it. */
+function CalendarArea({ route, container }: { route: Route; container: HTMLElement | null }) {
+  const { id } = useAreaPlace(route, "calendar")
+  const todos = useDueToDos(route).map((t) => ({ ...t, onPress: () => route.go({ area: "calendar", id: t.id }) }))
+  return <><CalendarView todos={todos} todosLoading={useWork().loading} /><IssueCard id={id} route={route} container={container} onClose={route.close} /></>
 }
 
 function NotesArea({ route }: { route: Route }) {
@@ -193,7 +201,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       case "code": return <Code route={route} container={root} native={native} />
       case "bots": return <Bots route={route} container={root} />
       case "mail": return mail ? <mail.Main active={() => route.read().area === "mail"} folders={sideOpen && !narrow} /> : inbox
-      case "calendar": return <CalendarView />
+      case "calendar": return <CalendarArea route={route} container={root} />
       case "contacts": return <People route={route} />
       case "notes": return <NotesArea route={route} />
       case "devices": return <Devices route={route} />

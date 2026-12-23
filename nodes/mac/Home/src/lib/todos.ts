@@ -21,11 +21,12 @@ export function dueText(t: { due?: number; due_all_day?: boolean; done?: boolean
   return { text, overdue }
 }
 
-/** To do's rows: the next open to-dos with a due date, soonest (so overdue) first, plus any checked off here so they can be unchecked. */
-export function nextToDos(tasks: Task[], checked: readonly string[], rows = TODO_ROWS) {
+/** To do's rows: the next open to-dos with a due date, soonest (so overdue) first, plus any checked off here so they can be unchecked. With `today`, none due that day is left out. */
+export function nextToDos(tasks: Task[], checked: readonly string[], today?: number) {
+  const day = today === undefined ? undefined : new Date(today).toDateString()
   const dated = tasks.filter((t) => t.due !== undefined).sort((a, b) => a.due! - b.due!)
   const open = dated.filter((t) => !t.done)
-  const shown = open.slice(0, rows)
+  const shown = open.filter((t, i) => i < TODO_ROWS || new Date(t.due!).toDateString() === day)
   return { rows: [...shown, ...dated.filter((t) => t.done && checked.includes(t.id))].sort((a, b) => a.due! - b.due!), shown: shown.length, open: open.length }
 }
 

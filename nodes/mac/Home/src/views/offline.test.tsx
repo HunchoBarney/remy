@@ -212,7 +212,7 @@ it("sends a title once when he edits it again after the connection came back", (
   const event = { id: "review", title: "Review", start: new Date(day(16, 10)), end: new Date(day(16, 11)), color: "blue" as const }
   let offline = true
   const panel = () => (
-    <TooltipProvider><HomeEventDetails.Provider value={{ requestDelete: () => {}, offline: () => offline }}>
+    <TooltipProvider><HomeEventDetails.Provider value={{ requestDelete: () => {}, offline: () => offline, guests: () => undefined }}>
       <CalendarProvider defaultEvents={[event]} createEvent={() => null}><EventDetailPanel event={event} onEventChange={change} /></CalendarProvider>
     </HomeEventDetails.Provider></TooltipProvider>
   )
