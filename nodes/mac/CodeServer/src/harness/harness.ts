@@ -14,7 +14,7 @@ import { Checks } from "./checks.ts";
 import { Commands, type Ran } from "./commands.ts";
 import { GitHub, type PullRequest } from "./pulls.ts";
 import { suggestSetup } from "./setup.ts";
-import { State, type Check, type Child, type Left, type Queued, type Sent, type Task } from "./state.ts";
+import { newTurnId, State, type Check, type Child, type Left, type Queued, type Sent, type Task } from "./state.ts";
 import { Tokens } from "./tokens.ts";
 import { findTools, type Tools } from "./tools.ts";
 import { Watches } from "./watch.ts";
@@ -896,7 +896,22 @@ export class Harness {
     const { queue, ...kept } = this.state.task(threadId) ?? task;
     const later = queue?.filter(({ turnId }) => turnId !== task.turnId);
     if (undone && !later?.length) return this.state.dropTask(threadId, receipt);
-    this.state.saveTask({ ...kept, ...(later?.length ? { queue: later } : {}), ready: !undone, launched: !undone, outcome: "stopped", updatedAt: new Date().toISOString() });
+    this.state.saveTask({ ...kept, ...(later?.length ? { queue: later } : {}), ready: !undone, launched: !undone, outcome: task.outcome ?? "stopped", updatedAt: new Date().toISOString() });
+  }
+
+  /**
+   * A task from before whose folder couldn't be made again: the message it was for waits first in the held queue, as a turn
+   * of its own, and the next one makes the folder.
+   */
+  async hold(threadId: string) {
+    const task = this.state.task(threadId);
+    if (!task) return;
+    if (!(await this.undo(task))) await this.moveOn(task, false);
+    const now = this.state.task(threadId);
+    // Stopped meanwhile, nothing of it waits.
+    if (!now || !waits(now)) return this.abandon(threadId);
+    const [{ turnId, from = [], ...message }, ...later] = now.queue as readonly [Queued, ...Queued[]];
+    this.state.saveTask({ ...now, queue: [{ ...message, turnId: newTurnId(), from: [...from, turnId] }, ...later], outcome: "failed", updatedAt: new Date().toISOString() });
   }
 
   /** `read` is a message that needs nothing more. */

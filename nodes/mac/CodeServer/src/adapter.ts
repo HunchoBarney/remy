@@ -21,7 +21,7 @@ import { Harness, type Plan, type ThreadStatus } from "./harness/harness.ts";
 import { CODEX, effortOf, listModels, selectModel, type ModelChoice } from "./harness/models.ts";
 import type { PullRequest } from "./harness/pulls.ts";
 import { Slots, defaultLimit } from "./harness/slots.ts";
-import type { Queued, Sent, Task } from "./harness/state.ts";
+import { newTurnId, type Queued, type Sent, type Task } from "./harness/state.ts";
 import { findTools } from "./harness/tools.ts";
 import { encodeLine, probeId, type Line } from "./jsonl.ts";
 import { AllowedRoots } from "./paths.ts";
@@ -949,14 +949,20 @@ export class Adapter {
   /** Makes a new task's worktree. False when that failed or was stopped, which ends the turn. */
   private async prepareTask(harness: Harness, turn: Turn, plan: Plan, signal: AbortSignal): Promise<boolean> {
     let baseCommit: string;
+    // The Brain has its own messages, and gives them again.
+    const kept = plan.again === true && !this.core?.drives(turn.threadId);
     try {
-      baseCommit = await harness.build(plan, signal, (stage, status, detail) =>
-        turn.prepare("turn.setup", { stage, status, ...(detail === undefined ? {} : { detail }) }),
-      );
+      baseCommit = await harness.build(plan, signal, (stage, status, detail) => {
+        const waits = kept && status === "failed" && !signal.aborted ? "Your message waits, and goes after your next one." : undefined;
+        const said = [detail, waits].filter((one) => one !== undefined).join(" ");
+        turn.prepare("turn.setup", { stage, status, ...(said === "" ? {} : { detail: said }) });
+      });
       signal.throwIfAborted();
     } catch {
       // Quitting Remy keeps the task, and the next helper makes its worktree again.
-      if (!this.shutdownResult) await harness.abandon(turn.threadId);
+      if (!this.shutdownResult) {
+        await (kept && !signal.aborted ? harness.hold(turn.threadId) : harness.abandon(turn.threadId)).catch((error: unknown) => this.diagnostics.log(`folder: ${messageOf(error)}`));
+      }
       turn.preparing = undefined;
       turn.finish(signal.aborted ? "stopped" : "failed");
       return false;
@@ -1740,7 +1746,6 @@ const OWN_MOVES: ReadonlySet<string> = new Set(["turn.message", "changes.commit"
 /** Without its checks, which nobody would bring up to date yet. */
 const pullOf = ({ url, title, state, headCommit }: Pick<PullRequest, "url" | "title" | "state" | "headCommit">): Pull => ({ url, title, state, head: headCommit });
 
-const newTurnId = () => `turn-${randomUUID()}`;
 
 /** What Swift calls this one thing the person said. */
 const said = ({ commandId }: Record<string, unknown>): { readonly commandId?: string } => (typeof commandId === "string" ? { commandId } : {});

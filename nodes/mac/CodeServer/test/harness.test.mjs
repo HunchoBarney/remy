@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -174,6 +174,25 @@ test("an answer is known for a week, however many came after it", (t) => {
     assert.equal(state.command("first-0"), undefined);
     assert.deepEqual(state.command("second-0"), { turnId: "second-0" });
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a message that couldn't be saved is refused and gone, and may be sent again", () => {
+  const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-unsaved-"));
+  try {
+    const state = new harness.State(join(root, "state.json"));
+    const task = { threadId: "task", turnId: "first", outcome: "stopped" };
+    state.saveTask(task);
+    chmodSync(root, 0o500);
+    const next = [{ ...task, queue: [{ turnId: "second", text: "Go on." }] }, { commandId: "sent", turnId: "second" }];
+    assert.throws(() => state.saveTask(...next), ({ code, extra }) => code === "busy" && extra.reason === "notKept" && extra.detail === "Remy couldn't keep your message on this Mac.");
+    assert.deepEqual([state.task("task"), state.command("sent")], [task, undefined]);
+    chmodSync(root, 0o700);
+    state.saveTask(...next);
+    assert.deepEqual(new harness.State(join(root, "state.json")).command("sent"), { turnId: "second", threadId: "task" });
+  } finally {
+    chmodSync(root, 0o700);
     rmSync(root, { recursive: true, force: true });
   }
 });
