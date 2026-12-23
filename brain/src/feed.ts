@@ -54,6 +54,8 @@ export interface FeedItem {
   /** For an invite, when it ends. An all-day one keeps its dates at midnight UTC. */
   end_at?: number;
   all_day?: boolean;
+  /** For a Google invite that repeats, its series. */
+  series?: string;
   url?: string;
   /** One factual line on why it's here, from the rule that found it. */
   why?: string;
@@ -674,6 +676,7 @@ export const SOURCES: Record<string, {
           title: line(event.summary, 200) ?? "(no title)", at: time(event.created, now), due_at: time(event.start?.dateTime ?? event.start?.date, now),
           ...(Number.isFinite(time(event.end?.dateTime ?? event.end?.date, NaN)) ? { end_at: time(event.end?.dateTime ?? event.end?.date, NaN) } : {}),
           ...(event.start?.date && !event.start?.dateTime ? { all_day: true } : {}),
+          ...(event.recurringEventId ? { series: String(event.recurringEventId) } : {}),
           url: event.htmlLink, ref: { event: String(event.id), calendar: "primary" }, ...(clash ? { clash: line(clash.summary, 80) ?? "(no title)" } : {}),
         };
       });
@@ -1169,6 +1172,12 @@ export class Feed {
     if (!row) return;
     const read = JSON.parse(String(row.value)) as AppRead, items = readItems(read).filter((item) => item.id !== id);
     this.sql.exec("UPDATE feed_cache SET value = ? WHERE key = ?", JSON.stringify(Array.isArray(read) ? items : { ...read, items }), key);
+  }
+
+  /** The invites of one Google account's `series` that still wait here. */
+  inSeries(key: string, series: string): string[] {
+    const row = this.sql.exec("SELECT value FROM feed_cache WHERE key = ?", feedKey("googlecalendar", key)).toArray()[0];
+    return row ? readItems(JSON.parse(String(row.value)) as AppRead).filter((item) => item.series === series).map(({ id }) => id) : [];
   }
 
   /** The invite as Google has it this moment, if it still waits for his answer. */

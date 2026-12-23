@@ -202,3 +202,39 @@ test("event text stays text", async () => {
   const mine = account("one", { home: [event("odd", 1, { summary: title })] });
   assert.equal((await find("dentist", mine)).events[0].title, title);
 });
+
+test("only an invite on his own main calendar can be answered, and of two copies of one it lists the one he can answer", async () => {
+  const guests = (mine: Record<string, unknown> = {}) => [{ email: "host@example.com", organizer: true, responseStatus: "accepted" }, { email: "me@example.com", self: true, responseStatus: "tentative", ...mine }];
+  const invite = (id: string, more: Record<string, unknown> = {}) => event(id, 2, { organizer: { email: "host@example.com" }, attendees: guests(), ...more });
+  const mine = account("one", { home: [
+    invite("asked", { recurringEventId: "weekly", eventType: "default" }), invite("own", { organizer: { self: true } }), invite("ran", { attendees: guests({ organizer: true }) }),
+    invite("focus", { eventType: "focusTime" }), event("alone", 2),
+  ], family: [invite("theirs")] });
+  const { events } = await find("dentist", mine);
+  assert.deepEqual(Object.fromEntries(events.map((e) => [e.id.split(":").at(-1), e.answer])),
+    { asked: { status: "maybe", series: "weekly" }, own: undefined, ran: undefined, focus: undefined, alone: undefined, theirs: undefined });
+  const read = await new Calendar(memorySql(), () => NOW).get(["googlecalendar"], mine.route.run, NOW, NOW + 5 * DAY, "UTC", false, mine.route);
+  assert.deepEqual(read.events.filter((e) => e.answer).map((e) => [e.id, e.answer]), [["googlecalendar:one:p:asked", { status: "maybe", series: "weekly" }]]);
+  const copy = invite("both");
+  const [both] = (await find("dentist", account("one", { home: [], family: [copy] }), account("two", { job: [copy] }, { writable: false }))).events;
+  assert.deepEqual([both.id, both.answer], ["googlecalendar-view:two:p:both", { status: "maybe" }]);
+});
+
+test("an answer to a whole series ends within the time Home waits, however slow each call is", async (t) => {
+  let now = NOW;
+  const took: number[] = [];
+  t.mock.method(AbortSignal, "timeout", (ms: number) => { took.push(ms); return new AbortController().signal; });
+  const row = event("weekly_1", 2, { recurringEventId: "weekly", organizer: { email: "host@example.com" }, attendees: [{ self: true, responseStatus: "declined" }] });
+  const sent: unknown[] = [];
+  const run: GoogleCalendarRoute["run"] = async (tool, args) => {
+    now += took.at(-1)!;
+    if (tool === "GOOGLECALENDAR_EVENTS_LIST") return { items: [row] };
+    sent.push(args.event_id);
+    if (args.event_id === "weekly") return { response_data: { id: "weekly", attendees: [{ self: true, responseStatus: args.rsvp_response }] } };
+    throw Object.assign(new Error("slow"), { name: "TimeoutError" });
+  };
+  const press = { key: "one", event: "weekly_1", answer: "yes", scope: "all", at: NOW, shown: { title: "Dentist", start: Date.parse(at(2)), end: Date.parse(at(2 + 1 / 24)), series: "weekly" } } as const;
+  const answered = await new Calendar(memorySql(), () => now).answer({ account: { app: "googlecalendar", id: "one" }, key: "one", writable: true, run }, press, "UTC", () => false);
+  assert.deepEqual([sent, answered?.item.verified], [["weekly", "weekly_1"], false]);
+  assert.ok(now - NOW <= 55_000, `it took ${now - NOW} ms`);
+});
