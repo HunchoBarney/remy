@@ -58,6 +58,7 @@ export class LedgerObject extends DurableObject<Env> {
   admit(input: Parameters<Ledger["admit"]>[0]) {
     return this.ctx.storage.transactionSync(() => this.ledger.admit(input));
   }
+  renew(input: Parameters<Ledger["renew"]>[0]) { return this.ledger.renew(input); }
   settle(input: Parameters<Ledger["settle"]>[0]) {
     return this.ctx.storage.transactionSync(() => this.ledger.settle(input));
   }
@@ -394,6 +395,7 @@ export default {
       config,
       ledger: ledgerOf(env),
       settle: (settlement) => ledgerOf(env).settle(settlement),
+      renew: (call) => ledgerOf(env).renew(call),
       noteUnresolvedSettlement: (record) => ledgerOf(env).noteUnresolvedSettlement(record),
       upstream: (url, init) => fetch(url, init),
       crashReports: env.CRASH_REPORTS,

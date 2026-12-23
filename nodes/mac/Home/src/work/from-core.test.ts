@@ -1,6 +1,7 @@
 import { expect, it } from "vitest"
 import type { Result, Run, Thread } from "../../../../../brain/src/core-contract"
-import { spent, thread } from "./from-core"
+import { hasTime, taskDeadline } from "@/lib/format"
+import { spent, task as toDo, thread } from "./from-core"
 
 const task: Thread = { id: "helper", parent: "lead", agent: "scout", title: "Check the release", state: "done", active: 0, last_at: 2, revision: 1, created_at: 1, updated_at: 2 }
 const original: Run = { id: "first", thread: task.id, agent: task.agent, title: task.title, parent: "lead-run", root: "lead-run", depth: 1, access: "read", runner: "brain", state: "done", revision: 2, created_at: 1, updated_at: 5, usage: { input: 150, cached: 80, output: 40 } }
@@ -108,4 +109,19 @@ it("offers to merge a pull request only where its computer may, and says what st
   expect(shown([{ ...work, reason: "Its own end" }, merge("done")])).toMatchObject({ merge: { state: "ready" }, step: "Its own end" })
   const child = { ...work, parent: "lead-run", root: "lead-run", depth: 1 }
   expect(shown([child, merge("done")], { of: { parent: "lead" } }).detached).toBe(false)
+})
+
+it("keeps a task for a whole day on that day, with no time and not late until it is over", () => {
+  const day = new Date(2026, 11, 23), due = toDo({ id: "a", list: "l", title: "Pay rent", due: day.getTime(), due_all_day: true }, []).due!
+  expect(hasTime(due)).toBe(false)
+  expect(new Date(due).toDateString()).toBe(day.toDateString())
+  const late = (now: number) => taskDeadline(due, !hasTime(due), now)!.overdue
+  expect([late(day.getTime() + 20 * 3_600_000), late(day.getTime() + 30 * 3_600_000)]).toEqual([false, true])
+  expect(toDo({ id: "b", list: "l", title: "Call", due: day.getTime() + 1 }, []).due).toBe(day.getTime() + 1)
+})
+
+it("dates a pull request from the first run that reported it", () => {
+  const url = "https://github.com/acme/notes/pull/12"
+  const made = (id: string, at: number, link = url) => ({ id, kind: "pull_request", title: "Notes", url: link, created_at: at, updated_at: at }) as Result
+  expect(thread(task, [original], [made("a", 110), made("b", 910), made("c", 5, url + "3")], new Map(), { get: () => undefined }, false, true).pull).toMatchObject({ number: 12, at: 110 })
 })

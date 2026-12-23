@@ -60,3 +60,33 @@ test(`${TASKS} tasks and a question in Chat, on the limits jarvis-keys sets: Cha
   assert.ok(most <= 4, `${most} calls at once`)
   assert.ok(waited.size >= TASKS / 2, `only ${waited.size} tasks said they were waiting`)
 })
+
+test("four calls cut off by a crash give their places back about a minute later, not ten, and the answers reach the open window", { timeout: 300_000 }, async () => {
+  const sent = []
+  let crashed
+  const crash = new Promise((done) => { crashed = done })
+  rig.model.respond = async (body) => {
+    const errand = /Errand (\w+)/.exec(JSON.stringify(body.input))?.[1]
+    if (errand) sent.push(Date.now())
+    await (errand && sent.length <= 4 ? crash : wait(200))
+    const text = errand ? `The ${errand} errand is finished.` : "Fine."
+    return [200, { id: "resp_rig_errand", object: "response", status: "completed", model: body.model, output: [{ type: "message", id: "msg_1", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }], usage: { input_tokens: 900, output_tokens: 120, total_tokens: 1020 } }]
+  }
+  const calls = async (count, ms) => { for (const end = Date.now() + ms; sent.length < count; await wait(50)) assert.ok(Date.now() < end, `only ${sent.length} of ${count} calls were made in ${ms} ms`) }
+  await me.go("Chat")
+  const asked = me.ask("Errand chat", { wait: 240_000 })
+  asked.catch(() => {})
+  for (const name of ["red", "green", "blue"]) await rig.mac.ask({ type: "core.change", key: randomUUID(), command: { op: "thread.create", title: `The ${name} one`, text: `Errand ${name}` } })
+  await calls(4, 70_000)
+  const cut = Date.now()
+  await rig.cloud.crash()
+  crashed()
+  await calls(5, 120_000)
+  const waited = sent[4] - cut
+  const answer = await asked
+  console.log(JSON.stringify({ next_call_after_ms: waited, answered_after_ms: Date.now() - cut }))
+  assert.equal(answer.text, "The chat errand is finished.")
+  assert.ok(waited > 40_000, `a call was let in ${waited} ms after the crash, before the places were free`)
+  await me.page.getByRole("button", { name: /The blue one/ }).first().click()
+  await me.sees("The blue errand is finished.", 60_000)
+})

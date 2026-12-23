@@ -41,6 +41,8 @@ export interface Pull {
   state: "draft" | "open" | "merged" | "closed"
   url?: string
   checks: Check[]
+  /** When a task first reported it. */
+  at?: number
   comments?: { by: string; text: string; file?: string }[]
 }
 /** The input and output `tokens` its runs reported, of the `runs` that started and the ones of those that `reported`. */
@@ -117,6 +119,12 @@ export interface Request {
   edited?: string
   /** It can't be answered any more, and why. It stays only while it holds words he hasn't sent. */
   closed?: string
+  /** He said yes, but it wasn't sent. */
+  unsent?: true
+  /** It closed without his answer. */
+  lapsed?: true
+  /** Why the one before it, with the same words, wasn't sent. */
+  before?: string
   /** What a question asks, answered all at once. */
   questions?: Question[]
   at: number
@@ -146,6 +154,8 @@ export interface Issue {
   at: number
   /** Where a personal to-do lives, such as todoist. Its own app stays the owner. */
   source?: string
+  /** Where it is in that app. */
+  url?: string
   /** `name` is what another app called whoever wrote it. */
   comments?: { id: string; by?: string; name?: string; at: number; text: string }[]
 }

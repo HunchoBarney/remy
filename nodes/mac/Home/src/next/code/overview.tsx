@@ -235,7 +235,7 @@ export function Pulls({ route }: { route: Route }) {
             {pull.comments?.length ? <span className="text-small text-muted-foreground">{pull.comments.length} to answer</span> : null}
             {t.added !== undefined && <span className="text-small tabular"><span className="text-event-green">+{t.added}</span> <span className="text-event-red">−{t.removed}</span></span>}
             <span className="flex w-24 items-center gap-1.5 text-small text-muted-foreground">{pull.state === "merged" ? "Merged" : !pull.checks.length ? "No checks" : <><CheckMark state={state} /> {pull.checks.filter((c) => c.state === "pass").length} of {pull.checks.length}</>}</span>
-            <span className="w-16 text-right text-small text-faint tabular">{ago(t.at, now)}</span>
+            <span className="w-20 text-right text-small whitespace-nowrap text-faint tabular">{ago(t.at, now)}</span>
           </button>
         )
       })}

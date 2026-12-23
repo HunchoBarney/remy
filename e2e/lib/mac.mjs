@@ -84,8 +84,8 @@ export class Mac {
 
   sending({ id, aim = id }) { this.aimSent = { aim, id, answered: this.aimSent?.aim === aim && this.aimSent.answered } }
 
-  /** He says `text` to an open microphone, and Live hands it over as a request (`AppVoice.wired`). Returns what is read out. */
-  async speak(text, { wait = 30_000 } = {}) {
+  /** He says `text` to an open microphone, and Live hands it over as a request (`AppVoice.wired`). Returns what is read out. `final: false` sends words he is still saying, which the Mac app never does. */
+  async speak(text, { wait = 30_000, final = true } = {}) {
     if (!this.talking) throw new Error("The microphone is closed")
     const words = text.split(" ")
     for (let n = 1; n <= words.length; n++) { this.talk("listening", words.slice(0, n).join(" ")); await sleep(30) }
@@ -97,7 +97,7 @@ export class Mac {
     this.unnamed.add(id)
     this.update(id, { title: text, state: "running", started_at: turn.at })
     this.sent.set(id, turn.at)
-    this.submit(id, { type: "request", id, text, via: "voice", final: true })
+    this.submit(id, { type: "request", id, text, via: "voice", final })
     while (turn.answer === undefined && Date.now() - turn.at < wait) await sleep(10)
     return turn
   }
