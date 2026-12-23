@@ -57,6 +57,7 @@ export class Mac {
     this.online = true
     this.reset()
     this.frames = []
+    this.notices = []
     this.pageFrames = []
     /** What Live would have read out, with when each request went and its answer came. */
     this.said = []
@@ -193,6 +194,7 @@ export class Mac {
 
   async stop() {
     this.running = false
+    clearTimeout(this.reminding)
     this.socket?.terminate()
     this.wake?.()
     for (const page of this.pages.values()) page.end()
@@ -697,7 +699,7 @@ export class Mac {
     socket.on("unexpected-response", (_, reply) => { refused = reply.statusCode; socket.terminate() })
     socket.on("open", () => this.write({
       type: "hello", device: "mac", appOnly: true, runs: true, time_zone: this.timeZone, remote_requester: false, screen: false, tools: [], phone: false, tv: false, tv_paired: false, onboarded: true,
-      capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress", "reply.partial.v1", "core.v1", "core.alerts.v1", ...(this.runner ? ["runner.v1"] : []), ...(this.offersTalk ? ["app-only.voice.v1", "request.receipts.pipeline.v1"] : [])],
+      capabilities: ["bots.v1", "request.receipts.v1", "mail.actions.v1", "consent.tiers.v1", "scan.progress", "reply.partial.v1", "core.v1", "core.alerts.v1", "core.reminders.v1", ...(this.runner ? ["runner.v1"] : []), ...(this.offersTalk ? ["app-only.voice.v1", "request.receipts.pipeline.v1"] : [])],
     }))
     socket.on("message", (data) => {
       const message = JSON.parse(data)
@@ -770,7 +772,18 @@ export class Mac {
     }
   }
 
+  /** What macOS shows him of the reminders the brain last sent: each once, at its time, also offline and after a restart, until it leaves the list (ReminderAlerts.swift). */
+  remind(reminders = this.reminders) {
+    this.reminders = reminders
+    clearTimeout(this.reminding)
+    const told = this.saved.told ??= []
+    for (const one of reminders) if (one.at <= Date.now() && !told.includes(one.id)) { told.push(one.id); this.notices.push(one); this.save() }
+    const next = Math.min(...reminders.filter(({ at }) => at > Date.now()).map(({ at }) => at))
+    if (next < Infinity) this.reminding = setTimeout(() => this.remind(), Math.min(next - Date.now() + 5, 86_400_000)).unref()
+  }
+
   fromBrain(message) {
+    if (message.type === "core.alerts" && message.reminders) this.remind(message.reminders)
     if (message.id && message.id === this.aimSent?.id) this.aimSent.answered = true
     switch (message.type) {
       case "place": this.place = message; break

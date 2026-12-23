@@ -19,7 +19,7 @@ export function useClockAt(times: (number | undefined)[]) {
   const next = Math.min(...times.filter((at) => at !== undefined && at > now) as number[])
   useEffect(() => {
     if (next === Infinity) return
-    const timer = setTimeout(renew, Math.min(next - clock(), DAY))
+    const timer = setTimeout(renew, Math.min(next - clock() + 10, DAY))
     return () => clearTimeout(timer)
   }, [next])
   return now

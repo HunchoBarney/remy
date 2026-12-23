@@ -142,13 +142,14 @@ function useMovable(children: ReactNode) {
   return { place: <div ref={ref} className="contents" />, portal: createPortal(children, host) }
 }
 
-/** His own to-dos due today or overdue, or with a reminder by then. One he ticks off here stays, so he can take it back. */
+/** His own to-dos due today or overdue, and any issue with a reminder by then. One he ticks off here stays, so he can take it back. */
 export function useDueToDos(route: Route): OwnToDo[] {
   const work = useWork()
   const run = useRun()
   const tomorrow = new Date(useMinute()).setHours(24, 0, 0, 0)
   const [ticked, setTicked] = useState<Record<string, IssueState>>({})
-  const mine = [...matching(work.issues, "mine", undefined, true), ...work.issues.filter((i) => i.id in ticked && i.state === "done" && i.assignee === "me")]
+  const his = matching(work.issues, "mine", undefined, true)
+  const mine = [...his, ...work.issues.filter((i) => (i.remind_at !== undefined && !closed(i) && !his.includes(i)) || (i.id in ticked && i.state === "done"))]
   return mine.filter((i) => !isTask(i) && Math.min(i.due ?? Infinity, i.remind_at ?? Infinity) < tomorrow).map((i) => ({
     id: i.id, title: i.title, due: i.due ?? i.remind_at, due_all_day: i.due !== undefined && !hasTime(i.due), remind_at: i.remind_at, done: closed(i),
     onPress: () => route.go(issuePlace(i)),

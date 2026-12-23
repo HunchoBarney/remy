@@ -142,6 +142,11 @@ export function makeModel({ file, thinks = 900 } = {}) {
       const open = todos.filter((one) => !one.done)
       return say(open.length ? open.map((one) => "- " + one.title).join("\n") : "Nothing left on your list.")
     }
+    const remindAt = has("remind") && /^remind me at (\d{1,2}) to (.+)$/i.exec(asked)
+    if (remindAt) {
+      if (step === 0) return call("remind", { title: remindAt[2].replace(/^./, (c) => c.toUpperCase()), at: localDay(now) + "T" + (Number(remindAt[1]) % 12 + 12) + ":00" })
+      return say(last.raw)
+    }
     if (/remind me|to-?do|add .*(task|list)/.test(said)) {
       if (step === 0) return call("add_task", { title: asked.replace(/^.*?(remind me to|add|put)\s+/i, "").replace(/\s+(to|on) my.*$/i, "").replace(/^./, (c) => c.toUpperCase()), final: true })
       return say(String(last.data).slice(0, 300))
