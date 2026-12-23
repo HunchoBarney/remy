@@ -8,6 +8,8 @@ export const LATE_MS = 3 * 60_000;
 /** How long a sent message stays in the list, without its words, for Home to catch up, and how long its key alone is remembered. */
 const SHOWN_MS = 10 * 60_000;
 const REMEMBERED_MS = 24 * 60 * 60_000;
+/** How long what Home sent is kept: a press in Mail within `SHOWN_MS` can still be waiting this much later. */
+const HOME_KEPT_MS = SHOWN_MS + SEND_HOLD_MAX_MS + 2 * LATE_MS;
 /** How long after a reply from Mail one from Home in the same conversation is taken for a late press. */
 const JUST_SENT_MS = 2 * 60_000;
 const NO_ANSWER = "Gmail didn't say whether it sent";
@@ -42,7 +44,7 @@ export class MailOutbox {
   constructor(private readonly sql: Sql, private readonly courier: MailCourier, private readonly now = () => Date.now(), private readonly recheckMs = 3000) {
     sql.exec(`CREATE TABLE IF NOT EXISTS mail_outbox (key TEXT PRIMARY KEY, account TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL,
       due INTEGER, tried INTEGER, mail TEXT, thread TEXT, error TEXT)`);
-    sql.exec("CREATE TABLE IF NOT EXISTS mail_from_home (id INTEGER PRIMARY KEY, account TEXT NOT NULL, thread TEXT NOT NULL, person TEXT NOT NULL, text TEXT NOT NULL, draft TEXT, at INTEGER NOT NULL, key TEXT, asked INTEGER)");
+    sql.exec("CREATE TABLE IF NOT EXISTS mail_from_home (id TEXT PRIMARY KEY, account TEXT NOT NULL, thread TEXT NOT NULL, person TEXT NOT NULL, text TEXT NOT NULL, draft TEXT, at INTEGER NOT NULL, key TEXT, asked INTEGER)");
   }
 
   private rows() {
@@ -85,7 +87,8 @@ export class MailOutbox {
   sendingFromHome(account: string, thread: string, person: string, text: string, draft?: string): (refused: boolean) => void {
     const key = `${account}:${thread}`;
     this.fromHome.add(key);
-    const id = Number(this.sql.exec("INSERT INTO mail_from_home (account, thread, person, text, draft, at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id", account, thread, person.toLowerCase(), text, draft ?? null, this.now()).toArray()[0].id);
+    const id = crypto.randomUUID();
+    this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, draft, at) VALUES (?, ?, ?, ?, ?, ?, ?)", id, account, thread, person.toLowerCase(), text, draft ?? null, this.now());
     return (refused) => {
       this.fromHome.delete(key);
       if (refused) this.sql.exec("DELETE FROM mail_from_home WHERE id = ?", id);
@@ -123,7 +126,7 @@ export class MailOutbox {
   private prune(): void {
     this.sql.exec("UPDATE mail_outbox SET state = 'gone', mail = NULL, thread = NULL WHERE state = 'sent' AND at < ?", this.now() - SHOWN_MS);
     this.sql.exec("DELETE FROM mail_outbox WHERE state = 'gone' AND at < ?", this.now() - REMEMBERED_MS);
-    this.sql.exec("DELETE FROM mail_from_home WHERE at < ? AND (key IS NULL OR key NOT IN (SELECT key FROM mail_outbox WHERE state NOT IN ('sent', 'gone')))", this.now() - SHOWN_MS);
+    this.sql.exec("DELETE FROM mail_from_home WHERE at < ? AND (key IS NULL OR key NOT IN (SELECT key FROM mail_outbox WHERE state NOT IN ('sent', 'gone')))", this.now() - HOME_KEPT_MS);
   }
 
   /** Takes a message to send once Undo has passed. The same key again is the same message, unless he's trying one that failed again. */
@@ -219,7 +222,7 @@ export class MailOutbox {
       if (this.row(mail.key)?.state !== "held") return;
       if (!found) {
         // Tried again, it's looked for as the same reply, however long after.
-        if (home && !this.unchecked(mail.key)) this.sql.exec("INSERT INTO mail_from_home (account, thread, person, text, at, key, asked) VALUES (?, ?, ?, ?, ?, ?, ?)", mail.account, mail.thread!, mail.to[0].toLowerCase(), mail.text.trim(), home.at, mail.key, home.asked);
+        if (home && !this.unchecked(mail.key)) this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, at, key, asked) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", crypto.randomUUID(), mail.account, mail.thread!, mail.to[0].toLowerCase(), mail.text.trim(), home.at, mail.key, home.asked);
         return this.set(mail.key, "unsure", NO_ANSWER);
       }
       if (found.copy) {
