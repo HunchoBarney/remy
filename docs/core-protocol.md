@@ -178,6 +178,10 @@ For help choosing something to buy on Amazon or a meal to order on DoorDash, an 
 - A request with a street address, phone number or email in it is refused before the search.
 - A call that a restart runs again finds the card it made. The lookup uses the run's model and counts in its `usage`. A later run in the thread starts with the last shortlist in it.
 
+Home can display optional `shortlist_photos` on the result, separate from `shortlist` and the tool reply. There is no live producer today. Search supplies pages, not pictures. Only a trusted supplier with permission to display the image can attach it after verifying the exact variant or restaurant dish, not a page logo or representative image.
+
+At most three photos: each has the option's exact `name`, HTTPS `page` URL and `from` (for meals), a `credit` (up to 160 characters) and `webp` (base64, at most 96 KiB decoded). No remote image URLs. Home requires one match and the same source for the price, cited facts and any direct product link. Without a match or if decoding fails, the item stays compact and linked.
+
 ## Work that starts other work
 
 The tools are in `brain/src/tools/work.ts`. An agent gets them by its `tools`, checked at each call. Chat gets them, as Remy, when its window lists `core.v1` and may approve.

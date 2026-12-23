@@ -1,5 +1,5 @@
-import type { Question, Schedule, Shortlist } from "../../../../../brain/src/core-contract"
-export type { Question, Schedule, Shortlist } from "../../../../../brain/src/core-contract"
+import type { Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
+export type { Question, Schedule, Shortlist, ShortlistPhoto } from "../../../../../brain/src/core-contract"
 
 /** The one shape every screen reads: a conversation, who is working in it, what it needs and what it made. */
 export type RunState = "queued" | "running" | "needs_you" | "done" | "failed" | "stopped"
@@ -89,7 +89,7 @@ export type Entry = Base & (
   /** Something it made: a draft, a file, a pull request. */
   | { kind: "made"; title: string; text?: string; url?: string; pull?: Pull; stats?: { files: number; added: number; removed: number } }
   /** Things to buy or eat, side by side, for him to choose from. */
-  | { kind: "shortlist"; title: string; list: Shortlist }
+  | { kind: "shortlist"; title: string; list: Shortlist; photos?: ShortlistPhoto[] }
 )
 export type RequestKind = "send" | "merge" | "spend" | "delete" | "access" | "command" | "call" | "question"
 /** One "needs you". Answered once, from anywhere it shows. */

@@ -1,11 +1,11 @@
-import { useId, useState, type CSSProperties } from "react"
+import { useId, useMemo, useState, type CSSProperties } from "react"
 import { ArrowUpRight, ChevronDown, Copy, Search } from "lucide-react"
 import { toast } from "sonner"
 import { DetailCard } from "@/components/detail-card"
 import { away, WebLink } from "@/components/prose"
 import { Button } from "@/components/ui/button"
 import { whenOf } from "@/lib/format"
-import type { Shortlist } from "@/work/model"
+import type { Shortlist, ShortlistPhoto } from "@/work/model"
 import { useMinute } from "./bits"
 import { photoFor } from "./shortlist-photos"
 
@@ -15,7 +15,7 @@ const copy = (text: string) => void navigator.clipboard?.writeText(text).then(()
 function Photo({ photo, name, onError }: { photo: NonNullable<ReturnType<typeof photoFor>>; name: string; onError: () => void }) {
   const id = useId()
   const [open, setOpen] = useState(false)
-  const { src, file, credit } = photo
+  const { src, credit } = photo
   return (
     <>
       <button className="shortlist-photo cursor-zoom-in overflow-hidden rounded-xl bg-zinc-100 p-3" data-morph={id} aria-label={"Enlarge " + name} onClick={() => setOpen(true)}>
@@ -23,23 +23,21 @@ function Photo({ photo, name, onError }: { photo: NonNullable<ReturnType<typeof 
       </button>
       <DetailCard open={open} onOpenChange={setOpen} container={null} layoutId={id} title={name}>
         <img className="max-h-[66vh] w-full rounded-xl bg-white object-contain p-3" src={src} alt={name} onError={onError} />
-        <p className="mt-2 text-small text-muted-foreground"><WebLink url={"https://commons.wikimedia.org/wiki/File:" + file}>Photo: {credit}</WebLink></p>
+        <p className="mt-2 text-small text-muted-foreground wrap-anywhere">Photo: {credit}</p>
       </DetailCard>
     </>
   )
 }
 
 /** Things to buy or eat, side by side, and the way into the shop's own site, where he finishes. What no page said shows as not found. */
-export function ShortlistCard({ title, list }: { title: string; list: Shortlist }) {
+export function ShortlistCard({ title, list, photos: supplied }: { title: string; list: Shortlist; photos?: ShortlistPhoto[] }) {
   const { service, store, place, currency, options, checked_at } = list
   const now = useMinute()
   const money = new Intl.NumberFormat("en-US", { style: "currency", currency })
   const [expanded, setExpanded] = useState(false)
   const [failed, setFailed] = useState<string[]>([])
-  const photos = options.map((option) => {
-    const photo = photoFor(list, option)
-    return photo && !failed.includes(photo.src) ? photo : undefined
-  })
+  const matched = useMemo(() => options.map((option) => photoFor(option, supplied)), [options, supplied])
+  const photos = matched.map((photo) => photo && !failed.includes(photo.src) ? photo : undefined)
   const allPictured = photos.every(Boolean)
   const mixed = photos.some(Boolean) && !allPictured
   const rows = options[0]?.facts.length ?? 0
@@ -55,8 +53,8 @@ export function ShortlistCard({ title, list }: { title: string; list: Shortlist 
         {options.map(({ name, from, page, price, facts, link }, index) => {
           const photo = photos[index]
           return (
-            <li key={name + (from ?? "")} className="shortlist-option">
-              {photo && <Photo key={photo.src} photo={photo} name={name} onError={() => setFailed((old) => [...old, photo.src])} />}
+            <li key={JSON.stringify([page.url, name, from])} className="shortlist-option">
+              {photo && <Photo photo={photo} name={name} onError={() => setFailed((old) => [...old, photo.src])} />}
               <div className="shortlist-name min-w-0">
                 <p className="text-[15px] font-semibold text-pretty wrap-anywhere"><WebLink url={page.url}>{name}</WebLink></p>
                 {from && <p className="text-small text-muted-foreground wrap-anywhere">{from}</p>}

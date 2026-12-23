@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { after, before, test } from "node:test"
 import { person } from "../lib/person.mjs"
 import { startRig } from "../rig.mjs"
@@ -23,6 +24,21 @@ const amazon = { service: "amazon", want: "USB-C charger for a laptop", max_pric
 const dinner = { service: "doordash", want: "Vegetarian dinner", place: "Kitsilano, Vancouver", country: "CA", max_price: 25, must: ["Vegetarian"], options: 2 }
 const PRO = "https://www.amazon.ca/dp/B01NAWKYZ0", GRAY = "https://www.amazon.ca/dp/B01N6QKT7H"
 const CHICKEN = "https://www.mcdonalds.com/us/en-us/product/mcchicken.html", FISH = "https://www.mcdonalds.com/us/en-us/product/filet-o-fish.html"
+const webp = (file) => readFileSync(new URL(`../fixtures/shortlist/${file}.webp`, import.meta.url), "base64")
+const photos = [
+  { name: "Nintendo Joy-Con (L/R) Gray", page: GRAY, webp: webp("joy-con-gray"), credit: "Owen1962 · 2017" },
+  { name: "Nintendo Switch Pro Controller", page: PRO, webp: webp("pro-controller"), credit: "Evan-Amos · 2017" },
+  { name: "McChicken", from: "McDonald’s", page: CHICKEN, webp: webp("mcchicken"), credit: "Evan-Amos · 2011" },
+  { name: "Filet-O-Fish", from: "McDonald’s", page: FISH, webp: webp("filet-o-fish"), credit: "Evan-Amos · 2011" },
+]
+
+function supplyPhotos(change) {
+  const list = change.object?.shortlist
+  if (!list) return change
+  const supplied = photos.filter(({ page }) => list.options.some((option) => option.page.url === page))
+  return supplied.length ? { ...change, object: { ...change.object, shortlist_photos: supplied } } : change
+}
+
 function compared(entries, from = "") {
   const options = entries.map(([name, url, price, label, text]) => ({
     name, url, price, price_url: url, currency: from ? "USD" : "CAD", from, facts: [fact(label, text, url)],
@@ -59,7 +75,12 @@ function shopper(body) {
   if (/exact order/.test(said)) return JSON.stringify(items).includes("Crispy tofu rice bowl") ? "Crispy tofu rice bowl\nGarden Bowl" : "I don't know what was on the card."
 }
 
-before(async () => { rig = await startRig({ next: true, keysVars: { RESPONSES_PER_MINUTE: "60" } }); rig.model.override = shopper })
+before(async () => {
+  rig = await startRig({ next: true, keysVars: { RESPONSES_PER_MINUTE: "60" } })
+  rig.model.override = shopper
+  const send = rig.mac.send.bind(rig.mac)
+  rig.mac.send = (message) => send(message.changes ? { ...message, changes: message.changes.map(supplyPhotos) } : message)
+})
 after(async () => { await rig?.stop() })
 const hrefs = (part) => part.getByRole("link").evaluateAll((links) => links.map((link) => link.getAttribute("href")))
 const journey = (name, go, options) => test(name, async () => {
@@ -108,13 +129,14 @@ journey("an exact local controller photo opens in place and details are optional
   await shown.getByRole("img", { name: "Nintendo Switch Pro Controller" }).waitFor()
   assert.deepEqual(await shown.getByRole("img").evaluateAll((photos) => Promise.all(photos.map(async (img) => {
     await img.decode()
-    return new URL(img.currentSrc).origin === location.origin && img.naturalWidth > 400
+    return img.currentSrc.startsWith("data:image/webp;base64,") && img.naturalWidth > 400
   }))), [true, true])
   await me.shot("controllers")
   const src = await shown.getByRole("img").first().getAttribute("src")
   await shown.getByRole("button", { name: /Enlarge Nintendo Switch/ }).click()
   const detail = me.page.getByRole("dialog", { name: "Nintendo Switch Pro Controller" })
   await detail.getByRole("img").waitFor()
+  await detail.getByText("Photo: Evan-Amos · 2017").waitFor()
   assert.equal(await detail.getByRole("img").getAttribute("src"), src)
   await me.page.keyboard.press("Escape")
   await detail.waitFor({ state: "hidden" })
@@ -144,7 +166,7 @@ journey("the restaurant’s exact dishes are pictured alongside menu prices and 
   await shown.getByRole("button", { name: "Copy order: McChicken" }).waitFor()
   await shown.getByRole("link", { name: /Open DoorDash/ }).waitFor()
   assert.deepEqual(await shown.getByRole("img").evaluateAll((images) => images.map((img) => img.alt)), ["McChicken", "Filet-O-Fish"])
-  assert.ok(await shown.getByRole("img").evaluateAll((images) => images.every((img) => new URL(img.src).origin === location.origin)))
+  assert.ok(await shown.getByRole("img").evaluateAll((images) => images.every((img) => img.src.startsWith("data:image/webp;base64,"))))
   await me.shot("sandwiches")
 }, { dark: true })
 

@@ -1,35 +1,19 @@
-import pro from "@/assets/shortlist/pro-controller.webp"
-import gray from "@/assets/shortlist/joy-con-gray.webp"
-import mcChicken from "@/assets/shortlist/mcchicken.webp"
-import filet from "@/assets/shortlist/filet-o-fish.webp"
-import quarter from "@/assets/shortlist/quarter-pounder-cheese.webp"
-import type { Shortlist } from "@/work/model"
+import type { Shortlist, ShortlistPhoto } from "@/work/model"
 
-const products = [
-  { src: pro, credit: "Evan-Amos · 2017", file: "Nintendo-Switch-Pro-Controller-FL.jpg",
-    pages: ["https://www.amazon.ca/dp/B01NAWKYZ0", "https://www.nintendo.com/us/store/products/pro-controller/", "https://www.nintendo.com/en-ca/store/products/pro-controller/"],
-    names: ["nintendo switch pro controller", "nintendo switch pro controller black", "pro controller for nintendo switch"] },
-  { src: gray, credit: "Owen1962 · 2017", file: "Nintendo_Switch_Joy-Con_Controllers.png",
-    pages: ["https://www.amazon.ca/dp/B01N6QKT7H", "https://www.nintendo.com/us/store/products/joy-con-set-l-r-gray/", "https://www.nintendo.com/en-ca/store/products/joy-con-set-l-r-gray/"],
-    names: ["joy-con (l)/(r) gray/gray", "joy-con (l/r) gray", "nintendo joy-con (l/r) gray", "nintendo joy-con, grey", "nintendo joy-con (l/r) grey", "nintendo joy-con, grey wii left and right edition"] },
-]
-const dishes = [
-  { src: mcChicken, credit: "Evan-Amos · 2011", file: "McD-McChicken_(infobox).png",
-    pages: ["https://www.mcdonalds.com/us/en-us/product/mcchicken.html"], names: ["mcchicken"] },
-  { src: filet, credit: "Evan-Amos · 2011", file: "McDonald%27s_Filet-O-Fish_sandwich_(1).jpg",
-    pages: ["https://www.mcdonalds.com/us/en-us/product/filet-o-fish.html"], names: ["filet-o-fish", "filet-o-fish sandwich"] },
-  { src: quarter, credit: "Evan-Amos · 2011", file: "McDonald%27s_Quarter_Pounder_with_Cheese,_United_States.jpg",
-    pages: ["https://www.mcdonalds.com/us/en-us/product/quarter-pounder-with-cheese.html"], names: ["quarter pounder with cheese"] },
-]
+function webp(data: string) {
+  if (typeof data !== "string" || data.length > 128 * 1024 || data.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return false
+  const header = atob(data.slice(0, 16))
+  return header.startsWith("RIFF") && header.endsWith("WEBP")
+}
 
-export function photoFor(list: Shortlist, option: Shortlist["options"][number]) {
-  const { page, link, from, price, facts } = option
-  const name = option.name.replace(/[®™]/g, "").replace(/ [-–—] /g, " ").toLowerCase()
-  const catalog = list.service === "amazon" ? products : dishes
-  if (list.service === "doordash" && (list.currency !== "USD" || !/^mcdonald['’]s$/i.test(from ?? ""))) return
-  const item = catalog.find(({ pages, names }) => pages.includes(page.url) && names.includes(name))
-  if (!item || (link?.kind === "product" && !item.pages.includes(link.url))) return
-  if (price && !item.pages.includes(price.url)) return
-  if (facts.some(({ url }) => url && !item.pages.includes(url))) return
-  return item
+export function photoFor(option: Shortlist["options"][number], photos?: ShortlistPhoto[]) {
+  if (!Array.isArray(photos) || photos.length > 3) return
+  const { name, from, page, price, facts, link } = option
+  if (!page.url.startsWith("https://") || (link?.kind === "product" && link.url !== page.url)) return
+  if ((price && price.url !== page.url) || facts.some(({ url }) => url && url !== page.url)) return
+  const matches = photos.filter((photo) => photo?.name === name && photo.from === from && photo.page === page.url)
+  if (matches.length !== 1) return
+  const { credit, webp: data } = matches[0]
+  if (typeof credit !== "string" || credit.length > 160 || !credit.trim() || !webp(data)) return
+  return { src: "data:image/webp;base64," + data, credit }
 }
