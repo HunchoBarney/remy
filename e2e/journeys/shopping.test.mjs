@@ -59,7 +59,7 @@ function shopper(body) {
   if (/exact order/.test(said)) return JSON.stringify(items).includes("Crispy tofu rice bowl") ? "Crispy tofu rice bowl\nGarden Bowl" : "I don't know what was on the card."
 }
 
-before(async () => { rig = await startRig({ next: true }); rig.model.override = shopper })
+before(async () => { rig = await startRig({ next: true, keysVars: { RESPONSES_PER_MINUTE: "60" } }); rig.model.override = shopper })
 after(async () => { await rig?.stop() })
 const hrefs = (part) => part.getByRole("link").evaluateAll((links) => links.map((link) => link.getAttribute("href")))
 const journey = (name, go, options) => test(name, async () => {

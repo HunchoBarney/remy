@@ -34,6 +34,7 @@
   .shortlist-grid:not([data-mixed]) { grid-template-columns: repeat(var(--options), minmax(0, 1fr)); gap: 5px 12px; }
   .shortlist-grid:not([data-mixed]) .shortlist-option { grid-row: span var(--rows); grid-template-rows: subgrid; border-top: 0; padding-top: 0; }
   .shortlist-photo { height: clamp(162px, 84cqw / var(--options), 248px); }
-  .shortlist-grid[data-mixed] .shortlist-option:has(.shortlist-photo) { grid-template-columns: auto minmax(0, 1fr); }
+  .shortlist-grid[data-mixed] .shortlist-option:has(.shortlist-photo) { grid-template: 1fr repeat(calc(var(--rows) - 2), auto) 1fr / auto minmax(0, 1fr); }
+  .shortlist-grid[data-mixed] .shortlist-name { align-self: end; }
   .shortlist-grid[data-mixed] .shortlist-photo { grid-area: 1 / 1 / span var(--rows); width: 36cqw; height: 156px; margin: 0 8px 0 0; }
 }
