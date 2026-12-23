@@ -681,6 +681,24 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     assert.equal(mac.changes(fails).length, 1);
   });
 
+  test("a run that may only read doesn't run the tests, not even on changes nobody tested", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const thread = await mac.makes();
+    assert.equal((await core.ended(mac.first(thread))).state, "done");
+    await mac.tests("exit 3");
+    core.change({ op: "thread.update", thread, set: { read_only: true } });
+    mac.send(thread, SIMPLE);
+    const { state, access } = await core.ended(core.runs(thread)[1].id);
+    assert.deepEqual({ state, access }, { state: "done", access: "read" });
+    assert.deepEqual(mac.helper.events("checks.finished"), []);
+
+    // Once it may write again, they do run.
+    core.change({ op: "thread.update", thread, set: { read_only: null } });
+    mac.send(thread, SIMPLE);
+    assert.equal((await core.ended(core.runs(thread)[2].id)).reason, "The project's tests failed.");
+  });
+
   test("a Stop ends a run's tests, and words end them and go first", async () => {
     const mac = await setUp();
     const { core } = mac;
