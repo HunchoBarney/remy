@@ -181,11 +181,11 @@ export function Words({ label, value, long, disabled, kept, onSave }: { label: s
     if (saving || disabled) return
     const text = edit.text.trim()
     if (text === value || (!long && !text)) return setEdit(undefined)
-    const sent: Draft = { ...edit }
-    sent.sending = onSave(text, changed ? value : edit.was).then((taken) => {
+    const sent: Draft = { ...edit }, over = changed ? value : edit.was
+    sent.sending = onSave(text, over).then((taken) => {
       if (drafts.get(at) === sent) {
         if (taken) drafts.delete(at)
-        else drafts.set(at, edit)
+        else drafts.set(at, { text: edit.text, was: over })
       }
       return taken
     })

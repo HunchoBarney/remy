@@ -146,7 +146,16 @@ it("sends his original wording when he chooses it over a change made elsewhere",
 
   await open("i218")
   await type("Title", was)
+  source.failing = true
   await press("Replace it")
+  await answered()
+  await leave()
+  await open("i218")
+  expect(field("Title")!.value).toBe(was)
+  expect(saved("i218").title).toBe("Renamed on the Mac")
+
+  source.failing = false
+  await press("Save")
   await answered()
   expect(saved("i218").title).toBe(was)
 })
