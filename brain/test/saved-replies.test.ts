@@ -566,3 +566,80 @@ test("he can answer from Home at once when she writes back after his reply from 
   await say({ type: "feed.send", replies: [{ item: newer.id, text: NEW }] });
   assert.deepEqual(out(), [OLD, NEW]);
 });
+
+test("the same words answer a second question from Mail, and an earlier reply stays sent once whatever Home tried since", async (t) => {
+  const second = await both(t);
+  await second.reply("Yes");
+  await new Promise((done) => setTimeout(done, 15));
+  await second.asksAgain(Date.now());
+  await second.say({ type: "mail.send", compose: second.compose("Yes"), hold: 0 });
+  await second.mailed();
+  assert.deepEqual(second.out(), ["Yes", "Yes"]);
+
+  const { save, row, reply, asksAgain, composio, say, compose, mailed, out, restart } = await both(t);
+  const draft = await save(OLD);
+  await reply(OLD, { saved: (await row()).saved_reply.version });
+  await new Promise((done) => setTimeout(done, 15));
+  const newer = await asksAgain(Date.now());
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" ? { status: 400 } : undefined;
+  await say({ type: "feed.send", replies: [{ item: newer.id, text: NEW }] });
+  composio.fault = undefined;
+  restart();
+  await say({ type: "mail.send", compose: compose(OLD, { draft }), hold: 0 });
+  await mailed();
+  assert.deepEqual(out(), [OLD]);
+});
+
+test("a picture he put in the draft in Gmail keeps it when Home sends the words", async (t) => {
+  const { save, row, reply, mine } = await both(t);
+  await save(NEW);
+  const saved = (await row()).saved_reply.version;
+  const draft = mine.messages.find((one) => one.labels.includes("DRAFT"))!;
+  Object.assign(draft, { html: `${NEW}<img src="cid:plan">`, files: [{ id: "x", name: "plan.png", mime: "image/png", cid: "plan" }] });
+  await reply(NEW, { saved });
+  assert.equal(mine.drafts.size, 1);
+});
+
+test("a saved reply whose send stayed unclear for over a week is still looked for in Sent", async (t) => {
+  const { save, row, reply, composio, inside, replies } = await both(t);
+  await save(NEW);
+  const saved = (await row()).saved_reply.version;
+  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" || tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 500 } : undefined;
+  assert.ok((await reply(NEW, { saved })).failed[0].maybe_sent);
+  composio.fault = undefined;
+  inside.feed.sql.exec("UPDATE feed_unsure SET at = ?", Date.now() - 8 * 24 * HOUR);
+  inside.feed.unsure("gmail:another", "Other", Date.now());
+  assert.equal((await reply(NEW, { saved })).sent.length, 1);
+  assert.equal(replies().length, 2);
+});
+
+test("files only a draft in Gmail has are never left out when that draft is going", async (t) => {
+  const { save, say, compose, mine } = await both(t);
+  const draft = await save(OLD, { files: [{ key: "x", name: "x.pdf", mime: "application/pdf", size: 10 }] });
+  await say({ type: "mail.send", compose: compose(OLD, { draft, draft_files: true }), hold: 30_000 });
+  const during = await say({ type: "mail.draft.save", compose: compose(NEW, { draft, draft_files: true, key: "compose-2" }) });
+  assert.match(during.error, /files/);
+  mine.drafts.delete(draft);
+  await say({ type: "mail.unsend", key: "compose-1" });
+  const after = await say({ type: "mail.draft.save", compose: compose(NEW, { draft, draft_files: true, key: "compose-3" }) });
+  assert.match(after.error, /files/);
+  assert.equal(mine.drafts.size, 0);
+});
+
+test("a feed put together before she wrote again offers no reply for the email it can't find any more", async (t) => {
+  const { inside, save, sent, said, asksAgain, item } = await both(t);
+  const read = inside.feedNow.bind(inside);
+  inside.feedNow = async (...args: unknown[]) => {
+    const feed = await read(...args);
+    inside.feedNow = read;
+    await save(NEW);
+    await asksAgain(Date.now() + 1);
+    return feed;
+  };
+  const [socket] = inside.ctx.getWebSockets();
+  socket.serializeAttachment({ ...socket.deserializeAttachment(), mailActions: true, digest: true });
+  sent.length = 0;
+  await inside.pushMailFeed([socket], "owner", "UTC", [], [], true, () => true);
+  const offered = said("feed").flatMap((feed) => feed.mail?.filter((one: any) => one.id === item) ?? []).map((one) => one.draft);
+  assert.ok(offered.includes(NEW) && !offered.includes(OLD), JSON.stringify(offered));
+});

@@ -13,6 +13,7 @@ import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
 import { SavedReplies, unchanged } from "./saved-replies.ts";
 
+const FILES_GONE = "The draft with these files was sent or deleted. Add the files again.";
 /** A mail read he's waiting on: longer than Gmail's slow days, shorter than his patience. */
 const READ_MS = 20_000;
 const RETRY_MS = 600;
@@ -114,7 +115,7 @@ export class MailDesk {
     this.replies = new SavedReplies(host.sql);
     this.outbox = new MailOutbox(host.sql, {
       deliver: (mail) => this.deliver(mail),
-      sent: async (mail, since) => sentCopy(this.reader(await this.route(mail.account)), mail, since),
+      sent: async (mail, since, pressed) => sentCopy(this.reader(await this.route(mail.account)), mail, since, pressed),
       gone: async (mail) => {
         if (mail.thread && !mail.forward) {
           const route = await this.route(mail.account).catch(() => undefined);
@@ -234,8 +235,10 @@ export class MailDesk {
     const earlier = kept?.files && !files && !mail.draft ? undefined : kept?.id;
     const saving = (async () => {
       const draft = this.free(mail, await earlier?.catch(() => undefined) ?? mail.draft);
+      if (mail.draft_files && !draft) throw new Refusal(FILES_GONE);
       return saveDraft(run, { ...mail, draft }).catch((error) => {
         if (!draft || !(error instanceof ComposioError) || error.status !== 404) throw error;
+        if (mail.draft_files) throw new Refusal(FILES_GONE);
         return saveDraft(run, { ...mail, draft: undefined });
       });
     })();

@@ -15,8 +15,8 @@ const NO_ANSWER = "Gmail didn't say whether it sent";
 export interface MailCourier {
   /** Sends it, once. */
   deliver(mail: MailCompose): Promise<string | undefined>;
-  /** Looks for it in Gmail's Sent mail. */
-  sent(mail: MailCompose, since: number): Promise<{ thread?: string } | undefined>;
+  /** Looks for it in Gmail's Sent mail. With `pressed`, a copy from before the last email he had by then was another reply. */
+  sent(mail: MailCompose, since: number, pressed?: number): Promise<{ thread?: string } | undefined>;
   /** Gmail has it: whatever it was drafted as can go. */
   gone(mail: MailCompose): Promise<void>;
   /** Whether a send that failed may have gone through all the same. */
@@ -42,7 +42,7 @@ export class MailOutbox {
   constructor(private readonly sql: Sql, private readonly courier: MailCourier, private readonly now = () => Date.now(), private readonly recheckMs = 3000) {
     sql.exec(`CREATE TABLE IF NOT EXISTS mail_outbox (key TEXT PRIMARY KEY, account TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL,
       due INTEGER, tried INTEGER, mail TEXT, thread TEXT, error TEXT)`);
-    sql.exec("CREATE TABLE IF NOT EXISTS mail_from_home (account TEXT NOT NULL, thread TEXT NOT NULL, person TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (account, thread))");
+    sql.exec("CREATE TABLE IF NOT EXISTS mail_from_home (account TEXT NOT NULL, thread TEXT NOT NULL, person TEXT NOT NULL, text TEXT NOT NULL, draft TEXT, at INTEGER NOT NULL, PRIMARY KEY (account, thread, person, text))");
   }
 
   private rows() {
@@ -81,20 +81,21 @@ export class MailOutbox {
     return states.find((state) => state !== "sent") ?? states[0];
   }
 
-  /** Home is sending a reply in this conversation, so nothing else can until it's settled. Call the answer then. */
-  sendingFromHome(account: string, thread: string, person: string, text: string): () => void {
+  /** Home is sending a reply in this conversation, saved as `draft` if he wrote it in Mail, so nothing else can until it's settled. Call the answer then. */
+  sendingFromHome(account: string, thread: string, person: string, text: string, draft?: string): () => void {
     const key = `${account}:${thread}`;
     this.fromHome.add(key);
-    this.sql.exec("INSERT OR REPLACE INTO mail_from_home (account, thread, person, text, at) VALUES (?, ?, ?, ?, ?)", account, thread, person.toLowerCase(), text, this.now());
+    this.prune();
+    this.sql.exec("INSERT INTO mail_from_home (account, thread, person, text, draft, at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET draft = COALESCE(excluded.draft, draft)", account, thread, person.toLowerCase(), text, draft ?? null, this.now());
     return () => { this.fromHome.delete(key); };
   }
 
-  /** When Home sent exactly this message lately, whether or not Gmail confirmed it. */
-  private homeSent(mail: MailCompose): number | undefined {
+  /** When Home first sent exactly this message lately, whether or not Gmail confirmed it, and whether from the draft this one is saved as. */
+  private homeSent(mail: MailCompose): { at: number; same: boolean } | undefined {
     if (!mail.thread || mail.forward || mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length || mail.files?.length || mail.draft_files) return undefined;
-    const row = this.sql.exec("SELECT at FROM mail_from_home WHERE account = ? AND thread = ? AND person = ? AND text = ? AND at > ?",
+    const row = this.sql.exec("SELECT at, draft FROM mail_from_home WHERE account = ? AND thread = ? AND person = ? AND text = ? AND at > ?",
       mail.account, mail.thread, mail.to[0].toLowerCase(), mail.text.trim(), this.now() - SHOWN_MS).toArray()[0];
-    return row && Number(row.at);
+    return row && { at: Number(row.at), same: Boolean(mail.draft) && row.draft === mail.draft };
   }
 
   /** Whether another message he pressed Send on will take this draft with it. */
@@ -124,7 +125,7 @@ export class MailOutbox {
     if (mail.thread && !mail.forward && this.fromHome.has(`${mail.account}:${mail.thread}`)) throw new Refusal("Your reply from Home is already on its way");
     const due = now + Math.min(SEND_HOLD_MAX_MS, Math.max(0, typeof hold === "number" && Number.isFinite(hold) ? hold : SEND_HOLD_MS));
     this.sql.exec("INSERT OR REPLACE INTO mail_outbox (key, account, state, at, due, tried, mail) VALUES (?, ?, 'held', ?, ?, ?, ?)",
-      mail.key, mail.account, now, due, before?.state === "unsure" ? before.tried ?? before.at : this.homeSent(mail) ?? null, JSON.stringify(mail));
+      mail.key, mail.account, now, due, before?.state === "unsure" ? before.tried ?? before.at : null, JSON.stringify(mail));
     this.courier.changed();
     this.start(mail.key, due);
     this.courier.wake(due);
@@ -192,7 +193,7 @@ export class MailOutbox {
       // A timer can fire a millisecond early, and a restarted brain has none.
       if ((row.due ?? 0) > now) return this.start(row.key, row.due!);
       if (now - (row.due ?? 0) > LATE_MS) return this.set(row.key, "failed", "It wasn't sent in time");
-      return this.hands(row.key, () => this.send(row.mail!, row.tried));
+      return this.hands(row.key, () => this.send(row.mail!, row.at, row.tried));
     }));
   }
 
@@ -201,14 +202,16 @@ export class MailOutbox {
     try { await work(); } finally { this.working.delete(key); }
   }
 
-  private async send(mail: MailCompose, earlier?: number): Promise<void> {
+  private async send(mail: MailCompose, pressed: number, tried?: number): Promise<void> {
+    const home = tried === undefined ? this.homeSent(mail) : undefined;
+    const earlier = tried ?? home?.at;
     if (earlier !== undefined) {
-      const found = await this.courier.sent(mail, earlier).then((copy) => ({ copy }), () => undefined);
+      const found = await this.courier.sent(mail, earlier, home && !home.same ? pressed : undefined).then((copy) => ({ copy }), () => undefined);
       if (this.row(mail.key)?.state !== "held") return;
       if (!found) return this.set(mail.key, "unsure", NO_ANSWER);
       if (found.copy) {
         // Stopped before the rest is done, a restart only looks in Sent again.
-        this.sql.exec("UPDATE mail_outbox SET state = 'sending' WHERE key = ?", mail.key);
+        this.sql.exec("UPDATE mail_outbox SET state = 'sending', tried = ? WHERE key = ?", earlier, mail.key);
         return this.sent(mail, found.copy.thread);
       }
     }

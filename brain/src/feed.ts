@@ -1190,7 +1190,7 @@ export class Feed {
 
   /** A reply to `id` whose send timed out, so it may have posted: kept until readback settles it, with a seven-day warning for a migrated id. */
   unsure(id: string, text: string, at: number): void {
-    this.sql.exec("DELETE FROM feed_unsure WHERE at < ?", this.now() - UNSURE_AGE);
+    this.sql.exec("DELETE FROM feed_unsure WHERE at < ? AND item NOT IN (SELECT tried FROM feed_saved WHERE tried IS NOT NULL)", this.now() - UNSURE_AGE);
     this.sql.exec("INSERT OR REPLACE INTO feed_unsure (item, at, text) VALUES (?, ?, ?)", id, at, text);
   }
 

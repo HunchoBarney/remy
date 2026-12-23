@@ -5539,7 +5539,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               continue;
             }
             const started = Date.now();
-            settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text) : undefined;
+            settled = mailbox && thread ? desk?.outbox.sendingFromHome(mailbox, thread, item.from?.handle ?? "", reply.text, used?.draft) : undefined;
             work = source.reply(run, item, reply.text);
             let proof: Proof | undefined;
             try {
@@ -7265,7 +7265,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private withSaved<T extends { items?: unknown[]; mail?: RecentMail[] }>(feed: T): T {
     const fresh = <R extends FeedItem>(row: R): R => {
       if (row.app !== "gmail") return row;
-      const { draft, saved_reply } = this.feed.reply(this.feed.item(row.id, true) ?? row);
+      const item = this.feed.item(row.id, true) ?? this.feed.listed(row.id);
+      // Newer mail in its conversation has taken its place, so nothing says what he would be answering.
+      if (!item) return { ...row, draft: undefined };
+      const { draft, saved_reply } = this.feed.reply(item);
       return saved_reply || row.saved_reply ? { ...row, draft: saved_reply || row.reply_expected !== false ? draft : undefined, saved_reply } : row;
     };
     return { ...feed, ...(feed.items ? { items: (feed.items as FeedItem[]).map(fresh) } : {}), ...(feed.mail ? { mail: feed.mail.map((row) => row.can_reply && !row.answered ? fresh(row) : row) } : {}) };
