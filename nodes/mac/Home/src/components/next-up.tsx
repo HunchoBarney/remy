@@ -94,7 +94,8 @@ export function NextUp() {
   return <NextEvent next={next} />
 }
 
-export function NextEvent({ next }: { next: ReturnType<typeof useNextEvent> }) {
+/** With `hours`, the hours right below already say what and when, so it is named here only when there is a time to leave. */
+export function NextEvent({ next, hours }: { next: ReturnType<typeof useNextEvent>; hours?: boolean }) {
   const client = useClient()
   const { features } = useRemyState()
   const { event: e, now, color, ready } = next
@@ -104,10 +105,11 @@ export function NextEvent({ next }: { next: ReturnType<typeof useNextEvent> }) {
   const others = useNamedGuests(e?.attendees?.filter((p) => !p.you) ?? [])
   const soon = ready && e && (e.start - now <= SOON || (leave !== undefined && leave.at - now <= SOON))
   const place = e && drivable(e.place) ? e.place!.trim() : undefined
+  const below = hours && !leave
   const leaveLine = e && leave ? `Leave by ${leaveTime(leave.at, now)} for ${e.title}${leave.minutes ? ` (${leave.minutes} min)` : ""}` : undefined
   return (
     <AnimatePresence initial={false} mode="popLayout">
-      {e && !soon && (
+      {e && !soon && !below && (
         <motion.div key={`next-${e.id}`} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ type: "spring", duration: 0.4, bounce: 0 }} className="mb-1">
           <PressRow label={leaveLine ? `${leaveLine}, ${atTime(e.start, now)}` : `Next: ${e.title} ${atTime(e.start, now)}${place ? `, ${place}` : ""}`} detail={{ kind: "event", id: e.id }} className="flex-col items-stretch gap-0 px-2 py-1 text-small">
             <span className="flex w-full items-center gap-2">

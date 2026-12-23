@@ -7,7 +7,7 @@ import { ago } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import type { Question, Request } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
-import { agentOf, Face, useMinute } from "./bits"
+import { agentOf, BotFace, useMinute } from "./bits"
 import { RequestMail } from "./request-mail"
 import { type Route } from "./route"
 
@@ -73,7 +73,7 @@ export function RequestCard({ request, route, inThread }: { request: Request } &
   return (
     <article aria-label={request.title} className="rounded-[14px] border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
       <div className="flex items-center gap-2 text-small text-muted-foreground">
-        <Face agent={agent} size={18} />
+        <BotFace agent={agent} size={18} />
         <span className="font-medium text-foreground">{agent?.name}</span>
         {!inThread && thread && <button className="min-w-0 truncate rounded outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50" onClick={() => route.open(thread)}>{thread.title}</button>}
         <span className="ml-auto shrink-0 tabular">{ago(request.at, now)}</span>

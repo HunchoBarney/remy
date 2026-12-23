@@ -22,15 +22,16 @@ vi.mock("@/views/inbox", () => ({ Inbox: () => null }))
 let root: Root | undefined
 afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; vi.useRealTimers() })
 
-async function open() {
+async function open({ native = false } = {}) {
   vi.useFakeTimers()
   const source = new MockWork("live"), route = new Route(), errors: string[] = []
-  const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  const send = vi.fn()
+  const client = new RemyClient({ send, subscribe: () => () => {} })
   vi.spyOn(client, "stopRun").mockResolvedValue(true as never)
   const store = new WorkStore(source, (message) => errors.push(message))
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
-  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={store}><NextShell native={false} route={route} /></WorkProvider></RemyProvider></TooltipProvider>))
+  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={store}><NextShell native={native} route={route} /></WorkProvider></RemyProvider></TooltipProvider>))
   const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
   const button = (name: string | RegExp, within: ParentNode = el) => {
     const found = [...within.querySelectorAll("button")].find((b) => { const n = b.getAttribute("aria-label") ?? b.textContent ?? ""; return typeof name === "string" ? n === name : name.test(n) })
@@ -38,7 +39,7 @@ async function open() {
     return found
   }
   const press = async (key: string) => { await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: true, bubbles: true })) }) }
-  return { el, source, route, errors, pass, button, press }
+  return { el, source, route, errors, send, pass, button, press }
 }
 /** An answered card can't be reached any more from that moment, and is gone once its row has closed. */
 async function leaves(card: () => Element | null, pass: (ms: number) => Promise<void>) {
@@ -336,4 +337,32 @@ it("says which conversation didn't stop when he stops just one", async () => {
   await act(async () => button("Stop").click())
   const title = source.read().threads.find((t) => t.id === "reconnect")!.title
   expect(error).toHaveBeenCalledWith(`Couldn’t confirm ${title} stopped.`)
+})
+
+it("shows Remy's face on Ask Remy and nowhere else, beside a chat or not", async () => {
+  const { el, source, route, pass, press } = await open()
+  const faces = () => [...document.querySelectorAll('svg path[fill="#E85262"]')].map((p) => p.closest("button")?.textContent?.trim())
+  const chat = latestChat(source.read())!
+  for (const place of [{ area: "home" }, { area: "home", page: "did" }, { area: "home", page: "new" }, threadPlace(chat), { area: "bots" }, { area: "bots", id: "remy" }, { area: "settings" }] as const) {
+    await act(async () => route.go(place))
+    await pass(300)
+    expect(faces(), JSON.stringify(place)).toEqual(["Ask Remy"])
+  }
+  await act(async () => route.go({ area: "bots" }))
+  await press("j")
+  await pass(500)
+  expect(el.querySelector('aside[aria-label="Remy"]')).not.toBeNull()
+  expect(faces()).toEqual(["Ask Remy"])
+}, 30_000)
+
+it("lets a press on the open area's name through to the bar that moves the window", async () => {
+  const { el, send } = await open({ native: true })
+  const bar = el.querySelector("header")!
+  expect(bar.querySelector("h1")!.closest(".pointer-events-none")).not.toBeNull()
+  expect(bar.querySelectorAll(".pointer-events-none button")).toHaveLength(0)
+  const moves = () => send.mock.calls.filter(([m]) => m.type === "window.drag").length
+  await act(async () => { bar.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 2 })) })
+  expect(moves()).toBe(0)
+  await act(async () => { bar.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })) })
+  expect(moves()).toBe(1)
 })

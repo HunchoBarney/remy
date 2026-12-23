@@ -26,7 +26,7 @@ import { sum } from "./core/agents.ts";
 import { body as agentBody, type Home as AgentHome, usageOf } from "./core/body.ts";
 import { Core, CORE, CORE_ALERTS, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
-import { type Aim, drops, type Heard, missedStop, said, stopsLate, stopsOnce, takes, watches } from "./core/said.ts";
+import { type Aim, drops, type Heard, said, stands, stopsLate, stopsOnce, takes, watches } from "./core/said.ts";
 import { RUNNER } from "./core/runners.ts";
 import { isActive } from "./core/work.ts";
 import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, Runner as CoreRunner, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
@@ -3753,9 +3753,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return kept.frames;
   }
 
-  /** Whether the answer to a spoken request is still to come, so it says what became of a Stop itself. */
+  /** Whether the answer to a spoken request is still to come. One canceled before it was handled has its answer. */
   private answersSoon(node: string, request: string): boolean {
-    return this.hearing.get(`${node}:${request}`)?.run !== undefined;
+    const heard = this.hearing.get(`${node}:${request}`);
+    return heard?.run !== undefined && !(heard.waits && heard.abort.signal.aborted);
   }
 
   /** Stops what a spoken request began, also when its answer has gone or the Brain restarted since. */
@@ -3763,10 +3764,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (!this.wiped && this.speaks(ws) && !this.answersSoon(node, request)) stopsLate(this.core(), node, request);
   }
 
-  /** What became of what a spoken request stopped, for an install that may have missed it. */
-  private async stopReply(ws: WebSocket, node: string, request: string, id: string): Promise<string[] | undefined> {
+  /** What became of a spoken request, for an install that may have missed it. */
+  private async saidReply(ws: WebSocket, node: string, request: string, id: string): Promise<string[] | undefined> {
     if (this.wiped || !this.speaks(ws) || this.answersSoon(node, request)) return;
-    const answer = await missedStop(this.core(), node, request, () => this.wiped);
+    const answer = await stands(this.core(), node, request, () => this.wiped);
     if (answer) return [JSON.stringify({ type: "reply", id, ...answer, ms: 0, actions: [] })];
   }
 
@@ -3774,7 +3775,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   private async retell(ws: WebSocket, install: string, request: string, { run, state, outcome, stop_requested, result_acknowledged }: ReceiptView): Promise<boolean> {
     if (!run) return false;
     const frames = (!stop_requested && outcome !== "stopped" && (state !== "accepted" || this.pendingRun?.id === run) ? this.missed(ws, install, run) : undefined)
-      ?? (!result_acknowledged ? await this.stopReply(ws, install, request, run) : undefined);
+      ?? (!result_acknowledged ? await this.saidReply(ws, install, request, run) : undefined);
     if (!frames) return false;
     if (ws.readyState >= 2) return true;
     for (const frame of [JSON.stringify({ type: "request.receipt", request, run, state: "accepted" }), ...frames]) ws.send(frame);
@@ -3796,12 +3797,15 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const run = this.requestReceipts.stopRequest(install, generation, request);
       if (run) this.cancelReceipt(run);
       // His Mac takes the receipt as the last word on it, so what became of a spoken request goes first.
-      const heard = run ? [...this.hearing.values()].find((heard) => heard.run === run && !heard.waits) : undefined;
-      if (heard) {
+      const heard = run ? [...this.hearing.values()].find((heard) => heard.run === run) : undefined;
+      if (heard && !heard.waits) {
         telling = true;
         ws.send(JSON.stringify({ type: "request.receipt", request, run, state: "accepted" }));
         await heard.told;
-      } else this.stopSaid(ws, install, request);
+      } else {
+        if (heard) this.unhear(heard);
+        this.stopSaid(ws, install, request);
+      }
     }
     const reserved = message.type === "request.reserve" ? this.requestReceipts.reserve(install, generation, request) : undefined;
     const status = reserved?.state === "reserved" ? reserved
@@ -4045,7 +4049,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       case "request.resume": {
         const { node } = attached(ws);
         if (!node || !this.outlives(ws) || typeof message.id !== "string" || !isRequestId(message.id) || isReceiptRun(message.id) || !(await this.allow("window")) || !(await this.admitted(ws, true)) || ws.readyState >= 2) break;
-        const frames = this.missed(ws, node, message.id) ?? await this.stopReply(ws, node, message.id.toLowerCase(), message.id);
+        const frames = this.missed(ws, node, message.id) ?? await this.saidReply(ws, node, message.id.toLowerCase(), message.id);
         if (ws.readyState >= 2) break;
         const heard = this.hearing.get(`${node}:${message.id.toLowerCase()}`);
         if (frames) for (const frame of frames) ws.send(frame);
@@ -4828,7 +4832,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       if (this.wiped) return;
       if (!live() || !this.receiptOpen(id) || !this.receiptDispatch(id)) this.unhear(hearing);
       hearing.waits = false;
-      const answer = passportNumberInput(text) ? { state: "done", text: PASSPORT_WITHHELD } as const : said(this.core(), {
+      if (passportNumberInput(text)) drops(this.core(), node, key, PASSPORT_WITHHELD);
+      const answer = said(this.core(), {
         id: key, text, node, aloud: this.aloud, stop: abort.signal, gone: () => this.wiped,
         shows: (thread) => {
           const to = this.reach(ws) ?? ws;
