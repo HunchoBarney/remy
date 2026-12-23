@@ -93,3 +93,13 @@ it("shows his answer, and a finished task's pull request with its number, state 
   expect(text).toContain("−2")
   expect(el.querySelector('a[href="https://github.com/acme/notes-api/pull/12"]')).not.toBeNull()
 })
+
+it("says when a conversation started and when it picked up again", async () => {
+  vi.useFakeTimers({ now: AT })
+  const you = (id: string, at: number): Entry => ({ id, at, kind: "you", text: id })
+  const el = await show([you("a", AT - 26 * 3_600_000), you("b", AT - 26 * 3_600_000 + 60_000), you("c", AT - 60_000)])
+  const times = [...el.querySelectorAll("[role=log] time")].map((one) => one.textContent!)
+  expect(times).toHaveLength(2)
+  expect(times[0]).toMatch(/^Yesterday/)
+  expect(times[1]).toMatch(/^1:59/)
+})

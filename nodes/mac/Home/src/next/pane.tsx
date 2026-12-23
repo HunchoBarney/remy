@@ -52,7 +52,7 @@ function PullView({ thread, pull }: { thread: Thread; pull: Pull }) {
       <div>
         <p className="flex items-center gap-1.5 text-small text-muted-foreground"><PullIcon pull={pull} /> {repo}#{pull.number} · {pullState[pull.state]}{pull.at !== undefined && <> · {ago(pull.at, now)}</>}
           {pull.url && <Button size="icon-xs" variant="ghost" className="ml-auto" aria-label="Open on GitHub" title="Open on GitHub" onClick={() => client.send({ type: "open", target: pull.url! })}><ExternalLink /></Button>}</p>
-        <h3 className="mt-1 text-lead font-semibold text-pretty">{pull.title}</h3>
+        {pull.title !== thread.title && <h3 className="mt-1 text-lead font-semibold text-pretty">{pull.title}</h3>}
         {(thread.branch || thread.added !== undefined) && <p className="mt-1 flex flex-wrap items-center gap-x-3 text-small text-muted-foreground">
           {thread.branch && <span className="flex min-w-0 items-center gap-1"><GitBranch className="size-3.5 shrink-0" /><span className="font-mono text-meta wrap-anywhere">{thread.branch}</span></span>}
           {thread.added !== undefined && <span className="tabular"><span className="text-event-green">+{thread.added}</span> <span className="text-event-red">−{thread.removed}</span></span>}

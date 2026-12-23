@@ -266,3 +266,13 @@ it("shows meetings named after someone, what Remy remembers and what it did for 
   expect(part("Notes")).toContain("Mike prefers texts")
   expect(el.textContent!.split("Mike prefers texts")).toHaveLength(2)
 })
+
+it("counts his devices the same in Settings as in Devices, with the PCs that only code", async () => {
+  const devices = { type: "devices", devices: [{ id: "mac", kind: "mac", name: "Mac", online: true, this: true }, { id: "phone", kind: "iphone", name: "iPhone", online: false }] }
+  const list = await open(Devices, { type: "features", types: ["devices.link"] }, devices)
+  const count = list.el.querySelector("aside p")!.textContent!
+  act(() => root!.unmount())
+  const { part } = await open(Settings, { type: "settings", settings: { account: { name: "Karanvir Kang", home: "Home", mac: "Mac" }, apps: [] } }, devices)
+  await vi.waitFor(() => expect(part("This home")).toContain("Devices" + count))
+  expect(count).not.toContain("of 2")
+})

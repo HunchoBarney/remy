@@ -150,3 +150,11 @@ it("keeps a conversation started on a bot's page in Bots, with the page behind i
   expect(route.read()).toEqual({ area: "bots", id: "scout" })
   expect(el.textContent).toContain("What is cheap today?")
 })
+
+it("says how its past work ended", async () => {
+  const { part, source } = await open("pixel")
+  const text = part("Work")!.textContent!
+  const failed = source.read().threads.find((t) => t.agent === "pixel" && t.state === "failed")!
+  expect(text).toContain(failed.title + failed.step)
+  expect(text).not.toContain("Nothing yet")
+})

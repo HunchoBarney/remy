@@ -95,7 +95,7 @@ export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead:
 
 /** When what follows was said, where the conversation starts or picks up again. */
 export function Moment({ before, at, today }: { before?: number; at: number; today: number }) {
-  return before === undefined || apart(before, at) ? <p className="text-center text-meta text-faint tabular"><time dateTime={new Date(at).toISOString()}>{whenOf(at, today)}</time></p> : null
+  return before === undefined || apart(before, at) ? <p className="text-center text-meta text-muted-foreground tabular"><time dateTime={new Date(at).toISOString()}>{whenOf(at, today)}</time></p> : null
 }
 
 /** What it is doing now, in its place in the conversation. */
