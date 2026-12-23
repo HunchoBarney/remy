@@ -58,7 +58,7 @@ await startRig({ owner: true })                    // in the owner's home instea
 rig.fault("GMAIL_FETCH_EMAILS", { delay: 8000 })   // slow, by any part of the address or tool name
 rig.fault("backend.composio.dev", { status: 503, times: 1 })
 await startRig({ mailbox: "huge" })                // more old mail than Remy reads in one go; the usual is about 13 a day
-rig.services.deliver({ from: "Priya Shah <priya.shah@acme.co>", subject: "Call at 4?", body: "Can you join?" })
+rig.services.deliver({ from: "Priya Shah <priya.shah@acme.co>", subject: "Call at 4?", body: "Can you join?" }) // `thread` adds it to that conversation
 await startRig({ talk: true })                     // the talk button; press it, then:
 await rig.mac.speak("What's on tomorrow?")         // what he says out loud, and what would be read back
 rig.mac.setOnline(false)                           // Wi-Fi off, then true

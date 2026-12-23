@@ -4664,7 +4664,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           const mail = action.arguments as Partial<MailOut>;
           const { key = crypto.randomUUID(), account = "", to = [], subject = "" } = mail;
           const by = rows.coreBy(job.agent, job.run, this.core().store);
-          this.recorded((record) => record.claim(`mail:${key}`, { ...by, key: rows.keyOf({ ...mail, key: action.tool }) }));
+          this.recorded((record) => record.claim(`mail:${key}`, { ...by, key: rows.keyOf({ ...mail, key: action.tool, seen: undefined }) }));
           const result = await sendApproved(desk, may(job.agent, "mail") && !job.readOnly ? job.agent.connections : [], action.arguments, signal);
           if (!result.ok && !result.unsure && !signal?.aborted) this.did(rows.mailed({ ...mail, key, account, to, subject, at: Date.now(), state: "failed" }), { ...by, gone: this.gone() });
           this.agentActivity({ id: `mail:${key}`, at: Date.now(), app: "gmail", undoable: false, afterYes: true,
@@ -4687,8 +4687,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const near = AbortSignal.any([signal, AbortSignal.timeout(CONVERSATION_MS)]);
         const id = await (async () => (action.account ?? await new GrantedApps(apps, agent, readOnly).route(action.tool, action.arguments))?.id ?? await apps.connectedAccount("gmail", near))().catch(() => undefined);
         if (!id) return undefined;
-        const its = await mailWords((tool, args, signal) => apps.execute(tool, args, signal, { app: "gmail", id }), thread, near).catch(() => ({ subject: "", messages: [] }));
-        return { account: { app: "gmail", id }, ...answersMail(await connectionKey("gmail", id), thread, its, addresses([recipient_email, extra_recipients, cc, bcc].flat()).map((one) => one.email)) };
+        const its = await mailWords((tool, args, signal) => apps.execute(tool, args, signal, { app: "gmail", id }), thread, near).catch(() => ({ subject: "", messages: [], seen: [] }));
+        return { account: { app: "gmail", id }, seen: its.seen, ...answersMail(await connectionKey("gmail", id), thread, its, addresses([recipient_email, extra_recipients, cc, bcc].flat()).map((one) => one.email)) };
       },
       wait: (work) => this.ctx.waitUntil(work),
       wake: (at) => {
