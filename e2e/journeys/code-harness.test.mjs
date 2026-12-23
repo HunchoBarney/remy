@@ -328,7 +328,7 @@ describe("Code with the harness: day to day", () => {
   })
 
   test("his first message goes out even while Codex is still starting, once", async () => {
-    const words = "What does this project do?"
+    const words = "Describe the project"
     await c.rig.restart()
     await c.me.reopen()
     c.me.errors.length = 0
@@ -340,12 +340,12 @@ describe("Code with the harness: day to day", () => {
     await box.press("Enter")
     await c.me.shot("harness-sent-while-starting")
     assert.equal(await box.inputValue(), "")
-    assert.match(await c.task().getByRole("list", { name: "Starting" }).innerText(), new RegExp("Waiting\\s+" + words.replace("?", "\\?")))
+    assert.match(await c.task().getByRole("list", { name: "Starting" }).innerText(), new RegExp("Waiting\\s+" + words))
     await c.until("The task opening", () => c.message().count(), 30_000)
     await c.finish()
     assert.match(await c.log(), ANSWER)
     await c.me.shot("harness-sent-while-starting-done")
-    assert.equal(await c.list().getByRole("button", { name: new RegExp("^What does this project do\\?") }).count(), 1)
+    assert.equal(await c.list().getByRole("button", { name: /^Describe the project/ }).count(), 1)
   })
 
   test("after npm install, Changes works and leaves node_modules out", async () => {
