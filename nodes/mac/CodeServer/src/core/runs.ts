@@ -673,7 +673,7 @@ export class CoreRuns {
       const found = await this.count(run, threadId, last);
       if (gone()) return;
       this.tell(run, found, last);
-      journal.save({ stale: run.counting !== undefined, ...(last && { counted: true }) });
+      journal.save({ stale: found.unread || run.counting !== undefined, ...(last && { counted: true }) });
     } catch (error) {
       this.host.log(`core: ${messageOf(error)}`);
     }
