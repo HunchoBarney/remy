@@ -355,7 +355,7 @@ export class RemyClient {
   }
 
   private typed() {
-    const kept = this.words.all<{ text: string; base?: ReplyBase }>("reply:")
+    const kept = this.words.all<{ text: string; base?: ReplyBase }>("reply:").filter(([, { text }]) => typeof text === "string")
     return {
       replyEdits: Object.fromEntries(kept.map(([id, { text }]) => [id, text])),
       replyBases: Object.fromEntries(kept.flatMap(([id, { base }]) => base ? [[id, base]] : [])),
@@ -464,7 +464,7 @@ export class RemyClient {
 
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
   private forgetSaved() {
-    this.words = forgetWords()
+    this.words = forgetWords(this.words)
     this.cancelSignIns()
     this.holdMailUpdates()
     this.gmailUnlink = undefined

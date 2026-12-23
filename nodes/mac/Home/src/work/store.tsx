@@ -66,8 +66,11 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
   }
 }
 
+/** A request with his words, as kept. `sent`: he said yes with them and the window closed before anyone answered. */
+type Edited = Request & { sent?: true }
+
 /** Puts the words he changed on their requests. One that closed before he sent them stays with them, unless they are what went. */
-function withEdits(work: Work, edits: Map<string, Request>, dropped: Set<string>): Work {
+function withEdits(work: Work, edits: Map<string, Edited>, dropped: Set<string>): Work {
   if (work.loading) return work
   const closed = work.closed ?? []
   const follows = (next: Request, r: Request) => next.at > r.at && next.thread === r.thread && !next.lapsed && next.mail?.about !== undefined && next.mail.about.id === r.mail?.about?.id
@@ -79,6 +82,7 @@ function withEdits(work: Work, edits: Map<string, Request>, dropped: Set<string>
   const left = [...edits.values()].flatMap((kept): Request[] => {
     if (open.some((r) => r.id === kept.id) || !kept.edited?.trim()) return []
     const now = closed.find((r) => r.id === kept.id)
+    if (kept.sent && !now?.unsent) return []
     return now && !now.unsent && wordsOf(now) === kept.edited ? [] : [{ ...kept, closed: now?.closed ?? "No longer waiting" }]
   })
   return { ...work, requests: [...open, ...left, ...unsent.filter((r) => !work.requests.some((next) => same(next) === r)).map((r) => ({ ...r, edited: wordsOf(r) }))] }
@@ -122,7 +126,7 @@ export class WorkStore {
   }
 
   /** Requests whose words he changed, as he last saw them. Every place a request shows has the same words. */
-  private edits = () => this.words().all<Request>("request:")
+  private edits = () => this.words().all<Edited>("request:")
 
   /** Keeps the words he wants sent instead, or drops them. */
   edit = (request: Request, text?: string) => {
@@ -145,17 +149,23 @@ export class WorkStore {
   run = async (pressed: Command): Promise<Answer | undefined> => {
     const command = this.seen(pressed)
     const entry: Pending = { command, at: this.now(), ...(command.type === "issue.comment" && { last: this.source.read().issues.find((i) => i.id === command.issue)?.comments?.at(-1)?.id }) }
+    const kept = command.type === "request.answer" && "yes" in command && command.yes ? "request:" + command.request : undefined
+    // His sign-in may change before the answer; these words stay with the home they were for.
+    const home = this.words(), words = kept && home.get<Edited>(kept)
+    if (words) home.set(kept, words, { ...words, sent: true })
     this.pending.push(entry)
     this.base = undefined
     this.tell()
     try {
       const answer = await this.source.run(command)
-      if (command.type === "request.answer" && "yes" in command && command.yes) this.words().set("request:" + command.request, undefined)
+      if (kept) home.set(kept, undefined)
       const at = this.pending.indexOf(entry)
       this.pending = this.pending.flatMap((p, i) => { const left = i < at ? under(p.command, command) : p.command; return left ? [Object.assign(p, { command: left })] : [] })
       return answer
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code) this.failed.set(command, error.code === "unsent" ? "unsent" : "refused")
+      // Not answered, it may have gone; turned down, the words are his again.
+      if (words && this.failed.has(command)) home.set(kept, words)
       this.onError(error instanceof Error && error.message ? error.message : "That didn’t go through. Try again.")
       return undefined
     } finally {

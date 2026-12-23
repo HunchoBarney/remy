@@ -365,7 +365,7 @@ function NewBot({ route, container, open }: { route: Route; container: HTMLEleme
   const run = useRun()
   /** `key` is that of a press that didn't go, kept until he changes something, so trying again never makes two. */
   const [{ text, edits, key } = { text: "", edits: {} }, setTyped] = useWords<{ text: string; edits: Partial<NewAgent>; key?: string }>("new bot")
-  const write = (text: string) => setTyped(text || Object.keys(edits).length ? { text, edits } : undefined)
+  const write = (text: string) => setTyped(text ? { text, edits } : undefined)
   const [busy, setBusy] = useState(false)
   const bot = text.trim().length > 3 ? { ...draftBot(text, work), ...edits } : undefined
   const place = useAreaPlace(route, "bots")

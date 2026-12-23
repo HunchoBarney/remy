@@ -25,8 +25,9 @@ function open(key = "home-a", mailboxes = ["work", "home"]) {
   sync(mailboxes)
   return {
     desk, sent, sync, composers: () => desk.snapshot().composers,
-    outbox: async (...items: Partial<MailOut>[]) => { await vi.advanceTimersByTimeAsync(5_000); desk.receive({ type: "mail.outbox", id: sent.filter((message) => message.type === "mail.outbox").at(-1)!.id, items: items.map((item) => ({ account: "work", state: "sent", at: NOW, ...item })) } as MailAnswer as Inbound); await flush() },
-    signOut: () => { kept = forgetWords(); desk.clear() },
+    outbox: async (spent: string[] | undefined, ...items: Partial<MailOut>[]) => { await vi.advanceTimersByTimeAsync(5_000); desk.receive({ type: "mail.outbox", id: sent.filter((message) => message.type === "mail.outbox").at(-1)!.id, items: items.map((item) => ({ account: "work", state: "sent", at: NOW, ...item })), spent } as MailAnswer as Inbound); await flush() },
+    say: async (type: string, answer: object) => { desk.receive({ id: sent.filter((message) => message.type === type).at(-1)!.id, ...answer } as Inbound); await flush() },
+    signOut: () => { kept = forgetWords(kept); desk.clear() },
     of: (type: string) => sent.filter((message) => message.type === type),
   }
 }
@@ -86,7 +87,7 @@ it("takes it out of its box once the brain says it arrived, but not words he has
   first.desk.composer("k1", words)
   first.desk.submit("k1")
   const next = open()
-  await next.outbox({ key: "k1" })
+  await next.outbox(undefined, { key: "k1" })
   expect(next.composers()).toEqual({})
   expect(open().composers()).toEqual({})
 
@@ -94,7 +95,7 @@ it("takes it out of its box once the brain says it arrived, but not words he has
   first.desk.submit("k2")
   const changed = open()
   changed.desk.composer("k2", { text: "Saturday?", touched: true })
-  await changed.outbox({ key: "k2" })
+  await changed.outbox(undefined, { key: "k2" })
   expect(changed.composers().k2.text).toBe("Saturday?")
 })
 
@@ -122,4 +123,97 @@ it("never shows them to another home, after sign-out, or once the mailbox is gon
   next.sync(["home"])
   expect(next.composers()).toEqual({})
   expect(open().composers()).toEqual({})
+})
+
+it("takes out one that went long ago, and never sends it again", async () => {
+  const press = () => { const page = open(); page.desk.composer("k1", words); page.desk.submit("k1") }
+  press()
+  const next = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(next.of("mail.outbox").at(-1)!.keys).toEqual(["k1"])
+  await next.outbox(["k1"])
+  expect(next.composers()).toEqual({})
+  expect(open().composers()).toEqual({})
+
+  // He presses Send again before the brain has said so, also to a brain that can't say.
+  for (const spent of [["k1"], undefined]) {
+    press()
+    const again = open()
+    again.desk.submit("k1")
+    await flush()
+    await again.say("mail.send", { type: "mail.outbox", items: [], spent })
+    expect(again.desk.snapshot().outbox).toEqual([])
+    expect(open().composers()).toEqual({})
+  }
+})
+
+it("keeps the words of one he took back when the window closes before anyone answers", async () => {
+  const first = open()
+  first.desk.composer("k1", words)
+  first.desk.submit("k1")
+  await flush()
+  await first.say("mail.send", { type: "mail.outbox", items: [{ key: "k1", account: "work", state: "held", to: words.to, subject: "Dinner", at: NOW, compose: { key: "k1", account: "work", to: words.to, subject: "Dinner", text: words.text } }], spent: [] })
+  expect(open().composers()).toEqual({})
+  void first.desk.takeBack("k1")
+  await flush()
+  const next = open()
+  await next.outbox([])
+  expect(next.composers().k1.text).toBe(words.text)
+  next.desk.submit("k1")
+  await flush()
+  await next.say("mail.send", { type: "mail.outbox", items: [], spent: [] })
+  expect(next.desk.snapshot().outbox).toMatchObject([{ key: "k1", state: "failed" }])
+})
+
+const saved = { key: "k1", kind: "reply", account: "work", to: ["ana@example.com"], cc: [], bcc: [], subject: "Re: Dinner", text: "Friday", thread: "t1", draft: "d1", saved: "saved", touched: false } as unknown as Composer
+const inGmail = (draft?: object) => ({ type: "mail.thread", thread: { id: "t1", account: "work", subject: "Dinner", labels: [], messages: [
+  { id: "m1", from: { name: "Ana", email: "ana@example.com" }, to: [], cc: [], at: NOW, labels: [], snippet: "", text: "When?", files: [] },
+  ...(draft ? [{ id: "m2", from: { email: "me@example.com" }, to: [{ email: "ana@example.com" }], cc: [], at: NOW, labels: ["DRAFT"], snippet: "", files: [], draft: "d1", ...draft }] : []),
+] } })
+
+it("shows a reply Gmail had saved as Gmail has it now", async () => {
+  open().desk.composer("k1", saved)
+  const next = open()
+  expect(next.composers()).toEqual({})
+  await vi.advanceTimersByTimeAsync(5_000)
+  await next.say("mail.thread", inGmail({ text: "Saturday, from my phone" }))
+  expect(next.composers().k1).toMatchObject({ text: "Saturday, from my phone", draft: "d1", saved: "saved" })
+  expect(next.of("mail.draft.save")).toEqual([])
+})
+
+it("drops a reply whose draft he sent from his phone", async () => {
+  open().desk.composer("k1", saved)
+  const next = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  await next.say("mail.thread", inGmail())
+  expect(open().composers()).toEqual({})
+  await vi.advanceTimersByTimeAsync(5_000)
+  await next.say("mail.thread", inGmail())
+  expect(next.composers()).toEqual({})
+  expect(localStorage.getItem("remy.words")).toBeNull()
+})
+
+it("keeps a saved reply for next time when Gmail can't be read, and never hides words Gmail doesn't have", async () => {
+  open().desk.composer("k1", saved)
+  const next = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  await next.say("mail.thread", { type: "error", error: "Gmail didn't answer" })
+  const later = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  await later.say("mail.thread", inGmail({ text: "Friday" }))
+  expect(later.composers().k1.text).toBe("Friday")
+  later.desk.composer("k1", { text: "Friday at seven", touched: true })
+  expect(open().composers().k1.text).toBe("Friday at seven")
+})
+
+it("finds a new message Gmail had saved among the drafts", async () => {
+  const page = { type: "mail.page", left: 0, page: { account: "work", rows: [{ id: "t1", account: "work", subject: "Dinner", people: [], snippet: "", at: NOW, unread: false, starred: false, labels: ["DRAFT"], messages: ["m2"], draft: true }] } }
+  open().desk.composer("k1", { ...saved, kind: "new", thread: undefined, subject: "Dinner" })
+  const next = open()
+  await vi.advanceTimersByTimeAsync(5_000)
+  const asked = next.of("mail.list").find((message) => message.view.label === "DRAFT")!
+  next.desk.receive({ id: asked.id, ...page } as unknown as Inbound)
+  await flush()
+  await next.say("mail.thread", inGmail({ text: "Saturday" }))
+  expect(next.composers().k1).toMatchObject({ text: "Saturday", subject: "Dinner" })
 })

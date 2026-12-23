@@ -132,6 +132,8 @@ export function EventDetailLocation<
   const commit = (next: string) => {
     const value = next.trim();
     setText(value);
+    // Offline there is nowhere to save it, so it stays kept
+    if (!onEventChange && value !== location) return;
     keep(undefined);
     if (value === (onPreview ? locationOnFocusRef.current : location)) return;
     onEventChange?.({ ...event, location: value || undefined });
@@ -191,7 +193,7 @@ export function EventDetailLocation<
 
   const left = unsaved !== undefined && !editing && !focused && (
     <div className="px-4 pb-1.5">
-      <Unsaved onSave={() => commit(unsaved)} onDrop={() => keep(undefined)} />
+      <Unsaved onSave={onEventChange && (() => commit(unsaved))} onDrop={() => keep(undefined)} />
     </div>
   );
 

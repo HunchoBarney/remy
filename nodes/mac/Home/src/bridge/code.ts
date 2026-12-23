@@ -230,7 +230,11 @@ export class LocalCode implements CodeClient {
       // Signed in with Code open: what was left unsent joins what he has typed since.
       const signedIn = words && words === this.words && !this.key && words.key
       this.key = words?.key
-      if (signedIn) this.kept.drafts = { ...Object.fromEntries(words.all<string>("code:")), ...this.kept.drafts }
+      if (signedIn) {
+        const back = words.all<string>("code:")
+        this.kept.drafts = { ...Object.fromEntries(back), ...this.kept.drafts }
+        for (const [key, text] of back) this.kept.view?.restore(key, text)
+      }
       if (home === this.home && generation === this.generation) return
       this.home = home
       this.generation = generation

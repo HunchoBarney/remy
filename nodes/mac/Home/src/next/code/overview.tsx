@@ -28,11 +28,12 @@ export function Panel({ title, action, children, className }: { title: string; a
 }
 export const Sheet = ({ children }: { children: ReactNode }) => <div className="overflow-hidden rounded-card border bg-card/90 [&>*+*]:border-t">{children}</div>
 
-function NewProject({ cancel }: { cancel?: () => void }) {
+function NewProject({ cancel: close }: { cancel?: () => void }) {
   const work = useWork()
   const run = useRun()
   const [{ name, key } = { name: "" }, setTyped] = useWords<{ name: string; key?: string }>("new project")
   const [saving, setSaving] = useState(false)
+  const cancel = close && (() => { setTyped(undefined); close() })
   const create = async () => {
     if (!name.trim() || saving || work.offline) return
     setSaving(true)
@@ -43,7 +44,7 @@ function NewProject({ cancel }: { cancel?: () => void }) {
     if (answer?.id) {
       setTyped(undefined)
       projectChoice.set(answer.id)
-      cancel?.()
+      close?.()
     }
   }
   return (

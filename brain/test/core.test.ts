@@ -567,3 +567,19 @@ test("a Mac that offers to run things is one runner across its connections, and 
   assert.equal(phone.sent.find((message: any) => message.type === "features").types.includes("runner.v1"), false);
   assert.equal(await online(phone), false);
 });
+
+test("what Home kept to press again is made once for as long as it keeps the words", () => {
+  const { core, change, tick } = harness();
+  const DAY = 24 * 60 * 60 * 1000;
+  const issue: CoreCommand = { op: "issue.create", issue: { title: "Fix the login" } };
+  const { made } = change(issue, "press-0001");
+  core.store.change(() => core.store.keep("said", "said", { reply: "Done" }));
+  const kept = () => core.store.sql.exec("SELECT key FROM core_keys WHERE op = 'issue.create'").toArray().map((row: any) => row.key)[0] ?? "";
+  tick(90 * DAY);
+  core.store.prune();
+  assert.equal(change(issue, "press-0001").made, made);
+  assert.equal(core.store.answered("said"), undefined);
+  tick(11 * DAY);
+  core.store.prune();
+  assert.equal(core.store.answered(kept()), undefined);
+});

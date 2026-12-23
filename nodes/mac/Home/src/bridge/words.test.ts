@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { SNAPSHOT_KEY } from "./snapshot"
 import { afterEach, expect, it, vi } from "vitest"
 import { forgetWords, Words, WORDS_KEY, WORDS_MAX_AGE_MS } from "./words"
 
@@ -59,8 +60,10 @@ it("drops one home's words when the key becomes another's", () => {
 })
 
 it("forgets everything at sign-out, even what an old page still writes", () => {
-  opened("home-a").set("chat", "Private")
-  expect(forgetWords().all("")).toEqual([])
+  const old = opened("home-a")
+  old.set("chat", "Private")
+  expect(forgetWords(old).all("")).toEqual([])
+  old.set("reply:1", "Still sending")
   expect(opened("home-a").all("")).toEqual([])
 })
 
@@ -71,4 +74,18 @@ it("lets go of words he hasn't touched for months, and survives a damaged store"
   expect(opened("home-a").all("")).toEqual([])
   localStorage.setItem(WORDS_KEY, "{half")
   expect(opened("home-a").all("")).toEqual([])
+})
+
+it("skips values of no use, and makes room when this Mac's store is full", () => {
+  localStorage.setItem(WORDS_KEY, JSON.stringify({ key: "home-a", places: { chat: { at: Date.now(), value: null }, bad: null, "reply:1": { at: Date.now(), value: "Fine" } } }))
+  expect(opened("home-a").all("")).toEqual([["reply:1", "Fine"]])
+  localStorage.setItem(SNAPSHOT_KEY, "big")
+  const store = Storage.prototype.setItem
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (this.getItem(SNAPSHOT_KEY)) throw new Error("full")
+    store.call(this, key, value)
+  })
+  opened("home-a").set("chat", "Kept")
+  vi.restoreAllMocks()
+  expect(opened("home-a").get("chat")).toBe("Kept")
 })

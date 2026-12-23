@@ -1,3 +1,5 @@
+import { clearSnapshot } from "./snapshot"
+
 /** Where his unsent words are kept on this Mac, under the signed-in home's key. */
 export const WORDS_KEY = "remy.words"
 /** Words he hasn't touched for this long are let go. */
@@ -60,21 +62,32 @@ export class Words {
       const saved = JSON.parse(localStorage.getItem(WORDS_KEY) ?? "null")
       if (saved?.key !== this.key) return new Map()
       const old = Date.now() - WORDS_MAX_AGE_MS
-      return new Map(Object.entries(saved.places as Record<string, Kept>).filter(([, kept]) => kept.at > old && kept.value !== undefined))
+      return new Map(Object.entries(saved.places as Record<string, Kept>).filter(([, kept]) => kept?.at > old && kept.value != null))
     } catch { return new Map() }
   }
 
   private write() {
     if (!this.key) return
-    try {
-      if (this.next.size) localStorage.setItem(WORDS_KEY, JSON.stringify({ key: this.key, places: Object.fromEntries(this.next) }))
-      else localStorage.removeItem(WORDS_KEY)
-    } catch {}
+    const store = () => this.next.size ? localStorage.setItem(WORDS_KEY, JSON.stringify({ key: this.key, places: Object.fromEntries(this.next) })) : localStorage.removeItem(WORDS_KEY)
+    try { store() } catch {
+      // No room left: his words matter more than a faster start.
+      clearSnapshot()
+      try { store() } catch {}
+    }
+  }
+
+  /** Nothing is kept here any more, also not what something still on its way puts back. */
+  retire() {
+    this.key = null
+    this.now.clear()
+    this.next.clear()
+    this.set = () => {}
   }
 }
 
 /** Signed out, or another home: nothing he typed stays on this Mac. */
-export function forgetWords() {
+export function forgetWords(old: Words) {
+  old.retire()
   try { localStorage.removeItem(WORDS_KEY) } catch {}
   return new Words()
 }

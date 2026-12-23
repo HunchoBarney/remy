@@ -80,7 +80,7 @@ function FactRow({ fact, onForget, onSaved, onMakeNote }: { fact: Fact; onForget
           </div>
         </div>
       )}
-      {!editing && !errors[target] && !writing[target] && typed !== undefined && <div className="mt-1.5"><p className="mb-1 text-[13px] leading-[18px] text-pretty wrap-anywhere">{typed}</p><Unsaved onSave={() => void save(typed)} onDrop={discard} /></div>}
+      {!editing && !errors[target] && !writing[target] && typed !== undefined && typed.trim() !== fact.text && <div className="mt-1.5"><p className="mb-1 text-[13px] leading-[18px] text-pretty wrap-anywhere">{typed}</p><Unsaved onSave={() => void save(typed)} onDrop={discard} /></div>}
       {!editing && errors[target] && <InlineError message={errors[target]} onRetry={attempted ? () => void save(attempted) : undefined} onDismiss={discard} />}
     </div>
   )
