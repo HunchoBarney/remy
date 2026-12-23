@@ -64,10 +64,15 @@ export const checks = {
     base: true,
     steps: [["python3 -I -B scripts/ci/test-release-version.py", 'python3 -I -B scripts/ci/check-release-version.py pr "$CHECK_BASE"']],
   },
+  "test-isolation": {
+    inputs: ["", "!vendor/t3code/", "!vendor/t3code-patches/"],
+    inPlan: true, cores: 1,
+    steps: [["python3 -I -B scripts/ci/test-test-isolation.py", "python3 -I -B scripts/ci/check-test-isolation.py", "node --test scripts/ci/check.test.mjs scripts/ci/land.test.mjs"]],
+  },
   lint: {
     inputs: ["brain/src/", "nodes/mac/Home/src/", "nodes/mac/Sources/", "nodes/mac/RemyCode/Sources/", "nodes/mac/CodeServer/src/", "runner/src/", "scripts/lint", "scripts/ci/lint/"],
     cwd: "scripts/ci/lint", install: npm, cores: 2,
-    // A change is judged by whether it makes its base worse.
+    // A change is judged by whether it makes its base worse. It comes after test-isolation, because a failure in the plan skips the rest.
     base: true, inPlan: true,
     steps: [["node lint.mjs"]],
   },
@@ -75,11 +80,6 @@ export const checks = {
     inputs: ["scripts/ci/lint/", "!scripts/ci/lint/baseline.json"],
     cwd: "scripts/ci/lint", node: NODE, install: npm, cores: 2,
     steps: [["node --test lint.test.mjs"]],
-  },
-  "test-isolation": {
-    inputs: ["", "!vendor/t3code/", "!vendor/t3code-patches/"],
-    inPlan: true, cores: 1,
-    steps: [["python3 -I -B scripts/ci/test-test-isolation.py", "python3 -I -B scripts/ci/check-test-isolation.py", "node --test scripts/ci/check.test.mjs scripts/ci/land.test.mjs"]],
   },
   remycode: {
     inputs: ["nodes/mac/RemyCode/"],
