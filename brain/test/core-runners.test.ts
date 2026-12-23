@@ -1085,6 +1085,83 @@ test("a run that is queued again keeps its place, and Stop on the first one stop
   assert.deepEqual(stopped.it.mac.started.map(({ text }) => text), ["Second"]);
 });
 
+function upgradeHistory(it: Pair, thread: string) {
+  const { sql } = it.core.store;
+  const before = it.core.store.events(thread, { limit: 200 });
+  for (const column of ["taker", "command"]) sql.exec(`ALTER TABLE core_events DROP COLUMN ${column}`);
+  sql.exec("UPDATE core_meta SET value = value - 1 WHERE key = 'schema'");
+  it.restart();
+  assert.deepEqual(it.core.store.events(thread, { limit: 200 }), before);
+}
+
+function nextHistory(it: Pair, thread: string) {
+  it.change({ op: "thread.send", thread, text: "List bills" });
+  const { store, work } = it.core;
+  return work.readable(work.activeRuns(thread)[0], store.events(thread, { limit: 200 }).events)
+    .flatMap(({ body }) => body.type === "message" ? [body.text] : []);
+}
+
+test("upgrading keeps tell_work out of bot history when he turned down the work it added to", async () => {
+  const it = botPair({ ask_always: true });
+  const thread = it.change({ op: "thread.create", agent: it.bot, text: "Pay Ann" }).made!;
+  const tell = workTools(it.core, { agent: it.object("agent", "remy") }, () => { throw new Error("asked"); }).find((tool: any) => tool.name === "tell_work") as any;
+  assert.equal(await tell.invoke(new RunContext(), JSON.stringify({ thread, text: "And Bob" })), "Told it.");
+  it.yes(it.open()[0].id, false);
+  upgradeHistory(it, thread);
+  assert.deepEqual(nextHistory(it, thread), ["List bills"]);
+});
+
+for (const pending of [false, true]) test(`upgrading ${pending ? "before" : "after"} the Mac finishes keeps what he declined on the owed run out of history`, () => {
+  const it = botPair({ ask_always: true });
+  const thread = it.change({ op: "thread.create", agent: it.bot, text: "Read mail" }).made!;
+  it.yes(it.open()[0].id);
+  const run = it.only().id;
+  it.change({ op: "thread.send", thread, text: "Read the attachment" });
+  it.run();
+  it.change({ op: "thread.send", thread, text: "Pay Ann" });
+  if (pending) upgradeHistory(it, thread);
+  it.mac.report(run, { type: "state", state: "done" });
+  it.run();
+  assert.equal(it.core.store.body(it.core.work.activeRuns(thread)[0].id), "Pay Ann");
+  it.yes(it.open()[0].id, false);
+  if (!pending) upgradeHistory(it, thread);
+  assert.deepEqual(nextHistory(it, thread), ["Read mail", "Read the attachment", "List bills"]);
+});
+
+test("upgrading keeps the words of an approved replacement after a lost start", () => {
+  const it = botPair({ ask_always: true });
+  const thread = it.change({ op: "thread.create", agent: it.bot, text: "Read mail" }).made!;
+  it.change({ op: "request.answer", request: it.open()[0].id, yes: true });
+  it.change({ op: "thread.send", thread, text: "And the attachment" });
+  it.drop();
+  it.update({ instructions: "Read carefully." });
+  it.back();
+  it.yes(it.open()[0].id);
+  const run = it.only();
+  assert.equal(run.state, "running");
+  it.mac.report(run.id, { type: "state", state: "done" });
+  it.run();
+  upgradeHistory(it, thread);
+  assert.deepEqual(nextHistory(it, thread), ["Read mail", "And the attachment", "List bills"]);
+});
+
+test("when old Mac deliveries are indistinguishable, only bot input omits both copies", () => {
+  const it = botPair({ ask_always: true });
+  const thread = it.change({ op: "thread.create", agent: it.bot, text: "Read mail" }).made!;
+  it.yes(it.open()[0].id);
+  const run = it.only().id;
+  it.change({ op: "thread.send", thread, text: "And the attachment" });
+  it.mac.report(run, { type: "message", text: "Read it." });
+  it.run();
+  it.change({ op: "thread.send", thread, text: "And the attachment" });
+  upgradeHistory(it, thread);
+  it.mac.report(run, { type: "state", state: "done" });
+  it.run();
+  it.yes(it.open()[0].id, false);
+  assert.deepEqual(nextHistory(it, thread), ["Read mail", "Read it.", "List bills"]);
+  assert.equal(it.log(thread).filter((body) => body.type === "message" && body.text === "And the attachment").length, 2);
+});
+
 test("what he turned down after it was queued again isn't in what a later run reads, whether or not he had said yes to it, also with what he added", async () => {
   for (const late of [true, false]) {
     const it = botPair({ ask_always: true });

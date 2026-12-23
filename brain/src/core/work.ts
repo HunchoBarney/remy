@@ -1,7 +1,7 @@
 import type {
   Agent, AgentDraft, Assignee, CoreEvent, CoreObjects, Instruction, InstructionTarget, RunnerCommand, Issue, ImportedIssue, ImportedThread, IssueDraft, IssueState, Project, ProjectDraft, Question, Request, Run, RunState, Thread, Usage,
 } from "../core-contract.ts";
-import { CoreError, MAX_PAGE, type CoreStore } from "./store.ts";
+import { CoreError, MAX_PAGE, UNKNOWN_TAKER, type CoreStore } from "./store.ts";
 import { untrusted } from "../untrusted.ts";
 
 export const REMY_AGENT = "remy";
@@ -565,6 +565,7 @@ export class Work {
   readable(run: Run, page: readonly CoreEvent[]): CoreEvent[] {
     const takers = this.store.takers(page);
     const hidden = new Set([...new Set(takers.values())].filter((name) => {
+      if (name === UNKNOWN_TAKER) return true;
       const other = this.store.get("run", name);
       return other && this.withheld(run, other);
     }));

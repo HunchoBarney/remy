@@ -7,8 +7,73 @@ export class CoreError extends Refusal {
   constructor(readonly code: CoreErrorCode, message: string, readonly current?: CoreChange) { super(message); }
 }
 
+export const UNKNOWN_TAKER = "unknown";
+
+function upgradeMessages(sql: Sql) {
+  for (const { thread } of sql.exec("SELECT DISTINCT thread FROM core_objects WHERE kind = 'run' AND thread IS NOT NULL").toArray()) {
+    const log = String(thread);
+    const rows = sql.exec(`SELECT e.seq, e.at, e.run, r.at AS created, json_extract(e.body, '$.state') AS state,
+        json_extract(e.body, '$.from') AS sender, json_extract(e.body, '$.text') AS text
+      FROM core_events e
+      LEFT JOIN core_objects r ON r.kind = 'run' AND r.id = e.run AND r.thread = e.log
+      WHERE e.log = ? AND e.seq NOT IN (SELECT seq FROM core_imported WHERE log = ?)
+        AND (json_extract(e.body, '$.type') = 'run' OR (json_extract(e.body, '$.type') = 'message'
+          AND json_extract(e.body, '$.instruction') IS NULL AND (json_extract(e.body, '$.from') = 'me'
+            OR (json_extract(e.body, '$.from') = 'agent' AND r.id IS NULL))))
+      ORDER BY e.seq`, log, log).toArray();
+    const open = new Map<string, { seq: number; text: string }[]>();
+    const assign = (seq: number, taker: string, command?: string) =>
+      sql.exec("UPDATE core_events SET taker = ?, command = ? WHERE log = ? AND seq = ? AND taker IS NOT ?", taker, command ?? null, log, seq, UNKNOWN_TAKER);
+    const forward = (run: string, text: string, taker: string, command?: string) => {
+      const matches = open.get(run)?.filter((said) => text.includes(said.text)) ?? [];
+      for (const said of matches) {
+        if (matches.length === 1 && text === said.text) assign(said.seq, taker, command);
+        else assign(said.seq, UNKNOWN_TAKER);
+      }
+    };
+    const saved = (run: string) => String(sql.exec("SELECT body FROM core_bodies WHERE id = ?", run).toArray()[0]?.body ?? "");
+    let linked: string | undefined;
+    for (const [i, row] of rows.entries()) {
+      const run = String(row.run), next = rows[i + 1];
+      const queued = next?.state === "queued" && next.at === row.at ? String(next.run) : undefined;
+      if (row.state === "queued") {
+        if (linked !== run && open.size) {
+          const text = saved(run);
+          for (const active of open.keys()) forward(active, text, UNKNOWN_TAKER);
+        }
+        open.set(run, []);
+      } else if (row.sender) {
+        const seq = Number(row.seq);
+        if (queued && next.seq === seq + 1 && !(row.sender === "me" && row.run) && !(row.sender === "agent" && open.size)) {
+          linked = queued;
+          assign(seq, queued);
+          continue;
+        }
+        const taker = row.sender === "me" && row.run ? run : open.size === 1 ? [...open.keys()][0] : UNKNOWN_TAKER;
+        assign(seq, taker);
+        open.get(taker)?.push({ seq, text: String(row.text) });
+      } else if (row.state === "done" || row.state === "failed" || row.state === "stopped") {
+        if (queued && row.state === "stopped" && row.created === next.created) {
+          sql.exec("UPDATE core_events SET taker = ? WHERE log = ? AND taker = ?", queued, log, run);
+          linked = queued;
+        } else if (queued && row.state !== "stopped") {
+          forward(run, saved(queued), queued);
+          linked = queued;
+        }
+        open.delete(run);
+      }
+    }
+    for (const run of open.keys()) {
+      for (const { data } of sql.exec("SELECT data FROM core_commands WHERE run = ? AND op = 'message'", run).toArray()) {
+        const command = JSON.parse(String(data));
+        if (!command.instruction) forward(run, command.text, run, command.command);
+      }
+    }
+  }
+}
+
 /** Each step runs once, in order. Only add to the end: a home may be at any of them. */
-const MIGRATIONS: string[][] = [[
+const MIGRATIONS: (string | ((sql: Sql) => void))[][] = [[
   `CREATE TABLE core_objects (
     kind TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, at INTEGER NOT NULL, title TEXT, state TEXT,
     project TEXT, agent TEXT, thread TEXT, parent TEXT, issue TEXT, data TEXT, PRIMARY KEY (kind, id)
@@ -41,11 +106,7 @@ const MIGRATIONS: string[][] = [[
 ], [
   "ALTER TABLE core_events ADD COLUMN taker TEXT",
   "ALTER TABLE core_events ADD COLUMN command TEXT",
-  // What he said to a run names it. What started one was saved right before it, in the same change.
-  `UPDATE core_events AS said SET taker = coalesce(iif(json_extract(body, '$.from') = 'me', run, NULL), (
-    SELECT run FROM core_events AS next WHERE next.log = said.log AND next.seq = said.seq + 1 AND next.at = said.at
-      AND json_extract(next.body, '$.type') = 'run' AND json_extract(next.body, '$.state') = 'queued'
-  )) WHERE json_extract(body, '$.type') = 'message'`,
+  upgradeMessages,
 ]];
 
 const KEY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -83,7 +144,10 @@ export class CoreStore {
     transaction(() => {
       sql.exec("CREATE TABLE IF NOT EXISTS core_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)");
       const from = this.meta("schema") ?? 0;
-      for (const step of MIGRATIONS.slice(from)) for (const statement of step) sql.exec(statement);
+      for (const step of MIGRATIONS.slice(from)) for (const statement of step) {
+        if (typeof statement === "string") sql.exec(statement);
+        else statement(sql);
+      }
       if (from < MIGRATIONS.length) this.setMeta("schema", MIGRATIONS.length);
     });
     this.revision = Number(sql.exec("SELECT max(revision) AS top FROM core_objects").toArray()[0]?.top ?? 0);
