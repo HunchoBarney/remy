@@ -124,6 +124,7 @@
     "home": {
       "await-thenable": 1,
       "exhaustive-deps": 27,
+      "linter-off": 18,
       "no-cycle": 4,
       "no-empty": 12,
       "no-floating-promises": 2,

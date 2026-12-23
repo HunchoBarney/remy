@@ -31,7 +31,7 @@
     "eslint/use-isnan": "error",
     "oxc/const-comparisons": "error",
     // Measured by lint.mjs, which holds the real limit.
-    "eslint/max-lines-per-function": ["error", { "max": 50, "skipComments": true, "skipBlankLines": true, "IIFEs": true }]
+    "eslint/max-lines-per-function": ["error", { "max": 15, "skipComments": true, "skipBlankLines": true, "IIFEs": true }]
   },
   "overrides": [
     // Only Home has React; elsewhere a function called `use` is just a function.

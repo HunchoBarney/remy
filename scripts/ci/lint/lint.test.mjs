@@ -16,7 +16,7 @@ const BIG = 3000, room = Math.max(ROOM.files.least, Math.floor(BIG * ROOM.files.
 function repository(t, code) {
   const root = mkdtempSync(join(tmpdir(), "remy-lint-test-"))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const env = { ...process.env, GITHUB_ACTIONS: "", CHECK_BASE: "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.test", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.test" }
+  const env = { ...process.env, GITHUB_ACTIONS: "", GITHUB_HEAD_REF: "", CHECK_BASE: "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.test", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.test" }
   const git = (...args) => { const done = spawnSync("git", args, { cwd: root, encoding: "utf8", env }); assert.equal(done.status, 0, done.stderr); return done.stdout.trim() }
   const write = (files) => { for (const [path, text] of Object.entries(files)) { if (text === null) { rmSync(join(root, path)); continue } mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text) } }
   const lint = (args = [], extra = {}) => { const done = spawnSync(process.execPath, [join(root, "scripts/ci/lint/lint.mjs"), ...args], { cwd: root, encoding: "utf8", env: { ...env, ...extra } }); return { code: done.status, text: done.stdout + done.stderr } }
@@ -29,11 +29,12 @@ function repository(t, code) {
   assert.equal(lint([], { CHECK_BASE: (commit(), git("rev-parse", "HEAD")) }).code, 0)
   commit()
   git("update-ref", "refs/remotes/origin/main", "HEAD")
-  return { write, lint, baseline, git, commit, pull: (files) => { write(files); commit(); return lint([], { GITHUB_ACTIONS: "true" }) } }
+  return { write, lint, baseline, git, commit, pull: (files, branch = "fix") => { write(files); commit(); return lint([], { GITHUB_ACTIONS: "true", GITHUB_HEAD_REF: branch }) } }
 }
 
 test("comments and blank lines are free, and joining lines saves nothing", () => {
   assert.equal(sizeOf("// why\n\n/**\n * more\n */\nconst a = 1\n"), 1)
+  assert.equal(sizeOf("/*\nno stars\n*/ const a = 1\n/**/ const b = 2\n * 3\n"), 3)
   assert.equal(sizeOf("x".repeat(240)), 2)
   assert.equal(sizeOf("x".repeat(241)), 3)
 })
@@ -92,7 +93,7 @@ test("the baseline can't be raised, removed, or changed along with the code", (t
   const path = "scripts/ci/lint/baseline.json", main = repo.baseline()
   const raised = repo.pull({ [path]: JSON.stringify({ ...main, files: { "brain/src/index.ts": 9000 } }), "brain/src/index.ts": lines(BIG + 1) })
   assert.equal(raised.code, 1)
-  assert.match(raised.text, /can only shrink, and these went up: brain\/src\/index\.ts/)
+  assert.match(raised.text, /can only shrink, to what is there: brain\/src\/index\.ts went up/)
   repo.git("reset", "-q", "--hard", "origin/main")
   assert.equal(repo.pull({ [path]: JSON.stringify({ ...main, files: { "brain/src/index.ts": 9000 } }) }).code, 1)
   repo.git("reset", "-q", "--hard", "origin/main")
@@ -120,6 +121,70 @@ test("a long file can be moved or split, even when the parts are still long, but
   assert.equal(repo.pull({}).code, 0)
   repo.git("reset", "-q", "--hard", "origin/main")
   assert.match(repo.pull({ "brain/src/parts.ts": lines(1500, "y") }).text, /parts\.ts grew from 0 to 1,500/)
+})
+
+test("a long file or function can move after main used some of the room", (t) => {
+  const repo = repository(t, { "brain/src/index.ts": lines(BIG), "brain/src/feed.ts": lines(1300, "y"), "brain/src/a.ts": body(300) })
+  repo.write({ "brain/src/index.ts": lines(BIG + 100), "brain/src/a.ts": body(320) })
+  repo.commit()
+  repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+  repo.write({ "brain/src/feed.ts": null, "brain/src/mail/feed.ts": lines(1300, "y"), "brain/src/a.ts": body(320).replace("long", "longer") })
+  assert.match(repo.lint().text, /mail\/feed\.ts: 1,300 lines, moved here/)
+  assert.equal(repo.lint(["--update"]).code, 0)
+  assert.equal(repo.pull({}).code, 0)
+})
+
+test("nothing can be hidden from the linter without that counting", (t) => {
+  const repo = repository(t, { "brain/src/a.ts": "export const a = 1\n" })
+  const bad = "export const b: any = 1\n"
+  for (const off of ["/* eslint-disable */", "/* oxlint-disable */", "// oxlint-disable-next-line"]) {
+    assert.match(repo.pull({ "brain/src/b.ts": `${off}\n${bad}` }).text, /b\.ts,line=1::linter-off/, off)
+    repo.git("reset", "-q", "--hard", "origin/main")
+  }
+  for (const path of ["brain/src/vendor/b.ts", "brain/src/b.mts"]) {
+    assert.match(repo.pull({ [path]: bad }).text, /no-explicit-any/, path)
+    repo.git("reset", "-q", "--hard", "origin/main")
+  }
+  repo.write({ "brain/src/b.ts": bad })
+  repo.git("add", "-A")
+  assert.match(repo.pull({ "brain/src/.gitignore": "b.ts\n" }).text, /no-explicit-any/)
+})
+
+test("a batch of improvements passes, and so does a revert of one", (t) => {
+  const repo = repository(t, { "brain/src/a.ts": "export const a: any = 1\nexport const b: any = 1\n" })
+  const old = repo.baseline(), better = { "brain/src/a.ts": "export const a = 1\nexport const b = 1\n" }
+  assert.equal(repo.pull(better).code, 1)
+  repo.git("reset", "-q", "--hard", "origin/main")
+  assert.equal(repo.pull(better, "land/1-2-x").code, 0)
+  repo.git("reset", "-q", "--hard", "origin/main")
+  repo.write(better)
+  assert.equal(repo.lint(["--update"]).code, 0)
+  repo.commit()
+  const back = { "brain/src/a.ts": "export const a: any = 1\nexport const b: any = 1\n", "scripts/ci/lint/baseline.json": JSON.stringify(old, null, 2) + "\n" }
+  assert.equal(repo.pull(back, "revert-1-fix").code, 0)
+  repo.git("reset", "-q", "--hard", "HEAD^")
+  assert.equal(repo.pull(back).code, 1)
+})
+
+test("a baseline that says less than what is there fails now, not in the next change", (t) => {
+  const repo = repository(t, { "brain/src/index.ts": lines(BIG) })
+  const { files, ...rest } = repo.baseline()
+  assert.match(repo.pull({ "scripts/ci/lint/baseline.json": JSON.stringify({ files: {}, ...rest }) }).text, /index\.ts is lower than what is there/)
+  repo.git("reset", "-q", "--hard", "origin/main")
+  repo.write({ "scripts/ci/lint/baseline.json": null, "brain/src/index.ts": lines(BIG + 1) })
+  assert.match(repo.lint().text, /is missing/)
+})
+
+test("after a conflict, main's baseline and one command are enough", (t) => {
+  const repo = repository(t, { "brain/src/index.ts": lines(BIG), "brain/src/feed.ts": lines(2000, "y") })
+  const branch = (name, files) => { repo.git("checkout", "-qb", name, "main"); repo.write(files); assert.equal(repo.lint(["--update"]).code, 0); repo.commit() }
+  branch("theirs", { "brain/src/feed.ts": lines(1500, "y") })
+  branch("mine", { "brain/src/index.ts": lines(BIG - 500) })
+  repo.git("update-ref", "refs/remotes/origin/main", "theirs")
+  repo.git("merge", "-q", "-X", "theirs", "theirs")
+  repo.git("checkout", "theirs", "--", "scripts/ci/lint/baseline.json")
+  assert.equal(repo.lint(["--update"]).code, 0)
+  assert.deepEqual(repo.baseline().files, { "brain/src/feed.ts": 1500, "brain/src/index.ts": 2500 })
 })
 
 test("a change to other code runs nothing", (t) => {

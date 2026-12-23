@@ -309,7 +309,7 @@ async function ciPlan({ event, full, draft, branch }) {
   appendFileSync(process.env.GITHUB_OUTPUT, `include=${JSON.stringify(include)}\nany=${include.length > 0}\n`)
   // Too quick to be worth a runner of its own, of which GitHub gives this repository 20 at once.
   let failed = 0
-  for (const id of here) failed ||= await ciRun(id)
+  for (const id of here) failed = await ciRun(id) || failed
   return failed
 }
 
