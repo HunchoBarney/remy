@@ -3,12 +3,14 @@
 import * as React from "react";
 import * as ReactDOM from "react-dom";
 
+import type { CalEvent } from "@/bridge/types";
 import { cn } from "@/lib/utils";
 
 export const HomeEventDetails = React.createContext<{
   requestDelete: (eventId: string) => void;
   /** It can't be saved without a connection: a stored event is then read-only */
   offline: (event: object) => boolean;
+  guests: (eventId: string) => CalEvent["attendees"];
 } | null>(null);
 
 /** Main text: values, the title, the header's kind */

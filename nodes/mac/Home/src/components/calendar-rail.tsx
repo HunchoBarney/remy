@@ -16,6 +16,7 @@ import { PressRow, RowActions } from "./press-row"
 import { SourceIcon } from "./source-icon"
 import { InlineError } from "./inline-error"
 import { useNextEvent } from "./next-up"
+import type { OwnToDo } from "@/views/home"
 
 const MIN = 60_000
 const span = (a: number, b: number) => {
@@ -32,7 +33,7 @@ function Heading({ children, action }: { children: string; action?: React.ReactN
   )
 }
 
-export function CalendarRail() {
+export function CalendarRail({ todos, todosLoading }: { todos?: OwnToDo[]; todosLoading?: boolean }) {
   const client = useClient()
   const { tasks, connection, loaded, errors, writing, settings } = useRemyState()
   const [ask, setAsk] = useState("")
@@ -44,7 +45,12 @@ export function CalendarRail() {
   const destination = calendar && (calendar.id !== "remy" || calendar.manual) && [calendar.name, calendar.account].filter(Boolean).join(" · ")
   const end = new Date(now); end.setHours(23, 59, 59, 999)
   const lists = new Map((tasks?.lists ?? []).map((l) => [l.id, l]))
-  const due = (tasks?.tasks ?? []).filter((t) => !t.done && t.due !== undefined && t.due <= end.getTime()).sort((a, b) => a.due! - b.due!)
+  const due = [
+    ...(tasks?.tasks ?? []).map((t) => ({ ...t, key: "task:" + t.id, source: lists.get(t.list)?.source ?? "remy", opens: { detail: { kind: "task" as const, id: t.id } }, complete: () => client.completeTask(t.id, true) })),
+    ...(todos ?? []).map((t) => ({ ...t, key: "issue:" + t.id, source: "remy", opens: { onPress: t.onPress, morph: "issue-" + t.id }, complete: t.onToggle })),
+  ].filter((t) => !t.done && t.due !== undefined && t.due <= end.getTime()).sort((a, b) => a.due! - b.due!)
+  const late = due.filter((t) => t.due! < new Date(now).setHours(0, 0, 0, 0)).length
+  const rows = todos ? [...due.slice(0, Math.min(late, Math.max(0, 5 - (due.length - late)))), ...due.slice(late)] : due.slice(0, 5)
   const offline = connection === "offline"
   const calendarError = errors["load-calendar"]
   const tasksError = errors["load-tasks"]
@@ -129,22 +135,22 @@ export function CalendarRail() {
         <Heading>Due today</Heading>
         {due.length === 0 && offline ? (
           <p className="px-3 text-small text-muted-foreground">Offline</p>
-        ) : due.length === 0 && !loaded.tasks ? (
+        ) : due.length === 0 && (!loaded.tasks || todosLoading) ? (
           !tasksError && <Skeleton className="mx-3 h-8 rounded-row" />
         ) : due.length === 0 ? (
           <p className="px-3 text-small text-muted-foreground">Nothing due</p>
         ) : (
           <ul>
-            {due.slice(0, 5).map((t) => (
-              <li key={t.id}>
-                <PressRow label={t.title} detail={{ kind: "task", id: t.id }} className="items-center gap-2.5 py-1.5">
+            {rows.map((t) => (
+              <li key={t.key}>
+                <PressRow label={t.title} {...t.opens} className="items-center gap-2.5 py-1.5">
                   <RowActions>
-                    <button aria-label={`Complete ${t.title}`} onClick={() => client.completeTask(t.id, true)} className="grid size-4 place-items-center rounded-full border-[1.5px] border-faint transition-[border-color,transform] duration-150 hover:border-lime-600 active:scale-90">
+                    <button aria-label={`Complete ${t.title}`} onClick={t.complete} className="grid size-4 place-items-center rounded-full border-[1.5px] border-faint transition-[border-color,transform] duration-150 hover:border-lime-600 active:scale-90">
                       <Check className="size-2 text-transparent" strokeWidth={3} />
                     </button>
                   </RowActions>
                   <span className="min-w-0 flex-1 truncate text-body">{t.title}</span>
-                  <SourceIcon source={lists.get(t.list)?.source ?? "remy"} mac="Reminders" className="size-3.5 opacity-70" />
+                  <SourceIcon source={t.source} mac="Reminders" className="size-3.5 opacity-70" />
                 </PressRow>
               </li>
             ))}

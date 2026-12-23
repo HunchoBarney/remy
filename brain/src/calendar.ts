@@ -15,7 +15,7 @@ export interface CalendarSource { id: string; name: string; source: string; acco
 /** One event; times are epoch ms, and an all-day event ends at the following midnight. `pin` is where its calendar puts the place. `prep` is the last email thread with its guests, for today's next few meetings. */
 export interface CalEvent {
   id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; pin?: Pin; link?: string; notes?: string; guests?: boolean;
-  attendees?: Attendee[]; prep?: Related[];
+  attendees?: Attendee[]; guest_list?: Attendee[]; prep?: Related[];
 }
 
 export interface Pin { lat: number; lon: number }
@@ -640,11 +640,19 @@ export class Calendar {
       const route = calendar.source === "googlecalendar" ? google : undefined;
       return this.readEvents(calendar, run!, from, end, timeZone, route, route?.writable && calendar.default ? primaryRead : undefined, retry, checkToday)
         .then(({ rows: found, ...check }) => {
-          const events = found.map(({ attendees, ...event }) => ({
-            ...event, calendar: calendar.id,
-            ...(route?.writable !== false && attendees ? { attendees: attendees.map((attendee) =>
-              calendar.account && attendee.email?.toLowerCase() === calendar.account.toLowerCase() ? { ...attendee, you: true } : attendee) } : {}),
-          }));
+          const address = calendar.account?.toLowerCase();
+          const his = (attendee: Attendee) => Boolean(address && attendee.email?.toLowerCase() === address);
+          const events = found.map(({ attendees, ...event }) => {
+            const marked = attendees?.map((attendee) => his(attendee) ? { ...attendee, you: true } : attendee);
+            // On someone else's calendar Google's `self` is its holder, so the list as shown names them, as search does.
+            const holder = calendar.source === "googlecalendar" && !calendar.default && marked?.some((attendee) => attendee.you && !his(attendee));
+            const shown = holder ? marked!.map(({ you: _, ...attendee }) => his(attendee) ? { ...attendee, you: true } : attendee) : marked;
+            return {
+              ...event, calendar: calendar.id,
+              ...(marked && route?.writable !== false ? { attendees: marked } : {}),
+              ...(shown && (holder || route?.writable === false) ? { guest_list: shown } : {}),
+            };
+          });
           return { events, check };
         }, (error) => {
           console.error(JSON.stringify({ event: "calendar_failed", app: calendar.source, error: error instanceof Error ? error.name : "error" }));

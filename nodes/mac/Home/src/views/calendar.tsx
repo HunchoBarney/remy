@@ -2,9 +2,10 @@ import { InlineError } from "@/components/inline-error"
 import { CalendarFilter, CalendarRail } from "@/components/calendar-rail"
 import { CalendarOffer } from "@/components/calendar-offer"
 import { CalendarCN } from "@/views/calendar-cn"
+import type { OwnToDo } from "@/views/home"
 import { useClient, useRemyState } from "@/state"
 
-export function CalendarView() {
+export function CalendarView({ todos, todosLoading }: { todos?: OwnToDo[]; todosLoading?: boolean }) {
   const client = useClient()
   const { calendar, calendarGrid, errors, connection } = useRemyState()
   const offline = connection === "offline"
@@ -19,7 +20,7 @@ export function CalendarView() {
         : <InlineError message={errors["load-grid"]} onRetry={() => client.refreshCalendar()} />}
       <CalendarOffer />
       <div className="min-h-0 flex-1">
-        <CalendarCN events={calendarGrid?.events ?? []} calendars={calendars} fallback={fallback} rail={<CalendarRail />} filter={<CalendarFilter />} />
+        <CalendarCN events={calendarGrid?.events ?? []} calendars={calendars} fallback={fallback} rail={<CalendarRail todos={todos} todosLoading={todosLoading} />} filter={<CalendarFilter />} />
       </div>
     </div>
   )

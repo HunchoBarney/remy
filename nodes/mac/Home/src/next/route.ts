@@ -34,6 +34,13 @@ export class Route {
     this.index += by
     this.arrive(next)
   }
+  /** Closes what is open on a page. Where he came to it from that page, this goes back, so Back doesn't open it again. */
+  close = () => {
+    const { id: _, ...page } = this.read()
+    const before = this.stack[this.index - 1]
+    if (before && same(before, page)) this.step(-1)
+    else this.go(page)
+  }
   private arrive(place: Place) {
     this.kept.set(place.area, place)
     this.listeners.forEach((l) => l())

@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from "react"
+import { useEffect, useReducer, useState, type KeyboardEvent } from "react"
 import { ChevronRight, Folder, Play, Plus, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { DetailCard, Group } from "@/components/detail-card"
@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils"
 import type { IssueState, Thread } from "@/work/model"
 import { cantCode, closed, live } from "@/work/model"
 import { TASK } from "@/work/from-core"
-import { useRun, useStore, useWork } from "@/work/store"
+import { useRun, useStore, useWork, type Draft } from "@/work/store"
 import { taker } from "../ask"
 import { agentChoices, agentOf, Dot, Face, IssueGlyph, issueStates, nameOf, Pick, priorities, Priority, stateLabel, stateWords, useLine, useMinute } from "../bits"
 import { PullIcon } from "../pane"
@@ -19,16 +19,16 @@ import { issuePlace, threadPlace, type Route } from "../route"
 const UNDO_MS = 6000
 const field = "-mx-1.5 flex h-7 w-[calc(100%+12px)] items-center gap-2 rounded-md px-1.5 text-left text-body outline-none hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring/50"
 
-export function IssueCard({ id, route, container }: { id?: string; route: Route; container: HTMLElement | null }) {
+export function IssueCard({ id, route, container, onClose }: { id?: string; route: Route; container: HTMLElement | null; onClose?: () => void }) {
   const work = useWork()
   const run = useRun()
   const now = useMinute()
   const [text, setText, sendText] = useLine(id)
   const [sub, setSub, sendSub] = useLine(id)
-  const { source } = useStore()
+  const { source, drafts } = useStore()
   useEffect(() => (id ? source.open(id) : undefined), [source, id])
   const issue = work.issues.find((i) => i.id === id)
-  const close = () => { const { id: _, ...page } = route.read(); route.go(page) }
+  const close = onClose ?? (() => { const { id: _, ...page } = route.read(); route.go(page) })
   if (!issue) return <DetailCard open={false} onOpenChange={() => {}} container={container} layoutId="issue-none" title="" />
   const set = (patch: Parameters<typeof run>[0] extends infer C ? C extends { type: "issue.update"; patch: infer P } ? P : never : never) => void run({ type: "issue.update", issue: issue.id, patch })
   const worked = (t: Thread) => Number(live(t.state)) * 2 + Number(t.issue === issue.id)
@@ -55,6 +55,11 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
   }
   /** Finished with no pull request to follow, so what came of it is his to look at. */
   const ready = (t: Thread) => issue.state === "review" && t.state === "done" && t.pull?.state !== "open" && t.pull?.state !== "draft"
+  /** A task since moved to another issue has that one's work now. */
+  const mine = threads.filter((t) => !t.issue || t.issue === issue.id)
+  /** Finished work while the issue waits on him, also when a later try failed. */
+  const result = issue.state === "review" && !mine.some((t) => live(t.state)) ? mine.find((t) => t.state === "done") : undefined
+  const startable = idle && bot && issue.source === undefined ? bot : undefined
   const line = (t: Thread, first: boolean) => {
     const said = t.step ?? (t.state && stateWords[t.state])
     if (!first) return ["Earlier", ago(t.at, now), said].filter(Boolean).join(" · ")
@@ -62,7 +67,7 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
   }
   return (
     <DetailCard open onOpenChange={(o) => !o && close()} container={container} layoutId={"issue-" + issue.id} eyebrow={<>{issue.key || "To-do"}{project && <> · {project.name}</>}</>}
-      title={own ? <Words key={issue.id} label="title" value={issue.title} onSave={(text, was) => rewrite("title", text, was)} /> : issue.title}
+      title={own ? <Words key={issue.id} label="title" value={issue.title} kept={{ in: drafts, at: issue.id + ":title" }} onSave={(text, was) => rewrite("title", text, was)} /> : issue.title}
       aside={<>
         <Group title="Status"><Pick label="Move to" value={issue.state} choices={issueStates.map((s) => ({ value: s.state, label: s.label, icon: <IssueGlyph state={s.state} /> }))} onPick={(s) => set({ state: s as IssueState })}><button className={field}><IssueGlyph state={issue.state} /> {stateLabel(issue.state)}</button></Pick></Group>
         <Group title="With"><Pick label="Give it to" value={issue.assignee} choices={agentChoices(work, true, issue.project)} onPick={(assignee) => set({ assignee, ...(assignee !== "me" && { state: "doing" as const }) })}><button className={field}>{issue.assignee === "me" ? "You" : agent ? <><Face agent={agent} size={18} /> {agent.name}</> : <span className="text-muted-foreground">Nobody</span>}</button></Pick></Group>
@@ -75,9 +80,12 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
         {own && <button className={cn(field, "text-muted-foreground")} onClick={remove}><Trash2 className="size-3.5" /> Remove issue</button>}
       </>}>
       {own
-        ? <Words key={issue.id} label="description" long value={issue.body ?? ""} disabled={issue.partial} onSave={(text, was) => rewrite("body", text, was)} />
+        ? <Words key={issue.id} label="description" long value={issue.body ?? ""} disabled={issue.partial} kept={{ in: drafts, at: issue.id + ":body" }} onSave={(text, was) => rewrite("body", text, was)} />
         : <p className={cn("text-body leading-5 whitespace-pre-wrap text-pretty", !issue.body && "text-muted-foreground")}>{issue.body ?? "No description"}</p>}
-      {idle && bot && issue.source === undefined && <Button size="sm" className="mt-3 rounded-full px-3.5" onClick={() => set({ assignee: bot.id, state: "doing" })}><Play className="size-3! fill-current" /> Start with {bot.name}</Button>}
+      {(result || startable) && <div className="mt-3 flex flex-wrap gap-2">
+        {result && <Button size="sm" className="rounded-full px-3.5" onClick={() => route.go(threadPlace(result))}>See the result</Button>}
+        {startable && <Button size="sm" variant={result ? "outline" : "default"} className="rounded-full px-3.5" onClick={() => set({ assignee: startable.id, state: "doing" })}><Play className="size-3! fill-current" /> Start {result && "again "}with {startable.name}</Button>}
+      </div>}
       {threads.length > 0 && <section aria-label="Work" className="mt-5">
         <div className="overflow-hidden rounded-card border bg-card [&>*+*]:border-t">
           {threads.map((t, i) => (
@@ -140,43 +148,66 @@ function DueDate({ due, now, onSave }: { due?: number; now: number; onSave: (due
   )
 }
 
-/** Words he presses to change, an issue's or a bot's name. One that changed elsewhere meanwhile is shown to him before his can replace it. */
-export function Words({ label, value, long, disabled, onSave }: { label: string; value: string; long?: boolean; disabled?: boolean; onSave: (text: string, was: string) => Promise<boolean> }) {
-  const [edit, setEdit] = useState<{ text: string; was: string }>()
-  const [saving, setSaving] = useState(false)
+/** Words he presses to change, an issue's or a bot's name. One that changed elsewhere meanwhile is shown to him before his can replace it. With `kept`, what he typed and didn't save is still there when the field comes back. */
+export function Words({ label, value, long, disabled, kept, onSave }: { label: string; value: string; long?: boolean; disabled?: boolean; kept?: { in: Map<string, Draft>; at: string }; onSave: (text: string, was: string) => Promise<boolean> }) {
+  const [own] = useState(() => new Map<string, Draft>())
+  const drafts = kept?.in ?? own, at = kept?.at ?? ""
+  const [, redraw] = useReducer((n: number) => n + 1, 0)
+  /** Only a field he just opened takes the typing. */
+  const [pressed, setPressed] = useState(false)
+  // As the field comes back, a draft that says nothing new is dropped.
+  useState(() => {
+    const left = drafts.get(at)
+    if (left && !left.sending && (disabled ? [left.was] : [left.was, value]).some((same) => same.trim() === left.text.trim())) drafts.delete(at)
+  })
+  const edit = drafts.get(at)
+  const setEdit = (next?: Draft) => {
+    if (next) drafts.set(at, next)
+    else drafts.delete(at)
+    redraw()
+  }
+  const sending = edit?.sending
+  useEffect(() => { void sending?.then(redraw) }, [sending])
   if (!edit) return (
-    <button type="button" aria-label={"Edit " + label} disabled={disabled} onClick={() => setEdit({ text: value, was: value })}
+    <button type="button" aria-label={"Edit " + label} disabled={disabled} onClick={() => { setPressed(true); setEdit({ text: value, was: value }) }}
       className={cn("-mx-1.5 block w-[calc(100%+12px)] rounded-md px-1.5 text-left whitespace-pre-wrap wrap-anywhere outline-none enabled:hover:bg-foreground/[0.06] focus-visible:ring-2 focus-visible:ring-ring/50", long && "py-0.5 text-body leading-5", long && !value && "text-muted-foreground")}>
       {value || "Add a description"}
     </button>
   )
   // While it is on its way `value` is already his, and his words stay here until they are taken.
-  const changed = !saving && value !== edit.was
-  const save = async () => {
-    if (saving) return
+  const saving = Boolean(sending)
+  const changed = !saving && !disabled && value !== edit.was
+  const save = () => {
+    if (saving || disabled) return
     const text = edit.text.trim()
-    if (text === value || text === edit.was || (!long && !text)) return setEdit(undefined)
-    setSaving(true)
-    if (await onSave(text, changed ? value : edit.was)) setEdit(undefined)
-    setSaving(false)
+    if (text === value || (!long && !text)) return setEdit(undefined)
+    const sent: Draft = { ...edit }, over = changed ? value : edit.was
+    sent.sending = onSave(text, over).then((taken) => {
+      if (drafts.get(at) === sent) {
+        if (taken) drafts.delete(at)
+        else drafts.set(at, { text: edit.text, was: over })
+      }
+      return taken
+    })
+    setEdit(sent)
   }
   const props = {
-    "aria-label": long ? "Description" : label.charAt(0).toUpperCase() + label.slice(1), autoFocus: true, value: edit.text, readOnly: saving,
+    "aria-label": long ? "Description" : label.charAt(0).toUpperCase() + label.slice(1), autoFocus: pressed, value: edit.text, readOnly: saving,
     onChange: (e: { target: { value: string } }) => setEdit({ ...edit, text: e.target.value }),
     onKeyDown: (e: KeyboardEvent) => {
       if (e.nativeEvent.isComposing || e.keyCode === 229) return
-      if (e.key === "Escape") setEdit(undefined)
-      else if (e.key === "Enter" && (!long || e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!changed) void save() }
+      if (e.key === "Escape") { if (!saving) setEdit(undefined) }
+      else if (e.key === "Enter" && (!long || e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!changed) save() }
     },
     className: "w-full rounded-md border bg-card px-2 py-1 text-body font-normal tracking-normal outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
   }
   return (
-    <form data-keeps-escape className="space-y-1.5 text-small font-normal tracking-normal" onSubmit={(e) => { e.preventDefault(); void save() }}>
+    <form data-keeps-escape className="space-y-1.5 text-small font-normal tracking-normal" onSubmit={(e) => { e.preventDefault(); save() }}>
       {long ? <textarea {...props} rows={5} /> : <input {...props} />}
       {changed && <p role="status" className="text-muted-foreground wrap-anywhere">Changed somewhere else. It now says: “{value}”</p>}
       <span className="flex gap-1.5">
-        <Button type="submit" size="xs" disabled={saving} className="rounded-full px-3">{changed ? "Replace it" : "Save"}</Button>
-        <Button type="button" size="xs" variant="ghost" className="rounded-full px-3" onClick={() => setEdit(undefined)}>Cancel</Button>
+        <Button type="submit" size="xs" disabled={saving || disabled} className="rounded-full px-3">{changed ? "Replace it" : "Save"}</Button>
+        <Button type="button" size="xs" variant="ghost" disabled={saving} className="rounded-full px-3" onClick={() => setEdit(undefined)}>Cancel</Button>
       </span>
     </form>
   )

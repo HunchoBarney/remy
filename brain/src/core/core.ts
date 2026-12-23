@@ -186,7 +186,8 @@ export class Core {
           found.push(...as("run", store.list("run", { thread: query.id }).objects), ...as("request", store.all("request", { state: ["open"], thread: query.id })),
             ...as("result", store.list("result", { thread: query.id }).objects));
         } else if (query.kind === "issue") {
-          const { blocked_by } = object as CoreObjects["issue"];
+          const { blocked_by, links } = object as CoreObjects["issue"];
+          found.push(...as("thread", links.flatMap((link) => (link.kind === "thread" ? store.get("thread", link.id) ?? [] : []))));
           found.push(...as("issue", [...blocked_by.map((id) => store.need("issue", id)), ...store.list("issue", { parent: query.id }).objects]), ...as("run", store.list("run", { issue: query.id }).objects));
           return { changes: found, body: store.body(query.id), ...store.events(query.id) };
         } else if (query.kind === "agent" || query.kind === "run") {

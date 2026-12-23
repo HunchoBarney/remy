@@ -132,6 +132,20 @@ it("follows a conversation from his words through the work to the answer", async
   expect(h.read().threads[0]).toMatchObject({ state: "done", step: undefined, started_at: undefined })
 })
 
+it("loads an issue's own finished work, however far down his conversations it is", async () => {
+  const h = await open()
+  const issue = h.elsewhere({ op: "issue.create", issue: { title: "Fix the login" } }).made!
+  const old = h.elsewhere({ op: "thread.create", issue, text: "Work on this issue." }).made!
+  h.core.change((work) => { work.moveRun(h.runOf(old).id, "running"); work.moveRun(h.runOf(old).id, "done"); h.core.store.set("thread", h.core.store.need("thread", old), { last_at: 1 }) })
+  for (let n = 0; n < 60; n++) h.elsewhere({ op: "run.stop", thread: h.elsewhere({ op: "thread.create", text: "Later " + n }).made! })
+  // What the brain was still holding to tell its windows goes out before this one is there.
+  await new Promise((done) => setTimeout(done, 500))
+  await h.connect()
+  expect(h.read().threads.some((t) => t.id === old)).toBe(false)
+  h.source.open(issue)
+  await vi.waitFor(() => expect(h.read().threads.find((t) => t.id === old)).toMatchObject({ issue, state: "done" }))
+})
+
 it("shows the brain's record of what was done, adding only the receipts it never has, and reads and undoes its rows", async () => {
   const h = await open()
   await h.connect([CORE, "did.get"])

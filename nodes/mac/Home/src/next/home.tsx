@@ -142,7 +142,7 @@ function useMovable(children: ReactNode) {
 }
 
 /** His own to-dos due today or overdue. One he ticks off here stays, so he can take it back. */
-function useDueToDos(route: Route): OwnToDo[] {
+export function useDueToDos(route: Route): OwnToDo[] {
   const work = useWork()
   const run = useRun()
   const tomorrow = new Date(useMinute()).setHours(24, 0, 0, 0)
