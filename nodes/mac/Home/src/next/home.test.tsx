@@ -151,41 +151,30 @@ it("says nothing needs him only once everything was read and no card waits", asy
   expect(nothingSaved.querySelector('main [data-slot="skeleton"]')).toBeNull()
 })
 
-it("shows what's coming up once: beside Home when there's room, in it when there isn't, and not at all with nothing dated", async () => {
+it("reads in one order with his day beside it, and shows each thing once", async () => {
   const [first] = mockCardOffers(Date.now()), card = { ...first, card: { ...first.card!, ends_at: Date.now() + 86_400_000 } }
-  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get")
-  for (const [room, suggestions, column, main] of [[1080, [card], 1, 0], [1079, [card], 0, 1], [1080, [], 0, 0]] as const) {
-    width.mockReturnValue(room)
-    const el = await open(undefined, source, gmail, { type: "suggestions", suggestions })
-    const shown = [...el.querySelectorAll('[aria-label="Coming up"]')]
-    expect([shown.filter((s) => s.closest('aside[aria-label^="Coming up"]')).length, shown.filter((s) => s.closest("[data-home]")).length]).toEqual([column, main])
-    expect(Boolean(el.querySelector('[aria-label="What Remy did"]'))).toBe(room === 1080)
-    close()
+  const names = (el: HTMLElement) => [...el.querySelectorAll(".day-work section[aria-label]")].map((s) => s.getAttribute("aria-label")).filter((name) => ["Needs you", "Coming up", "What Remy did"].includes(name!))
+  const el = await open(undefined, source, gmail, { type: "suggestions", suggestions: [card] })
+  expect(names(el)).toEqual(["Needs you", "Coming up", "What Remy did"])
+  const day = el.querySelector('aside[aria-label="Your day"]')!
+  expect(el.querySelector(".day-work")!.nextElementSibling).toBe(day)
+  for (const part of [".day-date", ".day-next", '[aria-label$="to-dos with a due date"]']) {
+    expect(el.querySelectorAll(part)).toHaveLength(1)
+    expect(day.querySelector(part)).not.toBeNull()
   }
-  width.mockRestore()
+  expect(day.querySelector(".day-gap")).toBeNull()
+  close()
+  expect(names(await open(undefined, source, gmail, { type: "suggestions", suggestions: [] }))).toEqual(["Needs you", "What Remy did"])
 })
 
-it("keeps the card he opened and what he unticked when Coming up moves to the other column", async () => {
-  const [first] = mockCardOffers(Date.now()), card = { ...first, card: { ...first.card!, ends_at: Date.now() + 86_400_000 } }
-  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1080), resized = new Set<() => void>()
-  vi.stubGlobal("ResizeObserver", class { constructor(private run: () => void) {} observe() { resized.add(this.run) } unobserve() {} disconnect() { resized.delete(this.run) } })
-  const el = await open(undefined, source, gmail, { type: "suggestions", suggestions: [card] })
-  const coming = () => el.querySelector('[aria-label="Coming up"]')!
-  act(() => coming().querySelector<HTMLElement>("button[aria-expanded]")!.click())
-  const box = () => coming().querySelector<HTMLElement>('[role="checkbox"]')!
-  expect(box().getAttribute("aria-checked")).toBe("true")
-  act(() => box().click())
-  box().focus()
-  for (const [room, inside] of [[1079, "[data-home]"], [1080, "aside"]] as const) {
-    width.mockReturnValue(room)
-    act(() => { for (const run of [...resized]) run() })
-    expect(coming().closest(inside)).not.toBeNull()
-    expect(coming().querySelector("button[aria-expanded]")!.getAttribute("aria-expanded")).toBe("true")
-    expect(box().getAttribute("aria-checked")).toBe("false")
-    expect(document.activeElement).toBe(box())
-  }
-  width.mockRestore()
-  vi.unstubAllGlobals()
+it("keeps his to-dos to five rows and says how many more there are", async () => {
+  const work = new MockWork("empty")
+  work.delay = 0
+  for (let n = 0; n < 8; n++) await work.run({ type: "issue.create", title: "To-do " + n, patch: { due: new Date().setHours(23, 59, 59, 0) } })
+  const el = await open(undefined, work)
+  const list = el.querySelector('[aria-label="Next 5 of 8 to-dos with a due date"]')!
+  expect(list.querySelectorAll("li")).toHaveLength(5)
+  expect(list.closest("section")!.textContent).toContain("3 more")
 })
 
 it("lists in Today his to-dos due today or overdue, to tick off and take back", async () => {

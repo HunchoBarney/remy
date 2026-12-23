@@ -12,7 +12,7 @@ const LAST = "Please hold off until I've spoken to legal on Monday."
 
 let rig, me
 before(async () => {
-  rig = await startRig({ connected: ["gmail", "googlecalendar"], next: true, keysVars: { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" } })
+  rig = await startRig({ connected: ["gmail", "googlecalendar", "linear"], next: true, keysVars: { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" } })
   me = await person(rig, { width: 1440, height: 900 })
   me.page.setDefaultTimeout(15_000)
 })
@@ -102,4 +102,30 @@ test("a reply sent from Home is in the conversation he already had open in Mail"
   await until(async () => (await reader.innerText()).includes("We are in, book it."))
   await me.shot("mail-after-home-reply")
   assert.match(await reader.innerText(), /We are in, book it\./)
+})
+
+test("at his window's size Home reads from the ask box to what Remy did, with his day on the right and Remy's face once", async () => {
+  const own = await person(rig, { width: 1263, height: 686, dark: true })
+  try {
+    await own.sees("What Remy did", 60_000)
+    await own.page.locator(".day-todos li").first().waitFor({ timeout: 30_000 })
+    await own.page.getByRole("region", { name: "Today" }).getByText("Design review").waitFor({ state: "attached", timeout: 30_000 })
+    await own.shot("home-day-right")
+    const seen = await own.page.evaluate(() => {
+      const at = (what) => document.querySelector(what).getBoundingClientRect()
+      const work = at(".day-work"), day = at("[aria-label='Your day']"), hours = document.querySelector("[aria-label=Today]")
+      const now = hours.querySelector(".bg-coral").getBoundingClientRect(), shown = hours.getBoundingClientRect()
+      return {
+        beside: day.left >= work.right - 1 && day.right <= innerWidth,
+        cut: [...document.querySelectorAll(".day-date, .day-conditions, .day-todos li, .day-ask")].filter((part) => { const box = part.getBoundingClientRect(); return box.bottom > innerHeight || box.right > innerWidth }).map((part) => part.textContent),
+        now: now.top >= shown.top && now.bottom <= shown.bottom,
+        sections: [...document.querySelectorAll(".day-work section[aria-label]")].map((part) => part.getAttribute("aria-label")).filter((name) => ["Needs you", "Mail", "Coming up", "Waiting on", "What Remy did"].includes(name)),
+        faces: [...document.querySelectorAll("svg path[fill='#E85262']")].map((part) => part.closest("button")?.textContent.trim()),
+      }
+    })
+    const order = ["Needs you", "Mail", "Coming up", "Waiting on", "What Remy did"]
+    assert.deepEqual(seen, { beside: true, cut: [], now: true, sections: order.filter((name) => seen.sections.includes(name)), faces: ["Ask Remy"] })
+    for (const name of ["Needs you", "Mail", "What Remy did"]) assert.ok(seen.sections.includes(name), name + " is missing")
+    assert.deepEqual(own.errors, [])
+  } finally { await own.close() }
 })

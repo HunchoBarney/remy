@@ -2,6 +2,7 @@ import { Activity, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, u
 import { motion, useReducedMotionConfig } from "motion/react"
 import { ChevronLeft, ChevronRight, PanelLeft } from "lucide-react"
 import { toast } from "sonner"
+import { FaceOnce } from "@/components/remy-mark"
 import { ConnectionProgress } from "@/components/connection-progress"
 import { LiveCalls } from "@/components/live-calls"
 import { OfflineNotice } from "@/components/connection-notice"
@@ -210,6 +211,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   }
   const spring = reduce ? { duration: 0 } : { type: "spring" as const, duration: 0.32, bounce: 0 }
   return (
+    <FaceOnce value>
     <div ref={setRoot} data-shell="next" data-area={place.area} className="relative isolate flex h-full min-h-0 flex-col bg-background text-foreground">
       {dither && <HomeDither palette={areaInfo(place.area).palette} />}
       {!native && <span className="pointer-events-none absolute top-5 left-4 z-20 flex gap-2" aria-hidden>{["#FF5F57", "#FEBC2E", "#28C840"].map((c) => <span key={c} className="size-3 rounded-full shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.12)]" style={{ background: c }} />)}</span>}
@@ -246,6 +248,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
       <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
       <Palette open={palette} onOpenChange={setPalette} route={route} stop={stop} dock={() => { if (!toBox()) setDock(true) }} feedback={() => setFeedback(true)} inbox={mail && (() => go("inbox"))} />
     </div>
+    </FaceOnce>
   )
 }
 export { areas }

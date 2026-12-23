@@ -333,3 +333,19 @@ it("says which conversation didn't stop when he stops just one", async () => {
   const title = source.read().threads.find((t) => t.id === "reconnect")!.title
   expect(error).toHaveBeenCalledWith(`Couldn’t confirm ${title} stopped.`)
 })
+
+it("shows Remy's face on Ask Remy and nowhere else, beside a chat or not", async () => {
+  const { el, source, route, pass, press } = await open()
+  const faces = () => [...document.querySelectorAll('svg path[fill="#E85262"]')].map((p) => p.closest("button")?.textContent?.trim())
+  const chat = latestChat(source.read())!
+  for (const place of [{ area: "home" }, { area: "home", page: "did" }, { area: "home", page: "new" }, threadPlace(chat), { area: "bots" }, { area: "bots", id: "remy" }, { area: "settings" }] as const) {
+    await act(async () => route.go(place))
+    await pass(300)
+    expect(faces(), JSON.stringify(place)).toEqual(["Ask Remy"])
+  }
+  await act(async () => route.go({ area: "bots" }))
+  await press("j")
+  await pass(500)
+  expect(el.querySelector('aside[aria-label="Remy"]')).not.toBeNull()
+  expect(faces()).toEqual(["Ask Remy"])
+}, 30_000)

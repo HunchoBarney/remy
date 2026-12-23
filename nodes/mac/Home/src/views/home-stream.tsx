@@ -84,8 +84,8 @@ function WaitingOn({ go, link }: { go: Navigate; link: boolean }) {
   )
 }
 
-/** `decisions` and `working` are the caller's own rows, in place of the ones Code and Bots bring. `coming` takes the place of Coming up; null when the caller shows it elsewhere. `done` is what the caller says was finished. */
-export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, decided, working, done: finished, coming = <Fresh parts={["suggestions"]}><ComingUp /></Fresh>, judged }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; decisions?: ReactNode; decided?: number; working?: ReactNode; coming?: ReactNode; done?: ReactNode; judged?: boolean }) {
+/** `decisions` and `working` are the caller's own rows, in place of the ones Code and Bots bring. `done` is what the caller says was finished. */
+export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, decided, working, done: finished, judged }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; decisions?: ReactNode; decided?: number; working?: ReactNode; done?: ReactNode; judged?: boolean }) {
   const client = useClient()
   const { runs, features, writing, errors } = useRemyState()
   const { on: hasPhone } = usePhone()
@@ -105,10 +105,9 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, dec
         {needsEmail && <Fresh parts={["apps"]}><ConnectApps email /></Fresh>}
         <StaleLine parts={["feed"]} />
         <Fresh parts={["feed"]}><NeedsYou stream judged={judged} decisions={hasPhone ? <><PhoneCards />{decisions ?? asks}</> : decisions ?? asks} decided={decided} limit={limit} onMore={setAllNeeds} onSeeAll={() => go("inbox")} seeAll={own ? "See all" : undefined} /></Fresh>
-        {finished}
         <div className="px-3 empty:hidden"><CalendarOffer home /></div>
         <Fresh parts={["feed"]}><HomeMail needs={allNeeds ? Infinity : limit} judged={judged} /></Fresh>
-        {coming}
+        <Fresh parts={["suggestions"]}><ComingUp /></Fresh>
         {needsConnect && !needsEmail && <div className="px-3"><ConnectApps onBrowse={() => go("settings")} /></div>}
         {(live.length > 0 || (own ? working : CodeHome || BotWork)) && (
           <Section title="Working on" className="day-optional" action={own ? undefined : live.length > 1
@@ -126,6 +125,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, decisions, dec
         <StaleLine parts={["suggestions"]} />
         <Fresh parts={["suggestions"]}><Proactive ready={ready} skip={dated} limit={1} onChat={() => go("chat")} /></Fresh>
         <Fresh parts={["feed"]}><WaitingOn go={go} link={!own} /></Fresh>
+        {finished}
       </div>
     </>
   )

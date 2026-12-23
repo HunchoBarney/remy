@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
-import { ArrowRight, ChevronRight, CircleAlert, Undo2 } from "lucide-react"
+import { ArrowRight, Check, ChevronRight, CircleAlert, Undo2 } from "lucide-react"
+import { Section } from "@/components/cards"
 import { InlineError } from "@/components/inline-error"
 import { Button } from "@/components/ui/button"
 import { useAway } from "@/lib/away"
@@ -8,7 +9,7 @@ import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import type { Did } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
-import { agentOf, AppMark, Face, useMinute } from "./bits"
+import { agentOf, AppMark, BotFace, Face, useMinute } from "./bits"
 import { issuePlace, type Route } from "./route"
 
 /** Where a row leads: its issue, its conversation, its bot, or the page it is about. Named for what each is, never for what he asked there. */
@@ -27,9 +28,15 @@ function useLinks(did: Did, route: Route) {
   ]
 }
 
+/** The bot that did it; for Remy, the app he did it in. */
+function Who({ did }: { did: Did }) {
+  const agent = agentOf(useWork(), did.agent)
+  if (did.agent !== "remy") return <Face agent={agent} size={22} className="mt-0.5" />
+  return <span className="mt-0.5 grid size-[22px] shrink-0 place-items-center">{did.app && did.app !== "remy" ? <AppMark slug={did.app} className="size-[18px]" /> : <Check className="size-4 text-muted-foreground" aria-hidden />}</span>
+}
+
 /** One thing done: who, what, for which mail or event, when. The reason is there when he opens it. */
 export function DidRow({ did, route }: { did: Did; route: Route }) {
-  const work = useWork()
   const run = useRun()
   const [open, setOpen] = useState(false)
   const links = useLinks(did, route)
@@ -38,10 +45,10 @@ export function DidRow({ did, route }: { did: Did; route: Route }) {
   return (
     <div className="group @container/did rounded-row transition-colors duration-100 hover:bg-muted/60">
       <div className="flex items-start gap-2.5 px-2 py-1.5">
-        <Face agent={agentOf(work, did.agent)} size={22} className="mt-0.5" />
+        <Who did={did} />
         <button disabled={!more} aria-expanded={more ? open : undefined} onClick={() => setOpen(!open)} className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
           <span className={cn("line-clamp-2 text-body font-medium text-pretty", did.undone && "text-muted-foreground line-through decoration-faint")}>{wrong && <span className="mr-1.5 inline-flex items-center gap-1 align-bottom text-small text-coral"><CircleAlert className="size-3" aria-hidden />{wrong}</span>}{did.text}</span>
-          {did.about && <span className="flex items-center gap-1.5 text-small text-muted-foreground">{did.app && <AppMark slug={did.app} className="size-3" />}<span className="truncate">{did.about}</span></span>}
+          {did.about && <span className="flex items-center gap-1.5 text-small text-muted-foreground">{did.app && did.agent !== "remy" && <AppMark slug={did.app} className="size-3" />}<span className="truncate">{did.about}</span></span>}
         </button>
         <span className={cn("relative shrink-0 text-small text-faint tabular", did.undo && !did.undone && "@max-[420px]/did:group-hover:hidden @max-[420px]/did:group-focus-within:hidden")}>{timeOf(did.at)}</span>
         {did.undo && !did.undone && <Button size="xs" variant="ghost" className="-my-0.5 text-muted-foreground @max-[420px]/did:sr-only @max-[420px]/did:group-hover:not-sr-only @max-[420px]/did:group-focus-within:not-sr-only" onClick={() => void run({ type: "did.undo", did: did.id })}><Undo2 /> Undo</Button>}
@@ -56,27 +63,19 @@ export function DidRow({ did, route }: { did: Did; route: Route }) {
   )
 }
 
-/** When this window opened. */
-const opened = Date.now()
-
-/** What was done, for Home, with what happened while he was away on top. A `narrow` Home has no room for the past: only what is new. */
-export function Done({ route, narrow }: { route: Route; narrow?: boolean }) {
+/** What was done, for Home, with what happened while he was away on top. */
+export function Done({ route }: { route: Route }) {
   const work = useWork()
   const away = useAway()
-  const limit = narrow ? 4 : 8
+  const limit = 5
   const fresh = work.did.filter((d) => away(d.at))
-  const others = work.did.filter((d) => !away(d.at) && (!narrow || d.at > opened))
-  const rest = others.slice(0, Math.max(limit - fresh.length, narrow ? 2 : 3))
+  const rest = work.did.filter((d) => !away(d.at)).slice(0, Math.max(limit - fresh.length, 2))
   const part = (title: string, rows: Did[], more = 0) => (
-    <section aria-label={title} className="pl-1">
-      <h3 className="mb-1 flex items-center justify-between pl-2 text-small font-semibold">{title} <Button size="xs" variant="ghost" className="font-normal text-muted-foreground" onClick={() => route.go({ area: "home", page: "did" })}>{more ? <><span className="tabular">{more}</span> more</> : "All"} <ArrowRight /></Button></h3>
-      {rows.map((d) => <DidRow key={d.id} did={d} route={route} />)}
-      {!work.did.length && <p className="px-2 text-body text-muted-foreground">Nothing yet</p>}
-    </section>
+    <Section title={title} action={<Button size="xs" variant="ghost" onClick={() => route.go({ area: "home", page: "did" })}>{more ? <><span className="tabular">{more}</span> more</> : "All"} <ArrowRight /></Button>}>
+      <div className="px-1">{rows.map((d) => <DidRow key={d.id} did={d} route={route} />)}</div>
+    </Section>
   )
-  const since = fresh.length > 0 && part("Since you last looked", fresh.slice(0, limit), Math.max(fresh.length - limit, 0))
-  if (!narrow) return <>{since}{part("What Remy did", rest)}</>
-  return since || rest.length ? <div className="space-y-3">{since}{rest.length > 0 && part("Latest", rest)}</div> : null
+  return <>{fresh.length > 0 && part("Since you last looked", fresh.slice(0, limit), Math.max(fresh.length - limit, 0))}{rest.length > 0 && part("What Remy did", rest)}</>
 }
 
 /** Reads further back as he reaches the end. */
@@ -109,7 +108,7 @@ export function DidView({ route }: { route: Route }) {
     <div className="h-full overflow-y-auto px-6 pb-10">
       <div className="mx-auto max-w-[720px]">
         <div role="tablist" aria-label="Who" className="mb-3 flex flex-wrap gap-1">
-          {[{ id: "", name: "Everyone" }, ...agents].map((a) => <button key={a.id} role="tab" aria-selected={who === a.id} onClick={() => setWho(a.id)} className="flex h-7 items-center gap-1.5 rounded-full px-2.5 text-small font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-foreground/[0.07] aria-selected:text-foreground">{"face" in a && <Face agent={a} size={16} />}{a.name}</button>)}
+          {[{ id: "", name: "Everyone" }, ...agents].map((a) => <button key={a.id} role="tab" aria-selected={who === a.id} onClick={() => setWho(a.id)} className="flex h-7 items-center gap-1.5 rounded-full px-2.5 text-small font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-foreground/[0.07] aria-selected:text-foreground">{"face" in a && <BotFace agent={a} size={16} />}{a.name}</button>)}
         </div>
         {days.map((day) => <section key={day} aria-label={day} className="mb-5"><h3 className="mb-0.5 px-2 text-small font-semibold text-muted-foreground">{day}</h3>{list.filter((d) => dayLabel(d.at, now) === day).map((d) => <DidRow key={d.id} did={d} route={route} />)}</section>)}
         {!list.length && !work.moreDid && <p className="px-2 text-body text-muted-foreground">Nothing yet</p>}

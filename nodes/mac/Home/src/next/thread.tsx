@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils"
 import { checksState, childrenOf, live, type Entry, type Thread } from "@/work/model"
 import { useEntries, useStore, useWork } from "@/work/store"
 import { Ask } from "./ask"
-import { agentOf, Dot, Face, IssueGlyph, Since, stateWords } from "./bits"
+import { agentOf, BotFace, Dot, Face, IssueGlyph, Since, stateWords } from "./bits"
 import { NextStep, useHere } from "./code/here"
 import { CheckMark, PullIcon, pullState, WorkPane, type Pane } from "./pane"
 import { Prose, WebLink } from "@/components/prose"
@@ -58,7 +58,7 @@ export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead:
   if (entry.kind === "you") return <p className="ml-auto w-fit max-w-[82%] rounded-[18px] rounded-br-md bg-secondary px-3.5 py-2 text-[13.5px] leading-[19px] whitespace-pre-wrap text-pretty wrap-anywhere">{entry.text}</p>
   if (entry.kind === "other") return <div className="flex gap-2.5"><span className="w-[22px] shrink-0"><Phone className="mt-1 ml-1 size-3.5 text-muted-foreground" /></span><p className="min-w-0 flex-1 border-l-2 pl-2.5 text-[13.5px] leading-[20px] whitespace-pre-wrap text-pretty wrap-anywhere"><span className="block text-small font-medium text-muted-foreground">{entry.name}</span>{entry.text}</p></div>
   if (entry.kind === "made") return (
-    <div className="ml-8 rounded-card border bg-card px-3 py-2 text-body">
+    <div className="talk-made ml-8 rounded-card border bg-card px-3 py-2 text-body">
       <div className="flex items-start gap-2">
         {entry.pull && <PullIcon pull={entry.pull} className="mt-0.5 shrink-0" />}
         <p className="min-w-0 flex-1 font-medium wrap-anywhere">{entry.url ? <WebLink url={entry.url}>{entry.title}</WebLink> : entry.title}</p>
@@ -81,7 +81,7 @@ export function Line({ entry, route, lead }: { entry: Entry; route: Route; lead:
   const agent = agentOf(work, entry.kind === "say" || entry.kind === "steps" ? entry.agent : undefined)
   return (
     <div className="flex gap-2.5">
-      <span className="w-[22px] shrink-0">{lead && agent && <Face agent={agent} size={22} />}</span>
+      <span className="talk-lead w-[22px] shrink-0">{lead && agent && <BotFace agent={agent} size={22} />}</span>
       <div className="min-w-0 flex-1">
         {entry.kind === "say" && <Prose text={entry.text} />}
         {entry.kind === "steps" && <Steps entry={entry} />}
@@ -97,7 +97,7 @@ export function Working({ thread, lead, helpers }: { thread: Thread; lead: boole
   const agent = agentOf(useWork(), thread.agent)
   return (
     <div aria-label={(agent?.name ?? "Remy") + " is working"} role="status" className="flex items-center gap-2.5">
-      <span className="w-[22px] shrink-0">{lead && agent && <Face agent={agent} size={22} />}</span>
+      <span className="talk-lead w-[22px] shrink-0">{lead && agent && <BotFace agent={agent} size={22} />}</span>
       <TextShimmer as="span" duration={2} className="min-w-0 truncate text-[13.5px] leading-[20px]">{helpers ? "Waiting for " + (helpers === 1 ? "a helper" : helpers + " helpers") : thread.step ?? (thread.state === "queued" ? "Waiting to start" : "Thinking")}</TextShimmer>
       {thread.started_at && <Since from={thread.started_at} />}
     </div>
@@ -133,6 +133,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const toggle = (next: Pane, from?: HTMLElement) => { opener.current = from ?? document.activeElement as HTMLElement; setPane(pane === next ? undefined : next) }
   const chip = "flex h-6 min-w-0 items-center gap-1 rounded-full px-2 text-small text-muted-foreground"
   const last = entries?.at(-1)
+  const alone = thread.agent === "remy" && !entries?.some((e) => "agent" in e && e.agent !== "remy")
   const earlier = source.earlier?.(id)
   /** Keeps what he is reading where it is while older lines arrive above it. */
   const back = async () => {
@@ -149,12 +150,12 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
       <div className="talk-grid" data-pane={pane}>
         <section aria-label={thread.title} className="talk-main flex min-w-0 flex-col">
           <header className="mx-auto w-full max-w-[720px] shrink-0 px-6 pb-2">
-            {parent && <button onClick={() => route.open(parent)} className="mb-0.5 flex max-w-full items-center gap-1 rounded text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={agentOf(work, parent.agent)} size={14} /><span className="truncate">{parent.title}</span><ChevronRight className="size-3" /></button>}
+            {parent && <button onClick={() => route.open(parent)} className="mb-0.5 flex max-w-full items-center gap-1 rounded text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"><BotFace agent={agentOf(work, parent.agent)} size={14} /><span className="truncate">{parent.title}</span><ChevronRight className="size-3" /></button>}
             <h2 className="truncate text-[17px] leading-6 font-semibold tracking-[-0.01em]" title={thread.title}>{thread.title}</h2>
             <div className="mt-0.5 -ml-2 flex flex-wrap items-center gap-0.5">
               {agent?.deleted
-                ? <span className={chip}><Face agent={agent} size={15} /> {agent.name}</span>
-                : <button className={cn(chip, "outline-none hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50")} onClick={() => route.go({ area: "bots", id: thread.agent })}><Face agent={agent} size={15} /> {agent?.name}</button>}
+                ? <span className={chip}><BotFace agent={agent} size={15} /> {agent.name}</span>
+                : <button className={cn(chip, "outline-none hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50")} onClick={() => route.go({ area: "bots", id: thread.agent })}><BotFace agent={agent} size={15} /> {agent?.name}</button>}
               {issue && <button className={cn(chip, "outline-none hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50")} onClick={() => route.go(issuePlace(issue))}><IssueGlyph state={issue.state} size={13} /> {issue.key || "To-do"}</button>}
               {project && <span className={chip}><Folder className="size-3.5" /> {project.name}</span>}
               {thread.branch && <span className={cn(chip, "max-w-56")} title={thread.branch}><GitBranch className="size-3.5 shrink-0" /> <span className="truncate font-mono text-meta">{thread.branch}</span></span>}
@@ -167,7 +168,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
           </header>
           <div className="relative min-h-0 flex-1">
             <div ref={log} role="log" aria-label="Conversation" tabIndex={0} onScroll={({ currentTarget: el }) => { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; if (following.current) setBelow(false) }} className="h-full overflow-y-auto outline-none [overflow-anchor:none]">
-              <div className="mx-auto w-full max-w-[720px] space-y-3.5 px-6 pt-3 pb-4">
+              <div className={cn("mx-auto w-full max-w-[720px] space-y-3.5 px-6 pt-3 pb-4", alone && "talk-remy")}>
                 {earlier && <Button size="xs" variant="ghost" className="mx-auto flex rounded-full text-muted-foreground" onClick={() => void back()}>Earlier</Button>}
                 {!entries ? <><Skeleton className="ml-auto h-9 w-56 rounded-2xl" /><Skeleton className="h-14 w-96" /></> : entries.map((entry, i) => {
                   if (entry.kind === "request" && on && onCard(phone, id)) return null

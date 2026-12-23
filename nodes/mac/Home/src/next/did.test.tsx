@@ -59,14 +59,12 @@ it("puts what happened while he was away on top, once, and takes it off after he
   expect(home.lines("What Remy did")).toEqual(["Row new", "Row old"])
 })
 
-it("keeps a narrow Home to what is new, and shows nothing when nothing is", () => {
-  const before = Date.now() - HOUR
-  const past = mount((route) => <Done route={route} narrow />, [row("old", before)])
-  expect(past.el.textContent).toBe("")
+it("keeps Home to a few, new ones first, and shows nothing when nothing was done", () => {
+  const none = mount((route) => <Done route={route} />, [])
+  expect(none.el.textContent).toBe("")
   act(() => root!.unmount())
-  const fresh = mount((route) => <Done route={route} narrow />, [row("now", Date.now() + 1000), row("old", before)])
-  expect(fresh.lines("Latest")).toEqual(["Row now"])
-  expect(fresh.el.querySelector('section[aria-label="What Remy did"]')).toBeNull()
+  const many = mount((route) => <Done route={route} />, Array.from({ length: 9 }, (_, i) => row(`${i}`, Date.now() - i)))
+  expect(many.lines("What Remy did")).toEqual(["Row 0", "Row 1", "Row 2", "Row 3", "Row 4"])
 })
 
 it("says what failed or isn't confirmed, and opens what a row is about", () => {
