@@ -281,14 +281,12 @@ export class Agents {
       for (const order of orders) {
         store.accepted(BRAIN_RUNNER, order.command);
         if (order.op !== "message") continue;
-        if (order.instruction) {
-          work.told(run, order.instruction);
-          // It wasn't written to this run alone, so it is no answer to what the run asked since.
-          if (this.calls(run.id).some((call) => call.state === "asked")) items.push(developer("He sent the next message to several agents at once. It answers nothing you asked him, so go on waiting for that."));
-          items.push({ role: "user", content: order.text });
-          continue;
-        }
-        for (const call of this.calls(run.id)) if (call.state === "asked") {
+        if (order.instruction) work.told(run, order.instruction);
+        const asked = this.calls(run.id).filter((call) => call.state === "asked");
+        // Only what he wrote to this run alone can be about what it asked him.
+        const other = order.instruction ? "He sent the next message to several agents at once." : store.sender(run.thread, order.command) === "agent" ? "Another agent sent the next message." : undefined;
+        if (other && asked.length) items.push(developer(`${other} It answers nothing you asked him, so go on waiting for that.`));
+        else for (const call of asked) {
           work.withdraw(call.request!);
           this.dropCall(run.id, call.id);
           items.push(developer(`He wrote instead of answering "${store.get("request", call.request!)?.title}", so it was not done. Ask again only if he still wants it.`));
