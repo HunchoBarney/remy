@@ -4,7 +4,7 @@ import { PROTOCOL, RunnerError, type Command, type Down, type Folder, type Folde
 import type { Offer, Question } from "../harness/publish.ts";
 import type { Used } from "../t3results.ts";
 import { ProtocolError, type ApprovalKind, type TurnMode, type TurnOutcome } from "../protocol.ts";
-import { Journal, type Asking, type Came, type Said } from "./journal.ts";
+import { Journal, type Asking, type Came, type Said, type Saved } from "./journal.ts";
 
 /** What a task has changed by now. */
 export interface Changes {
@@ -441,9 +441,8 @@ export class CoreRuns {
         const { said, stopping } = run.journal.saved;
         if (!said.some(({ key }) => key === command.key)) {
           if (run.journal.ended || run.ending || stopping) return { accepted: false };
-          run.journal.save({ said: [...said, { key: command.key, text: command.params.text }] });
-          // At once, because an older yes can be right behind.
-          this.withdraw(run);
+          // At once, because an older yes can be right behind, also for a helper that starts after a crash right here.
+          this.withdraw(run, { said: [...said, { key: command.key, text: command.params.text }] });
           run.letGo?.();
         }
         this.unsure.add(command.params.runId);
@@ -598,15 +597,15 @@ export class CoreRuns {
       }
       if (!at) return this.fail(run, run.why ?? "This work's folder isn't on this computer any more.");
       if (saved.publish?.state === "yes") {
-        await this.publish(run, at.threadId, saved.publish);
+        if (!saved.publish.check || (await this.stands(run, at.threadId, saved.publish))) await this.publish(run, at.threadId);
         continue;
       }
       if (saved.publish?.state === "came") {
-        const { why } = saved.publish;
-        // Something newer goes on, his words or a turn of his.
-        if (why !== undefined && !at.active && !at.queued && !at.sent && !waiting(run)) return this.end(run, "failed", why);
+        const { why, newer } = saved.publish;
+        // Something newer goes on or is there, from his words or a turn of his.
+        if (why !== undefined && !newer && !at.active && !at.queued && !at.sent && !waiting(run)) return this.end(run, "failed", why);
         this.came(run, saved.publish);
-        journal.save({ publish: { state: "over" } });
+        journal.save({ publish: newer ? undefined : { state: "over" } });
         this.report(run);
         continue;
       }
@@ -660,7 +659,7 @@ export class CoreRuns {
       const { publish } = journal.saved;
       if (publish?.state === "yes" || publish?.state === "came") continue;
       if (at.outcome === "completed" && this.publishes && spec.access === "write") {
-        if (publish?.state === "asked" && (found.unread || (found.changes?.mark === publish.mark && found.changes.tests === publish.tests))) return;
+        if (publish?.state === "asked" && holdsFor(publish, found)) return;
         this.withdraw(run);
         // Also without changes: it can have taken back what was published before.
         if (!journal.saved.publish && found.changes) {
@@ -703,23 +702,41 @@ export class CoreRuns {
     this.report(run);
   }
 
+  /** Whether he was told what is still so. A yes to anything else is taken back, and what is there now gets its own question. */
+  private async stands(run: Run, threadId: string, asking: Asking): Promise<boolean> {
+    run.recheck = false;
+    const found = await Promise.race([this.count(run, threadId, false), new Promise<undefined>((resolve) => (run.hold = () => resolve(undefined)))]);
+    run.hold = undefined;
+    // Then it is looked up once more.
+    if (!found || !this.mayGo(run) || run.recheck) return false;
+    if (holdsFor(asking, found)) return true;
+    run.recheck = true;
+    run.journal.save({ publish: undefined });
+    return false;
+  }
+
   /**
    * Does what he said yes to, and keeps what became of it. While GitHub's answers get lost nobody can say whether it worked, so
-   * it is tried again, by the next helper too, until his words wait or it took too long.
+   * it is tried again, by the next helper too, until his words wait or it was tried often enough.
    */
-  private async publish(run: Run, threadId: string, asking: Asking): Promise<void> {
+  private async publish(run: Run, threadId: string): Promise<void> {
     const { journal } = run;
-    const { seq, offer } = asking;
+    const now = () => journal.saved.publish as Asking;
+    const { seq, offer } = now();
     const left = new AbortController();
     run.hold = () => left.abort();
     /** What may have gone out by now. */
-    let sent = asking.sent ? UNSURE : undefined;
-    const come = (what: Pick<Came, "pull" | "why">) => journal.save({ publish: { state: "came", seq, ...what } });
+    let sent = now().sent ? UNSURE : undefined;
+    const come = (what: Pick<Came, "pull" | "why">) => journal.save({ publish: { state: "came", seq, ...(now().newer && { newer: true }), ...what } });
     try {
-      for (let tries = 1, wait = RETRY_MS; ; wait = Math.min(wait * 2, RETRY_MAX_MS)) {
+      for (let last = false, wait = RETRY_MS; ; ) {
+        // Counted before each one, so that a helper which dies over it every time doesn't go on forever.
+        const tries = (now().tries ?? 0) + 1;
+        last ||= tries >= PUBLISH_TRIES;
         try {
           if (!this.publishes) return come({ why: sent ?? NOT_ALLOWED });
-          if (journal.saved.publish?.state === "yes" && !journal.saved.publish.sent) journal.save({ publish: { ...asking, sent: true } });
+          if (tries > PUBLISH_TRIES) return come({ why: UNSURE });
+          journal.save({ publish: { ...now(), check: undefined, sent: true, tries } });
           return come(await this.host.publish(threadId, offer, left.signal));
         } catch (error) {
           // The next helper goes on with it when this one was only closed.
@@ -728,21 +745,22 @@ export class CoreRuns {
           const unsent = left.signal.aborted && error === left.signal.reason;
           if (!unsent) this.host.log(`core: ${messageOf(error)}`);
           if (known?.extra.sent) sent = whyOf(error);
-          if (unsent && sent === undefined) return this.publishes ? journal.save({ publish: { state: "over" } }) : come({ why: NOT_ALLOWED });
+          if (unsent && sent === undefined) return this.publishes ? journal.save({ publish: now().newer ? undefined : { state: "over" } }) : come({ why: NOT_ALLOWED });
           const open = known === undefined || known.code === "unavailable" || known.code === "authRequired";
-          if (left.signal.aborted || !(known?.code === "unavailable" || known?.code === "busy") || tries >= PUBLISH_TRIES) return come({ why: (open ? sent : undefined) ?? whyOf(error) });
-          // Without a link this computer may be offline, which says nothing about GitHub.
-          if (this.linked) tries++;
+          if (left.signal.aborted || !(known?.code === "unavailable" || known?.code === "busy") || last) return come({ why: (open ? sent : undefined) ?? whyOf(error) });
         }
-        if (waiting(run)) tries = PUBLISH_TRIES;
-        else {
+        // Without a link this computer may be offline, and nobody could be told, so nothing more is sent until it is back.
+        while (!waiting(run) && !left.signal.aborted) {
           await new Promise<void>((resolve) => {
             const timer = setTimeout(resolve, wait).unref();
             run.letGo = () => (clearTimeout(timer), resolve());
             left.signal.addEventListener("abort", run.letGo, { once: true });
           });
           run.letGo = undefined;
+          wait = Math.min(wait * 2, RETRY_MAX_MS);
+          if (this.linked) break;
         }
+        if (waiting(run)) last = true;
       }
     } finally {
       run.hold = undefined;
@@ -756,12 +774,18 @@ export class CoreRuns {
     if (why !== undefined && why !== reason && !journal.told.has(id)) journal.add("step", { id, title: why, ok: false });
   }
 
-  /** He isn't asked any more to publish what it did. */
-  private withdraw(run: Run) {
+  /** He isn't asked any more to publish what it did. `why` is what takes that back, saved in the same write. */
+  private withdraw(run: Run, why: Partial<Saved> = {}) {
     const { publish } = run.journal.saved;
-    if (publish?.state !== "asked") return;
-    run.journal.save({ publish: undefined });
+    if (publish?.state !== "asked") return Object.keys(why).length > 0 ? run.journal.save(why) : undefined;
+    run.journal.save({ ...why, publish: undefined });
     this.close(run, publish.seq);
+  }
+
+  /** Something of his own goes on there, so the run looks again at what is there once his older yes is dealt with. */
+  private overtake({ journal }: Run) {
+    const { publish } = journal.saved;
+    if ((publish?.state === "yes" || publish?.state === "came") && !publish.newer) journal.save({ publish: { ...publish, newer: true } });
   }
 
   /** He writes, commits, pushes or opens something himself, so a yes from before that counts for nothing. */
@@ -769,6 +793,7 @@ export class CoreRuns {
     const run = this.at(threadId);
     if (!run) return;
     this.withdraw(run);
+    this.overtake(run);
     if (run.proposing) run.letGo?.();
   }
 
@@ -955,6 +980,7 @@ export class CoreRuns {
       run.recheck = true;
       // What this one did may be asked about again.
       if (run.journal.saved.publish?.state === "over") run.journal.save({ publish: undefined });
+      this.overtake(run);
       this.kick(run);
     }
   }
@@ -1095,11 +1121,12 @@ export class CoreRuns {
     const { publish, stopping } = run.journal.saved;
     if (publish?.state === "asked" && publish.seq === seq) {
       if (stopping || !("allow" in given)) return { accepted: false };
-      if (this.look(run)?.active) {
+      if (this.look(run)?.active || waiting(run)) {
         this.withdraw(run);
         return { accepted: false };
       }
-      run.journal.save({ publish: given.allow ? { ...publish, state: "yes" } : { state: "over" } });
+      const check = (run.recheck || run.counting !== undefined) && { check: true as const };
+      run.journal.save({ publish: given.allow ? { ...publish, state: "yes", ...check } : { state: "over" } });
       this.close(run, seq);
       this.kick(run);
       return { accepted: true };
@@ -1127,6 +1154,9 @@ const unknownRun = (): never => {
 };
 
 const same = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other);
+
+/** What he was told about the changes and their tests is still so, as far as that can be read. */
+const holdsFor = ({ mark, tests }: Asking, { changes, unread }: Found) => unread || (changes?.mark === mark && changes.tests === tests);
 
 /** Words of his haven't been given to its task yet. */
 const waiting = ({ journal }: Run) => journal.saved.said.some(({ given }) => !given);

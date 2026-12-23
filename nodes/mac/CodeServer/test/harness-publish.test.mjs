@@ -7,8 +7,8 @@ import { gitHub } from "./hub.mjs";
 import { anew, cleanup, onServer, setUp } from "./task.mjs";
 import { git, plainRepo, write } from "./repos.mjs";
 
-const onHub = async () => {
-  const run = await onServer();
+const onHub = async (prepare) => {
+  const run = await onServer(undefined, prepare);
   run.hub = gitHub(run.bare);
   run.server.api = run.hub.api;
   const connect = () => run.call("github.token", { host: run.server.host, repository: "someone/thing", token: run.server.token });
@@ -338,4 +338,117 @@ test("taking back all that was published is something to publish", async () => {
   };
   assert.equal((await run.publish(undo)).headCommit, undo.commit);
   assert.equal(git(run.bare, "ls-tree", "--name-only", run.plan.branch), git(run.bare, "ls-tree", "--name-only", "main"));
+});
+
+test("after a wait for another token, GitHub is looked at again before anything is sent", async () => {
+  // Someone pushes while the pull request waits for it.
+  const run = await onHub();
+  write(run.path, { "x.txt": "x\n" });
+  const { offer } = await run.propose();
+  const { api } = run.server;
+  let posts = 0;
+  run.server.api = async (method, path, body) => (path.endsWith("/pulls") && ++posts === 1 ? [401, {}] : api(method, path, body));
+  const give = () => void run.call("github.token", { host: run.server.host, repository: "someone/thing", token: run.server.token });
+  run.onEvent = (event) => event === "github.needed" && (theirs(run), give());
+  assert.equal((await run.refused(run.publish(offer))).reason, "headMoved");
+  assert.equal(posts, 1);
+  assert.equal(run.posts(), 0);
+
+  // Without that it goes on with the new one.
+  const calm = await onHub();
+  write(calm.path, { "x.txt": "x\n" });
+  const { offer: other } = await calm.propose();
+  const { api: before } = calm.server;
+  let asked = 0;
+  calm.server.api = async (method, path, body) => (path.endsWith("/pulls") && ++asked === 1 ? [401, {}] : before(method, path, body));
+  calm.onEvent = (event) => event === "github.needed" && void calm.call("github.token", { host: calm.server.host, repository: "someone/thing", token: calm.server.token });
+  assert.equal((await calm.publish(other)).headCommit, other.commit);
+  assert.equal(calm.posts(), 1);
+
+  // Someone opens pull requests for the branch while the push waits for it.
+  const push = await onHub();
+  write(push.path, { "x.txt": "x\n" });
+  const { offer: shared } = await push.propose();
+  const { api: answer } = push.server;
+  push.server.api = async (...call) => {
+    const said = await answer(...call);
+    push.server.token = "second-token";
+    return said;
+  };
+  push.onEvent = (event) => {
+    if (event !== "github.needed") return;
+    push.hub.pulls.push(...["main", "release"].map((baseRefName, at) => ({ number: at + 1, title: baseRefName, headRefName: shared.branch, headRefOid: "0".repeat(40), baseRefName })));
+    void push.call("github.token", { host: push.server.host, repository: "someone/thing", token: "second-token" });
+  };
+  assert.equal((await push.refused(push.publish(shared))).reason, "sharedBranch");
+  assert.equal(push.remote(), "");
+});
+
+test("what GitHub still shows from before the push isn't taken for someone else's", async () => {
+  const run = await onHub();
+  const { api } = run.server;
+  let behind = 0;
+  let earlier = null;
+  run.server.api = async (method, path, body) => {
+    const [status, answer] = await api(method, path, body);
+    const { head } = answer.data?.repository ?? {};
+    if (head && head.target.oid !== earlier?.target.oid && behind-- > 0) answer.data.repository.head = earlier;
+    return [status, answer];
+  };
+  write(run.path, { "x.txt": "x\n" });
+  const { offer } = await run.propose();
+  behind = 2;
+  assert.equal((await run.publish(offer)).headCommit, offer.commit);
+  assert.equal(run.posts(), 1);
+
+  earlier = { target: { oid: offer.commit } };
+  write(run.path, { "x.txt": "more\n" });
+  const { offer: more } = await run.propose();
+  behind = 2;
+  const update = run.published(more);
+  while (run.remote() !== more.commit || behind > 0) await new Promise((done) => setTimeout(done, 10));
+  run.hub.pulls[0].headRefOid = more.commit;
+  const { pullRequest, why } = await update;
+  assert.deepEqual([pullRequest.headCommit, why], [more.commit, undefined]);
+});
+
+test("someone else's pull request for the same commit isn't the one he agreed to", async () => {
+  for (const theirs of [{ title: "Another" }, { isDraft: true }, { body: "Other words" }]) {
+    const run = await onHub();
+    write(run.path, { "x.txt": "x\n" });
+    const { offer } = await run.propose();
+    await run.call("changes.push");
+    run.hub.pulls.push({ number: 1, title: offer.title, body: offer.body, headRefName: offer.branch, headRefOid: offer.commit, baseRefName: "main", ...theirs });
+    assert.equal((await run.refused(run.publish(offer))).reason, "pullRequestChanged");
+    assert.equal(run.posts(), 0);
+  }
+});
+
+test("commits of his own that GitHub never had are shown with their files", async () => {
+  const run = await onHub((folder) => {
+    git(folder, "checkout", "-qb", "feature");
+    write(folder, { "own.txt": "his\n" });
+    git(folder, "add", "own.txt");
+    git(folder, "commit", "-qm", "My work");
+    git(folder, "remote", "set-head", "origin", "--delete");
+    git(folder, "update-ref", "-d", "refs/remotes/origin/main");
+  });
+  assert.equal(git(run.folder, "for-each-ref", "refs/remotes"), "");
+  write(run.path, { "x.txt": "x\n" });
+  const found = await run.propose();
+  assert.equal(found.offer.base, "main");
+  assert.match(detail(found, "Changes"), /^2 files, .*own\.txt \(added\)\nx\.txt \(added\)$/s);
+  assert.match(detail(found, "Goes along"), /^1 commit from .* My work$/s);
+  assert.deepEqual(git(run.path, "diff", "--name-only", "origin/main...HEAD").split("\n"), ["own.txt", "x.txt"]);
+});
+
+test("other folders of his computer aren't named in public either", async () => {
+  const run = await onHub();
+  write(run.path, { "x.txt": "x\n" });
+  const { offer, question } = await run.propose({
+    title: "Fix /private/var/folders/tt/example/T/report.txt",
+    words: "Read /private/var/folders/tt/example/T/report.txt, [it](/Volumes/Work/Private/client.json:12), `/Volumes/My Disk/Client X/plan.md` and /tmp/a\\ b/log.txt. See https://example.com/tmp/page, src/private/var/x and ./tmp/y.",
+  });
+  assert.equal(offer.body, "Read report.txt, [it](client.json:12), `plan.md` and log.txt. See https://example.com/tmp/page, src/private/var/x and ./tmp/y.");
+  assert.match(detail({ question }, "Commit"), / Fix report\.txt, by /);
 });

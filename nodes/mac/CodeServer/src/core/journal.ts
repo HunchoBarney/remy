@@ -23,8 +23,14 @@ export interface Asking {
   /** What the task had changed then, and what he was told about his tests of that. */
   readonly mark: string;
   readonly tests: string;
+  /** His yes came while it was being looked up whether this still holds, so that is compared before anything goes out. */
+  readonly check?: true | undefined;
   /** Something of it may have gone out. */
   readonly sent?: true;
+  /** How often it was tried, by every helper together. */
+  readonly tries?: number;
+  /** He did something of his own there since his yes, so what is there then is looked at again. */
+  readonly newer?: true;
 }
 
 /** What became of his yes to that request. It is on disk before any of it is told, so a crash meanwhile changes nothing. */
@@ -34,6 +40,7 @@ export interface Came {
   readonly pull?: Pull;
   /** Why it isn't what he said yes to. */
   readonly why?: string;
+  readonly newer?: true;
 }
 
 export interface Saved {

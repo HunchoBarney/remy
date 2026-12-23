@@ -250,3 +250,94 @@ test("he is asked again once his tests say something else, and a no stays one", 
   await undone.ready();
   assert.deepEqual(undone.calls, ["propose"]);
 });
+
+test("his words take the question back in the same write that keeps them", async () => {
+  const run = asking();
+  const copy = folder();
+  const { save } = Journal.prototype;
+  Journal.prototype.save = function (change) {
+    save.call(this, change);
+    if (change.said && !change.said[0].given) cpSync(run.root, copy, { recursive: true });
+  };
+  try {
+    await run.ready(words);
+  } finally {
+    Journal.prototype.save = save;
+  }
+  const next = asking(copy);
+  await next.ready(words, yes);
+  assert.deepEqual(next.calls, ["One more thing"]);
+});
+
+test("a turn of his that is over before his older yes is dealt with gets its own question", async () => {
+  for (const [settle, steps] of [[(done) => done({ pull: PULL }), 0], [(_, no) => no(refused()), 1]]) {
+    const run = asking();
+    let over;
+    run.host.publish = () => new Promise((done, no) => (over = () => settle(done, no)));
+    let asked;
+    run.host.propose = async () => (run.calls.push("propose"), asked = { offer: { commit: "b" }, question: { title: "Publish?", yes: "Publish", details: [] }, mark: "b", tests: "Not tested" });
+    await run.ready(yes);
+    run.core.moving("task");
+    run.at.active = true;
+    run.core.moved("task");
+    await tick();
+    run.changes = { ...run.changes, mark: "b" };
+    await run.finish();
+    over();
+    await tick();
+    assert.ok(asked);
+    assert.deepEqual([run.saved().state, run.saved().publish.state, run.saved().publish.offer], ["running", "asked", { commit: "b" }]);
+    assert.equal(run.told("step").length, steps);
+  }
+});
+
+test("a yes that comes while his failed tests are being counted doesn't publish", async () => {
+  const run = asking();
+  await run.ready();
+  let release;
+  const counted = new Promise((done) => (release = done));
+  run.host.changes = async () => (await counted, { ...run.changes, tests: "Tests failed" });
+  const changed = run.core.changed("task");
+  await tick();
+  await run.gets(yes);
+  assert.deepEqual(run.calls, []);
+  release();
+  await changed;
+  await tick();
+  assert.deepEqual(run.calls, ["propose"]);
+});
+
+test("while the link is gone nothing more is sent, and no helper tries it forever", async () => {
+  const run = asking();
+  run.host.publish = async () => {
+    run.calls.push("publish");
+    throw lost();
+  };
+  await run.ready(yes);
+  run.core.disconnect();
+  await new Promise((done) => setTimeout(done, 2_000));
+  assert.deepEqual(run.calls, ["publish"]);
+  assert.equal(run.saved().publish.tries, 1);
+  run.host.publish = async () => (run.calls.push("publish"), { pull: PULL });
+  run.connect();
+  await run.ready();
+  await until(() => run.saved().state === "done");
+  assert.deepEqual(run.calls, ["publish", "publish"]);
+
+  for (const [tries, calls] of [[7, ["publish"]], [8, []]]) {
+    const root = folder();
+    const first = asking(root);
+    first.core.shut();
+    const [journal] = Journal.all(root);
+    journal.save({ publish: { ...journal.saved.publish, state: "yes", sent: true, tries } });
+    const next = asking(root);
+    next.host.publish = async () => {
+      next.calls.push("publish");
+      throw lost();
+    };
+    await next.ready();
+    assert.deepEqual(next.calls, calls);
+    assert.equal(next.saved().state, "failed");
+    assert.match(next.told("state").at(-1).reason, /may be on GitHub already/);
+  }
+});

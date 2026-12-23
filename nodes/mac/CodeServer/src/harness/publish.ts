@@ -3,9 +3,9 @@ import { changedBetween, changedFiles, sizeOf, type ChangedFile } from "./change
 import { real, zeroSplit, type Git } from "./git.ts";
 import { currentBranch, pushRemote, refuse, type Remote } from "./projects.ts";
 import { GitHub, type BranchNow, type Listed } from "./pulls.ts";
-import { push, pushNeeds, trackingOf } from "./push.ts";
+import { fetchBranch, pushNeeds, pushOnce, pushed, trackingOf } from "./push.ts";
 import type { Task } from "./state.ts";
-import { orStopped, type Tokens } from "./tokens.ts";
+import { orStopped, type Need, type Tokens } from "./tokens.ts";
 
 /** What he is asked to publish. A yes is for exactly this, whatever is in the task's folder by then. */
 export interface Offer {
@@ -69,6 +69,13 @@ const whole = (label: string, lines: readonly string[]) => {
 
 const fileLine = ({ path, oldPath, status }: ChangedFile) => lineOf(status === "modified" ? path : status === "renamed" ? `${path} (was ${oldPath})` : `${path} (${status})`);
 
+/** Folders of this computer's other than his own, such as a disk's name or where macOS keeps what is temporary. */
+const ELSEWHERE = String.raw`/(?:Volumes|tmp|var/folders|private/(?:tmp|var))/`;
+/** Between marks one can have spaces, and otherwise only escaped ones. */
+const MARKED = new RegExp(String.raw`(["'\`])(${ELSEWHERE}[^\n]*?)\1`, "g");
+const BARE = new RegExp(String.raw`(?<![\w.~@-])${ELSEWHERE}(?:\\ |[^\s"\`<>()|])*`, "g");
+const lastOf = (path: string) => path.split("/").filter(Boolean).at(-1)!;
+
 /** Words for everyone who sees the repository, without where things are on his computer or his name there. */
 const forAll = (words: string, task: Task, home: string | undefined) => {
   const out = (text: string, folder: string, short: string) =>
@@ -76,6 +83,7 @@ const forAll = (words: string, task: Task, home: string | undefined) => {
   let text = words;
   for (const folder of new Set([task.path, real(task.path), task.root, real(task.root)])) text = out(text, folder, ".");
   for (const folder of new Set(home === undefined ? [] : [home, real(home)])) text = out(text, folder, "~");
+  text = text.replace(MARKED, (_, mark: string, path: string) => `${mark}${lastOf(path)}${mark}`).replace(BARE, lastOf);
   return text.replace(/\/Users\/[\w.-]+/g, "~").replace(/[\0-\x08\x0b-\x1f\x7f]/g, "").trim();
 };
 
@@ -115,6 +123,8 @@ export const propose = async (
   const open = there.pulls.find(isOpen);
   const base = open?.base ?? (there.hasBase ? started : there.main) ?? refuse("unknownBase", "GitHub has no branch that this pull request could go to.");
   if (task.branch === base || task.branch === there.main) return refuse("ownBranch", `Remy doesn't push to ${task.branch} itself.`);
+  // What GitHub would compare with, which this computer may know only an old version of, or nothing.
+  await fetchBranch(git, task.path, remote, base, tokens, signal);
   signal.throwIfAborted();
   const called = headline(task.title, task, home) || task.branch;
   await save(headline(input.title, task, home).slice(0, SUBJECT_CHARS).trim() || called).catch((error) => {
@@ -127,7 +137,7 @@ export const propose = async (
   for (const head of [there.head, open?.headCommit]) {
     if (head !== undefined && !(await holds(git, task, commit, head))) return refuse("diverged", `${task.branch} has commits on GitHub that this task doesn't. Bring them in first.`);
   }
-  const from = open?.headCommit ?? (await git.ask(task.path, ["merge-base", `refs/remotes/${remote.name}/${base}`, commit])) ?? task.baseCommit;
+  const from = open?.headCommit ?? (await git.ask(task.path, ["merge-base", trackingOf(remote, base), commit])) ?? refuse("unknownBase", `This work has nothing in common with ${base} on GitHub, so Remy can't say what a pull request would change.`);
   const files = await changedBetween(git, task, from, commit);
   if (files.length === 0) return undefined;
   const needs = await pushNeeds(git, task, remote, commit);
@@ -169,10 +179,15 @@ export const propose = async (
   };
 };
 
+/** The same text, however GitHub ends its lines. */
+const alike = (one: string, other: string) => one.replaceAll("\r\n", "\n").trim() === other.replaceAll("\r\n", "\n").trim();
+
 /** The pull request that his yes was for, once it has that commit. Refuses when what GitHub has isn't what he was asked about. */
-const agreed = (there: BranchNow, { branch, base, commit, number, last }: Offer): Listed | undefined => {
+const agreed = (there: BranchNow, { branch, base, commit, title, body, number, last }: Offer): Listed | undefined => {
   const { pulls } = there;
-  const done = pulls.find((one) => (number === undefined ? one.number > last : one.number === number) && one.headCommit === commit && one.base === base);
+  // A new one counts only as it would have been opened for him: anyone else can open one for the same commit.
+  const opened = (one: Listed) => one.number > last && one.state !== "draft" && alike(one.title, title) && alike(one.body, body);
+  const done = pulls.find((one) => (number === undefined ? opened(one) : one.number === number) && one.headCommit === commit && one.base === base);
   if (done) return done;
   shared(there, branch);
   const now = pulls.find((one) => one.number === number);
@@ -198,38 +213,67 @@ export const publish = async ({ git, tokens }: Tools, task: Task, offer: Offer, 
     pullRequest: one,
     ...((one.headCommit !== commit || one.base !== base) && { why: `Pull request #${one.number} has ${one.headCommit.slice(0, 8)} into ${one.base} on GitHub now, which isn't what you said yes to. Look at it there first.` }),
   });
-  const had = agreed(await look(), offer);
-  if (had) return shown(had);
-  let at: "push" | "pushed" | "opening" = "push";
-  try {
-    signal.throwIfAborted();
-    const go = () => push(git, task, remote, tokens, { commit, signal });
-    await go().catch(async (error) => {
-      // Git sends it again by itself when the connection breaks, and the remote refuses what it has by then.
-      if (signal.aborted || !(error instanceof ProtocolError) || error.code === "unavailable" || (await look()).head !== commit) throw error;
-      return go();
-    });
-    at = "pushed";
-    if (number !== undefined) {
-      for (let tries = 1; ; tries++) {
-        const there = await look();
-        const now = there.pulls.find((one) => one.number === number);
-        if (now && (now.headCommit === commit || there.head !== commit)) return shown(now);
-        if (tries === LOOKS) return fail("unavailable", "GitHub doesn't show the push yet.", { reason: "offline", detail: `GitHub doesn't show that in pull request #${number} yet.` });
-        await orStopped(signal, new Promise((done) => setTimeout(done, LOOK_MS)));
+  /** What GitHub has after the push. For a moment that can still be what it had before, which this commit contains. */
+  const after = async () => {
+    for (let tries = 1; ; tries++) {
+      const there = await look();
+      const now = there.pulls.find((one) => one.number === number);
+      if (there.head === commit ? number === undefined || now?.headCommit === commit : there.head !== undefined && !(await holds(git, task, commit, there.head))) return there;
+      if (tries === LOOKS) return fail("unavailable", "GitHub doesn't show the push yet.", { reason: "offline", detail: `GitHub doesn't show that ${number === undefined ? `on ${branch}` : `in pull request #${number}`} yet.` });
+      await orStopped(signal, new Promise((done) => setTimeout(done, LOOK_MS)));
+    }
+  };
+  let at = "nothing" as "nothing" | "push" | "pushed" | "opening";
+  const reach = (now: typeof at) => void (at = now);
+  /**
+   * Sends something right after `check` finds nothing against it, with a token that was there before that look. When GitHub
+   * refuses the token, all of it is looked at once more with another one.
+   */
+  const guarded = async <A>(needs: readonly Need[], check: () => Promise<Listed | undefined>, now: "push" | "opening", send: (token: string) => Promise<A>): Promise<{ readonly had: Listed } | { readonly sent: A }> => {
+    const before = at;
+    for (let refused = false; ; refused = true) {
+      const token = await orStopped(signal, tokens.get(remote, { needs, refused }));
+      const had = await check();
+      if (had) return { had };
+      signal.throwIfAborted();
+      reach(now);
+      try {
+        return { sent: await send(token) };
+      } catch (error) {
+        if (refused || signal.aborted || !(error instanceof ProtocolError && error.code === "authRequired")) throw error;
+        reach(before);
       }
     }
+  };
+  try {
+    const needs = await pushNeeds(git, task, remote, commit);
+    let there: BranchNow | undefined;
+    const push = await guarded(needs, async () => agreed((there = await look()), offer), "push", async (token) => {
+      if (there?.head === commit) return pushed(git, task, remote, commit);
+      await pushOnce(git, task, remote, commit, token, signal).catch(async (error) => {
+        // Git sends it again by itself when the connection breaks, and the remote refuses what it has by then.
+        if (signal.aborted || !(error instanceof ProtocolError) || ["unavailable", "authRequired"].includes(error.code) || (await look()).head !== commit) throw error;
+        return pushed(git, task, remote, commit);
+      });
+    });
+    if ("had" in push) return shown(push.had);
+    reach("pushed");
+    if (number !== undefined) {
+      const now = (await after()).pulls.find((one) => one.number === number);
+      return now ? shown(now) : refuse("pullRequestChanged", `Pull request #${number} isn't there any more.`);
+    }
     // GitHub can't be told which commit to open it with: it takes what the branch has by then. So this looks right before, and at the answer.
-    const there = await look();
-    const opened = agreed(there, offer);
-    if (opened) return shown(opened);
-    if (there.head !== commit) return refuse("headMoved", `${branch} has other commits there now than you said yes to. Look at them on GitHub first.`);
-    at = "opening";
-    const made = (await github.create({ title, body, draft: false, head: branch, base })) ?? agreed(await look(), offer);
-    return made ? shown(made) : fail("unavailable", "GitHub doesn't show the pull request yet.", { reason: "offline", detail: "GitHub doesn't show it yet." });
+    const ready = async () => {
+      const there = await after();
+      const opened = agreed(there, offer);
+      return opened ?? (there.head === commit ? undefined : refuse("headMoved", `${branch} has other commits there now than you said yes to. Look at them on GitHub first.`));
+    };
+    const made = await guarded([], ready, "opening", (token) => github.create({ title, body, draft: false, head: branch, base }, token));
+    const one = "had" in made ? made.had : (made.sent ?? agreed(await look(), offer));
+    return one ? shown(one) : fail("unavailable", "GitHub doesn't show the pull request yet.", { reason: "offline", detail: "GitHub doesn't show it yet." });
   } catch (error) {
     const unsent = signal.aborted && error === signal.reason;
-    if (at === "push" && (unsent || !signal.aborted) && !(error instanceof ProtocolError && error.code === "unavailable")) throw error;
+    if (at === "nothing" || (at === "push" && (unsent || !signal.aborted) && !(error instanceof ProtocolError && error.code === "unavailable"))) throw error;
     if (at === "opening" && (unsent || (error instanceof ProtocolError && error.code !== "unavailable"))) at = "pushed";
     const far = {
       push: `${branch} may be on GitHub already.`,

@@ -89,7 +89,7 @@ interface RepositoryNode {
 }
 
 /** A pull request without what changes on it all the time. */
-export type Listed = Pick<PullRequest, "number" | "url" | "title" | "state" | "headCommit" | "base">;
+export type Listed = Pick<PullRequest, "number" | "url" | "title" | "state" | "headCommit" | "base"> & { readonly body: string };
 
 export interface BranchNow {
   /** Its newest commit. Undefined while GitHub doesn't have it. */
@@ -101,7 +101,7 @@ export interface BranchNow {
   readonly pulls: readonly Listed[];
 }
 
-type ListedNode = Pick<PullNode, "number" | "url" | "title" | "state" | "isDraft" | "isCrossRepository" | "headRefName" | "headRefOid" | "baseRefName">;
+type ListedNode = Pick<PullNode, "number" | "url" | "title" | "state" | "isDraft" | "isCrossRepository" | "headRefName" | "headRefOid" | "baseRefName"> & { body: string };
 
 interface BranchNode {
   defaultBranchRef: { name: string } | null;
@@ -115,6 +115,7 @@ interface Opened {
   number: number;
   html_url: string;
   title: string;
+  body: string | null;
   draft: boolean;
   head: { sha: string };
   base: { ref: string };
@@ -142,7 +143,7 @@ const MORE_THREADS = `query($owner: String!, $name: String!, $number: Int!, $aft
 const BRANCH = `query($owner: String!, $name: String!, $branch: String!, $head: String!, $base: String!, $after: String) { repository(owner: $owner, name: $name) {
   defaultBranchRef { name } head: ref(qualifiedName: $head) { target { oid } } base: ref(qualifiedName: $base) { name }
   pullRequests(headRefName: $branch, first: 100, after: $after, orderBy: { field: CREATED_AT, direction: DESC }) {
-    nodes { number url title state isDraft isCrossRepository headRefName headRefOid baseRefName } pageInfo { hasNextPage endCursor } } } }`;
+    nodes { number url title body state isDraft isCrossRepository headRefName headRefOid baseRefName } pageInfo { hasNextPage endCursor } } } }`;
 const COMMENT = "id author { login } body url createdAt";
 const OLDER = "pageInfo { hasPreviousPage startCursor }";
 const COMMENTS = `query($owner: String!, $name: String!, $number: Int!, $comments: String, $reviews: String, $threads: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
@@ -172,7 +173,7 @@ const REVIEW = { APPROVED: "approved", CHANGES_REQUESTED: "changesRequested", RE
 
 const stateOf = ({ state, isDraft }: Pick<PullNode, "state" | "isDraft">): PullRequest["state"] => (state === "MERGED" ? "merged" : state === "CLOSED" ? "closed" : isDraft ? "draft" : "open");
 
-const listed = (node: ListedNode): Listed => ({ number: node.number, url: node.url, title: node.title, state: stateOf(node), headCommit: node.headRefOid, base: node.baseRefName });
+const listed = (node: ListedNode): Listed => ({ number: node.number, url: node.url, title: node.title, body: node.body, state: stateOf(node), headCommit: node.headRefOid, base: node.baseRefName });
 
 export const pullRequestOf = (node: PullNode): PullRequest => {
   const rollup = node.commits.nodes[0]?.commit.statusCheckRollup;
@@ -241,9 +242,10 @@ export class GitHub {
     return `http://${host}/api${path}`;
   }
 
-  private async request<A>(method: string, path: string, body?: unknown, needs: readonly Need[] = []): Promise<A> {
+  /** With `only` it is sent once and with that token, and not again after a wait for another one. */
+  private async request<A>(method: string, path: string, body?: unknown, needs: readonly Need[] = [], only?: string): Promise<A> {
     const attempt = async (refused: boolean): Promise<A> => {
-      const asked = this.tokens.get(this.remote, { needs, refused });
+      const asked = only === undefined ? this.tokens.get(this.remote, { needs, refused }) : Promise.resolve(only);
       const token = await (this.signal ? orStopped(this.signal, asked) : asked);
       this.signal?.throwIfAborted();
       let response: Response;
@@ -260,7 +262,7 @@ export class GitHub {
       } catch {
         return offline();
       }
-      if (response.status === 401 && !refused) return attempt(true);
+      if (response.status === 401 && !refused && only === undefined) return attempt(true);
       if (response.status >= 500) return offline();
       if (!response.ok) throw new Refusal(response.status, text.slice(0, 4096));
       return JSON.parse(text) as A;
@@ -363,11 +365,11 @@ export class GitHub {
     return refuse("tooMany", "This branch has too many pull requests on GitHub for Remy to be sure which one is meant.");
   }
 
-  /** Opens a pull request, and says how GitHub opened it. Undefined when it says that this branch has one already. */
-  async create(input: { title: string; body: string; draft: boolean; head: string; base: string }): Promise<Listed | undefined> {
+  /** Opens a pull request with this token, and says how GitHub opened it. Undefined when it says that this branch has one already. */
+  async create(input: { title: string; body: string; draft: boolean; head: string; base: string }, token: string): Promise<Listed | undefined> {
     try {
-      const { number, html_url: url, title, draft, head, base } = await this.request<Opened>("POST", `${this.path}/pulls`, input);
-      return { number, url, title, state: draft ? "draft" : "open", headCommit: head.sha, base: base.ref };
+      const { number, html_url: url, title, body, draft, head, base } = await this.request<Opened>("POST", `${this.path}/pulls`, input, [], token);
+      return { number, url, title, body: body ?? "", state: draft ? "draft" : "open", headCommit: head.sha, base: base.ref };
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
       return /already exists/i.test(error.said) ? undefined : unopened(error, input.base);

@@ -41,6 +41,10 @@ const sendsLargeFiles = async (git: Git, task: Task, remote: Remote, commit: str
   return small.length > 0 && /^version https:\/\/git-lfs\.github\.com\/spec\//m.test((await git.run(task.path, ["cat-file", "--batch"], { input: `${small.join("\n")}\n` })).text);
 };
 
+/** One Git command that talks to a remote with this token. */
+const withToken = (git: Git, cwd: string, token: string, args: readonly string[], options: { timeoutMs: number; signal?: AbortSignal }) =>
+  git.run(cwd, ["-c", `credential.helper=${CREDENTIAL_HELPER}`, "-c", "credential.useHttpPath=false", "-c", "http.followRedirects=false", ...args], { ...options, secret: token });
+
 /** Runs a Git command that talks to a remote, given only this repository's token. A refused token is replaced once. */
 const talk = async (git: Git, cwd: string, remote: Remote, tokens: Tokens, args: readonly string[], options: { needs?: readonly Need[]; timeoutMs: number; signal?: AbortSignal }) => {
   const { needs = [], ...rest } = options;
@@ -49,7 +53,7 @@ const talk = async (git: Git, cwd: string, remote: Remote, tokens: Tokens, args:
     const asked = tokens.get(remote, { needs, refused });
     const secret = await (rest.signal ? orStopped(rest.signal, asked) : asked);
     rest.signal?.throwIfAborted();
-    return git.run(cwd, ["-c", `credential.helper=${CREDENTIAL_HELPER}`, "-c", "credential.useHttpPath=false", "-c", "http.followRedirects=false", ...args], { ...rest, secret });
+    return withToken(git, cwd, secret, args, rest);
   };
   try {
     return await attempt(false);
@@ -76,22 +80,32 @@ export const pushNeeds = async (git: Git, task: Task, remote: Remote, commit: st
   return (await touches(git, task, known, commit, [".github/workflows"])) ? ["workflows"] : [];
 };
 
-/** Pushes what the task has committed, or `only` that commit, whatever came after it. */
-export const push = async (git: Git, task: Task, remote: Remote | undefined, tokens: Tokens, only?: { readonly commit: string; readonly signal: AbortSignal }): Promise<Record<string, unknown>> => {
-  if (!remote) return refuse("noRemote", "This repository has no remote to push to.");
-  const commit = only?.commit ?? (await git.line(task.path, ["rev-parse", "HEAD"]));
-  const tracking = trackingOf(remote, task.branch);
-  if (!only && (await git.ask(task.path, ["rev-parse", "--verify", "--quiet", tracking])) === commit) return { branch: task.branch, commit };
-  const needs = await pushNeeds(git, task, remote, commit);
+/** Pushing to an address leaves the person's view of the remote behind; this brings the one branch up to date. */
+export const pushed = async (git: Git, task: Task, remote: Remote, commit: string) => {
+  await git.run(task.path, ["update-ref", trackingOf(remote, task.branch), commit]);
+};
+
+const pushing = async (git: Git, task: Task, remote: Remote, commit: string, exact: boolean, run: (args: readonly string[]) => Promise<unknown>) => {
   try {
-    const args = ["push", "--no-verify", "--no-recurse-submodules", "--no-follow-tags", "--", remote.pushUrl, `${commit}:refs/heads/${task.branch}`];
-    await talk(git, task.path, remote, tokens, args, { needs, timeoutMs: 600_000, ...(only && { signal: only.signal }) });
+    await run(["push", "--no-verify", "--no-recurse-submodules", "--no-follow-tags", "--", remote.pushUrl, `${commit}:refs/heads/${task.branch}`]);
   } catch (error) {
     if (!(error instanceof GitError)) throw error;
     if (refusedToken(error)) return fail("authRequired", "GitHub didn't accept the push.", { reason: "github", detail: "GitHub didn't let Remy push to this repository." });
-    return pushFailure(error, only !== undefined);
+    return pushFailure(error, exact);
   }
-  // Pushing to an address leaves the person's view of the remote behind; bring this one branch up to date.
-  await git.run(task.path, ["update-ref", tracking, commit]);
+  return pushed(git, task, remote, commit);
+};
+
+/** Pushes what the task has committed. */
+export const push = async (git: Git, task: Task, remote: Remote | undefined, tokens: Tokens): Promise<Record<string, unknown>> => {
+  if (!remote) return refuse("noRemote", "This repository has no remote to push to.");
+  const commit = await git.line(task.path, ["rev-parse", "HEAD"]);
+  if ((await git.ask(task.path, ["rev-parse", "--verify", "--quiet", trackingOf(remote, task.branch)])) === commit) return { branch: task.branch, commit };
+  const needs = await pushNeeds(git, task, remote, commit);
+  await pushing(git, task, remote, commit, false, (args) => talk(git, task.path, remote, tokens, args, { needs, timeoutMs: 600_000 }));
   return { branch: task.branch, commit };
 };
+
+/** Pushes one commit, whatever came after it. Once and with this token, so that nothing waits between a look at the remote and this. */
+export const pushOnce = (git: Git, task: Task, remote: Remote, commit: string, token: string, signal: AbortSignal) =>
+  pushing(git, task, remote, commit, true, (args) => withToken(git, task.path, token, args, { timeoutMs: 600_000, signal }));
