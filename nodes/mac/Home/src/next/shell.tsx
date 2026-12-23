@@ -27,6 +27,7 @@ import { Bar } from "./bar"
 import { Issues } from "./code/issues"
 import { CodeSide, useProject } from "./code/side"
 import { IssueCard } from "./code/issue-card"
+import { Origin } from "./code/origin"
 import { carry, focusAsk } from "./ask"
 import { Dock, latestChat, onScreen } from "./dock"
 import { codeClient } from "@/bridge/code"
@@ -40,7 +41,7 @@ import { unstopped } from "./stop"
 import { ThreadView } from "./thread"
 import "./next.css"
 
-const TodayCode = retryableLazy<object>(() => import("@/views/code").then((m) => ({ default: m.CodeView })))
+const TodayCode = retryableLazy<ComponentProps<typeof import("@/views/code").CodeView>>(() => import("@/views/code").then((m) => ({ default: m.CodeView })))
 const Overview = retryableLazy<{ route: Route; native: boolean }>(() => import("./code/overview").then((m) => ({ default: m.CodeOverview })))
 const Pulls = retryableLazy<{ route: Route }>(() => import("./code/overview").then((m) => ({ default: m.Pulls })))
 const CalendarView = retryableLazy<ComponentProps<typeof import("@/views/calendar").CalendarView>>(() => import("@/views/calendar").then((m) => ({ default: m.CalendarView })))
@@ -63,7 +64,7 @@ const sideChoice = keptChoice<boolean>("remy.side", true, (v): v is boolean => t
 
 function Code({ route, container, native }: { route: Route; container: HTMLElement | null; native: boolean }) {
   const place = useAreaPlace(route, "code")
-  if (native && place.page === "local") return <TodayCode />
+  if (native && place.page === "local") return <TodayCode origin={(core) => <Origin core={core} route={route} />} />
   if (place.page === "chat" && place.id) return <ThreadView key={place.id} id={place.id} route={route} />
   if (place.page === "issues") return <Issues route={route} container={container} />
   if (place.page === "pulls") return <Pulls route={route} />
