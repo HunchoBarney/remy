@@ -119,3 +119,54 @@ it("leads an issue in review to its result, and still lets him start it again", 
   expect(button("See the result")).toBeUndefined()
   expect(source.read().threads.filter((t) => t.issue === "i209")).toHaveLength(2)
 })
+
+it("can't be discarded while it is on its way, so a failed save still has his words", async () => {
+  source.delay = 500
+  source.failing = true
+  await open("i218")
+  await press("Edit description")
+  await type("Description", "Also the phone.")
+  await press("Save")
+  expect(button("Cancel")!.disabled).toBe(true)
+  await act(async () => { field("Description")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })) })
+  expect(field("Description")!.value).toBe("Also the phone.")
+  await act(() => new Promise<void>((done) => setTimeout(done, 600)))
+  expect(field("Description")!.value).toBe("Also the phone.")
+  expect(button("Cancel")!.disabled).toBe(false)
+  expect(saved("i218").body).toBeUndefined()
+})
+
+it("sends his original wording when he chooses it over a change made elsewhere", async () => {
+  const was = saved("i218").title
+  await open("i218")
+  await press("Edit title")
+  await type("Title", "Stop everything")
+  await leave()
+  await act(async () => { await source.run({ type: "issue.update", issue: "i218", patch: { title: "Renamed on the Mac" } }) })
+
+  await open("i218")
+  await type("Title", was)
+  await press("Replace it")
+  await answered()
+  expect(saved("i218").title).toBe(was)
+})
+
+const work = () => source.read().threads.find((t) => t.id === "folders")!
+
+it("doesn't offer as its result a task that has moved to another issue", async () => {
+  work().issue = "i218"
+  await open("i209")
+  expect(button("See the result")).toBeUndefined()
+})
+
+it("still leads to the finished work when a later try failed, and not while one is going", async () => {
+  const later = { ...work(), id: "again", state: "failed" as const, at: Date.now(), pull: undefined }
+  source.read().threads.push(later)
+  await open("i209")
+  await press("See the result")
+  expect(route.read()).toEqual({ area: "code", page: "chat", id: "folders" })
+
+  later.state = "running" as never
+  await open("i209")
+  expect(button("See the result")).toBeUndefined()
+})

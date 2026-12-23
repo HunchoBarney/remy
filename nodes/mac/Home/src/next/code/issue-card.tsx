@@ -55,8 +55,10 @@ export function IssueCard({ id, route, container }: { id?: string; route: Route;
   }
   /** Finished with no pull request to follow, so what came of it is his to look at. */
   const ready = (t: Thread) => issue.state === "review" && t.state === "done" && t.pull?.state !== "open" && t.pull?.state !== "draft"
-  /** The newest work finished and the issue waits on him. */
-  const result = issue.state === "review" && threads[0]?.state === "done" ? threads[0] : undefined
+  /** A task since moved to another issue has that one's work now. */
+  const mine = threads.filter((t) => !t.issue || t.issue === issue.id)
+  /** Finished work while the issue waits on him, also when a later try failed. */
+  const result = issue.state === "review" && !mine.some((t) => live(t.state)) ? mine.find((t) => t.state === "done") : undefined
   const startable = idle && bot && issue.source === undefined ? bot : undefined
   const line = (t: Thread, first: boolean) => {
     const said = t.step ?? (t.state && stateWords[t.state])
@@ -178,7 +180,7 @@ export function Words({ label, value, long, disabled, kept, onSave }: { label: s
   const save = () => {
     if (saving || disabled) return
     const text = edit.text.trim()
-    if (text === value || text === edit.was || (!long && !text)) return setEdit(undefined)
+    if (text === value || (!long && !text)) return setEdit(undefined)
     const sent: Draft = { ...edit }
     sent.sending = onSave(text, changed ? value : edit.was).then((taken) => {
       if (drafts.get(at) === sent) {
@@ -194,7 +196,7 @@ export function Words({ label, value, long, disabled, kept, onSave }: { label: s
     onChange: (e: { target: { value: string } }) => setEdit({ ...edit, text: e.target.value }),
     onKeyDown: (e: KeyboardEvent) => {
       if (e.nativeEvent.isComposing || e.keyCode === 229) return
-      if (e.key === "Escape") setEdit(undefined)
+      if (e.key === "Escape") { if (!saving) setEdit(undefined) }
       else if (e.key === "Enter" && (!long || e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!changed) save() }
     },
     className: "w-full rounded-md border bg-card px-2 py-1 text-body font-normal tracking-normal outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
@@ -205,7 +207,7 @@ export function Words({ label, value, long, disabled, kept, onSave }: { label: s
       {changed && <p role="status" className="text-muted-foreground wrap-anywhere">Changed somewhere else. It now says: “{value}”</p>}
       <span className="flex gap-1.5">
         <Button type="submit" size="xs" disabled={saving || disabled} className="rounded-full px-3">{changed ? "Replace it" : "Save"}</Button>
-        <Button type="button" size="xs" variant="ghost" className="rounded-full px-3" onClick={() => setEdit(undefined)}>Cancel</Button>
+        <Button type="button" size="xs" variant="ghost" disabled={saving} className="rounded-full px-3" onClick={() => setEdit(undefined)}>Cancel</Button>
       </span>
     </form>
   )
