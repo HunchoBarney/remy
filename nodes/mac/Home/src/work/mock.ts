@@ -1,7 +1,7 @@
 import { clock } from "@/lib/clock"
 import { every, weekdays } from "@/lib/schedule"
-import { coderFor, codes, refusal } from "./from-core"
-import { editRepo, live, type About, type Answer, type Command, type Computer, type Entry, type Issue, type NewAgent, type Request, type Thread, type Told, type Work, type Workspace } from "./model"
+import { coderFor, codes, contactDraft, refusal } from "./from-core"
+import { editRepo, live, type About, type Answer, type Command, type Computer, type ContactDraft, type Entry, type Issue, type NewAgent, type Request, type SavedContact, type Thread, type Told, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR
@@ -198,6 +198,11 @@ function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
   return { work, entries }
 }
 
+const contacts: SavedContact[] = [
+  { id: "con_elena", name: "Dr. Elena Fuentes", company: "Fuentes Dental", emails: [], phones: [{ value: "+1 (415) 555-0163", label: "work" }], address: "480 Castro St\nSan Francisco, CA 94114", notes: "Cleaning every six months. Ask for the morning." },
+  { id: "con_rose", name: "Rose Kang", emails: [{ value: "rose@example.org", label: "home" }], phones: [{ value: "+1 (604) 555-0171", label: "home" }], birthday: "--03-14" },
+]
+
 /** The preview's stand-in for the Brain and the Mac's runners: real data shapes, moving by themselves, with a way to make it slow, failing or gone. */
 export class MockWork implements WorkSource {
   private work: Work
@@ -214,7 +219,7 @@ export class MockWork implements WorkSource {
   constructor(mode: "live" | "empty" | "offline" = "live", private act?: (about: About, text: string) => { say: string; did?: { text: string; app: string }; todo?: string } | undefined) {
     const { work, entries } = seed(clock())
     this.log = entries
-    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [], adds: "now", tells: true } : { ...work, threads: work.threads.map(this.going), tells: true, offline: mode === "offline" }
+    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [], adds: "now", tells: true, contacts: [] } : { ...work, contacts, threads: work.threads.map(this.going), tells: true, offline: mode === "offline" }
     if (mode === "live") this.drift()
   }
 
@@ -248,6 +253,15 @@ export class MockWork implements WorkSource {
     })
     this.set({ invite: { code: "K7Q2-XPM4-9TRD", command: "irm https://brain.remy.example/pc | iex", until: Date.now() + 10 * MIN } })
   }
+  private pictures = new Map<string, string>()
+  photo = async (contact: string) => { await this.wait(); return this.pictures.get(contact) ?? "" }
+  private keep(id: string, { photo, emails = [], phones = [], ...card }: ContactDraft) {
+    if (photo) this.pictures.set(id, photo)
+    else this.pictures.delete(id)
+    this.set({ contacts: [...this.work.contacts!.filter((c) => c.id !== id), { ...card, id, emails, phones, ...(photo && { photo: ++this.n }) }] })
+    return { id }
+  }
+
   /** How long the preview's PC takes to join; it never does without this. */
   joins?: number
   dispose() { this.timers.forEach(clearTimeout) }
@@ -469,6 +483,26 @@ export class MockWork implements WorkSource {
       case "project.repo":
         this.set({ projects: this.work.projects.map((p) => (p.id === command.project ? editRepo(p, command.repo, command.remove) : p)) })
         return {}
+      case "contact.create": return this.keep(this.id("con"), command.contact)
+      case "contact.restore": return this.keep(command.contact, command.was)
+      case "contact.update": {
+        const before = this.work.contacts?.find((c) => c.id === command.contact)
+        if (!before) throw new Error("That contact is gone.")
+        const was = contactDraft(before, this.pictures.get(before.id))
+        const next = { ...was, ...Object.fromEntries(Object.entries(command.set).map(([key, value]) => [key, value ?? undefined])) }
+        this.keep(before.id, { ...next, name: next.name ?? "" })
+        const now = this.work.contacts!.find((c) => c.id === before.id)!
+        const keys = Object.keys(command.set) as (keyof ContactDraft)[]
+        return { undo: { type: "contact.update", contact: before.id, set: Object.fromEntries(keys.map((key) => [key, was[key] ?? null])), was: Object.fromEntries(keys.map((key) => [key, now[key]])) } }
+      }
+      case "contact.delete": {
+        const card = this.work.contacts?.find((c) => c.id === command.contact)
+        if (!card) throw new Error("That contact is gone.")
+        const was = contactDraft(card, this.pictures.get(card.id))
+        this.pictures.delete(card.id)
+        this.set({ contacts: this.work.contacts!.filter((c) => c !== card) })
+        return { undo: { type: "contact.restore", contact: card.id, was } }
+      }
       case "computer.remove": this.set({ computers: this.work.computers.filter((c) => c.id !== command.computer), coders: this.work.coders.filter((c) => c.id !== command.computer) }); return {}
       case "did.undo":
         this.set({ did: this.work.did.map((d) => (d.id === command.did ? { ...d, undone: true } : d)) })

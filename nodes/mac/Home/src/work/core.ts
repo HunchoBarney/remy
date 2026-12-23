@@ -1,16 +1,17 @@
 import type { RemyClient } from "@/bridge/client"
 import type { Bridge, Inbound, Outbound } from "@/bridge/types"
 import { doneRows } from "@/lib/did"
-import type { About, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
+import type { About, Contact, ContactDraft, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
 import * as from from "./from-core"
-import { cantCode, emptyWork, withRepo, type About as Open, type Answer, type Command, type Entry, type Invite, type IssuePatch, type Work, type Workspace } from "./model"
+import { cantCode, emptyWork, withRepo, type About as Open, type Answer, type Command, type Entry, type Invite, type IssuePatch, type SavedContact, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 export const CORE = "core.v1"
 const RUNNERS = "runners"
 const TELL = "run.tell"
+const CONTACTS = "core.contacts"
 type Reply = Extract<CoreOutbound, { type: "core" }>
 type Failure = Extract<CoreOutbound, { type: "error" }>
 /** Adding and removing computers is asked beside the core, on the same connection (docs/core-protocol.md). */
@@ -75,6 +76,10 @@ export class CoreSource implements WorkSource {
   /** Where the lists of runs and results go on from. `since`: every run made after it is here. `whole`: threads with all their runs here. */
   private history: Partial<Record<"run" | "result", string>> & { since: number; whole: Set<string> } = { since: Infinity, whole: new Set() }
   private counting = false
+  /** All his saved contacts are here, and changes keep them so. */
+  private people = false
+  private card = new WeakMap<Contact, SavedContact>()
+  private cards: SavedContact[] = []
   /** The last code, until a computer joins: it is used then, by `joined`. */
   private code?: Invite
   /** He was given a code that no computer is known to have used. It outlives `code` when the next one is refused. */
@@ -84,7 +89,7 @@ export class CoreSource implements WorkSource {
   /** What arrived while opening, kept so nothing falls between the answer and the first change after it. */
   private early: Extract<CoreOutbound, { type: "core.changed" }>[] = []
   private home: number
-  private timers = new Map<"live" | "retry", ReturnType<typeof setTimeout>>()
+  private timers = new Map<"live" | "retry" | "people", ReturnType<typeof setTimeout>>()
   private seen: Seen
   private to?: string | About | null
   /** Names his last move to `to`, which the brain goes by when it hears of it twice. */
@@ -144,10 +149,24 @@ export class CoreSource implements WorkSource {
       invite: this.code,
       joined: this.joined,
       tells: state.features.includes(TELL),
+      contacts: state.features.includes(CONTACTS) && this.people ? this.contacts() : undefined,
       told: copy.all("instruction").sort((a, b) => b.created_at - a.created_at).map(from.told),
       offline: state.connection !== "online",
     }
   }
+
+  /** The same list until one of them changes, because everyone he knows is worked out from it. */
+  private contacts() {
+    const cards = this.copy.all("contact").map((contact) => {
+      let card = this.card.get(contact)
+      if (!card) this.card.set(contact, card = from.contact(contact))
+      return card
+    })
+    if (cards.length !== this.cards.length || cards.some((card, i) => card !== this.cards[i])) this.cards = cards
+    return this.cards
+  }
+
+  photo = async (contact: string) => (await this.get({ op: "read", kind: "contact", id: contact })).body ?? ""
 
   olderDid = () => this.client.loadDid(Boolean(this.client.state.did) && !this.client.state.errors["load-did"])
 
@@ -337,6 +356,18 @@ export class CoreSource implements WorkSource {
         await this.inTurn(command.project, () => save().catch((error) => { if (error instanceof Refused && error.code === "conflict") return save(); throw error }))
         return {}
       }
+      case "contact.create": {
+        const { made } = await this.change({ op: "contact.create", contact: command.contact }, command.key)
+        return { id: made }
+      }
+      case "contact.update": return this.inTurn(command.contact, () => this.updateContact(command))
+      case "contact.delete": return this.inTurn(command.contact, async () => {
+        // Undo brings back everything it held, so nothing goes until all of it is here.
+        const { revision, was } = await this.wholeContact(command.contact)
+        await this.change({ op: "contact.delete", contact: command.contact, expect: revision })
+        return { undo: { type: "contact.restore", contact: command.contact, was } }
+      })
+      case "contact.restore": await this.change({ op: "contact.restore", contact: command.contact, was: command.was }); return {}
       case "computer.remove": await this.ask({ type: "runners.remove", runner: command.computer }); return {}
       case "did.undo": {
         const recorded = this.client.state.did?.items.find((d) => d.id === command.did)
@@ -371,6 +402,34 @@ export class CoreSource implements WorkSource {
     }
     // A refusal for an old version brings the new one, to look at again.
     await save().catch((error) => { if (error instanceof Refused && error.code === "conflict") return save(); throw error })
+  }
+
+  private contact(id: string) {
+    const contact = this.copy.get("contact", id)
+    if (!contact) throw new Refused("That contact is gone.")
+    return contact
+  }
+
+  private async wholeContact(id: string) {
+    const { revision, ...contact } = this.contact(id)
+    return { revision, was: from.contactDraft(contact, contact.photo ? await this.photo(id) : undefined) }
+  }
+
+  /** Writes only over what he saw, so a change made on another device to the same field is never lost. Undo puts back what this replaced. */
+  private async updateContact({ contact: id, set, was }: Extract<Command, { type: "contact.update" }>, again = true): Promise<Answer> {
+    const keys = Object.keys(set) as (keyof ContactDraft)[]
+    const same = (a: unknown, b: unknown) => JSON.stringify(a || undefined) === JSON.stringify(b || undefined)
+    const now = this.contact(id)
+    if (keys.some((key) => !same(now[key], was[key]) && !same(now[key], set[key]))) throw new Refused("That was changed somewhere else, so nothing was written over.", "conflict")
+    const before: ContactDraft = from.contactDraft(now, now.photo && "photo" in set ? await this.photo(id) : undefined)
+    try {
+      await this.change({ op: "contact.update", contact: id, expect: now.revision, set })
+    } catch (error) {
+      if (again && error instanceof Refused && error.code === "conflict") return this.updateContact({ type: "contact.update", contact: id, set, was }, false)
+      throw error
+    }
+    const made = this.contact(id)
+    return { undo: { type: "contact.update", contact: id, set: Object.fromEntries(keys.map((key) => [key, before[key] ?? null])), was: Object.fromEntries(keys.map((key) => [key, made[key]])) } }
   }
 
   /** Refuses while his edits to this project's repositories or this issue's words are on their way, because work would start with ones he doesn't see. */
@@ -494,7 +553,7 @@ export class CoreSource implements WorkSource {
       this.code = this.joined = undefined
       this.unused = false
       this.revision = this.past = undefined
-      this.ready = this.loaded = false
+      this.ready = this.loaded = this.people = false
     }
     const ready = state.connection === "online" && this.offered
     if (ready !== this.ready) {
@@ -538,6 +597,7 @@ export class CoreSource implements WorkSource {
       this.spend(reply.changes, (id) => had.has(id))
       // After this long nothing says whether a computer came and went.
       if (fresh) this.code = undefined
+      if (fresh) this.people = false
       this.copy.apply(reply.changes)
       this.revision = reply.revision
       this.loaded = true
@@ -545,6 +605,7 @@ export class CoreSource implements WorkSource {
       this.seen.begin(this.copy.all("thread").map((t) => t.last_at))
       this.changed()
       void this.count()
+      void this.listContacts(turn)
       // A brain without it would turn down what the last one may have done.
       if (!this.client.state.features.includes(TELL)) this.drop(({ message }) => message.type === "core.change" && message.command.op === "run.tell", UNSURE)
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
@@ -555,6 +616,20 @@ export class CoreSource implements WorkSource {
       void this.count()
     } catch {
       if (turn === this.starting && this.ready && !this.loaded) this.timers.set("retry", setTimeout(() => void this.begin(), RETRY_MS))
+    }
+  }
+
+  private async listContacts(turn: number) {
+    if (turn !== this.starting || this.people || !this.client.state.features.includes(CONTACTS)) return
+    try {
+      for (let cursor: string | undefined, more = true; more; more = Boolean(cursor)) {
+        cursor = await this.list({ op: "list", kind: "contact", limit: 200, cursor })
+        if (turn !== this.starting) return
+      }
+      this.people = true
+      this.changed()
+    } catch {
+      if (turn === this.starting && this.ready) this.timers.set("people", setTimeout(() => void this.listContacts(turn), RETRY_MS))
     }
   }
 

@@ -1,5 +1,6 @@
 import type { MailRow } from "@/lib/mail"
 import type { CalEvent, CalendarSource, ConnectedApp, ContactWork, MacContact } from "@/bridge/types"
+import type { SavedContact } from "@/work/model"
 import { EMAIL_PATTERN } from "./email"
 
 /** Something with a person in it. `crowd`: too many people to say he knows them, so it only adds to people already here. */
@@ -15,6 +16,8 @@ export interface Contact {
   title: string
   company: boolean
   mac: boolean
+  /** The contact he saved in Remy, when this is one. */
+  saved?: SavedContact
   emails: string[]
   phones: string[]
   labels: Record<string, string>
@@ -38,6 +41,8 @@ const numbered = ["messages", "phone"]
 const CROWD = 8
 
 export const emailKey = (value: string) => value.trim().toLowerCase()
+/** The id of someone he saved in Remy, among everyone's. */
+export const savedId = (contact: string) => "saved:" + contact
 export const fold = (value: string) => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
 export const values = (items: string[]) => [...new Set(items.map(item => item.trim()).filter(Boolean))]
 
@@ -82,6 +87,8 @@ const role = /\b(support|team|service|services|sales|billing|accounts?|payable|n
  */
 function namesake(person: Contact, people: Contact[]) {
   const others = people.filter(other => other !== person && !other.cards)
+  // He said which addresses and accounts are that person's, so a name adds none.
+  if (others.some(other => other.saved)) return
   const cards = others.filter(other => other.mac)
   if (!person.emails.length && !person.phones.length) {
     const app = person.id.slice(0, person.id.indexOf(":") + 1)
@@ -95,9 +102,10 @@ function namesake(person: Contact, people: Contact[]) {
 
 /**
  * Everyone, joined by address and by number, and then by full name where that can only be one person. Two cards stay two
- * people. An address on two cards belongs to neither for certain, so what it did stays a person of its own.
+ * people. An address on two cards belongs to neither for certain, so what it did stays a person of its own. One he saved
+ * in Remy is a card too, joined by what is on it and never by name.
  */
-export function directory(mac: MacContact[], work: Sighting[], apps: ConnectedApp[], now = Infinity) {
+export function directory(mac: MacContact[], work: Sighting[], apps: ConnectedApp[], now = Infinity, saved: SavedContact[] = []) {
   const active = new Map(apps.filter(app => app.status === "connected").map(app => [app.slug, app.name]))
   const own = new Set(apps.flatMap(app => [app.account, ...app.accounts?.map(account => account.account) ?? []]).map(address => emailKey(address ?? "")))
   const people = new Map<string, Contact>()
@@ -107,6 +115,9 @@ export function directory(mac: MacContact[], work: Sighting[], apps: ConnectedAp
     people.set(id, person)
     return person
   }
+  const hold = (person: Contact) => {
+    for (const key of new Set([...person.emails.map(emailKey), ...person.phones.map(phoneKey)])) byKey.set(key, [...byKey.get(key) ?? [], person])
+  }
   for (const entry of mac) {
     const id = "mac:" + entry.id
     const emails = values(entry.emails)
@@ -114,8 +125,18 @@ export function directory(mac: MacContact[], work: Sighting[], apps: ConnectedAp
     const organization = entry.organization.trim()
     const name = entry.name.trim() || organization || emails[0] || phones[0]
     if (!name || !entry.id || people.has(id)) continue
-    const person = add(id, { name, organization, title: entry.title?.trim() ?? "", company: name === organization, mac: true, phones, emails, labels: entry.labels ?? {} })
-    for (const key of new Set([...emails.map(emailKey), ...phones.map(phoneKey)])) byKey.set(key, [...byKey.get(key) ?? [], person])
+    hold(add(id, { name, organization, title: entry.title?.trim() ?? "", company: name === organization, mac: true, phones, emails, labels: entry.labels ?? {} }))
+  }
+  const byAccount = new Map<string, Contact[]>()
+  for (const card of saved) {
+    const emails = values(card.emails.map(email => email.value))
+    const phones = numbers(card.phones.map(phone => phone.value))
+    const organization = card.company ?? ""
+    const name = card.name || organization || emails[0] || phones[0]
+    const labels = Object.fromEntries([...card.emails, ...card.phones].flatMap(({ value, label }) => label ? [[value, label]] : []))
+    const person = add(savedId(card.id), { name, organization, company: name === organization, saved: card, phones, emails, labels })
+    hold(person)
+    for (const account of card.accounts ?? []) byAccount.set(account, [...byAccount.get(account) ?? [], person])
   }
   for (const [key, holders] of byKey) {
     for (const person of holders) person.keys.set(key, holders.length > 1 ? holders : undefined)
@@ -129,7 +150,7 @@ export function directory(mac: MacContact[], work: Sighting[], apps: ConnectedAp
     const key = mailbox ? emailKey(row.handle) : number ? phoneKey(row.handle) : row.handle
     if (mailbox && own.has(key)) continue
     const id = mailbox ? "email:" + key : number ? "phone:" + key : `${row.app}:${key}`
-    const holders = mailbox || number ? byKey.get(key) : undefined
+    const holders = mailbox || number ? byKey.get(key) : byAccount.get(id)
     let person = holders?.length === 1 ? holders[0] : people.get(id)
     if (!person) {
       if (row.crowd) continue
@@ -141,7 +162,7 @@ export function directory(mac: MacContact[], work: Sighting[], apps: ConnectedAp
     seen.add(once)
     if (!person.work.length) person.id = id
     if (!person.ids.includes(id)) person.ids.push(id)
-    if (!person.mac && person.name === person.emails[0] && row.name && !row.name.includes("@")) person.name = row.name
+    if (!person.mac && !person.saved && person.name === person.emails[0] && row.name && !row.name.includes("@")) person.name = row.name
     person.work.push(row)
   }
   const named = new Map<string, Contact[]>()
@@ -150,7 +171,7 @@ export function directory(mac: MacContact[], work: Sighting[], apps: ConnectedAp
     if (name.includes(" ") && !name.includes("@") && !role.test(name)) named.set(name, [...named.get(name) ?? [], person])
   }
   for (const same of named.values()) for (const person of [...same]) {
-    const other = person.mac || person.cards ? undefined : namesake(person, same)
+    const other = person.mac || person.saved || person.cards ? undefined : namesake(person, same)
     if (!other) continue
     other.ids.push(...person.ids)
     other.emails.push(...person.emails)
@@ -163,11 +184,11 @@ export function directory(mac: MacContact[], work: Sighting[], apps: ConnectedAp
   for (const person of people.values()) {
     person.work.sort((a, b) => b.at - a.at)
     person.last = person.work.find(row => row.at <= now)
-    person.apps = [...new Set([...(person.mac ? ["mac"] : []), ...person.work.map(row => row.app)])]
+    person.apps = [...new Set([...(person.mac ? ["mac"] : person.saved ? ["remy"] : []), ...person.work.map(row => row.app)])]
     const first = person.work[0]
-    person.subtitle = [person.organization, person.emails[0], person.phones[0], first && active.get(first.app), "Mac Contacts"]
+    person.subtitle = [person.organization, person.emails[0], person.phones[0], first && active.get(first.app), person.saved ? "Remy" : "Mac Contacts"]
       .find(value => value && value !== person.name) ?? ""
-    person.search = fold([person.name, person.organization, person.title, ...person.emails, ...person.phones,
+    person.search = fold([person.name, person.organization, person.title, person.saved?.address ?? "", person.saved?.notes ?? "", ...person.emails, ...person.phones,
       ...person.phones.map(phone => phone.replace(/\D/g, "")), ...person.work.flatMap(row => [row.name, row.handle])].join("\n"))
     person.sort = sortKey(person.name)
   }
@@ -183,7 +204,7 @@ const alike = (name: string) => fold(name).replace(/\s+/g, " ").trim()
  * The one name each address goes by: what the cards it's on call it, and with no card, what mail, meetings and Remy do.
  * An address called two names has none.
  */
-export function addressNames(mac: MacContact[], rows: Pick<ContactWork, "handle" | "name">[]) {
+export function addressNames(mac: Pick<MacContact, "name" | "organization" | "emails">[], rows: Pick<ContactWork, "handle" | "name">[]) {
   const collect = (all: Map<string, Map<string, string>>, address: string, name: string) => {
     const key = emailKey(address)
     const known = all.get(key) ?? new Map<string, string>()
@@ -211,7 +232,7 @@ const sortKey = (name: string) => (/^[\p{L}]/u.test(fold(name)) ? "0" : "1") + f
  */
 export function namedPeople(people: Contact[], names: Map<string, string>): Contact[] {
   return people.map(person => {
-    const name = !person.mac && person.name === person.emails[0] ? names.get(emailKey(person.name)) : undefined
+    const name = !person.mac && !person.saved && person.name === person.emails[0] ? names.get(emailKey(person.name)) : undefined
     return name ? { ...person, name, subtitle: person.name, search: fold(name) + "\n" + person.search, sort: sortKey(name) } : person
   }).sort(newestFirst)
 }
