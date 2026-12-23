@@ -67,19 +67,27 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
 }
 
 /** Puts the words he changed on their requests. One that closed before he sent them stays with them, unless they are what went. */
-function withEdits(work: Work, edits: Map<string, Request>): Work {
-  if (!edits.size || work.loading) return work
-  const open = work.requests.map((r) => ({ ...r, edited: edits.get(r.id)?.edited }))
+function withEdits(work: Work, edits: Map<string, Request>, dropped: Set<string>): Work {
+  if (work.loading) return work
+  const closed = work.closed ?? []
+  const follows = (next: Request, r: Request) => next.at > r.at && next.thread === r.thread && !next.lapsed && next.mail?.about !== undefined && next.mail.about.id === r.mail?.about?.id
+  // What he approved without it being sent stays until he drops it or has answered the next one for that conversation.
+  const unsent = closed.filter((r) => r.unsent && !dropped.has(r.id) && !edits.has(r.id) && !closed.some((next) => follows(next, r)))
+  if (!edits.size && !unsent.length) return work
+  const same = (next: Request) => unsent.find((r) => follows(next, r) && wordsOf(next) === wordsOf(r))
+  const open = work.requests.map((r) => ({ ...r, edited: edits.get(r.id)?.edited, before: same(r)?.closed }))
   const left = [...edits.values()].flatMap((kept): Request[] => {
     if (open.some((r) => r.id === kept.id) || !kept.edited?.trim()) return []
-    const now = work.closed?.find((r) => r.id === kept.id)
-    return now && wordsOf(now) === kept.edited ? [] : [{ ...kept, closed: now?.closed ?? "No longer waiting" }]
+    const now = closed.find((r) => r.id === kept.id)
+    return now && !now.unsent && wordsOf(now) === kept.edited ? [] : [{ ...kept, closed: now?.closed ?? "No longer waiting" }]
   })
-  return { ...work, requests: [...open, ...left] }
+  return { ...work, requests: [...open, ...left, ...unsent.filter((r) => !work.requests.some((next) => same(next) === r)).map((r) => ({ ...r, edited: wordsOf(r) }))] }
 }
 
 export class WorkStore {
   private pending: Pending[] = []
+  /** Requests he has closed for good. */
+  private dropped = new Set<string>()
   private listeners = new Set<() => void>()
   private base?: Work
   private filled = false
@@ -108,7 +116,7 @@ export class WorkStore {
       // Once there was something, only another home starts empty again, and nothing he typed follows.
       if (base.loading && this.filled) for (const [id] of this.edits()) this.words().set("request:" + id, undefined)
       this.filled = !base.loading
-      this.shown = this.pending.reduce(ahead, withEdits(base, new Map(this.edits())))
+      this.shown = this.pending.reduce(ahead, withEdits(base, new Map(this.edits()), this.dropped))
     }
     return this.shown
   }
@@ -119,6 +127,7 @@ export class WorkStore {
   /** Keeps the words he wants sent instead, or drops them. */
   edit = (request: Request, text?: string) => {
     this.words().set("request:" + request.id, text === undefined || text === wordsOf(request) ? undefined : { ...request, edited: text })
+    if (request.closed) this.dropped.add(request.id)
     this.base = undefined
     this.tell()
   }

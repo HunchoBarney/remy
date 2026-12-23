@@ -23,6 +23,7 @@ export interface Deps {
   config: Config;
   ledger: LedgerClient;
   settle?: LedgerClient["settle"];
+  renew?: LedgerClient["renew"];
   noteUnresolvedSettlement?: LedgerClient["noteUnresolvedSettlement"];
   upstream: (url: string, init: RequestInit) => Promise<Response>;
   clientIP: (c: Context) => string | undefined;
@@ -54,6 +55,8 @@ export interface CrashStore {
   put(key: string, value: ArrayBuffer, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
 }
 
+/** How often a running call renews its in-flight slot: often enough that three failed renewals in a row don't lose it. */
+const RENEW_MS = 15_000;
 const MAX_CRASH_REPORT_BYTES = 512 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const APP_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
@@ -721,7 +724,8 @@ export function createApp(deps: Deps) {
    * a monthly cap, how much of it is used, so the Brain can warn him and keep
    * calls waiting instead of sending more than fit. The call and its settlement run under `waitUntil`, so a client
    * that hangs up mid-call doesn't skip settlement; if the runtime ends it
-   * anyway, the ledger keeps the whole reserve. A metered Live call also takes
+   * anyway, the ledger keeps the whole reserve, and the slot is free again
+   * once nobody has renewed it for a while. A metered Live call also takes
    * a session slot, which the refund frees unless the handler opened its
    * session or handed the slot over.
    */
@@ -751,7 +755,7 @@ export function createApp(deps: Deps) {
       : undefined;
     const work = /^[\w-]{1,64}$/.exec(c.req.header("X-Remy-Work") ?? "")?.[0];
     const result = await ledger.admit({
-      tokenHash, route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight, slot, comparisonHash, work,
+      tokenHash, route, reserveCents, limits: config.limits, now: admittedAt, live, inFlight, renews: true, slot, comparisonHash, work,
       reservationID: slot ? undefined : id,
     });
     const { owner } = config.limits;
@@ -769,6 +773,10 @@ export function createApp(deps: Deps) {
     if (slot) c.set("liveSlot", { id: slot.id, budget: result.budget });
     let answered = () => {};
     const answering = new Promise<void>((resolve) => { answered = resolve; });
+    const renewing = inFlight === undefined ? undefined : setInterval(() => {
+      const call = { id: inFlight, now: now() };
+      void (deps.renew ? deps.renew(call) : ledger.renew(call)).catch(() => {});
+    }, RENEW_MS);
     const settled = (async () => {
       try {
         await next();
@@ -776,6 +784,7 @@ export function createApp(deps: Deps) {
         if (streamed) answered();
         await streamed;
       } finally {
+        clearInterval(renewing);
         const spentCents = c.get("spentCents");
         if (route === "responses" && spentCents > reserveCents) {
           console.warn(JSON.stringify({ event: "responses_reserve_overshoot", reserveCents, spentCents }));

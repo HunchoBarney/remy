@@ -70,7 +70,7 @@ export function RequestCard({ request, route, inThread }: { request: Request } &
       {request.mail ? <RequestMail request={request} /> : !!request.facts?.length && <dl className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg bg-muted/60 px-2.5 py-2 text-body">{request.facts.map((f, i) => <div key={i} className="contents"><dt className="text-muted-foreground">{f.label}</dt><dd className={cn("max-h-48 overflow-y-auto whitespace-pre-wrap wrap-anywhere", request.kind === "command" && "font-mono text-small")}>{f.value}</dd></div>)}</dl>}
       {request.questions ? <><Questions place={"answer:" + request.id} questions={request.questions} only={request.title} answer={(answers) => void run({ type: "request.answer", request: request.id, answers }).then((taken) => { if (taken) words.set("answer:" + request.id, undefined) })} />{open && <div className="mt-1.5 flex">{open}</div>}</> : request.closed ? (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-          <Button size="sm" className="rounded-full px-3.5" onClick={() => void navigator.clipboard?.writeText(request.edited ?? "").then(() => toast("Copied"), () => toast.error("Couldn’t copy that"))}>Copy</Button>
+          {request.edited !== undefined && <Button size="sm" className="rounded-full px-3.5" onClick={() => void navigator.clipboard?.writeText(request.edited ?? "").then(() => toast("Copied"), () => toast.error("Couldn’t copy that"))}>Copy</Button>}
           <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={() => edit(request)}>Dismiss</Button>
           <span className="text-small text-muted-foreground">{request.closed}</span>
           {open}
@@ -79,6 +79,7 @@ export function RequestCard({ request, route, inThread }: { request: Request } &
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           <Button size="sm" variant={request.kind === "delete" ? "destructive" : "default"} disabled={request.edited?.trim() === ""} className="rounded-full px-3.5" onClick={(e) => { if (e.detail < 2) say(true) }}>{request.yes}</Button>
           <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={(e) => { if (e.detail < 2) say(false) }}>Not now</Button>
+          {request.before && <span className="text-small text-muted-foreground">{request.before}</span>}
           {open}
         </div>
       )}
