@@ -3,7 +3,7 @@ import { ArrowUp, ShieldQuestion, Square, X } from "lucide-react"
 import type { CodeClient, CodeCommand, CodeQuestion, CodeThread } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
 import { EngineControl, Offline, SignIn } from "./engine-control"
-import { draftsFor, isActive, isHeld, useActions, useCode, useDraft, useKeepFocus, useOffline, useThread } from "./parts"
+import { draftsFor, isActive, isHeld, takesMessages, useActions, useCode, useDraft, useKeepFocus, useOffline, useThread } from "./parts"
 import "./harness.css"
 
 type Approval = NonNullable<CodeThread["approval"]>
@@ -136,7 +136,7 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
   const started = active && thread.status !== "starting" && !thread.waitingFor
   const key = `${threadId}:message`, stopKey = `${threadId}:stop`
   const stopping = thread.status === "stopping" || (active && actions.pending(stopKey))
-  const ready = !offline && codex === "ready" && !stopping && !thread.workspaceMissing && !actions.pending(key)
+  const ready = !offline && takesMessages(codex) && !stopping && !thread.workspaceMissing && !actions.pending(key)
   const send = (delivery: "steer" | "queue") => {
     if (!ready || actions.pending(key)) return
     const drafts = draftsFor(client)
@@ -144,7 +144,9 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
     if (!taken) return
     void actions.run(key, { type: "message", threadId, text: taken, delivery }).then(done => { if (!done) drafts.restore(draft, taken) })
   }
-  const usual = started || isHeld(thread) ? "steer" : "queue"
+  // The Mac lists no message that waits after a failure until Remy opens again, so with nothing running his next one goes first.
+  const queued = Boolean(thread.queue?.length)
+  const usual = (active ? !started : queued && !isHeld(thread)) ? "queue" : "steer"
   const error = actions.error(key) ?? actions.error(stopKey)
   return (
     <div ref={box} className="code-controls">
@@ -158,7 +160,7 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
           onKeyDown={e => {
             if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
             e.preventDefault()
-            if (!e.repeat) send(e.metaKey || e.ctrlKey ? "queue" : usual)
+            if (!e.repeat) send((e.metaKey || e.ctrlKey) && (active || queued) ? "queue" : usual)
           }} />}
       <div className="flex flex-wrap items-center gap-1">
         <EngineControl client={client} />

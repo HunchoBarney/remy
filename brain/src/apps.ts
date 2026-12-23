@@ -117,6 +117,8 @@ export interface AppStatus extends App {
 /** One app tool call, as the model asked for it. */
 export interface AppAction {
   tool: string; arguments: Record<string, unknown>; account?: AccountRoute;
+  /** On a reply: the messages its conversation had when he was asked. */
+  seen?: string[];
   /** The connections its words may have come from, as the record names them (src/did.ts). It never chooses where the action goes. */
   from?: string[];
 }
@@ -343,7 +345,7 @@ function checkWriteResult(tool: string, args: Record<string, unknown>, reply: Ex
 }
 
 /** An approved action's result; one whose outcome is unknown is `unsure`, so nobody takes it for a failure and runs it again. */
-export function settle(ran: Promise<{ ok: boolean; text: string; data?: unknown }>): Promise<{ ok: boolean; text: string; data?: unknown; unsure?: boolean }> {
+export function settle(ran: Promise<{ ok: boolean; text: string; data?: unknown; unsent?: string }>): Promise<{ ok: boolean; text: string; data?: unknown; unsure?: boolean; unsent?: string }> {
   return ran.catch((error) => {
     if (error instanceof ComposioError && error.refusedRemy) return { ok: false, text: REMY_REFUSED };
     if (!unknownOutcome(error)) return { ok: false, text: error instanceof Error ? error.message : String(error) };
