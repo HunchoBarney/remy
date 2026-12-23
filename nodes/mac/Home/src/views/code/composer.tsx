@@ -3,7 +3,7 @@ import { ArrowUp, ShieldQuestion, Square, X } from "lucide-react"
 import type { CodeClient, CodeCommand, CodeQuestion, CodeThread } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
 import { EngineControl, Offline, SignIn } from "./engine-control"
-import { draftsFor, isActive, isHeld, useActions, useCode, useDraft, useKeepFocus, useOffline, useThread } from "./parts"
+import { draftsFor, isActive, isHeld, takesMessages, useActions, useCode, useDraft, useKeepFocus, useOffline, useThread } from "./parts"
 import "./harness.css"
 
 type Approval = NonNullable<CodeThread["approval"]>
@@ -136,7 +136,7 @@ export function Composer({ client, threadId, focus }: { client: CodeClient; thre
   const started = active && thread.status !== "starting" && !thread.waitingFor
   const key = `${threadId}:message`, stopKey = `${threadId}:stop`
   const stopping = thread.status === "stopping" || (active && actions.pending(stopKey))
-  const ready = !offline && codex === "ready" && !stopping && !thread.workspaceMissing && !actions.pending(key)
+  const ready = !offline && takesMessages(codex) && !stopping && !thread.workspaceMissing && !actions.pending(key)
   const send = (delivery: "steer" | "queue") => {
     if (!ready || actions.pending(key)) return
     const drafts = draftsFor(client)

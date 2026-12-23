@@ -481,11 +481,34 @@ describe("Code workspace", () => {
     const v = mount({ codex: "starting" })
     expect(v.button("Engine").textContent).toContain("Starting…")
     expect(v.button("Engine").querySelector(".text-destructive")).toBeNull()
-    v.type("Fix the cart")
-    expect(v.button("Send").disabled).toBe(true)
     act(() => v.push({ codex: "ready" }))
     expect(v.button("Engine").textContent).not.toContain("Starting")
-    expect(v.button("Send").disabled).toBe(false)
+  })
+
+  it("takes a message while Codex starts, shows it waiting, and sends it once when Codex is there", async () => {
+    const v = mount({ codex: "starting" })
+    v.type("Fix the cart")
+    await act(async () => { v.enter(); v.enter() })
+    expect(v.send).not.toHaveBeenCalled()
+    expect(v.el.textContent).toContain("Waiting for Codex")
+    expect(v.field().value).toBe("Fix the cart")
+    await act(async () => v.push({ codexAccount: "ChatGPT Plus" }))
+    expect(v.send).not.toHaveBeenCalled()
+    await act(async () => v.push({ codex: "ready" }))
+    expect(v.send.mock.calls.filter(([c]) => c.type === "send")).toHaveLength(1)
+    expect(v.send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "send", text: "Fix the cart" }))
+    expect(v.el.textContent).not.toContain("Waiting for Codex")
+    expect(v.field().value).toBe("")
+  })
+
+  it("gives a waiting message back, and says why, when Codex turns out signed out", async () => {
+    const v = mount({ codex: "starting" })
+    v.type("Fix the cart")
+    await act(async () => { v.enter() })
+    await act(async () => v.push({ codex: "signedOut" }))
+    expect(v.send).not.toHaveBeenCalled()
+    expect(v.el.querySelector("[role=alert]")!.textContent).toBe("Connect ChatGPT first.")
+    expect(v.field().value).toBe("Fix the cart")
   })
 
   it("opens a finished task's working copy in Claude only behind its flag, and only once Claude Code is ready", async () => {

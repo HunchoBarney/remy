@@ -195,6 +195,20 @@ it("can skip a question", async () => {
   expect(v.asked()).toEqual([{ type: "answer", threadId: "cart", approvalId: "q", allow: false }])
 })
 
+it("takes a follow-up while Codex starts, and gives it back with the reason when it can't go", async () => {
+  mount({ status: "completed" }, { codex: "starting" })
+  const reply = held()
+  v.on("message", () => reply.promise)
+  await v.type("Message", "And the total")
+  await v.key("Message", { key: "Enter" })
+  await v.key("Message", { key: "Enter" })
+  expect(v.asked()).toEqual([{ type: "message", threadId: "cart", text: "And the total", delivery: "queue" }])
+  expect(v.field("Message").value).toBe("")
+  await act(async () => reply.reject(new Error("Connect ChatGPT first.")))
+  expect(v.field("Message").value).toBe("And the total")
+  expect(v.text()).toContain("Connect ChatGPT first.")
+})
+
 it("offers sign-in where Send would be, then waits for the browser", async () => {
   mount({}, { codex: "signedOut" })
   expect(v.find("Send")).toBeUndefined()

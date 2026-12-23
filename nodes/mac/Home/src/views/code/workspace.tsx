@@ -3,6 +3,7 @@ import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, FileDiff, Folder, FolderPl
 import { onlyRead, type CodeClient, type CodeCommand, type CodeThread } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
 import { Engine, Forget, Permissions, Projects, Status } from "./controls"
+import { takesMessages } from "./parts"
 import "./workspace.css"
 
 const Changes = lazy(() => import("./changes"))
@@ -62,6 +63,13 @@ function Transcript({ thread, onlyRead }: { thread?: CodeThread; onlyRead: boole
       {below && <Button variant="pill" className="absolute right-2 bottom-1" onClick={latest}><ArrowDown /> Latest</Button>}
     </div>
   )
+}
+
+/** Waits while Codex starts: until then the Mac takes no message. */
+async function started(client: CodeClient) {
+  while (client.getSnapshot().codex === "starting")
+    await new Promise<void>(done => { const stop = client.subscribe(() => { stop(); done() }) })
+  if (client.getSnapshot().codex === "signedOut") throw new Error("Connect ChatGPT first.")
 }
 
 export function CodeWorkspace({ client }: { client: CodeClient }) {
@@ -163,7 +171,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
   const unavailable = (target.threadId && !thread) || !folder
   const supported = folder && folder.mode !== "auto" && state.modes.includes(folder.mode)
   const canSend = supported && !unavailable && !busy && !changing && !sending && !pending.includes("disconnect") &&
-    !state.offline && state.codex === "ready" && !!draft.text.trim()
+    !state.offline && takesMessages(state.codex) && !!draft.text.trim()
 
   const run = async (command: CodeCommand, lock = key) => {
     const keys = command.type === "send" ? [lock, `send:${command.folderId}`] : [lock]
@@ -178,6 +186,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
       if (keeps) delete kept.drafts[key]
     }
     try {
+      if (command.type === "send") await started(client)
       await client.send(command)
       if (command.type === "connect") {
         setSigningIn(true)
@@ -290,7 +299,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
             </div>)}
           {error && <p role="alert" className="mb-2 max-h-16 overflow-y-auto wrap-anywhere text-destructive">{error}</p>}
           <div className="code-controls">
-            {busy && !running && <p role="status" className="mb-1 text-small">{sending ? "Sending…" : "Another task is active in this folder"}</p>}
+            {busy && !running && <p role="status" className="mb-1 text-small">{sending ? state.codex === "starting" ? "Waiting for Codex" : "Sending…" : "Another task is active in this folder"}</p>}
             {folder && !supported && <p role="status" className="mb-1 text-small">Permission unavailable</p>}
             {thread && approval && <div key={JSON.stringify([thread.id, thread.turnId, approval.id, approval.kind, approval.detail])}
               className="mb-2" role="group" aria-label="Permission request">
