@@ -295,6 +295,28 @@ describe("adding to a task", { timeout: 900_000 }, () => {
     assert.deepEqual(inputs(run), [RUNS_ON]);
   });
 
+  test("a task that ends while nothing can be saved leaves the helper at work, which saves it later", async () => {
+    const run = scratch();
+    let helper = await start(run);
+    const { turnId, threadId } = await helper.task(RUNS_ON);
+    await reached(run, RUNS_ON);
+    const folder = join(run.base, "harness");
+    chmodSync(folder, 0o500);
+    try {
+      for (const pid of codexPids(run).filter(isAlive)) try { process.kill(pid, "SIGKILL"); } catch {}
+      assert.equal(await helper.ended(turnId), "failed");
+      assert.equal((await helper.thread(threadId)).status, "failed");
+    } finally {
+      chmodSync(folder, 0o700);
+    }
+    const { turnId: next } = await helper.say(threadId, "Go on.", "queue");
+    assert.equal(await helper.ended(next), "completed");
+    await helper.ok("shutdown", {}, 60_000);
+    await helper.exited;
+    helper = await start(run);
+    assert.equal((await helper.thread(threadId)).status, "completed");
+  });
+
   test("what waited behind a stopped task runs in its own project, though his folder holds another one by now", async () => {
     const run = scratch();
     const first = run.repo;

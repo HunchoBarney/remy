@@ -90,6 +90,12 @@ it("keeps a failed install visible with its reason", () => {
   expect(v.text()).toContain("Lockfile is out of date")
 })
 
+it("shows at once why a task couldn't get its folder", () => {
+  mount({ status: "failed", setup: [{ stage: "worktree", status: "failed", detail: "Git couldn't make a folder for this task. Your message waits, and goes after your next one." }] })
+  expect(v.el.querySelector("details")!.open).toBe(true)
+  expect(v.text()).toContain("Your message waits, and goes after your next one.")
+})
+
 it("doesn't redraw this task when another one streams", async () => {
   const drawn = vi.fn()
   v = mountCode(client => <Profiler id="task" onRender={drawn}><Conversation client={client} threadId="cart" /></Profiler>,

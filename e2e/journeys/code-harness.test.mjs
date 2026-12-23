@@ -288,7 +288,6 @@ describe("Code with the harness: when a task's folder can't be made", () => {
       await c.message().fill("Describe the seed script")
       await c.message().press("Enter")
       await c.until("The failure", async () => /^Failed$/m.test(await c.status()))
-      await c.task().getByText("Making its own copy of the project failed").click()
       assert.match(await c.log(), /Git couldn't make a folder for this task\. Your message waits, and goes after your next one\./)
       await c.me.shot("harness-folder-failed")
       await c.restart()

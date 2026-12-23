@@ -877,7 +877,12 @@ export class Adapter {
       this.slots.leave(turn);
       // Its own message is settled with it, unless the engine may still hold it.
       const kept = this.shutdownResult || outcome === "crashed" || (outcome === "failed" && this.harness?.task(threadId)?.sent?.some(({ messageId, over }) => over && messageId === turn.messageId));
-      this.harness?.update(threadId, { outcome }, kept ? undefined : turn.messageId);
+      try {
+        this.harness?.update(threadId, { outcome }, kept ? undefined : turn.messageId);
+      } catch (error) {
+        // On a full disk it is known here, and written with the next change.
+        this.diagnostics.log(`outcome: ${messageOf(error)}`);
+      }
       void this.harness?.announceSize(threadId);
       this.pruneTurns();
       if (this.core?.drives(threadId)) {
@@ -1745,7 +1750,6 @@ const OWN_MOVES: ReadonlySet<string> = new Set(["turn.message", "changes.commit"
 
 /** Without its checks, which nobody would bring up to date yet. */
 const pullOf = ({ url, title, state, headCommit }: Pick<PullRequest, "url" | "title" | "state" | "headCommit">): Pull => ({ url, title, state, head: headCommit });
-
 
 /** What Swift calls this one thing the person said. */
 const said = ({ commandId }: Record<string, unknown>): { readonly commandId?: string } => (typeof commandId === "string" ? { commandId } : {});
