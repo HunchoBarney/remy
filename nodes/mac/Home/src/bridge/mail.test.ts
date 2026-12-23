@@ -568,6 +568,36 @@ describe("writing", () => {
     expect(t.writer()).toMatchObject({ before: "Mine" })
   })
 
+  it("reads a conversation again once he has answered it from Home, though he never left it", async () => {
+    const t = await reply()
+    const before = t.count("mail.thread")
+    t.say({ type: "mail.replied", account: "work", thread: "elsewhere" })
+    expect(t.count("mail.thread")).toBe(before)
+    t.say({ type: "mail.replied", account: "work", thread: "a" })
+    t.say({ type: "mail.replied", account: "work", thread: "a" })
+    expect(t.count("mail.thread")).toBe(before + 1)
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: thread("a") })
+    await flush()
+    expect(t.count("mail.thread")).toBe(before + 2)
+    const read = thread("a")
+    t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...read, messages: [...read.messages, { ...read.messages[0], id: "a-2", text: "We are in" }] } })
+    await flush()
+    expect(t.desk.threadOf({ account: "work", id: "a" }).thread!.messages.map((one) => one.text)).toEqual(["Hello", "We are in"])
+  })
+
+  it("closes the draft that went from Home, but keeps words he has added since as a new one", async () => {
+    for (const added of [false, true]) {
+      const t = await reply()
+      t.desk.composer(t.key, { text: "Yes", draft: "d1", saved: "saved", touched: added })
+      t.say({ type: "mail.replied", account: "work", thread: "a", draft: "other" })
+      expect(t.writer()).toMatchObject({ draft: "d1" })
+      t.say({ type: "mail.replied", account: "work", thread: "a", draft: "d1" })
+      if (added) expect(t.writer()).toMatchObject({ text: "Yes", draft: undefined, touched: true })
+      else expect(t.writer()).toBeUndefined()
+      expect(t.count("mail.draft.discard")).toBe(0)
+    }
+  })
+
   it("says so when a draft Remy was asked for doesn't come, so the note can be put back", async () => {
     const t = await reply()
     const asked = t.desk.draftReply(t.key, "say yes")

@@ -4,7 +4,7 @@ import { clock } from "@/lib/clock"
 import { mailNeedsHim } from "@/lib/mail-needs"
 
 export const reviewMail = (item: FeedItem) => item.kind === "reply" && (item.app === "gmail" || item.app === "outlook")
-  && item.reply_expected !== true && !item.maybe_sent && item.draft === undefined
+  && item.reply_expected !== true && !item.maybe_sent && item.draft === undefined && !item.saved_reply
 
 /** An email a person wrote and he hasn't answered, so it can be answered where it's read, whatever Remy makes of it. */
 export const answerable = (item: FeedItem | MailRow) => item.kind === "reply" && item.app === "gmail"

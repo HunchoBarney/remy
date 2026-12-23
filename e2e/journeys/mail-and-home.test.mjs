@@ -1,0 +1,105 @@
+import assert from "node:assert/strict"
+import { after, before, test } from "node:test"
+import { person } from "../lib/person.mjs"
+import { startRig } from "../rig.mjs"
+
+/** A reply lives in one place: what he saves in Mail is what Home offers, and what Home sends is in Mail. */
+const settle = (ms) => new Promise((done) => setTimeout(done, ms))
+const until = async (ready, ms = 20_000) => { for (const end = Date.now() + ms; !(await ready()) && Date.now() < end;) await settle(100) }
+const OLD = "Both changes are fine with me, please send it for signature"
+const NEW = "Please hold off. I can't agree to the 60 day exit."
+const LAST = "Please hold off until I've spoken to legal on Monday."
+
+let rig, me
+before(async () => {
+  rig = await startRig({ connected: ["gmail", "googlecalendar"], next: true, keysVars: { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" } })
+  me = await person(rig, { width: 1440, height: 900 })
+  me.page.setDefaultTimeout(15_000)
+})
+after(async () => { await me?.close(); await rig?.stop() })
+
+const needsYou = async () => {
+  await me.go("Home")
+  await me.page.getByRole("navigation", { name: "Home" }).getByRole("button", { name: /^Needs you/ }).click()
+}
+const card = async (who) => {
+  await needsYou()
+  await me.page.getByRole("button", { name: who }).first().click()
+  const dialog = me.page.getByRole("dialog")
+  await dialog.getByRole("textbox").first().waitFor()
+  return dialog
+}
+const openInMail = async (subject) => {
+  await me.go("Mail")
+  await me.page.locator("[aria-label=Conversations] [role=listitem]").filter({ hasText: subject }).first().click()
+  const reader = me.page.locator("[data-mail-reader]")
+  await reader.getByRole("heading", { name: subject }).waitFor()
+  return reader
+}
+
+test("Home offers the reply he saved in Mail, not the one Remy wrote before it", async () => {
+  await me.go("Home")
+  await me.sees(/Dana/, 60_000)
+  await card(/^Dana Wu: Contract/)
+  const offered = me.page.getByRole("dialog").getByRole("textbox").first()
+  const ask = me.page.getByRole("dialog").getByRole("button", { name: "Draft", exact: true })
+  await until(async () => await offered.inputValue() || await ask.count())
+  if (!(await offered.inputValue())) await ask.click()
+  await until(async () => (await offered.inputValue()).includes(OLD))
+  assert.match(await offered.inputValue(), new RegExp(OLD))
+  await me.page.keyboard.press("Escape")
+  const reader = await openInMail("Contract redlines, need your OK")
+  await reader.getByRole("button", { name: "Draft reply" }).click()
+  const box = reader.locator("[data-mail-writer] textarea")
+  await box.waitFor()
+  await until(() => box.inputValue())
+  await box.fill(NEW)
+  await me.sees("Draft saved")
+  const dialog = await card(/^Dana Wu: Contract/)
+  await until(async () => await offered.inputValue() === NEW)
+  await me.shot("home-after-mail-edit")
+  assert.equal(await offered.inputValue(), NEW)
+  assert.equal((await dialog.innerText()).split(NEW).length - 1, 0, "the unsent draft is listed as a message")
+  await me.page.keyboard.press("Escape")
+})
+
+test("a reply begun on Home waits while Mail has a newer one, and only the one he picks goes", async () => {
+  const dialog = await card(/^Dana Wu: Contract/)
+  const offered = dialog.getByRole("textbox").first()
+  await offered.fill("Fine, go ahead")
+  await me.page.keyboard.press("Escape")
+  const reader = await openInMail("Contract redlines, need your OK")
+  await reader.locator("[data-mail-writer] textarea").fill(LAST)
+  await me.sees("Draft saved")
+  await card(/^Dana Wu: Contract/)
+  const mails = dialog.getByRole("button", { name: "Use Mail’s" })
+  await mails.waitFor()
+  await me.shot("home-two-replies")
+  assert.equal(await offered.inputValue(), "Fine, go ahead")
+  assert.equal(await dialog.getByRole("button", { name: /^Send/ }).isDisabled(), true)
+  await mails.click()
+  assert.equal(await offered.inputValue(), LAST)
+  await dialog.getByRole("button", { name: /^Send/ }).click()
+  await dialog.waitFor({ state: "detached" })
+  assert.deepEqual(rig.services.outbox.map(({ body }) => body), [LAST])
+  const drafts = () => rig.services.world.gmail.all.filter(({ labelIds }) => labelIds.includes("DRAFT")).length
+  await until(() => drafts() === 0)
+  assert.equal(drafts(), 0, "the draft he sent is still in Gmail")
+  await openInMail("Contract redlines, need your OK")
+  await until(async () => (await reader.innerText()).includes(LAST))
+  await me.shot("mail-after-home-sent-its-draft")
+  assert.equal((await reader.innerText()).split(LAST).length - 1, 1)
+  assert.equal(await reader.locator("[data-mail-writer] textarea").count(), 0, "the reply he sent is still open to send again")
+})
+
+test("a reply sent from Home is in the conversation he already had open in Mail", async () => {
+  let reader = await openInMail("Dinner")
+  const dialog = await card(/^Jordan Lee: Dinner/)
+  await dialog.getByRole("textbox").first().fill("We are in, book it.")
+  await dialog.getByRole("button", { name: /^Send/ }).click()
+  await dialog.waitFor({ state: "detached" })
+  reader = await openInMail("Dinner")
+  await until(async () => (await reader.innerText()).includes("We are in, book it."))
+  await me.shot("mail-after-home-reply")
+  assert.match(await reader.innerText(), /We are in, book it\./)
+})

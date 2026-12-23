@@ -1,12 +1,13 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
+import { replyOf } from "@/lib/reply"
 import { stepWords } from "@/lib/tool-words"
 import type { FoundEvent, BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
 import { MailLoader } from "./mail-loader"
 import { PHONE_FEATURE, PhoneLine } from "./phone"
 import { toast } from "sonner"
-import type { SourceCheck, TaughtSender } from "./types"
+import type { ReplyBase, SourceCheck, TaughtSender } from "./types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
 import { clearSnapshot, freshParts, homeKey, readSnapshot, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
 import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, SignIn, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
@@ -121,6 +122,8 @@ export interface RemyState {
   writing: Record<string, boolean>
   readonly composerDraft: string
   replyEdits: Record<string, string>
+  /** Which of his own replies each edit was made from. */
+  replyBases: Record<string, ReplyBase>
   /** When each target's latest write was answered with ok. */
   sent: Record<string, number>
   /** Parts shown from the saved Home that the brain hasn't sent again yet, with when it last sent each. */
@@ -196,6 +199,7 @@ const initial: RemyState = {
   writing: {},
   composerDraft: "",
   replyEdits: {},
+  replyBases: {},
   sent: {},
   stale: {},
   macFresh: {},
@@ -499,7 +503,7 @@ export class RemyClient {
       homeGeneration: this.state.homeGeneration + 1, settings: null, sent: {}, composerDraft: "", confirms: [], runs: [],
       catchups: {}, errands: {}, travel: {}, link: null,
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
-      feed: [], snoozed: {}, mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, unavailableFeedDetails: {},
+      feed: [], snoozed: {}, mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, replyBases: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
       did: null, suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
       loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
@@ -1166,7 +1170,18 @@ export class RemyClient {
 
   setReplyDraft(id: string, text: string) {
     if (this.sending.has(id) || this.sentReplies.has(id)) return
-    this.set({ replyEdits: { ...this.state.replyEdits, [id]: text } })
+    const { feed, mail, foundMail, replyEdits, replyBases } = this.state
+    const item = [feed, mail ?? [], foundMail].flat().find((item) => item.id === id)
+    this.set({ replyEdits: { ...replyEdits, [id]: text }, ...(item && replyEdits[id] === undefined && { replyBases: { ...replyBases, [id]: replyOf(item, this.state).base } }) })
+  }
+
+  /** His reply changed in Mail after he began changing it here: takes Mail's, or keeps this one. */
+  settleReply(item: FeedItem, keep: boolean) {
+    if (this.sending.has(item.id)) return
+    const { [item.id]: _edit, ...replyEdits } = this.state.replyEdits
+    const { [item.id]: _base, ...replyBases } = this.state.replyBases
+    if (!keep) this.set({ replyEdits, replyBases })
+    else if (item.saved_reply) this.set({ replyBases: { ...replyBases, [item.id]: { over: item.saved_reply.version } } })
   }
 
   private feedWithReceipts(items: FeedItem[]) {
@@ -2238,10 +2253,12 @@ export class RemyClient {
           this.scanAgain(message.checks)
         }
         const replyEdits = { ...s.replyEdits }
+        const replyBases = { ...s.replyBases }
         for (const id of message.sent ?? []) {
           this.sentReplies.add(id)
           this.unsureReplies.delete(id)
           delete replyEdits[id]
+          delete replyBases[id]
         }
         for (const failure of message.failed ?? []) {
           if (failure.maybe_sent && !this.sentReplies.has(failure.item)) this.unsureReplies.add(failure.item)
@@ -2265,6 +2282,7 @@ export class RemyClient {
           ...this.waiting(message.waitingOn, message.botRevision),
           unavailableFeedDetails,
           replyEdits,
+          replyBases,
           partial,
           reading,
           loaded: { ...s.loaded, feed: s.loaded.feed || Array.isArray(message.items) },
