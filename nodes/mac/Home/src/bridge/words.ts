@@ -72,7 +72,7 @@ export class Words {
     try { store() } catch {
       // No room left: his words matter more than a faster start.
       clearSnapshot()
-      try { store() } catch {}
+      try { store() } catch { /* They stay in memory. */ }
     }
   }
 
@@ -88,6 +88,6 @@ export class Words {
 /** Signed out, or another home: nothing he typed stays on this Mac. */
 export function forgetWords(old: Words) {
   old.retire()
-  try { localStorage.removeItem(WORDS_KEY) } catch {}
+  try { localStorage.removeItem(WORDS_KEY) } catch { /* A page with no storage kept nothing. */ }
   return new Words()
 }

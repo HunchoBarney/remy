@@ -1,0 +1,40 @@
+{
+  // Only rules that catch faults. Formatting and taste stay out. Rules that need to know types run without any packages
+  // installed, so the result is the same on every machine; what comes from a package is unknown to them and passes.
+  "plugins": ["eslint", "typescript", "oxc", "react", "import"],
+  "categories": { "correctness": "off" },
+  "rules": {
+    // Work that fails without anyone knowing.
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/await-thenable": "error",
+    "eslint/no-empty": "error",
+    // Places where the type checker was told to look away. `x!` isn't here: four in ten changes add one, few of them wrong.
+    "typescript/no-explicit-any": "error",
+    "typescript/ban-ts-comment": "error",
+    // Screens that show old values or break when they redraw.
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "error",
+    // Files that need each other to load.
+    "import/no-cycle": ["error", { "ignoreTypes": true }],
+    // Mistakes that are wrong wherever they appear.
+    "eslint/array-callback-return": "error",
+    "eslint/no-constant-binary-expression": "error",
+    "eslint/no-dupe-else-if": "error",
+    "eslint/no-duplicate-case": "error",
+    "eslint/no-fallthrough": "error",
+    "eslint/no-self-assign": "error",
+    "eslint/no-self-compare": "error",
+    "eslint/no-unreachable": "error",
+    "eslint/no-unsafe-finally": "error",
+    "eslint/no-unsafe-optional-chaining": "error",
+    "eslint/use-isnan": "error",
+    "oxc/const-comparisons": "error",
+    // Measured by lint.mjs, which holds the real limit.
+    "eslint/max-lines-per-function": ["error", { "max": 15, "skipComments": true, "skipBlankLines": true, "IIFEs": true }]
+  },
+  "overrides": [
+    // Only Home has React; elsewhere a function called `use` is just a function.
+    { "files": ["**/brain/src/**", "**/runner/src/**", "**/CodeServer/src/**"], "rules": { "react/rules-of-hooks": "off", "react/exhaustive-deps": "off" } }
+  ]
+}

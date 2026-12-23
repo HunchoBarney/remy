@@ -59,14 +59,12 @@ it("puts what happened while he was away on top, once, and takes it off after he
   expect(home.lines("What Remy did")).toEqual(["Row new", "Row old"])
 })
 
-it("keeps a narrow Home to what is new, and shows nothing when nothing is", () => {
-  const before = Date.now() - HOUR
-  const past = mount((route) => <Done route={route} narrow />, [row("old", before)])
-  expect(past.el.textContent).toBe("")
+it("keeps Home to a few, new ones first, and shows nothing when nothing was done", () => {
+  const none = mount((route) => <Done route={route} />, [])
+  expect(none.el.textContent).toBe("")
   act(() => root!.unmount())
-  const fresh = mount((route) => <Done route={route} narrow />, [row("now", Date.now() + 1000), row("old", before)])
-  expect(fresh.lines("Latest")).toEqual(["Row now"])
-  expect(fresh.el.querySelector('section[aria-label="What Remy did"]')).toBeNull()
+  const many = mount((route) => <Done route={route} />, Array.from({ length: 9 }, (_, i) => row(`${i}`, Date.now() - i)))
+  expect(many.lines("What Remy did")).toEqual(["Row 0", "Row 1", "Row 2", "Row 3", "Row 4"])
 })
 
 it("says what failed or isn't confirmed, and opens what a row is about", () => {
@@ -101,4 +99,13 @@ it("reads further back on its page, and says when it couldn't", () => {
   expect(page.el.querySelector("[role=alert]")!.textContent).toContain("Couldn’t load more.")
   page.press("Show earlier")
   expect(page.olderDid).toHaveBeenCalled()
+})
+
+it("shows the app Remy did it in: a connected one's logo, a Mac app's icon, and a check for his own", () => {
+  const { el } = mount((route) => <DidView route={route} />, [row("mail", Date.now(), { app: "gmail" }), row("event", Date.now(), { app: "Calendar" }), row("own", Date.now(), { app: "Remy" })])
+  const icon = (text: string) => [...el.querySelectorAll(".line-clamp-2")].find((line) => line.textContent === text)!.closest("button")!.previousElementSibling!
+  expect(icon("Row mail").querySelector("img")?.getAttribute("src")).toContain("/gmail")
+  expect(icon("Row event").querySelector("img")).toBeNull()
+  expect(icon("Row event").querySelector(".lucide-calendar-days")).not.toBeNull()
+  expect(icon("Row own").querySelector(".lucide-check")).not.toBeNull()
 })

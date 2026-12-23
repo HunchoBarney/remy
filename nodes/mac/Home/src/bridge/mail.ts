@@ -1,5 +1,6 @@
 import { toast } from "sonner"
 import { MAIL_CAPABILITY, openMail, SEND_HOLD_MS, showMail } from "@/lib/mail"
+import { type Composer, type ComposerFile, UnsentMail } from "./mail-unsent"
 import { Words } from "./words"
 import { composeOf, composerOf, FILES_MAX, filesOf, forwardSubject, lastWritten, newKey, replyPeople, replySubject, uploading, written } from "@/lib/mail-compose"
 import type { ComposeRequest, MailAccount, MailAnswer, MailChange, MailCompose, MailFile, MailFileIn, MailFileOut, MailHelp, MailMessage, MailOut, MailRequest, MailRow, MailThread, MailUpload, MailView } from "@/lib/mail"
@@ -10,6 +11,8 @@ import { important, unansweredAt } from "@/lib/mail-needs"
 import { mailMatcher } from "@/lib/mail-search"
 import type { RemyState } from "./client"
 import type { Inbound, MailRow as HomeRow } from "./types"
+
+export type { Composer, ComposerFile }
 
 type Said = MailAnswer | MailFileIn
 type Asking = MailRequest | Exclude<MailFileOut, { type: "mail.attach.stop" }>
@@ -42,55 +45,6 @@ export interface MailList {
 }
 
 export interface OpenThread { thread?: MailThread; loading: boolean; error?: string }
-
-/** A file on a message he's writing. With a `key` it's ready to send. */
-export interface ComposerFile {
-  id: string
-  name: string
-  mime: string
-  size: number
-  key?: string
-  file?: File
-  /** The Mac's name for the upload under way, and how many bytes have gone. */
-  request?: string
-  sent?: number
-  error?: string
-}
-
-export interface Composer {
-  key: string
-  kind: "reply" | "all" | "forward" | "new"
-  account: string
-  to: string[]
-  cc: string[]
-  bcc: string[]
-  subject: string
-  text: string
-  thread?: string
-  forward?: string
-  draft?: string
-  files?: ComposerFile[]
-  /** The files its Gmail draft already has, which go with it as they are. Nothing can be added to them. */
-  kept?: MailFile[]
-  /** What he had written before Remy's words took its place. */
-  before?: string
-  /** Addresses he is part way through typing. */
-  typing?: { to?: string; cc?: string; bcc?: string }
-  /** What he has typed for Remy's draft to say. */
-  note?: string
-  /** He pressed Send on it and the window closed before anyone said it arrived, so its key may be spent: `same` while his words are still the ones he sent. */
-  pressed?: "same" | "changed"
-  saved?: "saving" | "saved" | "failed"
-  /** Changed since it was last saved to Gmail. */
-  touched?: boolean
-  /** Remy is writing it. */
-  drafting?: boolean
-  trouble?: string
-  /** Closed, but Gmail hasn't got it yet, so his words stay here. */
-  shut?: boolean
-  /** Shown as the centred card rather than under a conversation. */
-  card?: boolean
-}
 
 export interface MailState {
   on: boolean
@@ -144,16 +98,6 @@ function verdicts(rows: HomeRow[] = []) {
       : row.ask !== undefined ? "no" : row.reply_expected ? "no" : undefined
     return [row.connection_key + ":" + row.id.split(":")[2], { matters: row.matters, ...(reply && { reply }) }]
   }))
-}
-
-/** What a message opens with next time: his words, without what only this page can go on with. */
-function unsentOf({ drafting: _, trouble: __, shut: ___, ...composer }: Composer, pressed: boolean): Composer | undefined {
-  if (!written(composer) && !composer.note && !composer.draft && !Object.values(composer.typing ?? {}).some(Boolean)) return
-  const saved = composer.saved === "saved" && !composer.touched
-  return {
-    ...composer, ...(!saved && { saved: undefined, touched: true }), ...(pressed && { pressed: "same" }),
-    ...(composer.files && { files: composer.files.map(({ id, name, mime, size, key }) => ({ id, name, mime, size, ...(key ? { key } : { error: "Remy closed before it was attached" }) })) }),
-  }
 }
 
 const listKey = (view: MailView, account?: string) => JSON.stringify([view.label ?? "", view.query ?? "", account ?? ""])
@@ -227,15 +171,24 @@ export class MailDesk {
   readonly summaries = new Map<string, { at: number; help: Extract<MailHelp, { kind: "summary" }> }>()
   private send: (message: MailRequest | MailFileOut) => void
   private stopFallback?: () => void
+  private unsent: UnsentMail
 
-  /** The messages as last kept with his unsent words. */
-  private kept = new Map<string, Composer>()
-
-  private own = new Words()
-
-  constructor(send: (message: MailRequest | MailFileOut) => void, private words = () => this.own) {
+  constructor(send: (message: MailRequest | MailFileOut) => void, words?: () => Words) {
+    const own = new Words()
     this.send = send
-    this.state = { ...initial, composers: this.unsent() }
+    this.unsent = new UnsentMail(words ?? (() => own), {
+      composers: () => this.state.composers,
+      waiting: () => new Map([...this.local.keys(), ...this.takingBack].map((key) => [key, this.sentFrom.get(key)])),
+      session: () => this.session,
+      saving: (key) => this.saves.has(key),
+      taken: (composer) => Boolean(composer.thread && !composer.card && this.replyIn({ account: composer.account, id: composer.thread }))
+        || Object.values(this.state.composers).some((one) => one.draft === composer.draft) || this.state.outbox.some((out) => out.compose?.draft === composer.draft),
+      show: (composers) => this.set({ composers }),
+      thread: (account, id, fresh) => this.thread(account, id, fresh),
+      body: (account, id) => this.body(account, id),
+      places: (composer) => this.draftPlaces(composer),
+    })
+    this.state = { ...initial, composers: this.unsent.open() }
     this.stopFallback = subscribeMailFallback(() => { if (this.state.on) this.show() })
   }
 
@@ -253,76 +206,17 @@ export class MailDesk {
 
   private set(change: Partial<MailState>) {
     this.state = { ...this.state, ...change, revision: this.state.revision + 1 }
-    this.keepWords()
+    this.unsent.keep()
     this.listeners.forEach((listener) => listener())
   }
 
   /** Signed in with Mail open: what he left unsent joins what he has typed since. */
   again() {
     const mine = this.state.composers
-    this.set({ composers: { ...this.unsent(mine), ...mine } })
+    this.set({ composers: { ...this.unsent.open(mine), ...mine } })
     if (!this.started || !this.state.online) return
     void this.loadOutbox()
-    void this.rejoin()
-  }
-
-  /** What he left unsent, but for what this page is writing or sending. What Gmail had whole waits in `parked`. */
-  private unsent(mine: Record<string, Composer> = {}) {
-    const all = this.words().all<Composer>("mail:")
-    this.kept = new Map(all)
-    const back = all.filter(([key]) => !mine[key] && !this.local.has(key))
-    const parks = ({ draft, saved, touched, pressed }: Composer) => draft !== undefined && saved === "saved" && !touched && !pressed
-    this.parked = new Map(back.filter(([, composer]) => parks(composer)))
-    this.changed = back.map(([, composer]) => composer).filter((composer) => composer.draft !== undefined && composer.thread && !composer.card && !composer.pressed && !parks(composer))
-    return Object.fromEntries(back.filter(([, composer]) => !parks(composer)))
-  }
-
-  /** Messages Gmail already had as drafts when the window closed. He may have changed or sent them somewhere else since, so none is shown until Gmail's copy is read. */
-  private parked = new Map<string, Composer>()
-  /** Replies he had written more of than Gmail had. They show at once; he's told if the draft has gone from Gmail since. */
-  private changed: Composer[] = []
-  private rejoining = false
-
-  /** Brings those back as Gmail has them now. One that's gone from there was sent or thrown away; one that can't be read stays for next time. */
-  private async rejoin() {
-    if (this.rejoining) return
-    this.rejoining = true
-    const session = this.session
-    for (const composer of [...this.parked.values()]) {
-      const read = await this.inGmail(composer).catch(() => undefined)
-      if (session !== this.session) return
-      if (!read || this.parked.get(composer.key) !== composer) continue
-      this.parked.delete(composer.key)
-      const taken = (composer.thread && !composer.card && this.replyIn({ account: composer.account, id: composer.thread }))
-        || Object.values(this.state.composers).some((one) => one.draft === composer.draft) || this.state.outbox.some((out) => out.compose?.draft === composer.draft)
-      // Before what he is writing by now, which stays in front of him.
-      this.set(read.now && !taken ? { composers: { [composer.key]: { ...composer, ...read.now }, ...this.state.composers } } : {})
-    }
-    for (const composer of [...this.changed]) {
-      const read = await this.inGmail(composer).catch(() => undefined)
-      if (session !== this.session) return
-      if (!read) continue
-      this.changed = this.changed.filter((one) => one !== composer)
-      if (read.now || this.saves.has(composer.key) || this.state.composers[composer.key]?.draft !== composer.draft) continue
-      this.composer(composer.key, { draft: undefined, saved: undefined })
-      toast("Gmail no longer has this draft", { id: "mail-draft-" + composer.key, description: `“${composer.subject}” may have been sent from somewhere else`, duration: 12_000 })
-    }
-    this.rejoining = false
-  }
-
-  /** What Gmail's draft of it says now, or nothing when it has none. Throws when that can't be told. */
-  private async inGmail(composer: Composer): Promise<{ now?: Partial<Composer> }> {
-    for (const last of [false, true]) {
-      // Gmail can take a moment to list one he has just saved.
-      if (last) await new Promise((resolve) => setTimeout(resolve, 3_000))
-      for (const place of composer.thread ? [composer.thread] : await this.draftPlaces(composer)) {
-        const thread = await this.thread(composer.account, place, last)
-        const message = thread?.messages.find((one) => one.draft === composer.draft)
-        if (message) return { now: await this.asSaved(composer, message, thread!.subject) }
-        if (!thread || thread.messages.some((one) => one.draft === "")) throw new MailError("Gmail didn't say", "answer")
-      }
-    }
-    return {}
+    void this.unsent.rejoin()
   }
 
   /** Where in Drafts a new message may be. */
@@ -334,31 +228,6 @@ export class MailDesk {
       return left <= 0
     })
     return places.slice(0, 5)
-  }
-
-  private async asSaved(composer: Composer, message: MailMessage, subject: string): Promise<Partial<Composer>> {
-    const whole = message.more ? await this.body(composer.account, message.id) : message
-    const text = whole.text ?? (whole.html ? (await import("@/lib/mail-html")).mailText(whole.html) : "")
-    const plain = (words: string) => words.replace(/\s+/g, " ").trim()
-    const files = whole.files
-    return {
-      text: plain(text) === plain(composer.text) ? composer.text : text, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email), bcc: message.bcc?.map((one) => one.email) ?? composer.bcc,
-      ...(!composer.thread && { subject }), ...(files.length !== (composer.files ?? composer.kept ?? []).length && { files: undefined, kept: files.length ? files : undefined }),
-    }
-  }
-
-  /** Writes down what changed in the messages he hasn't sent, and in those nobody has said arrived. */
-  private keepWords() {
-    const now = new Map(Object.entries(this.state.composers))
-    const pressed = new Set([...this.local.keys(), ...this.takingBack])
-    for (const key of pressed) {
-      const from = this.sentFrom.get(key)
-      if (from) now.set(key, from)
-    }
-    for (const [key, composer] of this.parked) now.set(key, composer)
-    for (const [key, composer] of now) if (this.kept.get(key) !== composer) this.words().set("mail:" + key, unsentOf(composer, pressed.has(key)))
-    for (const key of this.kept.keys()) if (!now.has(key)) this.words().set("mail:" + key, undefined)
-    this.kept = now
   }
 
   /** Follows Home's own state: whether the brain offers Mail and can be reached, and which mailboxes are still connected. */
@@ -398,7 +267,7 @@ export class MailDesk {
     const before = this.connected
     this.connected = next
     if (!next) return
-    const seen = new Set([...(this.state.accounts ?? []).map((account) => account.key), ...(before ?? []), ...[...this.known.values(), ...this.parked.values()].map((row) => row.account), ...Object.values(this.state.composers).map((composer) => composer.account)])
+    const seen = new Set([...(this.state.accounts ?? []).map((account) => account.key), ...(before ?? []), ...[...this.known.values(), ...this.unsent.parked.values()].map((row) => row.account), ...Object.values(this.state.composers).map((composer) => composer.account)])
     for (const key of seen) if (!next.has(key)) this.retire(key)
     if (this.state.accounts && [...next].some((key) => !before?.has(key) && !this.state.accounts!.some((account) => account.key === key))) this.reload()
   }
@@ -434,10 +303,7 @@ export class MailDesk {
     for (const [id, out] of this.local) if (out.account === key) this.local.delete(id)
     const s = this.state
     const rest = s.accounts?.filter((account) => account.key !== key) ?? null
-    const parked = [...this.parked].filter(([, composer]) => composer.account === key)
-    for (const [id] of parked) this.parked.delete(id)
-    this.changed = this.changed.filter((composer) => composer.account !== key)
-    const composers = Object.fromEntries([...Object.entries(s.composers), ...parked].flatMap(([id, composer]) => {
+    const composers = Object.fromEntries([...Object.entries(s.composers), ...this.unsent.retire(key)].flatMap(([id, composer]) => {
       if (composer.account !== key) return [[id, composer]]
       const other = composer.kind === "new" ? rest?.[0] : undefined
       return other ? [[id, { ...composer, account: other.key, draft: undefined, kept: undefined, saved: undefined, touched: true }]] : []
@@ -461,16 +327,15 @@ export class MailDesk {
     const gone = new MailError("Signed out", "gone")
     this.fail(() => true, gone)
     this.session = crypto.getRandomValues(new Uint32Array(2)).join("-")
-    for (const map of [this.lists, this.known, this.threads, this.files, this.local, this.saves, this.takingBack, this.unheard, this.firstWent, this.scroll, this.retired, this.summaries, this.sentFrom, this.pressed, this.peeked, this.draftFiles]) map.clear()
+    for (const map of [this.lists, this.known, this.threads, this.files, this.local, this.saves, this.takingBack, this.unheard, this.unsent.told, this.scroll, this.retired, this.summaries, this.sentFrom, this.pressed, this.peeked, this.draftFiles]) map.clear()
     this.ops = []
-    this.changed = []
     this.settled = []
     this.shifts = []
     this.history = []
     this.sends.clear()
     this.pictures.clear()
     this.current = listKey(INBOX)
-    this.started = this.heard = this.rejoining = false
+    this.started = this.heard = false
     this.accountsAsked = 0
     this.untoast()
     for (const key of this.told) toast.dismiss("mail-send-" + key)
@@ -479,7 +344,7 @@ export class MailDesk {
     this.draftNotes.clear()
     for (const timer of this.discarding.values()) clearTimeout(timer)
     this.discarding.clear()
-    this.state = { ...initial, composers: this.unsent(), revision: this.state.revision }
+    this.state = { ...initial, composers: this.unsent.open(), revision: this.state.revision }
   }
 
   /** Signed out or another home: everything goes, and answers still on their way are ignored. */
@@ -498,7 +363,7 @@ export class MailDesk {
     if (this.started) {
       for (const out of this.local.values()) if (out.state === "sending") void this.settleSend(out.key)
       void this.loadOutbox()
-      void this.rejoin()
+      void this.unsent.rejoin()
       if (!this.state.accounts) void this.accounts().catch(() => {})
       this.refresh()
       return
@@ -509,7 +374,7 @@ export class MailDesk {
       if (session !== this.session || !this.state.on) return
       void this.accounts().catch(() => {})
       void this.loadOutbox()
-      void this.rejoin()
+      void this.unsent.rejoin()
       this.ensure(INBOX)
       this.show()
     }
@@ -585,7 +450,7 @@ export class MailDesk {
   private replied({ account, thread, draft }: Extract<Said, { type: "mail.replied" }>) {
     if (!this.allows(account)) return
     if (draft) {
-      for (const [key, composer] of this.parked) if (composer.account === account && composer.draft === draft) this.parked.delete(key)
+      this.unsent.replied(account, draft)
       for (const composer of Object.values(this.state.composers)) {
         if (composer.account !== account || composer.draft !== draft) continue
         const newer = composer.touched || this.saves.has(composer.key)
@@ -1309,19 +1174,11 @@ export class MailDesk {
       if (was) this.tell(was, item)
       if (item.state === "sent" && was?.state !== "sent" && item.thread && this.threads.has(mailKey({ account: item.account, id: item.thread }))) void this.thread(item.account, item.thread, true)
     }
-    const arrived = new Set([...mine.map((item) => item.key), ...spent])
     for (const key of spent) {
       this.local.delete(key)
       this.sentFrom.delete(key)
     }
-    // One he pressed Send on before the window closed did arrive, so it's the brain's now.
-    const composers = Object.fromEntries(Object.entries(this.state.composers).filter(([key, { pressed }]) => pressed !== "same" || !arrived.has(key)))
-    for (const { key, pressed, to } of Object.values(composers)) {
-      if (pressed !== "changed" || this.firstWent.has(key) || !(spent.includes(key) || mine.some((item) => item.key === key && ["held", "sending", "sent"].includes(item.state)))) continue
-      this.firstWent.add(key)
-      toast("The first version was sent", { id: "mail-send-" + key, description: `${to[0] ? to[0] + ". " : ""}What you’ve changed since is still here`, duration: 12_000, action: undefined })
-    }
-    this.set({ composers, outbox: [...this.local.values(), ...mine].sort((a, b) => b.at - a.at) })
+    this.set({ composers: this.unsent.arrived(mine, spent), outbox: [...this.local.values(), ...mine].sort((a, b) => b.at - a.at) })
     this.show()
   }
 
@@ -1331,8 +1188,6 @@ export class MailDesk {
   private takingBack = new Set<string>()
   /** Those of them where the brain never answered: its list says next time whether they came back. */
   private unheard = new Map<string, MailCompose>()
-  /** Messages he changed after Send, once he's been told the first version went. */
-  private firstWent = new Set<string>()
   /** When he pressed Send, by message. A sent one's `at` is when it was confirmed. */
   private pressed = new Map<string, number>()
 
@@ -1475,11 +1330,11 @@ export class MailDesk {
   /** Undo on a message still being held: it opens again as he wrote it. Sent once more, it's a new message to the brain. */
   async takeBack(key: string) {
     this.takingBack.add(key)
-    this.keepWords()
+    this.unsent.keep()
     const compose = await this.unsend(key)
     if (!this.unheard.has(key)) this.takingBack.delete(key)
     if (compose) this.restore(compose, newKey())
-    else this.keepWords()
+    else this.unsent.keep()
   }
 
   private stuck(key: string) {
