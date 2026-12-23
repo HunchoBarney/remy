@@ -196,7 +196,8 @@ test("an add whose calendar or list couldn't even be looked up leaves none of it
     calendar: instance.calendar, tasks: instance.tasks, timeZone: "UTC", cloud: async () => ({ apps: ["todoist", "googlecalendar"], run }), changed: () => assert.fail(),
     failed: (...failure: Parameters<typeof notPlanned>) => instance.did(notPlanned(...failure), { gone: instance.gone() }),
   } as never, { abort: new AbortController(), actions: [], node: {} } as never) as any[];
-  const words = "marzipan, door code 4821, $950";
+  // Long enough that no time or id in the record holds them by chance.
+  const words = "marzipan, door code 482159036127, $950473186205";
   for (const { name, invoke, parameters } of tools) {
     const args = Object.fromEntries(Object.keys(parameters.properties).map((key) => [key, words]));
     await invoke(undefined, JSON.stringify({ ...args, ...(name === "add_event" ? { start: "2026-12-24T10:00:00Z", end: "2026-12-24T11:00:00Z" } : { due: "2026-12-24" }), final: false }));
@@ -204,7 +205,7 @@ test("an add whose calendar or list couldn't even be looked up leaves none of it
   assert.deepEqual([...new Set(looked)].sort(), ["GOOGLECALENDAR_LIST_CALENDARS", "TODOIST_GET_ALL_PROJECTS"]);
   const table = instance.record.sql.exec("SELECT * FROM did").toArray();
   assert.deepEqual(table.map(({ data }) => JSON.parse(String(data)).text).sort(), ["Couldn't add a to-do", "Couldn't add an event"]);
-  assert.doesNotMatch(JSON.stringify(table), /marzipan|4821|950/);
+  assert.doesNotMatch(JSON.stringify(table), /marzipan|482159036127|950473186205/);
 });
 
 test("a key names a thing without a readable word of it, and one an earlier build left is cleared", () => {

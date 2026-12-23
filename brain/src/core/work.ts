@@ -400,6 +400,11 @@ export class Work {
     this.store.setBody(nextOf(run.id), JSON.stringify([this.store.body(run.id), added.map(({ command, text }) => [command, text])]));
   }
 
+  /** Whether the work of a run that is stopping goes on as a new run. */
+  goesOn(run: string): boolean {
+    return this.store.body(nextOf(run)) !== "";
+  }
+
   private queueAgain(run: Run, next: string, yes: string): void {
     const { store } = this;
     const [text, added] = JSON.parse(next) as [string, [string, string][]];

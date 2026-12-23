@@ -23,7 +23,11 @@ Rules the owner set. Each one quotes him. Read this before you change any visibl
 
 - **Every page and every sheet sits on Home's dither, drawn once for the whole window.** One band across the top of the window runs behind the sidebar and every pane, so nothing breaks or shifts at a pane's edge. Panes have no fill and no line at their edge; spacing separates them. Sheets and cards that open over the window carry a still of the band. Settings → General → Appearance → Dither background turns it off everywhere, leaving the plain light or dark surface.
 - Why (owner, 2026-11-30, on the prototype): "everything should like the home screen, with the dither effect, also make it so you can turn it off in the settings it turns into normal dark/light mode, also this line is super bad it feel seemless".
-- **Home keeps the OG layout and its dither.** New surfaces never restyle, declutter or reorder Home on the owner's behalf. No "one item at a time", no "1 of N".
+- **Home keeps its dither, and changes only the way he asked.** New surfaces never restyle, declutter or reorder Home on the owner's behalf. No "one item at a time", no "1 of N".
+- **In the new app his day is a column on Home's right: date and weather, hours, to-dos.** The main column is the ask box, what needs him, mail, coming up, working on, waiting on, then what Remy did, in that order at every width. Nothing on Home is shown twice.
+- Why (owner, 2026-12-23, on the day column at the left): "i feel like this should be on the right side".
+- **Remy's face is on screen once, on Ask Remy.** Everywhere else he is his name, a plain icon or the app he worked in. Bots he made keep their own icon, once per item.
+- Why (owner, 2026-12-23): "why is there so many Remy characters everywhere it does not feel professional and polished like apple".
 - **Devices get their own tab.** The sidebar's Devices tab, after Chat, lists the Mac, PC, iPhone and TV, each drawn as its own device shape, with a status line and a detail beside it (Playing, Working on, Recently, then Remove…). Settings links there and keeps no device list of its own. Whatever the detail opens, such as TV setup, still opens as the centred card.
 - **Home is never a generic dashboard.** No card grids, no tiles of stats and no per-device widgets on Home. Device state lives in the Devices tab.
 - Why (owner, 2026-11-27, after rejecting six redesigns of Home across three rounds): "Nah let's just keep the old ui the one I sent from before, and add like a devices tab or something".
