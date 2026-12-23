@@ -71,7 +71,11 @@ export const parseChanges = (output: string): ChangedFile[] => {
 export const changedFiles = (git: Git, task: Task, since = task.baseCommit): Promise<ChangedFile[]> =>
   withNewFiles(git, task.path, async (env) => parseChanges((await git.run(task.path, ["diff", ...DIFF, "--raw", "--numstat", "-z", since, "--"], { env })).text));
 
-const sizeOf = (files: readonly ChangedFile[]) => ({
+/** What one commit has that another doesn't, whatever is in the folder. */
+export const changedBetween = async (git: Git, task: Task, since: string, commit: string): Promise<ChangedFile[]> =>
+  parseChanges((await git.run(task.path, ["diff", ...DIFF, "--raw", "--numstat", "-z", since, commit, "--"])).text);
+
+export const sizeOf = (files: readonly ChangedFile[]) => ({
   files: files.length,
   additions: files.reduce((sum, file) => sum + (file.additions ?? 0), 0),
   deletions: files.reduce((sum, file) => sum + (file.deletions ?? 0), 0),

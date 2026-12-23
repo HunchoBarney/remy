@@ -2,7 +2,7 @@ import { fail } from "../protocol.ts";
 import type { Git } from "./git.ts";
 import { refuse, type Remote } from "./projects.ts";
 import type { Task } from "./state.ts";
-import type { Need, Tokens } from "./tokens.ts";
+import { orStopped, type Need, type Tokens } from "./tokens.ts";
 
 export type CheckState = "pending" | "passing" | "failing";
 
@@ -88,6 +88,39 @@ interface RepositoryNode {
   pullRequests: { nodes: PullNode[] };
 }
 
+/** A pull request without what changes on it all the time. */
+export type Listed = Pick<PullRequest, "number" | "url" | "title" | "state" | "headCommit" | "base"> & { readonly body: string };
+
+export interface BranchNow {
+  /** Its newest commit. Undefined while GitHub doesn't have it. */
+  readonly head: string | undefined;
+  /** The repository's main branch. */
+  readonly main: string | undefined;
+  readonly hasBase: boolean;
+  /** Newest first. */
+  readonly pulls: readonly Listed[];
+}
+
+type ListedNode = Pick<PullNode, "number" | "url" | "title" | "state" | "isDraft" | "isCrossRepository" | "headRefName" | "headRefOid" | "baseRefName"> & { body: string };
+
+interface BranchNode {
+  defaultBranchRef: { name: string } | null;
+  head: { target: { oid: string } } | null;
+  base: { name: string } | null;
+  pullRequests: { nodes: ListedNode[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+}
+
+/** GitHub's answer once it opened one. */
+interface Opened {
+  number: number;
+  html_url: string;
+  title: string;
+  body: string | null;
+  draft: boolean;
+  head: { sha: string };
+  base: { ref: string };
+}
+
 const TIMEOUT_MS = 30_000;
 const MAX_BODY_CHARS = 16 * 1024;
 const MAX_COMMENTS = 200;
@@ -107,6 +140,10 @@ const BY_NUMBER = `query($owner: String!, $name: String!, $number: Int!) { repos
   defaultBranchRef { name } squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed pullRequest(number: $number) { ${PULL} } } }`;
 const MORE_THREADS = `query($owner: String!, $name: String!, $number: Int!, $after: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
   reviewThreads(first: 100, after: $after) { nodes { isResolved } pageInfo { hasNextPage endCursor } } } } }`;
+const BRANCH = `query($owner: String!, $name: String!, $branch: String!, $head: String!, $base: String!, $after: String) { repository(owner: $owner, name: $name) {
+  defaultBranchRef { name } head: ref(qualifiedName: $head) { target { oid } } base: ref(qualifiedName: $base) { name }
+  pullRequests(headRefName: $branch, first: 100, after: $after, orderBy: { field: CREATED_AT, direction: DESC }) {
+    nodes { number url title body state isDraft isCrossRepository headRefName headRefOid baseRefName } pageInfo { hasNextPage endCursor } } } }`;
 const COMMENT = "id author { login } body url createdAt";
 const OLDER = "pageInfo { hasPreviousPage startCursor }";
 const COMMENTS = `query($owner: String!, $name: String!, $number: Int!, $comments: String, $reviews: String, $threads: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
@@ -134,6 +171,10 @@ const RUNNING: ReadonlySet<string> = new Set(["IN_PROGRESS", "PENDING", "QUEUED"
 
 const REVIEW = { APPROVED: "approved", CHANGES_REQUESTED: "changesRequested", REVIEW_REQUIRED: "pending" } as const;
 
+const stateOf = ({ state, isDraft }: Pick<PullNode, "state" | "isDraft">): PullRequest["state"] => (state === "MERGED" ? "merged" : state === "CLOSED" ? "closed" : isDraft ? "draft" : "open");
+
+const listed = (node: ListedNode): Listed => ({ number: node.number, url: node.url, title: node.title, body: node.body, state: stateOf(node), headCommit: node.headRefOid, base: node.baseRefName });
+
 export const pullRequestOf = (node: PullNode): PullRequest => {
   const rollup = node.commits.nodes[0]?.commit.statusCheckRollup;
   const items = (rollup?.contexts.nodes ?? []).map(checkOf);
@@ -144,7 +185,7 @@ export const pullRequestOf = (node: PullNode): PullRequest => {
     number: node.number,
     url: node.url,
     title: node.title,
-    state: node.state === "MERGED" ? "merged" : node.state === "CLOSED" ? "closed" : node.isDraft ? "draft" : "open",
+    state: stateOf(node),
     head: node.headRefName,
     headCommit: node.headRefOid,
     base: node.baseRefName,
@@ -169,6 +210,13 @@ class Refusal extends Error {
   }
 }
 
+const unopened = ({ said }: Refusal, base: string): never => {
+  if (/no commits between/i.test(said)) return refuse("nothingToOpen", `This task has nothing that isn't already in ${base}.`);
+  if (/"field":\s*"base"/.test(said)) return refuse("unknownBase", `GitHub has no branch named ${base}.`);
+  if (/draft pull requests are not supported/i.test(said)) return refuse("draftUnsupported", "This repository doesn't take drafts. Open it as an ordinary pull request.");
+  return refuse("pullRequestRefused", "GitHub refused this pull request.");
+};
+
 const offline = (): never =>
   fail("unavailable", "GitHub can't be reached.", { reason: "offline", detail: "GitHub can't be reached. Check the connection and try again." });
 
@@ -176,12 +224,15 @@ const offline = (): never =>
 export class GitHub {
   private readonly remote: Remote;
   private readonly tokens: Tokens;
+  private readonly signal: AbortSignal | undefined;
 
-  constructor(remote: Remote | undefined, tokens: Tokens) {
+  /** Once `signal` says so, nothing more is sent. What was sent by then still gets its answer. */
+  constructor(remote: Remote | undefined, tokens: Tokens, signal?: AbortSignal) {
     if (!remote) refuse("noRemote", "This repository has no remote, so it can't have pull requests.");
     if (!remote!.usesToken) refuse("unsupportedHost", "Pull requests work only for repositories on GitHub.");
     this.remote = remote!;
     this.tokens = tokens;
+    this.signal = signal;
   }
 
   private address(path: string): string {
@@ -191,9 +242,12 @@ export class GitHub {
     return `http://${host}/api${path}`;
   }
 
-  private async request<A>(method: string, path: string, body?: unknown, needs: readonly Need[] = []): Promise<A> {
+  /** With `only` it is sent once and with that token, and not again after a wait for another one. */
+  private async request<A>(method: string, path: string, body?: unknown, needs: readonly Need[] = [], only?: string): Promise<A> {
     const attempt = async (refused: boolean): Promise<A> => {
-      const token = await this.tokens.get(this.remote, { needs, refused });
+      const asked = only === undefined ? this.tokens.get(this.remote, { needs, refused }) : Promise.resolve(only);
+      const token = await (this.signal ? orStopped(this.signal, asked) : asked);
+      this.signal?.throwIfAborted();
       let response: Response;
       let text: string;
       try {
@@ -208,7 +262,7 @@ export class GitHub {
       } catch {
         return offline();
       }
-      if (response.status === 401 && !refused) return attempt(true);
+      if (response.status === 401 && !refused && only === undefined) return attempt(true);
       if (response.status >= 500) return offline();
       if (!response.ok) throw new Refusal(response.status, text.slice(0, 4096));
       return JSON.parse(text) as A;
@@ -275,12 +329,9 @@ export class GitHub {
   async open(git: Git, task: Task, input: { title: string; body: string; draft: boolean; base: string | undefined }): Promise<PullRequest> {
     const { repository, pullRequest } = await this.find(task.branch);
     if (pullRequest?.state === "open" || pullRequest?.state === "draft") return pullRequest;
-    const { name } = this.remote;
     const head = await git.line(task.path, ["rev-parse", "HEAD"]);
-    if ((await git.ask(task.path, ["rev-parse", "--verify", "--quiet", `refs/remotes/${name}/${task.branch}`])) !== head) return refuse("notPushed", "Push this task's commits first.");
-    const started = task.base.startsWith(`${name}/`) ? task.base.slice(name.length + 1) : task.base;
-    const known = (await git.ask(task.path, ["rev-parse", "--verify", "--quiet", `refs/remotes/${name}/${started}`])) !== undefined;
-    const base = input.base ?? (known ? started : repository.defaultBranchRef?.name) ?? refuse("unknownBase", "Choose the branch this pull request goes to.");
+    if ((await git.ask(task.path, ["rev-parse", "--verify", "--quiet", `refs/remotes/${this.remote.name}/${task.branch}`])) !== head) return refuse("notPushed", "Push this task's commits first.");
+    const base = input.base ?? (await this.started(git, task)) ?? repository.defaultBranchRef?.name ?? refuse("unknownBase", "Choose the branch this pull request goes to.");
     try {
       await this.request("POST", `${this.path}/pulls`, { title: input.title, body: input.body, draft: input.draft, head: task.branch, base });
     } catch (error) {
@@ -288,12 +339,41 @@ export class GitHub {
       // It was opened a moment ago, by a request whose answer never came.
       const { pullRequest: there } = await this.find(task.branch);
       if (there?.state === "open" || there?.state === "draft") return there;
-      if (/no commits between/i.test(error.said)) return refuse("nothingToOpen", `This task has nothing that isn't already in ${base}.`);
-      if (/"field":\s*"base"/.test(error.said)) return refuse("unknownBase", `GitHub has no branch named ${base}.`);
-      if (/draft pull requests are not supported/i.test(error.said)) return refuse("draftUnsupported", "This repository doesn't take drafts. Open it as an ordinary pull request.");
-      return refuse("pullRequestRefused", "GitHub refused this pull request.");
+      return unopened(error, base);
     }
     return (await this.find(task.branch)).pullRequest ?? fail("unavailable", "GitHub doesn't show the pull request yet.", { reason: "offline", detail: "The pull request is open, but GitHub doesn't show it yet. Try again in a moment." });
+  }
+
+  /** The branch a task started from, if the remote had that one when his copy last looked. */
+  async started(git: Git, task: Task): Promise<string | undefined> {
+    const { name } = this.remote;
+    const started = task.base.startsWith(`${name}/`) ? task.base.slice(name.length + 1) : task.base;
+    return (await git.ask(task.path, ["rev-parse", "--verify", "--quiet", `refs/remotes/${name}/${started}`])) === undefined ? undefined : started;
+  }
+
+  /** A branch and all its own pull requests as GitHub has them now, and whether it has `base`. */
+  async branch(branch: string, base: string | undefined): Promise<BranchNow> {
+    const pulls: Listed[] = [];
+    let after: string | null = null;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const { defaultBranchRef, head, base: there, pullRequests }: BranchNode = await this.query<BranchNode>(BRANCH, { branch, head: `refs/heads/${branch}`, base: `refs/heads/${base ?? branch}`, after });
+      // Someone else's fork can use the same branch name.
+      pulls.push(...pullRequests.nodes.filter((node) => !node.isCrossRepository && node.headRefName === branch).map(listed));
+      if (!pullRequests.pageInfo.hasNextPage) return { head: head?.target.oid, main: defaultBranchRef?.name, hasBase: base !== undefined && there !== null, pulls: pulls.sort((a, b) => b.number - a.number) };
+      after = pullRequests.pageInfo.endCursor;
+    }
+    return refuse("tooMany", "This branch has too many pull requests on GitHub for Remy to be sure which one is meant.");
+  }
+
+  /** Opens a pull request with this token, and says how GitHub opened it. Undefined when it says that this branch has one already. */
+  async create(input: { title: string; body: string; draft: boolean; head: string; base: string }, token: string): Promise<Listed | undefined> {
+    try {
+      const { number, html_url: url, title, body, draft, head, base } = await this.request<Opened>("POST", `${this.path}/pulls`, input, [], token);
+      return { number, url, title, body: body ?? "", state: draft ? "draft" : "open", headCommit: head.sha, base: base.ref };
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+      return /already exists/i.test(error.said) ? undefined : unopened(error, input.base);
+    }
   }
 
   /** What people and tools wrote on a pull request, oldest first. */

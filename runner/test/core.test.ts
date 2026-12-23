@@ -331,6 +331,20 @@ test("a start is refused in a folder that isn't the one it is for, but one it ha
   assert.equal(start({ folder: "f-web", repo: "owner/web" }).folder, "f-web");
 });
 
+test("a question can show several things and name its yes, and a pull request is a result", () => {
+  const wire = new CoreWire({ engine: "codex", spec: () => undefined });
+  const report = (kind: RunEvent["kind"], data: Record<string, unknown>) => (wire.up({ type: "event", event: { runId: "run_1", seq: 4, at: 1, kind, data } })[0] as any).reports[0];
+  const details = [{ label: "Branch", value: "remy/x into main" }, { label: "Description", value: "x".repeat(9_000) }];
+  assert.deepEqual(report("request", { title: "Publish this?", yes: "Publish", details }), {
+    type: "request", key: "q4", kind: "approval", title: "Publish this?", yes: "Publish", details: [details[0], { label: "Description", value: "x".repeat(8_000) }],
+  });
+  assert.deepEqual(report("pull", { url: "https://github.com/owner/app/pull/1", title: "Fix it", state: "open", head: "abc" }), {
+    type: "result", key: "pull", result: { kind: "pull_request", title: "Fix it", url: "https://github.com/owner/app/pull/1", pull_request: { state: "open", head: "abc" } },
+  });
+  assert.equal(report("step", { title: "Couldn't ask", ok: false }).state, "failed");
+  assert.equal(report("step", { title: "Read a file" }).state, "done");
+});
+
 test("the core's messages are translated without the core", () => {
   const specs = new Map<string, RunSpec>();
   const wire = new CoreWire({ engine: "codex", spec: (runId) => specs.get(runId) });

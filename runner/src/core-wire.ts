@@ -190,7 +190,7 @@ export class CoreWire {
         return { type: "state", state: state === "needs_you" ? "running" : state, ...(why && { reason: why }) };
       }
       case "text": return String(data.text).trim() ? { type: "message", text: String(data.text).slice(0, WORDS), ...(data.from === "me" && { from: "me" }) } : step("Thinking");
-      case "step": return step(String(data.title), true, {
+      case "step": return step(String(data.title), data.ok !== false, {
         ...(data.command !== undefined && { tool: "command", detail: String(data.command).slice(0, 4_000) }),
         ...(Array.isArray(data.files) && { detail: data.files.join("\n").slice(0, 4_000) }),
         ...(typeof data.ms === "number" && { ms: data.ms }),
@@ -198,6 +198,7 @@ export class CoreWire {
       case "request": {
         const parts = data.questions as QuestionPart[] | undefined;
         const details = data.detail === undefined ? [] : [{ label: "What", value: String(data.detail).slice(0, 8_000) }];
+        for (const { label, value } of (data.details ?? []) as { label: string; value: string }[]) details.push({ label: line(label), value: value.slice(0, 8_000) });
         // The Brain says no by itself to a question it can't show, such as one with too many parts. A long one is there in full.
         const questions = parts?.map(({ text, options, several, open }, at) => {
           const id = String(at + 1);
@@ -206,7 +207,7 @@ export class CoreWire {
         });
         return {
           type: "request", key: `q${seq}`, kind: questions ? "question" : "approval", title: line(data.title) || (questions ? "Codex has a question" : "Codex needs a yes"),
-          ...(details.length > 0 && { details }), ...(questions && { questions }),
+          ...(details.length > 0 && { details }), ...(data.yes !== undefined && { yes: String(data.yes) }), ...(questions && { questions }),
         };
       }
       case "answered": return { type: "request.closed", key: `q${String(data.requestId).split(".").at(-1)}` };
@@ -216,6 +217,10 @@ export class CoreWire {
         return { type: "result", key: "changes", result: { kind: "diff", title: `${files} ${files === 1 ? "file" : "files"} changed${tests ? ` · ${tests}` : ""}`, stats: { files, added, removed }, full: true } };
       }
       case "push": return data.ok ? step(`Pushed to ${data.branch}`) : step(`Couldn't push to ${data.branch}`, false);
+      case "pull": {
+        const { url, title, state, head } = data;
+        return { type: "result", key: "pull", result: { kind: "pull_request", title: line(title) || "Pull request", url, pull_request: { state, head } } };
+      }
       case "usage": return { type: "usage", usage: { input: data.input, output: data.output, ...(typeof data.cached === "number" && { cached: data.cached }), ...(typeof data.session === "string" && { session: data.session }) } };
     }
   }
