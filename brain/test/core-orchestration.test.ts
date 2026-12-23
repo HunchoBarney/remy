@@ -484,6 +484,22 @@ test("words still being heard don't stop anything or drop a Gmail cleanup plan",
   assert.deepEqual([Boolean(it.home.pendingConfirm), it.object("thread", thread).state, calls], [true, "running", []]);
 });
 
+for (const [heard, final] of [["still being heard", { final: false }], ["that don't say they are finished", {}]] as const) for (const chat of [false, true]) test(`"stop everything" in words ${heard} stops no thread, call${chat ? " or work in Chat" : ""}, and the finished words do`, async (t) => {
+  const { it, ws, thread, calls, says } = await busyHome(t);
+  if (chat) {
+    void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "bikes", text: "Research bikes", via: "typed", card: null }));
+    await it.until(() => it.asks.length === 2, "Chat's work");
+  }
+  void it.home.webSocketMessage(ws, JSON.stringify({ type: "request", id: "half", text: "Stop everything", via: "voice", ...final }));
+  const reply = () => ws.sent.find((message: any) => message.type === "reply" && message.id === "half");
+  await it.until(reply, "the answer");
+  assert.equal(reply().text, "I may not have heard all of that, so I didn't stop anything. Say it again if you meant it.");
+  assert.deepEqual([it.object("thread", thread).state, calls, [...it.home.runs.values()].filter((run: any) => !run.stopped).length, it.asks.length], ["running", [], chat ? 1 : 0, chat ? 2 : 1]);
+  assert.match(await says("Stop everything", "voice"), chat ? andTheRest("Stopped the bikes one\\.") : /^Stopp(ing|ed) “Plan the trip”\. I hung up the call to the store\.$/);
+  await it.ended(thread);
+  assert.deepEqual([[...it.home.runs.values()].filter((run: any) => !run.stopped), calls], [[], [false]]);
+});
+
 test("work that finishes without a pull request leaves its issue for him to look at, with a line of what came out", async (t) => {
   let release: (() => void) | undefined;
   const it = lab(t, async (ask) => {
