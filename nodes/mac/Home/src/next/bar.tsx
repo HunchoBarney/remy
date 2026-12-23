@@ -17,7 +17,7 @@ import { OpenMicrophone } from "./talk"
 import { useState } from "react"
 import { ordered } from "./side"
 
-const pill = "btn-frost flex h-7 items-center gap-1.5 rounded-full px-2.5 text-small font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60"
+const pill = "btn-frost flex h-[24px] items-center gap-1.5 rounded-full px-2.5 text-small font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60"
 
 /** Everything running, from any area, with the one Stop. */
 function Working({ route, stop }: { route: Route; stop: () => void }) {

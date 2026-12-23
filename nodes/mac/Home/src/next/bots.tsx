@@ -85,7 +85,7 @@ function Everyone({ route }: { route: Route }) {
                 <button onClick={() => route.go({ area: "bots", id: a.id })} aria-label={a.name} className="rounded-2xl outline-none transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={a} size={56} className={thread?.state === "running" ? "face-work" : undefined} /></button>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline gap-2">
-                    <button onClick={() => route.go({ area: "bots", id: a.id })} className="rounded text-lead font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{a.name}</button>
+                    <button onClick={() => route.go({ area: "bots", id: a.id })} className="rounded text-lead font-semibold underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">{a.name}</button>
                     <span className="min-w-0 truncate text-small text-muted-foreground">{a.role}</span>
                     <span className="ml-auto shrink-0 text-small text-muted-foreground tabular">{today ? today + " done today" : idleLine(a, now, on)}</span>
                   </div>

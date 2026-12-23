@@ -67,10 +67,10 @@ function Row({ issue, on, menu, setMenu, open, hover }: { issue: Issue; on: bool
   return (
     <div ref={ref} role="option" aria-selected={on} data-morph={"issue-" + issue.id} onClick={open} onMouseMove={on ? undefined : hover} className={cn("group flex h-9 items-center gap-2.5 rounded-lg px-3 text-body", on && "bg-muted/80")}>
       <Pick label="Priority" value={String(issue.priority)} open={menu === "priority"} onOpenChange={(o) => setMenu(o ? "priority" : undefined)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}>
-        <button aria-label={priorities[issue.priority]} onClick={(e) => e.stopPropagation()} className="grid size-5 place-items-center rounded outline-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring/50"><Priority level={issue.priority} /></button>
+        <button aria-label={priorities[issue.priority]} onClick={(e) => e.stopPropagation()} className="relative grid size-5 place-items-center rounded outline-none after:absolute after:-inset-1 hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring/50"><Priority level={issue.priority} /></button>
       </Pick>
       <Pick label="Move to" value={issue.state} open={menu === "state"} onOpenChange={(o) => setMenu(o ? "state" : undefined)} choices={issueStates.map((s) => ({ value: s.state, label: s.label, icon: <IssueGlyph state={s.state} /> }))} onPick={(s) => set({ state: s as IssueState })}>
-        <button aria-label="Move" onClick={(e) => e.stopPropagation()} className="grid size-5 place-items-center rounded outline-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring/50"><IssueGlyph state={issue.state} /></button>
+        <button aria-label="Move" onClick={(e) => e.stopPropagation()} className="relative grid size-5 place-items-center rounded outline-none after:absolute after:-inset-1 hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring/50"><IssueGlyph state={issue.state} /></button>
       </Pick>
       <span className="w-[62px] shrink-0 truncate text-small text-muted-foreground tabular">{issue.key || (issue.source && <span className="flex items-center gap-1.5"><AppMark slug={issue.source} className="size-3.5" /> To-do</span>)}</span>
       <span className={cn("min-w-0 shrink truncate font-medium", issue.state === "done" && "font-normal text-muted-foreground")}>{issue.title}</span>
@@ -158,7 +158,7 @@ export function Issues({ route, container, todos }: { route: Route; container: H
     <div className="@container/issues flex h-full flex-col">
       <div className="flex h-10 shrink-0 items-center gap-1 px-4 pb-1.5">
         <div role="tablist" aria-label="Show" className="flex items-center gap-0.5">
-          {(todos ? todoShows : shows).map((s) => <button key={s.show} role="tab" aria-selected={show === s.show} onClick={() => (todos ? setMine : showChoice.set)(s.show)} className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-small font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-foreground/[0.07] aria-selected:text-foreground">{todos && s.show === "mine" ? "Open" : s.label}<span className="font-normal text-faint tabular">{matching(work.issues, s.show, project?.id, todos).length}</span></button>)}
+          {(todos ? todoShows : shows).map((s) => <button key={s.show} role="tab" aria-selected={show === s.show} onClick={() => (todos ? setMine : showChoice.set)(s.show)} className="flex h-[24px] items-center gap-1.5 rounded-lg px-2.5 text-small font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-foreground/[0.07] aria-selected:text-foreground">{todos && s.show === "mine" ? "Open" : s.label}<span className="font-normal text-faint tabular">{matching(work.issues, s.show, project?.id, todos).length}</span></button>)}
         </div>
         <span className="flex-1" />
         <Button size="icon-sm" variant="ghost" aria-label={board ? "List" : "Board"} title={(board ? "List" : "Board") + " (B)"} onClick={() => boardChoice.set(!board)}>{board ? <List /> : <Columns3 />}</Button>

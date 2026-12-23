@@ -11,7 +11,7 @@ import { agentOf, Face, useMinute } from "./bits"
 import { RequestMail } from "./request-mail"
 import { type Route } from "./route"
 
-const field = "h-7 min-w-32 flex-1 rounded-full bg-muted/60 px-3 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+const field = "h-[26px] min-w-32 flex-1 rounded-full bg-muted/60 px-3 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
 
 /** One question with choices is answered by the choice. Anything more is filled in and sent together, since the core takes every answer at once. */
 function Questions({ questions, only, answer }: { questions: Question[]; only?: string; answer: (answers: Record<string, string[]>) => void }) {
@@ -36,7 +36,7 @@ function Questions({ questions, only, answer }: { questions: Question[]; only?: 
         <fieldset key={q.id}>
           {q.text !== only && <legend className="mb-1.5 text-body text-pretty">{q.text}</legend>}
           <div className="flex flex-wrap items-center gap-1.5">
-            {q.options?.map((o, i) => <Button key={o} type="button" size="sm" variant={quick ? (i ? "pill" : "default") : answers[q.id].includes(o) ? "default" : "pill"} aria-pressed={quick ? undefined : answers[q.id].includes(o)} className="h-auto min-h-7 max-w-full rounded-full px-3 py-1 text-left whitespace-normal" onClick={() => pick(q, o)}>{o}</Button>)}
+            {q.options?.map((o, i) => <Button key={o} type="button" size="sm" variant={quick ? (i ? "pill" : "default") : answers[q.id].includes(o) ? "default" : "pill"} aria-pressed={quick ? undefined : answers[q.id].includes(o)} className="h-auto min-h-[26px] max-w-full rounded-full px-3 py-1 text-left whitespace-normal" onClick={() => pick(q, o)}>{o}</Button>)}
             {own(q) && <input aria-label={q.options ? "Something else" : q.text} placeholder={q.options ? "Something else" : "Your answer"} value={typed[q.id] ?? ""} onChange={(e) => setTyped({ ...typed, [q.id]: e.target.value })} className={field} />}
           </div>
         </fieldset>

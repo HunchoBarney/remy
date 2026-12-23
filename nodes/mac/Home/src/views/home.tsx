@@ -292,7 +292,7 @@ export function Home({ go, preview, ask, decisions, decided, working, coming, do
                 <span>{reduce ? minutes : <Counter value={minutes} fontSize={13} fontWeight={550} tabular intro={false} duration={0.18} bounce={0} motionBlur={false} stagger={0} padding={0} gap={0} fade={0} />}<span className="truncate" title={until}>min until {until}</span></span>
                 {next.event?.prep?.length ? (
                   <Popover>
-                    <PopoverTrigger asChild><button aria-label="Meeting prep" className="flex items-center gap-1 text-event-blue-strong">Prep <ChevronRight size={13} /></button></PopoverTrigger>
+                    <PopoverTrigger asChild><button aria-label="Meeting prep" className="flex items-center gap-1 text-event-blue-strong underline-offset-2 hover:underline">Prep <ChevronRight size={13} /></button></PopoverTrigger>
                     <PopoverContent align="end" className="max-w-[calc(100vw-24px)] motion-reduce:animate-none" aria-label="Meeting prep">
                       <h2 className="font-medium wrap-anywhere">{next.event.title}</h2>
                       {next.event.prep.map((item, i) => <p key={i} className="text-body wrap-anywhere">{item.title}{item.meta && <span className="block text-small text-muted-foreground">{item.meta}</span>}</p>)}
