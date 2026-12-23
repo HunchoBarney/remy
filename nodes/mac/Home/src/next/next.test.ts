@@ -25,6 +25,20 @@ it("comes back to where each area was left, and to its front page when asked twi
   expect(route.read().id).toBe("a")
 })
 
+it("closes a card back to the page it opened over, and to its page when he came another way", () => {
+  const route = new Route()
+  route.go({ area: "calendar" })
+  route.go({ area: "calendar", id: "a" })
+  route.close()
+  route.close()
+  expect(route.read()).toEqual({ area: "calendar" })
+  route.step(-1)
+  expect(route.read()).toEqual({ area: "home" })
+  route.go({ area: "calendar", id: "a" })
+  route.close()
+  expect(route.read()).toEqual({ area: "calendar" })
+})
+
 it("opens project work in Code and everything else in Home", () => {
   expect(threadPlace(thread("a", { project: "remy" })).area).toBe("code")
   expect(threadPlace(thread("a")).area).toBe("home")

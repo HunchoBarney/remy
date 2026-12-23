@@ -74,7 +74,7 @@ function Code({ route, container, native }: { route: Route; container: HTMLEleme
 function CalendarArea({ route, container }: { route: Route; container: HTMLElement | null }) {
   const { id } = useAreaPlace(route, "calendar")
   const todos = useDueToDos(route).map((t) => ({ ...t, onPress: () => route.go({ area: "calendar", id: t.id }) }))
-  return <><CalendarView todos={todos} todosLoading={useWork().loading} /><IssueCard id={id} route={route} container={container} /></>
+  return <><CalendarView todos={todos} todosLoading={useWork().loading} /><IssueCard id={id} route={route} container={container} onClose={route.close} /></>
 }
 
 function NotesArea({ route }: { route: Route }) {
