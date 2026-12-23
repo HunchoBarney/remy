@@ -82,21 +82,39 @@ class Actions extends Store {
 
 /** Unsent text by draft, kept for this Home while Code is closed. */
 class Drafts extends Store {
+  /** Text on its way, out of its box here and back in it if Remy closes before it arrives. */
+  private going = new Map<string, string[]>()
   constructor(private kept: CodeKept) { super() }
   get = (key: string, start = "") => this.kept.drafts[key] ?? start
   set = (key: string, text: string, start = "") => {
     if (text !== start) this.kept.drafts[key] = text
     else delete this.kept.drafts[key]
+    this.save()
     this.changed()
+  }
+  private save() {
+    this.kept.save?.({ ...this.kept.drafts, ...Object.fromEntries([...this.going].map(([key, texts]) => [key, [...texts, this.kept.drafts[key]].filter(Boolean).join("\n\n")])) })
   }
   /** Takes the text out at once, so a second press has nothing left to send. */
   take = (key: string) => {
     const text = this.get(key).trim()
+    if (text) this.going.set(key, [...this.going.get(key) ?? [], text])
     this.set(key, "")
     return text
   }
+  /** It arrived. */
+  sent = (key: string, text: string) => {
+    const rest = [...this.going.get(key) ?? []]
+    rest.splice(rest.indexOf(text) >>> 0, 1)
+    if (rest.length) this.going.set(key, rest)
+    else this.going.delete(key)
+    this.save()
+  }
   /** Brings back text that wasn't sent, before anything typed since. */
-  restore = (key: string, text: string) => this.set(key, [text, this.get(key)].filter(Boolean).join("\n\n"))
+  restore = (key: string, text: string) => {
+    this.sent(key, text)
+    this.set(key, [text, this.get(key)].filter(Boolean).join("\n\n"))
+  }
 }
 
 const actions = new WeakMap<CodeClient, Actions>()

@@ -92,6 +92,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
     if (!kept || client.kept !== kept) return
     kept.drafts = Object.fromEntries(Object.entries(drafts)
       .filter(([key, d]) => d.text && !key.startsWith("chat:") && !inFlight.current.has(key)).map(([key, d]) => [key, d.text]))
+    kept.save?.(Object.fromEntries(Object.entries(drafts).filter(([key, d]) => d.text && !key.startsWith("chat:")).map(([key, d]) => [key, d.text])))
     kept.target = target.handoff == null ? { folderId: target.folderId, threadId: target.threadId } : undefined
     kept.signingIn = signingIn || undefined
   }, [client, kept, drafts, target, signingIn])

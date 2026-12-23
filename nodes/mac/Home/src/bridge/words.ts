@@ -16,7 +16,7 @@ export class Words {
   private next = new Map<string, Kept>()
   private listeners = new Set<() => void>()
 
-  constructor(private key: string | null = null) {
+  constructor(public key: string | null = null) {
     this.next = this.saved()
     this.now = new Map(this.next)
   }

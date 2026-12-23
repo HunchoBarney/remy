@@ -21,7 +21,7 @@ vi.mock("@/views/settings", () => ({ Group: ({ children }: { children: ReactNode
 delete (Element.prototype as Partial<Element>).animate
 
 const unmounts: (() => void)[] = []
-afterEach(() => { unmounts.splice(0).forEach((u) => u()); toast.mockClear() })
+afterEach(() => { unmounts.splice(0).forEach((u) => u()); toast.mockClear(); localStorage.clear() })
 
 function mount(node: ReactNode) {
   let push: (m: Inbound) => void = () => {}

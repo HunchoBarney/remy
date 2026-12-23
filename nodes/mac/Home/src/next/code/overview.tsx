@@ -16,6 +16,7 @@ import { useMessageTarget, useProject } from "./side"
 import { Agents, family, Results, Usage, type Inspect } from "./agents"
 import { useHere } from "./here"
 import { canTellSeveral, TellSeveral, ToldSeveral, useSeveral } from "./several"
+import { useWords } from "@/hooks/use-words"
 
 export function Panel({ title, action, children, className }: { title: string; action?: ReactNode; children: ReactNode; className?: string }) {
   return (

@@ -10,9 +10,10 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Empty } from "@/components/cards"
 import { InlineError } from "@/components/inline-error"
+import { Unsaved } from "@/components/unsaved"
 import type { Fact, FactKind } from "@/bridge/types"
 import { ago } from "@/lib/format"
-import { homeCache } from "@/lib/home-cache"
+import { useWords } from "@/hooks/use-words"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
 
@@ -24,33 +25,30 @@ const groups: { kind: FactKind; label: string }[] = [
   { kind: "note", label: "Notes" },
 ]
 
-const factDrafts = homeCache(() => new Map<string, string>())
-
 function FactRow({ fact, onForget, onSaved, onMakeNote }: { fact: Fact; onForget: (fact: Fact) => void; onSaved: () => void; onMakeNote?: (text: string) => void }) {
   const client = useClient()
   const { errors, writing, homeGeneration } = useRemyState()
   const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(fact.text)
   const target = `fact-${fact.id}`
-  const drafts = factDrafts(client)
-  const attempted = errors[target] ? drafts.get(fact.id) : undefined
+  const [typed, keep] = useWords<string>("fact:" + fact.id)
+  const draft = typed ?? fact.text
+  /** What was here when he began this edit, put back on Escape. */
+  const before = useRef(typed)
+  const attempted = errors[target] ? typed : undefined
   const discard = () => {
     if (client.state.homeGeneration !== homeGeneration) return
-    drafts.delete(fact.id)
+    keep(undefined)
     client.clearError(target)
   }
   const save = async (value: string) => {
     setEditing(false)
     const text = value.trim()
-    if (!text || client.state.homeGeneration !== homeGeneration || client.state.writing[target]) return
-    if (text === fact.text) {
-      if (attempted) discard()
-      return
-    }
-    drafts.set(fact.id, value)
+    if (client.state.homeGeneration !== homeGeneration || client.state.writing[target]) return
+    if (!text || text === fact.text) return discard()
+    keep(value)
     const saved = await client.write({ type: "memory.update", fact: fact.id, text }, target, "memory")
     if (saved && client.state.homeGeneration === homeGeneration) {
-      drafts.delete(fact.id)
+      keep(undefined)
       onSaved()
     }
   }
@@ -60,11 +58,11 @@ function FactRow({ fact, onForget, onSaved, onMakeNote }: { fact: Fact; onForget
         <Input
           autoFocus
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => keep(e.target.value === fact.text ? undefined : e.target.value)}
           onBlur={() => draft === attempted ? setEditing(false) : void save(draft)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.nativeEvent.isComposing) void save(draft)
-            if (e.key === "Escape") { e.stopPropagation(); setDraft(fact.text); setEditing(false) }
+            if (e.key === "Escape") { e.stopPropagation(); keep(before.current); setEditing(false) }
           }}
           aria-label="Edit fact"
           className="h-8 text-[13px]"
@@ -77,11 +75,12 @@ function FactRow({ fact, onForget, onSaved, onMakeNote }: { fact: Fact; onForget
           </div>
           {onMakeNote && <Button size="xs" variant="ghost" className="shrink-0 text-muted-foreground" onClick={() => onMakeNote(fact.text)}>Make a note</Button>}
           <div className="flex shrink-0 gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
-            <Button size="icon-xs" variant="ghost" aria-label={`Edit “${fact.text}”`} disabled={writing[target]} onClick={() => { setDraft(attempted ?? fact.text); setEditing(true) }}><Pencil /></Button>
+            <Button size="icon-xs" variant="ghost" aria-label={`Edit “${fact.text}”`} disabled={writing[target]} onClick={() => { before.current = typed; setEditing(true) }}><Pencil /></Button>
             <Button size="icon-xs" variant="ghost" aria-label={`Forget “${fact.text}”`} disabled={writing[target]} onClick={() => onForget(fact)}><X /></Button>
           </div>
         </div>
       )}
+      {!editing && !errors[target] && !writing[target] && typed !== undefined && <div className="mt-1.5"><p className="mb-1 text-[13px] leading-[18px] text-pretty wrap-anywhere">{typed}</p><Unsaved onSave={() => void save(typed)} onDrop={discard} /></div>}
       {!editing && errors[target] && <InlineError message={errors[target]} onRetry={attempted ? () => void save(attempted) : undefined} onDismiss={discard} />}
     </div>
   )

@@ -255,6 +255,12 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         forgetStoredPage()
     }
 
+    /// Tells the open page the key of the home just signed in to, so words
+    /// typed before it came are kept too. Tests replace it.
+    lazy var sendHomeKey: @MainActor (String) -> Void = { [weak self] key in
+        self?.send(["type": "home.key", "key": key])
+    }
+
     /// Moves the window from the page's title areas, with the mouse-down the
     /// page just saw.
     func drag() {

@@ -23,6 +23,7 @@ import { Older, Side, SideItem } from "./side"
 import { useStopThread } from "./stop"
 import { ThreadView } from "./thread"
 import { UsersRound } from "lucide-react"
+import { Unsaved } from "@/components/unsaved"
 
 /** What an agent is on right now: the thread that is live, or nothing. */
 export function nowOf(work: Work, agent: Agent) {
@@ -216,15 +217,6 @@ function Elsewhere({ now, onReplace, onDrop }: { now: string; onReplace: () => v
     <div className="space-y-1.5 text-small">
       <p role="status" className="text-muted-foreground wrap-anywhere">Changed somewhere else. It now says: “{now}”</p>
       <span className="flex gap-1.5"><Button size="xs" className="rounded-full px-3" onClick={onReplace}>Replace it</Button><Button size="xs" variant="ghost" className="rounded-full px-3" onClick={onDrop}>Keep that</Button></span>
-    </div>
-  )
-}
-
-function Unsaved({ onSave, onDrop }: { onSave: () => void; onDrop: () => void }) {
-  return (
-    <div className="flex items-center gap-1.5 text-small">
-      <span role="status" className="text-muted-foreground">Not saved yet</span>
-      <Button size="xs" className="rounded-full px-3" onClick={onSave}>Save</Button><Button size="xs" variant="ghost" className="rounded-full px-3" onClick={onDrop}>Undo</Button>
     </div>
   )
 }

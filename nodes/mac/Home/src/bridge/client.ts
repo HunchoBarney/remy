@@ -260,7 +260,7 @@ function billingUrl(action: BillingAction, url: string): boolean {
 
 export class RemyClient {
   readonly contacts = new ContactDirectory((message) => this.send(message))
-  readonly mail = new MailLoader((message) => this.bridge.send(message))
+  readonly mail = new MailLoader((message) => this.bridge.send(message), () => this.words)
   readonly phone = new PhoneLine((message) => this.send(message), () => this.key)
   state: RemyState = initial
   private listeners = new Set<() => void>()
@@ -344,7 +344,7 @@ export class RemyClient {
   private spendingSeen: string | null = null
 
   constructor(private bridge: Bridge) {
-    this.state = { ...initial, appOnly: globalThis.window?.remyAppOnly === true, weather: cachedWeather(), ...this.restore(), ...this.typedReplies() }
+    this.state = { ...initial, appOnly: globalThis.window?.remyAppOnly === true, weather: cachedWeather(), ...this.restore(), ...this.typed() }
     if (this.key) {
       try {
         const ids = JSON.parse(localStorage.getItem(`remy.hidden.${this.key}`) ?? "[]")
@@ -354,11 +354,12 @@ export class RemyClient {
     }
   }
 
-  private typedReplies() {
+  private typed() {
     const kept = this.words.all<{ text: string; base?: ReplyBase }>("reply:")
     return {
       replyEdits: Object.fromEntries(kept.map(([id, { text }]) => [id, text])),
       replyBases: Object.fromEntries(kept.flatMap(([id, { base }]) => base ? [[id, base]] : [])),
+      composerDraft: this.words.get<string>("chat") ?? "",
     }
   }
 
@@ -463,6 +464,7 @@ export class RemyClient {
 
   /** Signed out: the saved Home goes, and so does everything from it on screen; the brain sends the next home's when it reconnects. */
   private forgetSaved() {
+    this.words = forgetWords()
     this.cancelSignIns()
     this.holdMailUpdates()
     this.gmailUnlink = undefined
@@ -483,7 +485,6 @@ export class RemyClient {
     this.set({ bots: undefined, waitingOn: undefined })
     this.key = null
     clearSnapshot()
-    this.words = forgetWords()
     clearTimeout(this.saveTimer)
     this.saveTimer = undefined
     clearTimeout(this.feedTimer)
@@ -1333,6 +1334,7 @@ export class RemyClient {
   setComposerDraft(composerDraft: string) {
     this.beginComposerDraftEdit()
     if (!this.state.composerDraft) this.draftCard = this.onlyCard()
+    this.words.set("chat", composerDraft || undefined)
     this.set({ composerDraft })
   }
 
@@ -1918,7 +1920,10 @@ export class RemyClient {
       case "snapshot.clear":
         return
       case "home.key":
-        return this.words.keep(message.key)
+        if (message.key === this.words.key) return
+        this.words.keep(message.key)
+        this.mail.again()
+        return this.set(this.typed())
       case "contacts.mac":
       case "contacts.revoked":
         return this.contacts.receive(message)

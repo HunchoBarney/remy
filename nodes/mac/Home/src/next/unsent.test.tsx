@@ -2,10 +2,26 @@
 import { act, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { EditorView } from "@codemirror/view"
+import { Notebook, type Note } from "@/bridge/notes"
 import { RemyClient } from "@/bridge/client"
-import type { FeedItem, Inbound, Outbound } from "@/bridge/types"
+import { LocalCode } from "@/bridge/code"
+import type { Fact, FeedItem, Inbound, Outbound, Phone, PhoneCall } from "@/bridge/types"
+import { CalendarProvider, useCalendar } from "@/components/calendar-provider"
+import { CalendarRail } from "@/components/calendar-rail"
+import { DetailHost } from "@/components/details"
+import { HomeEventDetails } from "@/components/event-detail-parts"
+import { EventDetailPanel } from "@/components/event-detail-panel"
+import { PhoneCards } from "@/components/phone-cards"
+import { QuickEvent } from "@/components/quick-event"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { RemyProvider } from "@/state"
+import { openDetail } from "@/lib/detail"
+import { RemyProvider, useClient } from "@/state"
+import { Composer } from "@/views/code/composer"
+import { task, store } from "@/views/code/harness-fixture"
+import { Memory } from "@/views/memory"
+import { NoteDocument } from "@/views/note-document"
+import { PhoneSettings } from "@/views/phone-settings"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { Bots } from "./bots"
@@ -21,6 +37,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   shut()
+  act(() => openDetail(null))
   document.body.innerHTML = ""
   localStorage.clear()
   delete (window as { webkit?: unknown }).webkit
@@ -85,4 +102,245 @@ it("keeps New bot's words when it couldn't be made and the window closes", async
   expect(page.field("What should it do?")!.value).toBe(words)
   const next = await open(bots, newBot)
   expect(next.field("What should it do?")!.value).toBe(words)
+})
+
+
+it("brings back what was in the Chat box, and keeps nothing once it's sent or emptied", async () => {
+  const first = await open(() => null)
+  act(() => first.client.setComposerDraft("Book a table"))
+  const next = await open(() => null)
+  expect(next.client.state.composerDraft).toBe("Book a table")
+  expect(next.sent.some((message) => message.type === "request")).toBe(false)
+  act(() => next.client.setComposerDraft(""))
+  expect((await open(() => null)).client.state.composerDraft).toBe("")
+})
+
+it("shows nothing he typed to another home, or after he signs out", async () => {
+  const first = await open(() => null)
+  act(() => first.client.setComposerDraft("Private"))
+  window.remyHomeKey = "home-b"
+  expect((await open(() => null)).client.state.composerDraft).toBe("")
+  window.remyHomeKey = "home-a"
+  const again = await open(() => null)
+  act(() => again.client.setComposerDraft("Private"))
+  again.push({ type: "snapshot.clear" } as Inbound)
+  expect(again.client.state.composerDraft).toBe("")
+  expect((await open(() => null)).client.state.composerDraft).toBe("")
+})
+
+it("keeps what he typed while his sign-in was checked, once the Mac says whose home it is", async () => {
+  window.remyHomeKey = null
+  const first = await open(() => null)
+  act(() => first.client.setComposerDraft("Book a table"))
+  expect(localStorage.length).toBe(0)
+  first.push({ type: "home.key", key: "home-a" })
+  expect(first.client.state.composerDraft).toBe("Book a table")
+  window.remyHomeKey = "home-a"
+  expect((await open(() => null)).client.state.composerDraft).toBe("Book a table")
+})
+
+const fact: Fact = { id: "f1", text: "Likes tea", kind: "preference", source: "learned", at: Date.now() } as Fact
+it("shows an unsaved memory edit again, his to save or put back", async () => {
+  const facts = { type: "memory", facts: [fact], learning: true } as Inbound
+  const first = await open(() => <Memory />)
+  first.push(facts)
+  await first.press("Edit “Likes tea”")
+  await first.type("Edit fact", "Likes green tea")
+  const next = await open(() => <Memory />)
+  next.push(facts)
+  expect(document.body.textContent).toContain("Likes green tea")
+  expect(document.body.textContent).toContain("Not saved yet")
+  expect(next.sent.some((message) => message.type === "memory.update")).toBe(false)
+  await next.press("Undo")
+  expect(document.body.textContent).not.toContain("green tea")
+  const last = await open(() => <Memory />)
+  last.push(facts)
+  expect(document.body.textContent).not.toContain("Not saved yet")
+})
+
+it("keeps an answer to a caller's question", async () => {
+  const call: PhoneCall = { id: "c1", direction: "out", kind: "business", who: "Juniper Room", number: "+14155550142", state: "live", at: Date.now(), answered_at: Date.now(), questions: [{ id: "q1", text: "Is 7:30 OK?", expires_at: Date.now() + 60_000 }] }
+  const phone: Phone = { number: "+14155550100", pin_set: true, quiet: { from: "22:00", to: "08:00" }, call_me: true, other_phones: false, calls_for_you: true, day_minutes: 60, used_minutes: 0, calls: [call], requests: [] }
+  const show = async () => {
+    const page = await open(() => <PhoneCards />)
+    page.push({ type: "features", types: ["phone.v1"] } as Inbound)
+    page.push({ type: "connection", state: "online" })
+    const asked = page.sent.filter((message) => message.type === "phone.get").at(-1) as { id: string }
+    page.push({ type: "phone", id: asked.id, phone } as Inbound)
+    return page
+  }
+  await (await show()).type("Answer: Is 7:30 OK?", "Yes, bo")
+  const next = await show()
+  expect(next.field("Answer: Is 7:30 OK?")!.value).toBe("Yes, bo")
+  expect(next.sent.some((message) => message.type === "phone.call.reply")).toBe(false)
+})
+
+const tea = { id: "tea", title: "Tea", start: new Date(2026, 11, 16, 10), end: new Date(2026, 11, 16, 11), color: "blue" as const, calendarId: "remy" }
+function Details({ change, event = tea, draft }: { change: (event: object) => void; event?: typeof tea; draft?: boolean }) {
+  const { words } = useClient()
+  return (
+    <HomeEventDetails.Provider value={{ requestDelete: () => {}, offline: () => false, guests: () => undefined, words }}>
+      <CalendarProvider defaultEvents={[event]} createEvent={() => null}><EventDetailPanel event={event} onEventChange={change} onTitlePreview={draft ? change : undefined} /></CalendarProvider>
+    </HomeEventDetails.Provider>
+  )
+}
+
+it("keeps an event's place he hadn't finished, and saves it only when he says so", async () => {
+  const change = vi.fn()
+  await (await open(() => <Details change={change} />)).type("Location", "12 Oak St")
+  const next = await open(() => <Details change={change} />)
+  expect(change).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain("12 Oak St")
+  await next.press("Save")
+  expect(change).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "tea", location: "12 Oak St" }))
+  await open(() => <Details change={change} />)
+  expect(document.body.textContent).not.toContain("Not saved yet")
+})
+
+it("keeps an event's description he hadn't finished, on that event only", async () => {
+  const change = vi.fn()
+  const first = await open(() => <Details change={change} />)
+  await act(async () => { first.field("Description")!.click() })
+  await first.type("Description", "Bring biscuits")
+  await open(() => <Details change={change} event={{ ...tea, id: "coffee" }} />)
+  expect(document.body.textContent).not.toContain("Bring biscuits")
+  const next = await open(() => <Details change={change} />)
+  expect(document.body.textContent).toContain("Bring biscuits")
+  await next.press("Undo")
+  expect(document.body.textContent).not.toContain("Bring biscuits")
+  expect(change).not.toHaveBeenCalled()
+})
+
+it("hands every keystroke of a new event's place to its draft", async () => {
+  const change = vi.fn()
+  const page = await open(() => <Details change={change} draft />)
+  await page.type("Location", "12 Oak")
+  expect(change).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ location: "12 Oak" }))
+  await open(() => <Details change={change} />)
+  expect(document.body.textContent).not.toContain("Not saved yet")
+})
+
+it("says when a drawn event is typed into, and when it's stored", async () => {
+  const edits: (string | undefined)[] = [], api = {} as { calendar: ReturnType<typeof useCalendar> }
+  function Probe() { api.calendar = useCalendar(); return null }
+  await open(() => <CalendarProvider defaultEvents={[]} createEvent={(range) => ({ ...tea, id: "drawn", title: "", ...range })} onDraftEdit={(event) => { edits.push(event?.title) }}><Probe /></CalendarProvider>)
+  act(() => { api.calendar.startEventDraft({ start: tea.start, end: tea.end }) })
+  expect(edits).toEqual([])
+  act(() => api.calendar.updateEventDraft({ ...api.calendar.eventDraft!, title: "Dentist" }))
+  act(() => { api.calendar.updateEvent({ ...api.calendar.eventDraft!, title: "Dentist" }) })
+  expect(edits).toEqual(["Dentist", undefined])
+})
+
+it("keeps a new event until he cancels it", async () => {
+  const page = () => open(() => <CalendarProvider defaultEvents={[]} createEvent={() => null}><QuickEvent /></CalendarProvider>)
+  const first = await page()
+  await first.press("New event")
+  await first.type("Event title and time", "Dentist Friday at 3")
+  const next = await page()
+  expect(next.field("Event title and time")).toBeNull()
+  await next.press("New event")
+  expect(next.field("Event title and time")!.value).toBe("Dentist Friday at 3")
+  await next.press("Cancel")
+  await next.press("New event")
+  expect(next.field("Event title and time")!.value).toBe("")
+})
+
+it("keeps what he wants to find a time for until he asks for it", async () => {
+  const page = async () => {
+    const opened = await open(() => <CalendarRail />)
+    opened.push({ type: "connection", state: "online" })
+    await opened.press("Find a time")
+    return { ...opened, box: () => document.querySelector<HTMLInputElement>('[placeholder^="30 min"]')! }
+  }
+  const first = await page()
+  first.box().setAttribute("aria-label", "Find")
+  await first.type("Find", "an hour with Dana")
+  const next = await page()
+  expect(next.box().value).toBe("an hour with Dana")
+  expect(next.sent.some((message) => message.type === "request")).toBe(false)
+  await next.press("Find")
+  expect(next.box().value).toBe("")
+  expect((await page()).box().value).toBe("")
+})
+
+it("keeps his changes to a message Remy suggested", async () => {
+  const offer = { id: "deck", kind: "offer", title: "Send the deck", at: 1, offer: { label: "Send", request: "Send the deck" }, draft: { app: "slack", to: [{ name: "Sam" }], text: "Here it is" } }
+  const page = async () => {
+    const opened = await open(() => <DetailHost container={document.body} go={() => {}} />)
+    opened.push({ type: "suggestions", suggestions: [offer] } as Inbound)
+    act(() => openDetail({ kind: "suggestion", id: "deck" }))
+    return opened
+  }
+  await (await page()).type("Message", "Here it is, Sam")
+  const next = await page()
+  expect(next.field("Message")!.value).toBe("Here it is, Sam")
+  expect(next.sent.some((message) => message.type === "suggestion.act")).toBe(false)
+  await next.type("Message", "")
+  expect((await page()).field("Message")!.value).toBe("")
+})
+
+it("keeps his changes to a fact from a note while he picks the same words", async () => {
+  const note: Note = { id: "n1", version: 1, title: "Trip", body: "Dana likes tea", links: [], createdAt: 1, editedAt: 1, pinned: false, trashed: false }
+  const page = async (to: number) => {
+    const book = new Notebook("s", async () => ({ notes: [note] }) as never)
+    await book.load()
+    const opened = await open(() => <NoteDocument note={note} book={book} openNote={() => {}} localGraph={() => {}} reviewFacts={() => {}} />)
+    opened.push({ type: "features", types: ["memory.remember"] } as Inbound)
+    opened.push({ type: "connection", state: "online" })
+    act(() => EditorView.findFromDOM(document.querySelector<HTMLElement>(".cm-content")!)!.dispatch({ selection: { anchor: 0, head: to } }))
+    await opened.press("Remember this")
+    return opened
+  }
+  await (await page(14)).type("Fact preview", "Dana likes green tea")
+  const next = await page(14)
+  expect(next.field("Fact preview")!.value).toBe("Dana likes green tea")
+  expect(next.sent.some((message) => message.type === "memory.remember")).toBe(false)
+  expect((await page(4)).field("Fact preview")!.value).toBe("Dana")
+  await (await page(14)).press("Cancel")
+  expect((await page(14)).field("Fact preview")!.value).toBe("Dana likes tea")
+})
+
+it("keeps a phone setting he hadn't saved", async () => {
+  const phone: Phone = { number: "+14155550100", owner_name: "Sam", pin_set: true, quiet: { from: "22:00", to: "08:00" }, call_me: true, other_phones: false, calls_for_you: true, day_minutes: 60, used_minutes: 0, calls: [], requests: [] }
+  const page = async () => {
+    const opened = await open(() => <PhoneSettings />)
+    opened.push({ type: "features", types: ["phone.v1"] } as Inbound)
+    opened.push({ type: "connection", state: "online" })
+    opened.push({ type: "phone", id: (opened.sent.filter((message) => message.type === "phone.get").at(-1) as { id: string }).id, phone } as Inbound)
+    await opened.press("Name Remy gives: change")
+    return opened
+  }
+  await (await page()).type("Name Remy gives", "Sam R")
+  const next = await page()
+  expect(next.field("Name Remy gives")!.value).toBe("Sam R")
+  expect(next.sent.some((message) => message.type === "phone.set")).toBe(false)
+})
+
+it("keeps a message to a coding task, also while it's on its way", async () => {
+  let answer = (_: unknown) => {}
+  const mac = { harness: true, folders: [store], threads: [{ ...task, id: "cart" }], codex: "ready", claude: "unavailable", modes: ["ask"], revision: 1 }
+  const page = async () => {
+    const code = new LocalCode(((request: { command?: { type: string } }) => request.command?.type === "message" ? new Promise((done) => { answer = done }) : Promise.resolve(mac)) as never)
+    const opened = await open(() => null)
+    code.bindHome(opened.client)
+    await act(() => code.send({ type: "refresh" }))
+    const el = document.body.appendChild(document.createElement("div")), root = createRoot(el)
+    await act(async () => root.render(<Composer client={code} threadId="cart" />))
+    const { type } = opened
+    return { ...opened, type, away: () => { act(() => root.unmount()); el.remove() } }
+  }
+  const first = await page()
+  await first.type("Message", "Use blue")
+  first.away()
+  const next = await page()
+  expect(next.field("Message")!.value).toBe("Use blue")
+  await act(async () => { next.button("Send")!.click() })
+  expect(next.field("Message")!.value).toBe("")
+  next.away()
+  const again = await page()
+  expect(again.field("Message")!.value).toBe("Use blue")
+  await act(async () => { again.button("Send")!.click() })
+  await act(async () => { answer({ ...mac, revision: 2 }) })
+  again.away()
+  expect((await page()).field("Message")!.value).toBe("")
 })
