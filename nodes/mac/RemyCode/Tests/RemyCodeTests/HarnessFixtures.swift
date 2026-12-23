@@ -220,7 +220,8 @@ final class FakeHarness: HelperChannel, @unchecked Sendable {
         case "shutdown":
             reply(id, ["stopped": true])
             lock.withLock { gone = true }
-        case "github.changed", "terminal.write", "terminal.resize", "terminal.close": reply(id, [:])
+        case "runner.connect": reply(id, ["folders": params["folders"]!])
+        case "runner.disconnect", "runner.receive", "github.changed", "terminal.write", "terminal.resize", "terminal.close": reply(id, [:])
         default: error(id, "unsupported")
         }
     }
@@ -338,10 +339,10 @@ struct HarnessTrial {
         return url
     }
 
-    func sessions(pick: URL? = nil, callLimit: Duration = .seconds(60),
+    func sessions(pick: URL? = nil, brain: BrainRunner? = nil, callLimit: Duration = .seconds(60),
                   prepare: @escaping @Sendable (FakeHarness) -> Void = { _ in }) throws -> HarnessSessions {
         let link = HelperLink { [world] in CodeHelper(channel: world.spawn(prepare), callLimit: callLimit) }
-        return try HarnessSessions(directory: directory, account: account, link: link, github: github,
+        return try HarnessSessions(directory: directory, account: account, link: link, github: github, brain: brain,
                                    pick: { pick ?? project })
     }
 
@@ -384,8 +385,9 @@ extension HarnessSessions {
     }
 }
 
-func eventually(_ line: Int = #line, _ check: () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(8)
+func eventually(_ line: Int = #line, isolation: isolated (any Actor)? = #isolation, _ check: () -> Bool) async throws {
+    // With every test running at once, a machine with few cores can keep one waiting this long.
+    let deadline = ContinuousClock.now + .seconds(30)
     while !check() {
         guard ContinuousClock.now < deadline else {
             Issue.record("Timed out at line \(line)")

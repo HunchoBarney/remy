@@ -73,7 +73,9 @@ public actor HarnessSessions: CodeServing {
     /// Events that arrived before the reply that says whose they are.
     private var early: [String: [HarnessEvent]] = [:]
     /// A new helper's tasks are still being read: news of a turn waits until its task is known.
-    private var listing = false
+    var listing = false
+    /// Tasks the Brain began meanwhile.
+    var begun: [HarnessRecord] = []
     /// A helper said what its tasks are since launch. Until then one may have messages waiting that nothing here knows of.
     var listed = false
     var checks: [String: String] = [:]
@@ -113,6 +115,19 @@ public actor HarnessSessions: CodeServing {
     var signOuts = 0
     /// Listens for news about GitHub until these sessions close.
     private var news: Task<Void, Never>?
+    /// The Brain's coding work for this account.
+    let brain: BrainRunner?
+    private var work: Task<Void, Never>?
+    /// The link to the Brain, while it is up.
+    var brainLink: String?
+    var told: Told?
+    var telling: Task<Void, any Error>?
+    /// Waits to start a helper again after one failed, and how often in a row that was.
+    var returning: Task<Void, Never>?
+    var falls = 0
+    /// The longest wait before that is 64 times this.
+    var firstWait: Duration = .seconds(1)
+    private var attachedAt = ContinuousClock.now
 
     var terminalOutput: [String: String] = [:]
     var terminalExits: [String: Int?] = [:]
@@ -125,7 +140,7 @@ public actor HarnessSessions: CodeServing {
     public internal(set) var snapshot: HarnessSnapshot
 
     public init(
-        directory: URL, account: UUID, link: HelperLink, github: (any GitHubTokens)? = nil,
+        directory: URL, account: UUID, link: HelperLink, github: (any GitHubTokens)? = nil, brain: BrainRunner? = nil,
         pick: @escaping CodeSessions.PickFolder,
         open: @escaping @Sendable (URL) async -> Void = { _ in }, log: @escaping CodeLog = systemCodeLog
     ) throws {
@@ -133,6 +148,7 @@ public actor HarnessSessions: CodeServing {
         let left = Self.left(&store)
         self.link = link
         self.github = github
+        self.brain = brain
         self.pick = pick
         self.open = open
         self.log = log
@@ -166,6 +182,16 @@ public actor HarnessSessions: CodeServing {
         if let github {
             let updates = github.updates()
             Task { [weak self] in await self?.listen(updates) }
+        }
+        if let brain {
+            Task { [weak self] in await self?.follow(await brain.listen(account)) }
+        }
+    }
+
+    private func follow(_ news: AsyncStream<BrainRunner.News>) {
+        guard !closed else { return }
+        work = Task { [weak self] in
+            for await one in news { await self?.hear(one) }
         }
     }
 
@@ -248,10 +274,13 @@ public actor HarnessSessions: CodeServing {
             counted += 1 << 20
         }
         attached = Self.now()
+        attachedAt = .now
         guard await helper.harness else { return }
         let events = await helper.harnessEvents()
         Task {
-            for await event in events { handle(event) }
+            for await event in events {
+                if case .runner(let text, let link) = event { await brain?.send(text, link: link) } else { handle(event) }
+            }
             await lost(helper)
         }
         if let auth = await helper.auth { follow(auth) }
@@ -268,6 +297,8 @@ public actor HarnessSessions: CodeServing {
         }
         publish()
         await followGitHub(on: helper)
+        // Until it hears from the Brain, a new helper goes on with none of the Brain's work.
+        do { try await tellLink(helper) } catch { comeBack() }
     }
 
     func openProjects(on helper: CodeHelper) async {
@@ -395,7 +426,7 @@ public actor HarnessSessions: CodeServing {
     /// Tasks shown as running whose start isn't still being made.
     private var unclaimed: [String] { snapshot.threads.filter { $0.status.active && lives[$0.id]?.begin == nil }.map(\.id) }
 
-    private func adopt(_ record: HarnessRecord, fresh: Bool) {
+    func adopt(_ record: HarnessRecord, fresh: Bool) {
         let id = byThread[record.threadId] ?? record.threadId
         // The folder may be another project by now. A task known from before stays where it was.
         guard let folder = store.folder(project: record.projectId) ?? thread(id).flatMap({ store.folder($0.folderId) }), !folder.removed else { return }
@@ -415,6 +446,7 @@ public actor HarnessSessions: CodeServing {
         thread.createdAt = record.createdAt
         thread.updatedAt = record.updatedAt
         thread.workspaceMissing = record.workspaceMissing ? true : nil
+        thread.core = record.core
         thread.watching = record.watching
         var live = lives[id] ?? Live()
         live.thread = record.threadId
@@ -478,7 +510,8 @@ public actor HarnessSessions: CodeServing {
     }
 
     /// The helper's end of the link closed: a clean idle exit leaves nothing
-    /// to do; otherwise a new helper says what became of the tasks.
+    /// to do; otherwise a new helper says what became of the tasks, and goes on
+    /// with the Brain's.
     private func lost(_ helper: CodeHelper) async {
         guard current === helper else { return }
         let gone = await helper.ended()
@@ -487,18 +520,22 @@ public actor HarnessSessions: CodeServing {
         attaching = nil
         part()
         if gone { endStops() } else { loose = helper }
-        let running = unclaimed
+        if attachedAt.duration(to: .now) > Self.settledAfter { falls = 0 }
+        let running = unclaimed, idled = await helper.idled
         publish()
-        guard !running.isEmpty else { return }
+        guard !running.isEmpty else { return idled ? () : comeBack() }
         restarts += 1
         if gone, restarts <= 3, (try? await engine()) != nil { return }
         for id in running where position(id).map({ snapshot.threads[$0].status.active }) == true { settle(id, gone ? .crashed : .stopUnconfirmed) }
         publish()
+        comeBack()
     }
 
     /// What only the old helper could still tell or do goes with it.
     private func part() {
         listing = false
+        told = nil
+        begun.removeAll()
         early.removeAll()
         earlyChecks.removeAll()
         handed.removeAll()
@@ -525,6 +562,7 @@ public actor HarnessSessions: CodeServing {
             case .terminalOutput(let id, let data): terminal(id, data: data)
             case .terminalExited(let id, let code): terminal(id, exited: code)
             case .tokenNeeded(let request): Task { await hand(request) }
+            case .started(let record): began(record)
             default: break
             }
         }
@@ -562,6 +600,9 @@ public actor HarnessSessions: CodeServing {
     /// The list is in: what the helper said right after it counts now.
     private func heard() {
         listing = false
+        let tasks = begun
+        begun.removeAll()
+        for task in tasks { began(task) }
         for (turn, events) in early {
             early[turn] = nil
             for event in events { route(event, turn: turn) }
@@ -660,7 +701,7 @@ public actor HarnessSessions: CodeServing {
         guard let i = position(id) else { return }
         let stopping = snapshot.threads[i].status == .stopping
         if case .turn(_, .finished(let outcome)) = event {
-            if outcome != .crashed { restarts = 0 }
+            if outcome != .crashed { (restarts, falls) = (0, 0) }
             settle(id, outcome)
             return
         }
@@ -864,6 +905,8 @@ public actor HarnessSessions: CodeServing {
             return false
         }
         news?.cancel()
+        work?.cancel()
+        returning?.cancel()
         changes.finish()
         terminalSink.finish()
         signedInSink.finish()

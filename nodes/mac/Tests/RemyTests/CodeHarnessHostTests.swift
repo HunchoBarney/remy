@@ -22,6 +22,11 @@ final class CodeHarnessHostTests: XCTestCase {
         *'"thread.read"'*) say "{\"id\":$id,\"result\":{\"items\":[],\"more\":false}}"
           for word in One two three; do sleep 0.3; say "{\"event\":\"turn.delta\",\"params\":{\"turnId\":\"u\",\"text\":\"$word \"}}"; done;;
         *'"thread.stop"'*) say "{\"id\":$id,\"result\":{\"stopped\":true,\"unconfirmed\":[]}}";;
+        *'"runner.connect"'*) printf '%s\n' "$line" >> "$2/joined"; link=${line#*\"link\":\"}; link=${link%%\"*}
+          say "{\"id\":$id,\"result\":{\"folders\":[]}}"
+          say "{\"event\":\"runner.send\",\"params\":{\"text\":\"{\\\"type\\\":\\\"runner.hello\\\"}\",\"link\":\"$link\"}}";;
+        *'"runner.receive"'*) printf '%s\n' "$line" >> "$2/heard"; say "{\"id\":$id,\"result\":{}}";;
+        *'"runner.disconnect"'*) say "{\"id\":$id,\"result\":{}}";;
         *'"shutdown"'*) say "{\"id\":$id,\"result\":{\"stopped\":true}}"; exit 0;;
         *) say "{\"id\":$id,\"error\":{\"code\":\"unsupported\",\"message\":\"no\"}}";;
       esac
@@ -220,6 +225,81 @@ final class CodeHarnessHostTests: XCTestCase {
         host.pageClosed()
         for _ in 0..<100 where host.installed { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertFalse(host.installed)
+    }
+
+    @MainActor private func features(_ types: String..., to brain: BrainLink) {
+        brain.handle(.object(["type": .string("ready")]))
+        brain.handle(.object(["type": .string("features"), "types": .array(types.map(JSONValue.string))]))
+    }
+
+    private func text(_ base: URL, _ name: String) -> String { (try? String(contentsOf: base.appending(path: name), encoding: .utf8)) ?? "" }
+
+    @MainActor private func wait(_ what: String, _ check: () -> Bool) async throws {
+        for _ in 0..<400 where !check() { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(check(), what)
+    }
+
+    @MainActor func testTheBrainsWorkRunsWithoutAWindowAndForItsAccountOnly() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "CodeHarnessHostTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (host, account, base) = try made(directory, harness: true)
+        let brain = BrainLink()
+        var sent: [String] = [], shown: [JSONValue] = [], signedIn: UUID? = account
+        brain.frames = { sent.append($0["type"] as? String ?? "") }
+        brain.onHome = { shown.append($0) }
+        let before = await brain.hello()
+        XCTAssertFalse(try XCTUnwrap(before["capabilities"] as? [String]).contains(BrainRunner.capability))
+        let work = brain.offerWork { .init(name: "Studio Mac", publish: false, merge: false) }
+        work.account = { signedIn }
+        host.brain = work
+        let after = await brain.hello()
+        XCTAssertTrue(try XCTUnwrap(after["capabilities"] as? [String]).contains(BrainRunner.capability))
+
+        features("core.v1", to: brain)
+        XCTAssertFalse(host.installed, "the Brain gives this Mac no work")
+        features("core.v1", BrainRunner.capability, to: brain)
+        XCTAssertTrue(host.installed)
+        try await wait("the helper says hello") { sent.contains("runner.hello") }
+        XCTAssertTrue(text(base, "joined").contains("Studio Mac"))
+        XCTAssertEqual(host.tasks, ["Fix the cart"], "the menu bar shows what runs")
+        shown = []
+        brain.handle(.object(["type": .string("runner.command"), "command": .object(["n": .number(1)])]))
+        try await wait("the helper hears it") { text(base, "heard").contains("runner.command") }
+        XCTAssertTrue(shown.isEmpty, "the page never sees these")
+
+        let page = try await open()
+        try host.attach(to: page, account: account)
+        XCTAssertEqual(text(base, "starts"), "started\n", "the window shows the same helper's tasks")
+        host.pageClosed()
+
+        host.seal()
+        let stopped = await host.shutdown()
+        XCTAssertTrue(stopped)
+        XCTAssertFalse(host.installed, "nothing opens Code again while Remy quits")
+        host.unseal()
+        XCTAssertTrue(host.installed, "he didn't quit after all")
+
+        let other = UUID()
+        signedIn = other
+        work.accountChanged()
+        XCTAssertNil(work.serving, "this connection was the first account's")
+        brain.disconnect(message: "Gone")
+        features("core.v1", BrainRunner.capability, to: brain)
+        try await wait("the other account's Code opens once the first one's stopped") { host.account == other }
+        let closed = await host.shutdown()
+        XCTAssertTrue(closed)
+    }
+
+    @MainActor func testPublishingAndMergingAreOffUntilEachIsTurnedOn() {
+        let defaults = UserDefaults.standard
+        for key in ["code.publish", "code.merge"] { defaults.removeObject(forKey: key) }
+        defer { for key in ["code.publish", "code.merge"] { defaults.removeObject(forKey: key) } }
+        XCTAssertFalse(CodeHost.terms().publish || CodeHost.terms().merge)
+        defaults.set(true, forKey: "code.publish")
+        XCTAssertTrue(CodeHost.terms().publish && !CodeHost.terms().merge)
+        defaults.set(false, forKey: "code.publish")
+        defaults.set(true, forKey: "code.merge")
+        XCTAssertTrue(CodeHost.terms().merge && !CodeHost.terms().publish)
     }
 
     @MainActor func testGitHubFramesStopAtTheLinkAndAreOfferedOnlyWithTheHarness() async throws {

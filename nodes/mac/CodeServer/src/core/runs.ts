@@ -1121,6 +1121,11 @@ export class CoreRuns {
     return false;
   }
 
+  /** The Brain's conversation that the task with this name is in. */
+  thread(work: string): string | undefined {
+    return [...this.runs.values()].find(({ journal }) => nameOf(journal.runId) === work)?.journal.saved.spec?.thread;
+  }
+
   /** He stopped the task on this computer. */
   async stop(threadId: string): Promise<boolean> {
     const runs = [...this.runs.values()].filter((run) => run.threadId === threadId && !run.journal.ended);

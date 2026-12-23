@@ -1022,49 +1022,54 @@ export class Harness {
     this.state.dropTask(threadId);
   }
 
-  async threads(params: Record<string, unknown>, live: (threadId: string) => { status: ThreadStatus; turnId: string } | undefined, working: (childId: string) => boolean) {
+  async threads(params: Record<string, unknown>, live: Live, working: (childId: string) => boolean) {
     await this.recover();
     const projectId = text(params.projectId, "projectId");
     const tasks = this.state.tasks
       .filter((task) => projectId === undefined || task.projectId === projectId)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    const shown = tasks.slice(0, MAX_THREADS).flatMap((task) => {
-      const now = live(task.threadId);
-      const own = {
-        threadId: task.threadId,
-        projectId: task.projectId,
-        title: task.title,
-        status: now?.status ?? (waits(task) ? "queued" : ended(task.outcome)),
-        branch: task.branch,
-        base: task.base,
-        path: task.path,
-        model: task.model,
-        ...(task.effort === undefined ? {} : { effort: task.effort }),
-        mode: task.mode,
-        createdAt: task.createdAt,
-        updatedAt: task.updatedAt,
-        workspaceMissing: made(task) && !isWorktree(task),
-        ...(now !== undefined || waits(task) ? { turnId: now?.turnId ?? task.turnId } : {}),
-        ...(task.queue?.length ? { queue: task.queue.map(({ turnId, text }) => ({ turnId, text })) } : {}),
-        ...(task.watching ? { watching: { autoFix: task.watching.autoFix } } : {}),
-        ...(task.commandId === undefined ? {} : { commandId: task.commandId }),
-      };
-      const { turnId: _, queue: __, watching: ___, commandId: ____, ...shared } = own as typeof own & { turnId?: string; queue?: unknown; watching?: unknown; commandId?: string };
-      const children = this.state.children(task.threadId).map(([threadId, child]) => ({
-        ...shared,
-        threadId,
-        parentThreadId: child.parentThreadId,
-        title: child.title,
-        // A helper that died left its children's last status behind.
-        status: AT_WORK.has(child.status) && !working(threadId) ? ("stopped" as const) : child.status,
-        createdAt: child.createdAt,
-        updatedAt: child.updatedAt,
-      }));
-      return [own, ...children];
-    });
-    return { more: tasks.length > MAX_THREADS, threads: shown };
+    return { more: tasks.length > MAX_THREADS, threads: tasks.slice(0, MAX_THREADS).flatMap((task) => this.listed(task, live, working)) };
+  }
+
+  /** A task as Swift lists it, and then the agents it started. */
+  listed(task: Task, live: Live, working: (childId: string) => boolean) {
+    const now = live(task.threadId);
+    const own = {
+      threadId: task.threadId,
+      projectId: task.projectId,
+      title: task.title,
+      status: now?.status ?? (waits(task) ? "queued" : ended(task.outcome)),
+      branch: task.branch,
+      base: task.base,
+      path: task.path,
+      model: task.model,
+      ...(task.effort === undefined ? {} : { effort: task.effort }),
+      mode: task.mode,
+      createdAt: task.createdAt,
+      updatedAt: task.updatedAt,
+      workspaceMissing: made(task) && !isWorktree(task),
+      ...(now !== undefined || waits(task) ? { turnId: now?.turnId ?? task.turnId } : {}),
+      ...(task.queue?.length ? { queue: task.queue.map(({ turnId, text }) => ({ turnId, text })) } : {}),
+      ...(task.watching ? { watching: { autoFix: task.watching.autoFix } } : {}),
+      ...(task.commandId === undefined ? {} : { commandId: task.commandId }),
+    };
+    const { turnId: _, queue: __, watching: ___, commandId: ____, ...shared } = own as typeof own & { turnId?: string; queue?: unknown; watching?: unknown; commandId?: string };
+    const children = this.state.children(task.threadId).map(([threadId, child]) => ({
+      ...shared,
+      threadId,
+      parentThreadId: child.parentThreadId,
+      title: child.title,
+      // A helper that died left its children's last status behind.
+      status: AT_WORK.has(child.status) && !working(threadId) ? ("stopped" as const) : child.status,
+      createdAt: child.createdAt,
+      updatedAt: child.updatedAt,
+    }));
+    return [own, ...children];
   }
 }
+
+/** What a task's turn does now. */
+type Live = (threadId: string) => { status: ThreadStatus; turnId: string } | undefined;
 
 /** The task without the messages it no longer has to keep. */
 const without = <A extends Pick<Task, "sent">>(task: A, settled: (message: Sent) => boolean): A => {

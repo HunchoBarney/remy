@@ -216,6 +216,7 @@ final class HomeLink {
         answers.removeAll()
         place = nil
         window.forgetSavedHome()
+        brain.runner?.accountChanged()
         window.send(["type": "activity", "items": activity])
     }
 
@@ -226,6 +227,7 @@ final class HomeLink {
         _ = savedHomeKey()
         defaults.set(account, forKey: Self.savedHomeAccountName)
         window.codeAccountChanged()
+        brain.runner?.accountChanged()
     }
 
     /// Code's history follows the Remy account, not one sign-in: signing back

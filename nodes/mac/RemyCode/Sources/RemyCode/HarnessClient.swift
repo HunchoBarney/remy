@@ -65,6 +65,10 @@ enum HarnessEvent: Sendable, Equatable {
     case tokenNeeded(GitHubTokenRequest)
     case pullRequest(String, HarnessPullRequest)
     case fixing(String, String, String)
+    /// A task the Brain began.
+    case started(HarnessRecord)
+    /// A frame for the Brain, and the link it is for.
+    case runner(String, link: String)
 
     /// The turn an event belongs to, for the events of one turn.
     var turn: String? {
@@ -126,6 +130,12 @@ enum HarnessEvent: Sendable, Equatable {
         case "pr.updated":
             guard let thread = field("threadId"), let pull = try? params["pullRequest"]?.decoded(HarnessPullRequest.self) else { return nil }
             self = .pullRequest(thread, pull)
+        case "thread.started":
+            guard let record = try? params.decoded(HarnessRecord.self) else { return nil }
+            self = .started(record)
+        case "runner.send":
+            guard let text = field("text"), let link = field("link") else { return nil }
+            self = .runner(text, link: link)
         case "pr.fixing":
             guard let thread = field("threadId"), let turn = field("turnId") else { return nil }
             self = .fixing(thread, turn, params["reason"]?.string ?? "")
@@ -173,7 +183,7 @@ extension CodeHelper {
         let tools: [Tool]
     }
     struct Merged: Decodable, Sendable { let merged: Bool; let commit: String? }
-    private struct Nothing: Decodable, Sendable {}
+    struct Nothing: Decodable, Sendable {}
     private struct Run: Decodable, Sendable { let runId: String }
     private struct Answered: Decodable, Sendable { let accepted: Bool }
     private struct Removed: Decodable, Sendable { let removed: Bool }
@@ -185,7 +195,7 @@ extension CodeHelper {
     /// Work that copies, sends or waits on a network gets longer than a plain question.
     private static let long: Duration = .seconds(600)
 
-    private func ask<T: Decodable & Sendable>(_ method: String, _ params: [String: JSON?] = [:], limit: Duration? = nil) async throws -> T {
+    func ask<T: Decodable & Sendable>(_ method: String, _ params: [String: JSON?] = [:], limit: Duration? = nil) async throws -> T {
         let reply = try await call(method, params.compactMapValues { $0?.foundation }, limit: limit)
         do { return try reply.decoded(T.self) } catch { throw HelperFailure.protocolError }
     }

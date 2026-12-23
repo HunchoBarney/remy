@@ -162,6 +162,9 @@ public actor CodeHelper {
     /// A runner for one turn, for `CodeSessions`.
     public nonisolated func runner() -> any CodexRunning { HelperTurn { self } }
 
+    /// It went by itself, for want of work.
+    var idled: Bool { idling }
+
     /// The link is up and the helper still takes work.
     public var isOpen: Bool { !failed && !idling }
 

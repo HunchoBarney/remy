@@ -145,6 +145,8 @@ export class Adapter {
   private readonly core: CoreRuns | undefined;
   /** Counts what Swift says about the link to the Brain, so a folder list read for an earlier one is dropped. */
   private links = 0;
+  /** Swift's name for the link the Brain's runs were last connected on. What they send goes out on that one only. */
+  private link: string | undefined;
   /** What a task is asked, one at a time and in order. */
   private readonly asks = new Map<string, Promise<unknown>>();
   /** How often each task was stopped whole, so what was asked before a stop never starts after it. */
@@ -205,7 +207,7 @@ export class Adapter {
       this.core = new CoreRuns({
         root: join(baseDir, "harness", "runs"),
         host: this.hostFor(this.harness),
-        send: (text) => this.emit("runner.send", { text }),
+        send: (text) => this.emit("runner.send", { text, ...(this.link !== undefined && { link: this.link }) }),
       });
     }
     this.armIdle();
@@ -342,8 +344,9 @@ export class Adapter {
         await harness.recover();
         const cutOff = harness.state.tasks.filter(({ threadId, sent }) => sent && !this.activeByThread.has(threadId) && !this.core?.drives(threadId));
         const begins = await Promise.all(cutOff.map(({ threadId }) => this.ask(threadId, (task) => this.adopt(harness, task)).catch((error) => this.diagnostics.log(`messages: ${messageOf(error)}`))));
+        const { more, threads } = await harness.threads(params, this.liveStatus, this.childWorks);
         return {
-          result: await harness.threads(params, (threadId) => this.liveStatus(threadId), (childId) => this.children?.working(childId) === true),
+          result: { more, threads: threads.map(this.named) },
           after: () => {
             for (const begin of begins) if (typeof begin === "function") begin();
             this.queuesResumed = true;
@@ -387,9 +390,17 @@ export class Adapter {
   private async runnerConnect(harness: Harness, params: Record<string, unknown>): Promise<Handled> {
     const name = optionalString(params.name, "name") ?? fail("invalid", "name is required.");
     if (!Array.isArray(params.folders)) return fail("invalid", "folders must be a list of open projects.");
+    const named = optionalString(params.link, "link");
     const link = ++this.links;
     const folders = await harness.offered(params.folders);
-    return { result: { folders: folders.map(({ projectId }) => projectId) }, after: () => void (link === this.links && this.core?.connect(name, folders.map(({ folder }) => folder), params.publish === true, params.merge === true)) };
+    return {
+      result: { folders: folders.map(({ projectId }) => projectId) },
+      after: () => {
+        if (link !== this.links) return;
+        this.link = named;
+        this.core?.connect(name, folders.map(({ folder }) => folder), params.publish === true, params.merge === true);
+      },
+    };
   }
 
   private hostFor(harness: Harness): Host {
@@ -418,7 +429,11 @@ export class Adapter {
         if (repo !== undefined && (now.repo ?? listed) !== undefined && now.repo?.toLowerCase() !== repo.toLowerCase()) fail("stale", `This work is for ${repo}, but ${now.name} is ${now.repo ?? "another project"} now.`);
         // The same GitHub repository, cloned again, is the same project.
         if (now.folder !== folder && (repo === undefined || now.repo?.toLowerCase() !== repo.toLowerCase())) fail("stale", `${now.name} is another project now, so this didn't start.`);
-        return begun(await this.taskStart(harness, { ...message, prompt: text, title, workspace: { projectId, repository, base, includeUncommitted } }));
+        const started = await this.taskStart(harness, { ...message, prompt: text, title, workspace: { projectId, repository, base, includeUncommitted } });
+        // Swift didn't ask for it, so it hears of the task before anything the task does.
+        const task = harness.state.task(String(started.result.threadId));
+        if (task) this.emit("thread.started", this.named(harness.listed(task, this.liveStatus, this.childWorks)[0]!));
+        return begun(started);
       },
       next: async (threadId, { commandId, text, ...asked }) => {
         await harness.recover();
@@ -1349,10 +1364,18 @@ export class Adapter {
     return !left();
   }
 
-  private liveStatus(threadId: string): { status: ThreadStatus; turnId: string } | undefined {
+  private readonly liveStatus = (threadId: string): { status: ThreadStatus; turnId: string } | undefined => {
     const turn = this.activeByThread.get(threadId);
     return turn && { status: turn.waiting ? "queued" : turn.pendingApprovals > 0 ? "waiting" : "running", turnId: turn.turnId };
-  }
+  };
+
+  private readonly childWorks = (childId: string) => this.children?.working(childId) === true;
+
+  /** A listed task with the Brain's conversation it is in, when the Brain began it. */
+  private readonly named = <A extends object>(task: A): A & { core?: string } => {
+    const core = "commandId" in task ? this.core?.thread(String(task.commandId)) : undefined;
+    return core === undefined ? task : { ...task, core };
+  };
 
   private async threadRead(harness: Harness, params: Record<string, unknown>): Promise<Record<string, unknown>> {
     const threadId = optionalString(params.threadId, "threadId");
