@@ -235,8 +235,8 @@ export class Runners {
             const project = store.all("project").find(({ folders }) => folders.some((folder) => folder.runner === runner && folder.folder === message.folder));
             work.createThread({ id: thread, title, project: project?.id, runner, model, effort, read_only: access === "read" || undefined });
           }
-          if (text) work.say(thread, text, "me");
-          work.startRun(thread, { title, text, runner, begun: id, access });
+          const said = text ? work.say(thread, text, "me") : undefined;
+          work.startRun(thread, { title, text, runner, begun: id, access, said });
           return;
         }
         if (!place) {
@@ -297,7 +297,7 @@ export class Runners {
         if (run.state === "queued" && report.state !== "stopped") work.moveRun(run.id, "running", { reason: report.state === "running" ? report.reason : undefined });
         if (report.state !== "running") work.moveRun(run.id, report.state, { reason: report.reason });
         return;
-      case "message": return work.say(run.thread, report.text, report.from ?? "agent", run);
+      case "message": return void work.say(run.thread, report.text, report.from ?? "agent", run);
       case "step": {
         const { type, key, ...step } = report;
         return void store.append(run.thread, { type, step: key, ...step }, run.id);

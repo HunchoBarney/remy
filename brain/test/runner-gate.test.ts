@@ -95,7 +95,7 @@ test("removing a computer never says that its work stopped, and leaves nothing w
   const it = home();
   const run = await it.busy();
   const now = () => it.core().store.all("run").map(({ id, state, reason }: any) => [id, state, reason]);
-  it.core().change((work: any) => work.steer(it.core().store.need("run", run), "And this"));
+  it.core().change((work: any) => { const now = it.core().store.need("run", run); work.steer(now, "And this", work.say(now.thread, "And this", "me", now)); });
   assert.deepEqual(await it.say({ type: "runners.remove", id: "1", runner: RUNNER }), { type: "ok", id: "1" });
   assert.deepEqual(now(), [[run, "failed", "His PC was removed."]]);
 

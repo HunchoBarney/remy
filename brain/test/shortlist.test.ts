@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { namesStore, shortlist, wanted, type Wanted } from "../src/shortlist.ts";
+import { hisWords, namesStore, shortlist, wanted, type Wanted } from "../src/shortlist.ts";
 import { lab, last, say, tools, use } from "./agent-lab.ts";
 
 const NOW = Date.parse("2026-12-22T18:00:00Z");
@@ -289,6 +289,22 @@ test("a country written in the conversation answers the store question that wait
   await it.change({ op: "thread.send", thread, text: "Canada" });
   await it.ended(thread);
   assert.deepEqual(cards(it, thread), ["amazon.ca"]);
+});
+
+test("a store in a message he turned down never settles a later request that Remy adds the same words to", async (t) => {
+  const it = lab(t, () => say("Done."));
+  await it.open();
+  const agent = (await it.change({ op: "agent.create", agent: { name: "Shopper", instructions: "Shop.", ask_always: true } })).made;
+  const thread = (await it.change({ op: "thread.create", agent, text: "Amazon.ca" })).made;
+  const [no] = await it.asked();
+  await it.change({ op: "request.answer", request: no.id, yes: false });
+  await it.ended(thread);
+  await it.change({ op: "thread.send", thread, text: "Find a kettle" });
+  const run = it.list("run", { thread }).find(({ state }) => state === "queued")!;
+  it.core.change((work: any) => { work.steer(run, "Amazon.ca", work.say(thread, "Amazon.ca", "agent")); });
+  assert.deepEqual(hisWords(it.core.store, it.object("run", run.id)), ["Find a kettle"]);
+  await it.change({ op: "run.stop", thread });
+  await it.ended(thread);
 });
 
 test("a helper has the store of the request it helps, not one he named before it", async (t) => {

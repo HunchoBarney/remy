@@ -97,8 +97,11 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     if (!own(thread)) throw new CoreError("refused", "That thread isn't part of your work.");
     return thread;
   };
+  const knows = (other?: Run) => !run || !other || !core.work.withheld(run, other);
+  const named = (thread: string) => !run || core.work.named(run, thread);
   /** Whether this agent may read `object`. What waits for him shows everything about it, so it follows its thread. */
   const visible = (kind: CoreKind, object: any): boolean => {
+    if (kind === "request" && object.run && !knows(store.get("run", object.run))) return false;
     if (all) return true;
     if (kind === "issue") return issues || object.id === run?.issue;
     if (kind !== "request") return kind !== "thread" || own(object);
@@ -134,7 +137,11 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
   const brief = (kind: CoreKind, object: any): Record<string, unknown> => {
     const { revision: _, created_at: __, updated_at: ___, body_at: ____, avatar: _____, ...rest } = object;
     if (kind === "request" && isCallQuestion(rest.id)) return { ...rest, questions: undefined, answers: undefined };
-    return kind === "thread" ? { ...rest, workspace: undefined } : kind === "agent" && !all && rest.id !== agent.id ? { ...rest, instructions: undefined } : rest;
+    if (kind === "thread") {
+      const { about } = rest;
+      return { ...rest, workspace: undefined, ...(named(rest.id) ? {} : { title: undefined }), ...(!run || core.work.previewed(run, rest.id) ? {} : { preview: undefined }), ...(about?.kind === "thread" && !named(about.id) ? { about: { ...about, label: undefined } } : {}) };
+    }
+    return kind === "agent" && !all && rest.id !== agent.id ? { ...rest, instructions: undefined } : rest;
   };
   const look = guarded(({ kind, id, text, state, ready, project }) => {
     if (!["thread", "issue", "agent", "project", "runner", "request"].includes(kind)) return "Not done: kind must be thread, issue, agent, project, runner or request.";
@@ -143,9 +150,10 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
       if (!visible(kind, object)) throw new CoreError("refused", `That ${kind} isn't part of your work.`);
       const found: Record<string, unknown> = brief(kind, object);
       if (kind === "thread") {
-        found.runs = store.list("run", { thread: String(id), limit: 5 }).objects.map((run) => brief("run", run));
+        found.runs = store.all("run", { thread: String(id) }).filter(knows).slice(0, 5).map((run) => brief("run", run));
         found.results = store.list("result", { thread: String(id), limit: 10 }).objects.map((result) => brief("result", result));
-        found.log = store.events(String(id), { limit: 60 }).events.flatMap(({ body }) => body.type === "message" ? [`${speaker(body)}: ${body.text.slice(0, 3000)}`] : body.type === "step" && body.state !== "started" ? [`(${body.title}${body.state === "failed" ? ", failed" : ""})`] : []);
+        const { events } = store.events(String(id), { limit: 60 });
+        found.log = (run ? core.work.readable(run, events) : events).flatMap(({ body }) => body.type === "message" ? [`${speaker(body)}: ${body.text.slice(0, 3000)}`] : body.type === "step" && body.state !== "started" ? [`(${body.title}${body.state === "failed" ? ", failed" : ""})`] : []);
       } else if (kind === "issue") {
         Object.assign(found, { body: store.body(String(id)), inside: store.all("issue", { parent: String(id) }).map(({ id, title, state }) => ({ id, title, state })),
           comments: store.events(String(id), { limit: 60 }).events.flatMap(({ body }) => (body.type === "message" ? [`${speaker(body)}: ${body.text}`] : [])) });
@@ -157,7 +165,7 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     const objects: CoreObjects[CoreKind][] = [];
     for (let cursor: string | undefined; ;) {
       const page = store.list(kind as CoreKind, { ...filter, cursor });
-      objects.push(...page.objects.filter((object) => visible(kind, object) && !("deleted" in object)));
+      objects.push(...page.objects.filter((object) => visible(kind, object) && !("deleted" in object) && !(filter.text && kind === "thread" && !named(object.id))));
       cursor = page.cursor;
       if (!cursor || objects.length >= filter.limit) break;
     }
@@ -206,8 +214,8 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
     const runner = args.code === true ? device(args.runner, project).id : BRAIN_RUNNER;
     const made = write((work) => {
       const thread = work.createThread({ title, agent: who.id, project, issue: issue?.id, parent: run?.thread, runner, read_only: readOnly || args.read_only === true || undefined, base: args.base ? String(args.base).slice(0, 200) : undefined });
-      work.say(thread.id, text, "agent", run);
-      return work.startRun(thread.id, { title, text, parent: run?.id, issue: issue?.id, runner });
+      const said = work.say(thread.id, text, "agent", run);
+      return work.startRun(thread.id, { title, text, said, parent: run?.id, issue: issue?.id, runner });
     }).value;
     const now = store.need("run", made.id);
     return `Started "${title}" as thread ${made.thread}${now.state === "queued" && now.reason ? `. ${now.reason}` : "."}`;
@@ -247,9 +255,9 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
           checkLimits();
         }
         write((work) => {
-          work.say(id, said, "agent", run);
-          if (going) work.steer(going, said);
-          else work.startRun(id, { text: said, parent: run?.id });
+          const seq = work.say(id, said, "agent", run);
+          if (going) work.steer(going, said, seq);
+          else work.startRun(id, { text: said, said: seq, parent: run?.id });
         });
         return "Told it.";
       })),

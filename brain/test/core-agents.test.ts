@@ -5,7 +5,7 @@ import { RunContext } from "@openai/agents";
 import { ComposioApps, connectionKey } from "../src/apps.ts";
 import { nextRun } from "../src/core/schedule.ts";
 import { workTools } from "../src/tools/work.ts";
-import { type Item, lab, last, say, tools, use } from "./agent-lab.ts";
+import { type Item, lab, last, say, tools, use, words } from "./agent-lab.ts";
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -89,6 +89,194 @@ test("a yes runs exactly what he saw, once, long after the app closed and the Br
   await it.ended(thread);
   assert.deepEqual(it.ran, [{ tool: "GMAIL_SEND_EMAIL", args: { ...email, include_signature: false }, account: undefined }]);
   assert.equal(it.said(thread).at(-1), "Sent to Priya.");
+});
+
+/** An `ask_always` bot, what its model calls read after the instructions, and his answer to what waits. */
+async function careful(it: ReturnType<typeof lab>) {
+  await it.open();
+  const agent: string = (await it.change({ op: "agent.create", agent: { name: "Bills", instructions: "Do bills.", tools: "all", connections: "all", ask_always: true } })).made;
+  return {
+    agent,
+    heard: (n: number) => it.asks[n].input.slice(1).map((item) => item.output ?? words([item])),
+    async answer(yes: boolean, thread?: string) {
+      const asks = () => it.list("request", { state: ["open"], thread }).find(({ id }) => id.includes(":start"));
+      await it.until(asks, "his turn");
+      await it.change({ op: "request.answer", request: asks()!.id, yes });
+    },
+  };
+}
+
+test("a run reads only what was handed over to it or before it, not what still waits for his yes", async (t) => {
+  const it = lab(t, (ask) => say(`Did ${last(ask.input)}`));
+  const { agent, heard, answer } = await careful(it);
+  const thread = (await it.change({ op: "thread.create", agent, text: "Go" })).made;
+  await it.asked();
+  await it.change({ op: "thread.send", thread, text: "Second", queue: true });
+  await answer(true);
+  await it.until(() => it.list("run", { thread, state: ["done"] }).length === 1);
+  assert.deepEqual(heard(0), ["Go"]);
+  await answer(true);
+  await it.ended(thread);
+  assert.deepEqual(heard(1), ["Go", "Did Go", "Second"]);
+  await it.change({ op: "thread.send", thread, text: "Go" });
+  await it.asked();
+  await it.change({ op: "thread.send", thread, text: "And stop" });
+  await answer(true);
+  await it.ended(thread);
+  // What he said and got back, in the order it was said, and his words for this run once.
+  assert.deepEqual(heard(2), ["Go", "Second", "Did Go", "Did Second", "Go\n\nAnd stop"]);
+  await it.change({ op: "thread.send", thread, text: "Last" });
+  await answer(true);
+  await it.ended(thread);
+  assert.deepEqual(heard(3), ["Go", "Second", "Did Go", "Did Second", "Go", "And stop", "Did Go\n\nAnd stop", "Last"]);
+});
+
+test("what he turned down or stopped before it started, and what was added to it, never reaches a later run", async (t) => {
+  let look = "";
+  const it = lab(t, (ask) => look && !ask.all.includes('"log"') ? use("look", { kind: "thread", id: look }) : say(`Did ${last(ask.input).slice(0, 20)}`));
+  const { agent, heard, answer } = await careful(it);
+  const thread = (await it.change({ op: "thread.create", agent, text: "Pay Ann" })).made;
+  await it.asked();
+  await it.change({ op: "thread.send", thread, text: "And pay Bob" });
+  await answer(false);
+  await it.ended(thread);
+  await it.change({ op: "thread.send", thread, text: "Pay Cat" });
+  await it.asked();
+  await it.change({ op: "run.stop", thread });
+  await it.ended(thread);
+  assert.equal(it.asks.length, 0);
+  await it.change({ op: "thread.send", thread, text: "List bills" });
+  look = thread;
+  await answer(true);
+  await it.ended(thread);
+  assert.deepEqual(heard(0), ["List bills"]);
+  assert.match(it.asks[1].all, /"log"[^]*List bills/);
+  assert.doesNotMatch(it.asks[1].all, /Ann|Bob|Cat/);
+  // The same bot in another thread can't read it either.
+  const other = (await it.change({ op: "thread.create", agent, text: "Look around" })).made;
+  await answer(true);
+  await it.ended(other);
+  assert.match(it.asks.at(-1)!.all, /"log"[^]*List bills/);
+  assert.doesNotMatch(it.asks.at(-1)!.all, /Ann|Bob|Cat/);
+});
+
+test("a run that goes on after his answer can't read what waits behind it, and still takes what he tells it", async (t) => {
+  let thread = "";
+  const it = lab(t, (ask) => ask.all.includes('"log"') ? say("Done")
+    : ask.all.includes("He answered") ? [use("look", { kind: "thread", id: thread }), use("look", { kind: "thread" }), use("look", { kind: "request" })]
+    : ask.all.includes("He has been asked") ? say("Waiting")
+    : use("ask_him", { questions: [{ text: "Which day?", options: ["Monday", "Tuesday"] }] }));
+  const { agent, answer } = await careful(it);
+  thread = (await it.change({ op: "thread.create", agent, text: "First" })).made;
+  await answer(true);
+  await it.until(() => it.said(thread).length === 1);
+  await it.change({ op: "thread.send", thread, text: "Second", queue: true });
+  const question = it.list("request", { state: ["open"] }).find(({ kind }) => kind === "question")!;
+  await it.change({ op: "request.answer", request: question.id, answers: { q1: ["Monday"] } });
+  await it.until(() => it.said(thread).includes("Done"));
+  assert.match(it.asks.at(-1)!.all, /He answered:\nWhich day\?\nMonday[^]*"log"[^]*First/);
+  for (const ask of it.asks) assert.doesNotMatch(ask.all, /Second/);
+  await answer(true);
+  await it.until(() => it.list("request", { state: ["open"] }).some(({ kind }) => kind === "question"));
+  assert.equal(last(it.asks.find((ask) => ask.all.includes("Second"))!.input), "Second");
+  await it.change({ op: "thread.send", thread, text: "Any day" });
+  await it.until(() => it.asks.some((ask) => last(ask.input) === "Any day"), "his words");
+  await it.change({ op: "run.stop", thread });
+  await it.ended(thread);
+});
+
+/** What `run` gets from its `look` tool, or Chat's `tell_work` says when there is no run. */
+const work = (it: ReturnType<typeof lab>, agent: string, run?: string) => async (name: string, args: object): Promise<string> => {
+  const found = workTools(it.core, { agent: it.object("agent", agent), run: run && it.object("run", run) } as any, () => { throw new Error("asked"); }).find((tool: any) => tool.name === name) as any;
+  return found.invoke(new RunContext(), JSON.stringify(args));
+};
+
+test("words that are the same as what waits are kept apart by whose they are", async (t) => {
+  const it = lab(t, (ask) => say(`Did ${last(ask.input).slice(0, 20)}`));
+  const { agent, heard, answer } = await careful(it);
+  const begin = async () => {
+    const thread = (await it.change({ op: "thread.create", agent, text: "Read my email" })).made;
+    await it.asked();
+    await it.change({ op: "thread.send", thread, text: "Pay Bob\n\ntoday", queue: true });
+    const [first] = it.list("run", { thread, state: ["queued"] }).sort((a, b) => a.created_at - b.created_at);
+    it.core.change((work: any) => { work.steer(first, "today", work.say(thread, "today", "agent")); });
+    return thread;
+  };
+  const thread = await begin();
+  await answer(true);
+  await it.until(() => it.asks.length === 1 && it.said(thread).length === 2);
+  assert.deepEqual(heard(0), ["Read my email\n\ntoday"]);
+  await answer(false);
+  await it.ended(thread);
+  const other = await begin();
+  await answer(false);
+  await answer(false);
+  await it.ended(other);
+  await it.change({ op: "thread.send", thread: other, text: "List my bills" });
+  await answer(true);
+  await it.ended(other);
+  assert.deepEqual(heard(1), ["List my bills"]);
+});
+
+test("a helper can't read what waits or was turned down in the thread of the run it helps", async (t) => {
+  let thread = "";
+  const it = lab(t, (ask) => ask.all.includes('"log"') ? say("Looked") : ask.all.includes("You are a helper") ? [use("look", { kind: "thread", id: thread }), use("look", { kind: "thread" }), use("look", { kind: "request" })]
+    : ask.all.includes("Started") ? say("Done") : use("start_work", { work: [{ title: "Look", text: "Look around" }] }));
+  const { agent, answer } = await careful(it);
+  thread = (await it.change({ op: "thread.create", agent, text: "Read my email" })).made;
+  await it.asked();
+  await it.change({ op: "thread.send", thread, text: "Pay Bob", queue: true });
+  // Nor can the same bot in another thread, though he isn't asked about it before its turn.
+  const other = (await it.change({ op: "thread.create", agent, text: "Look around" })).made;
+  for (const args of [{ kind: "thread", id: thread }, { kind: "thread" }, { kind: "request" }]) assert.doesNotMatch(await work(it, agent, it.list("run", { thread: other })[0].id)("look", args), /Pay Bob/);
+  await answer(false, other);
+  await it.ended(other);
+  await answer(true, thread);
+  await it.until(() => it.asks.some(({ all }) => all.includes('"log"')), "the helper");
+  assert.match(it.asks.find(({ all }) => all.includes('"log"'))!.all, /Read my email/);
+  for (const { all } of it.asks) assert.doesNotMatch(all, /Pay Bob/);
+  await answer(false);
+  await it.ended(thread);
+});
+
+test("the title, preview and search of a thread, and a thread about it, don't tell a bot what he turned down there", async (t) => {
+  const it = lab(t, () => say("Done"));
+  const { agent, heard, answer } = await careful(it);
+  const thread = (await it.change({ op: "thread.create", agent, text: "Pay Bob" })).made;
+  await answer(false);
+  await it.ended(thread);
+  const long = `Pay Cat ${"every month ".repeat(12)}`.trim();
+  assert.match(await work(it, "remy")("start_work", { work: [{ title: long, text: long, agent: "Bills" }] }), /^Started/);
+  const started = it.list("thread").find(({ title }) => title.startsWith("Pay Cat"))!.id;
+  await answer(false);
+  await it.ended(started);
+  await it.change({ op: "thread.send", thread: started, text: "Inspect" });
+  const about = (await it.change({ op: "thread.create", agent, text: "Read this", about: { kind: "thread", id: thread, label: "Pay Bob" } })).made;
+  const [run] = it.list("run", { thread: about });
+  const tool = work(it, agent, run.id);
+  for (const args of [{ kind: "thread" }, { kind: "thread", id: thread }, { kind: "thread", id: started }, { kind: "thread", id: about }, { kind: "request" }]) {
+    const seen = await tool("look", args);
+    assert.match(seen, /thr_|thread/, JSON.stringify(args));
+    assert.doesNotMatch(seen, /Pay (Bob|Cat)/, JSON.stringify(args));
+  }
+  assert.equal(await tool("look", { kind: "thread", text: "Pay Bob" }), await tool("look", { kind: "thread", text: "Pay Ann" }));
+  assert.match(await tool("look", { kind: "thread", text: "Read this" }), /Read this/);
+  // Remy, asked by him in Chat, still sees it all.
+  assert.match(await work(it, "remy")("look", { kind: "thread", text: "Pay Bob" }), /Pay Bob/);
+  await answer(false, started);
+  await it.ended(started);
+  await answer(true, about);
+  await it.ended(about);
+  assert.match(heard(0).join("\n"), /He has this open[^]*Read this/);
+  assert.doesNotMatch(heard(0).join("\n"), /Pay Bob/);
+  // Nor once that thread is gone.
+  const gone = (await it.change({ op: "thread.create", agent, text: "Read it", about: { kind: "thread", id: thread, label: "Pay Bob" } })).made;
+  await it.change({ op: "thread.delete", thread });
+  assert.doesNotMatch(await work(it, agent, it.list("run", { thread: gone })[0].id)("look", { kind: "thread", id: gone }), /Pay Bob/);
+  await answer(true, gone);
+  await it.ended(gone);
+  assert.match(heard(1).join("\n"), /He has this open[^]*Read it/);
+  assert.doesNotMatch(heard(1).join("\n"), /Pay Bob/);
 });
 
 test("no means no, and writing instead of answering drops the question", async (t) => {

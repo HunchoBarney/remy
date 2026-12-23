@@ -215,9 +215,9 @@ function act(work: Work, { text, shows }: Asked, { thread, about, there, open: s
   const old = open.map((request) => request.id);
   if (!here) work.createThread({ id: thread, text, ...(about ? { about } : {}) });
   const taker = work.taker(thread);
-  work.say(thread, text, "me", taker);
-  const command = taker && work.steer(taker, taker.runner === BRAIN_RUNNER ? text : ALOUD + text);
-  return { thread, run: (taker ?? work.startRun(thread, { text })).id, ...(command ? { command } : {}), from, old };
+  const said = work.say(thread, text, "me", taker);
+  const command = taker && work.steer(taker, taker.runner === BRAIN_RUNNER ? text : ALOUD + text, said);
+  return { thread, run: (taker ?? work.startRun(thread, { text, said })).id, ...(command ? { command } : {}), from, old };
 }
 
 /** What came of it, once there is something to tell him: a new request, an end, or an agent that said something and now waits for its helpers. */

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { RunContext } from "@openai/agents";
 import type { CoreCommand, CoreKind, CoreObjects, CoreOutbound, RunnerOutbound, RunnerReport } from "../src/core-contract.ts";
 import type { Body } from "../src/core/agents.ts";
 import { Core } from "../src/core/core.ts";
 import type { Sql } from "../src/memory.ts";
+import { workTools } from "../src/tools/work.ts";
 import { RunnerStandIn } from "./runner-standin.ts";
 
 const MAC = "dev_mac";
@@ -1020,7 +1022,7 @@ test("a yes to each run doesn't cover what he added while his bot didn't ask", (
   it.change({ op: "agent.run", agent: it.bot });
   it.change({ op: "request.answer", request: it.open()[0].id, yes: true });
   it.update({ ask_always: null });
-  it.core.change((work) => work.steer(it.only(), "And the attic."));
+  it.core.change((work) => work.steer(it.only(), "And the attic.", work.say(it.only().thread, "And the attic.", "me", it.only())));
   it.update({ ask_always: true });
   it.back();
   assert.deepEqual([it.mac.started.length, it.open().length], [0, 1]);
@@ -1081,6 +1083,155 @@ test("a run that is queued again keeps its place, and Stop on the first one stop
   stopped.it.update({ paused: null });
   stopped.it.run();
   assert.deepEqual(stopped.it.mac.started.map(({ text }) => text), ["Second"]);
+});
+
+function upgradeHistory(it: Pair, thread: string) {
+  const { sql } = it.core.store;
+  const before = it.core.store.events(thread, { limit: 200 });
+  for (const column of ["taker", "command"]) sql.exec(`ALTER TABLE core_events DROP COLUMN ${column}`);
+  sql.exec("UPDATE core_meta SET value = value - 1 WHERE key = 'schema'");
+  it.restart();
+  assert.deepEqual(it.core.store.events(thread, { limit: 200 }), before);
+}
+
+function nextHistory(it: Pair, thread: string) {
+  it.change({ op: "thread.send", thread, text: "List bills" });
+  const { store, work } = it.core;
+  return work.readable(work.activeRuns(thread)[0], store.events(thread, { limit: 200 }).events)
+    .flatMap(({ body }) => body.type === "message" ? [body.text] : []);
+}
+
+test("upgrading keeps tell_work out of bot history when he turned down the work it added to", async () => {
+  const it = botPair({ ask_always: true });
+  const thread = it.change({ op: "thread.create", agent: it.bot, text: "Pay Ann" }).made!;
+  const tell = workTools(it.core, { agent: it.object("agent", "remy") }, () => { throw new Error("asked"); }).find((tool: any) => tool.name === "tell_work") as any;
+  assert.equal(await tell.invoke(new RunContext(), JSON.stringify({ thread, text: "And Bob" })), "Told it.");
+  it.yes(it.open()[0].id, false);
+  upgradeHistory(it, thread);
+  assert.deepEqual(nextHistory(it, thread), ["List bills"]);
+});
+
+for (const pending of [false, true]) test(`upgrading ${pending ? "before" : "after"} the Mac finishes keeps what he declined on the owed run out of history`, () => {
+  const it = botPair({ ask_always: true });
+  const thread = it.change({ op: "thread.create", agent: it.bot, text: "Read mail" }).made!;
+  it.yes(it.open()[0].id);
+  const run = it.only().id;
+  it.change({ op: "thread.send", thread, text: "Read the attachment" });
+  it.run();
+  it.change({ op: "thread.send", thread, text: "Pay Ann" });
+  if (pending) upgradeHistory(it, thread);
+  it.mac.report(run, { type: "state", state: "done" });
+  it.run();
+  assert.equal(it.core.store.body(it.core.work.activeRuns(thread)[0].id), "Pay Ann");
+  it.yes(it.open()[0].id, false);
+  if (!pending) upgradeHistory(it, thread);
+  assert.deepEqual(nextHistory(it, thread), ["Read mail", "Read the attachment", "List bills"]);
+});
+
+test("upgrading keeps the words of an approved replacement after a lost start", () => {
+  const it = botPair({ ask_always: true });
+  const thread = it.change({ op: "thread.create", agent: it.bot, text: "Read mail" }).made!;
+  it.change({ op: "request.answer", request: it.open()[0].id, yes: true });
+  it.change({ op: "thread.send", thread, text: "And the attachment" });
+  it.drop();
+  it.update({ instructions: "Read carefully." });
+  it.back();
+  it.yes(it.open()[0].id);
+  const run = it.only();
+  assert.equal(run.state, "running");
+  it.mac.report(run.id, { type: "state", state: "done" });
+  it.run();
+  upgradeHistory(it, thread);
+  assert.deepEqual(nextHistory(it, thread), ["Read mail", "And the attachment", "List bills"]);
+});
+
+test("when old Mac deliveries are indistinguishable, only bot input omits both copies", () => {
+  const it = botPair({ ask_always: true });
+  const thread = it.change({ op: "thread.create", agent: it.bot, text: "Read mail" }).made!;
+  it.yes(it.open()[0].id);
+  const run = it.only().id;
+  it.change({ op: "thread.send", thread, text: "And the attachment" });
+  it.mac.report(run, { type: "message", text: "Read it." });
+  it.run();
+  it.change({ op: "thread.send", thread, text: "And the attachment" });
+  upgradeHistory(it, thread);
+  it.mac.report(run, { type: "state", state: "done" });
+  it.run();
+  it.yes(it.open()[0].id, false);
+  assert.deepEqual(nextHistory(it, thread), ["Read mail", "Read it.", "List bills"]);
+  assert.equal(it.log(thread).filter((body) => body.type === "message" && body.text === "And the attachment").length, 2);
+});
+
+test("what he turned down after it was queued again isn't in what a later run reads, whether or not he had said yes to it, also with what he added", async () => {
+  for (const late of [true, false]) {
+    const it = botPair({ ask_always: true });
+    const thread = it.change({ op: "thread.create", agent: it.bot, text: "Pay Ann" }).made!;
+    if (late) it.drop();
+    it.change({ op: "request.answer", request: it.open()[0].id, yes: true });
+    it.change({ op: "thread.send", thread, text: "And Bob" });
+    if (!late) it.drop();
+    it.update({ instructions: "Pay." });
+    it.back();
+    const [again] = it.core.work.activeRuns(thread);
+    it.core.change((work) => { work.steer(again, "[Said aloud.]\nAnd Cat", work.say(thread, "And Cat", "me", again)); });
+    it.run();
+    assert.match(it.core.store.body(again.id), /Pay Ann[^]*And Bob[^]*And Cat/);
+    const read = async (yes: boolean, text: string) => {
+      it.change({ op: "thread.send", thread, text });
+      const run = it.runs(thread).find(({ state }) => state === "queued")!;
+      const { work, store } = it.core;
+      const words = work.readable(run, store.events(thread, { limit: 200 }).events).flatMap(({ body }) => (body.type === "message" ? [body.text] : []));
+      const look = workTools(it.core, { agent: store.need("agent", it.bot), run }, () => { throw new Error("asked"); }).find((tool: any) => tool.name === "look") as any;
+      const seen: string[] = [];
+      for (const args of [{ kind: "thread", id: thread }, { kind: "thread" }, { kind: "request" }]) seen.push(await look.invoke(new RunContext(), JSON.stringify(args)));
+      it.yes(it.open()[0].id, yes);
+      return { words, seen: seen.join("\n") };
+    };
+    it.yes(it.open()[0].id, false);
+    assert.equal(it.mac.started.length, 0);
+    assert.deepEqual((await read(false, "Pay Ann")).words, ["Pay Ann"]);
+    const { words, seen } = await read(true, "List bills");
+    assert.deepEqual(words, ["List bills"]);
+    assert.match(seen, /List bills/);
+    assert.doesNotMatch(seen, /Ann|Bob|Cat/);
+  }
+});
+
+test("what waited for his yes when its Mac was removed isn't in what a later run reads, and work that needed none is", () => {
+  for (const [set, read] of [[{ ask_always: true }, ["List bills"]], [{}, ["Pay Bob", "And Cat", "List bills"]]] as const) for (const behind of [true, false]) {
+    const it = botPair(set);
+    it.drop();
+    const thread = it.change({ op: "thread.create", agent: it.bot, text: behind ? "Read my email" : "Pay Bob" }).made!;
+    if (behind) it.change({ op: "thread.send", thread, text: "Pay Bob", queue: true });
+    const waits = it.runs(thread).find(({ id }) => it.core.store.body(id) === "Pay Bob")!;
+    it.core.change((work) => work.steer(waits, "And Cat", work.say(thread, "And Cat", "me", waits)));
+    it.core.runners.removed(MAC);
+    assert.equal(it.object("run", waits.id).state, "failed");
+    it.change({ op: "thread.update", thread, set: { runner: "brain" } } as CoreCommand);
+    it.change({ op: "thread.send", thread, text: "List bills" });
+    const { store, work } = it.core;
+    const words = work.readable(work.activeRuns(thread)[0], store.events(thread, { limit: 200 }).events).flatMap(({ body }) => (body.type === "message" ? [body.text] : []));
+    assert.deepEqual(words.filter((text) => text !== "Read my email"), read);
+    if (set.ask_always) assert.deepEqual(words, read);
+  }
+});
+
+test("a bot at work can't read what waits its turn in another of its threads, though it needs no yes, until that starts", async () => {
+  const it = botPair();
+  const here = it.change({ op: "thread.create", agent: it.bot, text: "Look around" }).made!;
+  const there = it.change({ op: "thread.create", agent: it.bot, text: "Read my email" }).made!;
+  it.change({ op: "thread.send", thread: there, text: "Pay Bob", queue: true });
+  const { store, work } = it.core;
+  const seen = async () => {
+    const look = workTools(it.core, { agent: store.need("agent", it.bot), run: it.runs(here)[0] }, () => { throw new Error("asked"); }).find((tool: any) => tool.name === "look") as any;
+    return (await Promise.all([{ kind: "thread", id: there }, { kind: "thread" }].map((args) => look.invoke(new RunContext(), JSON.stringify(args))))).join("\n");
+  };
+  assert.match(await seen(), /He: Read my email/);
+  assert.doesNotMatch(await seen(), /Pay Bob/);
+  const next = it.runs(there).find(({ id }) => store.body(id) === "Pay Bob")!;
+  it.core.change(() => { store.set("run", store.need("run", next.id), { sent: true, started_at: 1 }); });
+  assert.equal(work.withheld(it.runs(here)[0], store.need("run", next.id)), false);
+  assert.match(await seen(), /He: Pay Bob/);
 });
 
 test("a helper takes the yes that the run it helps was given again", () => {
