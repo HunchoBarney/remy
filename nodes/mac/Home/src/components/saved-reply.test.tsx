@@ -1,0 +1,139 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import { MotionConfig } from "motion/react"
+import { afterEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import type { FeedItem, Inbound, Outbound } from "@/bridge/types"
+import { openDetail } from "@/lib/detail"
+import { MAIL_EVENT } from "@/lib/mail"
+import { RemyProvider } from "@/state"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { DetailHost } from "./details"
+import { Drafts } from "./drafts"
+import { NeedsYou } from "./needs-you"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
+vi.mock("@number-flow/react", () => ({ default: ({ value }: { value: number }) => <span>{value}</span> }))
+
+const remys: FeedItem = { id: "gmail:a", connection_key: "work", app: "gmail", kind: "reply", from: { name: "Dana Wu", handle: "dana@acme.test" }, title: "Contract", at: Date.now(), reply_expected: true, draft: "Both changes are fine" }
+const his = (version: number, draft?: string): FeedItem => ({ ...remys, draft, saved_reply: { version, thread: "t1" } })
+
+let clean = () => {}
+afterEach(() => { act(() => openDetail(null)); clean(); localStorage.clear() })
+
+function mount(item: FeedItem, at: "card" | "opened" | "drafts") {
+  const sent: Outbound[] = []
+  let receive!: (message: Inbound) => void
+  const client = new RemyClient({ send: (message) => sent.push(message), subscribe: (listener) => { receive = listener; return () => {} } })
+  client.start()
+  const push = (message: Inbound) => act(() => receive(message))
+  push({ type: "connection", state: "online" })
+  push({ type: "features", types: ["mail.v1"] })
+  push({ type: "apps", id: sent.filter((m) => m.type === "apps.list").at(-1)!.id, apps: [{ slug: "gmail", name: "Gmail", status: "connected" }] })
+  const show = (next: FeedItem) => push({ type: "feed", items: [next] })
+  show(item)
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  const Page = () => at === "card" ? <NeedsYou cards onSeeAll={() => {}} /> : at === "opened" ? <DetailHost container={document.body} go={() => {}} /> : <Drafts items={client.state.feed} onClose={() => {}} />
+  const draw = () => act(() => root.render(<MotionConfig reducedMotion="always"><RemyProvider client={client}><TooltipProvider><Page /></TooltipProvider></RemyProvider></MotionConfig>))
+  clean = () => { act(() => root.unmount()); el.remove(); client.dispose() }
+  draw()
+  if (at === "opened") act(() => openDetail({ kind: "feed", id: item.id }))
+  const button = (name: RegExp) => [...document.body.querySelectorAll("button")].find((one) => name.test(one.textContent ?? ""))
+  return {
+    client, sent, push, button,
+    show: (next: FeedItem) => { show(next); draw() },
+    press: (name: RegExp) => act(() => button(name)!.click()),
+    box: () => document.body.querySelector("textarea")?.value,
+    says: () => document.body.textContent,
+    replies: () => sent.flatMap((m) => m.type === "feed.send" ? m.replies : []),
+  }
+}
+
+it.each(["card", "opened", "drafts"] as const)("offers and sends what he saved in Mail in place of Remy's words (%s)", (at) => {
+  const { show, press, says, box, replies } = mount(remys, at)
+  show(his(5, "Please hold off"))
+  if (at === "card") {
+    expect(says()).toContain("Please hold off")
+    expect(says()).not.toContain("Both changes are fine")
+  } else expect(box()).toBe("Please hold off")
+  press(/^Send/)
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off", saved: 5 }])
+})
+
+it.each(["card", "opened", "drafts"] as const)("won't send what he began here once he has saved another in Mail (%s)", (at) => {
+  const { client, show, button, press, replies, box } = mount(remys, at)
+  act(() => client.setReplyDraft("gmail:a", "Fine, go ahead"))
+  show(his(5, "Please hold off"))
+  if (at === "card") {
+    expect(button(/^Send/)).toBeUndefined()
+    expect(button(/^Review$/)).toBeDefined()
+    return
+  }
+  expect(button(/^Send/)!.disabled).toBe(true)
+  press(/^Use Mail’s$/)
+  expect(box()).toBe("Please hold off")
+  press(/^Send/)
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off", saved: 5 }])
+})
+
+it("says so when he changed his reply from Mail here", () => {
+  const { client, press, replies } = mount(his(5, "Please hold off"), "opened")
+  act(() => client.setReplyDraft("gmail:a", "Please hold off, Dana"))
+  press(/^Send$/)
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off, Dana", saved: 5, edited: true }])
+})
+
+it("never takes the words of one read of an email with the version of another", () => {
+  const { client, sent, show, push, press, replies, box } = mount(remys, "opened")
+  act(() => { client.loadFeedDetail("gmail:a") })
+  const { id } = sent.filter((m) => m.type === "feed.detail").at(-1)!
+  show(his(5, "Please hold off"))
+  push({ type: "feed.detail", id: id!, item: { ...remys, thread: [] } })
+  expect(client.state.feed[0].saved_reply).toBeUndefined()
+  expect(box()).toBe("Both changes are fine")
+  press(/^Send$/)
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Both changes are fine" }])
+})
+
+it("sends the one he keeps, and asks again if he saves yet another", () => {
+  const { client, show, button, press, replies, box } = mount(his(5, "Please hold off"), "opened")
+  act(() => client.setReplyDraft("gmail:a", "Please hold off, Dana"))
+  expect(button(/^Send$/)!.disabled).toBe(false)
+  show(his(6, "No"))
+  press(/^Keep this one$/)
+  expect(box()).toBe("Please hold off, Dana")
+  show(his(7, "Not yet"))
+  expect(button(/^Send$/)!.disabled).toBe(true)
+  press(/^Keep this one$/)
+  press(/^Send$/)
+  expect(replies()).toEqual([{ item: "gmail:a", text: "Please hold off, Dana", over: 7 }])
+})
+
+it("points to a reply only Mail can show, and never asks Remy for another", () => {
+  const { sent, show, press, says, box } = mount(his(5), "opened")
+  show(his(5))
+  expect(box()).toBe("")
+  expect(says()).toContain("Your unsent reply is in Mail")
+  const opened = vi.fn()
+  window.addEventListener(MAIL_EVENT, opened)
+  press(/^Open in Mail$/)
+  window.removeEventListener(MAIL_EVENT, opened)
+  expect(opened.mock.calls[0][0].detail).toEqual({ kind: "open", account: "work", thread: "t1" })
+  clean()
+  const card = mount(his(5), "card")
+  expect(card.says()).toContain("Your unsent reply is in Mail")
+  expect([...sent, ...card.sent].filter((m) => m.type === "feed.draft")).toEqual([])
+})
+
+it("shows his newer reply after the brain turns one down, with nothing sent", async () => {
+  const { client, sent, push, press, box, says } = mount(his(5, "Please hold off"), "opened")
+  press(/^Send$/)
+  push({ type: "feed", id: sent.at(-1)!.id, items: [his(6, "No")], sent: [], failed: [{ item: "gmail:a", error: "Your reply changed in Mail. Check it, then send." }] })
+  await act(async () => {})
+  expect(box()).toBe("No")
+  expect(says()).toContain("Your reply changed in Mail")
+  expect(client.state.feed).toHaveLength(1)
+})

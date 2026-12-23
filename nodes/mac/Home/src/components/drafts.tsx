@@ -5,22 +5,25 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import type { FeedItem } from "@/bridge/types"
+import { replyOf } from "@/lib/reply"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { InlineError } from "./inline-error"
+import { SavedReply } from "./saved-reply"
 
 /** Every drafted reply in one place, to change, leave out, or send together. */
 export function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => void }) {
   const client = useClient()
-  const { errors, writing, replyEdits } = useRemyState()
+  const state = useRemyState()
+  const { errors, writing, replyEdits } = state
   const [skip, setSkip] = useState<Record<string, boolean>>({})
   const drafting = writing["bulk-draft"]
   const sending = writing["bulk-send"]
   const chosen = items.filter((i) => !skip[i.id] && !i.maybe_sent)
-  const draftText = (i: FeedItem) => replyEdits[i.id] ?? i.draft ?? ""
-  const ready = chosen.every((i) => draftText(i).trim())
+  const reply = (i: FeedItem) => replyOf(i, state)
+  const ready = chosen.every((i) => reply(i).text.trim() && !reply(i).behind)
   const send = async () => {
-    const result = await client.sendReplies(chosen.map((i) => ({ item: i.id, text: draftText(i).trim() })), "bulk-send")
+    const result = await client.sendReplies(chosen.map((i) => ({ item: i.id, text: reply(i).text.trim(), ...reply(i).base })), "bulk-send")
     if (result && chosen.every((i) => result.sent?.includes(i.id))) onClose()
   }
   return (
@@ -38,7 +41,8 @@ export function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => v
                 <span className="min-w-0 flex-1 truncate"><span className="font-medium">{i.from?.name ?? i.app}</span> <span className="text-muted-foreground">· {i.title}</span></span>
                 <label className="flex shrink-0 items-center gap-1.5 text-muted-foreground"><Switch size="sm" disabled={sending || mayHaveSent} checked={!skip[i.id] && !mayHaveSent} onCheckedChange={(on) => setSkip({ ...skip, [i.id]: !on })} aria-label={`Send the reply to ${i.from?.name ?? i.app}`} /> Send</label>
               </div>
-              {drafting && replyEdits[i.id] === undefined && !i.draft ? <Skeleton className="mt-2 h-16 rounded-md" /> : <Textarea value={draftText(i)} disabled={skip[i.id] || sending || mayHaveSent} onChange={(e) => client.setReplyDraft(i.id, e.target.value)} className="mt-2 min-h-16 text-[13px]" aria-label={`Reply to ${i.from?.name ?? i.app}`} placeholder="Write a reply" />}
+              {drafting && replyEdits[i.id] === undefined && !i.draft && !i.saved_reply ? <Skeleton className="mt-2 h-16 rounded-md" /> : <Textarea value={reply(i).text} disabled={skip[i.id] || sending || mayHaveSent} onChange={(e) => client.setReplyDraft(i.id, e.target.value)} className="mt-2 min-h-16 text-[13px]" aria-label={`Reply to ${i.from?.name ?? i.app}`} placeholder="Write a reply" />}
+              {!mayHaveSent && !skip[i.id] && <SavedReply item={i} disabled={sending} onLeave={onClose} />}
               {mayHaveSent && <p className="mt-2 text-small text-muted-foreground">Check the app before sending again.</p>}
             </li>
             )

@@ -403,3 +403,29 @@ test("a draft goes with the files it already has in Gmail and his latest words, 
   assert.equal((await rest())[0].state, "sent");
   for (const wrong of [{ draft: undefined }, { files: [{ key: "k", name: "a", mime: "a/b", size: 1 }] }, { forward: "a1" }]) assert.equal((await send({ key: "compose-3", draft: "r-2", draft_files: true, ...wrong })).type, "error");
 });
+
+test("what Home sent is remembered through Undo, and while another mailbox is removed", async (t) => {
+  const mail: MailCompose = { key: "late", account: home, thread: "b", draft: "d", to: ["dana@acme.example"], subject: "Re: Contract", text: "Yes" };
+  const late = () => {
+    let clock = 10_000_000, sends = 0;
+    const box = new MailOutbox(memorySql(), { deliver: async () => { sends++; return "b"; }, sent: async () => ({ thread: "b" }), unclear: () => false, gone: async () => {}, reason: () => "", changed: () => {}, wake: () => {} }, () => clock);
+    t.after(() => { for (const timer of (box as any).timers.values()) clearTimeout(timer); });
+    return { box, pass: (ms: number) => { clock += ms; }, sends: () => sends };
+  };
+  const held = late();
+  held.box.sendingFromHome(home, "b", "dana@acme.example", "Yes", "d")(false);
+  held.pass(599_000);
+  held.box.hold(mail, 30_000);
+  held.pass(30_000 + LATE_MS);
+  held.box.next();
+  await held.box.run();
+  assert.deepEqual([held.sends(), held.box.items()[0].state], [0, "sent"]);
+
+  const removed = late();
+  const refused = removed.box.sendingFromHome(work, "a", "lee@acme.example", "No");
+  removed.box.drop(work);
+  removed.box.sendingFromHome(home, "b", "dana@acme.example", "Yes", "d")(false);
+  refused(true);
+  await removed.box.sendNow(mail);
+  assert.deepEqual([removed.sends(), removed.box.items()[0].state], [0, "sent"]);
+});

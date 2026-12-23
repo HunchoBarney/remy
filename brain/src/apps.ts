@@ -326,7 +326,7 @@ export function unknownOutcome(error: unknown): boolean {
   return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || error instanceof TypeError || error instanceof UnconfirmedWrite);
 }
 
-class UnconfirmedWrite extends Error {
+export class UnconfirmedWrite extends Error {
   override name = "UnconfirmedWrite";
   constructor() { super("The app didn't say whether it went through. Check before trying again."); }
 }

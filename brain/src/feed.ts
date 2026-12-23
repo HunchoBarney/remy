@@ -10,6 +10,7 @@ import { gist, recentItem, scannedTriage } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 import { MailFactsStore, WholeMail } from "./mail-facts.ts";
 import { sentProof } from "./mail-read.ts";
+import { SavedReplies, type SavedReply } from "./saved-replies.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
 
@@ -58,6 +59,8 @@ export interface FeedItem {
   why?: string;
   /** Remy's suggested reply, once the window asked for one with feed.draft. */
   draft?: string;
+  /** He has begun a reply himself, in Mail or in Gmail: `draft` is then his own words, or nothing when only Mail can show them. A Send names the `version` he saw. */
+  saved_reply?: { version: number; thread: string };
   reply_expected?: boolean | null;
   /** A send to it timed out and Remy couldn't yet tell whether it posted; a Send checks the thread first. */
   maybe_sent?: boolean;
@@ -133,6 +136,8 @@ const mailScanKey = (key: string) => `gmail:home-scan:v1:${key}`;
 export const googleEventId = (scope: string, event: string, calendar?: string) =>
   scope + (calendar === undefined ? "p:" : `c:${encodeURIComponent(calendar)}:`) + event;
 
+/** The mailbox's hash in a Gmail item's id. */
+const mailboxOf = (item: { id: string }) => /^gmail:([0-9a-f]{64}):/.exec(item.id)?.[1];
 const legacyGmailId = (id: string) => {
   const old = id.replace(/^gmail:[0-9a-f]{64}:/, "gmail:");
   return old === id ? undefined : old;
@@ -464,7 +469,7 @@ export const SOURCES: Record<string, {
   /** Whether `text` is already in the item's thread as the person's own message since `since`: its proof, or undefined; throws when it can't tell. */
   sent?(run: Execute, item: Kept, text: string, since: number): Promise<Proof | undefined>;
   /** The item's conversation, the files in it and earlier threads with the same person, for feed.detail. */
-  detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail>;
+  detail?(run: Execute, item: Kept, cache: (key: string, find: () => Promise<string>) => Promise<string>): Promise<Detail & { /** What his unsent drafts in the conversation say. */ drafts?: string[] }>;
 }> = {
   outlook: {
     kinds: ["reply", "waiting"],
@@ -525,7 +530,8 @@ export const SOURCES: Record<string, {
       ]);
       if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
       const url = item.gmailMulti ? undefined : `https://mail.google.com/mail/u/0/#all/${threadId}`;
-      const messages = list(data.messages).sort((a, b) => time(a.messageTimestamp, 0) - time(b.messageTimestamp, 0)).slice(-THREAD_MAX);
+      const [drafts, written] = [true, false].map((draft) => list(data.messages).filter((message) => labelled(message, "DRAFT") === draft));
+      const messages = written.sort((a, b) => time(a.messageTimestamp, 0) - time(b.messageTimestamp, 0)).slice(-THREAD_MAX);
       const earlier = new Map<string, Related>();
       for (const message of list(past?.messages)) {
         const thread = String(message.threadId ?? "");
@@ -545,6 +551,7 @@ export const SOURCES: Record<string, {
           ...(Number(file.size) > 0 ? { size: Number(file.size) } : {}), url,
         }))).slice(0, FILES_MAX),
         history: [...earlier.values()],
+        drafts: drafts.map((message) => String(message.messageText ?? message.preview?.body ?? "")),
       };
     },
   },
@@ -692,11 +699,16 @@ export class Feed {
     sql.exec("CREATE TABLE IF NOT EXISTS feed_drafts (item TEXT PRIMARY KEY, at INTEGER NOT NULL, draft TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS feed_unsure (item TEXT PRIMARY KEY, at INTEGER NOT NULL, text TEXT NOT NULL)");
     this.promises = new Promises(sql, now);
+    // Conversations read before saved replies were known list his drafts as sent.
+    if (!sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'feed_saved'").toArray().length) sql.exec("DELETE FROM feed_cache WHERE key LIKE 'gmail:%:detail:%'");
+    this.saved = new SavedReplies(sql, now);
     this.facts = new MailFactsStore(sql, this.whole, now);
   }
 
   /** His promises, found in what he sent (src/promises.ts). */
   private readonly promises: Promises;
+  /** The replies he has begun himself. */
+  readonly saved: SavedReplies;
   readonly whole = new WholeMail();
   /** What the emails read whole say, past Gmail's preview. */
   private readonly facts: MailFactsStore;
@@ -755,6 +767,7 @@ export class Feed {
     this.sql.exec("DELETE FROM feed_cache WHERE key = ? OR substr(key, 1, ?) = ?", cache, prefix.length, prefix);
     if (app === "gmail") this.sql.exec("DELETE FROM feed_cache WHERE key = ?", mailScanKey(key));
     this.sql.exec("DELETE FROM feed_drafts WHERE substr(item, 1, ?) = ?", prefix.length, prefix);
+    if (app === "gmail") this.saved.drop(key);
     this.sql.exec("DELETE FROM feed_promises WHERE substr(message, 1, ?) = ?", prefix.length, prefix);
     this.sql.exec("DELETE FROM feed_hidden WHERE substr(id, 1, ?) = ?", prefix.length, prefix);
     this.facts.remove(prefix);
@@ -782,7 +795,6 @@ export class Feed {
     }));
     const hidden = new Map(this.sql.exec("SELECT id, until FROM feed_hidden").toArray().map((row) => [String(row.id), Number(row.until)]));
     const muted = new Set(this.sql.exec("SELECT app, sender FROM feed_muted").toArray().map((row) => `${row.app}:${row.sender}`));
-    const drafts = new Map(this.sql.exec("SELECT item, at, draft FROM feed_drafts").toArray().map((row) => [String(row.item), { at: Number(row.at), draft: String(row.draft) }]));
     const unsure = new Map(this.sql.exec("SELECT item, at FROM feed_unsure").toArray().map((row) => [String(row.item), Number(row.at)]));
     const visible = (item: FeedItem | IncomingMail) => !((hidden.get(item.id) ?? 0) > now) && !(item.from?.id && muted.has(`${item.app ?? "gmail"}:${item.from.id}`));
     const active = results.filter(({ app, account, kept }) => {
@@ -792,12 +804,12 @@ export class Feed {
     const items = active.flatMap(({ kept, key }) => kept ? readItems(kept).map((item) => key ? { ...item, connection_key: key } : item) : [])
       .filter((item) => current(item.id))
       .filter((item) => visible(item) && (!kinds?.length || kinds.includes(item.kind)))
-      .sort((a, b) => b.at - a.at).map(({ ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, ...item }): FeedItem => {
+      .sort((a, b) => b.at - a.at).map((kept): FeedItem => {
+        const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, ...item } = kept;
         const reason = why(item, now, timeZone);
-        const draft = drafts.get(item.id);
         const old = legacyGmailId(item.id);
         const maybeSent = unsure.has(item.id) || (old && (unsure.get(old) ?? -Infinity) > now - UNSURE_AGE);
-        return { ...item, ...(reason ? { why: reason } : {}), ...(draft && draft.at === item.at ? { draft: draft.draft } : {}), ...(maybeSent ? { maybe_sent: true } : {}) };
+        return { ...item, ...(reason ? { why: reason } : {}), ...this.reply(kept), ...(maybeSent ? { maybe_sent: true } : {}) };
       });
     const partial = new Set<string>();
     const failed = new Set<string>();
@@ -831,18 +843,19 @@ export class Feed {
     const account = gmailAccount ?? outlookAccount;
     if (account) shown.connection_key = await connectionKey(item.app, account);
     const reason = why(item, now, timeZone);
-    const draft = this.draft(item);
-    const base: FeedItem = { ...shown, ...(reason ? { why: reason } : {}), ...(draft ? { draft } : {}), ...(this.unsent(item.id) || this.legacyUnsent(item.id) ? { maybe_sent: true } : {}) };
+    const base = (): FeedItem => ({ ...shown, ...(reason ? { why: reason } : {}), ...this.reply(item), ...(this.unsent(item.id) || this.legacyUnsent(item.id) ? { maybe_sent: true } : {}) });
     const read = SOURCES[item.app]?.detail;
-    if (!read) return base;
+    if (!read) return base();
     const key = `${item.id}:detail:${item.at}${gmailMulti ? ":multi" : ""}`;
     const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
-    if (cached && now - Number(cached.at) < DETAIL_CACHE_MS) return { ...base, ...JSON.parse(String(cached.value)) };
-    const found = await read(run, item, (name, find) => this.remembered(item.app, name, find, () => current(item.id)));
+    if (cached && now - Number(cached.at) < DETAIL_CACHE_MS && !this.savedFor(item)) return { ...base(), ...JSON.parse(String(cached.value)) };
+    const { drafts, ...found } = await read(run, item, (name, find) => this.remembered(item.app, name, find, () => current(item.id)));
     if (!current(item.id)) throw new Error("That item has gone; refresh the feed.");
     this.sql.exec("DELETE FROM feed_cache WHERE key LIKE ? AND at < ?", "%:detail:%", now - DETAIL_CACHE_MS);
     this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, now, JSON.stringify(found));
-    return { ...base, ...found };
+    const mailbox = drafts && mailboxOf(item);
+    if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, drafts, now);
+    return { ...base(), ...found };
   }
 
   /** What an app's last good read found, shown while a slower one runs. */
@@ -1177,7 +1190,7 @@ export class Feed {
 
   /** A reply to `id` whose send timed out, so it may have posted: kept until readback settles it, with a seven-day warning for a migrated id. */
   unsure(id: string, text: string, at: number): void {
-    this.sql.exec("DELETE FROM feed_unsure WHERE at < ?", this.now() - UNSURE_AGE);
+    this.sql.exec("DELETE FROM feed_unsure WHERE at < ? AND item NOT IN (SELECT tried FROM feed_saved WHERE tried IS NOT NULL)", this.now() - UNSURE_AGE);
     this.sql.exec("INSERT OR REPLACE INTO feed_unsure (item, at, text) VALUES (?, ?, ?)", id, at, text);
   }
 
@@ -1195,6 +1208,7 @@ export class Feed {
   /** It's settled: readback says whether the reply posted. */
   sure(id: string): void {
     this.sql.exec("DELETE FROM feed_unsure WHERE item = ?", id);
+    this.saved.sure(id);
   }
 
   /** Stops `item`'s sender from reaching the feed in its app; false when it has no stable sender. */
@@ -1212,7 +1226,23 @@ export class Feed {
     return this.sql.exec("SELECT app, sender, name FROM feed_muted ORDER BY name").toArray().map((row) => ({ app: String(row.app), id: String(row.sender), name: String(row.name) }));
   }
 
-  /** The draft kept for `item` while the item is unchanged. */
+  /** The reply he has begun himself in the item's conversation. */
+  savedFor(item: Kept): (SavedReply & { mailbox: string; thread: string }) | undefined {
+    const mailbox = mailboxOf(item);
+    if (!mailbox || !this.saved.any(mailbox)) return undefined;
+    const thread = item.ref?.thread ?? this.listed(item.id)?.ref?.thread;
+    const saved = thread ? this.saved.find(mailbox, thread) : undefined;
+    return saved && { ...saved, mailbox, thread: thread! };
+  }
+
+  /** The reply `item` is shown with: his own once he has begun one, else Remy's. His words show only while a Send would take them to the same person with nothing newer in between. */
+  reply(item: Kept): Pick<FeedItem, "draft" | "saved_reply"> {
+    const saved = this.savedFor(item);
+    const draft = !saved ? this.draft(item) : saved.text && saved.to === item.from?.handle?.toLowerCase() && item.at <= saved.version ? saved.text : undefined;
+    return { ...(draft ? { draft } : {}), ...(saved ? { saved_reply: { version: saved.version, thread: saved.thread } } : {}) };
+  }
+
+  /** The draft Remy wrote for `item`, kept while the item is unchanged. */
   draft(item: Kept): string | undefined {
     const row = this.sql.exec("SELECT at, draft FROM feed_drafts WHERE item = ?", item.id).toArray()[0];
     return row && Number(row.at) === item.at ? String(row.draft) : undefined;
@@ -1249,6 +1279,7 @@ export class Feed {
   disconnect(app: string): void {
     this.retire(app);
     this.invalidate(app);
+    if (app === "gmail") this.saved.drop();
     this.facts.remove(`${app}:`);
   }
 

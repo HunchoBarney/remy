@@ -15,6 +15,7 @@ import { href } from "@/lib/calendar-adapt"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
 import { mailSourceLinks } from "@/lib/mail-sources"
 import { answerable, reviewMail } from "@/lib/inbox"
+import { replyOf } from "@/lib/reply"
 import { acceptInvite, inviteWhen } from "@/lib/invite"
 import { suggestionKinds } from "@/lib/suggestions"
 import { cn } from "@/lib/utils"
@@ -29,6 +30,7 @@ import { InlineError } from "./inline-error"
 import { PlanSheet } from "./plan-sheet"
 import { logoOf, PersonAvatar } from "./person"
 import { later } from "./later"
+import { SavedReply } from "./saved-reply"
 import { SourceChips } from "./source-chips"
 import { SourceIcon } from "./source-icon"
 import { teachable, teachMail } from "./teach-mail"
@@ -114,7 +116,8 @@ function SnoozeOptions({ snooze }: { snooze: (until: number, said: string) => vo
 function Thread({ item: latest, container, open, caret }: { item: FeedItem; caret?: number } & CardProps) {
   const client = useClient()
   const detail = useDetail()
-  const { apps, errors, features, foundMail, writing, replyEdits, unavailableFeedDetails, stale, mail, connection } = useRemyState()
+  const state = useRemyState()
+  const { apps, errors, features, foundMail, writing, replyEdits, unavailableFeedDetails, stale, mail, connection } = state
   const unavailable = unavailableFeedDetails[latest.id]?.reason
   /** A refreshed list brings back only the first lines, so what was read stays on screen while it is read again. */
   const [read, setRead] = useState(latest)
@@ -126,7 +129,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
   const searched = !listed && foundMail.some((row) => row.id === item.id)
   const replyable = (item.kind === "reply" && (answerable(item) || !reviewMail(item) || replyEdits[item.id] !== undefined)) || item.kind === "mention" || item.kind === "waiting" || item.kind === "promised"
   const replyExpected = item.reply_expected !== false
-  const text = replyEdits[item.id] ?? (replyExpected ? item.draft : undefined) ?? ""
+  const { text, base, behind } = replyOf(replyExpected || item.saved_reply ? item : { ...item, draft: undefined }, state)
   const target = `feed-${item.id}`
   const draftTarget = `draft-${item.id}`
   const detailError = errors[feedDetailTarget(item.id)]
@@ -148,7 +151,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
   }
   const name = app?.name ?? appName(item.app)
   const send = async () => {
-    const result = await client.sendReplies([{ item: item.id, text: text.trim() }], target)
+    const result = await client.sendReplies([{ item: item.id, text: text.trim(), ...base }], target)
     if (result?.sent?.includes(item.id)) closeDetail(detail)
   }
   const draft = async () => {
@@ -171,10 +174,10 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
           {replyable && item.maybe_sent ? (
             <>
               <Button size="sm" className="rounded-full px-3.5" onClick={openApp}>Check in {name} <ArrowUpRight /></Button>
-              <Button size="sm" variant="ghost" className="rounded-full px-3" disabled={!text.trim() || sending} onClick={send}>{sending ? "Sending…" : "Send anyway"}</Button>
+              <Button size="sm" variant="ghost" className="rounded-full px-3" disabled={!text.trim() || behind || sending} onClick={send}>{sending ? "Sending…" : "Send anyway"}</Button>
             </>
           ) : replyable ? (
-            <Button size="sm" className="rounded-full px-3.5" disabled={!text.trim() || drafting || sending} onClick={send}>{sending ? "Sending…" : "Send"}</Button>
+            <Button size="sm" className="rounded-full px-3.5" disabled={!text.trim() || behind || drafting || sending} onClick={send}>{sending ? "Sending…" : "Send"}</Button>
           ) : item.kind === "invite" ? (
             <Button size="sm" className="rounded-full px-3.5" disabled={sending} onClick={async () => { if (await acceptInvite(client, item)) closeDetail(detail) }}>{sending ? "Accepting…" : "Accept"}</Button>
           ) : null}
@@ -231,11 +234,12 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
           ) : (
             <DraftBox draft={{ app: item.app, to: item.from ? [item.from] : [], text }} text={text} onText={(next) => client.setReplyDraft(item.id, next)} maybeSent={item.maybe_sent} placeholder="Reply" caret={caret} />
           )}
-          {stale.feed === undefined && !unavailable && replyExpected && !drafting && !item.draft && replyEdits[item.id] === undefined && !item.maybe_sent && (
+          {stale.feed === undefined && !unavailable && replyExpected && !drafting && !item.draft && !item.saved_reply && replyEdits[item.id] === undefined && !item.maybe_sent && (
             <Button size="xs" variant="ghost" className="absolute top-1.5 right-1.5 rounded-full text-muted-foreground" disabled={sending} onClick={draft}>
               <PenLine /> Draft
             </Button>
           )}
+          <SavedReply item={item} disabled={sending || stale.feed !== undefined} onLeave={() => closeDetail(detail)} />
         </div>
       )}
       <InlineError message={errors[target] ?? (replyExpected ? errors[draftTarget] : undefined)} onDismiss={() => { client.clearError(target); client.clearError(draftTarget) }} />

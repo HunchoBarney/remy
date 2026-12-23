@@ -439,8 +439,28 @@ export class MailDesk {
       if (this.heard) this.takeOutbox(answer.items)
       return true
     }
+    if (answer.type === "mail.replied") {
+      this.replied(answer)
+      return true
+    }
     if (answer.id) this.pending.get(answer.id)?.take(answer)
     return true
+  }
+
+  /** He answered this conversation from Home. A copy of it here is read again, and the reply it was saved as closes unless he has changed it since. */
+  private replied({ account, thread, draft }: Extract<Said, { type: "mail.replied" }>) {
+    if (!this.allows(account)) return
+    if (draft) {
+      for (const composer of Object.values(this.state.composers)) {
+        if (composer.account !== account || composer.draft !== draft) continue
+        const newer = composer.touched || this.saves.has(composer.key)
+        this.composer(composer.key, newer ? { draft: undefined, saved: undefined, touched: true } : null)
+      }
+      this.dropDraft(account, thread, draft)
+    }
+    const held = this.threads.get(mailKey({ account, id: thread }))
+    if (held?.asked) void held.asked.then(() => this.thread(account, thread, true))
+    else if (held) void this.thread(account, thread, true)
   }
 
   accounts(fresh = false): Promise<MailAccount[]> {
@@ -1335,7 +1355,7 @@ export class MailDesk {
           const old: string | undefined = draft && !next.files?.length && !next.draft_files && this.draftFiles.get(draft)?.length ? draft : undefined
           const answer: Answer<"mail.draft"> = await this.ask({ type: "mail.draft.save", compose: { ...next, draft: old ? undefined : draft } }, "mail.draft")
           draft = answer.draft || (old ? undefined : draft)
-          if (old) void this.discardDraft(next.account, old)
+          if (old && old !== draft) void this.discardDraft(next.account, old)
           if (next.account !== entry.account) {
             if (draft) void this.discardDraft(next.account, draft)
             draft = undefined

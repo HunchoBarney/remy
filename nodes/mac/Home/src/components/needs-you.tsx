@@ -15,6 +15,7 @@ import { ago } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { inboxItems, reviewMail, theirs } from "@/lib/inbox"
 import { useMailFallback } from "@/lib/mail-fallback"
+import { replyOf } from "@/lib/reply"
 import { acceptInvite, inviteWhen } from "@/lib/invite"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
@@ -111,8 +112,9 @@ function Bundle({ items, byApp }: { items: FeedItem[]; byApp: Map<string, Connec
 
 export function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   const client = useClient()
-  const { errors, replyEdits } = useRemyState()
-  const draft = draftable(item) && !item.maybe_sent && (replyEdits[item.id] ?? item.draft)?.trim()
+  const state = useRemyState()
+  const { errors } = state
+  const draft = draftable(item) && !item.maybe_sent && replyOf(item, state).text.trim()
   const target = `feed-${item.id}`
   const main = mainAction(item)
   const name = app?.name ?? item.app
@@ -165,13 +167,15 @@ const tomorrowAt9 = () => { const t = new Date(clock()); t.setDate(t.getDate() +
 /** Remy's reply, ready on the card: Send it, change it, or leave it for tomorrow. */
 function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
   const client = useClient()
-  const { errors, writing, replyEdits, stale } = useRemyState()
+  const state = useRemyState()
+  const { errors, writing, replyEdits, stale } = state
   const to = item.from?.name ?? name
   const target = `feed-${item.id}`
-  const drafting = item.draft === undefined && askedFor(client).has(item.id) && writing["auto-drafts"]
-  const draft = replyEdits[item.id] ?? item.draft
+  const drafting = item.draft === undefined && !item.saved_reply && askedFor(client).has(item.id) && writing["auto-drafts"]
+  const { text, base, behind } = replyOf(item, state)
+  const draft = text || replyEdits[item.id] !== undefined ? text : undefined
   const send = () => {
-    if (draft?.trim()) void client.sendReplies([{ item: item.id, text: draft.trim() }], target)
+    if (text.trim() && !behind) void client.sendReplies([{ item: item.id, text: text.trim(), ...base }], target)
   }
   const later = () => {
     client.snooze(item.id, tomorrowAt9(), "Snoozed until tomorrow 9 AM")
@@ -195,12 +199,15 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
           <span className="line-clamp-2">{draft}</span>
         </button>
       )}
+      {item.saved_reply && (behind || draft === undefined) && <p className="mt-1.5 w-full text-small text-muted-foreground">{behind ? "Your reply changed in Mail" : "Your unsent reply is in Mail"}</p>}
       <div className="mt-auto flex w-full justify-end pt-2">
         <RowActions>
           {asksForAToDo(item) && <AddToDo item={item} look="short" />}
           <Button size="xs" variant="ghost" className="rounded-full px-2 text-muted-foreground aria-disabled:opacity-50" disabled={writing[target]} aria-disabled={stale.feed !== undefined} onClick={later}>Not now</Button>
           {(draft === undefined && !drafting) || item.maybe_sent ? (
             <Button data-live size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => openDetail({ kind: "feed", id: item.id })}>Reply</Button>
+          ) : behind ? (
+            <Button data-live size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => edit()}>Review</Button>
           ) : (
             <>
               <Button data-live size="xs" variant="pill" className="rounded-full px-2.5" disabled={drafting} onClick={() => edit()}>Edit</Button>
@@ -363,11 +370,11 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
   const count = needs + decided
   const empty = items.length === 0 && confirms.length === 0
   const checkingApps = empty && !loaded.apps
-  const drafts = all.filter((i) => (i.kind === "reply" || i.kind === "mention") && draftable(i) && !i.maybe_sent)
+  const drafts = all.filter((i) => (i.kind === "reply" || i.kind === "mention") && draftable(i) && !i.maybe_sent && !(i.saved_reply && !replyOf(i, state).text))
   const [review, setReview] = useState<string[] | null>(null)
   const current = stale.feed === undefined && stale.apps === undefined
   const candidates = !current ? [] : stream || full ? forYou.filter((f) => !f.bundle).slice(0, Math.min(2, limit)) : top
-  const unasked = candidates.filter((i) => draftable(i) && i.reply_expected !== null && i.draft === undefined && replyEdits[i.id] === undefined && !i.maybe_sent && !askedFor(client).has(i.id)).map((i) => i.id)
+  const unasked = candidates.filter((i) => draftable(i) && i.reply_expected !== null && i.draft === undefined && !i.saved_reply && replyEdits[i.id] === undefined && !i.maybe_sent && !askedFor(client).has(i.id)).map((i) => i.id)
   useEffect(() => {
     if (!unasked.length || writing["auto-drafts"] || connection !== "online") return
     const asked = askedFor(client)
@@ -379,7 +386,7 @@ function ActionQueue({ title = "Needs you", seeAll = "Open Inbox", limit = 5, on
     if (!current || review || !drafts.length) return
     const batch = drafts.slice(0, DRAFT_BATCH)
     setReview(batch.map((i) => i.id))
-    const missing = batch.filter((i) => !i.draft && replyEdits[i.id] === undefined).map((i) => i.id)
+    const missing = batch.filter((i) => !i.draft && !i.saved_reply && replyEdits[i.id] === undefined).map((i) => i.id)
     if (missing.length) void client.write({ type: "feed.draft", items: missing, explicit: true }, "bulk-draft", "feed")
   }
   useTriageKeys(current && Boolean(cards || onSeeAll))

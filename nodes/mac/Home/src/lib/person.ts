@@ -112,7 +112,7 @@ export function meetingsWith(person: Contact, events: CalEvent[], about: (text: 
 export function owedBetween(person: Contact, { feed, tasks }: Pick<RemyState, "feed" | "tasks">, about: (text: string) => boolean, now: number) {
   const work = new Set(person.work.map(row => row.id))
   const theirs = (from?: { name: string; email?: string; handle?: string }) => Boolean(from) && isTheirs(person, address(from!), from!.name)
-  const items = feed.filter(item => !item.bundle && (item.kind !== "reply" || item.reply_expected !== false || item.draft !== undefined) && (work.has(item.id) || theirs(item.from)))
+  const items = feed.filter(item => !item.bundle && (item.kind !== "reply" || item.reply_expected !== false || item.draft !== undefined || item.saved_reply) && (work.has(item.id) || theirs(item.from)))
     .sort((a, b) => (a.due_at ?? Infinity) - (b.due_at ?? Infinity) || b.at - a.at)
   const open = (tasks?.tasks ?? []).filter((task: Task) => !task.done && (theirs(task.source?.from) || about(`${task.title}\n${task.notes ?? ""}`)))
   const rows = (kept: (kind: FeedItem["kind"]) => boolean): Owed[] => items.filter(item => kept(item.kind)).map(item => ({
