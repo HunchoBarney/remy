@@ -34,12 +34,12 @@ const addable = async (git: Git, path: string, submodules: readonly string[]) =>
 ];
 
 /** Runs `use` with a copy of the index that also knows new files, so a diff shows them. The real index stays. */
-const withNewFiles = async <A>(git: Git, path: string, use: (env: NodeJS.ProcessEnv) => Promise<A>): Promise<A> => {
+const withNewFiles = async <A>(git: Git, path: string, use: (env: NodeJS.ProcessEnv) => Promise<A>, signal?: AbortSignal): Promise<A> => {
   const scratch = mkdtempSync(join(tmpdir(), "remy-index-"));
   try {
     await git.guard(path);
     const env = await copyIndex(git, path, scratch);
-    await git.run(path, ["add", "--intent-to-add", "--all", "--sparse", "--", ...(await addable(git, path, await git.submodules(path)))], { env, timeoutMs: 120_000 });
+    await git.run(path, ["add", "--intent-to-add", "--all", "--sparse", "--", ...(await addable(git, path, await git.submodules(path)))], { env, timeoutMs: 120_000, signal });
     return await use(env);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -80,21 +80,21 @@ const sizeOf = (files: readonly ChangedFile[]) => ({
 export const changesSize = async (git: Git, task: Task) => sizeOf(await changedFiles(git, task));
 
 /** All that a task changed as one diff, or one file of it. */
-export const wholeDiff = async (git: Git, task: Task, path?: string): Promise<Buffer> => {
+export const wholeDiff = async (git: Git, task: Task, path?: string, signal?: AbortSignal): Promise<Buffer> => {
   let only: string[] = [];
   if (path !== undefined) {
     const file = (await changedFiles(git, task)).find((candidate) => candidate.path === path);
     if (!file) return Buffer.alloc(0);
     only = [file.path, ...(file.oldPath === undefined ? [] : [file.oldPath])].map((name) => `:(top,literal)${name}`);
   }
-  return withNewFiles(git, task.path, async (env) => (await git.run(task.path, ["diff", ...DIFF, task.baseCommit, "--", ...only], { env, maxBytes: 256 * 1024 * 1024 })).stdout);
+  return withNewFiles(git, task.path, async (env) => (await git.run(task.path, ["diff", ...DIFF, task.baseCommit, "--", ...only], { env, maxBytes: 256 * 1024 * 1024, signal })).stdout, signal);
 };
 
-/** The size of a task's changes, and a mark that is another one once any of them is. It is empty without changes. */
-export const changesMark = async (git: Git, task: Task) => {
-  const size = await changesSize(git, task);
-  return { ...size, mark: size.files === 0 ? "" : createHash("sha256").update(await wholeDiff(git, task)).digest("hex") };
-};
+/** Another one for every other diff, and empty for none. */
+export const markOf = (diff: Buffer) => (diff.length === 0 ? "" : createHash("sha256").update(diff).digest("hex"));
+
+/** The size of a task's changes, and their mark. */
+export const changesMark = async (git: Git, task: Task) => ({ ...(await changesSize(git, task)), mark: markOf(await wholeDiff(git, task)) });
 
 const uncommittedCount = async (git: Git, path: string) => {
   await git.guard(path);

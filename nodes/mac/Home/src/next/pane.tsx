@@ -69,16 +69,18 @@ export function WorkPane({ thread, here, pane: asked, show, close }: { thread: T
 /** Diffs and output stay where the work runs, and are fetched when this opens. */
 function Sent({ thread, pane }: { thread: Thread; pane: Pane }) {
   const { source } = useStore()
-  const [space, setSpace] = useState<Workspace | { error: true }>()
+  const [space, setSpace] = useState<(Workspace & { title?: string }) | { error: true }>()
   const [again, setAgain] = useState(0)
   const stamp = thread.diff?.revision ?? thread.added
+  // What is said about a patch stays with it until the next one is here.
+  const title = thread.diff?.title
   useEffect(() => {
     let current = true
-    source.workspace(thread.id, pane === "changes" ? "patch" : "terminal").then((w) => current && setSpace(w), () => current && setSpace({ error: true }))
+    source.workspace(thread.id, pane === "changes" ? "patch" : "terminal").then((w) => current && setSpace({ ...w, title }), () => current && setSpace({ error: true }))
     return () => { current = false }
-  }, [source, thread.id, pane, stamp, again])
+  }, [source, thread.id, pane, stamp, title, again])
   return !space ? <div className="space-y-2"><Skeleton className="h-4 w-40" /><Skeleton className="h-24" /></div>
     : "error" in space ? <p className="text-body text-muted-foreground">Couldn’t reach {thread.runner ?? "the computer it runs on"}. <Button size="xs" variant="ghost" onClick={() => { setSpace(undefined); setAgain((n) => n + 1) }}>Retry</Button></p>
-    : pane === "changes" ? <>{thread.diff && <p className="mb-2 text-small text-muted-foreground">{thread.diff.title}</p>}{space.patch ? <Suspense fallback={<Skeleton className="h-24" />}><Changes patch={space.patch} /></Suspense> : <p className="text-body text-muted-foreground">{thread.diff && !thread.diff.full ? "Patch unavailable" : "No changes yet"}</p>}</>
+    : pane === "changes" ? <>{space.title && <p className="mb-2 text-small text-muted-foreground">{space.title}</p>}{space.patch ? <Suspense fallback={<Skeleton className="h-24" />}><Changes patch={space.patch} /></Suspense> : <p className="text-body text-muted-foreground">{thread.diff && !thread.diff.full ? "Patch unavailable" : "No changes yet"}</p>}</>
     : space.terminal ? <pre className="font-mono text-[12px] leading-[18px] whitespace-pre-wrap wrap-anywhere">{space.terminal}</pre> : <p className="text-body text-muted-foreground">Nothing has run yet</p>
 }

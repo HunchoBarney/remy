@@ -199,7 +199,7 @@ export class CoreRuns {
   private readonly unsure = new Set<string>();
   private parts = "";
   /** Long diffs that are being read, each as it was when its reading began. */
-  private readonly shown = new Map<number, { readonly text: string; readonly timer: NodeJS.Timeout }>();
+  private readonly shown = new Map<number, { readonly work: string; readonly text: string; readonly timer: NodeJS.Timeout }>();
   private reading = 0;
 
   constructor(input: { root: string; host: Host; send: (text: string) => void }) {
@@ -288,7 +288,7 @@ export class CoreRuns {
         for (const command of [...stops, ...commands.filter((one) => !stops.includes(one))]) this.take(command);
         this.welcomed = true;
         // An earlier helper may have gone right after their end.
-        if (!this.ready) for (const run of this.runs.values()) if (run.journal.ended) this.settle(run);
+        if (!this.ready) for (const run of this.runs.values()) if (run.journal.ended) void (run.journal.saved.stale ? this.recount(run) : this.settle(run));
         this.ready = true;
         this.patience = ANSWER_MS;
         for (const run of this.runs.values()) this.report(run);
@@ -450,12 +450,12 @@ export class CoreRuns {
       const at = this.look(run);
       if (!at) throw new RunnerError("failed", "This work's folder isn't on this computer any more.");
       const from = offset % READING;
-      const reading = offset === 0 ? randomInt(1, 2 ** 20) : Math.floor(offset / READING);
+      let reading = Math.floor(offset / READING);
+      while (offset === 0 && (reading === 0 || this.shown.has(reading))) reading = randomInt(1, 2 ** 20);
       const kept = this.shown.get(reading);
-      if (offset > 0 && !kept) throw new RunnerError("failed", "These changes may be different now. Open them again.");
-      const text = offset > 0 ? kept!.text : (await this.host.diff(at.threadId)).replace(CONTROL, "\uFFFD");
-      // What was told about them may be from before he changed something by hand.
-      if (offset === 0) this.changed(at.threadId);
+      if (offset > 0 && kept?.work !== run.work) throw new RunnerError("failed", "These changes may be different now. Open them again.");
+      // What was told about them may be from before he changed something by hand, and has to be right once they show.
+      const text = kept?.text ?? (await Promise.all([this.host.diff(at.threadId), this.changed(at.threadId)]))[0].replace(CONTROL, "\uFFFD");
       const end = from + DIFF_CHARS;
       if (text.length <= DIFF_CHARS) return { text, truncated: false };
       clearTimeout(this.shown.get(reading)?.timer);
@@ -464,7 +464,7 @@ export class CoreRuns {
         this.shown.delete(reading);
         this.host.idle();
       }, DIFF_KEPT_MS).unref();
-      this.shown.set(reading, { text, timer });
+      this.shown.set(reading, { work: run.work, text, timer });
       return { text: text.slice(from, end), truncated: text.length > end, next: reading * READING + end };
     } finally {
       this.reading--;
@@ -594,7 +594,7 @@ export class CoreRuns {
         continue;
       }
       if (at.active || at.agents) return;
-      const found = await Promise.race([this.count(run, at.threadId), new Promise<undefined>((resolve) => (run.letGo = () => resolve(undefined)))]);
+      const found = await Promise.race([this.count(run, at.threadId, true), new Promise<undefined>((resolve) => (run.letGo = () => resolve(undefined)))]);
       run.letGo = undefined;
       // Something may have come meanwhile, also a turn of his that is over by now.
       if (!found || !this.mayGo(run) || run.fresh || !same(this.look(run), at) || journal.saved.said.some(({ given }) => !given)) continue;
@@ -604,8 +604,8 @@ export class CoreRuns {
     }
   }
 
-  /** What its task has changed and used by now. One look after another, so an older one is never told last. */
-  private count(run: Run, threadId: string): Promise<Found> {
+  /** What its task has changed and, for its `last` report, used by now. One look after another, so an older one is never told last. */
+  private count(run: Run, threadId: string, last: boolean): Promise<Found> {
     const before = run.counting;
     let unread = false;
     const known = <A>(asked: Promise<A>, no?: () => void) => asked.catch((error) => {
@@ -615,7 +615,7 @@ export class CoreRuns {
     });
     const mine: Promise<Found> = (async () => {
       await before;
-      const [changes, used] = await Promise.all([known(this.host.changes(threadId), () => (unread = true)), known(this.host.usage(threadId))]);
+      const [changes, used] = await Promise.all([known(this.host.changes(threadId), () => (unread = true)), last ? known(this.host.usage(threadId)) : undefined]);
       return { changes: changes ?? undefined, used: used ?? undefined, unread };
     })().finally(() => {
       if (run.counting === mine) run.counting = undefined;
@@ -645,29 +645,38 @@ export class CoreRuns {
 
   /** The same for one that ended early. The Brain takes that after its end too, so a Stop doesn't wait for it. */
   private settle(run: Run) {
-    if (!run.journal.saved.counted) this.recount(run);
+    if (!run.journal.saved.counted) void this.recount(run);
   }
 
-  /** Something may have changed in a task, or he tested it. */
-  changed(threadId: string) {
-    const run = this.ready ? [...this.runs.values()].findLast((one) => one.journal.saved.started && this.look(one)?.threadId === threadId) : undefined;
-    if (run) this.recount(run);
+  /** Something may have changed in a task, or he tested it. Resolves once that is told. */
+  async changed(threadId: string) {
+    const run = [...this.runs.values()].findLast((one) => one.journal.saved.started && this.look(one)?.threadId === threadId);
+    if (!run) return;
+    run.journal.save({ stale: true });
+    if (this.ready) await this.recount(run);
   }
 
-  private recount(run: Run) {
+  /** Whether the Brain hears of what a task changed. */
+  tells(threadId: string): boolean {
+    return [...this.runs.values()].some((run) => run.journal.saved.started && this.look(run)?.threadId === threadId);
+  }
+
+  private async recount(run: Run) {
     const { journal } = run;
     const threadId = journal.saved.started && this.look(run)?.threadId;
     // A later run in its place says it, with its own.
     const gone = () => this.closing || this.runs.get(journal.runId) !== run || this.newest(run) !== run;
     if (!threadId || gone()) return;
-    void this.count(run, threadId)
-      .then((found) => {
-        if (gone()) return;
-        const last = journal.ended && !journal.saved.counted;
-        this.tell(run, found, last);
-        if (last) journal.save({ counted: true });
-      })
-      .catch((error) => this.host.log(`core: ${messageOf(error)}`));
+    // One that ends while this looks is counted again after its end.
+    const last = journal.ended && !journal.saved.counted;
+    try {
+      const found = await this.count(run, threadId, last);
+      if (gone()) return;
+      this.tell(run, found, last);
+      journal.save({ stale: run.counting !== undefined, ...(last && { counted: true }) });
+    } catch (error) {
+      this.host.log(`core: ${messageOf(error)}`);
+    }
   }
 
   private async advance(run: Run, threadId: string, stuck: number): Promise<number> {

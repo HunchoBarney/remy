@@ -674,15 +674,23 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     assert.equal(existsSync(join(path, "..", "ran")), false);
 
     // He presses Test after its end.
+    const look = () => core.fetch(mac.changes(thread)[0].id);
     await mac.helper.ok("checks.run", { threadId, scope: "all" });
     await says("1 file changed · Tests passed");
     assert.equal(readFileSync(join(path, "..", "ran"), "utf8"), "ran\n");
 
-    // What he changes by hand is news once someone looks.
-    writeFileSync(join(path, "more.txt"), "more\n");
-    const look = () => core.fetch(mac.changes(thread)[0].id);
-    assert.match((await look()).text, /more\.txt/);
+    // Tests that saw files change count for none of them.
+    await mac.tests("echo made > made.txt");
+    await mac.helper.ok("checks.run", { threadId, scope: "all" });
     await says("2 files changed · Not tested since the last change");
+    rmSync(join(path, "made.txt"));
+    await look();
+    await says("1 file changed · Tests passed");
+
+    // What he changes by hand is told before it shows.
+    writeFileSync(join(path, "more.txt"), "more\n");
+    assert.match((await look()).text, /more\.txt/);
+    assert.equal(mac.changes(thread)[0].title, "2 files changed · Not tested since the last change");
     await mac.tests("exit 3");
     await mac.helper.ok("checks.run", { threadId, scope: "all" });
     await says("2 files changed · Tests failed");
@@ -696,7 +704,7 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     core.change({ op: "thread.update", thread, set: { read_only: null } });
     mac.send(thread, SIMPLE);
     assert.equal((await core.ended(core.runs(thread)[2].id)).state, "done");
-    assert.equal(mac.helper.events("checks.finished").length, 3);
+    assert.equal(mac.helper.events("checks.finished").length, 4);
     assert.equal(mac.changes(thread)[0].title, "1 file changed · Tests failed");
     assert.deepEqual(core.runs(thread).map(({ state }) => state), ["done", "done", "done"]);
   });
@@ -720,9 +728,13 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     assert.deepEqual([first.split("+old").length, first.includes("+new")], [80_001, false]);
     assert.deepEqual([second.split("+new").length, second.includes("+old")], [80_001, false]);
     assert.match((await core.fetch(id, 400_000)).error, /Open them again/);
+    const other = await mac.makes();
+    await core.ended(mac.first(other));
+    const { next } = await core.fetch(id);
+    assert.match((await core.fetch(mac.changes(other)[0].id, next)).error, /Open them again/);
   });
 
-  test("neither his Stop nor his words wait until a run's changes are counted", async () => {
+  test("neither his Stop nor his words wait until a run's changes are counted, and a helper that goes meanwhile counts them later", async () => {
     const slow = makeScratch();
     const flag = join(slow.root, "slow");
     const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
@@ -743,6 +755,17 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
     assert.equal((await core.ended(mac.first(thread))).state, "stopped");
     rmSync(flag);
     await core.wait("its changes", () => mac.changes(thread)[0]);
+
+    // How his tests went is still told when the helper goes before it has looked again.
+    const [{ threadId }] = await mac.tasks();
+    await mac.tests(`touch "${flag}"; exit 3`);
+    const { runId } = await mac.helper.ok("checks.run", { threadId, scope: "all" });
+    await mac.helper.event("checks.finished", (event) => event.runId === runId, 60_000);
+    await mac.kill();
+    assert.equal(mac.changes(thread)[0].title, "1 file changed · Not tested");
+    rmSync(flag);
+    await mac.start();
+    await later("how his tests went", () => mac.changes(thread)[0].title === "1 file changed · Tests failed");
   });
 
   test("a stopped run still says what it changed", async () => {

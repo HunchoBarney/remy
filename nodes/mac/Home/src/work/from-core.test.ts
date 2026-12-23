@@ -51,4 +51,7 @@ it("shows the changes of the latest run that has any, also when an earlier one's
   const shown = (...results: Result[]) => thread(task, [original, followUp], results, new Map(), { get: () => undefined }, false, true)
   expect(shown(diff("second", 6, 20), diff("first", 9, 3))).toMatchObject({ added: 20, diff: { revision: 6, full: true, title: "1 file changed · Not tested" } })
   expect(shown(diff("first", 9, 3))).toMatchObject({ added: 3 })
+  // It moved to another computer, where nothing has changed yet.
+  const moved = { ...task, workspace: { runner: "dev_mac", id: "second" } }
+  expect(thread(moved, [original, { ...followUp, runner: "dev_mac" }], [diff("first", 9, 3)], new Map(), { get: () => undefined }, false, true).diff).toBeUndefined()
 })

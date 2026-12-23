@@ -34,6 +34,8 @@ export interface Saved {
   readonly mark?: string;
   /** What it was told then about his tests of that. */
   readonly tests?: string;
+  /** Something may be different since then. */
+  readonly stale?: boolean;
   /** The Brain was told all that it changed and used. */
   readonly counted?: true;
 }

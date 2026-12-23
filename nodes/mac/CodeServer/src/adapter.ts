@@ -180,11 +180,12 @@ export class Adapter {
         log: (message) => this.diagnostics.log(message),
         emit: (event, params) => {
           this.emit(event, params);
-          if (event === "checks.finished") this.core?.changed(String(params.threadId));
+          if (event === "checks.finished") void this.core?.changed(String(params.threadId));
         },
         redact: (secret) => this.diagnostics.redact(secret),
         running: (threadId) => this.activeByThread.has(threadId) || this.straysOf(threadId).length > 0 || (this.children?.active(threadId).length ?? 0) > 0,
         idle: () => this.armIdle(),
+        tells: (threadId) => this.core?.tells(threadId) === true,
         codex: (path) => findCodex(this.options.serverEntry === undefined, path),
       });
       this.children = new Children({
@@ -849,7 +850,7 @@ export class Adapter {
         this.again.delete(turnId);
         this.core.ended(threadId);
       } else {
-        this.core?.changed(threadId);
+        void this.core?.changed(threadId);
         if (this.harness) void this.goOn(this.harness, turn, outcome);
       }
       this.armIdle();

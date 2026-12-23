@@ -54,11 +54,13 @@ function pull(result: Result): Pull {
 }
 const newest = <T extends { updated_at: number }>(rows: T[]) => rows.reduce<T | undefined>((best, row) => (best && best.updated_at >= row.updated_at ? best : row), undefined)
 
-/** A thread's changes as its latest run with any left them. News of an earlier one can arrive after that. */
-export function changesOf(results: Result[], runs: Run[]): Result | undefined {
-  const begun = new Map(runs.map((run) => [run.id, run.created_at]))
-  const at = (result: Result) => begun.get(result.run ?? "") ?? 0
-  return results.filter((r) => r.kind === "diff").reduce<Result | undefined>((best, r) => best && (at(best) - at(r) || best.updated_at - r.updated_at) >= 0 ? best : r, undefined)
+/** What is changed where a thread works now, as the latest run with any left it. News of an earlier one can arrive after that. */
+export function changesOf({ workspace }: Pick<CoreThread, "workspace">, results: Result[], runs: Run[]): Result | undefined {
+  const begun = new Map(runs.map((run) => [run.id, run]))
+  const since = begun.get(workspace?.id ?? "")?.created_at ?? 0
+  const at = (result: Result) => begun.get(result.run ?? "")?.created_at ?? 0
+  const here = ({ run: id = "" }: Result) => { const run = begun.get(id); return !run || !workspace || (run.runner === workspace.runner && run.created_at >= since) }
+  return results.filter((r) => r.kind === "diff" && here(r)).reduce<Result | undefined>((best, r) => best && (at(best) - at(r) || best.updated_at - r.updated_at) >= 0 ? best : r, undefined)
 }
 
 /** What one task's runs used. Those that went on in one conversation each report all of it so far, so its highest total counts once. */
@@ -86,7 +88,7 @@ export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<
   const takes = runs.filter((r) => active(r) && r.sent && !r.stopping).sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1))[0]
   const runner = from.get("runner", run?.runner ?? t.runner ?? t.workspace?.runner)
   const made = newest(results.filter((r) => r.kind === "pull_request"))
-  const diff = changesOf(results, runs)
+  const diff = changesOf(t, results, runs)
   const step = !run ? undefined : run.stopping ? "Stopping" : run.lost ? (runner?.name ?? "Its computer") + " is offline" : run.state === "running" ? live.get(run.id)?.step : run.reason
   return {
     id: t.id, title: t.title, agent: t.agent, at: t.last_at, state: t.state === "idle" ? undefined : t.state, step: step && stepTitle(step, "started"), started_at: going ? run.started_at ?? run.created_at : undefined,

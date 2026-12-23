@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Diffs, changedFiles, changesMark, changesSize, changesStatus, commit, keptBecause, remoteName, unmergedCount, wholeDiff } from "./changes.ts";
+import { Diffs, changedFiles, changesMark, changesSize, changesStatus, commit, keptBecause, markOf, remoteName, unmergedCount, wholeDiff } from "./changes.ts";
 import type { Folder } from "../../../../../runner/src/protocol.ts";
 import { ProtocolError, fail, type TurnMode, type TurnOutcome } from "../protocol.ts";
 import { Git, GitError, engineEnvironment, inside, isWorktree, real } from "./git.ts";
@@ -75,6 +75,7 @@ export class Harness {
   private readonly log: (message: string) => void;
   private readonly emit: (event: string, params: Record<string, unknown>) => void;
   private readonly running: (threadId: string) => boolean;
+  private readonly tells: (threadId: string) => boolean;
   private readonly userHome: string | undefined;
   private readonly baseDir: string;
   private readonly queues = new Map<string, Promise<unknown>>();
@@ -100,12 +101,15 @@ export class Harness {
     running?: (threadId: string) => boolean;
     /** Nothing here needs the helper to stay up any more. */
     idle?: () => void;
+    /** Someone hears how a task's tests went for what it changed. */
+    tells?: (threadId: string) => boolean;
     /** Codex, whose sandbox the project's own commands run in. */
     codex?: (path: string | undefined) => string | undefined;
   }) {
     this.log = input.log;
     this.emit = input.emit ?? (() => {});
     this.running = input.running ?? (() => false);
+    this.tells = input.tells ?? (() => false);
     this.userHome = input.userHome;
     this.baseDir = input.baseDir;
     this.tokens = new Tokens({ ask: (params) => this.emit("github.needed", params), redact: input.redact ?? (() => {}) });
@@ -417,14 +421,17 @@ export class Harness {
     if (scope !== "affected" && scope !== "all") return fail("invalid", "scope must be affected or all.");
     if (this.checks.on(task.threadId)) return fail("busy", "This task's tests are already running.", { reason: "testing", detail: "This task's tests are already running." });
     const { test } = this.state.setup(task.projectId);
-    const plan = async () => {
-      if (test === undefined) return undefined;
-      // Without a mark they run all the same, and say nothing about any changes.
-      const mark = await changesMark(this.git, task).then((changes) => changes.mark, () => undefined);
-      if (mark !== undefined) this.state.saveCheck({ runId, threadId: task.threadId, mark });
-      return planTests(task.path, test, scope, scope === "all" ? [] : await changedFiles(this.git, task));
-    };
-    const runId = this.checks.start(task.threadId, plan(), (line, signal, output) => this.run(line, task, signal, { timeoutMs: TEST_MS, output }));
+    const plan = async () => (test === undefined ? undefined : planTests(task.path, test, scope, scope === "all" ? [] : await changedFiles(this.git, task)));
+    const runId = this.checks.start(task.threadId, plan(), async (line, signal, output) => {
+      const run = () => this.run(line, task, signal, { timeoutMs: TEST_MS, output });
+      if (!this.tells(task.threadId)) return run();
+      const look = () => wholeDiff(this.git, task, undefined, signal).then(markOf, () => "");
+      const mark = await look();
+      const ran = await run();
+      // Tests that saw files change count for none of them.
+      this.state.saveCheck({ runId, threadId: task.threadId, mark: mark === (await look()) ? mark : "" });
+      return ran;
+    });
     this.state.saveCheck({ runId, threadId: task.threadId });
     return { runId };
   }

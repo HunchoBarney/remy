@@ -208,7 +208,7 @@ export class CoreSource implements WorkSource {
 
   workspace = async (thread: string, what: keyof Workspace): Promise<Workspace> => {
     if (what !== "patch") return {}
-    const diff = from.changesOf(this.copy.all("result").filter((r) => r.thread === thread), this.copy.all("run").filter((r) => r.thread === thread))
+    const diff = from.changesOf(this.copy.get("thread", thread) ?? {}, this.copy.all("result").filter((r) => r.thread === thread), this.copy.all("run").filter((r) => r.thread === thread))
     if (!diff?.full) return {}
     let patch = ""
     for (let offset: number | undefined = 0; offset !== undefined && patch.length < MAX_PATCH;) {
