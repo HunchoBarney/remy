@@ -26,7 +26,7 @@ import { sum } from "./core/agents.ts";
 import { body as agentBody, type Home as AgentHome, usageOf } from "./core/body.ts";
 import { Core, CORE, CORE_ALERTS, type Window as CoreWindow } from "./core/core.ts";
 import { GrantedApps, may, usesApps } from "./core/grants.ts";
-import { type Aim, drops, type Heard, said, stopsOnce, takes, watches } from "./core/said.ts";
+import { type Aim, drops, type Heard, missedStop, said, stopsOnce, takes, watches } from "./core/said.ts";
 import { RUNNER } from "./core/runners.ts";
 import { isActive } from "./core/work.ts";
 import type { Agent as CoreAgent, CoreCommand, CoreInbound, CoreOutbound, Runner as CoreRunner, RunnerInbound, Run as CoreRun } from "./core-contract.ts";
@@ -3749,9 +3749,17 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return kept.frames;
   }
 
+  private stopReply(ws: WebSocket, node: string, request: string, id: string): string[] | undefined {
+    if (this.wiped || !this.speaks(ws) || this.hearing.get(`${node}:${request}`)?.run) return;
+    const answer = missedStop(this.core(), node, request);
+    if (answer) return [JSON.stringify({ type: "reply", id, ...answer, ms: 0, actions: [] })];
+  }
+
   /** Answers a receipt's status with the reply the install missed: the run as accepted, so the install knows whose reply it is, then the reply. False when there is none to give. */
-  private retell(ws: WebSocket, install: string, request: string, { run, state, outcome, stop_requested }: ReceiptView): boolean {
-    const frames = run && !stop_requested && outcome !== "stopped" && (state !== "accepted" || this.pendingRun?.id === run) ? this.missed(ws, install, run) : undefined;
+  private retell(ws: WebSocket, install: string, request: string, { run, state, outcome, stop_requested, result_acknowledged }: ReceiptView): boolean {
+    if (!run) return false;
+    const frames = (!stop_requested && outcome !== "stopped" && (state !== "accepted" || this.pendingRun?.id === run) ? this.missed(ws, install, run) : undefined)
+      ?? (!result_acknowledged ? this.stopReply(ws, install, request, run) : undefined);
     if (!frames) return false;
     for (const frame of [JSON.stringify({ type: "request.receipt", request, run, state: "accepted" }), ...frames]) ws.send(frame);
     return true;
@@ -3767,12 +3775,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const before = this.requestReceipts.status(install, generation, request, () => false);
       if (before.state === "completed" && before.run === message.run) this.requestReceipts.acknowledge(install, generation, request);
     }
+    let telling = false;
     if (message.type === "request.stop") {
       const run = this.requestReceipts.stopRequest(install, generation, request);
       if (run) this.cancelReceipt(run);
       // His Mac takes the receipt as the last word on it, so what became of a spoken request goes first.
       const heard = run ? [...this.hearing.values()].find((heard) => heard.run === run && !heard.waits) : undefined;
       if (heard) {
+        telling = true;
         ws.send(JSON.stringify({ type: "request.receipt", request, run, state: "accepted" }));
         await heard.told;
       }
@@ -3782,7 +3792,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       : this.requestReceipts.status(install, generation, request, (run) => this.receiptLive(run) && (this.speaks(ws) || ![...this.hearing.values()].some((heard) => heard.run === run)));
     if (message.type === "request.reserve" && status.state === "reserved") this.ctx.waitUntil(this.schedule());
     if (message.type === "request.result_ack" && status.run && message.run === status.run) this.unheard.delete(`${install}:${status.run}`);
-    if (message.type === "request.status" && this.retell(ws, install, request, status)) return;
+    if ((message.type === "request.status" || (message.type === "request.stop" && !telling && status.stop_requested)) && this.retell(ws, install, request, status)) return;
     const { conn } = attached(ws);
     if (message.type === "request.status" && status.state === "accepted" && status.run && conn) this.toldRun.set(status.run, conn);
     ws.send(JSON.stringify({ type: "request.receipt", ...(typeof message.id === "string" && message.id.length <= 80 ? { id: message.id } : {}), request, ...status }));
@@ -4015,7 +4025,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       case "request.resume": {
         const { node } = attached(ws);
         if (!node || !this.outlives(ws) || typeof message.id !== "string" || !isRequestId(message.id) || isReceiptRun(message.id) || !(await this.allow("window")) || !(await this.admitted(ws, true)) || ws.readyState >= 2) break;
-        const frames = this.missed(ws, node, message.id);
+        const frames = this.missed(ws, node, message.id) ?? this.stopReply(ws, node, message.id.toLowerCase(), message.id);
         const heard = this.hearing.get(`${node}:${message.id.toLowerCase()}`);
         if (frames) for (const frame of frames) ws.send(frame);
         else ws.send(JSON.stringify({ type: "request.resumed", id: message.id,
@@ -4214,6 +4224,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           const run = this.requestReceipts.submit(source.install, source.generation, request);
           if (!run) {
             const status = this.requestReceipts.status(source.install, source.generation, request, (run) => this.receiptLive(run));
+            if (message.via === "voice" && this.retell(ws, source.install, request, status)) break;
             ws.send(JSON.stringify({ type: "request.receipt", request, ...status }));
             break;
           }

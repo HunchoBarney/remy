@@ -22,9 +22,9 @@ async function talking(t: Parameters<typeof lab>[0], answer: Parameters<typeof l
   };
   const threads = () => it.list("thread").map(({ id }) => id);
   /** As a Mac that also negotiated receipts. */
-  const receipts = () => {
-    const receiptGeneration = it.home.requestReceipts.open(ws.deserializeAttachment().node);
-    ws.serializeAttachment({ ...ws.deserializeAttachment(), install: "i", registered: "mac", keyed: true, registeredKey: "k", receiptGeneration, requestReceipts: true, receiptsPipeline: true, checked: Date.now() });
+  const receipts = (on = ws) => {
+    const receiptGeneration = it.home.requestReceipts.open(on.deserializeAttachment().node);
+    on.serializeAttachment({ ...on.deserializeAttachment(), install: "i", registered: "mac", keyed: true, registeredKey: "k", receiptGeneration, requestReceipts: true, receiptsPipeline: true, checked: Date.now() });
     it.home.receiptAdmission = async (socket: unknown) => it.home.receiptSocket(socket);
   };
   return { it, ws, send, looks, speak, threads, receipts };
@@ -795,4 +795,62 @@ test("work on a computer that was taken away while it was stopping isn't called 
   await it.until(() => it.list("run")[0].stopping, "the stop");
   it.core.runners.removed(runner);
   assert.match((await stop).text, /can't say that “Fix the test” stopped\. .*removed before/);
+});
+
+/** Work on a Mac, and his own connection, which drops as he stops that work and comes back. */
+async function dropping(t: Parameters<typeof lab>[0], under: boolean) {
+  const at = await talking(t, never, under ? { REQUEST_RECEIPTS: "on" } : {});
+  const { it, ws, send, looks, receipts } = at;
+  const mac = new RunnerStandIn();
+  const runner = await it.mac(mac);
+  if (under) receipts();
+  await looks((await it.change({ op: "thread.create", title: "Fix the test", runner })).made);
+  const work = crypto.randomUUID(), stop = crypto.randomUUID(), more = under ? { reserve: true } : {};
+  void send(spoken(work, "Fix the test", more));
+  await it.until(() => mac.started.length, "the Mac to start");
+  /** Stops it by voice or by hand; his connection is gone before he is told anything. */
+  const stops = async (how: string) => {
+    if (how === "said") void send(spoken(stop, "Stop", more));
+    else void send(under ? { type: "request.stop", request: work } : { type: "stop", run: work });
+    await it.until(() => it.list("run")[0].stopping || it.list("run")[0].state !== "running", "the stop");
+    ws.readyState = 3;
+    it.close();
+  };
+  /** What his Mac hears about it on a new connection, asking as it does. */
+  const hears = async (how: string, resent = false) => {
+    const now = await it.open(["core.v1", "app-only.voice.v1"]);
+    if (under) receipts(now);
+    now.sent.length = 0;
+    const id = how === "said" ? stop : work;
+    const ask = (message: object) => it.home.webSocketMessage(now, JSON.stringify(message));
+    if (resent) await ask(spoken(id, "Stop", more));
+    else if (!under) {
+      if (how === "pressed") await ask({ type: "stop", run: id });
+      await ask({ type: "request.resume", id });
+    }
+    else await ask({ type: how === "said" ? "request.status" : "request.stop", request: id });
+    await it.until(() => now.sent.some((message: any) => ["reply", "request.receipt", "request.resumed"].includes(message.type)), "an answer");
+    const told = now.sent.filter((message: any) => ["reply", "request.receipt", "request.resumed"].includes(message.type));
+    const reply = told.find((message: any) => message.type === "reply");
+    if (under && reply) assert.deepEqual([told[0].state, told[0].run], ["accepted", reply.id], "his Mac learns whose reply this is first");
+    return reply?.text ?? told[0];
+  };
+  const left = () => it.until(() => !it.home.hearing.size, "the first answer, which nobody heard");
+  return { ...at, mac, runner, work, stops, hears, left };
+}
+
+for (const under of [false, true]) for (const how of ["said", "pressed"]) test(`a Stop ${how} as his connection drops, for work on a Mac that is away, is never called done before it is${under ? ", under receipts" : ""}`, async (t) => {
+  const { it, mac, runner, stops, hears, left } = await dropping(t, under);
+  it.core.runners.gone(runner);
+  await stops(how);
+  await left();
+  assert.match(await hears(how), /hasn't said that it has, so it may still be going/);
+  it.restart();
+  assert.match(await hears(how), /hasn't said that it has, so it may still be going/);
+  if (how === "said") assert.match(await hears(how, true), /hasn't said that it has/, "and when the same words are sent again");
+  assert.deepEqual(it.list("run").map((run) => [run.state, run.stopping]), [["running", true]]);
+
+  await it.mac(mac);
+  await it.until(() => it.list("run")[0].state === "stopped", "the Mac to say so");
+  assert.equal(await hears(how), how === "said" ? "Stopped “Fix the test”." : "Okay, I stopped.");
 });

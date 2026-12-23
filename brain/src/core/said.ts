@@ -136,25 +136,45 @@ export async function said(core: Core, asked: Asked, wait = SAID_MS): Promise<He
     if (gone()) return undefined;
     if (!stop.aborted) return typeof heard === "object" ? heard : { state: "done", text: STILL };
     if (!going(core.work, words.thread).some((other) => other.id === run)) return { state: "done", text: FINISHED };
-    core.change((work) => work.stopRuns([run]));
+    core.change((work) => {
+      work.stopRuns([run]);
+      if (!store.answered(`${key}:stop`)) store.keep(`${key}:stop`, "said", run);
+    });
     return await ended(core, [run], gone);
   } finally {
     aloud.delete(run);
   }
 }
 
-/** What to tell him about runs that were asked to stop, once they have ended or it has waited long enough to hear. */
+export function missedStop(core: Core, node: string, id: string): Heard | undefined {
+  const key = keyOf(node, id);
+  const did: Did | undefined = core.store.answered(key)?.answer;
+  if (!did) return;
+  if ("stopped" in did) return stopAnswer(core, did.stopped, did.title);
+  if ("run" in did) {
+    const run = core.store.answered(`${key}:stop`)?.answer;
+    if (run) return stopAnswer(core, [run]);
+  }
+}
+
+const stillGoing = (core: Core, runs: string[]) =>
+  runs.some((name) => [core.store.get("run", name), ...core.work.under(name)].some((run) => run && isActive(run)));
+
 async function ended(core: Core, runs: string[], gone: () => boolean, title?: string): Promise<Heard | undefined> {
-  const left = () => runs.some((name) => [core.store.get("run", name), ...core.work.under(name)].some((run) => run && isActive(run)));
-  await until(core, STOP_MS, () => gone() || !left() || undefined);
+  await until(core, STOP_MS, () => gone() || !stillGoing(core, runs) || undefined);
   if (gone()) return undefined;
+  return stopAnswer(core, runs, title);
+}
+
+function stopAnswer(core: Core, runs: string[], title?: string): Heard {
+  if (stillGoing(core, runs)) return { state: "done", text: `I told ${title ? `“${title}”` : "it"} to stop, but it hasn't said that it has, so it may still be going.` };
   const now = runs.flatMap((name) => core.store.get("run", name) ?? []);
-  if (!left() && !now.some(({ state }) => state === "stopped")) {
+  if (now.length !== runs.length) return { state: "done", text: GONE };
+  if (!now.some(({ state }) => state === "stopped")) {
     const failed = now.find(({ state }) => state === "failed");
     if (failed) return { state: "done", text: `I can't say that ${title ? `“${title}”` : "it"} stopped. ${failed.reason ?? "It ended with an error."}` };
     return { state: "done", text: title ? `“${title}” had already finished.` : FINISHED };
   }
-  if (left()) return { state: "done", text: `I told ${title ? `“${title}”` : "it"} to stop, but it hasn't said that it has, so it may still be going.` };
   return { state: "done", text: title ? `Stopped “${title}”.` : STOPPED };
 }
 
