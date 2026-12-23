@@ -214,7 +214,7 @@ export class MockWork implements WorkSource {
   constructor(mode: "live" | "empty" | "offline" = "live", private act?: (about: About, text: string) => { say: string; did?: { text: string; app: string }; todo?: string } | undefined) {
     const { work, entries } = seed(clock())
     this.log = entries
-    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [], adds: "now", tells: true } : { ...work, threads: work.threads.map(this.going), tells: true, offline: mode === "offline" }
+    this.work = mode === "empty" ? { agents: work.agents.slice(0, 1), threads: [], requests: [], issues: [], projects: [], connections: [], did: [], computers: [], coders: [], adds: "now", tells: true, reminds: true } : { ...work, threads: work.threads.map(this.going), tells: true, reminds: true, offline: mode === "offline" }
     if (mode === "live") this.drift()
   }
 

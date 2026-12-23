@@ -11,6 +11,7 @@ import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { HomeArea, HomeSide } from "./home"
+import { snoozes } from "./reminders"
 import { Route } from "./route"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -207,6 +208,71 @@ it("lists in Today his to-dos due today or overdue, to tick off and take back", 
   expect(state()).toBe("todo")
   await act(async () => { await work.run({ type: "issue.update", issue: work.read().issues.find((i) => i.title === "Water the plants")!.id, patch: { state: "canceled" } }); await new Promise((r) => setTimeout(r, 600)) })
   expect(rows()).toEqual(["Return the drill, overdue"])
+})
+
+it("puts a reminder above everything at its time, until he says done or snoozes it", async () => {
+  const work = new MockWork("empty")
+  work.delay = 0
+  const make = async (title: string, at: number) => {
+    const { id } = await work.run({ type: "issue.create", title }) as { id: string }
+    await work.run({ type: "issue.remind", issue: id, at })
+    return id
+  }
+  const now = Date.now(), MIN = 60_000
+  const mom = await make("Call mom", now - 5 * MIN), soon = await make("Take the bread out", now + 400)
+  await make("Next week", now + 7 * 24 * 60 * MIN)
+  const el = await open(undefined, work)
+  const due = () => [...el.querySelectorAll('[aria-label="Reminders"] li')].map((li) => li.querySelector(".text-body")!.textContent)
+  const press = (label: string) => act(async () => { document.querySelector<HTMLElement>(`[aria-label="${label}"]`)!.click(); await new Promise((r) => setTimeout(r, 10)) })
+  const of = (id: string) => work.read().issues.find((i) => i.id === id)!
+  expect(due()).toEqual(["Call mom"])
+  expect(el.querySelector("main")!.textContent).not.toContain("Next week")
+  await act(async () => { await new Promise((r) => setTimeout(r, 600)) })
+  expect(due()).toEqual(["Call mom", "Take the bread out"])
+  const run = vi.spyOn(work, "run")
+  await press("Snooze Call mom")
+  await act(async () => { [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].find((n) => n.textContent!.startsWith("In 1 hour"))!.click(); await new Promise((r) => setTimeout(r, 10)) })
+  expect(run.mock.lastCall![0]).toMatchObject({ type: "issue.remind", issue: mom, was: now - 5 * MIN })
+  expect(Math.abs(of(mom).remind_at! - now - 60 * MIN)).toBeLessThan(10_000)
+  expect(due()).toEqual(["Take the bread out"])
+  await press("Done: Take the bread out")
+  expect(of(soon).state).toBe("done")
+  expect(due()).toEqual([])
+})
+
+it("offers this evening only while it is still ahead", () => {
+  const labels = (hour: number) => snoozes(new Date(2027, 2, 9, hour, 30).getTime()).map((s) => s.label)
+  expect(labels(12)).toEqual(["In 10 minutes", "In 1 hour", "This evening", "Tomorrow morning"])
+  expect(labels(17)).toEqual(["In 10 minutes", "In 1 hour", "Tomorrow morning"])
+  expect(snoozes(new Date(2027, 2, 13, 20, 0).getTime()).at(-1)!.at).toBe(new Date(2027, 2, 14, 9, 0).getTime())
+})
+
+it("lets him set, move and take away a reminder on a to-do, only for a time to come", async () => {
+  const work = new MockWork("empty")
+  work.delay = 0
+  const due = new Date(2100, 2, 9, 23, 59, 59).getTime()
+  const { id } = await work.run({ type: "issue.create", title: "Water the plants", patch: { due } }) as { id: string }
+  const el = await open("todos", work)
+  const at = () => work.read().issues.find((i) => i.id === id)!.remind_at
+  const press = (label: string) => act(async () => { [...document.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent)!.startsWith(label))!.click(); await new Promise((r) => setTimeout(r, 10)) })
+  const field = (label: string) => document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!
+  const type = (label: string, value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(label), value)
+    field(label).dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  await act(async () => { [...el.querySelectorAll<HTMLElement>("main *")].find((n) => !n.children.length && n.textContent === "Water the plants")!.click() })
+  await press("Remind me")
+  expect([field("Reminder date").value, field("Reminder time").value]).toEqual(["2100-03-09", "09:00"])
+  await press("Save")
+  expect(at()).toBe(new Date(2100, 2, 9, 9, 0).getTime())
+  expect(work.read().issues.find((i) => i.id === id)!.due).toBe(due)
+  await press("Change reminder")
+  await type("Reminder date", "2020-01-01")
+  expect(document.body.textContent).toContain("That time has passed.")
+  await press("Save")
+  expect(at()).toBe(new Date(2100, 2, 9, 9, 0).getTime())
+  await press("Remove reminder")
+  expect(at()).toBeUndefined()
 })
 
 it("lets him give a to-do a day and a time, and take them off again", async () => {

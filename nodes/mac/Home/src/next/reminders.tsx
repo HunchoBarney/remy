@@ -34,14 +34,14 @@ export function snoozes(now: number) {
   ]
 }
 
-/** What he asked to be reminded of and is due now, until he says done or snoozes it. */
+/** What he asked to be reminded of and is due now, longest waiting first, until he says done or snoozes it. */
 export function Reminders({ due }: { due: OwnToDo[] }) {
   const run = useRun()
   if (!due.length) return null
   return (
     <Section title="Reminders">
       <ul aria-label="Reminders">
-        {due.map((t) => {
+        {[...due].sort((a, b) => a.remind_at! - b.remind_at!).map((t) => {
           const choices = snoozes(clock())
           return (
             <li key={t.id}>
