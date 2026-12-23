@@ -1,8 +1,8 @@
 import type { ActivityItem, ConnectedApp, Did as Recorded, Task, TaskList } from "@/bridge/types"
-import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Instruction, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
+import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Instruction, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Plan as CorePlan, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
 import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
-import type { Agent, Coder, Computer, Connection, Did, Entry, Issue, IssueState, Project, Pull, Request, RequestKind, Spent, Thread, Told } from "./model"
+import type { Agent, Coder, Computer, Connection, Did, Entry, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, Spent, Thread, Told } from "./model"
 
 export interface Lookup { get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined }
 /** What a run is doing this moment, which the brain sends and never stores. */
@@ -48,9 +48,10 @@ export function agent(a: CoreAgent, from: Lookup): Agent {
 }
 
 const number = (url = "") => Number(/\/(?:pull|merge_requests)\/(\d+)/.exec(url)?.[1] ?? 0)
-function pull(result: Result): Pull {
+/** `all`: a later run that reports the same one again doesn't make it younger. */
+function pull(result: Result, all = [result]): Pull {
   const { state = "open", checks } = result.pull_request ?? {}
-  return { number: number(result.url), title: result.title, body: result.summary, state, url: result.url, checks: checks ? [{ name: "Checks", state: ({ pending: "running", passing: "pass", failing: "fail" } as const)[checks] }] : [] }
+  return { number: number(result.url), title: result.title, body: result.summary, state, url: result.url, at: Math.min(...all.filter((r) => r.kind === result.kind && r.url === result.url).map((r) => r.created_at)), checks: checks ? [{ name: "Checks", state: ({ pending: "running", passing: "pass", failing: "fail" } as const)[checks] }] : [] }
 }
 const newest = <T extends { updated_at: number }>(rows: T[]) => rows.reduce<T | undefined>((best, row) => (best && best.updated_at >= row.updated_at ? best : row), undefined)
 
@@ -109,7 +110,7 @@ export function thread(t: CoreThread, all: Run[], results: Result[], live: Map<s
   const step = !run ? undefined : run.stopping ? "Stopping" : run.lost ? (runner?.name ?? "Its computer") + " is offline" : run.state === "running" ? run.merge ? "Checking the pull request" : live.get(run.id)?.step : run.reason
   return {
     id: t.id, title: t.title, agent: t.agent, at: t.last_at, state: t.state === "idle" ? undefined : t.state, step: step && stepTitle(step, "started"), started_at: going ? run.started_at ?? run.created_at : undefined,
-    parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made), merge: mergeOf(t, made, all, last, from), added: diff?.stats?.added, removed: diff?.stats?.removed,
+    parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made, results), merge: mergeOf(t, made, all, last, from), added: diff?.stats?.added, removed: diff?.stats?.removed,
     diff: diff && { revision: diff.revision, full: !!diff.full, title: diff.title, workspace: t.workspace?.id },
     detached: !!t.parent && !!work && (!work.parent || (from.get("run", work.parent)?.thread ?? t.parent) !== t.parent),
     ...(takes && { run: takes.id }), stopping: run?.stopping, spent: whole ? spent(runs) : undefined,
@@ -119,19 +120,20 @@ export function thread(t: CoreThread, all: Run[], results: Result[], live: Map<s
 }
 
 export const told = (i: Instruction): Told => ({ id: i.id, at: i.created_at, text: i.title, targets: i.targets })
+export const plan = ({ id, created_at: at, title, goal, project, state, reason, thread, pieces }: CorePlan): Plan => ({ id, at, title, goal, project, state, reason, thread, pieces })
 
 const kinds: Partial<Record<string, RequestKind>> = { send: "send", merge: "merge", delete: "delete", remove: "delete", buy: "spend", pay: "spend", call: "call", run: "command" }
 const ends: Record<Exclude<CoreRequest["state"], "open">, string> = { approved: "Approved without your changes", declined: "You said no", answered: "Already answered", expired: "No answer in time", canceled: "No longer needed" }
 export const request = (r: CoreRequest, from: Lookup): Request => ({
   id: r.id, agent: r.agent ?? from.get("thread", r.thread)?.agent ?? "remy", kind: r.kind === "question" ? "question" : r.id.startsWith(r.run + ":start") ? "access" : kinds[r.yes?.split(" ")[0].toLowerCase() ?? ""] ?? "access",
   title: r.title, facts: r.details, yes: r.yes ?? "Approve", questions: r.questions, at: r.created_at, expires_at: r.expires_at, thread: r.thread, issue: r.issue,
-  ...(r.mail && { mail: r.mail }), ...(r.state !== "open" && { closed: ends[r.state] }),
+  ...(r.mail && { mail: r.mail }), ...(r.state !== "open" && { closed: r.unsent ?? ends[r.state] }), ...(r.unsent && { unsent: true }), ...((r.state === "canceled" || r.state === "expired") && { lapsed: true }),
 })
 
 export const issue = (i: CoreIssue, body?: string, events?: CoreEvent[]): Issue => ({
   id: i.id, key: i.project || i.source ? i.id : "", title: i.title, body: body ?? (i.excerpt || undefined), ...(body === undefined && i.excerpt && { partial: true as const }), state: states[i.state], priority: corePriority.indexOf(i.priority), labels: i.labels,
   assignee: i.assignee === "me" ? "me" : i.assignee?.agent ?? (i.project ? undefined : "me"), project: i.project, parent: i.parent, blocked_by: i.blocked_by.length ? i.blocked_by : undefined,
-  threads: i.links.flatMap((l) => (l.kind === "thread" ? [l.id] : [])), due: i.due, at: i.updated_at, source: i.source?.app ?? (i.project ? undefined : "remy"),
+  threads: i.links.flatMap((l) => (l.kind === "thread" ? [l.id] : [])), due: i.due, at: i.updated_at, source: i.source?.app ?? (i.project ? undefined : "remy"), url: i.source?.url,
   comments: events?.flatMap(({ seq, at, body }) => (body.type === "message" ? [{ id: i.id + ":" + seq, by: body.from === "me" ? "me" : body.agent, name: body.name, at, text: body.text }] : [])),
 })
 
@@ -144,11 +146,12 @@ export const connections = (apps: ConnectedApp[], agents: CoreAgent[]): Connecti
   })
 })
 
-/** His own to-do apps keep their to-dos; here they sit beside Remy's. */
+/** His own to-do apps keep their to-dos; here they sit beside Remy's. A day with no time is its last second, as `hasTime` reads it. */
 export const TASK = "task:"
+export const isTask = (i: Issue) => i.id.startsWith(TASK)
 export const task = (t: Task, lists: TaskList[]): Issue => ({
   id: TASK + t.id, key: "", title: t.title, body: t.notes, state: t.done ? "done" : "todo", priority: { high: 3, medium: 2, low: 1 }[t.priority as "high"] ?? 0,
-  labels: [], assignee: "me", threads: [], due: t.due, at: t.due ?? 0, source: lists.find((l) => l.id === t.list)?.source ?? "remy",
+  labels: [], assignee: "me", threads: [], due: t.due_all_day && t.due !== undefined ? new Date(t.due).setHours(23, 59, 59, 0) : t.due, at: t.due ?? 0, source: lists.find((l) => l.id === t.list)?.source ?? "remy", url: t.url,
 })
 export const did = (a: ActivityItem): Did => ({ id: a.id, at: a.at, agent: "remy", app: a.app, text: a.text, state: a.verified === false ? "unconfirmed" : undefined, undo: a.undoable, undone: a.undone })
 /** A row of the brain's record. A bot copied from today's app keeps its face on what it did before. */

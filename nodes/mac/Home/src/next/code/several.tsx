@@ -102,7 +102,7 @@ const Row = ({ face, title, open, note, tone, children }: { face: ReactNode; tit
     {children}
   </li>
 )
-const warn = "text-[light-dark(#b54a20,#ffab82)]"
+export const warn = "text-[color:light-dark(#b54a20,#ffab82)]"
 
 /** Writes one message to every task he picked, listing each and whether it can still take it. */
 export function TellSeveral({ several }: { several: Several }) {

@@ -49,6 +49,7 @@ export function composeOf(value: unknown, draft = false): MailCompose {
   if (typeof from.subject !== "string" || typeof from.text !== "string") throw new Refusal("That message couldn't be read");
   if (jsonBytes(from.text) > TEXT_BYTES) throw new Refusal("That message is too long");
   for (const id of [from.thread, from.forward]) if (id !== undefined && !gmailId(id)) throw new Refusal("That conversation is gone");
+  if (from.seen !== undefined && (!Array.isArray(from.seen) || !from.seen.every(gmailId))) throw new Refusal("That message couldn't be read");
   if (from.draft !== undefined && (typeof from.draft !== "string" || !/^[\w-]{1,128}$/.test(from.draft))) throw new Refusal("That draft is gone");
   const to = emails(from.to, "To");
   const cc = emails(from.cc, "Cc").filter((one) => !to.includes(one));
@@ -63,7 +64,7 @@ export function composeOf(value: unknown, draft = false): MailCompose {
     if (from.forward && files.length) throw new Refusal("A forward can't take more files yet");
   }
   return { key: from.key, account: from.account, to, subject, text: from.text, ...(from.signed === true ? { signed: true } : {}), ...(cc.length ? { cc } : {}), ...(bcc.length ? { bcc } : {}),
-    ...(from.thread ? { thread: from.thread } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...(from.draft_files ? { draft_files: true } : {}) };
+    ...(from.thread ? { thread: from.thread, ...(from.seen ? { seen: from.seen } : {}) } : {}), ...(from.forward ? { forward: from.forward } : {}), ...(files.length ? { files } : {}), ...(from.draft ? { draft: from.draft } : {}), ...(from.draft_files ? { draft_files: true } : {}) };
 }
 
 const attachment = (files: MailUpload[] = []) => files.length ? { attachment: files.map(({ key, name, mime }) => ({ s3key: key, name, mimetype: mime })) } : {};

@@ -173,7 +173,7 @@ test("in the new app a to-do due today is in Calendar and within reach on Home, 
     assert.equal(await card.count(), 0, "Back opened the closed to-do again")
     await me.go("Calendar")
     await open()
-    await card.getByRole("button", { name: "Remove issue" }).click()
+    await card.getByRole("button", { name: "Remove to-do" }).click()
     await shows(0)
     const kept = async () => (await own.mac.ask({ type: "core.get", query: { op: "list", kind: "issue" } })).changes.some(({ object }) => object.title === title)
     for (let tries = 0; await kept(); tries++) { assert.ok(tries < 200, "it was never removed"); await settle(50) }

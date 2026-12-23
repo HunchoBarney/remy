@@ -6,11 +6,12 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { usePhone } from "@/hooks/use-phone"
 import { onCard } from "@/lib/phone"
+import { apart, whenOf } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { checksState, childrenOf, live, type Entry, type Thread } from "@/work/model"
+import { checksState, childrenOf, live, type Entry, type Thread, type Work } from "@/work/model"
 import { useEntries, useStore, useWork } from "@/work/store"
 import { Ask } from "./ask"
-import { agentOf, Dot, Face, IssueGlyph, Since, stateWords } from "./bits"
+import { agentOf, Dot, Face, IssueGlyph, Since, stateWords, useToday } from "./bits"
 import { NextStep, useHere } from "./code/here"
 import { CheckMark, PullIcon, pullState, WorkPane, type Pane } from "./pane"
 import { Prose, WebLink } from "@/components/prose"
@@ -92,6 +93,14 @@ export const Line = memo(function Line({ entry, route, lead }: { entry: Entry; r
   )
 })
 
+/** What a conversation shows. A question he has answered is there as his answer. */
+export const shown = (entries: Entry[] | undefined, work: Work) => entries?.filter((e) => e.kind !== "request" || work.requests.some((r) => r.id === e.request))
+
+/** When what follows was said, where the conversation starts or picks up again. */
+export function Moment({ before, at, today }: { before?: number; at: number; today: number }) {
+  return before === undefined || apart(before, at) ? <p className="text-center text-meta text-muted-foreground tabular"><time dateTime={new Date(at).toISOString()}>{whenOf(at, today)}</time></p> : null
+}
+
 /** What it is doing now, in its place in the conversation. */
 export function Working({ thread, lead, helpers }: { thread: Thread; lead: boolean; helpers?: number }) {
   const agent = agentOf(useWork(), thread.agent)
@@ -115,6 +124,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const before = () => Boolean(source.earlier?.(id))
   const more = useSyncExternalStore(subscribe, before, before)
   const thread = work.threads.find((t) => t.id === id)
+  const today = useToday()
   const { on, phone } = usePhone()
   const [pane, setPane] = useState<Pane>()
   const here = useHere(thread)
@@ -134,7 +144,8 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
   const children = childrenOf(work, id).filter((c) => live(c.state))
   const toggle = (next: Pane, from?: HTMLElement) => { opener.current = from ?? document.activeElement as HTMLElement; setPane(pane === next ? undefined : next) }
   const chip = "flex h-6 min-w-0 items-center gap-1 rounded-full px-2 text-small text-muted-foreground"
-  const last = entries?.at(-1)
+  const said = shown(entries, work)?.filter((e) => e.kind !== "request" || !on || !onCard(phone, id))
+  const last = said?.at(-1)
   const earlier = more ? source.earlier?.(id) : undefined
   /** Keeps what he is reading where it is while older lines arrive above it. */
   const back = async () => {
@@ -157,6 +168,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
               {agent?.deleted
                 ? <span className={chip}><Face agent={agent} size={15} /> {agent.name}</span>
                 : <button className={cn(chip, "outline-none hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50")} onClick={() => route.go({ area: "bots", id: thread.agent })}><Face agent={agent} size={15} /> {agent?.name}</button>}
+              {thread.state === "failed" && <span className={cn(chip, "text-destructive")}><Dot state="failed" /> {stateWords.failed}</span>}
               {issue && <button className={cn(chip, "outline-none hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50")} onClick={() => route.go(issuePlace(issue))}><IssueGlyph state={issue.state} size={13} /> {issue.key || "To-do"}</button>}
               {project && <span className={chip}><Folder className="size-3.5" /> {project.name}</span>}
               {thread.branch && <span className={cn(chip, "max-w-56")} title={thread.branch}><GitBranch className="size-3.5 shrink-0" /> <span className="truncate font-mono text-meta">{thread.branch}</span></span>}
@@ -171,13 +183,12 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
             <div ref={log} role="log" aria-label="Conversation" tabIndex={0} onScroll={({ currentTarget: el }) => { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; if (following.current) setBelow(false) }} className="h-full overflow-y-auto outline-none [overflow-anchor:none]">
               <div className="mx-auto w-full max-w-[720px] space-y-3.5 px-6 pt-3 pb-4">
                 {earlier && <Button size="xs" variant="ghost" className="mx-auto flex rounded-full text-muted-foreground" onClick={() => void back()}>Earlier</Button>}
-                {!entries ? <><Skeleton className="ml-auto h-9 w-56 rounded-2xl" /><Skeleton className="h-14 w-96" /></> : entries.map((entry, i) => {
-                  if (entry.kind === "request" && on && onCard(phone, id)) return null
-                  const before = entries[i - 1]
+                {!said ? <><Skeleton className="ml-auto h-9 w-56 rounded-2xl" /><Skeleton className="h-14 w-96" /></> : said.map((entry, i) => {
+                  const before = said[i - 1]
                   const mine = "agent" in entry ? entry.agent : undefined
-                  return <Fragment key={entry.id}><Line entry={entry} route={route} lead={!before || !("agent" in before) || before.agent !== mine} /></Fragment>
+                  return <Fragment key={entry.id}><Moment before={before?.at} at={entry.at} today={today} /><Line entry={entry} route={route} lead={!before || !("agent" in before) || before.agent !== mine} /></Fragment>
                 })}
-                {entries && (busy || children.length > 0) && <Working thread={thread} helpers={busy ? 0 : children.length} lead={!last || !("agent" in last) || last.agent !== thread.agent} />}
+                {said && (busy || children.length > 0) && <Working thread={thread} helpers={busy ? 0 : children.length} lead={!last || !("agent" in last) || last.agent !== thread.agent} />}
               </div>
             </div>
             {below && <Button size="sm" variant="outline" className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full shadow-sm" onClick={latest}><ArrowDown /> Latest</Button>}
