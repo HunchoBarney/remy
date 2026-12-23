@@ -52,6 +52,8 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
       return here ? i : { ...i, comments: [...comments, { id: "sending", by: "me", at: now, text: command.text }] }
     })
     case "pull.merge": return { ...work, threads: work.threads.map((t) => (t.id === command.thread ? { ...t, merge: { state: "asking" as const } } : t)) }
+    case "plan.update": return { ...work, plans: work.plans?.map((p) => (p.id === command.plan ? { ...p, pieces: command.pieces } : p)) }
+    case "plan.delete": return { ...work, plans: work.plans?.filter((p) => p.id !== command.plan) }
     case "request.answer": return { ...work, requests: work.requests.filter((r) => r.id !== command.request) }
     case "agent.update": return { ...work, agents: work.agents.map((a) => (a.id === command.agent ? { ...a, ...command.patch } : a)) }
     case "connection.allow": return { ...work, connections: work.connections.map((c) => {

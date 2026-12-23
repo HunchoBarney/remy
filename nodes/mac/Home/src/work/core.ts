@@ -5,12 +5,13 @@ import type { About, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Issue, R
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
 import * as from from "./from-core"
-import { cantCode, emptyWork, withRepo, type About as Open, type Answer, type Command, type Entry, type Invite, type IssuePatch, type Work, type Workspace } from "./model"
+import { cantCode, draftOf, emptyWork, samePieces, withRepo, type About as Open, type Answer, type Command, type Entry, type Invite, type IssuePatch, type PlanDraftPiece, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 export const CORE = "core.v1"
 const RUNNERS = "runners"
 const TELL = "run.tell"
+const PLAN = "plan.start"
 type Reply = Extract<CoreOutbound, { type: "core" }>
 type Failure = Extract<CoreOutbound, { type: "error" }>
 /** Adding and removing computers is asked beside the core, on the same connection (docs/core-protocol.md). */
@@ -145,6 +146,8 @@ export class CoreSource implements WorkSource {
       joined: this.joined,
       tells: state.features.includes(TELL),
       told: copy.all("instruction").sort((a, b) => b.created_at - a.created_at).map(from.told),
+      plans: state.features.includes(PLAN) ? copy.all("plan").sort((a, b) => b.created_at - a.created_at).map(from.plan) : undefined,
+      parallel: Object.fromEntries(copy.all("runner").map((r) => [r.id, r.parallel])),
       offline: state.connection !== "online",
     }
   }
@@ -249,6 +252,7 @@ export class CoreSource implements WorkSource {
 
   run = async (command: Command): Promise<Answer> => {
     const { copy } = this
+    if (command.type.startsWith("plan.") && !this.client.state.features.includes(PLAN)) throw new Refused("Remy can’t plan work right now.", "unsent")
     switch (command.type) {
       case "thread.start": {
         this.saved(command.project ?? copy.get("issue", command.issue)?.project, command.issue)
@@ -264,6 +268,26 @@ export class CoreSource implements WorkSource {
         const { made } = await this.change({ op: "run.tell", project: command.project, runs: command.runs, text: command.text }, command.key)
         return { id: made }
       }
+      case "plan.create": {
+        const { made } = await this.change({ op: "plan.create", project: command.project, goal: command.goal }, command.key)
+        return { id: made }
+      }
+      case "plan.draft": await this.change({ op: "plan.draft", plan: command.plan, text: command.text }); return {}
+      case "plan.update": {
+        await this.inTurn(command.plan, () => this.change({ op: "plan.update", plan: command.plan, expect: this.seenPlan(command.plan, command.was).revision, pieces: command.pieces.map(draftOf) }))
+        return {}
+      }
+      case "plan.start": {
+        // His last edit is saved first, so what starts is what he saw.
+        await this.inTurn(command.plan, async () => {
+          const plan = this.seenPlan(command.plan, command.pieces)
+          this.saved(plan.project)
+          await this.change({ op: "plan.start", plan: plan.id, expect: plan.revision })
+        })
+        return {}
+      }
+      case "plan.go": await this.change({ op: "plan.go", plan: command.plan, piece: command.piece }); return {}
+      case "plan.delete": await this.change({ op: "plan.delete", plan: command.plan }); return {}
       case "pull.merge": await this.change({ op: "pull.merge", thread: command.thread, url: command.url }); return {}
       case "stop": {
         const { unconfirmed = [] } = await this.change(command.thread ? { op: "run.stop", thread: command.thread } : { op: "run.stop", all: true })
@@ -377,6 +401,14 @@ export class CoreSource implements WorkSource {
   private saved(project?: string, issue?: string) {
     if (project && this.saving.has(project)) throw new Refused("The project’s repositories are still being saved. Try again in a moment.", "unsent")
     if (issue && this.saving.has(issue)) throw new Refused("Your edit to this issue is still being saved. Try again in a moment.", "unsent")
+  }
+
+  /** This plan, unless its pieces are no longer the ones he saw. */
+  private seenPlan(id: string, pieces: PlanDraftPiece[]) {
+    const plan = this.copy.get("plan", id)
+    if (!plan) throw new Refused("That plan is gone.", "not_found")
+    if (!samePieces(plan.pieces, pieces)) throw new Refused("This plan changed somewhere else. Check it and try again.", "conflict")
+    return plan
   }
 
   /** Makes his edits to one thing one after the other. */
@@ -546,7 +578,8 @@ export class CoreSource implements WorkSource {
       this.changed()
       void this.count()
       // A brain without it would turn down what the last one may have done.
-      if (!this.client.state.features.includes(TELL)) this.drop(({ message }) => message.type === "core.change" && message.command.op === "run.tell", UNSURE)
+      const { features } = this.client.state
+      this.drop(({ message }) => message.type === "core.change" && (message.command.op === "run.tell" ? !features.includes(TELL) : message.command.op.startsWith("plan.") && !features.includes(PLAN)), UNSURE)
       for (const { message } of this.waiting.values()) if (message.type === "core.change") this.post(message)
       for (const log of this.shown.keys()) void this.load(log)
       if (fresh) await Promise.all([this.list({ op: "list", kind: "issue", state: ["done", "canceled"], limit: 100 }), this.list({ op: "list", kind: "result", limit: 200 }),

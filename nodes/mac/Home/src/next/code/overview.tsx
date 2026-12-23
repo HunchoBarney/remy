@@ -1,4 +1,4 @@
-import { ArrowRight, Folder, FolderPlus, Layers, MessagesSquare, Plus, X } from "lucide-react"
+import { ArrowRight, Folder, FolderPlus, Layers, ListTree, MessagesSquare, Plus, X } from "lucide-react"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 import { ago } from "@/lib/format"
@@ -15,6 +15,7 @@ import { Repositories } from "./repos"
 import { useMessageTarget, useProject } from "./side"
 import { Agents, family, Results, Usage, type Inspect } from "./agents"
 import { useHere } from "./here"
+import { PlanBoard, PlanDraft, PlanGoal, useGoal, usePlans } from "./plan"
 import { canTellSeveral, TellSeveral, ToldSeveral, useSeveral } from "./several"
 
 export function Panel({ title, action, children, className }: { title: string; action?: ReactNode; children: ReactNode; className?: string }) {
@@ -123,6 +124,9 @@ export function CodeOverview({ route, native }: { route: Route; native: boolean 
   const waiting = work.requests.filter((r) => threads.some((t) => t.id === r.thread))
   const recipient = useMessageTarget(place)
   const several = useSeveral(project?.id ?? "")
+  const goal = useGoal(project?.id ?? "")
+  const { started: plans, drafts, rest } = usePlans(threads, project?.id)
+  const placeOf = (id: string) => !project && work.projects.length > 1 ? work.projects.find((p) => p.id === id)?.name : undefined
   const told = work.told?.find((t) => t.id === several.told)
   const looking = place.page === "changes" || place.page === "pull" ? work.threads.find((t) => t.id === place.id) : undefined
   const here = useHere(looking)
@@ -144,7 +148,7 @@ export function CodeOverview({ route, native }: { route: Route; native: boolean 
       {local}
     </div>
   )
-  const active = threads.some((t) => live(t.state))
+  const roaming = rest.some((t) => live(t.state)), active = roaming || plans.length > 0
   const showing = looking && (place.page === "changes" || place.page === "pull") && place.page
   return (
     <>
@@ -154,15 +158,18 @@ export function CodeOverview({ route, native }: { route: Route; native: boolean 
         <Projects />
         <div className="mt-4 grid items-start gap-5 @min-[916px]:grid-cols-[minmax(0,1fr)_minmax(324px,32%)]">
           <div ref={start} className="min-w-0 space-y-5 scroll-mt-16">
-            <Panel title={active ? "Agents" : "New task"} action={threads.length > 0 && <div className="flex flex-wrap items-center gap-2">
+            <Panel title={active ? "Agents" : "New task"} action={(threads.length > 0 || goal.offered) && <div className="flex flex-wrap items-center gap-2">
               {waiting.length > 0 && <Button size="xs" variant="pill" className="@min-[916px]:hidden" onClick={() => decisions.current?.scrollIntoView({ block: "start" })}>{waiting.length} to answer</Button>}
               {!several.on && canTellSeveral(work, threads) && <Button size="xs" variant="pill" onClick={() => { several.start(); route.go({ area: "code" }) }}><MessagesSquare />Message several</Button>}
+              {goal.offered && !goal.on && !several.on && <Button size="xs" variant="pill" onClick={() => { goal.start(); route.go({ area: "code" }) }}><ListTree />Plan a goal</Button>}
               <Usage threads={threads} of="shown" />
             </div>}>
-              {active && <Agents threads={threads} all={!project && work.projects.length > 1} controls={{ inspect, route, message: (t) => route.go({ area: "code", page: "message", id: t.id }), picking: several.on ? several : undefined }} />}
+              {plans.length > 0 && <div className="mb-3 space-y-3">{plans.map((p) => <PlanBoard key={p.id} plan={p} route={route} inspect={inspect} picking={several.on ? several : undefined} name={placeOf(p.project)} />)}</div>}
+              {roaming && <Agents threads={rest} all={!project && work.projects.length > 1} controls={{ inspect, route, message: (t) => route.go({ area: "code", page: "message", id: t.id }), picking: several.on ? several : undefined }} />}
               {told && <div className="mt-3"><ToldSeveral told={told} route={route} close={several.close} /></div>}
-              <div className={active ? "mt-3" : "agent-map rounded-[22px] border px-5 py-8"}>
-                {!active && !recipient && !several.on && <div className="mb-7 flex flex-wrap items-center justify-center gap-5">
+              {drafts.length > 0 && <div className="mt-3 space-y-3 first:mt-0">{drafts.map((p, i) => <PlanDraft key={p.id} plan={p} open={!i} name={placeOf(p.project)} onStarted={() => start.current?.scrollIntoView({ block: "start" })} />)}</div>}
+              <div className={active || drafts.length > 0 || goal.on ? "mt-3 first:mt-0" : "agent-map rounded-[22px] border px-5 py-8"}>
+                {!active && !recipient && !several.on && !goal.on && !drafts.length && <div className="mb-7 flex flex-wrap items-center justify-center gap-5">
                   {work.agents.filter((a) => a.id === "remy" || a.project === target?.id).map((a) => (
                     <button key={a.id} onClick={() => route.go({ area: "bots", id: a.id })} className="flex max-w-40 flex-col items-center gap-2 rounded-lg text-body font-semibold outline-none transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring">
                       <Face agent={a} size={46} /><span className="max-w-full truncate">{a.name}</span>
@@ -175,10 +182,10 @@ export function CodeOverview({ route, native }: { route: Route; native: boolean 
                 {several.on ? <TellSeveral several={several} /> : recipient ? <>
                   <div className="mb-1 flex items-center gap-2 px-2 text-small font-medium"><Face agent={agentOf(work, recipient.agent)} /><span className="truncate">{agentOf(work, recipient.agent)?.name} · {recipient.title}</span><Button variant="ghost" className="ml-auto" size="icon-xs" aria-label="New task" onClick={() => route.go({ area: "code" })}><X /></Button></div>
                   <Ask key={recipient.id} place={"thread:" + recipient.id} thread={recipient.id} autoFocus placeholder={(live(recipient.state) ? "Message " : "Continue with ") + agentOf(work, recipient.agent)?.name} />
-                </> : target && <Ask key={target.id} place={"code:" + target.id} project={target.id} autoFocus={!active} placeholder="What should we work on?" onStarted={started} onAddDevice={() => route.go(addDevice)} />}
+                </> : goal.on && target ? <PlanGoal goal={goal} project={target.id} /> : target && <Ask key={target.id} place={"code:" + target.id} project={target.id} autoFocus={!active} placeholder="What should we work on?" onStarted={started} onAddDevice={() => route.go(addDevice)} />}
               </div>
             </Panel>
-            {threads.length > 0 && <Outcomes key={project?.id} route={route} threads={threads} inspect={inspect} />}
+            {threads.length > 0 && <Outcomes key={project?.id} route={route} threads={rest} inspect={inspect} />}
           </div>
           <div ref={decisions} className="min-w-0 space-y-6">
             {waiting.length > 0 && <Panel title="Needs you"><div className="space-y-2">{waiting.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</div></Panel>}

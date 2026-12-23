@@ -1,0 +1,132 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
+import { Refused } from "@/work/core"
+import { MockWork } from "@/work/mock"
+import type { Command, Plan, PlanPiece, Thread, Work } from "@/work/model"
+import { WorkProvider, WorkStore } from "@/work/store"
+import { projectChoice } from "../nav"
+import { Route } from "../route"
+import { CodeOverview } from "./overview"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
+let root: Root | undefined
+let source: MockWork
+beforeEach(() => { source = new MockWork("live") })
+afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; projectChoice.set(""); source.dispose() })
+
+const piece = (id: string, more: Partial<PlanPiece> = {}): PlanPiece => ({ id, title: "Task " + id, text: "Do " + id, agent: "remy", runner: "brain", after: [], ...more })
+const plan = (more: Partial<Plan> = {}): Plan => ({ id: "pln", at: 1, title: "Launch it", goal: "Launch it", project: "remy", state: "ready", pieces: [piece("a"), piece("b"), piece("c", { after: ["a", "b"] })], ...more })
+const task = (id: string, more: Partial<Thread> = {}): Thread => ({ id, title: "Task " + id, agent: "remy", at: 1, state: "running", project: "remy", run: "run-" + id, ...more })
+const pc = { id: "pc", name: "Studio PC", kind: "pc" as const, online: true }
+
+async function open(change: Partial<Work>) {
+  let tell = () => {}
+  const subscribe = source.subscribe
+  source.subscribe = (listener) => { tell = listener; return subscribe(listener) }
+  let shown: Work = { ...source.read(), requests: [], threads: [], plans: [], ...change }
+  vi.spyOn(source, "read").mockImplementation(() => shown)
+  const now = (change: Partial<Work>) => act(async () => { shown = { ...shown, ...change }; tell() })
+  const run = vi.spyOn(source, "run").mockResolvedValue({ id: "made" })
+  const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  const store = new WorkStore(source)
+  const el = document.body.appendChild(document.createElement("div"))
+  root = createRoot(el)
+  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={store}><CodeOverview route={new Route({ area: "code" })} native={false} /></WorkProvider></RemyProvider></TooltipProvider>))
+  const all = <T extends HTMLElement>(tag: string, name: string) => [...document.querySelectorAll<T>(tag)].filter((b) => (b.getAttribute("aria-label") ?? b.textContent!.trim()) === name)
+  const button = (name: string) => all<HTMLButtonElement>("button", name)[0]
+  const press = (name: string) => act(async () => button(name).click())
+  const type = (field: HTMLElement, text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, text)
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const leave = (field: HTMLElement) => act(async () => { field.dispatchEvent(new FocusEvent("focusout", { bubbles: true })) })
+  const sent = () => run.mock.calls.map(([command]) => command as Command)
+  const rows = () => [...document.querySelectorAll("section[aria-label^='Plan: '] li")].map((li) => li.querySelector("p")?.textContent)
+  return { el, run, now, all, button, press, type, leave, sent, rows }
+}
+
+it("sends a goal the brain didn't answer again as the same press, and keeps his words until it is there", async () => {
+  const { press, type, all, run, sent, button } = await open({})
+  await press("Plan a goal")
+  const goal = () => all<HTMLTextAreaElement>("textarea", "Goal")[0]
+  expect(button("Make a plan").disabled).toBe(true)
+  await type(goal(), "Launch it")
+  run.mockRejectedValueOnce(new Error("Remy didn’t answer."))
+  await press("Make a plan")
+  expect(goal().value).toBe("Launch it")
+  run.mockRejectedValueOnce(new Refused("No.", "invalid"))
+  await press("Try again")
+  expect(sent()[0]).toEqual({ type: "plan.create", project: "remy", goal: "Launch it", key: expect.any(String) })
+  expect(sent()[1]).toEqual(sent()[0])
+  await press("Make a plan")
+  expect((sent()[2] as { key: string }).key).not.toBe((sent()[0] as { key: string }).key)
+  expect(goal()).toBeUndefined()
+})
+
+it("starts exactly the pieces on screen, and only when he presses", async () => {
+  const { el, press, sent, button, now } = await open({ plans: [plan({ state: "drafting", pieces: [] })] })
+  expect(el.textContent).toContain("Planning…")
+  await now({ plans: [plan()] })
+  expect(sent()).toEqual([])
+  expect(el.textContent).toContain("First · at the same time")
+  await press("Start 3 tasks")
+  expect(sent()).toEqual([{ type: "plan.start", plan: "pln", pieces: plan().pieces }])
+  await now({ offline: true })
+  expect(button("Start 3 tasks").disabled).toBe(true)
+})
+
+it("keeps words that couldn't be saved in their field, and starts nothing without them", async () => {
+  const { all, type, leave, run, button, press, sent } = await open({ plans: [plan()] })
+  const title = () => all<HTMLInputElement>("input", "Task")[0]
+  run.mockRejectedValueOnce(new Error("Remy didn’t answer."))
+  await type(title(), "Better words")
+  await leave(title())
+  expect(title().value).toBe("Better words")
+  expect(button("Start 3 tasks")).toBeUndefined()
+  await press("Save changes")
+  const better = plan().pieces.map((p) => (p.id === "a" ? { ...p, title: "Better words" } : p))
+  expect(sent()).toEqual([0, 1].map(() => ({ type: "plan.update", plan: "pln", pieces: better, was: plan().pieces })))
+  expect(button("Start 3 tasks")).toBeDefined()
+})
+
+it("takes a piece out of what waits for it", async () => {
+  const { press, sent } = await open({ plans: [plan()] })
+  await press("Remove Task a")
+  expect(sent()).toEqual([{ type: "plan.update", plan: "pln", pieces: [piece("b"), piece("c", { after: ["b"] })], was: plan().pieces }])
+})
+
+it("says when a computer can't take it all at once, counting only what holds a place there", async () => {
+  const pieces = [piece("a", { runner: "pc" }), piece("b", { runner: "pc" })]
+  const projects = source.read().projects, folders = { [projects[0].id]: "f1" }
+  const { el, now } = await open({ plans: [plan({ pieces })], coders: [{ ...pc, folders } as Work["coders"][number]], parallel: { pc: 2 }, threads: [task("x", { runner_id: "pc", state: "needs_you" })] })
+  expect(el.textContent).not.toContain("at a time")
+  await now({ threads: [task("x", { runner_id: "pc" })] })
+  expect(el.textContent).toContain("Studio PC does 2 at a time and has 1 going, so some wait their turn")
+  await now({ coders: [{ ...pc, folders, online: false } as Work["coders"][number]] })
+  expect(el.textContent).toContain("Studio PC is offline, so its tasks wait")
+})
+
+it("shows what each started piece does and what blocks the rest, once, and starts a blocked one only by his press", async () => {
+  const pieces = [piece("a", { state: "failed", reason: "Tests failed.", thread: "ta" }), piece("b", { state: "going", thread: "tb" }), piece("c", { after: ["a", "b"], state: "blocked", reason: "“Task a” failed." }), piece("d", { after: ["b"], state: "waiting" })]
+  const { el, rows, press, sent, all } = await open({ plans: [plan({ state: "started", pieces })], threads: [task("ta", { title: "Task a", state: "failed", run: undefined }), task("tb", { title: "Task b", step: "Reading" })] })
+  expect(rows()).toEqual(["Failed · Tests failed.", "Working · Reading", "Blocked · “Task a” failed.", "After Task b"])
+  expect(el.textContent).toContain("0 of 4 done")
+  expect(document.querySelectorAll("article")).toHaveLength(0)
+  expect(all("button", "Close plan")).toHaveLength(0)
+  expect(sent()).toEqual([])
+  await press("Start anyway")
+  expect(sent()).toEqual([{ type: "plan.go", plan: "pln", piece: "c" }])
+})
+
+it("isn't offered by a brain that can't", async () => {
+  const { button, now } = await open({ plans: undefined })
+  expect(button("Plan a goal")).toBeUndefined()
+  await now({ plans: [] })
+  expect(button("Plan a goal")).toBeDefined()
+})
