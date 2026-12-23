@@ -10,10 +10,11 @@ export const gitHub = (bare) => {
   const last = (all, count, before = all.length) => ({ nodes: all.slice(Math.max(0, before - count), before), pageInfo: { hasPreviousPage: before > count, startCursor: Math.max(0, before - count) } });
   const states = (nodes, kind) => nodes.filter(({ __typename }) => __typename === kind).map(({ status, state }) => ({ state: state ?? status, count: 1 }));
   const rollup = (checks) => checks ? { ...checks, contexts: { checkRunCountsByState: states(checks.contexts.nodes, "CheckRun"), statusContextCountsByState: states(checks.contexts.nodes, "StatusContext"), ...checks.contexts } } : null;
-  const node = ({ unresolved, ...pull }) => ({ url: `${hub.site}/${pull.number}`, body: "", isDraft: false, isCrossRepository: false, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null, reviewRequests: { totalCount: 0 }, updatedAt: "2026-01-01T00:00:00Z", reviewThreads: threads([]), commits: { nodes: [{ commit: { statusCheckRollup: rollup(pull.checks) } }] }, ...pull, ...(unresolved === undefined ? {} : { reviewThreads: threads(unresolved) }) });
+  const node = ({ unresolved, ...pull }) => ({ url: `${hub.site}/${pull.number}`, body: "", isDraft: false, isCrossRepository: false, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null, reviewRequests: { totalCount: 0 }, updatedAt: "2026-01-01T00:00:00Z", additions: 1, deletions: 0, changedFiles: 1, files: { nodes: [{ path: "x.txt", additions: 1, deletions: 0, changeType: "ADDED" }] }, newest: { totalCount: 1, nodes: [{ commit: { oid: pull.headRefOid, messageHeadline: "x", author: { name: "He" } } }] }, reviewThreads: threads([]), commits: { nodes: [{ commit: { statusCheckRollup: rollup(pull.checks) } }] }, ...pull, ...(unresolved === undefined ? {} : { reviewThreads: threads(unresolved) }) });
   hub.api = async (method, path, body) => {
     if (path === "/graphql") {
       hub.reads++;
+      hub.onRead?.(body);
       assert.deepEqual([body.variables.owner, body.variables.name], ["someone", hub.name]);
       const { number, after, ...before } = body.variables;
       const repository = { defaultBranchRef: { name: "main" }, squashMergeAllowed: hub.squash, mergeCommitAllowed: hub.merge, rebaseMergeAllowed: hub.rebase };
@@ -37,6 +38,7 @@ export const gitHub = (bare) => {
       return [201, { number, html_url: `${hub.site}/${number}`, title: body.title, draft: body.draft, head: { sha }, base: { ref: body.base } }];
     }
     Object.assign(hub.pulls.find((pull) => path.endsWith(`/${pull.number}/merge`)), { state: "MERGED" });
+    if (hub.lose) return hub.lose;
     return [200, { sha: "merge-commit", merged: true }];
   };
   return hub;

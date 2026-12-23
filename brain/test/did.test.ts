@@ -812,6 +812,31 @@ test("with the core on, a pull request shows when it's opened, and how its run e
   assert.doesNotMatch(JSON.stringify(row), /ZEBRA/);
 });
 
+test("with the core on, a merge he said yes to is a row, and one he turned down isn't", () => {
+  const { rows, core, project, end } = shared();
+  const url = "https://github.com/o/r/pull/7";
+  core.change((work) => { work.store.add("runner", { id: "mac", kind: "mac", name: "Mac", engines: [], parallel: 1, online: true, merges: true }); });
+  const merge = (yes: boolean, state: "done" | "failed" | "stopped") => {
+    const run = core.change((work) => {
+      const { id } = work.createThread({ title: "Please ZEBRA", project });
+      work.store.set("thread", work.store.need("thread", id), { workspace: { runner: "mac", id: "w1" } });
+      work.store.add("result", { id: `${id}:pr`, kind: "pull_request", title: "ZEBRA title", url, thread: id });
+      return work.merge(id, url);
+    }).value;
+    const { id } = core.change((work) => { work.moveRun(run.id, "running"); return work.ask({ kind: "approval", title: "Merge?", run: run.id }); }).value;
+    core.change((work) => { work.answer(id, { yes }); });
+    end(run, state);
+  };
+  merge(false, "stopped");
+  assert.deepEqual(rows(), []);
+  merge(true, "done")
+  merge(true, "failed");
+  assert.deepEqual(rows().map(({ text, state, item }) => [text, state, item]).sort(), [
+    ["Merged a pull request in Atlas", "done", { kind: "pull_request", url }], ["Tried to merge a pull request in Atlas", "failed", { kind: "pull_request", url }],
+  ]);
+  assert.doesNotMatch(JSON.stringify(rows()), /ZEBRA/);
+});
+
 test("with the core on, work on a computer without a project is coding work", () => {
   const { core, start, end, said } = shared();
   core.change((work) => { work.store.add("runner", { id: "mac", kind: "mac", name: "Mac", engines: [], parallel: 1, online: true }); });

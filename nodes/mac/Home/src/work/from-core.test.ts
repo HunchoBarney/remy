@@ -83,3 +83,29 @@ it("shows changes only once it is known that they are where the task works now",
   expect(shown("b", "dev_pc", [diff("a"), diff("b"), diff("next")], b)).toBe("b")
   expect(shown("b", "dev_pc", [diff("a"), diff("b"), diff("next")], b, next)).toBe("next")
 })
+
+it("offers to merge a pull request only where its computer may, and says what stands in the way", () => {
+  const url = "https://github.com/acme/notes-api/pull/7"
+  const at: Thread = { ...task, parent: undefined, workspace: { runner: "dev_mac", id: "first" } }
+  const mac = (more: object) => ({ get: (kind: string, id?: string) => (kind === "runner" && id === "dev_mac" ? { id, name: "MacBook", kind: "mac", online: true, merges: true, ...more } : undefined) as never })
+  const pr = (state: "open" | "merged"): Result => ({ id: "first:pull", run: "first", thread: task.id, kind: "pull_request", title: "Notes", url, pull_request: { state }, revision: 1, created_at: 1, updated_at: 1 })
+  const shown = (runs: Run[], { state = "open" as "open" | "merged", on = {}, of = {} } = {}) => thread({ ...at, ...of }, runs, [pr(state)], new Map(), mac(on), false, true)
+  const work: Run = { ...original, runner: "dev_mac", parent: undefined, root: "first", depth: 0, started_at: 1, usage: { ...original.usage!, session: "talk" } }
+  const merge = (state: Run["state"], reason?: string): Run => ({ ...work, id: "merge", root: "merge", agent: "remy", merge: url, sent: true, state, reason, started_at: 9, created_at: 9, updated_at: 9, usage: undefined })
+
+  expect(shown([work]).merge).toEqual({ state: "ready" })
+  expect(shown([work], { on: { online: false } }).merge).toEqual({ state: "offline" })
+  expect(shown([{ ...work, state: "running" }]).merge).toEqual({ state: "busy" })
+  expect(shown([work], { on: { merges: undefined } }).merge).toBeUndefined()
+  expect(shown([work], { state: "merged" }).merge).toBeUndefined()
+  expect(shown([work], { of: { read_only: true } }).merge).toBeUndefined()
+  expect(shown([work], { of: { workspace: undefined } }).merge).toBeUndefined()
+
+  // It is no work a message can reach, and counts as none.
+  expect(shown([work, merge("running")], { of: { state: "running" } })).toMatchObject({ merge: { state: "asking" }, step: "Checking the pull request", spent: { tokens: 190, runs: 1, reported: 1 } })
+  expect(shown([work, merge("running")]).run).toBeUndefined()
+  expect(shown([work, merge("failed", "The check test has failed since, so nothing was merged.")])).toMatchObject({ merge: { state: "ready", why: "The check test has failed since, so nothing was merged." }, step: "The check test has failed since, so nothing was merged." })
+  expect(shown([{ ...work, reason: "Its own end" }, merge("done")])).toMatchObject({ merge: { state: "ready" }, step: "Its own end" })
+  const child = { ...work, parent: "lead-run", root: "lead-run", depth: 1 }
+  expect(shown([child, merge("done")], { of: { parent: "lead" } }).detached).toBe(false)
+})

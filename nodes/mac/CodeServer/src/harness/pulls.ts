@@ -39,7 +39,27 @@ export interface Seen {
   readonly url: string;
 }
 
-type MergeMethod = "squash" | "merge" | "rebase";
+export type MergeMethod = "squash" | "merge" | "rebase";
+
+/** What a pull request changes, at its newest commit. */
+export interface Contents {
+  readonly additions: number;
+  readonly deletions: number;
+  readonly files: number;
+  /** The first hundred of them. */
+  readonly listed: ReadonlyArray<{ readonly path: string; readonly additions: number; readonly deletions: number; readonly change: string }>;
+  readonly commits: number;
+  readonly headline: string;
+  readonly author: string;
+}
+
+/** A pull request as he is asked to merge it. */
+export interface Mergeable {
+  readonly pullRequest: PullRequest;
+  readonly contents: Contents;
+  /** How it would be merged. Undefined when the repository allows no way Remy knows. */
+  readonly method: MergeMethod | undefined;
+}
 
 interface Page {
   pageInfo: { hasNextPage?: boolean; hasPreviousPage?: boolean; endCursor?: string | null; startCursor?: string | null };
@@ -71,6 +91,14 @@ type Counts = ReadonlyArray<{ state: string; count: number }> | null;
 type ContextNode =
   | { __typename: "CheckRun"; name: string; status: string; conclusion: string | null; detailsUrl: string | null }
   | { __typename: "StatusContext"; context: string; state: string; targetUrl: string | null };
+
+interface ContentsNode {
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  newest: { totalCount: number; nodes: Array<{ commit: { oid: string; messageHeadline: string; author: { name: string | null } | null } }> };
+  files: { nodes: Array<{ path: string; additions: number; deletions: number; changeType: string }> } | null;
+}
 
 interface CommentNode {
   id: string;
@@ -138,6 +166,11 @@ const REPOSITORY = `query($owner: String!, $name: String!, $branch: String!) { r
   pullRequests(headRefName: $branch, first: 20, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ${PULL} } } } }`;
 const BY_NUMBER = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
   defaultBranchRef { name } squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed pullRequest(number: $number) { ${PULL} } } }`;
+/** Everything he is asked about before a merge, all of it at one commit. */
+const FOR_MERGE = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
+  defaultBranchRef { name } squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed pullRequest(number: $number) { ${PULL}
+    additions deletions changedFiles newest: commits(last: 1) { totalCount nodes { commit { oid messageHeadline author { name } } } }
+    files(first: 100) { nodes { path additions deletions changeType } } } } }`;
 const MORE_THREADS = `query($owner: String!, $name: String!, $number: Int!, $after: String!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
   reviewThreads(first: 100, after: $after) { nodes { isResolved } pageInfo { hasNextPage endCursor } } } } }`;
 const BRANCH = `query($owner: String!, $name: String!, $branch: String!, $head: String!, $base: String!, $after: String) { repository(owner: $owner, name: $name) {
@@ -197,6 +230,13 @@ export const pullRequestOf = (node: PullNode): PullRequest => {
     updatedAt: node.updatedAt,
   };
 };
+
+/** The ways a repository lets pull requests be merged, the one to take first. */
+const methodsOf = (repository: Pick<RepositoryNode, "squashMergeAllowed" | "mergeCommitAllowed" | "rebaseMergeAllowed">): MergeMethod[] => [
+  ...(repository.squashMergeAllowed ? (["squash"] as const) : []),
+  ...(repository.mergeCommitAllowed ? (["merge"] as const) : []),
+  ...(repository.rebaseMergeAllowed ? (["rebase"] as const) : []),
+];
 
 /** GitHub's answer when it isn't a success. */
 class Refusal extends Error {
@@ -421,8 +461,24 @@ export class GitHub {
     return all.slice(oldest + 1);
   }
 
-  /** Merges only what the person said yes to: this pull request, into this branch, at this commit. */
-  async merge(branch: string, seen: Seen & { base: string; head: string }, method: MergeMethod | undefined): Promise<Record<string, unknown>> {
+  /** A task's pull request with what it changes, or undefined when it has none at that address. */
+  async forMerge(branch: string, { number, url }: Seen): Promise<Mergeable | undefined> {
+    const { pullRequest: node, ...repository } = await this.query<Omit<RepositoryNode, "pullRequests"> & { pullRequest: (PullNode & ContentsNode) | null }>(FOR_MERGE, { number });
+    if (node?.url !== url || node.isCrossRepository || node.headRefName !== branch) return undefined;
+    const { additions, deletions, changedFiles: files, newest } = node;
+    const { messageHeadline: headline = "", author = null } = newest.nodes[0]?.commit ?? {};
+    return {
+      pullRequest: pullRequestOf(await this.whole(node)),
+      contents: { additions, deletions, files, listed: (node.files?.nodes ?? []).map(({ changeType, ...file }) => ({ ...file, change: changeType.toLowerCase() })), commits: newest.totalCount, headline, author: author?.name ?? "" },
+      method: methodsOf(repository)[0],
+    };
+  }
+
+  /**
+   * Merges only what the person said yes to: this pull request, into this branch, at this commit. `check` throws when anything
+   * else about it is against that, and right after it the merge is sent once, with that `token`.
+   */
+  async merge(branch: string, seen: Seen & { base: string; head: string }, method: MergeMethod | undefined, guard?: { readonly token: string; check(now: PullRequest): void }): Promise<{ merged: true; commit?: string }> {
     const moved = (): never => fail("stale", "The pull request has changed.", { reason: "headMoved", detail: "New commits arrived since you looked. Check them, then merge again." });
     const { repository, node } = await this.numbered(seen.number);
     if (node?.url !== seen.url || node.isCrossRepository || node.headRefName !== branch) return refuse("noPullRequest", "This task has no such pull request.");
@@ -433,15 +489,12 @@ export class GitHub {
     if (pullRequest.state === "closed") return refuse("closed", "This pull request is closed.");
     if (pullRequest.state === "draft") return refuse("draft", "This pull request is still a draft.");
     if (pullRequest.mergeable === "conflicts") return refuse("conflicts", `This pull request conflicts with ${pullRequest.base}.`);
-    const allowed: MergeMethod[] = [
-      ...(repository.squashMergeAllowed ? (["squash"] as const) : []),
-      ...(repository.mergeCommitAllowed ? (["merge"] as const) : []),
-      ...(repository.rebaseMergeAllowed ? (["rebase"] as const) : []),
-    ];
+    const allowed = methodsOf(repository);
     const chosen = method ?? allowed[0] ?? "merge";
     if (!allowed.includes(chosen)) return refuse("methodNotAllowed", `This repository doesn't allow merging with ${chosen}.`, { allowed });
+    guard?.check(pullRequestOf(await this.whole(node)));
     try {
-      const { sha } = await this.request<{ sha?: string }>("PUT", `${this.path}/pulls/${pullRequest.number}/merge`, { sha: seen.head, merge_method: chosen });
+      const { sha } = await this.request<{ sha?: string }>("PUT", `${this.path}/pulls/${pullRequest.number}/merge`, { sha: seen.head, merge_method: chosen }, [], guard?.token);
       return { merged: true, ...(sha === undefined ? {} : { commit: sha }) };
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;

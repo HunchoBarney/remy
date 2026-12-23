@@ -389,7 +389,7 @@ export class Adapter {
     if (!Array.isArray(params.folders)) return fail("invalid", "folders must be a list of open projects.");
     const link = ++this.links;
     const folders = await harness.offered(params.folders);
-    return { result: { folders: folders.map(({ projectId }) => projectId) }, after: () => void (link === this.links && this.core?.connect(name, folders.map(({ folder }) => folder), params.publish === true)) };
+    return { result: { folders: folders.map(({ projectId }) => projectId) }, after: () => void (link === this.links && this.core?.connect(name, folders.map(({ folder }) => folder), params.publish === true, params.merge === true)) };
   }
 
   private hostFor(harness: Harness): Host {
@@ -454,6 +454,14 @@ export class Adapter {
       },
       publish: async (threadId, offer, signal) => {
         const { pullRequest, why } = await harness.publish(threadId, offer, signal);
+        return { pull: pullOf(pullRequest), ...(why !== undefined && { why }) };
+      },
+      proposeMerge: async (threadId, url, signal) => {
+        const found = await harness.proposeMerge(threadId, url, signal);
+        return "pullRequest" in found ? { pull: pullOf(found.pullRequest), ...(found.why !== undefined && { why: found.why }) } : found;
+      },
+      merge: async (threadId, offer, signal, sending) => {
+        const { pullRequest, why } = await harness.mergeAgreed(threadId, offer, signal, sending);
         return { pull: pullOf(pullRequest), ...(why !== undefined && { why }) };
       },
       remove: async (threadId) => {

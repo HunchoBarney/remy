@@ -345,6 +345,18 @@ test("a question can show several things and name its yes, and a pull request is
   assert.equal(report("step", { title: "Read a file" }).state, "done");
 });
 
+test("a merge is a command of its own, and only a computer that may merge says so", () => {
+  const wire = new CoreWire({ engine: "codex", spec: () => undefined });
+  const runner = { id: "x", kind: "mac", name: "Mac", os: "", arch: "", cpus: 1, memoryMb: 1, parallel: 2, engines: ["codex"] } as const;
+  const hello = (more: object) => wire.up({ type: "hello", protocol: 1, runner, folders: [], runs: [], ...more } as any)[0] as any;
+  assert.equal(hello({ merges: true }).merges, true);
+  assert.ok(!("merges" in hello({})));
+  const url = "https://github.com/owner/app/pull/1";
+  const { down, up } = wire.down({ type: "runner.command", command: { command: "c1", run: "run_1", op: "merge", thread: "thr_1", workspace: { runner: "dev_mac", id: "w1" }, url } });
+  assert.deepEqual([down, up], [[{ type: "command", key: "c1", method: "run.merge", params: { runId: "run_1", workspace: "w1", url } }], []]);
+  assert.deepEqual(wire.up({ type: "reply", key: "c1", error: { code: "refused", message: "Not from here." } }), [{ type: "runner.accept", command: "c1", error: "Not from here." }]);
+});
+
 test("the core's messages are translated without the core", () => {
   const specs = new Map<string, RunSpec>();
   const wire = new CoreWire({ engine: "codex", spec: (runId) => specs.get(runId) });

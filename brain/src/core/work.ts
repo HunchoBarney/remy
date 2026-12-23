@@ -241,6 +241,8 @@ export class Work {
     store.need("runner", where);
     const on = issue ?? thread.issue;
     if (on && !owed) this.expectCoder(on, who.id);
+    // What it would merge may change now, so a merge he hasn't said yes to is taken back.
+    this.stopRuns(this.activeRuns(name).flatMap((run) => (run.merge && !this.approved(run) ? [run.id] : [])));
     const run = begun ?? id("run");
     const repo = !begun && where !== BRAIN_RUNNER && thread.workspace?.runner !== where && thread.project ? store.get("project", thread.project)?.repos[0]?.repo : undefined;
     const may = access ?? (above?.access === "read" || !this.mayWrite(thread, who) ? "read" : "write");
@@ -260,6 +262,33 @@ export class Work {
     if (above) store.append(above.thread, { type: "child", child: run, thread: name, title: started.title }, above.id);
     this.refresh(name);
     return started;
+  }
+
+  /** Has the thread's computer ask him whether to merge this pull request of its work, as it is by then. Only his yes to that merges it. */
+  merge(name: string, url: string): Run {
+    const { store } = this;
+    const { workspace, read_only } = store.need("thread", name);
+    const going = this.activeRuns(name);
+    const same = going.find((run) => run.merge === url && !run.stopping);
+    if (same) return same;
+    const refuse = (why: string) => { throw new CoreError("refused", why); };
+    if (going.length) refuse("Work is still going on in this task. Merge once it is done.");
+    const pull = store.all("result", { thread: name }).find((result) => result.kind === "pull_request" && result.url === url);
+    if (!pull) throw new CoreError("not_found", "That pull request isn't this task's.");
+    const runner = workspace && store.get("runner", workspace.runner);
+    if (!runner?.merges || read_only) return refuse("Remy can't merge this from here. Merge it on GitHub.");
+    if (!runner.online) refuse(`${runner.name} is offline. Merge once it is back.`);
+    const run = id("run");
+    const made = store.add("run", { id: run, thread: name, agent: REMY_AGENT, title: firstLine(`Merge ${pull.title}`, 80), state: "queued", runner: runner.id, access: "write", root: run, depth: 0, merge: url, sent: true });
+    store.append(name, { type: "run", state: "queued" }, run);
+    this.order(made, { op: "merge", thread: name, workspace: workspace!, url });
+    this.refresh(name);
+    return made;
+  }
+
+  /** Whether he said yes to what `run` asked. */
+  private approved(run: Run): boolean {
+    return this.store.all("request", { state: ["approved"], thread: run.thread }).some((request) => request.run === run.id);
   }
 
   /** What whoever works on `issue` needs to know. His own words are said to be his; anyone else's are data. */
@@ -413,6 +442,7 @@ export class Work {
   private untellable(run: Run, project: string): string | undefined {
     if (this.store.need("thread", run.thread).project !== project) return "It isn't in this project.";
     if (!isActive(run)) return ENDED[run.state];
+    if (run.merge) return "It's only merging its pull request.";
     if (run.stopping) return "It's being stopped.";
     if (run.state === "needs_you" || this.store.all("request", { state: ["open"], thread: run.thread }).some((request) => request.run === run.id)) return "It's waiting for your answer.";
     if (!run.sent) return run.state === "queued" ? "It hasn't started yet." : "It's on a phone call.";
@@ -504,7 +534,8 @@ export class Work {
     }
     if (state === "running" && run.issue) this.taken(run.issue, run.agent);
     if (state === "done" && run.issue) this.finished(run.issue);
-    this.refresh(run.thread, state);
+    // A merge he turned down or that is done says nothing about how the thread's own work ended.
+    this.refresh(run.thread, run.merge && state !== "failed" ? store.all("run", { thread: run.thread }).find((other) => !other.merge && !isActive(other))?.state : state);
     return moved;
   }
 
@@ -597,7 +628,7 @@ export class Work {
 
   /** The run that takes what is said in `thread`: the one at work, else the next to start. */
   taker(thread: string): Run | undefined {
-    const active = this.activeRuns(thread).filter((run) => !run.stopping);
+    const active = this.activeRuns(thread).filter((run) => !run.stopping && !run.merge);
     return active.find((run) => run.sent) ?? active.at(-1);
   }
 

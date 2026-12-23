@@ -95,6 +95,7 @@ function seed(now: number): { work: Work; entries: Map<string, Entry[]> } {
       { id: "store", title: "Does Best Buy have the 27-inch LG?", agent: "scout", at: at(34 * MIN), state: "running", step: "Checking the Emeryville store", started_at: at(3 * MIN) },
       { id: "chat-dmv", title: "What does the DMV renewal cost?", agent: "remy", at: at(70 * MIN), state: "done" },
       { id: "folders", spent: { tokens: 34910, runs: 3, reported: 2 }, title: "Accept worktrees and detached folders", agent: "patch", at: at(5 * HOUR), state: "done", project: "remy", branch: "rem-209/folders", issue: "i209", added: 214, removed: 61, unread: true, pull: { number: 509, title: "Accept worktrees and detached folders", state: "open", body: "Opens any Git folder on this Mac, including linked worktrees and folders with no branch checked out.", checks: [{ name: "swift", state: "pass", detail: "14m" }, { name: "remycode", state: "pass", detail: "6m" }] } },
+      { id: "retry", spent: { tokens: 5120, runs: 1, reported: 1 }, title: "Retry a failed upload once", agent: "patch", at: at(7 * HOUR), state: "done", project: "remy", branch: "rem-207/retry-upload", added: 31, removed: 4, runner: "MacBook Pro", runner_id: "dev_mac", merge: { state: "ready" }, pull: { number: 507, title: "Retry a failed upload once", state: "open", url: "https://github.com/HunchoBarney/remy/pull/507", checks: [{ name: "Checks", state: "pass" }] } },
       { id: "day", title: "Plan for today", agent: "atlas", at: at(planned), state: "done" },
       { id: "links", spent: { tokens: 0, runs: 1, reported: 0 }, title: "Three dead links on the pricing page", agent: "pixel", at: at(DAY), state: "failed", step: "Tests couldn’t start", project: "site", branch: "site-31/links", issue: "s31" },
       { id: "trip", title: "Flights home for New Year", agent: "scout", at: at(2 * DAY), state: "done" },
@@ -348,13 +349,30 @@ export class MockWork implements WorkSource {
         }))
         return { id: command.key }
       }
+      case "pull.merge": {
+        const t = this.work.threads.find((x) => x.id === command.thread)!, { merge, pull } = t
+        if (merge?.state !== "ready" || !pull) return {}
+        this.thread(t.id, { state: "running", step: "Checking the pull request", merge: { state: "asking" } })
+        this.later(1200, () => {
+          const request = this.id("r")
+          if (this.work.threads.find((x) => x.id === t.id)?.state !== "running") return
+          this.thread(t.id, { state: "needs_you", step: undefined })
+          this.set({ requests: [{ id: request, agent: "remy", kind: "merge", title: `Merge pull request #${pull.number} into main?`, yes: "Merge", at: clock(), thread: t.id, facts: [
+            { label: "Pull request", value: `#${pull.number} ${pull.title}` }, { label: "Repository", value: "HunchoBarney/remy" }, { label: "Branch", value: t.branch + " into main" },
+            { label: "Commit", value: "4be1c0d27f9a3e58b6d1409c7a2f8e35d06b91c4\nTry the upload again once, by Patch" }, { label: "Changes", value: `2 files, ${t.added} lines added, ${t.removed} removed\n\nbrain/src/upload.ts\nbrain/test/upload.test.ts` },
+            { label: "Checks", value: "All passed" }, { label: "Review", value: "None is required or asked for" }, { label: "How", value: "Squash: all of it becomes one commit on main" },
+          ] }, ...this.work.requests] })
+          this.add(t.id, { kind: "request", request })
+        })
+        return {}
+      }
       case "stop": {
         const ids = new Set<string>()
         const add = (id: string) => { ids.add(id); this.work.threads.filter((t) => t.parent === id).forEach((t) => add(t.id)) }
         if (command.thread) add(command.thread)
         else this.work.threads.forEach((t) => ids.add(t.id))
         const stopped = this.work.threads.filter((t) => ids.has(t.id) && live(t.state))
-        this.set({ threads: this.work.threads.map((t) => (stopped.includes(t) ? { ...t, state: "stopped", step: "You stopped it" } : t)), requests: this.work.requests.filter((r) => !stopped.some((t) => t.id === r.thread)) })
+        this.set({ threads: this.work.threads.map((t) => (stopped.includes(t) ? { ...t, state: "stopped", step: "You stopped it", merge: t.merge && { state: "ready" } } : t)), requests: this.work.requests.filter((r) => !stopped.some((t) => t.id === r.thread)) })
         return { unconfirmed: [] }
       }
       case "request.answer": {
@@ -367,12 +385,12 @@ export class MockWork implements WorkSource {
         if (!no) this.answered?.(request, "text" in command ? command.text : undefined)
         this.add(request.thread, { kind: "notice", text: no ? "You said no: " + request.title : request.kind === "question" ? "You chose “" + answer + "”" : "You said yes: " + request.title })
         if (request.kind === "merge" && !no) {
-          this.thread(request.thread, { state: "done", pull: { ...this.work.threads.find((t) => t.id === request.thread)!.pull!, state: "merged" } })
+          this.thread(request.thread, { state: "done", merge: undefined, pull: { ...this.work.threads.find((t) => t.id === request.thread)!.pull!, state: "merged" } })
           this.set({ issues: this.work.issues.map((i) => (i.id === request.issue ? { ...i, state: "done" } : i)) })
         } else if (request.kind === "question") {
           this.thread(request.thread, { state: "running", step: "Using “" + answer + "”" })
           this.later(5000, () => this.thread(request.thread!, { state: "done", step: undefined }))
-        } else this.thread(request.thread, { state: "done", step: undefined })
+        } else this.thread(request.thread, { state: "done", step: undefined, ...(request.kind === "merge" && { merge: this.work.threads.find((t) => t.id === request.thread)?.merge && { state: "ready" } }) })
         if (request.kind === "send" && !no) this.set({ did: [{ id: this.id("d"), at: now, agent: request.agent, app: "gmail", text: request.title.replace("Send to", "Sent your reply to"), about: request.detail, thread: request.thread }, ...this.work.did] })
         return {}
       }

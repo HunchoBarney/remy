@@ -86,20 +86,32 @@ export function spent(runs: Run[]): Spent {
   return { tokens: [...totals.values()].reduce((sum, n) => sum + n, 0), runs: started, reported }
 }
 
-/** `whole`: `runs` are all it has. */
-export function thread(t: CoreThread, runs: Run[], results: Result[], live: Map<string, Live>, from: Lookup, unread: boolean, whole: boolean): Thread {
-  const run = newest(runs.filter(active)) ?? runs.reduce<Run | undefined>((best, row) => best && best.created_at >= row.created_at ? best : row, undefined)
+/** Whether he can ask to merge this thread's pull request, which its computer does when it `merges`. */
+function mergeOf(t: CoreThread, pull: Result | undefined, all: Run[], last: Run | undefined, from: Lookup): Thread["merge"] {
+  const runner = from.get("runner", t.workspace?.runner), url = pull?.url
+  if (!url || !runner?.merges || t.read_only || (pull.pull_request?.state ?? "open") !== "open") return undefined
+  const why = last?.merge === url && (last.state === "failed" || last.state === "stopped") ? last.reason : undefined
+  return { state: all.some((r) => r.merge === url && active(r)) ? "asking" : all.some(active) ? "busy" : runner.online ? "ready" : "offline", ...(why && { why }) }
+}
+
+/** `whole`: `all` are all it has. */
+export function thread(t: CoreThread, all: Run[], results: Result[], live: Map<string, Live>, from: Lookup, unread: boolean, whole: boolean): Thread {
+  // One that merges is no part of the work, but while it goes on or once it failed, that is what is to say.
+  const runs = all.filter((r) => !r.merge)
+  const latest = (rows: Run[]) => rows.reduce<Run | undefined>((best, row) => best && best.created_at >= row.created_at ? best : row, undefined)
+  const last = latest(all), work = newest(runs.filter(active)) ?? latest(runs)
+  const run = newest(all.filter(active)) ?? (last?.state === "failed" ? last : work)
   const going = run && active(run)
   const takes = runs.filter((r) => active(r) && r.sent && !r.stopping).sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1))[0]
   const runner = from.get("runner", run?.runner ?? t.runner ?? t.workspace?.runner)
   const made = newest(results.filter((r) => r.kind === "pull_request"))
   const diff = changesOf(t, results, from)
-  const step = !run ? undefined : run.stopping ? "Stopping" : run.lost ? (runner?.name ?? "Its computer") + " is offline" : run.state === "running" ? live.get(run.id)?.step : run.reason
+  const step = !run ? undefined : run.stopping ? "Stopping" : run.lost ? (runner?.name ?? "Its computer") + " is offline" : run.state === "running" ? run.merge ? "Checking the pull request" : live.get(run.id)?.step : run.reason
   return {
     id: t.id, title: t.title, agent: t.agent, at: t.last_at, state: t.state === "idle" ? undefined : t.state, step: step && stepTitle(step, "started"), started_at: going ? run.started_at ?? run.created_at : undefined,
-    parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made), added: diff?.stats?.added, removed: diff?.stats?.removed,
+    parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made), merge: mergeOf(t, made, all, last, from), added: diff?.stats?.added, removed: diff?.stats?.removed,
     diff: diff && { revision: diff.revision, full: !!diff.full, title: diff.title, workspace: t.workspace?.id },
-    detached: !!t.parent && !!run && (!run.parent || (from.get("run", run.parent)?.thread ?? t.parent) !== t.parent),
+    detached: !!t.parent && !!work && (!work.parent || (from.get("run", work.parent)?.thread ?? t.parent) !== t.parent),
     ...(takes && { run: takes.id }), stopping: run?.stopping, spent: whole ? spent(runs) : undefined,
     result: newest(results.filter((r) => r.kind !== "diff"))?.title,
     ...(runner && runner.kind !== "brain" && { runner: runner.name, runner_id: runner.id }), ...(unread && { unread }),

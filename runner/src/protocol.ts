@@ -95,6 +95,11 @@ export interface Commands {
   /** `answers` has what he chose or wrote for each part of a question, in the order asked. `allow: false` declines one. */
   "run.answer": { params: { runId: string; requestId: string } & ({ allow: boolean } | { answers: string[][] }); result: { accepted: boolean } };
   "run.read": { params: { runId: string; what: "diff" | "log"; name?: string; offset?: number }; result: { text: string; truncated: boolean } };
+  /**
+   * A run that only merges the pull request at `url`, which is of the work in `workspace`: it looks it up, asks for a yes to
+   * exactly that commit, and merges nothing else. Only a computer that says `merges` in its hello gets one.
+   */
+  "run.merge": { params: { runId: string; workspace: string; url: string }; result: { state: RunState } };
   /** Pushes a finished run's branch again, for one whose push failed. */
   "run.push": { params: { runId: string }; result: { pushed: boolean; reason?: string } };
   /**
@@ -121,8 +126,11 @@ export type Down =
   | Command;
 
 export type Up =
-  /** `folders`: only from his own computer, also when it has none. `begun`: the run's thread, while its `begin` is unanswered. */
-  | { type: "hello"; protocol: number; runner: RunnerInfo; folders?: Folder[]; runs: { runId: string; state: RunState; seq: number; seen: number; begun?: string }[] }
+  /**
+   * `folders`: only from his own computer, also when it has none. `merges`: he may merge pull requests from here. `begun`: the
+   * run's thread, while its `begin` is unanswered.
+   */
+  | { type: "hello"; protocol: number; runner: RunnerInfo; folders?: Folder[]; merges?: true; runs: { runId: string; state: RunState; seq: number; seen: number; begun?: string }[] }
   /**
    * A run that began on the device: one he started there (`by: "me"`, with his words as `prompt`), or one its own work
    * started (`parentRunId`). It goes after a welcome's commands and before the run's events, until `seen` or a

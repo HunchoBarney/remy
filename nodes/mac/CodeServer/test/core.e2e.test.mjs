@@ -32,7 +32,7 @@ after(async () => {
 });
 
 /** Passes the frames between a helper and the Brain, and saves, answers and repeats nothing. `lose` picks frames that get lost. */
-const link = (helper, url, folders, { publish, access } = {}) => {
+const link = (helper, url, folders, { publish, merge, access } = {}) => {
   const swift = { lose: () => false, up: [], down: [], open: true };
   let socket;
   let read = 0;
@@ -40,7 +40,7 @@ const link = (helper, url, folders, { publish, access } = {}) => {
     if (!swift.open) return;
     const mine = new WebSocket(url);
     socket = mine;
-    mine.onopen = () => helper.send({ id: helper.nextId++, method: "runner.connect", params: { name: "Studio Mac", folders, ...(publish && { publish }) } });
+    mine.onopen = () => helper.send({ id: helper.nextId++, method: "runner.connect", params: { name: "Studio Mac", folders, ...(publish && { publish }), ...(merge && { merge }) } });
     mine.onmessage = ({ data }) => {
       const frame = JSON.parse(data);
       if (swift.lose(frame)) return;
@@ -75,10 +75,10 @@ const link = (helper, url, folders, { publish, access } = {}) => {
 };
 
 /** A Mac with one open project, on the Brain's list. A `local` one has no GitHub repository, and `hub` is a stand-in for GitHub that has it. */
-const setUp = async ({ env = {}, hub = false, local = hub, tools, publish = hub } = {}) => {
+const setUp = async ({ env = {}, hub = false, local = hub, tools, publish = hub, merge = false } = {}) => {
   const run = makeScratch();
   const server = tools && serverAllowing(run, tools);
-  const core = await coreBrain(brainCore);
+  const core = await coreBrain(brainCore, "mac");
   run.worktrees = join(run.root, "worktrees");
   run.repo = plainRepo(run.root, "app");
   if (hub) {
@@ -93,14 +93,14 @@ const setUp = async ({ env = {}, hub = false, local = hub, tools, publish = hub 
     writeFileSync(join(run.home, ".gitconfig"), "[user]\n\tname = Test Person\n\temail = person@example.invalid\n");
   }
   if (!local) git(run.repo, "remote", "add", "origin", "https://github.com/owner/app.git");
-  const mac = { ...run, core, publish, access: () => ({ token: "stand-in-token" }) };
+  const mac = { ...run, core, publish, merge, access: () => ({ token: "stand-in-token" }) };
   mac.start = async (more = {}) => {
     const helper = startHelper(run, { ...(server && { server }), env: { FAKE_CODEX_SCENARIOS: SCENARIOS, ...env, ...more }, args: ["--worktrees", run.worktrees, "--user-home", run.home] });
     await helper.ok("hello", { protocol: 1 }, 60_000);
     const { projectId } = await helper.ok("project.open", { path: run.repo });
     mac.opened = projectId;
     mac.helper = helper;
-    mac.swift = link(helper, core.url, [projectId], { publish: mac.publish, access: () => mac.access() });
+    mac.swift = link(helper, core.url, [projectId], { publish: mac.publish, merge: mac.merge, access: () => mac.access() });
     return helper;
   };
   mac.kill = async () => {
@@ -1148,5 +1148,109 @@ describe("publishing what a run did", { skip, timeout: 900_000 }, () => {
     assert.deepEqual(mac.out().branches, [branch]);
     assert.equal(mac.pulls(thread).length, 1);
     assert.equal(mac.hub.pulls.length, 1);
+  });
+});
+
+describe("merging a pull request from the Brain", { skip, timeout: 900_000 }, () => {
+  const URL_1 = "https://github.com/someone/thing/pull/1";
+  const detail = ({ details }, label) => details.find((one) => one.label === label)?.value;
+  const answer = ({ core }, { id }, yes) => core.change({ op: "request.answer", request: id, yes });
+  const puts = (mac) => mac.hub.calls.filter(([method]) => method === "PUT");
+  /** A task that is done, with its pull request open and nothing asked about it. */
+  const opened = async () => {
+    const mac = await setUp({ hub: true, merge: true });
+    const thread = await mac.makes();
+    answer(mac, await mac.asks(thread), true);
+    await mac.core.ended(mac.first(thread));
+    await steady(() => mac.core.requests());
+    assert.deepEqual([mac.core.requests().length, puts(mac).length], [0, 0], "publishing asks for no merge and is no yes to one");
+    return { mac, core: mac.core, thread, merge: () => mac.core.change({ op: "pull.merge", thread, url: URL_1 }).made };
+  };
+
+  test("he asks to merge, and only his yes to the commit he is shown merges it, with the outcome in the task", async () => {
+    const { mac, core, thread, merge } = await opened();
+    const { head } = mac.pulls(thread)[0].pull_request;
+    const run = merge();
+    assert.equal(merge(), run, "a second press is the same merge");
+    const question = await mac.request();
+    assert.deepEqual([question.run, question.title, question.yes], [run, "Merge pull request #1 into main?", "Merge"]);
+    assert.ok(detail(question, "Commit").startsWith(head));
+    await steady(() => puts(mac));
+    assert.equal(puts(mac).length, 0);
+    answer(mac, question, true);
+    assert.equal((await core.ended(run)).state, "done");
+    assert.deepEqual(puts(mac).map(([, path, body]) => [path.split("/").slice(-3).join("/"), body.sha]), [["pulls/1/merge", head]]);
+    assert.deepEqual(mac.pulls(thread).map(({ run, url, pull_request }) => [run, url, pull_request.state]), [[mac.first(thread), URL_1, "merged"]]);
+    assert.ok(mac.steps(thread).includes("Merged into main"));
+    assert.equal(core.get("thread", thread).state, "done");
+    assert.equal(mac.begun().length, 1, "Codex has no part in it");
+  });
+
+  test("a commit pushed after the question, or a message in the task, merges nothing", async () => {
+    const { mac, core, thread, merge } = await opened();
+    const first = merge();
+    const question = await mac.request();
+    mac.hub.pulls[0].headRefOid = "b".repeat(40);
+    answer(mac, question, true);
+    const { state, reason } = await core.ended(first);
+    assert.equal(state, "failed");
+    assert.ok(reason, "it says why");
+    await steady(() => core.requests());
+    assert.equal(core.requests().length, 0, "and he isn't asked again by itself");
+    const second = merge();
+    const again = await mac.request();
+    assert.ok(detail(again, "Commit").startsWith("b".repeat(40)));
+    mac.send(thread, SIMPLE);
+    assert.equal((await core.ended(second)).state, "stopped");
+    assert.throws(() => answer(mac, again, true), /already answered/);
+    await core.ended(core.runs(thread).at(-1).id);
+    assert.equal(puts(mac).length, 0);
+  });
+
+  test("the question and his yes last through a lost link and a killed helper, and it is merged once", async () => {
+    const { mac, core, thread, merge } = await opened();
+    const run = merge();
+    const question = await mac.request();
+    await core.down();
+    await core.listen();
+    await core.online();
+    await mac.kill();
+    await mac.start();
+    await core.online();
+    await steady(() => core.requests());
+    assert.deepEqual(core.requests().map(({ id }) => id), [question.id], "it is the same one");
+    await mac.kill();
+    answer(mac, question, true);
+    let sent = 0;
+    mac.server.api = async (...call) => {
+      const reply = await mac.hub.api(...call);
+      if (call[0] === "PUT" && ++sent === 1) {
+        mac.helper.child.kill("SIGKILL");
+        await mac.helper.exited;
+      }
+      return reply;
+    };
+    await mac.start();
+    await core.wait("it was merged", () => sent === 1);
+    await mac.kill();
+    assert.equal(mac.pulls(thread)[0].pull_request.state, "open", "nobody heard of it");
+    await mac.start();
+    assert.equal((await core.ended(run)).state, "done");
+    assert.deepEqual([sent, mac.pulls(thread).map(({ pull_request }) => pull_request.state)], [1, ["merged"]]);
+  });
+
+  test("nothing can be merged from a Mac whose app doesn't allow it, also when that changes after he asked", async () => {
+    const { mac, core, thread, merge } = await opened();
+    const run = merge();
+    const question = await mac.request();
+    await mac.kill();
+    mac.merge = false;
+    answer(mac, question, true);
+    await mac.start();
+    await core.online();
+    assert.equal((await core.ended(run)).state, "failed");
+    assert.equal(core.get("runner", "dev_test").merges, undefined);
+    assert.throws(merge, /can't merge this from here/);
+    assert.deepEqual([puts(mac).length, mac.pulls(thread)[0].pull_request.state], [0, "open"]);
   });
 });
