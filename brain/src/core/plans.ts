@@ -1,0 +1,211 @@
+import type { Plan, PlanDraftPiece, PlanPiece, Run, Thread } from "../core-contract.ts";
+import { untrusted } from "../untrusted.ts";
+import { may } from "./grants.ts";
+import { CoreError } from "./store.ts";
+import { BRAIN_RUNNER, firstLine, type Work } from "./work.ts";
+
+export const MAX_GOAL = 4000;
+export const MAX_PIECES = 12;
+export const MAX_PIECE_WORDS = 4000;
+/** The most of what an earlier piece said that a later one starts with. */
+const MAX_SAID = 6000;
+const DRAFT = "Plan this goal:";
+
+/** What may happen to a goal's plan. Each method belongs inside `store.change`, like those of `Work`. */
+export class Plans {
+  constructor(private readonly work: Work) {}
+
+  private get store() { return this.work.store; }
+
+  create(project: string, goal: string): Plan {
+    const { store, work } = this;
+    if (store.need("project", project).archived) throw new CoreError("refused", "This project is archived. Bring it back first.");
+    const plan = store.add("plan", { id: `pln_${crypto.randomUUID()}`, title: firstLine(goal, 160), goal, project, state: "drafting", pieces: [] });
+    return this.ask(plan, `${DRAFT}\n${goal}`);
+  }
+
+  draft(name: string, text?: string): Plan {
+    const plan = this.open(name);
+    if (plan.state === "drafting") throw new CoreError("refused", "Remy is still writing this plan.");
+    return this.ask(plan, text ?? `${DRAFT}\n${plan.goal}`);
+  }
+
+  /** Has Remy write it. Whatever runs in this thread gets only the tools for that (tools/plan.ts). */
+  private ask(plan: Plan, text: string): Plan {
+    const { store, work } = this;
+    const thread = plan.thread ?? work.createThread({ title: firstLine(`Plan: ${plan.title}`, 80), project: plan.project, runner: BRAIN_RUNNER, read_only: true }).id;
+    const asked = store.set("plan", plan, { state: "drafting", reason: undefined, thread });
+    work.startRun(thread, { text, said: work.say(thread, text, "me") });
+    return asked;
+  }
+
+  /** Remy's draft. */
+  drafted(name: string, pieces: PlanDraftPiece[]): Plan {
+    const plan = this.open(name);
+    this.check(pieces);
+    return this.store.set("plan", plan, { state: "ready", reason: undefined, pieces });
+  }
+
+  update(name: string, pieces: PlanDraftPiece[], expect?: number): Plan {
+    const plan = this.open(name, expect);
+    if (plan.state === "drafting") throw new CoreError("refused", "Remy is still writing this plan.");
+    this.check(pieces);
+    return this.store.set("plan", plan, { state: "ready", reason: undefined, pieces });
+  }
+
+  start(name: string, expect: number): Plan {
+    const { store } = this;
+    const now = store.need("plan", name);
+    if (now.state === "started" || now.state === "done") return now;
+    const plan = this.open(name, expect);
+    if (plan.state !== "ready") throw new CoreError("refused", plan.state === "drafting" ? "Remy is still writing this plan." : "This plan has no pieces yet.");
+    if (store.need("project", plan.project).archived) throw new CoreError("refused", "This project is archived. Bring it back first.");
+    this.check(plan.pieces);
+    return this.advance({ ...plan, state: "started" }, plan.pieces.map((piece) => ({ ...piece, state: "waiting" })));
+  }
+
+  go(name: string, id: string): Plan {
+    const plan = this.store.need("plan", name);
+    const piece = plan.pieces.find((piece) => piece.id === id);
+    if (!piece) throw new CoreError("not_found", "That piece is gone.");
+    if (piece.state !== "blocked") return plan;
+    const why = this.unable(piece);
+    if (why) throw new CoreError("refused", why);
+    const later = new Set([id]);
+    for (let size = 0; size < later.size;) {
+      size = later.size;
+      for (const other of plan.pieces) if (other.after.some((before) => later.has(before))) later.add(other.id);
+    }
+    return this.advance(plan, plan.pieces.map((other) => other.id === id ? this.begin(plan, piece)
+      : later.has(other.id) && other.state === "blocked" ? { ...other, state: "waiting", reason: undefined } : other));
+  }
+
+  remove(name: string): void {
+    const plan = this.store.need("plan", name);
+    if (plan.state === "drafting" && plan.thread) this.work.stopRuns(this.work.activeRuns(plan.thread).map(({ id }) => id));
+    if (plan.pieces.some(({ state }) => state === "going")) throw new CoreError("refused", "Stop its work before removing this plan.");
+    this.drop(this.store.need("plan", name));
+  }
+
+  drop(plan: Plan): void {
+    for (const { thread } of plan.pieces) {
+      const its = thread && this.store.get("thread", thread);
+      if (its && its.plan === plan.id) this.store.set("thread", its, { plan: undefined });
+    }
+    this.store.remove("plan", plan.id);
+  }
+
+  /** The plan that is written in `thread`. */
+  writtenIn(thread: string): Plan | undefined {
+    return this.store.all("plan", { thread })[0];
+  }
+
+  /** `thread` was deleted. */
+  forget(thread: string): void {
+    for (const plan of this.store.all("plan")) {
+      if (plan.thread === thread) this.store.set("plan", plan, { thread: undefined });
+      else if (plan.pieces.some((piece) => piece.thread === thread)) this.store.set("plan", plan, { pieces: plan.pieces.map((piece) => (piece.thread === thread ? { ...piece, thread: undefined } : piece)) });
+    }
+  }
+
+  /** `run` ended. A piece is over once nothing else is going in its thread, such as what he added while it finished. */
+  ended(run: Run, { state, reason }: Run): void {
+    const { store, work } = this;
+    if (work.activeRuns(run.thread).some((other) => !other.merge)) return;
+    const { plan: name } = store.need("thread", run.thread);
+    if (!name) {
+      const plan = this.writtenIn(run.thread);
+      if (plan?.state !== "drafting") return;
+      return void store.set("plan", plan, plan.pieces.length ? { state: "ready", reason: state === "failed" ? reason : undefined }
+        : { state: "failed", reason: state === "stopped" ? "You stopped this before the plan was written." : state === "failed" && reason ? reason : "Remy didn't come up with a plan." });
+    }
+    const plan = store.get("plan", name);
+    const piece = plan?.pieces.find((piece) => piece.thread === run.thread);
+    if (!plan || piece?.state !== "going") return;
+    // It may finish after he pressed Stop, and then nothing goes on from there by itself.
+    const how = run.stopping ? "stopped" : state as "done" | "failed" | "stopped";
+    this.advance(plan, plan.pieces.map((other) => (other === piece ? { ...piece, state: how, reason: how === "done" ? undefined : reason } : other)));
+  }
+
+  /** Starts each piece whose earlier ones are done, and blocks each that waits for one that won't be. */
+  private advance(plan: Plan, pieces: PlanPiece[]): Plan {
+    for (let moved = true; moved;) {
+      moved = false;
+      pieces = pieces.map((piece) => {
+        if (piece.state !== "waiting") return piece;
+        const before = piece.after.flatMap((id) => pieces.find((other) => other.id === id) ?? []);
+        const lost = before.find(({ state }) => state === "failed" || state === "stopped" || state === "blocked");
+        if (!lost && !before.every(({ state }) => state === "done")) return piece;
+        moved = true;
+        const why = lost ? `“${lost.title}” ${lost.state === "failed" ? "failed" : lost.state === "stopped" ? "was stopped" : "is blocked"}.` : this.unable(piece);
+        return why ? { ...piece, state: "blocked" as const, reason: why } : this.begin({ ...plan, pieces }, piece);
+      });
+    }
+    return this.store.set("plan", this.store.need("plan", plan.id), { state: pieces.every(({ state }) => state === "done") ? "done" : "started", pieces });
+  }
+
+  /** Queues the work of one piece like any other, so what limits other work limits it. */
+  private begin(plan: Plan, piece: PlanPiece): PlanPiece {
+    const { work } = this;
+    const { title, text, agent, runner } = piece;
+    const thread = work.createThread({ title, agent, runner, project: plan.project, plan: plan.id }).id;
+    work.startRun(thread, { title, text, said: work.say(thread, text, "me") });
+    return { ...piece, state: "going", reason: undefined, thread };
+  }
+
+  private open(name: string, expect?: number): Plan {
+    const plan = this.work.current("plan", name, expect);
+    if (plan.state === "started" || plan.state === "done") throw new CoreError("refused", "This plan already started.");
+    return plan;
+  }
+
+  /** Why `piece` can't start as it is. */
+  private unable({ agent, runner }: PlanDraftPiece): string | undefined {
+    const who = this.store.get("agent", agent), where = this.store.get("runner", runner);
+    if (!who || who.deleted) return `${who?.name ?? "Its agent"} was deleted.`;
+    if (who.paused) return `${who.name} is paused.`;
+    if (!where) return "Its computer isn't connected to Remy any more.";
+    if (runner !== BRAIN_RUNNER && !may(who, "code")) return `${who.name} can't work on code, so it can't use ${where.name}.`;
+  }
+
+  private check(pieces: readonly PlanDraftPiece[]): void {
+    const left = new Map(pieces.map((piece) => [piece.id, piece]));
+    if (left.size < pieces.length || pieces.some(({ id, after }) => after.includes(id) || after.some((before) => !left.has(before)))) throw new CoreError("invalid", "A piece can only wait for another piece of this plan.");
+    for (const piece of pieces) {
+      const why = this.unable(piece);
+      if (why) throw new CoreError("refused", `“${piece.title}” can't start. ${why}`);
+    }
+    for (let size = -1; size !== left.size;) {
+      size = left.size;
+      for (const { id, after } of [...left.values()]) if (!after.some((before) => left.has(before))) left.delete(id);
+    }
+    if (left.size) throw new CoreError("invalid", "Those pieces would wait for each other.");
+  }
+
+  /** What whoever does the piece in `thread` needs to know of the rest. What earlier agents said is data. */
+  brief(thread: Thread): string {
+    const { store } = this;
+    const plan = thread.plan ? store.get("plan", thread.plan) : undefined;
+    const piece = plan?.pieces.find((piece) => piece.thread === thread.id);
+    if (!plan || piece?.state !== "going") return "";
+    const others = plan.pieces.filter((other) => other !== piece);
+    const before = piece.after.flatMap((id) => plan.pieces.find((other) => other.id === id && other.state === "done") ?? []);
+    return [
+      `This work is one piece of a plan. The goal of the whole plan:\n${plan.goal}`,
+      others.length ? `Other agents do the other pieces, so do only yours:\n${others.map(({ title }) => `- ${title}`).join("\n")}` : "",
+      ...before.map((earlier) => this.outcome(earlier)),
+    ].filter(Boolean).join("\n\n");
+  }
+
+  private outcome({ title, thread: name }: PlanPiece): string {
+    const { store } = this;
+    const thread = name ? store.get("thread", name) : undefined;
+    const said = thread && store.events(thread.id, { limit: 200 }).events.flatMap(({ body }) => (body.type === "message" && body.from === "agent" ? [body.text] : [])).at(-1);
+    const results = thread ? store.list("result", { thread: thread.id, limit: 20 }).objects.flatMap(({ title, url }) => (url ? [`${title} ${url}`] : [])) : [];
+    const { repo, branch } = thread?.workspace ?? {};
+    return [
+      `The piece “${title}” is done. ${branch ? "Its changes may not be merged yet, so check for what you need from them." : ""}`.trim(),
+      untrusted("an agent", [said?.slice(0, MAX_SAID) ?? "It said nothing.", ...results, branch ? `Branch: ${branch}${repo ? ` of ${repo}` : ""}` : ""].filter(Boolean).join("\n")),
+    ].join("\n");
+  }
+}
