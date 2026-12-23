@@ -640,12 +640,19 @@ export class Calendar {
       const route = calendar.source === "googlecalendar" ? google : undefined;
       return this.readEvents(calendar, run!, from, end, timeZone, route, route?.writable && calendar.default ? primaryRead : undefined, retry, checkToday)
         .then(({ rows: found, ...check }) => {
-          const field = route?.writable === false ? "guest_list" : "attendees";
-          const events = found.map(({ attendees, ...event }) => ({
-            ...event, calendar: calendar.id,
-            ...(attendees ? { [field]: attendees.map((attendee) =>
-              calendar.account && attendee.email?.toLowerCase() === calendar.account.toLowerCase() ? { ...attendee, you: true } : attendee) } : {}),
-          }));
+          const address = calendar.account?.toLowerCase();
+          const his = (attendee: Attendee) => Boolean(address && attendee.email?.toLowerCase() === address);
+          const events = found.map(({ attendees, ...event }) => {
+            const marked = attendees?.map((attendee) => his(attendee) ? { ...attendee, you: true } : attendee);
+            // On someone else's calendar Google's `self` is its holder, so the list as shown names them, as search does.
+            const holder = calendar.source === "googlecalendar" && !calendar.default && marked?.some((attendee) => attendee.you && !his(attendee));
+            const shown = holder ? marked!.map(({ you: _, ...attendee }) => his(attendee) ? { ...attendee, you: true } : attendee) : marked;
+            return {
+              ...event, calendar: calendar.id,
+              ...(marked && route?.writable !== false ? { attendees: marked } : {}),
+              ...(shown && (holder || route?.writable === false) ? { guest_list: shown } : {}),
+            };
+          });
           return { events, check };
         }, (error) => {
           console.error(JSON.stringify({ event: "calendar_failed", app: calendar.source, error: error instanceof Error ? error.name : "error" }));

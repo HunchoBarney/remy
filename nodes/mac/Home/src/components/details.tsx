@@ -512,7 +512,7 @@ function EventDetail({ id, searched, container, go, open, uber }: { id: string; 
   const cal = (calendar?.calendars ?? []).concat(client.contacts.snapshot().calendars).find((c) => c.id === e.calendar)
     ?? (e === hit ? { name: hit.calendar_name, color: hit.color } : undefined)
   const virtual = Boolean(e.link)
-  const guests = e.attendees ?? e.guest_list ?? []
+  const guests = (searched ? e.guest_list ?? e.attendees : e.attendees) ?? []
   const pending = !searched && e !== hit && e.attendees?.find((p) => p.you)?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:")
   const rsvp = (answer: "yes" | "no" | "maybe") => client.send({ type: "event.rsvp", event: e.id, answer }, `rsvp-${e.id}`)
   const dropOff = uber && !virtual && e.place && e.end > clock() ? e.pin : undefined
