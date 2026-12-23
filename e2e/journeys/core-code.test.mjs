@@ -25,6 +25,22 @@ const thread = async (id) => { const { changes, events } = await get({ op: "read
 before(async () => { rig = await startRig({ core: true, connected: ["linear"], brainVars: { RUNNERS: "on" } }); await codes(); me = await person(rig) })
 after(async () => { await me?.close(); await rig?.stop() })
 
+const addRepository = async (typed, repo) => {
+  const main = me.page.getByRole("main"), box = main.getByRole("textbox", { name: "Repository" })
+  await main.getByRole("button", { name: "Add a repository" }).click()
+  await box.fill(typed)
+  await me.page.evaluate(() => { const bridge = window.remy, receive = bridge.receive; window.heard = []; bridge.receive = (message) => { receive(message); window.heard.push(message.id) } })
+  const from = rig.mac.pageFrames.length
+  await box.press("Enter")
+  await main.getByText(repo, { exact: true }).waitFor()
+  // It shows before it is saved, and no work starts until the page has heard that it is.
+  await until("the repository never finished saving", () => {
+    const frames = rig.mac.pageFrames.slice(from), sent = frames.filter((one) => one.message.command?.op === "project.update").map((one) => one.message.id)
+    const saved = frames.find((one) => one.to === "page" && one.message.type !== "error" && sent.includes(one.message.id))
+    return saved && me.page.evaluate((id) => window.heard.includes(id), saved.message.id)
+  })
+}
+
 test("a Linear issue starts coding work with the issue in it, and starting it twice makes no second issue", async () => {
   const linear = { source: { app: "linear", id: "lin-1", url: "https://linear.app/acme/issue/ENG-7" }, key: "ENG-7", title: "Webhook retry fires twice when Stripe is slow", body: "Two rows appear in payments." }
   const [{ issue }] = (await change({ op: "issue.import", issues: [linear] })).imported
@@ -55,10 +71,7 @@ test("a coding task starts on the computer that has the project, or on the one h
   const got = (who, text) => until("it never reached " + who.name, () => who.started.find((one) => one.text === text))
 
   await me.go("Create")
-  await main.getByRole("button", { name: "Add a repository" }).click()
-  await main.getByRole("textbox", { name: "Repository" }).fill("https://github.com/acme/notes-api")
-  await me.page.keyboard.press("Enter")
-  await main.getByText("acme/notes-api", { exact: true }).waitFor()
+  await addRepository("https://github.com/acme/notes-api", "acme/notes-api")
 
   await send("Add a test for empty notes")
   await got(runner, "Add a test for empty notes")
@@ -66,7 +79,8 @@ test("a coding task starts on the computer that has the project, or on the one h
   await me.go("Create")
   await computer("MacBook Pro").click()
   await option("Studio PC").click()
-  await computer("Studio PC").waitFor()
+  // The picker hands the focus back to its button once it has closed, which would take it from what he types next.
+  await computer("Studio PC").and(me.page.locator(":focus")).waitFor()
   await send("Rename the seed job")
   assert.deepEqual((await got(pc, "Rename the seed job")).project.repos.map(({ repo }) => repo), ["acme/notes-api"])
   assert.deepEqual([runner.started.length, pc.started.length], [2, 1])
@@ -107,11 +121,7 @@ test("Create makes a project, messages one helper and stops the group without st
   await name.press("Enter")
   await main.getByRole("navigation", { name: "Projects" }).locator("[aria-current]").getByText("Northstar").waitFor()
   const project = (await get({ op: "list", kind: "project" })).changes.find(({ object }) => object.name === "Northstar").object.id
-  await button("Add a repository").click()
-  const repo = main.getByRole("textbox", { name: "Repository" })
-  await repo.fill("acme/northstar")
-  await repo.press("Enter")
-  await main.getByText("acme/northstar", { exact: true }).waitFor()
+  await addRepository("acme/northstar", "acme/northstar")
   const box = main.getByRole("textbox").first()
   await box.fill("Check the launch plan")
   await box.press("Enter")
