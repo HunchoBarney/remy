@@ -94,7 +94,7 @@ extension HarnessSessions {
         await handOver()
         publish()
         if store.behind { try? store.keep() }
-        return stopped && over && store.stopped.isEmpty && (!store.stoppedAll || (told == nil && !store.behind)) && (known || listed) && saved() && !snapshot.threads.contains { busy($0) || $0.restored }
+        return stopped && over && store.stopped.isEmpty && (!store.stoppedAll || (current == nil && !store.behind)) && (known || listed) && saved() && !snapshot.threads.contains { busy($0) || $0.restored }
     }
 
     /// Whether a task that was only waiting to be sent again surely never is. If not, he sees that.
@@ -299,8 +299,7 @@ extension HarnessSessions {
 
     /// The list calls it over, but its helper would still go on with it for the Brain.
     private func handOver() async {
-        // One the Brain isn't connected to yet hears it before that by itself.
-        if let current, told != nil || !store.stopped.isEmpty { _ = await stopSaved(on: current) }
+        if let current { _ = await stopSaved(on: current) }
     }
 
     func heard(_ id: String) { if let thread = lives[id]?.thread { store.heard(thread) } }

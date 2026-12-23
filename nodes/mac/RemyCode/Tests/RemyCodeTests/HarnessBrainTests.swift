@@ -301,6 +301,7 @@ func stopEverythingReachesARunTheListCallsOver(_ launched: Bool) async throws {
     }
     #expect(await sessions.stopAll())
     #expect(trial.world.spawned.count == (launched ? 0 : 1), "no helper starts only for that")
+    #expect(await sessions.store.stoppedAll == launched, "one that runs hears it at once, so it never ends what he starts later")
     link.up()
     _ = try await trial.world.connected(1)
     let helper = trial.world.helper, asked = helper.methods
