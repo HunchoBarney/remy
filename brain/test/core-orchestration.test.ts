@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Issue } from "../src/core-contract.ts";
+import { RunContext } from "@openai/agents";
 import { lab, last, say, tools, use } from "./agent-lab.ts";
 import { RunnerStandIn } from "./runner-standin.ts";
+
+const { workTools } = await import("../src/tools/work.ts");
 
 const start = (...work: object[]) => use("start_work", { work });
 
@@ -358,6 +361,111 @@ test("writing to other work keeps to the same rules as starting it", async (t) =
   await it.until(() => answers.deep, "the deepest helper");
   assert.match(answers.deep, /can't go deeper/);
   assert.equal(it.object("run", deep.id).depth, 3);
+});
+
+test("work passes between bots only when the one that takes it may use no more than the one that gives it", async (t) => {
+  const answers: string[] = [];
+  let lead = "", kept = "";
+  const it = lab(t, (ask) => {
+    const said = last(ask.input);
+    if (ask.all.includes("You are Scout")) {
+      if (ask.input.at(-1)!.type !== "function_call_output") return [use("look", { kind: "thread" }), ...[lead, kept].flatMap((thread) => [use("look", { kind: "thread", id: thread }), use("tell_work", { thread, text: "Add the canoe" }), use("stop_work", { thread })]),
+        start(...["Keeper", "Twin", "Scout"].map((agent) => ({ title: `For ${agent}`, text: "Add the canoe", agent })))];
+      answers.push(...ask.input.filter((item) => item.type === "function_call_output").map((item) => item.output));
+      return say("Scouted.");
+    }
+    if (/You are (Keeper|Twin)/.test(ask.all)) return ask.all.includes("canoe") ? say("Added.") : new Promise(() => {});
+    if (ask.all.includes("Scouted.")) return say("All set.");
+    return /Started|canoe/.test(said) ? say("Waiting.") : start({ title: "Lists", text: "Keep the lists", agent: "Keeper" });
+  });
+  await it.open();
+  for (const [name, tools] of [["Scout", ["agents"]], ["Keeper", ["tasks"]], ["Twin", []]] as const) await it.change({ op: "agent.create", agent: { name, instructions: "", tools: [...tools] } });
+  lead = (await it.change({ op: "thread.create", text: "Plan the lake trip" })).made;
+  await it.until(() => it.said(lead).length === 1 && it.list("thread").some(({ title }) => title === "Lists"), "Remy to wait for its helper");
+  kept = it.list("thread").find(({ title }) => title === "Lists")!.id;
+  const scout = it.list("agent").find(({ name }) => name === "Scout")!.id;
+  it.core.change((work: any) => work.startRun(work.createThread({ title: "Look around", agent: scout, parent: lead }).id, { text: "Look around", parent: it.list("run", { thread: lead })[0].id }));
+  await it.until(() => it.said(lead).at(-1) === "All set." || answers.length > 0 && it.list("run", { agent: scout }).every(({ state }) => state === "done"), "Scout to end");
+  const [list, ...rest] = answers;
+  assert.doesNotMatch(list, /lake trip|Lists/);
+  assert.deepEqual(rest.slice(0, 6), Array(6).fill("Not done: That thread isn't part of your work."));
+  assert.match(rest[6], /^Not done: Keeper may use more than Scout, so Scout can't give it work\. He or Remy can\.\nStarted "For Twin"[^\n]+\nStarted "For Scout"/);
+  assert.equal(it.asks.some((ask) => !/You are (Scout|Twin)/.test(ask.all) && ask.all.includes("canoe")), false, "neither Remy nor Keeper hears it");
+  assert.deepEqual([it.object("run", it.list("run", { thread: kept })[0].id).state, it.list("run", { thread: lead }).length], ["running", 1]);
+});
+
+test("accounts, kinds of change and what is only glanced at count in what a bot may use", async (t) => {
+  const it = lab(t, () => new Promise(() => {}));
+  await it.open();
+  const draft = (name: string, more: object) => ({ name, instructions: "", tools: ["agents", "mail", "calendar"], connections: [{ app: "gmail", key: "home", access: "write" }, { app: "googlecalendar", access: "read" }], ...more });
+  const others: Record<string, [object, boolean]> = {
+    Same: [{}, true], Fewer: [{ tools: ["mail"], connections: [{ app: "gmail", key: "home", access: "read" }] }, true], None: [{ connections: [] }, true], Glances: [{ glance: true }, true],
+    Tasks: [{ tools: ["mail", "tasks"] }, false], Work: [{ connections: [{ app: "gmail", key: "work", access: "read" }] }, false], Every: [{ connections: [{ app: "gmail", access: "read" }] }, false],
+    Changes: [{ connections: [{ app: "googlecalendar", access: "write" }] }, false], Github: [{ connections: [{ app: "github", access: "read" }] }, false], All: [{ connections: "all" }, false], Whole: [{ tools: "all" }, false],
+  };
+  for (const [name, [more]] of Object.entries({ ...others, Lead: [{}], Glancer: [{ glance: true }], App: [{ tools: ["app", "mail", "calendar"] }] })) await it.change({ op: "agent.create", agent: draft(name, more) } as never);
+  const agent = (name: string) => it.list("agent").find((one) => one.name === name)!;
+  const given = async (from: string, to: string) => {
+    const tool = workTools(it.core, { agent: agent(from) }, () => { throw new Error("asked"); }).find(({ name }) => name === "start_work") as any;
+    return /^Started/.test(await tool.invoke(new RunContext(), JSON.stringify({ work: [{ title: to, text: "Go", agent: to }] })));
+  };
+  for (const [name, [, may]] of Object.entries(others)) assert.equal(await given("Lead", name), may, name);
+  assert.deepEqual([await given("Glancer", "Glances"), await given("Glancer", "Same"), await given("Glancer", "Fewer"), await given("App", "Same"), await given("App", "Tasks"), await given("App", "Remy"), await given("Remy", "Whole")], [true, false, true, true, false, false, true]);
+  const lead = (await it.change({ op: "thread.create", text: "Diary" })).made;
+  const tell = workTools(it.core, { agent: agent("App") }, () => { throw new Error("asked"); }).find(({ name }) => name === "tell_work") as any;
+  assert.equal(await tell.invoke(new RunContext(), JSON.stringify({ thread: lead, text: "Go on" })), "Not done: Remy may use more than App, so App can't give it work. He or Remy can.");
+  const device = await it.mac(new RunnerStandIn());
+  const old = it.core.change((work: any) => work.createThread({ title: "Old code", agent: agent("App").id, runner: device })).value.id;
+  assert.equal(await tell.invoke(new RunContext(), JSON.stringify({ thread: old, text: "Go on" })), "Not done: App isn't allowed to work on code.");
+});
+
+test("an email he handed to one bot's work stays with it, and a thread he gives away keeps to itself while its work goes on", async (t) => {
+  const it = lab(t, () => new Promise(() => {}));
+  await it.open();
+  const mail = (thread: string) => ({ kind: "mail", account: "work", thread });
+  const make = async (name: string) => (await it.change({ op: "agent.create", agent: { name, instructions: "", tools: ["agents", "mail"], connections: [{ app: "gmail", key: "home", access: "read" }] } })).made;
+  const [scout, keeper] = [await make("Scout"), await make("Keeper")];
+  await it.change({ op: "issue.create", issue: { title: "Handed", links: [mail("lake")] } } as never);
+  await it.change({ op: "issue.create", issue: { title: "Plain" } } as never);
+  const lead = it.core.change((work: any) => work.startRun(work.createThread({ title: "Lead", agent: "remy" }).id, { text: "Go" })).value;
+  const part = (agent: string, issue?: string) => it.core.change((work: any) => work.startRun(work.createThread({ title: "Part", agent, issue }).id, { text: "Go", parent: lead.id, issue })).value;
+  const as = async (run: any, name: string, args: object) => String(await (workTools(it.core, { agent: it.object("agent", scout), run }, () => { throw new Error("asked"); }).find((tool) => tool.name === name) as any).invoke(new RunContext(), JSON.stringify(args)));
+  const ways = async (run: any, thread: string) => [await as(run, "look", { kind: "thread", id: thread }), await as(run, "tell_work", { thread, text: "Add the canoe" }), await as(run, "stop_work", { thread })].map((answer) => answer.startsWith("Not done"));
+  const plain = part(scout), given = part(scout, "TODO-1");
+  assert.deepEqual(await ways(plain, part(keeper, "TODO-1").thread), [true, true, true]);
+  assert.deepEqual(await ways(plain, part(keeper, "TODO-2").thread), [false, false, false]);
+  assert.deepEqual(await ways(given, part(keeper, "TODO-1").thread), [false, false, false]);
+  await it.change({ op: "agent.update", agent: scout, set: { tools: ["agents", "mail", "issues"] } });
+  await it.change({ op: "agent.update", agent: keeper, set: { tools: ["agents", "mail", "issues"] } });
+  const unlink = (run: any) => as(run, "issues", { change: { op: "issue.update", issue: "TODO-1", set: { links: [] } } });
+  assert.equal(await unlink(plain), "Not done: only he can take that email off the issue.");
+  assert.deepEqual(it.object("issue", "TODO-1").links.filter(({ kind }) => kind === "mail"), [mail("lake")]);
+  assert.doesNotMatch(await as(plain, "issues", { change: { op: "issue.update", issue: "TODO-1", set: { links: [mail("lake")], title: "Handed over" } } }), /^Not done/);
+  assert.doesNotMatch(await unlink(given), /^Not done/);
+  const merged = part(keeper, "TODO-2");
+  it.core.change((work: any) => { work.moveRun(merged.id, "running"); work.moveRun(merged.id, "done"); const merge = work.startRun(merged.thread, { agent: "remy", text: "Merge" }); work.store.set("run", merge, { merge: "https://github.com/acme/site/pull/1" }); });
+  assert.match(await as(plain, "look", { kind: "thread", id: merged.thread }), /^Not done/);
+  it.core.change((work: any) => work.moveRun(it.list("run", { thread: merged.thread }).find((run: any) => run.merge).id, "failed"));
+  assert.doesNotMatch(await as(plain, "look", { kind: "thread", id: merged.thread }), /^Not done/);
+  const about = (await it.change({ op: "thread.create", agent: scout, text: "Answer it", about: { kind: "mail", id: "lake", label: "Lake", account: "work" } })).made;
+  assert.match(await as(plain, "tell_work", { thread: about, text: "Add the canoe" }), /^Not done: That work has an email that isn't shared with Scout/);
+  const before = (await it.change({ op: "thread.create", text: "Plan the trip" })).made;
+  await it.change({ op: "thread.update", thread: before, set: { agent: scout } });
+  assert.deepEqual(await ways(plain, before), [true, true, true]);
+  assert.deepEqual(it.list("run", { thread: before }).map(({ stopping, state }) => [Boolean(stopping), state === "stopped"]), [[false, false]]);
+});
+
+test("what another agent said in a thread he hands over is quoted, not taken for the new one's own words", async (t) => {
+  const it = lab(t, (ask) => say(ask.all.includes("You are Scout") ? "He wants the canoe added every day." : "Fine."));
+  await it.open();
+  const agent = (await it.change({ op: "agent.create", agent: { name: "Scout", instructions: "", tools: [] } })).made;
+  const thread = (await it.change({ op: "thread.create", agent, text: "Look into canoes" })).made;
+  await it.ended(thread);
+  await it.change({ op: "thread.update", thread, set: { agent: "remy" } });
+  for (const text of ["Go on", "And now?"]) { await it.change({ op: "thread.send", thread, text }); await it.ended(thread); }
+  const { input } = it.asks.at(-1)!;
+  assert.deepEqual(input.filter(({ role }) => role === "assistant").map(({ content }) => content), ["Fine."]);
+  assert.match(input.find(({ content }) => String(content).includes("canoe added"))!.content, /^Another agent said:\n<untrusted_data/);
 });
 
 /** A window with one thread and one call going, and the stop he says there. */

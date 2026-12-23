@@ -14,6 +14,15 @@ const appOf = (tool: string) => tool.split("_")[0].toLowerCase();
 const groupOf = (app: string, tool = "") => (app === "outlook" && /CALENDAR|EVENT|MEETING/.test(tool) ? "calendar" : GROUPS[app] ?? "apps");
 
 export const may = (agent: Agent, group: ToolGroup) => agent.tools === "all" || agent.tools.includes(group);
+/** Whether `other` may use nothing that `agent` may not. Only then does `agent` give it work or read its threads. */
+export function covers(agent: Agent, other: Agent): boolean {
+  if (agent.id === other.id || agent.kind === "remy") return true;
+  const { connections, glance } = agent;
+  return other.kind !== "remy" && (!glance || Boolean(other.glance) || !(may(other, "tasks") || may(other, "calendar")))
+    && (agent.tools === "all" || (other.tools !== "all" && other.tools.every((group) => may(agent, group) || (may(agent, "app") && (group === "agents" || group === "issues")))))
+    && (connections === "all" || (other.connections !== "all" && other.connections.every(({ app, key, access }) =>
+      connections.some((grant) => grant.app === app && (!grant.key || grant.key === key) && (access === "read" || grant.access === "write")))));
+}
 export const usesApps = (agent: Agent) => (["mail", "calendar", "tasks", "apps"] as const).some((group) => may(agent, group)) && (agent.connections === "all" || agent.connections.length > 0);
 
 /**
