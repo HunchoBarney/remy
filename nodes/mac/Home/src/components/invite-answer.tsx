@@ -46,7 +46,7 @@ export function InviteAnswer({ invite, status, leaves, onSent, className }: { in
       ) : (
         <ToggleGroup type="single" size="sm" variant="outline" spacing={0} aria-label="Going?" aria-busy={sending || undefined} disabled={sending || connection !== "online"}
           value={current === "pending" ? "" : current ?? ""} onValueChange={pick}>
-          {ANSWERS.map((answer) => <ToggleGroupItem key={answer} value={answer} className="h-6 px-2.5 text-[12px] data-[state=on]:font-semibold">{label[answer]}</ToggleGroupItem>)}
+          {ANSWERS.map((answer) => <ToggleGroupItem key={answer} value={answer} className="h-6 px-2.5 text-[12px] data-[state=on]:bg-primary data-[state=on]:font-semibold data-[state=on]:text-primary-foreground data-[state=on]:hover:bg-primary data-[state=on]:hover:text-primary-foreground">{label[answer]}</ToggleGroupItem>)}
         </ToggleGroup>
       )}
       <InlineError message={errors[target] ?? unsure} onDismiss={() => { client.clearError(target); client.forgetAnswer(invite.id) }} />
