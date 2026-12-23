@@ -11,7 +11,7 @@ scripts/check --force      # ignore results kept from earlier runs
 scripts/check --base main  # compare with something else
 ```
 
-It needs Node 24, plus Python 3.12 for the two repository-wide checks. A check that needs something you don't have
+It needs Node 24, plus Python 3.12 for `release-version` and `test-isolation`. A check that needs something you don't have
 (the Mac app's `swift` needs a Mac) is named as left for CI, never counted as passed. Failures print here; every
 check's full output is in `.git/remy-checks/logs/`.
 
@@ -41,6 +41,32 @@ On GitHub, `plan` picks the checks, each runs as its own job, and `checks` passe
 and nothing else.
 
 On main, a newer commit takes the place of one still waiting, whose run then shows as cancelled: it was never tested on its own.
+
+## Linters and the size limit
+
+`scripts/lint` reads the code of the Brain, Home, the Mac app, the coding helper and the runner, and fails a change that
+makes it worse. CI runs it while planning, in a few seconds. It never formats anything and has no opinion on style: every
+rule in `lint/oxlint.json` (TypeScript) and `lint/swiftlint.yml` (Swift) is there because breaking it loses an error, ends
+the app, shows something stale or is plainly a mistake.
+
+A file may have 1,000 lines and a function 150. Comments and blank lines are free, and a line over 120 characters counts
+as more than one. What was already longer, and how often each rule was already broken in each part, is in
+`lint/baseline.json`. Those numbers only go down.
+
+| It says | Do this |
+| --- | --- |
+| A file or function grew too far | Put the new code in a file or function of its own, or move something else out. |
+| A part has one more problem than it may | Fix it at the line it names, or fix an old one of the same kind. |
+| This makes the code better | `scripts/lint --update`, and commit `baseline.json`. |
+| `baseline.json` conflicts | Take main's version, then `scripts/lint --update`. |
+
+A change is only blamed for what it makes worse itself. Moving or splitting something long is fine while the parts together
+are no further over the limit than before. For now a file may still go 5% over its number, and a function 10% or 40
+lines, all changes together, so that work already under way when the limits came can land. `ROOM` in `lint/lint.mjs` holds that. Set it to
+0 once that work is in.
+
+To change a rule, a limit or a version, do it in a pull request without other code: change it, delete `baseline.json` and run
+`scripts/lint`, which writes a new one. The review sees every number that moved.
 
 ## Adding or speeding up a check
 
