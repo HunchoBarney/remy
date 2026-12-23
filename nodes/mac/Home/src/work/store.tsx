@@ -14,7 +14,7 @@ export interface WorkSource {
   talk?(to: string | About | null): void
   /** Loads what came before the first entry; undefined when there is nothing before it. */
   earlier?(thread: string): (() => Promise<void>) | undefined
-  workspace(thread: string): Promise<Workspace>
+  workspace(thread: string, what: keyof Workspace): Promise<Workspace>
   /** Brings what adds a computer into `read`, a new one if the last is used or nearly over, or he wants another. Rejects with a message a person can read. */
   invite?(another?: boolean): Promise<void>
   /** Brings conversations whose title has these words into `read`. */

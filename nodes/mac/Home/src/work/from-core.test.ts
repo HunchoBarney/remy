@@ -1,5 +1,5 @@
 import { expect, it } from "vitest"
-import type { Run, Thread } from "../../../../../brain/src/core-contract"
+import type { Result, Run, Thread } from "../../../../../brain/src/core-contract"
 import { spent, thread } from "./from-core"
 
 const task: Thread = { id: "helper", parent: "lead", agent: "scout", title: "Check the release", state: "done", active: 0, last_at: 2, revision: 1, created_at: 1, updated_at: 2 }
@@ -44,4 +44,11 @@ it("names the work a message reaches now, not what starts after it or what is st
   expect(project({ ...going, stopping: true }).run).toBeUndefined()
   expect(project(next).run).toBeUndefined()
   expect(project(original).run).toBeUndefined()
+})
+
+it("shows the changes of the latest run that has any, also when an earlier one's arrive after them", () => {
+  const diff = (run: string, updated_at: number, added: number): Result => ({ id: run + ":changes", run, thread: task.id, kind: "diff", title: "1 file changed · Not tested", stats: { files: 1, added, removed: 0 }, full: true, revision: updated_at, created_at: updated_at, updated_at })
+  const shown = (...results: Result[]) => thread(task, [original, followUp], results, new Map(), { get: () => undefined }, false, true)
+  expect(shown(diff("second", 6, 20), diff("first", 9, 3))).toMatchObject({ added: 20, diff: { revision: 6, full: true, title: "1 file changed · Not tested" } })
+  expect(shown(diff("first", 9, 3))).toMatchObject({ added: 3 })
 })

@@ -32,10 +32,8 @@ export interface Saved {
   readonly gave?: string;
   /** Tells apart what its task had changed when the Brain was last told. */
   readonly mark?: string;
-  /** The changes that the project's tests ran on last, and why it fails if they didn't pass. */
-  readonly tested?: { readonly mark: string; readonly failed?: string };
-  /** The tokens that the Brain was told of. */
-  readonly used?: number;
+  /** What it was told then about his tests of that. */
+  readonly tests?: string;
   /** The Brain was told all that it changed and used. */
   readonly counted?: true;
 }

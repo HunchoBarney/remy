@@ -1,7 +1,7 @@
 import type { RemyClient } from "@/bridge/client"
 import type { Bridge, Inbound, Outbound } from "@/bridge/types"
 import { doneRows } from "@/lib/did"
-import type { About, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Issue, Result, Run, Thread } from "../../../../../brain/src/core-contract"
+import type { About, CoreCommand, CoreInbound, CoreOutbound, CoreQuery, Issue, Run, Thread } from "../../../../../brain/src/core-contract"
 import { grant, regrant, toolsFor, withTools } from "./agents"
 import { Copy } from "./copy"
 import * as from from "./from-core"
@@ -206,8 +206,9 @@ export class CoreSource implements WorkSource {
     }
   }
 
-  workspace = async (thread: string): Promise<Workspace> => {
-    const diff = this.copy.all("result").filter((r) => r.thread === thread && r.kind === "diff").reduce<Result | undefined>((best, r) => (best && best.updated_at > r.updated_at ? best : r), undefined)
+  workspace = async (thread: string, what: keyof Workspace): Promise<Workspace> => {
+    if (what !== "patch") return {}
+    const diff = from.changesOf(this.copy.all("result").filter((r) => r.thread === thread), this.copy.all("run").filter((r) => r.thread === thread))
     if (!diff?.full) return {}
     let patch = ""
     for (let offset: number | undefined = 0; offset !== undefined && patch.length < MAX_PATCH;) {

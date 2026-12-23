@@ -178,7 +178,10 @@ export class Adapter {
         userHome,
         path: process.env.PATH ?? "",
         log: (message) => this.diagnostics.log(message),
-        emit: this.emit,
+        emit: (event, params) => {
+          this.emit(event, params);
+          if (event === "checks.finished") this.core?.changed(String(params.threadId));
+        },
         redact: (secret) => this.diagnostics.redact(secret),
         running: (threadId) => this.activeByThread.has(threadId) || this.straysOf(threadId).length > 0 || (this.children?.active(threadId).length ?? 0) > 0,
         idle: () => this.armIdle(),
@@ -430,9 +433,6 @@ export class Adapter {
       changes: (threadId) => harness.changes(threadId),
       diff: (threadId) => harness.wholeDiff(threadId),
       usage: async (threadId) => (harness.state.children(threadId).length > 0 ? undefined : usedBy(await this.countedTurns(threadId))),
-      hasTests: (threadId) => harness.hasTests(threadId),
-      test: (threadId) => harness.testAll(threadId),
-      endTests: (threadId) => harness.checks.stopOn(threadId),
       remove: async (threadId) => {
         try {
           // T3 says a moment after a turn's end that its thread rests.
@@ -848,7 +848,10 @@ export class Adapter {
       if (this.core?.drives(threadId)) {
         this.again.delete(turnId);
         this.core.ended(threadId);
-      } else if (this.harness) void this.goOn(this.harness, turn, outcome);
+      } else {
+        this.core?.changed(threadId);
+        if (this.harness) void this.goOn(this.harness, turn, outcome);
+      }
       this.armIdle();
     });
     return turn;
@@ -1227,10 +1230,11 @@ export class Adapter {
     }, "Could not read the conversation.");
   }
 
-  /** T3 may count a turn a moment after it said that the turn ended. */
+  /** T3 may count a turn a moment after it said that the turn ended. None when it takes too long. */
   private async countedTurns(threadId: string) {
     for (const until = Date.now() + COUNT_WAIT_MS; ; await new Promise((resolve) => setTimeout(resolve, 200))) {
-      const { providerTurns } = await this.call((client) => client.call(client.rpc["orchestration.getThreadProjection"]({ threadId: ThreadId.make(threadId), fields: ["providerTurns"] })), "Could not read what the conversation used.");
+      const read = this.call((client) => client.call(client.rpc["orchestration.getThreadProjection"]({ threadId: ThreadId.make(threadId), fields: ["providerTurns"] })), "Could not read what the conversation used.");
+      const { providerTurns } = (await within(read, Math.max(0, until - Date.now()))) ?? { providerTurns: [] };
       if (Date.now() > until || !providerTurns.some(({ status, turnTokenUsage }) => !turnTokenUsage && (status === "pending" || status === "running"))) return providerTurns;
     }
   }

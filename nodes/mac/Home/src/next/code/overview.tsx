@@ -99,7 +99,7 @@ function Outcomes({ threads, inspect, route }: { threads: Thread[]; inspect: Ins
               <span className="block truncate text-body font-medium">{t.result ?? t.title}</span>
               <span className="block truncate text-small text-muted-foreground">
                 <span className={cn(t.state === "failed" && "text-destructive", t.state === "done" && "text-event-green")}>{t.state ? stateWords[t.state] : "Idle"}</span>
-                {t.step && ` · ${t.step}`} · {ago(t.at, now)}{t.diff?.files !== undefined && ` · ${t.diff.files} ${t.diff.files === 1 ? "file" : "files"}`}
+                {t.step && ` · ${t.step}`} · {ago(t.at, now)}{t.diff && ` · ${t.diff.title}`}
               </span>
             </span>
           </button>

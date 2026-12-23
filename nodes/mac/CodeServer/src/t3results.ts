@@ -32,16 +32,16 @@ export interface Used {
 }
 
 /**
- * What a whole conversation used, as Codex counted it. Undefined unless T3 has the count of every turn: one that a crash cut
- * off has none, and the agents a turn started aren't in it. A turn that was stopped has what Codex had counted until then.
+ * What a whole conversation used, as Codex counted it. Undefined unless T3 has the full count of every turn that began: one
+ * that was stopped or cut off has none or a part, and the agents a turn started aren't in it.
  */
 export const usedBy = (turns: OrchestrationV2ThreadProjection["providerTurns"]): Used | undefined => {
   const used = { input: 0, output: 0, cached: 0 };
-  for (const { status, startedAt, turnTokenUsage: usage } of turns) {
+  for (const { startedAt, turnTokenUsage: usage } of turns) {
     if (startedAt === null && !usage) continue;
-    if (!usage || usage.hasSubagents || (usage.usageStatus === "unavailable" && status === "completed")) return undefined;
-    used.input += usage.inputTokens ?? 0;
-    used.output += usage.outputTokens ?? 0;
+    if (usage?.usageStatus !== "complete" || usage.hasSubagents) return undefined;
+    used.input += usage.inputTokens;
+    used.output += usage.outputTokens;
     used.cached += usage.cachedInputTokens ?? 0;
   }
   return used.input + used.output > 0 ? used : undefined;

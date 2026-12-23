@@ -8,7 +8,7 @@ import { Programs } from "./programs.ts";
 import { currentBranch, inspect, locate, pushRemote, refuse, repositoryAt, type Ignores, type ProjectInfo } from "./projects.ts";
 import { fetchBranch, push } from "./push.ts";
 import { planTests } from "./affected.ts";
-import { Checks, type Tested } from "./checks.ts";
+import { Checks } from "./checks.ts";
 import { Commands, type Ran } from "./commands.ts";
 import { GitHub, type PullRequest } from "./pulls.ts";
 import { suggestSetup } from "./setup.ts";
@@ -123,7 +123,7 @@ export class Harness {
     this.codex = input.codex ?? (() => undefined);
     this.commands = new Commands(join(folder, "commands"));
     this.checks = new Checks((event, params) => {
-      if (event === "checks.finished" && this.state.task(String(params.threadId))) this.state.saveCheck({ runId: String(params.runId), threadId: String(params.threadId), ended: params });
+      if (event === "checks.finished" && this.state.task(String(params.threadId))) this.state.endCheck(String(params.runId), String(params.threadId), params);
       this.emit(event, params);
     }, input.idle ?? (() => {}));
     this.watches = new Watches({
@@ -361,7 +361,20 @@ export class Harness {
   /** What a task changed, for whoever its work is for. Undefined while its folder isn't there. */
   async changes(threadId: string) {
     const task = this.state.task(threadId);
-    return task && isWorktree(task) ? changesMark(this.git, task) : undefined;
+    if (!task || !isWorktree(task)) return undefined;
+    const changes = await changesMark(this.git, task);
+    return { ...changes, tests: this.tested(threadId, changes.mark) };
+  }
+
+  /** How his last tests went of what a task has changed by now, which `mark` is of. */
+  private tested(threadId: string, mark: string): string {
+    if (mark === "") return "";
+    const tests = this.state.checks.filter((check) => check.threadId === threadId && check.mark !== undefined && ["passed", "failed"].includes(String(check.ended?.outcome)));
+    if (tests.length === 0) return "Not tested";
+    const { outcome, exitCode, scopeUsed, why } = tests.findLast((check) => check.mark === mark)?.ended ?? {};
+    if (outcome === undefined) return "Not tested since the last change";
+    if (outcome === "failed" && exitCode === undefined && why !== undefined) return String(why);
+    return `${scopeUsed === "affected" ? "Tests of the changed files" : "Tests"} ${String(outcome)}`;
   }
 
   /** All of it as text. */
@@ -399,25 +412,18 @@ export class Harness {
     return this.commands.run(codex, { line, cwd: () => this.folder(task), path: this.tools.path, packages: join(this.packages, task.projectId), signal, ...more });
   }
 
-  /** Whether he saved a command for the tests of this task's project. */
-  hasTests(threadId: string): boolean {
-    return this.state.setup(this.state.task(threadId)?.projectId ?? "").test !== undefined;
-  }
-
-  /** Runs all of the project's tests in a task. Undefined once others are over that ran there already. */
-  async testAll(threadId: string): Promise<Tested | undefined> {
-    const task = this.present({ threadId });
-    if (this.checks.on(threadId)) return void (await this.checks.over(threadId));
-    this.test(task, { scope: "all" });
-    return this.checks.over(threadId);
-  }
-
   private test(task: Task, params: Record<string, unknown>) {
     const { scope } = params;
     if (scope !== "affected" && scope !== "all") return fail("invalid", "scope must be affected or all.");
     if (this.checks.on(task.threadId)) return fail("busy", "This task's tests are already running.", { reason: "testing", detail: "This task's tests are already running." });
     const { test } = this.state.setup(task.projectId);
-    const plan = async () => (test === undefined ? undefined : planTests(task.path, test, scope, scope === "all" ? [] : await changedFiles(this.git, task)));
+    const plan = async () => {
+      if (test === undefined) return undefined;
+      // Without a mark they run all the same, and say nothing about any changes.
+      const mark = await changesMark(this.git, task).then((changes) => changes.mark, () => undefined);
+      if (mark !== undefined) this.state.saveCheck({ runId, threadId: task.threadId, mark });
+      return planTests(task.path, test, scope, scope === "all" ? [] : await changedFiles(this.git, task));
+    };
     const runId = this.checks.start(task.threadId, plan(), (line, signal, output) => this.run(line, task, signal, { timeoutMs: TEST_MS, output }));
     this.state.saveCheck({ runId, threadId: task.threadId });
     return { runId };
@@ -436,7 +442,7 @@ export class Harness {
 
   private lost({ runId, threadId }: Check): Record<string, unknown> {
     const ended = { runId, threadId, outcome: "stopped", why: "Remy closed while these tests ran." };
-    this.state.saveCheck({ runId, threadId, ended });
+    this.state.endCheck(runId, threadId, ended);
     return ended;
   }
 
