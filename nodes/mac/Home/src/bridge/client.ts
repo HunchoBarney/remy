@@ -1,5 +1,6 @@
 import { cacheWeather, cachedWeather } from "@/lib/weather"
 import { clock } from "@/lib/clock"
+import { inviteKey, rsvpTarget, type Invite } from "@/lib/invite"
 import { replyOf } from "@/lib/reply"
 import { stepWords } from "@/lib/tool-words"
 import type { FoundEvent, BotCommand, BotSnapshot, WaitingOn } from "./types"
@@ -10,7 +11,7 @@ import { toast } from "sonner"
 import type { ReplyBase, SourceCheck, TaughtSender } from "./types"
 import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
 import { clearSnapshot, freshParts, homeKey, readSnapshot, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
-import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, SignIn, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
+import type { Answer, MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, SignIn, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
 
 type Write = Outbound extends infer T ? (T extends { id: string } ? Omit<T, "id"> & { id?: string } : never) : never
 export const DRAFT_BATCH = 10
@@ -59,6 +60,8 @@ export interface RemyState {
   eventAccounts: string[] | null
   /** Search results he has opened, so their cards stay open while the search changes. */
   foundEvents: FoundEvent[]
+  /** Answers to invites, by `inviteKey`: on their way to Google, or sent without Google saying they landed. */
+  answers: Record<string, { answer: Answer; state: "sending" | "unconfirmed" }>
   /** Mail he opened from a search, kept so its card can fill in while the search moves on. */
   foundMail: MailRow[]
   bots?: BotSnapshot
@@ -151,6 +154,7 @@ const initial: RemyState = {
   eventSearch: null,
   eventAccounts: null,
   foundEvents: [],
+  answers: {},
   foundMail: [],
   updates: [],
   unavailableFeedDetails: {},
@@ -225,6 +229,8 @@ const SAVE_MS = 500
 const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"])
 /** How long an action waits for its answer before it says so. */
 const ANSWER_MS = 15_000
+/** Longer than Remy takes to read an invite, answer it and check, so it isn't offered again while Google may still take the first. */
+export const RSVP_WAIT_MS = 60_000
 /** How long a snoozed row can be brought back before the brain is told. */
 const SNOOZE_UNDO_MS = 6_000
 /** How long Connect waits for an app's sign-in page. The brain asks the app service several things first, each allowed 60 s. */
@@ -433,7 +439,8 @@ export class RemyClient {
         case "tasks.complete": return stale.tasks !== undefined && !mac("tasks", message.task)
         case "calendar.update": return stale.calendar !== undefined && !mac("calendar", message.event.id)
         case "calendar.delete": return stale.calendar !== undefined && !mac("calendar", typeof message.event === "string" ? message.event : message.event.id)
-        case "event.rsvp": return stale.calendar !== undefined && !mac("calendar", message.event)
+        // The brain compares `shown` with Google before it sends, so a saved row can only be refused
+        case "event.rsvp": return message.shown ? this.state.connection !== "online" : stale.calendar !== undefined && !mac("calendar", message.event)
         default: return false
       }
     })()
@@ -503,7 +510,7 @@ export class RemyClient {
       homeGeneration: this.state.homeGeneration + 1, settings: null, sent: {}, composerDraft: "", confirms: [], runs: [],
       catchups: {}, errands: {}, travel: {}, link: null,
       turns: [], moreHistory: false, loadingHistory: false, facts: [], memorySearch: null, learning: initial.learning, errors: {},
-      feed: [], snoozed: {}, mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, replyBases: {}, unavailableFeedDetails: {},
+      feed: [], snoozed: {}, mail: null, mailMore: false, mailSearch: null, foundMail: [], eventSearch: null, eventAccounts: null, foundEvents: [], answers: {}, updates: [], partial: [], reading: [], mutes: [], taught: [], replyEdits: {}, replyBases: {}, unavailableFeedDetails: {},
       deviceCode: null, deviceStates: {}, features: this.state.features.filter((type) => type !== "devices.link"),
       did: null, suggestions: [], suggestionsUsed: 0, tasks: null, calendar: null, apps: [], devices: null, stale: {}, macFresh: {},
       loaded: { ...this.state.loaded, history: false, memory: false, feed: false, tasks: false, apps: false },
@@ -606,6 +613,57 @@ export class RemyClient {
     }
     this.set({ eventSearch: { query: q, rows: null } })
     this.send({ type: "calendar.find", id: EVENT_SEARCH_PREFIX + nextId(), query: q }, "event-search")
+  }
+
+  /** His answer to an invite, sent with the event as he saw it. Every place that shows the event follows `answers` and `event.answered`. */
+  async answerInvite(invite: Invite, answer: Answer, scope: "one" | "all") {
+    const key = inviteKey(invite.id)
+    if (this.state.answers[key]?.state === "sending") return
+    const generation = this.state.homeGeneration
+    const { [key]: before, ...others } = this.state.answers
+    this.set({ answers: { ...others, [key]: { answer, state: "sending" } } })
+    const { id: event, ...shown } = invite
+    const result = await this.write({ type: "event.rsvp", event, answer, scope, shown }, rsvpTarget(event), "event.answered", RSVP_WAIT_MS)
+    if (!result && generation === this.state.homeGeneration) {
+      const { [key]: _sending, ...rest } = this.state.answers
+      this.set({ answers: before ? { ...rest, [key]: before } : rest })
+      // It may have been refused for having changed, so the calendar shows it as it is now
+      if (this.state.connection === "online") this.refreshCalendar()
+    }
+    return result
+  }
+
+  /** He has read that an answer wasn't confirmed. */
+  forgetAnswer(id: string) {
+    const { [inviteKey(id)]: mine, ...answers } = this.state.answers
+    if (mine?.state === "unconfirmed") this.set({ answers })
+  }
+
+  private answered({ event, answer, scope, series, unconfirmed }: Extract<Inbound, { type: "event.answered" }>) {
+    const s = this.state
+    const key = inviteKey(event)
+    const account = key.split(":")[1]
+    const same = (id: string, of?: string) => inviteKey(id) === key || (scope === "all" && series !== undefined && of === series && inviteKey(id).split(":")[1] === account)
+    const { [key]: _sent, ...answers } = s.answers
+    const feed = s.feed.filter((item) => item.kind !== "invite" || !same(item.id, item.series))
+    if (unconfirmed) return this.set({ feed, answers: { ...answers, [key]: { answer, state: "unconfirmed" } } })
+    const said = <E extends CalEvent>(events: E[]) => events.map((e) => {
+      if (!e.answer || !same(e.id, e.answer.series)) return e
+      const people = (list: CalEvent["attendees"]) => list?.map((p) => p.you ? { ...p, status: answer } : p)
+      return { ...e, answer: { ...e.answer, status: answer }, ...(e.attendees && { attendees: people(e.attendees) }), ...(e.guest_list && { guest_list: people(e.guest_list) }) }
+    })
+    for (const parts of [this.calParts, this.gridParts]) if (parts.brain) parts.brain = { ...parts.brain, events: said(parts.brain.events) }
+    this.seenDays = { ...this.seenDays, events: said(this.seenDays.events) }
+    this.contacts.answered(said)
+    this.set({
+      feed, answers, foundEvents: said(s.foundEvents),
+      ...(s.calendar && { calendar: { ...s.calendar, events: said(s.calendar.events) } }),
+      ...(s.calendarGrid && { calendarGrid: { ...s.calendarGrid, events: said(s.calendarGrid.events) } }),
+      ...(s.eventSearch?.rows && { eventSearch: { ...s.eventSearch, rows: said(s.eventSearch.rows) } }),
+    })
+    // A read that began before the answer landed would bring the old one back, and Google may keep another answer on some dates of a series
+    const reading = [...this.pending.values()]
+    if (scope === "all" || reading.includes("load-calendar") || reading.includes("load-grid")) this.refreshCalendar()
   }
 
   keepEvent(row: FoundEvent) {
@@ -2062,6 +2120,7 @@ export class RemyClient {
         this.pending.delete(message.id)
         this.noteMailboxes(message.items)
         return this.set({ mailSearch: { query: s.mailSearch.query, rows: message.items.filter((row) => this.contacts.mailVisible(row.id)), ...(message.failed ? { failed: true } : {}) } })
+      case "event.answered": return this.answered(message)
       case "calendar.found":
         if (this.pending.get(message.id) !== "event-search" || !s.eventSearch) return
         this.pending.delete(message.id)

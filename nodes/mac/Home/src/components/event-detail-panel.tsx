@@ -28,6 +28,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useCalendarConfig } from "./calendar-provider";
 import { Attendees, guestSummary } from "./evidence";
+import { InviteAnswer } from "./invite-answer";
+import { eventInvite } from "@/lib/invite";
+import { useRemyState } from "@/state";
 import { EventDetailAvailability } from "./event-detail-availability";
 import { EventDetailCalendar } from "./event-detail-calendar";
 import { EventDetailConferencing } from "./event-detail-conferencing";
@@ -188,6 +191,13 @@ function EventKindHelpIcon({ tooltip }: { tooltip?: string }) {
         )}
     </span>
   );
+}
+
+function EventDetailAnswer({ event }: { event?: CalEvent }) {
+  const { features } = useRemyState();
+  const invite = event && eventInvite(event, features);
+  if (!invite) return null;
+  return <InviteAnswer key={invite.id} invite={invite} status={event.answer?.status} className="px-[15px] py-1.5" />;
 }
 
 function EventDetailGuests({ guests }: { guests: CalEvent["attendees"] }) {
@@ -669,7 +679,7 @@ export function EventDetailPanel<
 
       {/* Who and where */}
       <EventDetailGroup name="who">
-        {isHome ? <EventDetailGuests guests={isHome.guests(event.id)} /> : <EventDetailParticipants event={event} onEventChange={onEventChange} />}
+        {isHome ? <>{isHome.invite && <EventDetailAnswer event={isHome.invite(event.id)} />}<EventDetailGuests guests={isHome.guests(event.id)} /></> : <EventDetailParticipants event={event} onEventChange={onEventChange} />}
         {conferencingSection}
         <EventDetailLocation event={event} onEventChange={onEventChange} />
         {event.leaveBy && (

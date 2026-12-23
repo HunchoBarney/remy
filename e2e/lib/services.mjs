@@ -21,7 +21,7 @@ export async function makeServices({ model, phone, file, now = Date.now(), mailb
   const boxes = new Map(kept?.boxes?.map(([name, all]) => [name, { all, inbox: all.filter((one) => one.labelIds.includes("INBOX")), spam: [] }]))
   /** Whose Gmail the next sign-in is for, and what is in it. */
   const signedIn = { email: ME.email, mailbox: undefined }
-  const state = { rows, calls, faults, world, outbox: kept?.outbox ?? [], brainURL: "", signedIn }
+  const state = { rows, calls, faults, world, outbox: kept?.outbox ?? [], /** Calendars shared with him, each with its events as Google lists them. */ calendars: [], brainURL: "", signedIn }
   let made = kept?.made ?? 0
 
   const persona = (text) => text.replaceAll("karan@example.com", ME.email).replaceAll("Karanvir", "Sam").replaceAll("Karan ", "Sam ")
@@ -99,12 +99,28 @@ export async function makeServices({ model, phone, file, now = Date.now(), mailb
       return { ok: true, channel, ts: sent.ts, message: sent }
     },
     GOOGLECALENDAR_EVENTS_LIST: async ({ query, ...args }) => {
-      if (!["primary", undefined, ME.email].includes(args.calendarId)) return { items: [] }
+      if (!["primary", undefined, ME.email].includes(args.calendarId)) return { items: state.calendars.find(({ id }) => id === args.calendarId)?.events ?? [] }
       const reply = await world.fetch("https://x/api/v3.1/tool_router/session/x/execute", { method: "POST", body: JSON.stringify({ tool_slug: "GOOGLECALENDAR_EVENTS_LIST", arguments: args }) })
       const { data } = await reply.json()
       /** Google's search reads an event's place and people too; the eval world's reads only titles. */
       const found = (event) => !query || query.toLowerCase().split(/\s+/).every((word) => JSON.stringify([event.summary, event.location, event.organizer, event.attendees]).toLowerCase().includes(word))
       return data?.items ? { ...data, items: data.items.map(invited).filter(found) } : data
+    },
+    GOOGLECALENDAR_LIST_CALENDARS: async (args) => {
+      const reply = await world.fetch("https://x/api/v3.1/tool_router/session/x/execute", { method: "POST", body: JSON.stringify({ tool_slug: "GOOGLECALENDAR_LIST_CALENDARS", arguments: args }) })
+      const { data } = await reply.json()
+      return { ...data, items: [...data.items, ...state.calendars.map(({ events, ...calendar }) => calendar)] }
+    },
+    GOOGLECALENDAR_PATCH_EVENT: async (args) => {
+      /** A series has an id of its own, and an answer to it is the answer to each of its dates. */
+      const dates = world.events.filter(({ id, recurring }) => recurring && id.slice(0, 5) + "r" === args.event_id).map(({ id }) => id)
+      let data
+      for (const event_id of dates.length ? dates : [args.event_id]) {
+        const reply = await world.fetch("https://x/api/v3.1/tool_router/session/x/execute", { method: "POST", body: JSON.stringify({ tool_slug: "GOOGLECALENDAR_PATCH_EVENT", arguments: { ...args, event_id } }) })
+        data = (await reply.json()).data
+      }
+      if (!data?.id) throw Object.assign(new Error("Not Found"), { status: 404 })
+      return dates.length ? { ...data, id: args.event_id, recurringEventId: undefined } : data
     },
     GMAIL_FETCH_MESSAGE_BY_THREAD_ID: ({ thread_id }) => ({ messages: world.gmail.all.filter((one) => one.threadId === thread_id).sort((a, b) => a.at - b.at).map(mail) }),
     GMAIL_SEND_EMAIL: (args) => deliver(args.recipient_email, args.subject ?? "", args.body),

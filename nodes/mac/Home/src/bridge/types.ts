@@ -63,7 +63,7 @@ export interface TaughtSender { /** The mailbox he taught it in, as mail ids sta
 export interface MailRow extends FeedItem { mail_kind: string; matters: boolean; unread?: true; answered?: true; can_reply?: true; needed?: "said" | "sender"; /** He put it off, marked it done or answered it from Remy. */ dealt?: true }
 /** The version of his own unsent reply that a reply from Home is (`saved`, and `edited` once he changed it here), or that he saw and is answering over (`over`). */
 export interface ReplyBase { saved?: number; edited?: true; over?: number }
-export interface FeedItem { connection_key?: string; id: string; app: string; kind: FeedKind; from?: Person & { id?: string }; title: string; snippet?: string; at: number; due_at?: number; /** For an invite: when it ends, whether it takes whole days (midnight UTC), and his own event at the same time. */ end_at?: number; all_day?: boolean; clash?: string; url?: string; why?: string; ask?: string; draft?: string; /** He has begun a reply himself, in Mail or in Gmail: `draft` is then his own words, or nothing when only Mail can show them. */ saved_reply?: { version: number; thread: string }; reply_expected?: boolean | null; maybe_sent?: boolean; sent_at?: number; rank?: number; chip?: string; bundle?: boolean; thread?: Message[]; files?: FileRef[]; history?: Related[] }
+export interface FeedItem { connection_key?: string; id: string; app: string; kind: FeedKind; from?: Person & { id?: string }; title: string; snippet?: string; at: number; due_at?: number; /** For an invite: when it ends, whether it takes whole days (midnight UTC), and his own event at the same time. */ end_at?: number; all_day?: boolean; clash?: string; /** The invite is one date of an event that repeats. */ series?: string; url?: string; why?: string; ask?: string; draft?: string; /** He has begun a reply himself, in Mail or in Gmail: `draft` is then his own words, or nothing when only Mail can show them. */ saved_reply?: { version: number; thread: string }; reply_expected?: boolean | null; maybe_sent?: boolean; sent_at?: number; rank?: number; chip?: string; bundle?: boolean; thread?: Message[]; files?: FileRef[]; history?: Related[] }
 export interface Place { city: string; region?: string; country: string; lat: number; lon: number; tz?: string; source?: "mac" | "ip" | "set" }
 export interface Fact { id: string; kind: FactKind; text: string; at: number; source: "saved" | "learned"; fromNote?: boolean }
 /** breakdown: a bulk change's biggest groups with their counts, such as a Gmail cleanup's senders. */
@@ -92,7 +92,8 @@ export interface ProactiveSettings { on: boolean; brief_at: string; kinds: Recor
 export interface CalendarSource { connection_key?: string; id: string; name: string; source: string; account?: string; color: string; writable: boolean; shown: boolean; default?: boolean; manual?: boolean }
 /** Where an event's own calendar puts its place. */
 export interface Pin { lat: number; lon: number }
-export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; pin?: Pin; link?: string; notes?: string; leave_by?: number; travel?: string; attendees?: (Person & { status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean })[]; guest_list?: CalEvent["attendees"]; lat?: number; lon?: number; prep?: Related[] }
+export type Answer = "yes" | "no" | "maybe"
+export interface CalEvent { id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; pin?: Pin; link?: string; notes?: string; leave_by?: number; travel?: string; attendees?: (Person & { status?: "yes" | "no" | "maybe" | "pending"; organizer?: boolean })[]; guest_list?: CalEvent["attendees"]; /** His answer to someone else's invite, only where Remy can change it. `series`: the event repeats. */ answer?: { status: Answer | "pending"; series?: string }; lat?: number; lon?: number; prep?: Related[] }
 /** One event a ⌘K search found, on any day, with its calendar's name and color. */
 export type FoundEvent = CalEvent & { calendar_name: string; color: string; connection_key: string }
 export interface TaskList { connection_key?: string; id: string; name: string; source: string; account?: string; writable: boolean; default?: boolean }
@@ -199,6 +200,7 @@ export type BrainIn =
   | { type: "features"; types: string[] }
   | { type: "feed.detail"; id?: string; item: FeedItem }
   | { type: "feed.found"; id: string; items: MailRow[]; failed?: true }
+  | { type: "event.answered"; id?: string; event: string; answer: Answer; scope: "one" | "all"; series?: string; /** Google hasn't said that it landed. */ unconfirmed?: true; /** It was his answer already, so nothing was sent. */ kept?: true }
   | { type: "calendar.found"; id: string; events: FoundEvent[]; accounts?: string[]; failed?: true }
   | ({ type: "catchup"; id?: string; suggestion: string } & Catchup)
   | ({ type: "errand"; id?: string; task: string } & Errand)
@@ -284,7 +286,7 @@ export type BrainOut =
   | { type: "task.help"; id: string; task: TaskRef; step?: boolean }
   | { type: "suggestion.feedback"; id: string; suggestion: string; less: "kind" | "rule" | null }
   | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true; activity?: string }
-  | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
+  | { type: "event.rsvp"; id: string; event: string; answer: Answer; /** With `event.answer` in features: this date or every one, and the event as he saw it. Anything else and the brain sends nothing. */ scope?: "one" | "all"; shown?: { title: string; start: number; end: number; all_day?: boolean; series?: string } }
   | { type: "weather.get"; id: string }
   | { type: "scan.status"; id: string }
   | { type: "scan.retry"; id: string; scan: string }

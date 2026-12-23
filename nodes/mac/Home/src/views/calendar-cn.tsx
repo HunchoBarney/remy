@@ -151,11 +151,14 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
     const event = byId.get(id)
     if (event) client.send({ type: "calendar.delete", event: eventDeletion(event) }, "calendar-edit")
   }
-  const guests = (id: string) => {
+  /** Its cached guests, and his answer, go once its account needs signing in again, or has left. */
+  const signedIn = (id: string) => {
     const event = byId.get(id)
     const source = calendars.find((c) => c.id === event?.calendar)
-    // Cached guests go once their account needs signing in again, or has left.
-    if (source?.source === "googlecalendar" && !among(calendarKeys(state), source.connection_key)) return
+    return source?.source === "googlecalendar" && !among(calendarKeys(state), source.connection_key) ? undefined : event
+  }
+  const guests = (id: string) => {
+    const event = signedIn(id)
     return event?.guest_list ?? event?.attendees
   }
   return (
@@ -175,7 +178,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         onEventCreate={(e) => client.send({ type: "calendar.create", event: draftEvent(e, fallback) }, "calendar-edit")}
         onEventUpdate={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit") }}
       >
-        <HomeEventDetails.Provider value={{ requestDelete, offline, guests }}>
+        <HomeEventDetails.Provider value={{ requestDelete, offline, guests, invite: signedIn }}>
           <CalendarShortcuts enabled viewOnly />
           <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border focus-visible:outline-ring">
             <Sidebar rail={rail} />

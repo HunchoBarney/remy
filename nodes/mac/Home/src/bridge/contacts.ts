@@ -189,6 +189,12 @@ export class ContactDirectory {
     return this.state.meetings?.rows.find(event => event.id === id)
   }
 
+  /** Marks his new answer on the meetings this directory has read. */
+  answered(said: (events: CalEvent[]) => CalEvent[]) {
+    const { meetings } = this.state
+    if (meetings?.rows) this.set({ meetings: { ...meetings, rows: said(meetings.rows) } })
+  }
+
   /** Reads Mac Contacts without asking for anything, when macOS already allows it. */
   openMac(allowed?: boolean) {
     const { status } = this.state

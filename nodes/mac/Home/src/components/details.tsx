@@ -16,7 +16,7 @@ import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
 import { mailSourceLinks } from "@/lib/mail-sources"
 import { answerable, reviewMail } from "@/lib/inbox"
 import { replyOf } from "@/lib/reply"
-import { acceptInvite, inviteWhen } from "@/lib/invite"
+import { acceptInvite, eventInvite, feedInvite, inviteWhen, oldRsvp } from "@/lib/invite"
 import { suggestionKinds } from "@/lib/suggestions"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
@@ -27,6 +27,7 @@ import { DetailCard, Fact, Group } from "./detail-card"
 import { appName, Attendees, Conversation, DraftBox, FileTile, guestSummary, MapTile, PinMap, RelatedList } from "./evidence"
 import { CatchUp } from "./catchup"
 import { InlineError } from "./inline-error"
+import { InviteAnswer } from "./invite-answer"
 import { PlanSheet } from "./plan-sheet"
 import { logoOf, PersonAvatar } from "./person"
 import { later } from "./later"
@@ -131,6 +132,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
   const replyExpected = item.reply_expected !== false
   const { text, base, behind } = replyOf(replyExpected || item.saved_reply ? item : { ...item, draft: undefined }, state)
   const target = `feed-${item.id}`
+  const invite = feedInvite(item, features)
   const draftTarget = `draft-${item.id}`
   const detailError = errors[feedDetailTarget(item.id)]
   const canLoadDetail = stale.feed === undefined && features.includes("feed.detail")
@@ -178,7 +180,8 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
             </>
           ) : replyable ? (
             <Button size="sm" className="rounded-full px-3.5" disabled={!text.trim() || behind || drafting || sending} onClick={send}>{sending ? "Sending…" : "Send"}</Button>
-          ) : item.kind === "invite" ? (
+          ) : invite ? <InviteAnswer invite={invite} leaves onSent={() => closeDetail(detail)} />
+          : item.kind === "invite" ? (
             <Button size="sm" className="rounded-full px-3.5" disabled={sending} onClick={async () => { if (await acceptInvite(client, item)) closeDetail(detail) }}>{sending ? "Accepting…" : "Accept"}</Button>
           ) : null}
           {!item.maybe_sent && <Button size="sm" variant="ghost" className="rounded-full px-3" onClick={openApp}>Open in {name} <ArrowUpRight /></Button>}
@@ -517,7 +520,8 @@ function EventDetail({ id, searched, container, go, open, uber }: { id: string; 
     ?? (e === hit ? { name: hit.calendar_name, color: hit.color } : undefined)
   const virtual = Boolean(e.link)
   const guests = (searched ? e.guest_list ?? e.attendees : e.attendees) ?? []
-  const pending = !searched && e !== hit && e.attendees?.find((p) => p.you)?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:")
+  const pending = !searched && e !== hit && oldRsvp(e, features)
+  const invite = eventInvite(e, features)
   const rsvp = (answer: "yes" | "no" | "maybe") => client.send({ type: "event.rsvp", event: e.id, answer }, `rsvp-${e.id}`)
   const dropOff = uber && !virtual && e.place && e.end > clock() ? e.pin : undefined
   const to = JSON.stringify([e.id, e.calendar, e.place, dropOff?.lat, dropOff?.lon])
@@ -591,6 +595,7 @@ function EventDetail({ id, searched, container, go, open, uber }: { id: string; 
       }
     >
       <EventFacts e={e} />
+      {invite && <InviteAnswer invite={invite} status={e.answer?.status} className="mt-3" />}
       {e.notes && <p className="mt-4 text-body whitespace-pre-wrap text-pretty">{e.notes}</p>}
     </DetailCard>
   )

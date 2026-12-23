@@ -16,7 +16,8 @@ import { clock } from "@/lib/clock"
 import { inboxItems, reviewMail, theirs } from "@/lib/inbox"
 import { useMailFallback } from "@/lib/mail-fallback"
 import { replyOf } from "@/lib/reply"
-import { acceptInvite, inviteWhen } from "@/lib/invite"
+import { acceptInvite, feedInvite, inviteWhen } from "@/lib/invite"
+import { InviteAnswer } from "@/components/invite-answer"
 import { cn } from "@/lib/utils"
 import { spring, useClient, useRemyState } from "@/state"
 import { AppLogo } from "./app-logo"
@@ -70,7 +71,8 @@ function act(client: ReturnType<typeof useClient>, item: FeedItem, main: NonNull
 /** One line per item: who, what, and the evidence for its rank. */
 function Line({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   const client = useClient()
-  const main = mainAction(item)
+  const invite = feedInvite(item, useRemyState().features)
+  const main = invite ? undefined : mainAction(item)
   const name = app?.name ?? item.app
   return (
     <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }} className="items-center py-1">
@@ -80,10 +82,11 @@ function Line({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
         <span className={cn("text-muted-foreground", item.kind === "invite" ? "wrap-anywhere" : "truncate")}>{item.title}</span>
       </p>
       <span className={cn("shrink-0 text-small tabular", urgent(item) || item.kind === "waiting" ? "text-coral" : "text-faint")}>{inviteTime(item) ?? when(item)}</span>
-      {(main || asksForAToDo(item) || teachable(item)) && (
+      {(invite || main || asksForAToDo(item) || teachable(item)) && (
         <RowActions className="-my-1 w-0 overflow-hidden opacity-0 transition-opacity duration-150 group-hover:w-auto group-hover:opacity-100 group-focus-within:w-auto group-focus-within:opacity-100">
           <TeachMail item={item} needs={false} />
           {asksForAToDo(item) && <AddToDo item={item} look="icon" />}
+          {invite && <InviteAnswer invite={invite} leaves className="max-w-72" />}
           {main && <Button data-live={main.action !== "rsvp" || undefined} size="xs" variant="secondary" className="rounded-full px-2.5" onClick={() => act(client, item, main)}>{main.label}</Button>}
         </RowActions>
       )}
@@ -116,7 +119,8 @@ export function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   const { errors } = state
   const draft = draftable(item) && !item.maybe_sent && replyOf(item, state).text.trim()
   const target = `feed-${item.id}`
-  const main = mainAction(item)
+  const invite = feedInvite(item, state.features)
+  const main = invite ? undefined : mainAction(item)
   const name = app?.name ?? item.app
   const said = item.app === "slack" && item.kind === "mention" && /^#|^Direct message$/.test(item.title) ? item.snippet : undefined
   const handle = item.from?.handle ?? ""
@@ -134,6 +138,7 @@ export function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
         <p className={cn("mt-0.5 text-body font-medium", item.kind === "invite" ? "wrap-anywhere" : "truncate")}>{said ?? item.title}</p>
         {inviteTime(item) ? <p className="text-small text-muted-foreground tabular">{inviteTime(item)}{item.clash && <span className="text-coral"> · Overlaps {item.clash}</span>}</p> : draft ? <p className="truncate text-small text-muted-foreground"><span className="font-medium">↳ Draft</span> {draft}</p> :
           !said && (item.ask ?? item.snippet) && <p className="truncate text-small text-muted-foreground">{item.ask ?? item.snippet}</p>}
+        {invite && <RowActions className="mt-1.5"><InviteAnswer invite={invite} leaves /></RowActions>}
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
       </div>
       {(main || asksForAToDo(item) || teachable(item)) && (
@@ -224,7 +229,8 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
 /** Home's Needs you: a card per item, with the message itself and its attachment. A reply comes drafted. */
 function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   const client = useClient()
-  const main = mainAction(item)
+  const invite = feedInvite(item, useRemyState().features)
+  const main = invite ? undefined : mainAction(item)
   const name = app?.name ?? item.app
   const file = item.files?.[0]
   if (draftable(item)) {
@@ -252,6 +258,7 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
       {inviteTime(item) ? <p className="mt-0.5 w-full text-small text-muted-foreground tabular">{inviteTime(item)}{item.clash && <span className="text-coral"> · Overlaps {item.clash}</span>}</p> : item.snippet && <p className="mt-0.5 line-clamp-1 w-full text-small text-muted-foreground">{item.snippet}</p>}
       <div className="mt-auto flex w-full items-center gap-2 pt-2">
         {file && <span className="flex min-w-0 items-center gap-1.5 rounded-md bg-muted px-1.5 py-0.5 text-meta text-muted-foreground"><Paperclip className="size-3 shrink-0" /><span className="truncate">{file.name}</span></span>}
+        {invite && <RowActions><InviteAnswer invite={invite} leaves /></RowActions>}
         {(main || asksForAToDo(item)) && (
           <RowActions className="ml-auto">
             {asksForAToDo(item) && <AddToDo item={item} />}

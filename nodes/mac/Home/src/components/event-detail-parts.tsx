@@ -11,6 +11,8 @@ export const HomeEventDetails = React.createContext<{
   /** It can't be saved without a connection: a stored event is then read-only */
   offline: (event: object) => boolean;
   guests: (eventId: string) => CalEvent["attendees"];
+  /** The event, when it is an invite he can answer here */
+  invite?: (eventId: string) => CalEvent | undefined;
 } | null>(null);
 
 /** Main text: values, the title, the header's kind */

@@ -15,6 +15,8 @@ import { useClient, useRemyState } from "@/state"
 import { AppLogo } from "./app-logo"
 import { useNamedGuests } from "./contact-search"
 import { Attendees } from "./evidence"
+import { eventInvite, oldRsvp } from "@/lib/invite"
+import { InviteAnswer } from "./invite-answer"
 import { logoOf, People } from "./person"
 import { PressRow, RowActions } from "./press-row"
 
@@ -99,7 +101,7 @@ export function NextEvent({ next }: { next: ReturnType<typeof useNextEvent> }) {
   const { event: e, now, color, ready } = next
   const travel = useLeave(e, now)
   const leave = ready ? travel : undefined
-  const you = e?.attendees?.find((p) => p.you)
+  const invite = e && eventInvite(e, features)
   const others = useNamedGuests(e?.attendees?.filter((p) => !p.you) ?? [])
   const soon = ready && e && (e.start - now <= SOON || (leave !== undefined && leave.at - now <= SOON))
   const place = e && drivable(e.place) ? e.place!.trim() : undefined
@@ -153,6 +155,7 @@ export function NextEvent({ next }: { next: ReturnType<typeof useNextEvent> }) {
                 ))}
               </ul>
             ) : null}
+            {invite && <RowActions className="mt-2.5 w-full"><InviteAnswer invite={invite} status={e.answer?.status} /></RowActions>}
             <div className="mt-2.5 flex w-full min-w-0 items-center gap-2">
               {others.length > 0 && (
                 <RowActions className="min-w-0 shrink">
@@ -168,7 +171,7 @@ export function NextEvent({ next }: { next: ReturnType<typeof useNextEvent> }) {
                 </RowActions>
               )}
               <RowActions className="ml-auto shrink-0">
-                {you?.status === "pending" && features.includes("event.rsvp") && !e.id.startsWith("mac:") ? (
+                {oldRsvp(e, features) ? (
                   <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value="" onValueChange={(v) => v && client.send({ type: "event.rsvp", event: e.id, answer: v as "yes" | "no" | "maybe" }, `rsvp-${e.id}`)} aria-label="Going?">
                     {(["yes", "maybe", "no"] as const).map((a) => <ToggleGroupItem key={a} value={a} className="h-7 px-2.5 text-[12px] capitalize">{a}</ToggleGroupItem>)}
                   </ToggleGroup>
