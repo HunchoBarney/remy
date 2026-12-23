@@ -6,10 +6,10 @@ import { type ContactWork, contactWork, type KnownName } from "./contacts.ts";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, type Tool, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn, windowHint } from "./agent.ts";
-import { type AccountRoute, type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, UnconfirmedWrite, unknownOutcome } from "./apps.ts";
+import { type AccountRoute, type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, question, receipt, repliesByMail, REMOVAL_GRACE_MS, type RemovalTarget, settle, UnconfirmedWrite, unknownOutcome } from "./apps.ts";
 import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
-import { type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
+import { type Execute, Feed, type FeedItem, googleEventId, type Kept, mailMessage, type Message, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { type Judged, judgeMail, MailJudge } from "./mail-judge.ts";
 import { triage } from "./triage.ts";
@@ -59,7 +59,7 @@ import { APP_VOICE_CAPABILITY, appVoiceRequest, type SpokenLine, spokenLines, TA
 import { homeBriefing, homeBriefingRequest, LOCAL_ITEM_SPEECH_CAPABILITY, LOCAL_SPEECH_CAPABILITY, spokenItems } from "./home-briefing.ts";
 import { alertKind, OFFER_ALERTS_CAPABILITY } from "./offer-alerts.ts";
 import { MAIL_CAPABILITY, type MailAnswer, type MailOut, type MailRequest } from "./mail-contract.ts";
-import { addresses, gmailId, mailWords } from "./mail-read.ts";
+import { addresses, gmailId, mailWords, messageAt, unseen } from "./mail-read.ts";
 import { HELP_MS, MailDesk, mailLooks } from "./mail-desk.ts";
 import { type SavedReply, staleReply } from "./saved-replies.ts";
 import { MAIL_RETRY_MS, MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
@@ -108,7 +108,7 @@ import { needsDeleteTarget } from "./destructive-request.ts";
 import { windowNote } from "./tools/window.ts";
 import { allowed, brief, briefDue, CALENDAR_CONNECT_RULE, type Candidate, candidates, CLEANUP_RULE, cleanupId, cleanupOffer, nextCheck, nextEstimate, readsFeed, type Suggestion, Suggestions } from "./suggest.ts";
 import { type Addressable, callStop, changedMailHold, composingRoles, type Control, control, declines, draftAddressees, editIdentity, followingSend, freeSlot, groupConversation, intendedGroup, type InterruptedDraft, isHandoff, listed, midStep, namesCurrentChat, nextSendAction, pendingReply, retainRequestedContact, runLabel, runLimit, startsAnswer, sendBody, sendMailboxes, sendRoles, speaksOfCalls, steeringTask, type StopAction, stopAction, stopRecipient, stopsEverything, stopTargets, type Tier, trackRecipientLookup } from "./runs.ts";
-import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, retrying, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
+import { type Bulk, type BulkStep, builtUndo, type Prepare, type ScanRead, bulkArguments, bulkCalls, fmt, HeldReply, isBulk, REMY_BULK, REMY_BULK_UNDO, REMY_UNDO, retrying, runBulk, undoBulk, WithdrawnRecipient } from "./bulk.ts";
 import * as rows from "./did.ts";
 import { APP_TOOLS_CAPABILITY, appTools } from "./app-tools.ts";
 import { type Device, deviceNote, deviceOf, KIND, named as namedDevice, namedKind, nodeRead, type Kind, prefixed, target, withoutDevice } from "./devices.ts";
@@ -307,10 +307,10 @@ type Inbound =
   | { type: "bots.change"; id: string; command: unknown }
   | { type: "feed.act"; id: string; item: string; action: "reply" | "done" | "snooze" | "rsvp" | "mute" | "teach"; until?: number; answer?: "yes" | "no" | "maybe"; /** For teach: whether this email needs him; null takes his answer back. */ needs?: boolean | null; /** The invite as its row showed it when he pressed Accept. */ shown?: InviteShown }
   | { type: "feed.draft"; id: string; items: string[]; explicit?: true }
-  | { type: "feed.detail"; id: string; item: string }
+  | { type: "feed.detail"; id: string; item: string; /** Read it again: someone has written since. */ fresh?: true }
   | { type: "feed.find"; id: string; query: string }
   | MailRequest
-  | { type: "feed.send"; id: string; replies: { item: string; text: string; /** The version of his own unsent reply this one is. */ saved?: number; /** He changed it on Home since. */ edited?: true; /** The one he saw and is sending something else over. */ over?: number }[] }
+  | { type: "feed.send"; id: string; replies: { item: string; text: string; /** The version of his own unsent reply this one is. */ saved?: number; /** He changed it on Home since. */ edited?: true; /** The one he saw and is sending something else over. */ over?: number; /** The emails of its conversation he has been shown. */ seen?: string[] }[] }
   | { type: "feed.mutes"; id: string }
   | { type: "feed.unmute"; id: string; app: string; sender: string; /** The mailbox to forget what he taught about this sender in, instead of a mute. */ taught?: string }
   | { type: "quick.pin"; id: string; text: string; pinned: boolean }
@@ -5436,7 +5436,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       }
       case "feed.detail": {
         const current = this.feed.current();
-        const found = this.feed.item(String(message.item ?? ""), true) ?? this.feed.listed(String(message.item ?? ""));
+        const found = this.feed.item(String(message.item ?? ""), true) ?? this.feed.listed(String(message.item ?? "")) ?? this.feed.wasAnswering(String(message.item ?? ""));
         if (!found) return send({ type: "error", id: message.id, error: "That item has gone; refresh the feed." });
         if (found.app === "gmail" && !this.gmailInventory) await this.cloudReads(home, false);
         const item = this.scopedMail(found);
@@ -5476,7 +5476,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           };
         }
         if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
-        const detail = await this.feed.detail(item, run, timeZone).catch((error) => {
+        const detail = await this.feed.detail(item, run, timeZone, message.fresh === true).catch((error) => {
           console.warn(JSON.stringify({ event: "feed_detail_failed", app: item.app, stage: "read", ...feedFailure(error) }));
           throw error instanceof Refusal ? error : new Refusal(`Couldn't open this ${APP_NAMES[item.app] ?? "app"} item. Try again.`);
         });
@@ -5498,10 +5498,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const apps = await this.apps(home);
         if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
         const replies = batch
-          .map((reply) => ({ item: String(reply?.item ?? ""), text: String(reply?.text ?? "").trim(), saved: reply?.saved, edited: reply?.edited, over: reply?.over }));
+          .map((reply) => ({ item: String(reply?.item ?? ""), text: String(reply?.text ?? "").trim(), saved: reply?.saved, edited: reply?.edited, over: reply?.over, seen: Array.isArray(reply?.seen) ? reply.seen.filter(gmailId) : [] }));
         const desk = await this.homeMailDesk();
         if (new Set(replies.map((reply) => reply.item)).size !== replies.length) throw new Refusal("Choose each reply only once.");
-        const failed: { item: string; error: string; maybe_sent?: true }[] = [];
+        const failed: { item: string; error: string; maybe_sent?: true; newer?: { seen: string[]; messages: Message[] } }[] = [];
         const sent: string[] = [];
         let refused = false;
         for (const reply of replies) {
@@ -5521,6 +5521,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             this.feed.sure(item.id);
             if (done) {
               this.feed.hide(item.id);
+              this.feed.hideWith(item, reply.seen);
               sent.push(item.id);
             }
             if (item.app === "gmail") this.ctx.waitUntil(this.mailReplied(home, item, desk, used));
@@ -5557,12 +5558,20 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             }
             const mailbox = item.app === "gmail" && item.gmailAccount ? await connectionKey("gmail", item.gmailAccount) : undefined;
             const thread = item.ref?.thread;
+            const unshown = item.app === "gmail" && thread ? await unseen((tool, args, signal) => apps.execute(tool, args, signal, item.gmailAccount), thread, [...reply.seen, ...(item.ref?.message ? [item.ref.message] : [])], undefined,
+              { after: reply.seen.length ? "you opened this" : "this", at: item.sent_at ?? item.at }) : undefined;
             const saved = this.feed.savedFor(item);
             const shown = saved && this.feed.reply(item).draft;
             const stale = mailbox && staleReply(reply, saved, shown, this.feed.draft(item), thread ? desk?.outbox.replying(mailbox, thread, item.at) : undefined);
             if (stale) {
               refused = true;
               failed.push({ item: item.id, error: stale });
+              continue;
+            }
+            if (unshown) {
+              refused = true;
+              if (unshown.newer.length) this.feed.heldBack(item, Math.max(...unshown.newer.map(messageAt)));
+              failed.push({ item: item.id, error: replies.length > 1 ? `${unshown.why}, so that reply wasn't sent` : unshown.text, ...(unshown.newer.length ? { newer: { seen: unshown.seen, messages: unshown.newer.slice(-5).map((raw) => mailMessage(raw)) } } : {}) });
               continue;
             }
             const used = shown !== undefined && reply.over === undefined ? saved : undefined;
@@ -5786,12 +5795,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           this.remoteWrites.set(cloud, stop);
           this.remoteActivity(cloud.step, cloud.run, "in a connected app", Date.now());
         }
-        const { apps, result } = await (async () => {
+        const outcome = await (async () => {
           send({ type: "confirm.cleared", id: message.id, outcome: "yes" });
           const apps = await this.apps(home, true, canDispatch, approval);
+          const held = apps && repliesByMail(action) && await this.heldReply(apps, action, stop?.signal);
           const expired = !remoteAllowed();
           const stopped = stop?.signal.aborted || localWrite?.live() === false || approval?.withdrawn;
-          const ran = expired || stopped ? undefined
+          if (held && !expired && !stopped && !cloud) return held;
+          const ran = expired || stopped || held ? undefined
             : this.local(action, { home, apps: canDispatch ? apps : undefined, signal: stop?.signal, canDispatch, approval, updated: (item) => this.activity(ws, item), window: ws,
               receipt: (item) => {
                 if (asker) this.undos.noted(asker, item);
@@ -5799,7 +5810,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               },
               did: (entry) => this.did(entry, by) }) ?? apps?.run(action, stop?.signal);
           const result: { ok: boolean; text: string; data?: unknown; unsure?: boolean } = isCleanup(action) && ran ? await archiveResult(ran) : ran ? await settle(ran)
-            : { ok: false, text: expired ? "Remote approval expired before the step was sent." : stopped ? "Stopped before the step was sent." : "Cloud apps aren't available." };
+            : { ok: false, text: expired ? "Remote approval expired before the step was sent." : stopped ? "Stopped before the step was sent." : held ? held.text : "Cloud apps aren't available." };
           if (receiptRun && !result.unsure) this.receiptDone(receiptRun, result.ok ? "done" : "error");
           return { apps, result };
         })().finally(() => {
@@ -5808,6 +5819,15 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (cloud) this.remoteWrites.delete(cloud);
           if (receiptRun && work) this.finishReceiptWork(receiptRun, work);
         });
+        if ("question" in outcome) {
+          const history = await this.history();
+          history.push(system("The person approved this in the Home window, but he was asked again instead."), assistant(outcome.text));
+          await this.ctx.storage.put({ history: history.slice(-HISTORY_ITEMS), historyAt: Date.now() });
+          this.ask(ws, { prompt: outcome.question, app: outcome.app, kind: "send", action }, pending, approved);
+          send({ type: "turn", turn: this.transcript.add({ who: "remy", text: outcome.question }) });
+          return this.schedule();
+        }
+        const { apps, result } = outcome;
         const app = apps && !this.receipted(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
         if (app) this.activity(ws, { id: message.id, at: Date.now(), ...receipt(action, app, result) });
         if (!this.receipted(action)) await this.didAct(message.id, action, app, result, by);
@@ -6811,9 +6831,23 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return last.previous !== null && Number(last.at) - Number(last.previous) <= 2 * CONFIRM_TTL_MS ? null : card.id;
   }
 
-  private ask(ws: WebSocket, ask: Ask): void {
+  /** What to ask him instead when the reply he said yes to can't go yet. It says who wrote and what, so his next yes covers that too. */
+  private async heldReply(apps: ComposioApps, action: AppAction, signal?: AbortSignal): Promise<{ text: string; question: string; app: string } | undefined> {
+    const held = await unseen((tool, args, stop) => apps.execute(tool, args, stop, action.account), String(action.arguments.thread_id), action.seen ?? [], signal, { after: "you were asked", at: action.asked });
+    if (!held) return undefined;
+    if (held.newer.length) action.seen = held.seen;
+    const app = await apps.appOf(action.tool).catch(() => undefined) ?? { slug: "gmail", name: "Gmail" };
+    const said = held.newer.slice(-3).map((raw) => {
+      const { from, text } = mailMessage(raw), words = text.replace(/\s+/g, " ").trim();
+      return `${from.name}: “${words.length > 200 ? `${words.slice(0, 200)}…` : words}”`;
+    });
+    return { text: held.text, question: [`${held.text}.`, ...said, question(action, app)].join(" "), app: app.name };
+  }
+
+  private ask(ws: WebSocket, ask: Omit<Ask, "kind" | "receipt"> & { kind?: "send" | "other"; receipt?: Ask["receipt"] }, before?: NonNullable<Home["pendingConfirm"]>, run?: Home["pendingRun"]): void {
     ask.action.from ??= this.reaches(ask.action);
-    const confirm: NonNullable<typeof this.pendingConfirm> = { id: crypto.randomUUID(), at: Date.now() };
+    const { recipient, continued, following, group, stopAction, editSpan } = before ?? {};
+    const confirm: NonNullable<typeof this.pendingConfirm> = { id: crypto.randomUUID(), at: Date.now(), recipient, continued, following, group, stopAction, editSpan };
     this.noteQuestion(attached(ws).node, confirm);
     const contested = this.waiting(ws);
     this.clearConfirm();
@@ -6822,10 +6856,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     this.pendingNode = attached(ws).node;
     this.pendingToken = undefined;
     this.pendingAction = ask.action;
-    this.receipts.set(ask.action, ask.receipt);
+    this.pendingRun = run;
+    if (ask.receipt) this.receipts.set(ask.action, ask.receipt);
     this.pendingConfirm = confirm;
+    if (run?.asked && this.pendingNode) this.openChats.put({ run: run.id, node: this.pendingNode, ...run.asked, state: "card", at: confirm.at, card: confirm.id });
     this.stayAwake();
-    this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, app: ask.app, kind: ask.kind ?? "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS };
+    this.pendingConfirm.sent = { type: "confirm", id: this.pendingConfirm.id, prompt: ask.prompt, ...(run && isReceiptRun(run.id) ? { run: run.id } : {}), app: ask.app, kind: ask.kind ?? "delete", expires_at: this.pendingConfirm.at + CONFIRM_TTL_MS };
     ws.send(JSON.stringify(this.pendingConfirm.sent));
   }
 
@@ -6931,9 +6967,20 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       return { ok: false, text: "I couldn't verify the Gmail account in that cleanup plan, so I archived 0 emails. Ask me for a fresh plan." };
     }
     this.inboxScan = undefined;
+    const held: string[] = [];
+    const unshown = async (tool: string, args: Record<string, unknown>) => {
+      if (bulk.asked === undefined || !repliesByMail({ tool, arguments: args })) return;
+      const why = (await unseen((tool, args, signal) => apps.execute(tool, args, signal), String(args.thread_id), [], context.signal, { after: "you were asked", at: bulk.asked }))?.why;
+      if (!why) return;
+      held.push(why);
+      throw new HeldReply(why);
+    };
     const run: ScanRead = async (tool, args, signal) => {
       const send = context.approval;
-      if (!send?.batches || tool !== bulk.tool) return apps.execute(tool, args, signal ?? context.signal, account);
+      if (!send?.batches || tool !== bulk.tool) {
+        await unshown(tool, args);
+        return apps.execute(tool, args, signal ?? context.signal, account);
+      }
       const batch = send.batches.next();
       const body = JSON.stringify(args);
       if (batch.done || JSON.stringify(batch.value) !== body) throw new Refusal("That batch is no longer approved.");
@@ -6942,6 +6989,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       try {
         if (send.withdrawn) throw new Refusal("That approval is no longer available.");
         checkRecipients(send);
+        await unshown(tool, args);
         return await apps.execute(tool, args, signal ?? context.signal, account);
       } finally {
         send.refresh = undefined;
@@ -6967,13 +7015,16 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }
     if (!done.done && done.unchecked === planned) return { ok: false, text: "Gmail couldn't recheck your inbox right before archiving, so I archived 0 emails. Try again in a minute." };
     if (!done.done && done.skipped === planned) return { ok: false, text: "Those emails have all left your inbox, been starred or moved to Primary since the plan, so I archived 0 emails." };
+    const unsent = held.length ? ` ${[...new Set(held)].join(". ")}, so ${held.length === 1 ? "that one wasn't" : `those ${fmt(held.length)} weren't`} sent.` : "";
+    if (held.length && context.approval) context.approval[done.unsure ? "unconfirmed" : "partial"] = done.done || done.unsure ? done.text + unsent : `Nothing was sent.${unsent}`;
+    if (held.length && held.length === planned) return { ok: false, text: `Nothing was sent.${unsent}` };
     const item = activity({ app: String(bulk.app), text: done.receipt, undoable: Boolean(done.restore), afterYes: true, verified: false });
     if (done.restore) this.undos.keep(item.id, done.restore);
     context.receipt?.(item);
     context.did?.(rows.bulked(item.id, bulk, done));
     const changed = done.skipped ?? 0;
     const skipped = changed ? ` ${changed === 1 ? "1 email had" : `${fmt(changed)} emails had`} left your inbox, been starred or moved to Primary since the plan, so I left ${changed === 1 ? "it" : "them"}.` : "";
-    return { ok: done.ok, text: done.text + skipped, ...(done.unsure ? { unsure: true } : {}) };
+    return { ok: done.ok, text: done.text + skipped + unsent, ...(done.unsure ? { unsure: true } : {}) };
   }
 
   /** One yes to an unsubscribe: a one-click POST or an email to each sender's list address, with one receipt. */
@@ -7153,7 +7204,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
 
   /** The item behind an id he answers from: a card, or any email in his list that a person wrote. */
   private answerable(id: string): Kept | undefined {
-    const listed = this.feed.item(id, true) ?? this.feed.listed(id);
+    const listed = this.feed.item(id, true) ?? this.feed.listed(id) ?? this.feed.wasAnswering(id);
     return !listed || ("mail_kind" in listed && !(listed as { can_reply?: true }).can_reply) ? undefined : this.scopedMail(listed);
   }
 
@@ -9415,6 +9466,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     turn.local = (action) => action.tool === REMY_FORGET
       ? forgetIn(turn, memory, forgetTarget(action)).then(() => ({ ok: true, text: "Forgotten." })) : this.local(action, here);
     turn.receipted = (action) => this.receipted(action);
+    if (cloud) turn.heldReply = (action) => this.heldReply(cloud, action, turn.abort.signal);
     const cleanup: Cleanup | undefined = cloud
       ? { scan: (progress, signal, scope, old) => this.readInbox(attachment.home, progress, signal, scope, cloud, old),
         compactConsent: remoteCloud || onCall, undo: (app) => this.undoOffer(attachment.home, app || "gmail"),

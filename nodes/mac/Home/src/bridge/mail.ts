@@ -66,6 +66,8 @@ export interface Composer {
   subject: string
   text: string
   thread?: string
+  /** The messages its conversation had when he began. */
+  shown?: string[]
   forward?: string
   draft?: string
   files?: ComposerFile[]
@@ -1172,7 +1174,7 @@ export class MailDesk {
       const was = this.state.outbox.find((out) => out.key === item.key)
       if (item.state === "held" || item.state === "sending") this.pressed.set(item.key, Math.min(this.pressed.get(item.key) ?? item.at, item.at))
       if (was) this.tell(was, item)
-      if (item.state === "sent" && was?.state !== "sent" && item.thread && this.threads.has(mailKey({ account: item.account, id: item.thread }))) void this.thread(item.account, item.thread, true)
+      if ((item.state === "sent" || item.state === "failed") && was?.state !== item.state && item.thread && this.threads.has(mailKey({ account: item.account, id: item.thread }))) void this.thread(item.account, item.thread, true)
     }
     this.set({ outbox: [...this.local.values(), ...mine].sort((a, b) => b.at - a.at) })
     this.show()
@@ -1308,7 +1310,7 @@ export class MailDesk {
     const compose = this.wordsOf(out)
     if (!compose) return void this.askWords(out).then((words) => { if (words) this.sendAgain(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message }) })
     this.sends.delete(key)
-    void this.sendMail(compose, out.state === "unsure" ? 0 : undefined)
+    void this.sendMail(this.withShown(compose), out.state === "unsure" ? 0 : undefined)
   }
 
   /** Opens a message that didn't go. The old one is dealt with then and its key is spent, so what he sends from here is a new one. */
@@ -1420,7 +1422,7 @@ export class MailDesk {
     const people = replyPeople(message, kind === "all", this.mine)
     const open = this.replyIn(thread)
     const key = open?.key ?? newKey()
-    this.composer(key, open ? { ...people, kind, touched: written(open) } : { key, kind, account: thread.account, ...people, bcc: [], subject: replySubject(thread.subject), text: "", thread: thread.id })
+    this.composer(key, open ? { ...people, kind, touched: written(open) } : { key, kind, account: thread.account, ...people, bcc: [], subject: replySubject(thread.subject), text: "", thread: thread.id, shown: thread.seen })
     return key
   }
 
@@ -1439,7 +1441,7 @@ export class MailDesk {
     const files = this.draftFiles.get(message.draft)
     this.composer(key, {
       key, kind: alone ? "new" : message.to.length + message.cc.length > 1 ? "all" : "reply", account: thread.account, to: message.to.map((one) => one.email), cc: message.cc.map((one) => one.email),
-      bcc: message.bcc?.map((one) => one.email) ?? [], subject: alone ? thread.subject : replySubject(thread.subject), text, thread: thread.id, draft: message.draft, saved: "saved",
+      bcc: message.bcc?.map((one) => one.email) ?? [], subject: alone ? thread.subject : replySubject(thread.subject), text, thread: thread.id, shown: thread.seen, draft: message.draft, saved: "saved",
       ...(message.files.length && (files?.length === message.files.length ? { files: filesOf(files) } : { kept: message.files })),
     })
   }
@@ -1603,6 +1605,14 @@ export class MailDesk {
     this.show(alone && this.state.open && mailKey(this.state.open) === key ? { open: undefined } : {})
   }
 
+  /** A reply says which messages he had on screen, so the brain holds it when someone has written since. */
+  private withShown(compose: MailCompose, before = compose.shown): MailCompose {
+    if (!compose.thread) return compose
+    const { open } = this.state
+    const shown = (open && mailKey(open) === mailKey({ account: compose.account, id: compose.thread }) ? this.threadOf(open).thread?.seen : undefined) ?? before
+    return shown ? { ...compose, shown } : compose
+  }
+
   submit(key: string) {
     const composer = this.state.composers[key]
     if (!composer) return
@@ -1612,7 +1622,7 @@ export class MailDesk {
     if (composer.draft && composer.thread) this.dropDraft(composer.account, composer.thread, composer.draft)
     const compose = composeOf(composer)
     if (composer.kind === "new" && composer.thread) delete compose.thread
-    void this.sendMail(compose)
+    void this.sendMail(this.withShown(compose, composer.shown))
   }
 
   async discardDraft(account: string, draft: string) {

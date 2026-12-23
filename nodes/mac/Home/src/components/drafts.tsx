@@ -9,6 +9,7 @@ import { replyOf } from "@/lib/reply"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import { InlineError } from "./inline-error"
+import { NewerMail } from "./newer-mail"
 import { SavedReply } from "./saved-reply"
 
 /** Every drafted reply in one place, to change, leave out, or send together. */
@@ -41,6 +42,7 @@ export function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => v
                 <span className="min-w-0 flex-1 truncate"><span className="font-medium">{i.from?.name ?? i.app}</span> <span className="text-muted-foreground">· {i.title}</span></span>
                 <label className="flex shrink-0 items-center gap-1.5 text-muted-foreground"><Switch size="sm" disabled={sending || mayHaveSent} checked={!skip[i.id] && !mayHaveSent} onCheckedChange={(on) => setSkip({ ...skip, [i.id]: !on })} aria-label={`Send the reply to ${i.from?.name ?? i.app}`} /> Send</label>
               </div>
+              <NewerMail item={i.id} />
               {drafting && replyEdits[i.id] === undefined && !i.draft && !i.saved_reply ? <Skeleton className="mt-2 h-16 rounded-md" /> : <Textarea value={reply(i).text} disabled={skip[i.id] || sending || mayHaveSent} onChange={(e) => client.setReplyDraft(i.id, e.target.value)} className="mt-2 min-h-16 text-[13px]" aria-label={`Reply to ${i.from?.name ?? i.app}`} placeholder="Write a reply" />}
               {!mayHaveSent && !skip[i.id] && <SavedReply item={i} disabled={sending} onLeave={onClose} />}
               {mayHaveSent && <p className="mt-2 text-small text-muted-foreground">Check the app before sending again.</p>}

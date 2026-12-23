@@ -218,8 +218,14 @@ export class MailDesk {
 
   private async deliver(mail: MailCompose): Promise<string | undefined> {
     const route = await this.route(mail.account), timeZone = await this.host.timeZone?.();
-    const unsent = mail.thread && mail.seen && await unseen(this.reader(route), mail.thread, mail.seen);
-    if (unsent) throw new Refusal(unsent);
+    const { thread, seen, shown } = mail;
+    if (thread && seen) {
+      const unsent = await unseen(this.reader(route), thread, seen);
+      if (unsent) throw new Refusal(unsent.text);
+    } else if (thread && shown) {
+      const unsent = await unseen(this.reader(route), thread, shown, undefined, { after: "you opened this" });
+      if (unsent) throw new Refusal(unsent.why);
+    }
     return deliver(this.writer(route), mail, timeZone).finally(() => this.sent.delete(mail.account));
   }
 

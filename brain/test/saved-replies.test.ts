@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import { connectionKey } from "../src/apps.ts";
-import { FakeComposio, FakeMailbox } from "./fake-gmail.ts";
+import { FakeComposio, FakeMailbox, type Fault } from "./fake-gmail.ts";
 import { memorySql } from "./sqlite.ts";
 
 registerHooks({
@@ -17,6 +17,15 @@ const work = await connectionKey("gmail", "ca_work");
 const HOUR = 3_600_000;
 const OLD = "Thanks Dana, all fine with me.";
 const NEW = "Please hold off, I can't agree to this.";
+
+/** The reply ends in `fault`, and from then on Gmail can't be read to see whether it went. */
+const unclear = (fault: Fault) => {
+  let asked = false;
+  return (tool: string): Fault | undefined => {
+    if (tool === "GMAIL_REPLY_TO_THREAD") { asked = true; return fault; }
+    return asked && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 500 } : undefined;
+  };
+};
 
 /** Kay's Home and Mail on one brain, with Dana's question waiting and Remy's suggested reply to it. */
 async function both(t: TestContext) {
@@ -338,11 +347,10 @@ test("one reply sent from both screens goes once", async (t) => {
 });
 
 test("finding an earlier reply in Sent never passes for sending the one he wrote since, nor takes a draft it wasn't", async (t) => {
-  const lost = (tool: string) => tool === "GMAIL_REPLY_TO_THREAD" ? "lost" as const : tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 500 } : undefined;
   await t.test("a newer reply", async (t) => {
     const { save, row, reply, mine, item, composio, replies } = await both(t);
     const draft = await save(OLD);
-    composio.fault = lost;
+    composio.fault = unclear("lost");
     assert.equal((await reply(OLD, { saved: (await row()).saved_reply.version })).failed[0].maybe_sent, true);
     composio.fault = undefined;
     await save(NEW, { draft });
@@ -355,7 +363,7 @@ test("finding an earlier reply in Sent never passes for sending the one he wrote
   });
   await t.test("the same words to someone else", async (t) => {
     const { save, reply, mine, item, composio, replies } = await both(t);
-    composio.fault = lost;
+    composio.fault = unclear("lost");
     await reply(OLD);
     composio.fault = undefined;
     await save(OLD, { to: ["lee@acme.example"] });
@@ -365,7 +373,7 @@ test("finding an earlier reply in Sent never passes for sending the one he wrote
     const { save, row, reply, mine, item, composio, replies } = await both(t);
     await save(NEW);
     const saved = (await row()).saved_reply.version;
-    composio.fault = lost;
+    composio.fault = unclear("lost");
     await reply(NEW, { saved });
     composio.fault = undefined;
     assert.deepEqual([(await reply(NEW, { saved })).sent, replies(), mine.drafts.size], [[item], [NEW], 0]);
@@ -505,13 +513,9 @@ test("what he keeps on Home over a reply leaves its draft, also when an earlier 
   const { save, row, reply, mine, composio, out } = await both(t);
   await save(NEW);
   const saved = (await row()).saved_reply.version;
-  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" || tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 500 } : undefined;
+  composio.fault = unclear({ status: 500 });
   assert.ok((await reply(NEW, { saved })).failed[0].maybe_sent);
-  let went = false;
-  composio.fault = (tool) => {
-    if (tool === "GMAIL_REPLY_TO_THREAD") { went = true; return "lost"; }
-    return went && tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 500 } : undefined;
-  };
+  composio.fault = unclear("lost");
   assert.ok((await reply("Call me instead", { over: saved })).failed[0].maybe_sent);
   composio.fault = undefined;
   assert.equal((await reply("Call me instead", { over: saved })).sent.length, 1);
@@ -604,7 +608,7 @@ test("a saved reply whose send stayed unclear for over a week is still looked fo
   const { save, row, reply, composio, inside, replies } = await both(t);
   await save(NEW);
   const saved = (await row()).saved_reply.version;
-  composio.fault = (tool) => tool === "GMAIL_REPLY_TO_THREAD" || tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { status: 500 } : undefined;
+  composio.fault = unclear({ status: 500 });
   assert.ok((await reply(NEW, { saved })).failed[0].maybe_sent);
   composio.fault = undefined;
   inside.feed.sql.exec("UPDATE feed_unsure SET at = ?", Date.now() - 8 * 24 * HOUR);

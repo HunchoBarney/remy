@@ -15,7 +15,7 @@ import { href } from "@/lib/calendar-adapt"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
 import { mailSourceLinks } from "@/lib/mail-sources"
 import { answerable, reviewMail } from "@/lib/inbox"
-import { replyOf } from "@/lib/reply"
+import { replyOf, withNewer } from "@/lib/reply"
 import { acceptInvite, inviteWhen } from "@/lib/invite"
 import { suggestionKinds } from "@/lib/suggestions"
 import { cn } from "@/lib/utils"
@@ -117,7 +117,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
   const client = useClient()
   const detail = useDetail()
   const state = useRemyState()
-  const { apps, errors, features, foundMail, writing, replyEdits, unavailableFeedDetails, stale, mail, connection } = state
+  const { apps, errors, features, foundMail, writing, replyEdits, newerMail, unavailableFeedDetails, stale, mail, connection } = state
   const unavailable = unavailableFeedDetails[latest.id]?.reason
   /** A refreshed list brings back only the first lines, so what was read stays on screen while it is read again. */
   const [read, setRead] = useState(latest)
@@ -158,7 +158,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
     const written = await client.write({ type: "feed.draft", items: [item.id], explicit: true }, draftTarget, "feed")
     if (written && foundMail.some((row) => row.id === item.id)) client.loadFeedDetail(item.id, true)
   }
-  const messages = item.thread ?? (item.from ? [{ from: item.from, at: item.at, text: item.snippet ?? item.title, app: item.app }] : [])
+  const messages = withNewer(item.thread ?? (item.from ? [{ from: item.from, at: item.at, text: item.snippet ?? item.title, app: item.app }] : []), newerMail[item.id])
   const openApp = () => client.send({ type: "open", target: item.url ?? item.app })
   return (
     <DetailCard

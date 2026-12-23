@@ -27,6 +27,7 @@ import { emptyReason } from "./connection-notice"
 import { accountRows, issues } from "@/bridge/connections"
 import { PressRow, RowActions } from "./press-row"
 import { openDetail } from "@/lib/detail"
+import { NewerMail } from "./newer-mail"
 import { logoOf, PersonAvatar } from "./person"
 import { appName } from "./evidence"
 import { AddToDo, asksForAToDo } from "./add-todo"
@@ -237,6 +238,7 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
           <span className={cn("shrink-0 text-small tabular", urgent(item) || item.kind === "waiting" ? "text-coral" : "text-faint")}>{when(item)}</span>
         </div>
         <p className="mt-2 line-clamp-1 w-full text-body font-medium">{item.title}</p>
+        <NewerMail item={item.id} />
         <ReadyReply item={item} name={name} />
       </PressRow>
     )

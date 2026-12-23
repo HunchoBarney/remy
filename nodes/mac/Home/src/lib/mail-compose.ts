@@ -61,7 +61,7 @@ export const composeOf = (composer: Composer): MailCompose => ({
 /** His words back on screen from what the brain still holds of them. */
 export const composerOf = (compose: MailCompose, key: string): Composer => ({
   key, account: compose.account, kind: compose.forward ? "forward" : compose.thread ? "reply" : "new", to: compose.to, cc: compose.cc ?? [], bcc: compose.bcc ?? [],
-  subject: compose.subject, text: compose.text, thread: compose.thread, forward: compose.forward, draft: compose.draft, card: !compose.thread, touched: true, files: filesOf(compose.files), ...(compose.draft_files && { kept: [] }),
+  subject: compose.subject, text: compose.text, thread: compose.thread, shown: compose.shown, forward: compose.forward, draft: compose.draft, card: !compose.thread, touched: true, files: filesOf(compose.files), ...(compose.draft_files && { kept: [] }),
 })
 
 /** Whether there's anything in it worth keeping. */

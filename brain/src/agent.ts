@@ -2,7 +2,7 @@ import {
   Agent, type AgentInputItem, type Computer, computerTool, OpenAIResponsesModel, system, tool, type Tool,
 } from "@openai/agents";
 import type OpenAI from "openai";
-import { type ActivityItem, type App, type AppAction, type Apps, receipt, settle } from "./apps.ts";
+import { type ActivityItem, type App, type AppAction, type Apps, receipt, repliesByMail, settle } from "./apps.ts";
 import { MAX_OUTPUT_TOKENS } from "./keys.ts";
 import { safeSchema, stripReserved, untrusted, UNTRUSTED_GUIDE } from "./untrusted.ts";
 import { jcs } from "./approval-keys.ts";
@@ -259,6 +259,8 @@ export class Turn {
   learning = true;
   /** Runs an approved action the home does itself, such as deleting one of Remy's own events; undefined for an app's own action. */
   local?: (action: AppAction) => Promise<{ ok: boolean; text: string }> | undefined;
+  /** What to ask him instead when the reply he said yes to can't go yet, because someone has written since. */
+  heldReply?: (action: AppAction) => Promise<{ question: string; app: string } | undefined>;
   /** Whether the home pushes its own receipt for this approved action, as for a delete the window asked about. */
   receipted?: (action: AppAction) => boolean;
 
@@ -890,6 +892,11 @@ export function buildAgent(client: OpenAI, model: string, turn: Turn, env: Brain
         }
         if (action) {
           turn.pending = turn.pendingToken = undefined;
+          if (repliesByMail(action)) {
+            const held = await turn.heldReply?.(action);
+            if (turn.abort.signal.aborted) return "Stopped before the step was sent.";
+            if (held) return turn.ask(held.question, action, held.app);
+          }
           const ran = turn.local?.(action) ?? apps?.run(action);
           if (!ran) return "Cloud apps aren't available, so nothing was done.";
           const result = await settle(ran);

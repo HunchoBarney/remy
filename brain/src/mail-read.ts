@@ -366,6 +366,12 @@ export async function mailBody(run: MailRun, id: string, signal?: AbortSignal): 
   return found;
 }
 
+/** Gmail answered, but not with a conversation Remy can be sure is all of it: `found` is what there was. */
+class Unproven extends Error {
+  constructor(message: string, readonly found: Raw[]) { super(message); }
+}
+const oldestFirst = (found: Map<string, Raw>) => [...found.values()].sort((a, b) => messageAt(a) - messageAt(b));
+
 /** Every message Gmail has for a conversation, oldest first. With `whole`, one too long to read to its end fails. */
 export async function threadMessages(run: MailRun, thread: string, signal?: AbortSignal, whole = false): Promise<Raw[]> {
   const found = new Map<string, Raw>();
@@ -373,7 +379,7 @@ export async function threadMessages(run: MailRun, thread: string, signal?: Abor
   let cursor = "";
   for (let page = 0; page < 5; page++) {
     const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: thread, ...(cursor ? { page_token: cursor } : {}) }, signal) as Raw | null;
-    if (!Array.isArray(data?.messages)) throw new Error("Gmail did not return that conversation");
+    if (!Array.isArray(data?.messages)) throw new Unproven("Gmail did not return that conversation", oldestFirst(found));
     for (const raw of list(data.messages)) {
       const id = messageId(raw);
       if (id && !found.has(id)) found.set(id, raw);
@@ -382,8 +388,8 @@ export async function threadMessages(run: MailRun, thread: string, signal?: Abor
     if (!cursor || seen.has(cursor)) break;
     seen.add(cursor);
   }
-  if (whole && cursor) throw new Error("Gmail did not return all of that conversation");
-  return [...found.values()].sort((a, b) => messageAt(a) - messageAt(b));
+  if (whole && cursor) throw new Unproven("Gmail did not return all of that conversation", oldestFirst(found));
+  return oldestFirst(found);
 }
 
 /** A whole conversation. A message Gmail sent without its parts is read again when it's one he'll see open, and left for mail.body otherwise. */
@@ -404,7 +410,7 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
   const sort = (sorter.now() ?? await sorter.wait())(raws);
   const all = messages.filter((one): one is MailMessage => one !== undefined).map((one) => one.draft === undefined ? one : { ...one, draft: ids?.get(one.id) ?? "" });
   const kept = all.some((one) => !one.labels.includes("TRASH")) ? all.filter((one) => !one.labels.includes("TRASH")) : all;
-  return fitThread({ id: thread, account, subject: subject(raws[0]), labels: [...new Set(raws.flatMap((raw) => [...gmailLabels(raw)]))], messages: kept,
+  return fitThread({ id: thread, account, subject: subject(raws[0]), labels: [...new Set(raws.flatMap((raw) => [...gmailLabels(raw)]))], messages: kept, seen: delivered(raws).map((raw) => messageId(raw)!),
     ...(sort ? { sort } : {}) });
 }
 
@@ -420,19 +426,37 @@ export async function mailWords(run: MailRun, thread: string, signal?: AbortSign
 const delivered = (raws: Raw[]) => raws.filter((raw) => !gmailLabels(raw).has("DRAFT"));
 const UNSEEN_MS = 10_000;
 
+/** A reply he writes or approves himself, rather than one of a bot's. */
+export interface HisReply {
+  /** Ends "Priya wrote …": what he had done by then. */
+  after: string;
+  /** When he was asked, or when the email his card answers came. Whatever is dated by then, or not dated, he isn't held for. */
+  at?: number;
+}
+/** Why a reply can't go: `why` alone, or as a sentence in `text`. `seen` is every message there is now and `newer` the ones he wasn't shown, oldest first. */
+export interface Held { why: string; text: string; seen: string[]; newer: Raw[] }
+const held = (why: string, seen: string[] = [], newer: Raw[] = []): Held => ({ why, text: `${why}, so nothing was sent`, seen, newer });
+
 /**
  * Why a reply he said yes to can't go. Gmail's reply action quotes the newest message there is, and nothing turns that
  * off, so his yes covers only a conversation that has no message besides `seen`, those from when he was asked.
+ * His own reply isn't held for mail he sent himself, nor because Gmail's answer can't be proven to be all of it, or he could never answer a very long one.
  */
-export async function unseen(run: MailRun, thread: string, seen: string[] = [], signal?: AbortSignal): Promise<string | undefined> {
+export async function unseen(run: MailRun, thread: string, seen: string[] = [], signal?: AbortSignal, his?: HisReply): Promise<Held | undefined> {
   const limit = AbortSignal.timeout(UNSEEN_MS);
-  const now = seen.length ? await threadMessages(run, thread, signal ? AbortSignal.any([signal, limit]) : limit, true).catch(() => []) : [];
-  if (!now.length) return "That conversation couldn't be read, so nothing was sent";
-  const newer = delivered(now).filter((raw) => !seen.includes(messageId(raw)!)).pop();
-  if (!newer) return undefined;
-  const { name, email } = sender(newer);
-  const who = gmailLabels(newer).has("SENT") ? "You" : name && !name.includes("@") ? name.slice(0, 60) : email || "Someone";
-  return `${who} wrote after you were asked, so nothing was sent`;
+  const all = (his || seen.length) && await threadMessages(run, thread, signal ? AbortSignal.any([signal, limit]) : limit, true).catch((error) => {
+    if (!his || !(error instanceof Unproven)) return undefined;
+    console.warn(JSON.stringify({ event: "gmail_thread_unproven", stage: "reply", messages: error.found.length }));
+    return error.found;
+  });
+  if (!all || (!his && !all.length)) return held("That conversation couldn't be read");
+  const there = delivered(all);
+  const newer = there.filter((raw) => !seen.includes(messageId(raw)!) && (!his || (!gmailLabels(raw).has("SENT") && (his.at === undefined || messageAt(raw) > his.at))));
+  const last = newer.at(-1);
+  if (!last) return undefined;
+  const { name, email } = sender(last);
+  const who = gmailLabels(last).has("SENT") ? "You" : name && !name.includes("@") ? name.slice(0, 60) : email || "Someone";
+  return held(`${who} wrote after ${his?.after ?? "you were asked"}`, there.map((raw) => messageId(raw)!), newer);
 }
 
 /** The words of his latest sent mail, all of it or only to one address, newest first. */

@@ -78,6 +78,10 @@ export interface FeedItem {
   thread?: Message[];
   files?: FileRef[];
   history?: Related[];
+  /** With `thread`, for an email: every message its conversation had then. A Send says he has seen them. */
+  seen?: string[];
+  /** For an email, its conversation: a newer email in it takes this one's place. */
+  conversation?: string;
 }
 
 /** One message as it was written, where it was written. */
@@ -87,7 +91,14 @@ export interface FileRef { name: string; kind: "pdf" | "slides" | "doc" | "sheet
 /** Something nearby: an earlier thread, a meeting, a task. */
 export interface Related { kind: "thread" | "event" | "task" | "pr"; app: string; title: string; at?: number; meta?: string; url?: string }
 /** What feed.detail adds to an item. */
-export type Detail = Pick<FeedItem, "thread" | "files" | "history">;
+export type Detail = Pick<FeedItem, "thread" | "files" | "history" | "seen">;
+
+/** An email as a card's conversation shows it. */
+export const mailMessage = (raw: Record<string, any>, url?: string): Message => {
+  const from = person(raw.sender) ?? { name: "Unknown" };
+  return { from: { name: from.name, ...(from.handle ? { email: from.handle } : {}), ...(labelled(raw, "SENT") ? { you: true } : {}) },
+    at: time(raw.messageTimestamp, 0), text: own(raw.messageText ?? raw.preview?.body), app: "gmail", url };
+};
 
 /** A feed item as the home keeps it: with the native ids an action needs, which never go to the node. */
 export interface Kept extends FeedItem { ref?: Record<string, string>; gmailAccount?: string; gmailMulti?: true; outlookAccount?: string; outlookMulti?: true }
@@ -541,11 +552,8 @@ export const SOURCES: Record<string, {
           ...(!item.gmailMulti ? { url: `https://mail.google.com/mail/u/0/#all/${thread}` } : {}) });
       }
       return {
-        thread: messages.map((message): Message => {
-          const from = person(message.sender) ?? { name: "Unknown" };
-          return { from: { name: from.name, ...(from.handle ? { email: from.handle } : {}), ...(labelled(message, "SENT") ? { you: true } : {}) },
-            at: time(message.messageTimestamp, 0), text: own(message.messageText ?? message.preview?.body), app: "gmail", url };
-        }),
+        thread: messages.map((message) => mailMessage(message, url)),
+        seen: written.map((message) => String(message.messageId ?? "")).filter(gmailId),
         files: messages.flatMap((message) => list(message.attachmentList).filter((file) => file.filename).map((file): FileRef => ({
           name: String(file.filename).slice(0, 200), kind: fileKind(file.mimeType, file.filename), app: "gmail", where: "Email attachment",
           ...(Number(file.size) > 0 ? { size: Number(file.size) } : {}), url,
@@ -809,7 +817,7 @@ export class Feed {
         const reason = why(item, now, timeZone);
         const old = legacyGmailId(item.id);
         const maybeSent = unsure.has(item.id) || (old && (unsure.get(old) ?? -Infinity) > now - UNSURE_AGE);
-        return { ...item, ...(reason ? { why: reason } : {}), ...this.reply(kept), ...(maybeSent ? { maybe_sent: true } : {}) };
+        return { ...item, ...(ref?.thread && item.app === "gmail" ? { conversation: ref.thread } : {}), ...(reason ? { why: reason } : {}), ...this.reply(kept), ...(maybeSent ? { maybe_sent: true } : {}) };
       });
     const partial = new Set<string>();
     const failed = new Set<string>();
@@ -834,9 +842,9 @@ export class Feed {
 
   /**
    * `item` as the feed shows it, with its conversation, files and earlier threads filled from one read of its app,
-   * reused for DETAIL_CACHE_MS while the item is unchanged. An app with no detail read gets the item as it is.
+   * reused for DETAIL_CACHE_MS while the item is unchanged, unless it has to be `fresh`. An app with no detail read gets the item as it is.
    */
-  async detail(item: Kept, run: Execute, timeZone = "UTC"): Promise<FeedItem> {
+  async detail(item: Kept, run: Execute, timeZone = "UTC", fresh = false): Promise<FeedItem> {
     const current = this.current();
     const now = this.now();
     const { ref, gmailAccount, gmailMulti, outlookAccount, outlookMulti, ...shown } = item;
@@ -848,14 +856,36 @@ export class Feed {
     if (!read) return base();
     const key = `${item.id}:detail:${item.at}${gmailMulti ? ":multi" : ""}`;
     const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
-    if (cached && now - Number(cached.at) < DETAIL_CACHE_MS && !this.savedFor(item)) return { ...base(), ...JSON.parse(String(cached.value)) };
+    if (cached && !fresh && now - Number(cached.at) < DETAIL_CACHE_MS && !this.savedFor(item)) return { ...base(), ...JSON.parse(String(cached.value)) };
     const { drafts, ...found } = await read(run, item, (name, find) => this.remembered(item.app, name, find, () => current(item.id)));
     if (!current(item.id)) throw new Error("That item has gone; refresh the feed.");
     this.sql.exec("DELETE FROM feed_cache WHERE key LIKE ? AND at < ?", "%:detail:%", now - DETAIL_CACHE_MS);
     this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, now, JSON.stringify(found));
+    if (item.app === "gmail") this.answering(item);
     const mailbox = drafts && mailboxOf(item);
     if (mailbox && item.ref?.thread) this.saved.seen(mailbox, item.ref.thread, drafts, now);
     return { ...base(), ...found };
+  }
+
+  /** Keeps an email he may be answering, so he still can once a newer one has taken its place. */
+  private answering(item: Kept): void {
+    this.sql.exec("DELETE FROM feed_cache WHERE key LIKE 'gmail:%:answering' AND at < ?", this.now() - DAY);
+    this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `${item.id}:answering`, this.now(), JSON.stringify(item));
+  }
+
+  /** An email he opened or tried to answer in the last day, whatever came after it. */
+  wasAnswering(id: string): Kept | undefined {
+    if (!mailboxOf({ id })) return undefined;
+    const row = this.sql.exec("SELECT value FROM feed_cache WHERE key = ? AND at > ?", `${id}:answering`, this.now() - DAY).toArray()[0];
+    return row && JSON.parse(String(row.value)) as Kept;
+  }
+
+  /** His reply to `item` waits because of newer mail: what was read of the conversation is out of date, and the feed too. */
+  heldBack(item: Kept, newest: number): void {
+    this.sql.exec("DELETE FROM feed_cache WHERE substr(key, 1, ?) = ?", item.id.length + 8, `${item.id}:detail:`);
+    this.answering(item);
+    const mailbox = mailboxOf(item);
+    if (mailbox) this.newerMail(mailbox, newest);
   }
 
   /** What an app's last good read found, shown while a slower one runs. */
@@ -1159,6 +1189,12 @@ export class Feed {
     this.sql.exec("DELETE FROM feed_hidden WHERE until <= ?", this.now());
     this.sql.exec("INSERT OR REPLACE INTO feed_hidden (id, until) VALUES (?, ?)", id, until);
     this.sql.exec("DELETE FROM feed_drafts WHERE item = ?", id);
+  }
+
+  /** Hides the cards for those of `messages` the same person wrote: his reply to `item` answered them too. */
+  hideWith(item: Kept, messages: string[]): void {
+    const box = mailboxOf(item), who = item.from?.handle?.toLowerCase();
+    if (box && who) for (const id of messages.map((message) => `gmail:${box}:${message}`)) if (this.item(id)?.from?.handle?.toLowerCase() === who) this.hide(id);
   }
 
   /** An invite he answered leaves now. It isn't hidden for good: if its organizer moves it and asks again, it comes back. */

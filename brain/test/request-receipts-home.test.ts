@@ -137,6 +137,10 @@ const appsCall = (args: Record<string, unknown>, index = 1) => modelReply([{
   type: "function_call", id: `tool-${index}`, call_id: `call-${index}`, name: "apps", status: "completed", arguments: JSON.stringify(args),
 }], index);
 
+/** What the home reads just before a reply goes, to see that nobody has written since. */
+const READ = "GMAIL_FETCH_MESSAGE_BY_THREAD_ID";
+const reads = (init: RequestInit) => JSON.parse(String(init.body)).tool_slug === READ;
+
 async function mailFixture(t: TestContext, dispatched?: () => Promise<void>, capabilities: string[] = [], tool = "GMAIL_SEND_EMAIL") {
   const f = fixture(t, capabilities.includes(PIPELINE));
   const sent: string[] = [];
@@ -148,6 +152,7 @@ async function mailFixture(t: TestContext, dispatched?: () => Promise<void>, cap
     if (init.method === "GET" && path.endsWith(`/tools/${tool}`)) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
     assert.ok(path.endsWith("/execute"));
     const action = JSON.parse(String(init.body));
+    if (action.tool_slug === READ) return Response.json({ result_type: "completed", data: { messages: [] } });
     assert.equal(action.tool_slug, tool);
     sent.push(action.arguments.recipient_email);
     await dispatched?.();
@@ -2183,6 +2188,79 @@ for (const command of ["Stop everything", "Stop the email to Bea", "none"]) {
       await frame(ws, "stop");
       await drain();
     }
+  });
+}
+
+/** Gmail's reply action quotes the newest message, so his yes covers only the ones the conversation had when he was asked. */
+async function replying(t: TestContext, call: Record<string, unknown>) {
+  const f = await mailFixture(t, undefined, [VOICE_CONFIRMATION], "GMAIL_REPLY_TO_THREAD");
+  const threads: Record<string, Record<string, unknown>[] | undefined> = {};
+  const wrote = (thread: string, id: string, sender: string, messageText: string, more: Record<string, unknown> = {}) => {
+    (threads[thread] ??= []).push({ messageId: id, threadId: thread, sender, messageText, labelIds: ["INBOX"], messageTimestamp: new Date(Date.now() + (more.before ? -60_000 : 60_000)).toISOString(), ...more });
+  };
+  wrote("18a", "18a1", "Ada <ada@example.test>", "Lunch?", { before: true });
+  wrote("18b", "18b1", "Bea <bea@example.test>", "Lunch?", { before: true });
+  let broken = false;
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    if (!input.endsWith("/execute") || !reads(init)) return fetch(input, init);
+    if (broken) return Response.json({ error: { message: "unavailable" } }, { status: 503 });
+    return Response.json({ result_type: "completed", data: { messages: threads[JSON.parse(String(init.body)).arguments.thread_id] } });
+  });
+  const model = f.hooks.model;
+  f.hooks.model = async (input) => f.models() === 1 ? appsCall(call) : model(input);
+  await f.say("ask", "Reply to the email from Ada");
+  const cards = () => f.ws.sent.filter((one) => one.type === "confirm");
+  let asked = 0;
+  const yes = async (via: string) => {
+    const { id } = cards().at(-1)!;
+    if (via === "tap") await f.frame(f.ws, "confirm.answer", { id, source: "tap", yes: true });
+    else if (via === "voice") await f.frame(f.ws, "request", spokenAnswer(`yes${++asked}`, id));
+    else await f.frame(f.ws, "request", { id: `yes${++asked}`, text: "Yes", via });
+    await f.drain();
+  };
+  return { ...f, wrote, cards, yes, fail: (now: boolean) => { broken = now; }, said: () => f.ws.last("turn")!.turn.text as string };
+}
+const HI = { action: "run", tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "18a", recipient_email: "ada@example.test", message_body: "Hi" } };
+
+for (const via of ["tap", "voice", "typed"]) {
+  test(`a reply he said yes to by ${via} is asked again when someone has written since, and goes on his next yes`, async (t) => {
+    const { cards, yes, wrote, sent } = await replying(t, HI);
+    assert.equal(cards().length, 1);
+    wrote("18a", "18a2", "Bea Green <bea@example.test>", "Please hold off until Monday.");
+    await yes(via);
+    assert.deepEqual([sent, cards().length], [[], 2]);
+    assert.match(cards()[1].prompt, /^Bea Green wrote after you were asked, so nothing was sent\. Bea Green: “Please hold off until Monday\.” Gmail: reply to thread .*message body Hi/);
+    assert.equal(cards()[1].kind, "send");
+    await yes(via);
+    assert.deepEqual([sent, cards().length], [["ada@example.test"], 2]);
+  });
+
+  test(`a reply he said yes to by ${via} is asked again when its conversation can't be read`, async (t) => {
+    const { cards, yes, fail, sent } = await replying(t, HI);
+    fail(true);
+    await yes(via);
+    assert.deepEqual([sent, cards().length], [[], 2]);
+    assert.match(cards()[1].prompt, /^That conversation couldn't be read, so nothing was sent\. Gmail: reply to thread .*message body Hi/);
+    fail(false);
+    await yes(via);
+    assert.deepEqual(sent, ["ada@example.test"]);
+  });
+
+  test(`his own newer message doesn't hold a reply he said yes to by ${via}`, async (t) => {
+    const { cards, yes, wrote, sent } = await replying(t, HI);
+    wrote("18a", "18a2", "Kay <kay@example.test>", "One moment.", { labelIds: ["SENT"] });
+    await yes(via);
+    assert.deepEqual([sent, cards().length], [["ada@example.test"], 1]);
+  });
+
+  test(`one yes by ${via} to several replies leaves out the conversation someone has written in since, and says so`, async (t) => {
+    const { yes, wrote, sent, said } = await replying(t, { action: "bulk", tool: "GMAIL_REPLY_TO_THREAD", id_arg: "thread_id", arguments: { message_body: "Hi" }, noun: "emails", verb: "sent", plan: "Send 2 emails to Ada and Bea?",
+      groups: [["18a", "Ada"], ["18b", "Bea"]].map(([id, label]) => ({ ids: [id], label, arguments: { recipient_email: `${label.toLowerCase()}@example.test` } })) });
+    wrote("18a", "18a2", "Cara <cara@example.test>", "Please hold off.");
+    await yes(via);
+    assert.deepEqual(sent, ["bea@example.test"]);
+    assert.match(said(), /1 of 2 emails\..* Cara wrote after you were asked, so that one wasn't sent\./);
   });
 }
 
@@ -5012,7 +5090,7 @@ for (const source of ["voice", "tap"]) {
     const model = hooks.model, fetch = globalThis.fetch;
     const calls: string[] = [];
     t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
-      if (input.endsWith("/execute")) calls.push(JSON.parse(String(init.body)).arguments.thread_id);
+      if (input.endsWith("/execute") && !reads(init)) calls.push(JSON.parse(String(init.body)).arguments.thread_id);
       return fetch(input, init);
     });
     hooks.model = async (input) => models() === 1 ? appsCall({
@@ -5055,7 +5133,7 @@ for (const source of ["voice", "tap"]) {
       const replies = (aliases ? ["a17", "b42"] : ["Ada", "Bea"]).map((name, i) => ({ thread_id: `t${i + 1}`, recipient_email: `${name.toLowerCase()}@example.test`, message_body: "Hi" }));
       const calls: Record<string, unknown>[] = [];
       t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
-        if (input.endsWith("/execute")) calls.push(JSON.parse(String(init.body)).arguments);
+        if (input.endsWith("/execute") && !reads(init)) calls.push(JSON.parse(String(init.body)).arguments);
         return fetch(input, init);
       });
       hooks.model = async (input) => models() === 1 ? appsCall({
@@ -7832,7 +7910,7 @@ for (const route of ["cc", "bcc", "extra_recipients", "comma", "opaque cc", "Out
       const sent: Record<string, unknown>[] = [];
       t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
         if (route === "Outlook" && input.endsWith(`/tools/${tool}`)) return Response.json({ toolkit: { name: "Outlook", slug: "outlook" } });
-        if (input.endsWith("/execute")) sent.push(JSON.parse(String(init.body)).arguments);
+        if (input.endsWith("/execute") && !reads(init)) sent.push(JSON.parse(String(init.body)).arguments);
         return fetch(input, init);
       });
       hooks.model = async (input) => models() === 1 ? appsCall(reply ? {
@@ -7883,6 +7961,7 @@ for (const name of ["Bea", "Bea Green"]) for (const suffix of ["", " and send it
       if (input.includes("/tools/")) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" } });
       assert.ok(input.endsWith("/execute"));
       const call = JSON.parse(String(init.body));
+      if (reads(init)) return Response.json({ result_type: "completed", data: { messages: [] } });
       calls.push(call.tool_slug);
       return Response.json({ result_type: "completed", data: { successful: true, data: { id: call.tool_slug === create ? "d2" : "m2" } } });
     });

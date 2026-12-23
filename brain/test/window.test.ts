@@ -111,7 +111,7 @@ test("the feed finds what's waiting on the person in each app, by rules, newest 
     ["gmail:m1", "reply"], ["slack:C1:" + String((NOW - 2 * HOUR) / 1000), "mention"], ["github:7", "review"],
     ["linear:ENG-2", "assigned"], ["googlecalendar:e1", "invite"], ["linear:ENG-1", "due"],
   ]);
-  assert.deepEqual(items[0], { id: "gmail:m1", app: "gmail", kind: "reply", from: { name: "Priya Shah", handle: "priya@example.com", id: "priya@example.com" }, title: "Dinner Friday?",
+  assert.deepEqual(items[0], { id: "gmail:m1", app: "gmail", conversation: "t1", kind: "reply", from: { name: "Priya Shah", handle: "priya@example.com", id: "priya@example.com" }, title: "Dinner Friday?",
     snippet: "Are we still on?", at: NOW - HOUR, url: "https://mail.google.com/mail/u/0/#inbox/t1", why: "Unread for 1 hour", chip: "waiting 1 h", rank: 3 });
   assert.deepEqual(items.map((item) => [item.rank, item.chip, item.bundle ?? false]), [
     [3, "waiting 1 h", false], [2, "waiting 2 h", false], [4, "waiting 3 h", true], [5, "assigned 1 d", true], [1, "starts in 1 d", false], [0, "due tomorrow", false],
@@ -231,7 +231,7 @@ test("a Gmail thread whose last message is his, a day to two weeks old, waits on
   const run = async (tool: string, args: Record<string, unknown>) => (String(args.query).startsWith("in:inbox") ? { messages: [] } : outbox);
   const { items } = await feed.get(["gmail"], run, undefined, "America/Los_Angeles");
   assert.deepEqual(items, [{
-    id: "gmail:s1", app: "gmail", kind: "waiting", from: { name: "Shah, Priya", handle: "priya@example.com", id: "priya@example.com" }, title: "About t1",
+    id: "gmail:s1", app: "gmail", conversation: "t1", kind: "waiting", from: { name: "Shah, Priya", handle: "priya@example.com", id: "priya@example.com" }, title: "About t1",
     snippet: "Can you send the deck?", at: NOW - 3 * DAY, sent_at: NOW - 3 * DAY, url: "https://mail.google.com/mail/u/0/#sent/t1",
     why: "You wrote 3 days ago, no reply yet", chip: "no reply 3 d", rank: 0,
   }]);
@@ -1086,6 +1086,7 @@ test("feed.send sends exactly the person's words in each item's own thread, push
       { item: `gmail:${gmailFixtureKey}:m1`, text: "  Yes, still on!\nSee you at 7. " }, { item: `slack:C1:${ts}`, text: "Looking now" }, { item: "gmail:gone", text: "hi" },
     ] });
     assert.deepEqual(executed, [
+      { tool_slug: "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", arguments: { thread_id: "t1" } },
       { tool_slug: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "t1", recipient_email: "priya@example.com", message_body: "Yes, still on!\nSee you at 7.", is_html: false, include_signature: false } },
       { tool_slug: "SLACK_SEND_MESSAGE", arguments: { channel: "C1", markdown_text: "Looking now", thread_ts: "111.000" } },
     ]);
@@ -1678,8 +1679,10 @@ test("a send whose outcome is unknown never posts twice: Remy checks the thread 
     SLACK_SEARCH_MESSAGES: () => slack,
     SLACK_SEND_MESSAGE: () => 503,
     SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION: () => ({ messages: [{ ts: other, user: "U2", text: "Looking now" }, { ts: String(Date.now() / 1000), user: "UME", text: "Looking *now*" }] }),
-    GMAIL_REPLY_TO_THREAD: () => 504,
-    GMAIL_FETCH_MESSAGE_BY_THREAD_ID: () => 503,
+    GMAIL_REPLY_TO_THREAD: () => {
+      answers.GMAIL_FETCH_MESSAGE_BY_THREAD_ID = () => 503;
+      return 504;
+    },
   };
   const original = globalThis.fetch;
   globalThis.fetch = (async (url: string, init: RequestInit) => {
@@ -1702,9 +1705,9 @@ test("a send whose outcome is unknown never posts twice: Remy checks the thread 
     await say({ type: "feed.get", id: "f1" });
     executed.length = 0;
     await say({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes, still on!" }, { item: "slack:C1:" + ts, text: "Looking now" }] });
-    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "SLACK_SEND_MESSAGE", "SLACK_WHO_AM_I", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION"]);
-    assert.deepEqual(executed[4].arguments.channel, "C1");
-    assert.deepEqual(executed[4].arguments.ts, "111.000");
+    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "SLACK_SEND_MESSAGE", "SLACK_WHO_AM_I", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION"]);
+    assert.deepEqual(executed[5].arguments.channel, "C1");
+    assert.deepEqual(executed[5].arguments.ts, "111.000");
     const receipts = sent.filter((message) => message.type === "activity").map((message) => message.item);
     assert.deepEqual(receipts.map((item) => [item.app, item.verified, item.proof?.url]), [["slack", true, receipts[0].proof.url]]);
     assert.match(receipts[0].proof.url, /^https:\/\/acme\.slack\.com\/archives\/C1\/p\d+\?thread_ts=111\.000&cid=C1$/);
@@ -1724,8 +1727,8 @@ test("a send whose outcome is unknown never posts twice: Remy checks the thread 
     answers.GMAIL_REPLY_TO_THREAD = () => ({ id: "m9", threadId: "t1", labelIds: ["SENT"] });
     executed.length = 0;
     await say({ type: "feed.send", id: "s3", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes, still on! See you at 7." }] });
-    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_REPLY_TO_THREAD"]);
-    assert.equal(executed[1].arguments.message_body, "Yes, still on! See you at 7.");
+    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_REPLY_TO_THREAD"]);
+    assert.equal(executed[2].arguments.message_body, "Yes, still on! See you at 7.");
     answer = sent.pop();
     assert.deepEqual([answer.type, answer.items, answer.failed], ["feed", [], undefined]);
   } finally {
@@ -1800,7 +1803,7 @@ test("a send that timed out keeps its item locked until the app answers, so a se
 
     await say({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] });
     assert.deepEqual(sent.pop(), { type: "error", id: "s2", error: "That reply is already being sent." });
-    assert.deepEqual(executed, ["GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
+    assert.deepEqual(executed, ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
 
     thread = [{ labelIds: ["SENT"], messageTimestamp: new Date().toISOString(), messageText: "Yes" }];
     finish!();
