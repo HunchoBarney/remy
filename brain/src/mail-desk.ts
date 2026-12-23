@@ -1,6 +1,7 @@
 import type OpenAI from "openai";
 import { type AccountRoute, ComposioError, connectionKey, unknownOutcome } from "./apps.ts";
 import { Refusal } from "./calendar.ts";
+import { sha256 } from "./homes.ts";
 import { limitReply, transient } from "./keys.ts";
 import type { MailAnswer, MailCompose, MailFile, MailOut, MailRequest, MailView } from "./mail-contract.ts";
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
@@ -10,6 +11,7 @@ import { gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailT
 import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
+import { SavedReplies } from "./saved-replies.ts";
 
 /** A mail read he's waiting on: longer than Gmail's slow days, shorter than his patience. */
 const READ_MS = 20_000;
@@ -51,6 +53,8 @@ export interface MailHost {
   wake(due: number): void;
   /** A reply of his is now in Sent. */
   replied?(): void;
+  /** A reply he hasn't sent was saved or thrown away. */
+  saved?(): void;
   timeZone?(): Promise<string | undefined>;
   /** What the judge has said of a mailbox's messages, by Gmail's id. */
   judged?(account: string): Promise<(message: string) => Judged | undefined>;
@@ -102,13 +106,19 @@ export class MailDesk {
   /** What Remy is making from a conversation, by its mailbox. Removing that mailbox ends it, also while it waits for a place. */
   private readonly helping = new Map<AbortController, string>();
   readonly outbox: MailOutbox;
+  private readonly replies: SavedReplies;
 
   constructor(private readonly host: MailHost) {
+    this.replies = new SavedReplies(host.sql);
     this.outbox = new MailOutbox(host.sql, {
       deliver: (mail) => this.deliver(mail),
       sent: async (mail, since) => sentCopy(this.reader(await this.route(mail.account)), mail, since),
       gone: async (mail) => {
-        if (mail.thread && !mail.forward) this.host.replied?.();
+        if (mail.thread && !mail.forward) {
+          const route = await this.route(mail.account).catch(() => undefined);
+          if (route) this.replies.gone(await sha256(route.id), mail.thread);
+          this.host.replied?.();
+        }
         await this.dropDraft(mail);
       },
       unclear: unknownOutcome,
@@ -226,6 +236,19 @@ export class MailDesk {
     this.drafts.set(mail.key, saving);
     if (this.drafts.size > 50) this.drafts.delete(this.drafts.keys().next().value!);
     return saving;
+  }
+
+  /** Saves a reply where Home finds it too, from before Gmail is asked: what he wrote before it is old from then on. */
+  private async saveReply(route: Route, thread: string, mail: MailCompose): Promise<string> {
+    const mailbox = await sha256(route.id);
+    const version = this.replies.saving(mailbox, thread, mail);
+    let draft: string | undefined;
+    try {
+      return draft = await this.saveDraft(this.writer(route), mail);
+    } finally {
+      this.replies.saved(mailbox, thread, version, draft);
+      this.host.saved?.();
+    }
   }
 
   /** Something put together from a mailbox's reads, given up if the mailbox was removed while it was made. */
@@ -384,13 +407,16 @@ export class MailDesk {
       case "mail.draft.save": {
         const mail = composeOf(message.compose, true);
         if (mail.forward) throw new Refusal("A forward can't be saved as a draft yet");
-        const run = this.writer(await this.route(mail.account));
+        const route = await this.route(mail.account);
         if (this.outbox.items().some((item) => item.key === mail.key && item.state !== "failed" && item.state !== "unsure")) throw new Refusal("It's already on its way");
-        return send({ type: "mail.draft", id, draft: await this.saveDraft(run, mail) });
+        return send({ type: "mail.draft", id, draft: await (mail.thread ? this.saveReply(route, mail.thread, mail) : this.saveDraft(this.writer(route), mail)) });
       }
       case "mail.draft.discard": {
         if (typeof message.draft !== "string" || !/^[\w-]{1,128}$/.test(message.draft)) throw new Refusal("That draft is gone");
-        await this.writer(await this.route(message.account))("GMAIL_DELETE_DRAFT", { draft_id: message.draft }).catch((error) => {
+        const route = await this.route(message.account);
+        this.replies.discarded(await sha256(route.id), message.draft);
+        this.host.saved?.();
+        await this.writer(route)("GMAIL_DELETE_DRAFT", { draft_id: message.draft }).catch((error) => {
           if (!(error instanceof ComposioError) || error.status !== 404) throw error;
         });
         return send({ type: "ok", id });

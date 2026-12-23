@@ -68,6 +68,12 @@ export class MailOutbox {
     return found;
   }
 
+  /** Where a reply of his in this conversation is, while Gmail doesn't have it for sure. */
+  replying(account: string, thread: string): Exclude<MailOut["state"], "sent"> | undefined {
+    for (const row of this.rows()) if (row.account === account && row.mail?.thread === thread && !row.mail.forward && row.state !== "sent" && row.state !== "gone") return row.state;
+    return undefined;
+  }
+
   private whole(): MailOut[] {
     this.prune();
     return this.rows().flatMap(({ key, account, state, at, due, mail, thread, error }): MailOut[] => state === "gone" || !mail ? [] : [{

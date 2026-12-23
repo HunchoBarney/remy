@@ -181,6 +181,8 @@ export type MailAnswer =
   /** Answers a send, an undo, a mail.outbox or a mail.outbox.clear; pushed without an id whenever a message moves on. Newest first. */
   | { type: "mail.outbox"; id?: string; items: MailOut[] }
   | { type: "mail.outbox.item"; id: string; item: MailOut }
+  /** Pushed, never an answer: a reply he sent from Home is in this conversation now. `draft` is the one it was saved as, which is gone. */
+  | { type: "mail.replied"; id?: undefined; account: string; thread: string; draft?: string }
   | { type: "mail.draft"; id: string; draft: string }
   | { type: "mail.upload"; id: string; key: string; url: string; headers?: Record<string, string> }
   | ({ type: "mail.help"; id: string } & MailHelp);
