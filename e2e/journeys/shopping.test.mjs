@@ -8,16 +8,18 @@ import { startRig } from "../rig.mjs"
 let rig
 const ANKER = "https://www.amazon.ca/Anker-Charger-Foldable/dp/B0C6DX66TN/ref=sr_1_3?keywords=usb+c+charger", UGREEN = "https://www.ugreen.example/products/nexode-65w", US = "https://www.amazon.com/dp/B09ZZZZZZZ"
 const SAFFRON = "https://saffronhouse.example/menu", GARDEN = "https://gardenbowl.example/dinner", DASH = "https://www.doordash.com/store/saffron-house-1/"
-const fact = (label, text, url) => ({ label, text, url })
+const fact = (label, text, url) => ({ label, text, url, meets: true })
 const chargers = { labels: ["Power", "Ports", "Cable"], options: [
-  { name: "Anker 735 GaNPrime 65W", from: "", url: ANKER, price: 39.99, currency: "CAD", price_url: ANKER, facts: [fact("USB-C", "Yes", ANKER), fact("Power", "65 W, enough for most 13–14\" laptops", ANKER), fact("Ports", "2 USB-C, 1 USB-A", ANKER)] },
-  { name: "Ugreen Nexode 65W", from: "", url: UGREEN, price: 29.99, currency: "USD", price_url: UGREEN, facts: [fact("USB-C", "Yes", UGREEN), fact("Power", "65 W", UGREEN), fact("Ports", "3 USB-C", UGREEN), fact("Cable", "Included", UGREEN)] },
-  { name: "Only in the US store", from: "", url: US, price: 19.99, currency: "CAD", price_url: US, facts: [] },
+  { name: "Anker 735 GaNPrime 65W", whole: true, from: "", url: ANKER, price: 39.99, currency: "CAD", price_url: ANKER, facts: [fact("USB-C", "Yes", ANKER), fact("Power", "65 W, enough for most 13–14\" laptops", ANKER), fact("Ports", "2 USB-C, 1 USB-A", ANKER)] },
+  { name: "Ugreen Nexode 65W", whole: true, from: "", url: UGREEN, price: 29.99, currency: "USD", price_url: UGREEN, facts: [fact("USB-C", "Yes", UGREEN), fact("Power", "65 W", UGREEN), fact("Ports", "3 USB-C", UGREEN), fact("Cable", "Included", UGREEN)] },
+  { name: "Only in the US store", whole: true, from: "", url: US, price: 19.99, currency: "CAD", price_url: US, facts: [] },
 ] }
 const dinners = { labels: ["Protein", "Spice"], options: [
-  { name: "Paneer tikka bowl", from: "Saffron House", url: SAFFRON, price: 18.5, currency: "CAD", price_url: SAFFRON, facts: [fact("Vegetarian", "Marked V on the menu", SAFFRON), fact("Protein", "Paneer, chickpeas", SAFFRON), fact("Spice", "Medium", SAFFRON)] },
-  { name: "Crispy tofu rice bowl", from: "Garden Bowl", url: GARDEN, price: 17, currency: "CAD", price_url: GARDEN, facts: [fact("Vegetarian", "Whole menu is vegetarian", GARDEN), fact("Protein", "Tofu, edamame", GARDEN)] },
-  { name: "Dal", from: "Saffron House", url: DASH, price: 14, currency: "CAD", price_url: DASH, facts: [] },
+  { name: "One vegetable samosa", whole: false, from: "Saffron House", url: SAFFRON, price: 3.5, currency: "CAD", price_url: SAFFRON, facts: [fact("Vegetarian", "Vegetable samosa", SAFFRON)] },
+  { name: "Chef's curry", whole: true, from: "Saffron House", url: SAFFRON, price: 16, currency: "CAD", price_url: SAFFRON, facts: [] },
+  { name: "Paneer tikka bowl", whole: true, from: "Saffron House", url: SAFFRON, price: 18.5, currency: "CAD", price_url: SAFFRON, facts: [fact("Vegetarian", "Marked V on the menu", SAFFRON), fact("Protein", "Paneer, chickpeas", SAFFRON), fact("Spice", "Medium", SAFFRON)] },
+  { name: "Crispy tofu rice bowl", whole: true, from: "Garden Bowl", url: GARDEN, price: 17, currency: "CAD", price_url: GARDEN, facts: [fact("Vegetarian", "Whole menu is vegetarian", GARDEN), fact("Protein", "Tofu, edamame", GARDEN)] },
+  { name: "Dal", whole: true, from: "Saffron House", url: DASH, price: 14, currency: "CAD", price_url: DASH, facts: [] },
 ] }
 const page = (url) => ({ url, title: new URL(url).hostname })
 const amazon = { service: "amazon", want: "USB-C charger for a laptop", max_price: 40, must: ["USB-C"] }
@@ -41,7 +43,7 @@ function supplyPhotos(change) {
 
 function compared(entries, from = "") {
   const options = entries.map(([name, url, price, label, text]) => ({
-    name, url, price, price_url: url, currency: from ? "USD" : "CAD", from, facts: [fact(label, text, url)],
+    name, url, whole: true, price, price_url: url, currency: from ? "USD" : "CAD", from, facts: [fact(label, text, url)],
   }))
   return { text: JSON.stringify({ labels: [entries[0][3]], options }), sources: options.map(({ url }) => page(url)) }
 }
@@ -116,6 +118,8 @@ journey("dinner near him: two meals from the restaurants' menus, the exact order
   await shown.getByRole("button", { name: "Details" }).click()
   await shown.getByText("Whole menu is vegetarian").waitFor()
   assert.deepEqual(await shown.getByRole("listitem").count(), 2)
+  // A side and a dish no menu calls vegetarian came first in the answer, and neither takes a place.
+  assert.doesNotMatch(await shown.innerText(), /samosa|curry/)
   assert.deepEqual((await hrefs(shown)).filter((href) => /doordash/.test(href)), ["https://www.doordash.com/"])
   await shown.getByRole("button", { name: "Copy order: Crispy tofu rice bowl" }).click()
   assert.equal(await me.page.evaluate(() => navigator.clipboard.readText()), "Crispy tofu rice bowl\nGarden Bowl")

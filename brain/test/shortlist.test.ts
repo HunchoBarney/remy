@@ -8,10 +8,10 @@ const DP = "https://www.amazon.ca/Anker-Charger/dp/B0C6DX66TN/ref=sr_1_1?keyword
 const PLAIN = "https://www.amazon.ca/dp/B0C6DX66TN", OTHER = "https://www.amazon.ca/dp/B0D1BASEUS";
 const MAKER = "https://www.ugreen.com/products/nexode-65w";
 const US = "https://www.amazon.com/dp/B0C6DX66TN";
-const amazon = { service: "amazon", want: "USB-C charger for a laptop", store: "amazon.ca", max_price: 40, must: ["USB-C"] };
+const amazon = { service: "amazon", want: "USB-C charger for a laptop", store: "amazon.ca", max_price: 40 };
 const dinner = { service: "doordash", want: "vegetarian dinner", place: "Kitsilano, Vancouver", country: "CA", max_price: 25, must: ["Vegetarian"], options: 2 };
 const ready = (args: object) => { const asked = wanted(args as any); assert.ok(!("missing" in asked), JSON.stringify(asked)); return asked as Wanted; };
-const option = (set: object = {}) => ({ name: "Anker 735 65W", from: "", url: DP, price: 39.99, currency: "CAD", price_url: DP, facts: [], ...set });
+const option = (set: object = {}) => ({ name: "Anker 735 65W", from: "", url: DP, whole: true, price: 39.99, currency: "CAD", price_url: DP, facts: [], ...set });
 const reply = (answer: unknown, read: string[], status = "completed") => ({ status, output_text: JSON.stringify(answer), output: [
   { type: "web_search_call", status: "completed", action: { type: "search", sources: read.map((url) => ({ type: "url", url })) } }] });
 /** What he gets when the model answers `options` after its search read `read`. */
@@ -35,7 +35,7 @@ test("a product keeps only what a page the search read says, with the rest marke
     option({ facts: [{ label: "usb-c", text: "Two USB-C ports", url: DP }, { label: "Power", text: "65 W", url: "https://made-up.example/" }, { label: "Cable", text: "In stock, ships today", url: DP }] }),
     option({ name: "Ugreen Nexode 65W", url: MAKER, price: 34, price_url: MAKER, facts: [{ label: "Power", text: "65 W", url: MAKER }] }),
     option({ name: "From memory", url: "https://made-up.example/", price: 12 }),
-  ], [DP, MAKER], ["Power", "Price", "Availability", "Cable"]);
+  ], [DP, MAKER], ["USB-C", "Power", "Price", "Availability", "Cable"]);
   assert.deepEqual(found!.options.map(({ name }) => name), ["Anker 735 65W", "Ugreen Nexode 65W"]);
   assert.deepEqual(found!.options[0].facts, [{ label: "USB-C", text: "Two USB-C ports", url: PLAIN }, { label: "Power" }, { label: "Cable" }]);
   assert.deepEqual(found!.options[1].facts, [{ label: "USB-C" }, { label: "Power", text: "65 W", url: MAKER }, { label: "Cable" }]);
@@ -62,7 +62,7 @@ test("another Amazon store's page, another currency and a price past his budget 
 
 test("a meal comes from the restaurant's own menu, never from DoorDash's pages, and has no link into DoorDash", async () => {
   const menu = "https://saffron.example/menu", dash = "https://www.doordash.com/store/saffron-1/";
-  const dish = (set: object) => option({ name: "Paneer tikka bowl", from: "Saffron House", url: menu, price: 18.5, price_url: menu, facts: [{ label: "Vegetarian", text: "Marked V on the menu", url: menu }], ...set });
+  const dish = (set: object) => option({ name: "Paneer tikka bowl", from: "Saffron House", url: menu, price: 18.5, price_url: menu, facts: [{ label: "Vegetarian", text: "Marked V on the menu", url: menu, meets: true }], ...set });
   const { found, asked } = await look(dinner, [dish({}), dish({}), dish({ name: "Dal", url: dash, price_url: dash }), dish({ name: "Thali", price_url: dash }), dish({ name: "No restaurant", from: "" }), dish({ name: "Third" })], [menu, dash]);
   assert.deepEqual(found!.options.map(({ name, from, price, link }) => [name, from, price?.amount, link]), [["Paneer tikka bowl", "Saffron House", 18.5, undefined], ["Third", "Saffron House", 18.5, undefined]]);
   assert.match(asked.input[0].content, /Kitsilano, Vancouver/);
@@ -74,14 +74,14 @@ test("a price or fact from another product's page never passes for this one, and
     option({ price_url: OTHER, facts: [{ label: "USB-C", text: "Three ports", url: OTHER }, { label: "Power", text: "65 W", url: MAKER }] }),
     option({ name: "The same one again" }),
     option({ name: "Baseus 67W", url: MAKER, price: 36.5, price_url: OTHER }),
-  ], [DP, OTHER, MAKER], ["Power"]);
+  ], [DP, OTHER, MAKER], ["USB-C", "Power"]);
   assert.deepEqual(found!.options.map(({ name, price, link }) => [name, price?.amount, link?.url]), [["Baseus 67W", 36.5, OTHER], ["Anker 735 65W", undefined, PLAIN]]);
   assert.deepEqual(found!.options[1].facts, [{ label: "USB-C" }, { label: "Power", text: "65 W", url: MAKER }]);
 });
 
 test("every Amazon link is the product's plain address in his store, and its other pages count for nothing", async () => {
   const tagged = "https://www.amazon.ca/dp/B0C6DX66TN?tag=someone-20&linkCode=ll1", list = "https://www.amazon.ca/s?k=charger&next=/dp/B0C6DX66TN", short = "https://amzn.to/3abc";
-  const { found, asked } = await look(amazon, [option({ url: tagged, price_url: tagged, facts: [{ label: "USB-C", text: "Yes", url: tagged }] }), option({ name: "A list", url: list }), option({ name: "Short", url: short })], [tagged, list, short]);
+  const { found, asked } = await look(amazon, [option({ url: tagged, price_url: tagged, facts: [{ label: "USB-C", text: "Yes", url: tagged }] }), option({ name: "A list", url: list }), option({ name: "Short", url: short })], [tagged, list, short], ["USB-C"]);
   assert.equal(found!.options.length, 1);
   const [{ page, price, facts, link }] = found!.options;
   assert.deepEqual([page, price!.url, facts[0].url, link!.url], [{ url: PLAIN, site: "amazon.ca" }, PLAIN, PLAIN, PLAIN]);
@@ -92,14 +92,14 @@ test("no words on a card state an amount, stock, delivery, hours or fees", async
   const says = (label: string, text: string) => ({ label, text, url: DP });
   const rows = [["List cost", "US$29.00"], ["Stock", "Only 3 left"], ["Fees", "$5.00"], ["Total", "$34.00"]];
   for (const [label, text] of rows) {
-    const { found } = await look(amazon, [option({ price: 29, currency: "USD", facts: [says(label, text), says("Notes", text)] })], [DP], [label, "Notes"]);
+    const { found } = await look(amazon, [option({ price: 29, currency: "USD", facts: [says(label, text), says("Notes", text)] })], [DP], ["USB-C", label, "Notes"]);
     assert.deepEqual([found!.options[0].facts, found!.options[0].price], [[{ label: "USB-C" }, { label: "Notes" }], undefined], label);
   }
   for (const text of ["29 USD", "CAD 29", "costs about 29", "29.99 €", "Sold out", "Arrives tomorrow", "Free delivery", "20% off", "Open until 9", "Only two left", "In-stock", "Only 2 remaining", "29 usd", "Order placed", "Your order has been confirmed", "Ships from Canada", "Ships in 2 days", "Free shipping"]) {
-    assert.deepEqual((await look(amazon, [option({ facts: [says("Notes", text)] })], [DP], ["Notes"])).found!.options[0].facts[1], { label: "Notes" }, text);
+    assert.deepEqual((await look(amazon, [option({ facts: [says("Notes", text)] })], [DP], ["USB-C", "Notes"])).found!.options[0].facts[1], { label: "Notes" }, text);
   }
   for (const text of ["USB Power Delivery 3.0", "Euro plug, 65 W", "Left-handed", "10 hours of battery", "Delivers 65 W", "In vegetable stock", "Total output 65 W", "Ship in a bottle", "Made to order", "Fits 3 shipping containers", "Bottle, ship and stand"]) {
-    assert.equal((await look(amazon, [option({ facts: [says("Notes", text)] })], [DP], ["Notes"])).found!.options[0].facts[1].text, text);
+    assert.equal((await look(amazon, [option({ facts: [says("Notes", text)] })], [DP], ["USB-C", "Notes"])).found!.options[0].facts[1].text, text);
   }
   assert.equal((await look(amazon, [option({ name: "Anker 735, $29, only 3 left" })], [DP])).found, undefined);
   assert.deepEqual(ready({ ...amazon, must: ["USB-C", "Under $40", "In stock", "Best price"] }).must, ["USB-C"]);
@@ -112,7 +112,7 @@ test("a product's review page is not the product's page", async () => {
 });
 
 test("only a restaurant's own page is its menu, and the search leaves reviews and delivery services out", async () => {
-  const dish = (url: string, from = "Saffron House") => option({ name: "Paneer bowl", from, url, price: 18.5, price_url: url });
+  const dish = (url: string, from = "Saffron House") => option({ name: "Paneer bowl", from, url, price: 18.5, price_url: url, facts: [{ label: "Vegetarian", text: "Marked V on the menu", url, meets: true }] });
   for (const url of ["https://vancouverfoodblog.example/saffron-house", "https://www.saffronreviews.example/", "https://www.doordash.com./store/saffron-1/", "https://www.yelp.ca/biz/saffron-house", "https://othergrill.example/menu", "https://saffrongrill.example/menu", "https://www.toasttab.com/local/order/saffron-grill", "https://www.toasttab.com/local/order/other-grill"]) {
     assert.equal((await look(dinner, [dish(url)], [url])).found, undefined, url);
   }
@@ -123,6 +123,31 @@ test("only a restaurant's own page is its menu, and the search leaves reviews an
   assert.equal((await look(dinner, [dish("https://vancouvereats.example/", "Vancouver Pizza House")], ["https://vancouvereats.example/"])).found, undefined);
   const { asked } = await look(dinner, [], []);
   assert.ok(["doordash.com", "yelp.com", "ubereats.com"].every((one) => asked.tools[0].filters.blocked_domains.includes(one)));
+});
+
+test("what he said it has to have counts only when a page shows it, never from a blank or a no", async () => {
+  const dims = { ...amazon, must: ["Dimmable"] }, lamp = (name: string, ...facts: object[]) => option({ name, url: MAKER, price: 30, price_url: MAKER, facts });
+  const says = (text: string, meets: boolean, url = MAKER, label = "Dimmable") => ({ label, text, url, meets });
+  const { found, asked } = await look(dims, [
+    lamp("Silent page"), lamp("Says no", says("No dimming", false)), lamp("Unread page", says("Dimmable", true, US)), lamp("Another label", says("Dimmable", true, MAKER, "Dimming")),
+    lamp("Shown", says("3 brightness levels", true)), lamp("Shown, colour unsaid", says("Stepless dimmer", true)),
+  ], [MAKER], ["Colour"]);
+  assert.deepEqual(found!.options.map(({ name }) => name), ["Shown", "Shown, colour unsaid"]);
+  assert.deepEqual(found!.options[0].facts, [{ label: "Dimmable", text: "3 brightness levels", url: MAKER }, { label: "Colour" }]);
+  assert.match(asked.instructions, /meets is true on a must label's fact only when/);
+  assert.equal((await look({ ...dims, must: ["Dimmable", "USB port"] }, [lamp("Half", says("Dimmable", true))], [MAKER])).found, undefined);
+  const soft = await look({ ...amazon, want: "desk lamp, dimmable if possible" }, [lamp("Silent page"), lamp("Says no", says("No dimming", false))], [MAKER], ["Dimmable"]);
+  assert.deepEqual(soft.found!.options.map(({ facts }) => facts), [[{ label: "Dimmable" }], [{ label: "Dimmable", text: "No dimming", url: MAKER }]]);
+});
+
+test("a find that isn't by itself what he asked for is left off whatever it costs, and a small thing he asked for stays", async () => {
+  const menu = "https://saffron.example/menu";
+  const dish = (name: string, price: number, whole?: boolean) => option({ name, from: "Saffron House", url: menu, price, price_url: menu, whole });
+  const supper = await look({ ...dinner, must: [] }, [dish("One samosa", 3, false), dish("Unjudged", 9), dish("Small dal", 4, true)], [menu]);
+  assert.deepEqual(supper.found!.options.map(({ name, price }) => [name, price!.amount]), [["Small dal", 4]]);
+  const snack = await look({ ...dinner, must: [], want: "just one samosa" }, [dish("One samosa", 3, true)], [menu]);
+  assert.deepEqual(snack.found!.options.map(({ name, price }) => [name, price!.amount]), [["One samosa", 3]]);
+  assert.match(supper.asked.instructions, /never by its price/);
 });
 
 test("an address, phone number or email never reaches the search, and his words are only data in it", async () => {
@@ -387,7 +412,7 @@ test("with nothing found there is no card, and Remy is told to name nothing from
   const thread = (await it.change({ op: "thread.create", text: "Find dinner" })).made;
   await it.ended(thread);
   assert.deepEqual(it.list("result", { thread }), []);
-  assert.match(last(it.asks.at(-1)!.input), /name nothing from memory/);
+  assert.match(last(it.asks.at(-1)!.input), /backs an option shown to have Vegetarian, so there is no card[\s\S]*name nothing from memory/);
   assert.deepEqual(it.said(thread), ["I found nothing I can stand behind."]);
 });
 
