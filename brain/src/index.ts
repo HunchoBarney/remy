@@ -9,7 +9,7 @@ import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, c
 import { type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, unknownOutcome } from "./apps.ts";
 import { activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
-import { type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
+import { checkGmailReply, type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
 import { judgeMail, MailJudge } from "./mail-judge.ts";
 import { type OpenMail, type RecentMail, RecentMails } from "./recent-mail.ts";
@@ -4351,7 +4351,7 @@ export class Home extends DurableObject<Env> {
         if (stillLinked?.() === false) throw new Refusal("That Outlook mailbox or link isn't connected. Refresh Inbox.");
         if (!current(item.id)) throw new Refusal("That item has gone; refresh the feed.");
         console.log(JSON.stringify({ event: "feed_detail_read", app: item.app }));
-        return send({ type: "feed.detail", id: message.id, item: mailActions ? this.withMailReply(detail) : detail });
+        return send({ type: "feed.detail", id: message.id, item: mailActions && detail.draft !== "" ? this.withMailReply(detail) : detail });
       }
       case "feed.send": {
         const batch = Array.isArray(message.replies) ? message.replies : [];
@@ -4391,29 +4391,50 @@ export class Home extends DurableObject<Env> {
           this.sending.add(item.id);
           try {
             const earlier = this.feed.unsent(item.id) ?? (this.feed.hidden(item.id) ? { text: reply.text, at: Date.now() - REPLY_AGAIN_MS } : undefined);
-            if (earlier) {
-              const found = await within(source.sent!(run, item, earlier.text, earlier.at), SEND_TIMEOUT_MS).then((proof) => ({ proof }), () => undefined);
+            if (earlier || item.app === "gmail") {
+              const current = this.feed.current();
+              const check = item.app === "gmail" ? checkGmailReply(run, item, earlier)
+                : source.sent!(run, item, earlier!.text, earlier!.at).then((proof) => ({ proof, refusal: undefined }));
+              const found = await within(check, SEND_TIMEOUT_MS).catch(() => undefined);
+              if (!found && !earlier) {
+                failed.push({ item: item.id, error: "Couldn't check for a draft. Open this conversation in Gmail before replying." });
+                continue;
+              }
               if (!found) {
                 failed.push({ item: item.id, error: `It may already have sent. Check ${name} before sending again.`, maybe_sent: true });
                 continue;
               }
-              if (found.proof) {
-                answered(found.proof, earlier.text);
+              if (item.app === "gmail" && (!current(item.id) || this.answerable(item.id)?.gmailAccount !== item.gmailAccount)) {
+                failed.push({ item: item.id, error: "That item has gone; refresh the feed." });
                 continue;
               }
-              this.feed.sure(item.id);
+              if (found.proof) {
+                answered(found.proof, earlier!.text);
+                continue;
+              }
+              if (found.refusal) {
+                this.feed.holdGmailReply(item, found.refusal);
+                const unsure = this.feed.unsent(item.id);
+                failed.push({ item: item.id, error: unsure ? `It may already have sent. Check Gmail before sending again. ${found.refusal}` : found.refusal, ...(unsure ? { maybe_sent: true } : {}) });
+                continue;
+              }
+              if (earlier) this.feed.sure(item.id);
             }
             const started = Date.now();
             work = source.reply(run, item, reply.text);
             let proof: Proof | undefined;
+            let problem: unknown;
             try {
               proof = await within(work, SEND_TIMEOUT_MS);
             } catch (error) {
               if (!unknownOutcome(error) || !source.sent) throw error;
+              problem = error;
+            }
+            if (!proof || (item.app === "gmail" && !proof.verified)) {
               this.feed.unsure(item.id, reply.text, started);
-              proof = await within(source.sent(run, item, reply.text, started), SEND_TIMEOUT_MS).catch(() => undefined);
+              proof = await within(source.sent!(run, item, reply.text, started), SEND_TIMEOUT_MS).catch(() => undefined);
               if (!proof) {
-                console.error(JSON.stringify({ event: "feed_send_unsure", app: item.app, error: error instanceof ComposioError ? error.logged : error instanceof Error ? error.name : "error" }));
+                console.error(JSON.stringify({ event: "feed_send_unsure", app: item.app, error: problem instanceof ComposioError ? problem.logged : problem instanceof Error ? problem.name : "unconfirmed" }));
                 failed.push({ item: item.id, error: `${name} didn't say whether it sent. Check ${name} before sending again.`, maybe_sent: true });
                 continue;
               }
@@ -4430,7 +4451,8 @@ export class Home extends DurableObject<Env> {
         }
         console.log(JSON.stringify({ event: "feed_sent", sent: sent.length, failed: failed.length, unsure: failed.filter((failure) => failure.maybe_sent).length }));
         if (!sent.length && failed.length && !failed.some((failure) => failure.maybe_sent)) {
-          return send({ type: "error", id: message.id, error: failed.length === 1 ? failed[0].error : "None of those replies were sent." });
+          return send({ type: "error", id: message.id, error: failed.length === 1 ? failed[0].error
+            : failed.some((failure) => failure.error.includes("Gmail")) ? "None of those replies were sent. Check Gmail for drafts before replying." : "None of those replies were sent." });
         }
         return send({ type: "feed", id: message.id, ...(await feedForWindow().catch(() => ({}))), sent, ...(failed.length ? { failed } : {}) });
       }
@@ -5901,10 +5923,11 @@ export class Home extends DurableObject<Env> {
   /** Drafts a reply or a nudge for each item that has none, in one model call, and keeps them; how many it drafted. */
   private async draftFeed(ws: WebSocket, items: Kept[], explicit = false): Promise<number> {
     const current = this.feed.current();
+    const hold = this.feed.gmailHolds();
     const { install, home } = attached(ws);
     const wanted = items.filter((item) => {
       const expected = attached(ws).mailActions ? this.withMailReply(item).reply_expected : item.reply_expected === false ? false : undefined;
-      return expected !== false && (expected !== null || explicit) && !this.feed.draft(item) && !this.drafting.has(item.id);
+      return expected !== false && (expected !== null || explicit) && !hold(item) && !this.feed.draft(item) && !this.drafting.has(item.id);
     }).slice(0, DRAFTS_AT_ONCE);
     if (!wanted.length) return 0;
     for (const item of wanted) this.drafting.add(item.id);
@@ -5961,6 +5984,11 @@ export class Home extends DurableObject<Env> {
       failed.push("googlecalendar");
     }
     const shown = this.withJudgment(mailActions ? items.map((item) => mail ? this.withMailReply(item, null) : this.withMailReply(item)) : items, mail?.rows ?? []).filter((item) => !mailActions || item.reply_expected !== false);
+    const hold = this.feed.gmailHolds();
+    for (const item of [...shown, ...mail?.rows ?? []]) {
+      const reason = hold(item);
+      if (reason) Object.assign(item, { why: reason, reply_expected: false, draft: undefined });
+    }
     const answered = new Set(mail?.rows.flatMap((row) => row.answered ? [row.id] : []));
     const discarded = mailActions && gmailCurrent?.() === false;
     const updates = mailActions && !kinds?.length && !discarded ? this.mailUpdates(gmail, timeZone, partial).updates : [];

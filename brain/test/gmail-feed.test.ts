@@ -127,6 +127,7 @@ test("whether a reply from Home went is told by the time Gmail gives its copy, i
   const item = { ref: { thread: "t1" }, from: { name: "Dana", handle: "dana@example.test" }, at: pressed - 60_000 } as unknown as Kept;
   const sent = (copy: object) => SOURCES.gmail.sent!(async () => ({ messages: [{ messageId: "s1", labelIds: ["SENT"], to: "dana@example.test", messageText: "Yes", ...copy }] }), item, "Yes", pressed);
   for (const messageTimestamp of ["1790000000.650", 1_790_000_000, new Date(pressed + 500).toISOString()]) assert.equal((await sent({ messageTimestamp }))?.verified, true, String(messageTimestamp));
+  assert.equal(await sent({ messageTimestamp: pressed + 500, labelIds: ["DRAFT", "SENT"] }), undefined);
   // Nothing here says it's older, so he must not be able to send it a second time.
   for (const copy of [{}, { messageTimestamp: "" }, { internalDate: String(pressed + 500) }, { messageTimestamp: "", payload: { headers: [{ name: "Date", value: new Date(pressed + 5000).toUTCString() }] } }]) await assert.rejects(sent(copy), JSON.stringify(copy));
   for (const copy of [{ messageTimestamp: "946684800000" }, { messageTimestamp: 946_684_800_000 }, { internalDate: String(pressed - 600_000) }]) assert.equal(await sent(copy), undefined, JSON.stringify(copy));

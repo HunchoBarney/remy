@@ -19,8 +19,8 @@ const SHOWN = 80;
 const FRESH_MS = 5 * 60_000;
 const RETRY_MS = 30_000;
 const ID = /^[\w+/=-]{1,512}$/;
-const VERSION = ":recent:v2";
-const cacheKey = (source: MailSource) => (source.app ?? "gmail") + ":" + source.key + VERSION;
+const recentKey = (app: string, key: string) => `${app}:${key}:recent:${app === "gmail" ? "v3" : "v2"}`;
+const cacheKey = (source: MailSource) => recentKey(source.app ?? "gmail", source.key);
 
 type Row = RecentMail & Pick<Kept, "ref" | "gmailAccount" | "gmailMulti" | "outlookAccount" | "outlookMulti"> & { first: Triage; text?: string; known?: true; labels?: string[] };
 interface Saved { rows: Row[]; good_at?: number; failed?: true }
@@ -83,7 +83,7 @@ async function readGmail(source: MailSource, now: number): Promise<NewRow[]> {
     return ((data?.messages ?? []) as unknown[]).filter((one): one is Record<string, any> => !!one && typeof one === "object" && ID.test(String((one as any).messageId ?? "")) && ID.test(String((one as any).threadId ?? "")));
   };
   const [inbox, sent] = await Promise.all([page("in:inbox -in:chats"), page("in:sent newer_than:30d -in:chats").catch(() => [])]);
-  const messages = [...new Map([...inbox, ...sent].map((message) => [String(message.messageId), message])).values()].map((message): Read => {
+  const messages = [...new Map([...inbox, ...sent].map((message) => [String(message.messageId), message])).values()].filter((message) => !gmailLabels(message).has("DRAFT")).map((message): Read => {
     const labels = gmailLabels(message);
     const from = sender(message.sender);
     return { id: String(message.messageId), thread: String(message.threadId), from, to: gmailAddresses([message.to].flat().join(" ")), subject: String(message.subject ?? ""),
@@ -119,7 +119,7 @@ async function readOutlook(source: MailSource, now: number): Promise<NewRow[]> {
 /** The kept row behind an id, with what opening it needs. */
 export function recentItem(sql: Sql, id: string): Kept | undefined {
   const [app, key] = id.split(":");
-  const row = sql.exec("SELECT value FROM feed_cache WHERE key = ?", app + ":" + key + VERSION).toArray()[0];
+  const row = sql.exec("SELECT value FROM feed_cache WHERE key = ?", recentKey(app, key)).toArray()[0];
   const found = row && (JSON.parse(String(row.value)) as Saved).rows.find((one) => one.id === id);
   if (!found) return;
   const { first: _first, text: _text, known: _known, labels: _labels, ...kept } = found;
@@ -166,7 +166,7 @@ export class RecentMails {
   /** Whether a listed email deserves an answer, as Home shows it; null when it isn't listed or nobody can say yet. */
   expects(id: string): boolean | null {
     const [app, key] = id.split(":");
-    const row = this.saved(app + ":" + key + VERSION)?.value.rows.find((one) => one.id === id);
+    const row = this.saved(recentKey(app, key))?.value.rows.find((one) => one.id === id);
     const reply = row && settle(row.first, row.first.sure ? undefined : this.judged(id), row.at).reply;
     return !reply || reply === "maybe" ? null : reply === "yes";
   }

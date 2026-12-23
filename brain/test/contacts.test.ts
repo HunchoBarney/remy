@@ -13,14 +13,14 @@ test("Home gets people and recent subjects only from active, visible cached work
   const from = { name: "Alex", handle: "alex@example.test", id: "alex@example.test" };
   const mail = { id: "gmail:current:1", from, at: now, kind: "person", subject: "Next steps", body: "private body", account: source.account };
   const cache = (key: string, value: object) => sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, now, JSON.stringify(value));
-  cache("items:gmail:v3:current", { items: [], mail: [
+  cache("items:gmail:v4:current", { items: [], mail: [
     mail,
     { ...mail, id: "gmail:current:2", subject: "Hidden" },
     { ...mail, id: "gmail:current:3", from: { ...from, id: "muted@example.test", handle: "muted@example.test" } },
     { ...mail, id: "gmail:current:4", from: { ...from, handle: "no-reply@example.test" } },
     { ...mail, id: "gmail:current:5", kind: "receipt" },
   ] });
-  cache("items:gmail:v3:removed", { items: [], mail: [{ ...mail, subject: "Other mailbox" }] });
+  cache("items:gmail:v4:removed", { items: [], mail: [{ ...mail, subject: "Other mailbox" }] });
   cache("items:github", [{ id: "github:1", title: "Review layout", kind: "review", app: "github", at: now - 1, from: { name: "Alex", id: "alex-dev" } }]);
   feed.hide("gmail:current:2");
   sql.exec("INSERT INTO feed_muted (app, sender, name) VALUES (?, ?, ?)", "gmail", "muted@example.test", "Muted");

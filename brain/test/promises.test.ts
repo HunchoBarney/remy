@@ -60,6 +60,7 @@ test("only his latest message in a thread can still be owed, and a message with 
     sent("m2", "t1", WED - HOUR, "Here it is, attached."),
     sent("m3", "t2", WED - HOUR, "Thanks for lunch!"),
     sent("m4", "t3", WED - HOUR, "I'll send the deck Friday.", "Kim <kim@example.com>"),
+    { ...sent("m5", "t3", WED, "I'll send a different deck Monday."), labelIds: ["DRAFT", "SENT"] },
   ]);
   const { extract, read } = model();
   const promises = new Promises(memorySql(), () => FRI);
@@ -213,4 +214,3 @@ test("a Slack promise he posted in a channel and then answered in its own thread
   assert.deepEqual(await new Promises(memorySql(), () => WED).items("slack", run, extract, TZ, cache), []);
   assert.deepEqual(read, []);
 });
-

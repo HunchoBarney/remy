@@ -8,7 +8,7 @@ import { humanMailSender, type IncomingMail, mailBody, type MailProvider, type M
 import { contactWork, type ContactWork } from "./contacts.ts";
 import { recentItem } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
-import { sentProof } from "./mail-read.ts";
+import { sentProof, shown } from "./mail-read.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
 
@@ -80,7 +80,7 @@ export interface FileRef { name: string; kind: "pdf" | "slides" | "doc" | "sheet
 /** Something nearby: an earlier thread, a meeting, a task. */
 export interface Related { kind: "thread" | "event" | "task" | "pr"; app: string; title: string; at?: number; meta?: string; url?: string }
 /** What feed.detail adds to an item. */
-export type Detail = Pick<FeedItem, "thread" | "files" | "history">;
+export type Detail = Pick<FeedItem, "thread" | "files" | "history" | "why" | "reply_expected" | "draft">;
 
 /** A feed item as the home keeps it: with the native ids an action needs, which never go to the node. */
 export interface Kept extends FeedItem { ref?: Record<string, string>; gmailAccount?: string; gmailMulti?: true; outlookAccount?: string; outlookMulti?: true }
@@ -119,7 +119,7 @@ const GMAIL_UNREAD = "in:inbox is:unread newer_than:3d -from:me";
 const GMAIL_REPLY_MAX = 20;
 const GMAIL_HEADER_AGE = 3 * DAY;
 export const HOME_MAIL_REFRESH_MS = 30 * 60 * 1000;
-const feedKey = (app: string, key?: string) => `items:${app}${app === "gmail" ? ":v3" : ""}${key ? ":" + key : ""}`;
+const feedKey = (app: string, key?: string) => `items:${app}${app === "gmail" ? ":v4" : ""}${key ? ":" + key : ""}`;
 const mailScanKey = (key: string) => `gmail:home-scan:v1:${key}`;
 export const googleEventId = (scope: string, event: string, calendar?: string) =>
   scope + (calendar === undefined ? "p:" : `c:${encodeURIComponent(calendar)}:`) + event;
@@ -227,6 +227,54 @@ function mailbox(value: unknown): { name: string; handle: string } | undefined {
 }
 
 const labelled = (message: Record<string, any>, label: string) => Array.isArray(message.labelIds) && message.labelIds.includes(label);
+const draftInGmail = (message: Record<string, any>) => labelled(message, "DRAFT");
+const finishInGmail = "You have a draft in this conversation. Finish it in Gmail.";
+const checkInGmail = "Couldn't check the whole conversation. Open it in Gmail before replying.";
+/** The messages that can be told from drafts. Gmail may leave out empty labels, so a missing list means none on `item`'s own email, or beside a labelled message when it isn't newer than `item`. */
+const toldApart = (messages: Record<string, any>[], item?: Kept) => {
+  const labels = messages.some((message) => Array.isArray(message?.labelIds));
+  return messages.filter((message) => Array.isArray(message?.labelIds) || (message?.labelIds == null && ((!!item?.ref?.message && message?.messageId === item.ref.message)
+    || (labels && (!item || time(message?.messageTimestamp, Infinity) <= item.at)))));
+};
+const detailKey = (item: FeedItem) => `${item.id}:detail:${item.app === "gmail" ? "v2:" : ""}${item.at}`;
+
+function gmailProof(messages: Record<string, any>[], item: Kept, text: string, since: number): Proof | undefined {
+  if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
+  const copies = messages.filter((message) => !draftInGmail(message) && labelled(message, "SENT")
+    && (!message.threadId || message.threadId === item.ref?.thread) && same(message.messageText ?? message.preview?.body, text));
+  return sentProof(copies, { to: [item.from.handle] }, since, item.at, (message) => time(message.messageTimestamp, 0)) ? { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) } : undefined;
+}
+
+function completeThread(data: any, item: Kept): boolean {
+  const messages = data?.messages;
+  return Array.isArray(messages) && !data.nextPageToken && !data.next_page_token && !data.partial && !data.truncated && !data.hasMore && !data.has_more
+    && !(data.resultSizeEstimate > messages.length || data.result_size_estimate > messages.length)
+    && new Set(messages.map((message) => message?.messageId)).size === messages.length
+    && messages.some((message) => message?.messageId === item.ref?.message)
+    && toldApart(messages, item).length === messages.length
+    && messages.every((message) => gmailId(message?.messageId) && message.threadId === item.ref?.thread
+      && (message.labelIds == null || (Array.isArray(message.labelIds) && message.labelIds.every((label: unknown) => typeof label === "string" && label.trim()))));
+}
+
+export async function checkGmailReply(run: Execute, item: Kept, earlier?: { text: string; at: number }) {
+  if (!item.gmailAccount || !item.ref?.thread || !item.ref.message) throw new Error(checkInGmail);
+  const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: item.ref.thread }) as any;
+  if (!completeThread(data, item)) throw new Error(checkInGmail);
+  const messages = list(data.messages);
+  const proof = earlier && gmailProof(messages, item, earlier.text, earlier.at);
+  if (proof) return { proof };
+  if (messages.some(draftInGmail)) return { refusal: finishInGmail };
+  const named = (message: unknown, ...fields: string[]) => gmailAddresses(fields.flatMap((field) => shown(message, field)).join(" "));
+  const [from] = gmailAddresses(item.from?.handle);
+  const them = from && [from, ...named(messages.find((message) => message.messageId === item.ref?.message), "reply-to", "replyto")];
+  const toThem = (message: Record<string, any>) => {
+    const to = named(message, "to", "cc", "bcc");
+    return !them || !to.length || to.some((one) => them.includes(one));
+  };
+  if (messages.some((message) => message.messageId !== item.ref?.message && labelled(message, "SENT") && time(message.messageTimestamp, Infinity) > item.at && toThem(message)))
+    return { refusal: "Check the sent messages in this conversation in Gmail before replying." };
+  return {};
+}
 const gmailMachine = (from: FeedItem["from"], promotions = false) => automated(from) || marketingAddress(from?.handle ?? "", promotions);
 const gmailId = (value: unknown): value is string => typeof value === "string" && /^[\w-]{1,128}$/.test(value);
 
@@ -265,7 +313,7 @@ async function gmailReplies(run: Execute, now: number, cache: (key: string, find
     const from = { ...author, id: author.handle.toLowerCase() };
     const labels = gmailLabels(message);
     const kinds = clutterCategories(labels);
-    if (!message.messageId || !message.threadId || labels.has("SPAM") || labels.has("SENT")
+    if (!message.messageId || !message.threadId || labels.has("SPAM") || labels.has("SENT") || labels.has("DRAFT")
       || gmailMachine(from, kinds.includes("promotions")) || kinds.some((kind) => kind !== "promotions" || !known.has(from.id))
       || bulkHeaders(gmailHeaders(message)) || !gmailMailKind(message, from, known.has(from.id)).home) continue;
     candidates.set(String(message.messageId), { message, from });
@@ -469,7 +517,7 @@ export const SOURCES: Record<string, {
       const inbox = data as { messages?: unknown; resultSizeEstimate?: unknown } | null;
       const sent = outbox as { messages?: unknown; resultSizeEstimate?: unknown } | null;
       if (!Array.isArray(inbox?.messages) && inbox?.resultSizeEstimate !== 0) throw new Error("Gmail didn't return an inbox list.");
-      const recent = list(sent?.messages);
+      const recent = list(sent?.messages).filter((message) => !draftInGmail(message));
       const { verified, incomplete } = await gmailReplies(run, now, cache, data, recent);
       const replied = new Set(verified.map((item) => item.ref?.thread));
       const items = [...verified, ...unanswered(recent, now).filter((item) => !replied.has(item.ref?.thread))];
@@ -480,15 +528,14 @@ export const SOURCES: Record<string, {
       if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
       const sent = await run("GMAIL_REPLY_TO_THREAD", { thread_id: item.ref.thread, recipient_email: item.from.handle, message_body: text, is_html: false, include_signature: false }) as any;
       const thread = String(sent?.threadId ?? item.ref.thread);
-      return { verified: list([sent]).some((message) => Array.isArray(message.labelIds) && message.labelIds.includes("SENT")),
+      return { verified: list([sent]).some((message) => labelled(message, "SENT") && !draftInGmail(message)),
         ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${thread}` } } : {}) };
     },
     async sent(run, item, text, since) {
       if (!item.ref?.thread || !item.from?.handle) throw new Error("That email can't be answered here.");
       const data = await run("GMAIL_FETCH_MESSAGE_BY_THREAD_ID", { thread_id: item.ref.thread }) as any;
       if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
-      const copies = list(data.messages).filter((message) => Array.isArray(message.labelIds) && message.labelIds.includes("SENT") && same(message.messageText ?? message.preview?.body, text));
-      return sentProof(copies, { to: [item.from.handle] }, since, item.at, (message) => time(message.messageTimestamp, 0)) ? { verified: true, ...(!item.gmailMulti ? { proof: { label: "Open in Gmail", url: `https://mail.google.com/mail/u/0/#all/${item.ref.thread}` } } : {}) } : undefined;
+      return gmailProof(list(data.messages), item, text, since);
     },
     async detail(run, item) {
       const threadId = item.ref?.thread;
@@ -503,9 +550,12 @@ export const SOURCES: Record<string, {
       ]);
       if (!Array.isArray(data?.messages)) throw new Error("Gmail didn't list the thread.");
       const url = item.gmailMulti ? undefined : `https://mail.google.com/mail/u/0/#all/${threadId}`;
-      const messages = list(data.messages).sort((a, b) => time(a.messageTimestamp, 0) - time(b.messageTimestamp, 0)).slice(-THREAD_MAX);
+      const all = list(data.messages);
+      const hold = all.some(draftInGmail) ? finishInGmail : !completeThread(data, item) ? checkInGmail : undefined;
+      const messages = toldApart(all, item).filter((message) => !draftInGmail(message))
+        .sort((a, b) => time(a.messageTimestamp, 0) - time(b.messageTimestamp, 0)).slice(-THREAD_MAX);
       const earlier = new Map<string, Related>();
-      for (const message of list(past?.messages)) {
+      for (const message of toldApart(list(past?.messages)).filter((one) => !draftInGmail(one))) {
         const thread = String(message.threadId ?? "");
         if (!thread || thread === threadId || earlier.has(thread) || earlier.size >= HISTORY_MAX) continue;
         const at = time(message.messageTimestamp, 0);
@@ -513,6 +563,7 @@ export const SOURCES: Record<string, {
           ...(!item.gmailMulti ? { url: `https://mail.google.com/mail/u/0/#all/${thread}` } : {}) });
       }
       return {
+        ...(hold ? { why: hold, reply_expected: false, draft: "" } : {}),
         thread: messages.map((message): Message => {
           const from = person(message.sender) ?? { name: "Unknown" };
           return { from: { name: from.name, ...(from.handle ? { email: from.handle } : {}), ...(labelled(message, "SENT") ? { you: true } : {}) },
@@ -722,7 +773,7 @@ export class Feed {
     const prefix = scoped ? `${app}:${key}:` : `${app}:`;
     const cache = feedKey(app, scoped ? key : undefined);
     this.sql.exec("DELETE FROM feed_cache WHERE key = ? OR substr(key, 1, ?) = ?", cache, prefix.length, prefix);
-    if (app === "gmail") this.sql.exec("DELETE FROM feed_cache WHERE key = ?", mailScanKey(key));
+    if (app === "gmail") this.sql.exec("DELETE FROM feed_cache WHERE key IN (?, ?)", mailScanKey(key), `items:gmail:v3:${key}`);
     this.sql.exec("DELETE FROM feed_drafts WHERE substr(item, 1, ?) = ?", prefix.length, prefix);
     this.sql.exec("DELETE FROM feed_promises WHERE substr(message, 1, ?) = ?", prefix.length, prefix);
     this.sql.exec("DELETE FROM feed_hidden WHERE substr(id, 1, ?) = ?", prefix.length, prefix);
@@ -803,14 +854,28 @@ export class Feed {
     const base: FeedItem = { ...shown, ...(reason ? { why: reason } : {}), ...(draft ? { draft } : {}), ...(this.unsent(item.id) || this.legacyUnsent(item.id) ? { maybe_sent: true } : {}) };
     const read = SOURCES[item.app]?.detail;
     if (!read) return base;
-    const key = `${item.id}:detail:${item.at}`;
+    const key = detailKey(item);
     const cached = this.sql.exec("SELECT at, value FROM feed_cache WHERE key = ?", key).toArray()[0];
-    if (cached && now - Number(cached.at) < DETAIL_CACHE_MS) return { ...base, ...JSON.parse(String(cached.value)) };
+    if (cached && now - Number(cached.at) < DETAIL_CACHE_MS) {
+      const detail = JSON.parse(String(cached.value));
+      if (item.app !== "gmail" || (detail.thread && detail.why !== finishInGmail)) return { ...base, ...detail };
+    }
     const found = await read(run, item, (name, find) => this.remembered(item.app, name, find, () => current(item.id)));
     if (!current(item.id)) throw new Error("That item has gone; refresh the feed.");
     this.sql.exec("DELETE FROM feed_cache WHERE key LIKE ? AND at < ?", "%:detail:%", now - DETAIL_CACHE_MS);
     this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", key, now, JSON.stringify(found));
     return { ...base, ...found };
+  }
+
+  holdGmailReply(item: FeedItem, reason: string): void {
+    this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", detailKey(item), this.now(),
+      JSON.stringify({ why: reason, reply_expected: false, draft: "" }));
+  }
+
+  gmailHolds() {
+    const holds = new Map(this.sql.exec("SELECT key, json_extract(value, '$.why') AS reason FROM feed_cache WHERE key LIKE 'gmail:%:detail:v2:%' AND at > ? AND json_valid(value) AND json_extract(value, '$.reply_expected') = 0",
+      this.now() - DETAIL_CACHE_MS).toArray().map((row) => [String(row.key), String(row.reason)]));
+    return (item: FeedItem) => holds.get(detailKey(item));
   }
 
   /** What an app's last good read found, shown while a slower one runs. */
@@ -1127,7 +1192,7 @@ export class Feed {
   invalidateGmail(key: string): void {
     this.reading.delete(feedKey("gmail", key));
     const prefix = `gmail:${key}:`;
-    try { this.sql.exec("DELETE FROM feed_cache WHERE key IN (?, ?) OR substr(key, 1, ?) = ?", feedKey("gmail", key), mailScanKey(key), prefix.length, prefix); }
+    try { this.sql.exec("DELETE FROM feed_cache WHERE key IN (?, ?, ?) OR substr(key, 1, ?) = ?", feedKey("gmail", key), `items:gmail:v3:${key}`, mailScanKey(key), prefix.length, prefix); }
     catch (error) { console.warn(JSON.stringify({ event: "feed_cache_failed", app: "gmail", stage: "invalidate", ...feedFailure(error) })); }
   }
 
@@ -1163,7 +1228,7 @@ export class Feed {
       for (const key of this.reading.keys()) if (key.startsWith(prefix)) this.reading.delete(key);
     }
     if (app) {
-      const key = feedKey(app);
+      const key = app === "gmail" ? "items:gmail" : feedKey(app);
       this.sql.exec("DELETE FROM feed_cache WHERE key = ? OR key LIKE ? OR key LIKE ?", key, key + ":%", `${app}:%`);
     } else this.sql.exec("DELETE FROM feed_cache");
   }

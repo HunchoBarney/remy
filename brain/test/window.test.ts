@@ -77,6 +77,7 @@ test("a forget reaches words kept only in an answer's Markdown, such as a link's
 
 const NOW = Date.UTC(2026, 10, 25, 18);
 const DATA: Record<string, unknown> = {
+  GMAIL_FETCH_MESSAGE_BY_THREAD_ID: { messages: [{ messageId: "m1", threadId: "t1", labelIds: ["INBOX"] }] },
   GMAIL_FETCH_EMAILS: { messages: [{ messageId: "m1", threadId: "t1", sender: "Priya Shah <priya@example.com>", subject: "Dinner Friday?", preview: { body: "Are we\nstill on?" }, messageTimestamp: new Date(NOW - HOUR).toISOString(),
     payload: { headers: [{ name: "From", value: "Priya Shah <priya@example.com>" }] } }] },
   SLACK_WHO_AM_I: { data: { user_id: "UME" } },
@@ -172,10 +173,28 @@ test("Gmail keeps a verified card when its metadata cache is unavailable", async
   ]);
 });
 
+test("pre-filter Gmail items and recent rows are not reused on upgrade, even when a refresh fails", async () => {
+  const sql = memorySql();
+  const feed = new Feed(sql, () => {}, () => NOW);
+  const key = accountKey("mail");
+  const item = { id: `gmail:${key}:old`, app: "gmail", kind: "waiting", title: "Unsent", at: NOW };
+  sql.exec("INSERT INTO feed_cache VALUES (?, ?, ?)", `items:gmail:v3:${key}`, NOW, JSON.stringify({ items: [item] }));
+  sql.exec("INSERT INTO feed_cache VALUES (?, ?, ?)", `gmail:${key}:recent:v2`, NOW, JSON.stringify({ rows: [item] }));
+  feed.unsure(item.id, "Earlier reply", NOW);
+  assert.equal(feed.item(item.id), undefined);
+  assert.equal(feed.listed(item.id), undefined);
+  const run = async () => { throw new Error("offline"); };
+  const result = await feed.get(["gmail"], run, undefined, "UTC", true, undefined, [{ app: "gmail", key, account: "mail", run, multi: false }]);
+  assert.deepEqual(result.items, []);
+  assert.equal(feed.unsent(item.id)?.text, "Earlier reply");
+  feed.removeConnection("gmail", key);
+  assert.deepEqual(sql.exec("SELECT key FROM feed_cache").toArray(), []);
+});
+
 test("an invalid cached Gmail entry is refreshed without dropping healthy cards", async () => {
   const sql = memorySql();
   const feed = new Feed(sql, () => {}, () => NOW);
-  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", "items:gmail:v3", NOW, '{"items":[null]}');
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", "items:gmail:v4", NOW, '{"items":[null]}');
   const result = await feed.get(["gmail", "github"], async (tool) => DATA[tool]);
   assert.deepEqual(result.items.map((item) => item.app).sort(), ["github", "gmail"]);
   assert.deepEqual(result.partial, []);
@@ -428,7 +447,7 @@ test("KAR-544: a removed mailbox loses its offers, drafts and scan, not its sibl
 
   for (const { key, account } of sources) {
     const id = `gmail:${key}:flight`;
-    for (const cache of [`items:gmail:v3:${key}`, `gmail:home-scan:v1:${key}`, `${id}:detail:${now}`, `gmail:${key}:gmail:headers:flight`]) {
+    for (const cache of [`items:gmail:v4:${key}`, `gmail:home-scan:v1:${key}`, `${id}:detail:${now}`, `gmail:${key}:gmail:headers:flight`]) {
       sql.exec("INSERT INTO feed_cache VALUES (?, ?, ?)", cache, now, JSON.stringify({ items: [], mail: [] }));
     }
     inside.feed.keepDraft({ id, at: now }, "Unsent");
@@ -1085,6 +1104,7 @@ test("feed.send sends exactly the person's words in each item's own thread, push
       { item: `gmail:${gmailFixtureKey}:m1`, text: "  Yes, still on!\nSee you at 7. " }, { item: `slack:C1:${ts}`, text: "Looking now" }, { item: "gmail:gone", text: "hi" },
     ] });
     assert.deepEqual(executed, [
+      { tool_slug: "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", arguments: { thread_id: "t1" } },
       { tool_slug: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "t1", recipient_email: "priya@example.com", message_body: "Yes, still on!\nSee you at 7.", is_html: false, include_signature: false } },
       { tool_slug: "SLACK_SEND_MESSAGE", arguments: { channel: "C1", markdown_text: "Looking now", thread_ts: "111.000" } },
     ]);
@@ -1678,7 +1698,7 @@ test("a send whose outcome is unknown never posts twice: Remy checks the thread 
     SLACK_SEND_MESSAGE: () => 503,
     SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION: () => ({ messages: [{ ts: other, user: "U2", text: "Looking now" }, { ts: String(Date.now() / 1000), user: "UME", text: "Looking *now*" }] }),
     GMAIL_REPLY_TO_THREAD: () => 504,
-    GMAIL_FETCH_MESSAGE_BY_THREAD_ID: () => 503,
+    GMAIL_FETCH_MESSAGE_BY_THREAD_ID: () => executed.length === 1 ? DATA.GMAIL_FETCH_MESSAGE_BY_THREAD_ID : 503,
   };
   const original = globalThis.fetch;
   globalThis.fetch = (async (url: string, init: RequestInit) => {
@@ -1701,9 +1721,9 @@ test("a send whose outcome is unknown never posts twice: Remy checks the thread 
     await say({ type: "feed.get", id: "f1" });
     executed.length = 0;
     await say({ type: "feed.send", id: "s1", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes, still on!" }, { item: "slack:C1:" + ts, text: "Looking now" }] });
-    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "SLACK_SEND_MESSAGE", "SLACK_WHO_AM_I", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION"]);
-    assert.deepEqual(executed[4].arguments.channel, "C1");
-    assert.deepEqual(executed[4].arguments.ts, "111.000");
+    assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "SLACK_SEND_MESSAGE", "SLACK_WHO_AM_I", "SLACK_FETCH_MESSAGE_THREAD_FROM_A_CONVERSATION"]);
+    assert.deepEqual(executed[5].arguments.channel, "C1");
+    assert.deepEqual(executed[5].arguments.ts, "111.000");
     const receipts = sent.filter((message) => message.type === "activity").map((message) => message.item);
     assert.deepEqual(receipts.map((item) => [item.app, item.verified, item.proof?.url]), [["slack", true, receipts[0].proof.url]]);
     assert.match(receipts[0].proof.url, /^https:\/\/acme\.slack\.com\/archives\/C1\/p\d+\?thread_ts=111\.000&cid=C1$/);
@@ -1713,13 +1733,14 @@ test("a send whose outcome is unknown never posts twice: Remy checks the thread 
     assert.deepEqual(answer.failed, [{ item: `gmail:${gmailFixtureKey}:m1`, error: "Gmail didn't say whether it sent. Check Gmail before sending again.", maybe_sent: true }]);
     assert.deepEqual(answer.items.map((item: any) => [item.id, item.maybe_sent]), [[`gmail:${gmailFixtureKey}:m1`, true]]);
 
+    answers.GMAIL_FETCH_MESSAGE_BY_THREAD_ID = () => 503;
     executed.length = 0;
     await say({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes, still on!" }] });
     assert.deepEqual(executed.map((call) => call.tool_slug), ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
     answer = sent.pop();
     assert.deepEqual(answer.failed, [{ item: `gmail:${gmailFixtureKey}:m1`, error: "It may already have sent. Check Gmail before sending again.", maybe_sent: true }]);
 
-    answers.GMAIL_FETCH_MESSAGE_BY_THREAD_ID = () => ({ messages: [{ labelIds: ["INBOX"], messageTimestamp: new Date().toISOString(), messageText: "Yes, still on!" }] });
+    answers.GMAIL_FETCH_MESSAGE_BY_THREAD_ID = () => ({ messages: [{ messageId: "m1", threadId: "t1", labelIds: ["INBOX"], messageTimestamp: new Date().toISOString(), messageText: "Yes, still on!" }] });
     answers.GMAIL_REPLY_TO_THREAD = () => ({ id: "m9", threadId: "t1", labelIds: ["SENT"] });
     executed.length = 0;
     await say({ type: "feed.send", id: "s3", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes, still on! See you at 7." }] });
@@ -1767,7 +1788,7 @@ test("a reply Slack stored with its escapes still counts as the same reply", () 
 test("a send that timed out keeps its item locked until the app answers, so a second Send can't post it again", async () => {
   const executed: string[] = [];
   let finish: (() => void) | undefined;
-  let thread: unknown[] = [];
+  let thread: unknown[] = (DATA.GMAIL_FETCH_MESSAGE_BY_THREAD_ID as any).messages;
   const original = globalThis.fetch;
   globalThis.fetch = (async (url: string, init: RequestInit) => {
     const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
@@ -1799,9 +1820,9 @@ test("a send that timed out keeps its item locked until the app answers, so a se
 
     await say({ type: "feed.send", id: "s2", replies: [{ item: `gmail:${gmailFixtureKey}:m1`, text: "Yes" }] });
     assert.deepEqual(sent.pop(), { type: "error", id: "s2", error: "That reply is already being sent." });
-    assert.deepEqual(executed, ["GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
+    assert.deepEqual(executed, ["GMAIL_FETCH_MESSAGE_BY_THREAD_ID", "GMAIL_REPLY_TO_THREAD", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"]);
 
-    thread = [{ labelIds: ["SENT"], messageTimestamp: new Date().toISOString(), messageText: "Yes" }];
+    thread = [...thread, { messageId: "m9", threadId: "t1", labelIds: ["SENT"], messageTimestamp: new Date().toISOString(), messageText: "Yes" }];
     finish!();
     await new Promise((resolve) => setImmediate(resolve));
     executed.length = 0;
@@ -1825,7 +1846,7 @@ test("a reply from Home that never went isn't taken for an older one with the sa
     ["it went, and only the answer was lost", { to: "Priya Shah <Priya@example.com>" }, true],
   ] as [string, Record<string, unknown>, boolean][]) {
     let tries = 0;
-    const asked = { ...(DATA.GMAIL_FETCH_EMAILS as any).messages[0], messageTimestamp: new Date(now - 60_000).toISOString() };
+    const asked = { ...(DATA.GMAIL_FETCH_EMAILS as any).messages[0], labelIds: ["INBOX"], messageTimestamp: new Date(now - 60_000).toISOString() };
     const reply = { messageId: "s1", threadId: "t1", labelIds: ["SENT"], to: "priya@example.com", messageTimestamp: new Date(now + 5_000).toISOString(), messageText: "Yes", ...copy };
     globalThis.fetch = (async (url: string, init: RequestInit) => {
       const path = String(url).replace("https://backend.composio.dev/api/v3.1", "");
@@ -1834,7 +1855,7 @@ test("a reply from Home that never went isn't taken for an older one with the sa
       if (path.startsWith("/connected_accounts?")) return Response.json({ items: [{ id: "ca", toolkit: { slug: "gmail" }, status: "ACTIVE" }] });
       if (path.startsWith("/tool_router/session/trs_1/toolkits?")) return Response.json({ items: [{ slug: "gmail", name: "Gmail", connected_account: { id: "ca" } }] });
       if (body?.tool_slug === "GMAIL_REPLY_TO_THREAD") { tries++; return Response.json({ error: { message: "no" } }, { status: 504 }); }
-      const data = body?.tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { messages: [asked, reply] } : body?.tool_slug === "GMAIL_FETCH_EMAILS" ? { messages: [asked] } : DATA[body?.tool_slug] ?? {};
+      const data = body?.tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { messages: tries ? [asked, reply] : [asked] } : body?.tool_slug === "GMAIL_FETCH_EMAILS" ? { messages: [asked] } : DATA[body?.tool_slug] ?? {};
       return path.endsWith("/execute") ? Response.json({ result_type: "completed", data }) : Response.json({ error: { message: "unexpected" } }, { status: 500 });
     }) as typeof fetch;
     try {
@@ -2223,7 +2244,7 @@ test("a mailbox offer accepts only a live offered action, and a calendar click i
   const { instance, ws, sql, sent, say } = home({ COMPOSIO_API_KEY: "fixture", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
   answerCalls(instance, ws, "Added Demo itinerary to the calendar.");
   await say({ type: "hello", device: "mac", tools: [] });
-  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${accountKey("ca-second")}`, now, JSON.stringify({ items: [], mail: [incoming] }));
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v4:${accountKey("ca-second")}`, now, JSON.stringify({ items: [], mail: [incoming] }));
   const found = await new MailActions(sql).check([incoming], now, async () => [
     { intent: "travel", actions: ["calendar"], reply_expected: false, summary: "Demo flight." },
   ]);
@@ -2262,7 +2283,7 @@ test("an email's Add to calendar press is the one yes: one write, no readback ca
   ws.serializeAttachment({ home: "owner", node: "calendar-mac", conn: "calendar-mac" });
   answerCalls(instance, ws, "Added the appointment.");
   await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
-  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${accountKey("ca-first")}`, at, JSON.stringify({ items: [], mail: [incoming] }));
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v4:${accountKey("ca-first")}`, at, JSON.stringify({ items: [], mail: [incoming] }));
   const offers = await new MailActions(sql).check([incoming], at, async () => [
     { intent: "meeting", actions: ["calendar"], reply_expected: false, summary: "A fixture appointment." },
   ]);
@@ -2285,7 +2306,7 @@ test("an email's reminder press is the one yes: one reminder, no readback card, 
   ws.serializeAttachment({ home: "owner", node: "reminder-mac", conn: "reminder-mac" });
   answerCalls(instance, ws, "Added the reminder.");
   await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
-  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${accountKey("ca-first")}`, at, JSON.stringify({ items: [], mail: [incoming] }));
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v4:${accountKey("ca-first")}`, at, JSON.stringify({ items: [], mail: [incoming] }));
   const offers = await new MailActions(sql).check([incoming], at, async () => [
     { intent: "bill", actions: ["reminder"], reply_expected: false, summary: "A fixture bill.", due_at: due },
   ]);
@@ -2311,7 +2332,7 @@ test("a done email action can't be pressed again: its button goes, and a repeat 
   ws.serializeAttachment({ home: "owner", node: "twice-mac", conn: "twice-mac" });
   answerCalls(instance, ws, "Added it.");
   await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
-  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${accountKey("ca-first")}`, at, JSON.stringify({ items: [], mail: [meeting, bill] }));
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v4:${accountKey("ca-first")}`, at, JSON.stringify({ items: [], mail: [meeting, bill] }));
   const offers = await new MailActions(sql).check([meeting, bill], at, async () => [
     { intent: "meeting", actions: ["calendar", "availability"], reply_expected: false, summary: "A fixture appointment." },
     { intent: "bill", actions: ["reminder"], reply_expected: false, summary: "A fixture bill.", due_at: due },
@@ -2353,7 +2374,7 @@ test("a check with only legacy nodes keeps cached mail offers for a capable Mac 
   const unknown = { ...known, id: `gmail:${accountKey("ca-first")}:pending`, thread: "pending" };
   const { instance, sql, sent, say } = home();
   await say({ type: "hello", device: "mac", tools: [] });
-  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${accountKey("ca-first")}`, now, JSON.stringify({ items: [], mail: [known, unknown] }));
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v4:${accountKey("ca-first")}`, now, JSON.stringify({ items: [], mail: [known, unknown] }));
   const cached = await new MailActions(sql).check([known], now, async () => [
     { intent: "request", actions: [], reply_expected: true, summary: "Cached reply owed." },
   ]);
@@ -2375,7 +2396,7 @@ test("a flight asks for passport country once and saves only an explicit country
     subject: "Your trip", text: "Synthetic fixture", canReply: false };
   const { sql, sent, say, stored } = home({ COMPOSIO_API_KEY: "fixture" });
   await say({ type: "hello", device: "mac", tools: [], capabilities: ["mail.actions.v1"] });
-  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${accountKey("ca-first")}`, at, JSON.stringify({ items: [], mail: [mail] }));
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v4:${accountKey("ca-first")}`, at, JSON.stringify({ items: [], mail: [mail] }));
   const found = await new MailActions(sql).check([mail], at, async () => [{
     intent: "travel", actions: ["calendar"], reply_expected: false, summary: "Your trip.",
     research: { company: null, arrivalAirport: "LHR", airport: null, departure: null, firstDay: null, lastDay: null, crossBorder: true },
@@ -2578,7 +2599,7 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
     executed.push(body);
     const query = String(body.arguments?.query ?? "");
     const data = body.tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { messages: [
-      { messageId: "m1", threadId: "t1", sender: "Priya Shah <priya@example.com>", messageText: "Here's the deck.", messageTimestamp: at(HOUR),
+      { messageId: "m1", threadId: "t1", labelIds: ["INBOX"], sender: "Priya Shah <priya@example.com>", messageText: "Here's the deck.", messageTimestamp: at(HOUR),
         attachmentList: [{ filename: "Q3 deck.pdf", mimeType: "application/pdf", size: 2048 }, { mimeType: "image/png" }] },
       { messageId: "m0", threadId: "t1", sender: "Me <me@example.com>", labelIds: ["SENT"], messageText: "Sounds good\n\nOn Mon, Priya wrote:\n> old", messageTimestamp: at(2 * DAY) },
     ] }
@@ -2589,8 +2610,9 @@ test("the window opens a feed card's detail from one cached read, a waiting thre
         { messageId: "s8", threadId: "t8", sender: "Me <me@example.com>", to: "Kim <kim@example.com>", subject: "Invoice", preview: { body: "Did the invoice arrive?" }, labelIds: ["SENT"], messageTimestamp: at(2 * DAY) },
       ] }
       : query.startsWith("from:priya@example.com OR to:priya@example.com") ? { messages: [
-        { threadId: "t1", subject: "Deck", messageTimestamp: at(HOUR) }, { threadId: "t7", subject: "Q3 plan", messageTimestamp: at(5 * DAY) },
-        { threadId: "t7", subject: "Q3 plan", messageTimestamp: at(6 * DAY) }, { threadId: "t8", subject: "Lunch", messageTimestamp: at(9 * DAY) },
+        { threadId: "t1", labelIds: ["INBOX"], subject: "Deck", messageTimestamp: at(HOUR) }, { threadId: "t7", labelIds: ["INBOX"], subject: "Q3 plan", messageTimestamp: at(5 * DAY) },
+        { threadId: "t7", labelIds: ["INBOX"], subject: "Q3 plan", messageTimestamp: at(6 * DAY) }, { threadId: "t8", labelIds: ["INBOX"], subject: "Lunch", messageTimestamp: at(9 * DAY) },
+        { threadId: "t6", labelIds: ["DRAFT"], subject: "Unsent", messageTimestamp: at(4 * DAY) },
       ] }
       : {};
     return Response.json({ result_type: "completed", data });
@@ -2666,6 +2688,7 @@ test("a nudge to a waiting thread goes once, as he wrote it, to the person he's 
     executed.push(body);
     if (body.tool_slug === "GMAIL_REPLY_TO_THREAD") await new Promise((resolve) => setTimeout(resolve, 20));
     const data = body.tool_slug === "GMAIL_REPLY_TO_THREAD" ? { id: "n1", threadId: "t9", labelIds: ["SENT"] }
+      : body.tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID" ? { messages: [{ messageId: "s9", threadId: "t9", labelIds: ["SENT"] }] }
       : String(body.arguments?.query ?? "").startsWith("newer_than:14d") ? { messages: [
         { messageId: "s9", threadId: "t9", sender: "Me <me@example.com>", to: "Lee <lee@example.com>", subject: "Contract", preview: { body: "Could you sign the contract?" }, labelIds: ["SENT"], messageTimestamp: at(3 * DAY) },
       ] } : { messages: [] };
@@ -2711,14 +2734,15 @@ test("a card's detail is read again when its item changes, and detail older than
     return { messages: [] };
   };
   const item = (id: string, at: number) => ({ id, app: "gmail", kind: "reply" as const, title: id, at, ref: { message: id, thread: `t-${id}` } });
-  await feed.detail(item("gmail:a", NOW - HOUR), run);
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `gmail:a:detail:${NOW - HOUR}`, NOW, JSON.stringify({ thread: [{ text: "Old cached draft" }] }));
+  assert.deepEqual((await feed.detail(item("gmail:a", NOW - HOUR), run)).thread, []);
   await feed.detail(item("gmail:a", NOW - HOUR), run);
   assert.equal(reads, 1);
   await feed.detail(item("gmail:a", NOW - 10 * 60 * 1000), run);
   assert.equal(reads, 2);
   now += 2 * HOUR;
   await feed.detail(item("gmail:b", NOW), run);
-  assert.deepEqual(sql.exec("SELECT key FROM feed_cache WHERE key LIKE '%:detail:%'").toArray().map((row) => row.key), [`gmail:b:detail:${NOW}`]);
+  assert.deepEqual(sql.exec("SELECT key FROM feed_cache WHERE key LIKE '%:detail:%'").toArray().map((row) => row.key), [`gmail:b:detail:v2:${NOW}`]);
 });
 
 
@@ -3756,7 +3780,7 @@ test("Home connections: account inventory distinguishes siblings and drops aband
 
 test("Home connections: removal checks every page before and after one delete, then updates only this home's sockets", async (t) => {
   const { say, sent, stored, connect, sql } = home({ COMPOSIO_API_KEY: "fixture" });
-  const keep = `items:gmail:v3:${accountKey("ca_keep")}`;
+  const keep = `items:gmail:v4:${accountKey("ca_keep")}`;
   sql.exec("INSERT INTO feed_cache VALUES (?, 42, '[]')", keep);
   const other = connect();
   const foreign = connect();
@@ -3955,7 +3979,7 @@ test("Home connections: deferred removal requires owned complete absence, surviv
   const keep = connectionFixture("ca_sibling");
   const removed = { slug: "gmail", key: fixtureKey(target.id) };
   const due = `cleanupDue:${accountKey(target.id)}`;
-  const sibling = `items:gmail:v3:${accountKey(keep.id)}`;
+  const sibling = `items:gmail:v4:${accountKey(keep.id)}`;
   stored.set(due, 42);
   sql.exec("INSERT INTO feed_cache VALUES (?, 42, '[]')", sibling);
   t.mock.method(console, "error", () => {});
@@ -5630,7 +5654,7 @@ test("Home reads both active Gmail accounts independently of the default session
       sender: "Sender <sender@example.test>", subject: "Message from " + account,
       payload: { headers: [{ name: "From", value: "Sender <sender@example.test>" }] },
     }] : [] });
-    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return done({ messages: [{ sender: "Sender <sender@example.test>", messageText: "Thread from " + account }] });
+    if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return done({ messages: [{ messageId: "same-message-id", threadId: "same-thread-id", labelIds: ["INBOX"], sender: "Sender <sender@example.test>", messageText: "Thread from " + account }] });
     if (tool === "GMAIL_REPLY_TO_THREAD") return done({ threadId: "same-thread-id", labelIds: ["SENT"] });
     if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "calendar", summary: "Calendar", primary: true, accessRole: "owner" }] });
     if (tool === "GOOGLECALENDAR_EVENTS_LIST") {
@@ -5703,7 +5727,7 @@ test("a cached Gmail card never reads from the replacement mailbox after its own
   const exec = sql.exec.bind(sql);
   const warn = t.mock.method(console, "warn", () => {});
   sql.exec = (text, ...args) => {
-    if (text.startsWith("DELETE FROM feed_cache") && args[0] === "items:gmail:v3:" + accountKey("ca-second")) {
+    if (text.startsWith("DELETE FROM feed_cache") && args[0] === "items:gmail:v4:" + accountKey("ca-second")) {
       throw new Error("fixture cache failure sam@example.test");
     }
     return exec(text, ...args);
@@ -5717,7 +5741,7 @@ test("a cached Gmail card never reads from the replacement mailbox after its own
   await say({ type: "feed.detail", id: "old-card", item: removed.id });
   assert.match(sent.find((frame) => frame.id === "old-card")?.error, /Gmail mailbox isn't connected/);
   assert.equal(provider.calls.length, calls, "neither the removed nor remaining mailbox received a thread fetch");
-  const scoped = (account: string) => sql.exec("SELECT 1 FROM feed_cache WHERE key = ?", "items:gmail:v3:" + accountKey(account)).toArray().length;
+  const scoped = (account: string) => sql.exec("SELECT 1 FROM feed_cache WHERE key = ?", "items:gmail:v4:" + accountKey(account)).toArray().length;
   assert.equal(scoped("ca-second"), 0);
   assert.equal(scoped("ca-first"), 1);
   await say({ type: "feed.get", id: "after", kinds: ["reply"] });
@@ -5746,7 +5770,7 @@ test("a Gmail card found disconnected retires its mailbox so a read already runn
   await say({ type: "feed.get", id: "before", kinds: ["reply"] });
   const removed = sent.find((frame) => frame.id === "before")?.items.find((item: FeedItem) => item.title === "Mail from ca-second");
   assert.ok(removed);
-  const scoped = "items:gmail:v3:" + accountKey("ca-second");
+  const scoped = "items:gmail:v4:" + accountKey("ca-second");
   sql.exec("UPDATE feed_cache SET at = ? WHERE key = ?", now - 2 * 60 * 60 * 1000, scoped);
   hold = Promise.withResolvers<void>();
   await tell({ type: "feed.get", id: "running", kinds: ["reply"] });
@@ -5777,7 +5801,7 @@ test("a capable Mac reads an accepted mail offer only through its originating Gm
     return [["apps", { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", arguments: { message_id: ref } }]];
   });
   const { say, sent, sql } = home({ COMPOSIO_API_KEY: "fixture", KEYS, KEYS_URL: "https://keys", KEYS_TOKEN: "t", MODEL: "m" });
-  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v3:${accountKey("ca-second")}`, now,
+  sql.exec("INSERT INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `items:gmail:v4:${accountKey("ca-second")}`, now,
     JSON.stringify({ items: [], mail: [incoming] }));
   const found = await new MailActions(sql).check([incoming], now, async () => [
     { intent: "delivery", actions: ["tracking"], reply_expected: false, summary: "Sample parcel.", weather: "unspecified", length: "unspecified" },

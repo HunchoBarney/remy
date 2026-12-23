@@ -1,4 +1,5 @@
 import type OpenAI from "openai";
+import { gmailLabels } from "./gmail-metadata.ts";
 import { endOfDay, type Execute, type Kept, line, list, own, recipient, sender, time } from "./feed.ts";
 import type { Sql } from "./memory.ts";
 import { untrusted } from "./untrusted.ts";
@@ -32,6 +33,7 @@ export const SAID: Record<string, (run: Execute, now: number, cache: (key: strin
     const data = await run("GMAIL_FETCH_EMAILS", { query: "in:sent newer_than:" + LOOK_BACK_DAYS + "d", max_results: 30, include_payload: false, verbose: false });
     const last = new Map<string, Record<string, any>>();
     for (const message of list((data as any)?.messages)) {
+      if (gmailLabels(message).has("DRAFT")) continue;
       const thread = String(message.threadId ?? "");
       const held = last.get(thread);
       if (thread && (!held || time(message.messageTimestamp, 0) > time(held.messageTimestamp, 0))) last.set(thread, message);

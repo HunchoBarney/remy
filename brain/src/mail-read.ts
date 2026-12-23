@@ -118,7 +118,7 @@ function named(value: unknown): string[] {
 }
 
 /** Everyone in a message's To, Cc or Bcc, from every place Gmail's answer names them. */
-function shown(raw: unknown, field: string): string[] {
+export function shown(raw: unknown, field: string): string[] {
   return (Array.isArray(raw) ? raw : [raw]).flatMap((one) => !one || typeof one !== "object" ? [] : [
     ...(text(one.name).toLowerCase() === field ? named(one.value) : []),
     ...Object.entries(one).flatMap(([key, inner]) => key.toLowerCase() === field ? named(inner) : /^(?:payload|headers|data)$/i.test(key) ? shown(inner, field) : []),
