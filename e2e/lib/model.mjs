@@ -74,7 +74,8 @@ export function makeModel({ file, thinks = 900 } = {}) {
     ...(sources.length ? [{ type: "web_search_call", id: "ws_" + made, status: "completed", action: { type: "search", query: "rig", sources: sources.map(({ url }) => ({ type: "url", url })) } }] : []),
     { type: "message", id: "msg_" + made, role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: sources.map(({ url, title, at }) => ({ type: "url_citation", url, title, start_index: at ?? 0, end_index: text.length })) }] },
   ])
-  const call = (name, args) => (body) => wrap(body, [{ type: "function_call", id: "fc_" + made, call_id: "call_" + ++made, name, arguments: JSON.stringify(args), status: "completed" }])
+  const calls = (all) => (body) => wrap(body, all.map(({ tool, args, id = "call_" + ++made }) => ({ type: "function_call", id: "fc_" + id, call_id: id, name: tool, arguments: JSON.stringify(args), status: "completed" })))
+  const call = (tool, args) => calls([{ tool, args }])
   const run = (tool, args) => call("apps", { action: "run", tool, arguments: args })
 
   function converse(body, now) {
@@ -180,7 +181,7 @@ export function makeModel({ file, thinks = 900 } = {}) {
     if (file) appendFileSync(file, JSON.stringify(body) + "\n")
     await new Promise((done) => setTimeout(done, model.thinks))
     const own = model.override?.(body)
-    if (own) return typeof own === "string" ? say(own)(body) : own.tool ? call(own.tool, own.args)(body) : say(own.text, own.sources)(body)
+    if (own) return typeof own === "string" ? say(own)(body) : Array.isArray(own) ? calls(own)(body) : own.tool ? call(own.tool, own.args)(body) : say(own.text, own.sources)(body)
     const form = body.text?.format?.name
     const input = typeof body.input === "string" ? body.input : JSON.stringify(body.input)
     if (FORMS[form]) return say(JSON.stringify(FORMS[form](dataIn(input.slice(Math.max(0, input.lastIndexOf("<untrusted_data")))), now)))(body)

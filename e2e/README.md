@@ -74,6 +74,7 @@ await rig.mac.code.kill("codex")                   // or "t3", "helper", "bridge
 rig.services.outbox                                // every email that would have gone out
 rig.mac.frames, rig.mac.pageFrames                 // everything said to the Brain and to the page
 rig.model.override = (body) => "Exact words"       // make the model say this
+rig.model.override = () => [{ tool, args, id }]    // or call these tools at once; id is optional
 ```
 
 The Brain runs with the variables in `brain/wrangler.toml`, plus sign-out and the invented keys. Turn on what is off there with `brainVars`: request receipts need `{ REQUEST_RECEIPTS: "on", PC_SIGN_IN: "on" }`.

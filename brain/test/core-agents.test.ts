@@ -91,6 +91,27 @@ test("a yes runs exactly what he saw, once, long after the app closed and the Br
   assert.equal(it.said(thread).at(-1), "Sent to Priya.");
 });
 
+test("two actions asked for at once get a card each, and a yes runs only the one on its card, however alike their call ids are", async (t) => {
+  const email = (to: string) => ({ recipient_email: to, subject: "Friday", body: `For ${to}` });
+  const call = (n: number, to: string) => ({ ...use("apps", { action: "run", tool: "GMAIL_SEND_EMAIL", arguments: email(to) }), call_id: `call_${n}_${"0".repeat(40)}` });
+  const it = lab(t, (ask) => /it's done/.test(ask.all) ? say("Sent.") : ask.all.includes("He has been asked") ? say("Waiting for your OK.") : [call(1, "priya@example.com"), call(2, "dana@example.com")]);
+  await it.open();
+  const thread = (await it.change({ op: "thread.create", text: "Write to Priya and Dana" })).made;
+  await it.until(() => it.said(thread).length === 1);
+  const requests = it.list("request", { state: ["open"] });
+  assert.deepEqual(requests.map(({ title }) => title).sort(), ["Send an email to dana@example.com: Friday", "Send an email to priya@example.com: Friday"]);
+  assert.equal(new Set(it.log(thread).flatMap((body) => (body.type === "step" ? [body.step] : []))).size, 2);
+  const priya = requests.find(({ title }) => title.includes("priya"))!, dana = requests.find(({ title }) => title.includes("dana"))!;
+  await it.change({ op: "request.answer", request: priya.id, yes: true });
+  await it.until(() => it.said(thread).length === 2);
+  assert.deepEqual(it.ran.map(({ args }) => args.recipient_email), ["priya@example.com"]);
+  assert.equal(it.object("request", dana.id).state, "open");
+  await it.change({ op: "request.answer", request: dana.id, yes: false });
+  await it.ended(thread);
+  assert.deepEqual(it.ran.map(({ args }) => args.recipient_email), ["priya@example.com"]);
+  assert.deepEqual(it.log(thread).flatMap((body) => (body.type === "step" && body.step.endsWith(":yes") ? [`${body.title} ${body.state}`] : [])), ["Send an email to priya@example.com: Friday started", "Send an email to priya@example.com: Friday done"]);
+});
+
 /** An `ask_always` bot, what its model calls read after the instructions, and his answer to what waits. */
 async function careful(it: ReturnType<typeof lab>) {
   await it.open();
