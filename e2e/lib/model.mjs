@@ -100,6 +100,10 @@ export function makeModel({ file, thinks = 900 } = {}) {
     const people = { priya: "priya.shah@acme.co", dana: "dana@acme.co", jordan: "jordan.lee@gmail.com", marcus: "marcus@northwindlabs.io", theo: "theo@acme.co", mom: "linda.rivera@icloud.com", nina: "nina@acme.co" }
     const who = Object.keys(people).find((name) => new RegExp("\\b" + name + "\\b").test(said))
 
+    if (has("draft_plan")) return step ? say("I assumed the copy is in the repository.") : call("draft_plan", { pieces: [
+      { title: "Write the page", text: "Write the launch page.", code: true }, { title: "Check the links", text: "Check every link.", code: true }, { title: "Draw the icon", text: "Draw the launch icon.", code: true },
+      { title: "Publish the page", text: "Publish what is ready.", code: true, after: [1, 2] },
+    ] })
     if (/^(yes|yep|send it|go ahead|do it|ok)\b/.test(said)) {
       if (step === 0) return call("confirm_pending", {})
       return say(/^Approved and done/.test(last.raw) ? "Sent." : failed ? "That didn't go through: " + String(last.data).slice(0, 160) : String(last.raw).slice(0, 300))

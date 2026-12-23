@@ -3,6 +3,7 @@ import type {
 } from "../core-contract.ts";
 import { CoreError, MAX_PAGE, UNKNOWN_TAKER, type CoreStore } from "./store.ts";
 import { untrusted } from "../untrusted.ts";
+import { Plans } from "./plans.ts";
 
 export const REMY_AGENT = "remy";
 export const BRAIN_RUNNER = "brain";
@@ -55,7 +56,7 @@ export const MAX_TOLD = 24;
 const LONG_WORDS = /[^]{1,16000}/gu;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const id = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
-const firstLine = (text: string, length: number) => {
+export const firstLine = (text: string, length: number) => {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > length ? `${line.slice(0, length - 1).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}…` : line;
 };
@@ -103,7 +104,9 @@ type Order = RunnerCommand extends infer C ? C extends unknown ? Omit<C, "comman
 
 /** What may happen to the home's threads, runs, issues, requests, agents and projects. Each method belongs inside `store.change`. */
 export class Work {
-  constructor(readonly store: CoreStore) {}
+  readonly plans: Plans;
+
+  constructor(readonly store: CoreStore) { this.plans = new Plans(this); }
 
   /** Remy and the Brain itself, which every home has. */
   seed(): void {
@@ -130,7 +133,7 @@ export class Work {
     return run;
   }
 
-  private current<K extends "thread" | "issue" | "agent" | "project">(kind: K, name: string, expect?: number): CoreObjects[K] {
+  current<K extends "thread" | "issue" | "agent" | "project" | "plan">(kind: K, name: string, expect?: number): CoreObjects[K] {
     const object = this.store.need(kind, name);
     if (expect !== undefined && object.revision > expect) {
       throw new CoreError("conflict", "That changed since you opened it. Check it and try again.", { kind, object } as never);
@@ -145,7 +148,7 @@ export class Work {
     throw new CoreError("conflict", `${object?.name ?? "This"} no longer starts in ${repo}. Check its repositories and try again.`, object && { kind: "project", object });
   }
 
-  createThread(draft: Partial<Pick<Thread, "title" | "agent" | "project" | "issue" | "parent" | "about" | "runner" | "base" | "include_uncommitted" | "read_only" | "model" | "effort">> & { id?: string; text?: string }): Thread {
+  createThread(draft: Partial<Pick<Thread, "title" | "agent" | "project" | "issue" | "parent" | "plan" | "about" | "runner" | "base" | "include_uncommitted" | "read_only" | "model" | "effort">> & { id?: string; text?: string }): Thread {
     const { store } = this;
     this.agent(draft.agent ?? REMY_AGENT);
     if (draft.project) store.need("project", draft.project);
@@ -153,7 +156,7 @@ export class Work {
     const issue = draft.issue ? store.need("issue", draft.issue) : undefined;
     const thread = store.add("thread", {
       id: draft.id ?? id("thr"), title: draft.title ?? (firstLine(issue?.title ?? draft.text ?? "", 80) || "New thread"), agent: draft.agent ?? REMY_AGENT,
-      project: draft.project ?? issue?.project, issue: issue?.id, parent: draft.parent, about: draft.about, runner: draft.runner,
+      project: draft.project ?? issue?.project, issue: issue?.id, parent: draft.parent, plan: draft.plan, about: draft.about, runner: draft.runner,
       base: draft.base, include_uncommitted: draft.include_uncommitted, read_only: draft.read_only, model: draft.model, effort: draft.effort, state: "idle", active: 0, last_at: store.now,
     });
     if (issue) this.link(issue.id, { kind: "thread", id: thread.id });
@@ -191,6 +194,7 @@ export class Work {
       if (targets.some(({ thread }) => thread)) store.set("instruction", told, { targets });
       else this.dropInstruction(told.id);
     }
+    this.plans.forget(name);
     store.dropLog(name);
     store.remove("thread", name);
   }
@@ -363,11 +367,12 @@ export class Work {
     if (no) return void this.moveRun(run.id, "failed", { reason: no });
     const repos = asked ? [asked, ...project!.repos.filter((one) => one !== asked)] : project?.repos;
     const access = this.mayWrite(thread, agent) ? run.access : "read";
+    const context = [issue ? this.brief(issue) : "", this.plans.brief(thread)].filter(Boolean).join("\n\n");
     this.order(store.set("run", run, { sent: true, reason: undefined, access }), {
       op: "start", thread: thread.id, title: run.title, text: store.body(run.id), agent: { id: agent.id, name: agent.name, instructions: agent.instructions },
       model: thread.model ?? agent.model, effort: thread.effort ?? agent.effort, access,
       project: project && { id: project.id, name: project.name, repos: repos! }, folder, repo: repo ?? null,
-      ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, ...(issue ? { context: this.brief(issue) } : {}), parent: run.parent,
+      ...(settled ? { workspace: thread.workspace } : { include_uncommitted: thread.include_uncommitted }), base: thread.base, issue: run.issue, ...(context ? { context } : {}), parent: run.parent,
     });
   }
 
@@ -537,6 +542,7 @@ export class Work {
     if (state === "done" && run.issue) this.finished(run.issue);
     // A merge he turned down or that is done says nothing about how the thread's own work ended.
     this.refresh(run.thread, run.merge && state !== "failed" ? this.lastEnd(run.thread) : state);
+    if (ended && !run.merge) this.plans.ended(run, moved);
     return moved;
   }
 
@@ -1058,6 +1064,7 @@ export class Work {
       throw new CoreError("refused", "This project still has work in it. Archive it instead.");
     }
     for (const told of store.all("instruction", { project: name })) this.dropInstruction(told.id);
+    for (const plan of store.all("plan", { project: name })) this.plans.drop(plan);
     store.remove("project", name);
   }
 
