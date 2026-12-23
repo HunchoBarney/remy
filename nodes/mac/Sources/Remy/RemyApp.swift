@@ -796,6 +796,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if appOnly {
             onboarding.cameBack()
             home.refreshPermissions()
+            Task { await offerAlerts.refreshPermission(); reminderAlerts.refresh(); home.settingsChanged() }
             if started { talk?.listen() }
             return
         }
@@ -1064,7 +1065,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if press == .open { self.home.window.showHome() } else { self.reminderAlerts.answer(reminder, press) }
         }
         reminderAlerts.held = { [weak self] in self?.held ?? true }
-        reminderAlerts.allowed = { [weak self] wanted in await self?.offerAlerts.allowed(wanted) ?? false }
+        reminderAlerts.allowed = { [weak self] wanted in await self?.offerAlerts.allowed(wanted, always: true) ?? false }
         reminderAlerts.send = { [weak self] message in
             guard let self, self.brain.connected else { return }
             self.brain.forward(message) {}
@@ -1076,7 +1077,11 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         needsAlerts.held = { [weak self] in self?.held ?? true }
         needsAlerts.onScreen = { [weak self] thread in self?.home.window.isShowing(thread: thread) ?? false }
         needsAlerts.quiet = { [weak self] in self.map { $0.offerAlerts.settings.quietNights && SpeechGate.night(Date()) } ?? true }
-        needsAlerts.allowed = { [weak self] wanted in await self?.offerAlerts.allowed(wanted) ?? false }
+        // The window has no switch for offers, so an old one that is off says nothing there.
+        needsAlerts.allowed = { [weak self] wanted in
+            guard let self else { return false }
+            return await offerAlerts.allowed(wanted, always: appOnly)
+        }
     }
 
     /// Important offers: notifications whose Open shows the offer in Home, and one spoken line when the moment allows.

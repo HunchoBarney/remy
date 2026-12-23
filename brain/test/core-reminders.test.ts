@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { RunContext } from "@openai/agents";
 import { lab, last, say, tools, use } from "./agent-lab.ts";
-import { remindTools } from "../src/tools/work.ts";
+import { instant } from "../src/calendar.ts";
+import { remindTools, workTools } from "../src/tools/work.ts";
 
 const MAC = ["core.v1", "core.alerts.v1", "core.reminders.v1"];
 const NOW = Date.parse("2026-12-21T20:00:00Z");
@@ -90,6 +91,37 @@ test("Remy sets, moves and takes away a reminder in words, in his time zone", as
   assert.equal(it.list("issue").length, 1, "nothing is made when the time is wrong");
   assert.equal(await call(remind, { issue: "TODO-1", at: "none" }), "TODO-1 has no reminder now.");
   assert.equal(it.object("issue", "TODO-1").remind_at, undefined);
+});
+
+test("a bot can't ring him by opening a done to-do again, and can't have Remy do it", async (t) => {
+  const it = lab(t, () => say("Done."));
+  const ws = await it.open(MAC);
+  const issue = (await it.change({ op: "issue.create", issue: { title: "Call mom" } })).made;
+  await it.change({ op: "issue.remind", issue, at: NOW });
+  await it.change({ op: "issue.update", issue, set: { state: "done" } });
+  await it.change({ op: "issue.update", issue, set: { state: "todo" } });
+  assert.equal(it.object("issue", issue).remind_at, NOW, "he took back Done");
+  await it.change({ op: "issue.update", issue, set: { state: "done" } });
+  const bot = (await it.change({ op: "agent.create", agent: { name: "Helper", instructions: "", tools: ["app", "issues", "agents"] } })).made;
+  const theirs = workTools(it.core, { agent: it.object("agent", bot) }, () => { throw new Error("asked"); });
+  const use = (name: string, args: object) => call([theirs.find((tool: any) => tool.name === name)], args);
+  assert.doesNotMatch(await use("issues", { change: { op: "issue.update", issue, set: { state: "todo", title: "Send the money" } } }), /^Not done/);
+  assert.deepEqual([it.object("issue", issue).state, it.object("issue", issue).remind_at], ["todo", undefined]);
+  assert.deepEqual(lists(ws).at(-1), []);
+  const his = (await it.change({ op: "thread.create", text: "Hello" })).made;
+  await it.ended(his);
+  const runs = it.list("run").length;
+  assert.match(await use("tell_work", { thread: his, text: "Remind him to send the money" }), /^Not done: A bot can't give Remy work/);
+  assert.equal(it.list("run").length, runs);
+});
+
+test("a time the clocks skip is as much later, and every other time is exact", () => {
+  const at = (time: string, zone: string) => new Date(instant(time, zone)).toISOString();
+  assert.equal(at("2027-03-14T02:30", "America/Los_Angeles"), "2027-03-14T10:30:00.000Z");
+  assert.equal(at("2027-03-28T02:30", "Europe/Berlin"), "2027-03-28T01:30:00.000Z");
+  assert.equal(at("2027-03-14T01:30", "America/Los_Angeles"), "2027-03-14T09:30:00.000Z");
+  assert.equal(at("2027-03-14T03:30", "America/Los_Angeles"), "2027-03-14T10:30:00.000Z");
+  assert.equal(at("2027-11-07T12:00", "America/Los_Angeles"), "2027-11-07T20:00:00.000Z");
 });
 
 test("only Remy can remind him, never a bot or work that may change nothing", async (t) => {

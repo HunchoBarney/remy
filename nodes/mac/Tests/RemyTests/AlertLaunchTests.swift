@@ -23,6 +23,7 @@ struct AlertLaunchTests {
         let app = RemyApp(), told = Told()
         app.registerAlerts = { told.registered += 1 }
         app.offerAlerts.settings.defaults = defaults
+        app.offerAlerts.settings.notify = false
         app.offerAlerts.authorizationStatus = { .authorized }
         app.needsAlerts.defaults = defaults
         app.needsAlerts.clear = { _ in }

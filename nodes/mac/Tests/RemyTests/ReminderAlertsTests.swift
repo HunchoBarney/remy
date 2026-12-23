@@ -10,6 +10,15 @@ struct ReminderAlertsTests {
         var removed: [String] = []
         var sent: [[String: Any]] = []
         var date = Date(timeIntervalSince1970: 4_000_000_000)
+        var waits: [(seconds: TimeInterval, wake: CheckedContinuation<Void, Never>)] = []
+        /// The time goes on to when it looks again.
+        func wake() {
+            guard let last = waits.last else { return }
+            date += last.seconds
+            let woken = waits
+            waits = []
+            for one in woken { one.wake.resume() }
+        }
         var commands: [[String: Any]] { sent.compactMap { $0["command"] as? [String: Any] } }
         var ids: [String] { added.map(\.id) }
         var at: Int { Int(date.timeIntervalSince1970 * 1000) }
@@ -30,6 +39,7 @@ struct ReminderAlertsTests {
         }
         alerts.remove = { harness.removed += $0 }
         alerts.send = { harness.sent.append($0) }
+        alerts.wait = { seconds in await withCheckedContinuation { harness.waits.append((seconds, $0)) } }
         return (alerts, harness)
     }
 
@@ -37,7 +47,7 @@ struct ReminderAlertsTests {
         ["type": "core.alerts", "open": [[String: Any]](), "reminders": reminders.map { ["id": $0.id, "issue": $0.issue, "text": $0.text, "at": Double($0.at)] as [String: Any] }]
     }
 
-    private func settle() async { for _ in 0..<5 { await Task.yield() } }
+    private func settle() async { for _ in 0..<20 { await Task.yield() } }
 
     @Test func macOSKeepsWhatIsToComeAndIsToldOnceWhatIsDue() async {
         let saved = defaults()
@@ -119,7 +129,9 @@ struct ReminderAlertsTests {
         #expect(harness.added.isEmpty)
         #expect(harness.sent.count == 2 && harness.sent[0]["key"] as? String == harness.sent[1]["key"] as? String, "the same press, so it happens once")
         let id = try #require(harness.sent.first?["id"] as? String)
-        #expect(alerts.fromBrain(["type": "error", "id": id, "error": "device_key_required"]))
+        #expect(alerts.fromBrain(["type": "error", "id": id, "error": "device_key_required", "code": "refused"]))
+        await settle()
+        #expect(harness.added.isEmpty, "he answered it, though the brain couldn't take that yet")
         alerts.fromBrain(frame(mom))
         #expect(harness.sent.count == 3)
         #expect(alerts.fromBrain(["type": "error", "id": id, "error": "It's gone.", "code": "not_found"]))
@@ -139,6 +151,61 @@ struct ReminderAlertsTests {
         alerts.fromBrain(frame(mom))
         await settle()
         #expect(harness.ids == ["remy-reminder-" + mom.id])
+    }
+
+    @Test func aSnoozeOfOneThatIsDoneByNowIsLetGo() async throws {
+        let (alerts, harness) = make(defaults())
+        let mom = Reminder(issue: "TODO-1", text: "Call mom", at: harness.at)
+        alerts.fromBrain(frame(mom))
+        await settle()
+        alerts.answer(mom, .snooze(minutes: 10))
+        alerts.fromBrain(frame())
+        await settle()
+        let id = try #require(harness.sent.first?["id"] as? String)
+        #expect(alerts.fromBrain(["type": "error", "id": id, "error": "TODO-1 is already done.", "code": "refused"]))
+        harness.clear()
+        alerts.fromBrain(frame())
+        #expect(harness.sent.isEmpty)
+    }
+
+    @Test func itLooksAgainWhenOneIsDueSoALateYesStillRingsAndTheNextTakesItsPlace() async {
+        let (alerts, harness) = make(defaults())
+        let mom = Reminder(issue: "TODO-1", text: "Call mom", at: harness.at + 300_000)
+        alerts.allowed = { _ in false }
+        alerts.fromBrain(frame(mom))
+        await settle()
+        #expect(harness.added.isEmpty && harness.waits.last?.seconds == 300)
+        alerts.allowed = { $0() }
+        harness.wake()
+        await settle()
+        #expect(harness.ids == ["remy-reminder-" + mom.id] && harness.added.first?.date == nil)
+
+        let (many, full) = make(defaults())
+        let all = (1...ReminderAlerts.most + 1).map { Reminder(issue: "TODO-\($0)", text: "One", at: full.at + $0 * 60_000) }
+        many.fromBrain(["type": "core.alerts", "open": [[String: Any]](), "reminders": all.map { ["id": $0.id, "issue": $0.issue, "text": $0.text, "at": $0.at] as [String: Any] }])
+        await settle()
+        #expect(full.added.count == ReminderAlerts.most)
+        full.wake()
+        await settle()
+        #expect(full.ids.last == "remy-reminder-" + all[ReminderAlerts.most].id)
+        #expect(full.ids.filter { $0 == "remy-reminder-" + all[0].id }.count == 1)
+    }
+
+    @Test func oneThatWasToldIsNotToldAgainWhenDoneIsTakenBackOrHeSignsInAgain() async {
+        let (alerts, harness) = make(defaults())
+        let mom = Reminder(issue: "TODO-1", text: "Call mom", at: harness.at)
+        alerts.fromBrain(frame(mom))
+        await settle()
+        alerts.fromBrain(frame())
+        await settle()
+        harness.clear()
+        alerts.fromBrain(frame(mom))
+        await settle()
+        #expect(harness.added.isEmpty)
+        alerts.forget()
+        alerts.fromBrain(frame(mom))
+        await settle()
+        #expect(harness.added.isEmpty)
     }
 
     @Test func signingOutTakesBackEverything() async {

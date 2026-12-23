@@ -49,7 +49,7 @@ export function Reminders({ due }: { due: OwnToDo[] }) {
                 <Bell className="size-4 shrink-0 text-coral" />
                 <span className="min-w-0 flex-1"><span className="line-clamp-2 text-body font-medium wrap-anywhere">{t.title}</span><span className="block text-small text-muted-foreground tabular">{whenOf(t.remind_at!)}</span></span>
                 <RowActions>
-                  <Pick label="Snooze until" align="end" choices={choices.map(({ label, at }) => ({ value: label, label, hint: whenOf(at) }))}
+                  <Pick label="Snooze until" align="end" choices={choices.map(({ label, at }) => ({ value: label, label, hint: whenOf(at, at) }))}
                     onPick={(picked) => void run({ type: "issue.remind", issue: t.id, at: snoozes(clock()).find(({ label }) => label === picked)?.at ?? clock() + 10 * MIN, was: t.remind_at })}>
                     <Button size="sm" variant="ghost" className="rounded-full px-3" aria-label={`Snooze ${t.title}`}>Snooze</Button>
                   </Pick>

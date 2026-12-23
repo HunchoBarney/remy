@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input"
 import { ago, dayLabel, dueAt, hasTime, isoDay, taskDeadline } from "@/lib/format"
 import { appTitle } from "@/lib/tool-words"
 import { cn } from "@/lib/utils"
-import { useClient } from "@/state"
+import { useClient, useRemyState } from "@/state"
 import type { IssueState, Thread } from "@/work/model"
 import { cantCode, closed, live } from "@/work/model"
 import { isTask } from "@/work/from-core"
@@ -82,7 +82,7 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
         {project && <Group title="Project"><span className="flex h-7 items-center gap-2 text-body"><Folder className="size-3.5" /> {project.name}</span></Group>}
         {todo ? <Group title="Due"><DueDate key={issue.id} due={issue.due} now={now} onSave={async (due) => Boolean(await run({ type: "issue.update", issue: issue.id, patch: { due } }))} /></Group>
           : issue.due && <Group title="Due"><span className="text-body">{own ? dayLabel(issue.due, now) : taskDeadline(issue.due, !hasTime(issue.due), now)!.label}</span></Group>}
-        {own && work.reminds && !closed(issue) && <Group title="Reminder"><DueDate key={issue.id} remind due={issue.remind_at} from={issue.due} now={now} onSave={async (at) => Boolean(await run({ type: "issue.remind", issue: issue.id, at }))} /></Group>}
+        {own && work.reminds && !closed(issue) && <Group title="Reminder"><DueDate key={issue.id} remind due={issue.remind_at} from={issue.due} now={now} onSave={async (at) => Boolean(await run({ type: "issue.remind", issue: issue.id, at }))} />{issue.remind_at !== undefined && <NotificationsOff />}</Group>}
         {from && <Group title="From">{issue.url?.startsWith("https://")
           ? <button className={field} onClick={() => client.send({ type: "open", target: issue.url! })}><AppMark slug={from} className="size-3.5" /> <span className="truncate">Open in {appTitle(from)}</span> <ArrowUpRight className="size-3.5 shrink-0 text-faint" /></button>
           : <span className="flex h-7 items-center gap-2 text-body"><AppMark slug={from} className="size-3.5" /> {appTitle(from)}</span>}</Group>}
@@ -126,6 +126,13 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   )
 }
 
+/** Why a reminder would only show on Home, and the way to change it. */
+function NotificationsOff() {
+  const client = useClient()
+  if (!useRemyState().settings?.notifications_off) return null
+  return <p className="text-small text-pretty text-muted-foreground">Notifications are off for Remy. <button type="button" className="rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50" onClick={() => client.send({ type: "permission.request", app: "Notifications" }, "settings")}>Turn on…</button></p>
+}
+
 /** His to-do's day, and a time if he gives it one. With `remind` it is when to remind him, which has a time and is still to come, and starts from `from`. Nothing is written unless he changes a field and saves. */
 function DueDate({ due, now, remind, from, onSave }: { due?: number; now: number; remind?: boolean; from?: number; onSave: (due: number | undefined) => Promise<boolean> }) {
   const [edit, setEdit] = useState<{ date: string; time: string; was: { date: string; time: string } }>()
@@ -135,7 +142,8 @@ function DueDate({ due, now, remind, from, onSave }: { due?: number; now: number
   const open = () => {
     const fields = (at: number) => ({ date: isoDay(new Date(at)), time: hasTime(at) ? new Date(at).toTimeString().slice(0, 5) : "" })
     const was = due === undefined ? { date: "", time: "" } : fields(due)
-    setEdit({ ...(remind && due === undefined ? from !== undefined && from > now ? { ...fields(from), time: fields(from).time || "09:00" } : fields(new Date(now).setMinutes(60, 0, 0)) : was), was })
+    const start = from === undefined ? undefined : { ...fields(from), time: fields(from).time || "09:00" }
+    setEdit({ ...(remind && due === undefined ? start && dueAt(start.date, start.time) > now ? start : fields(new Date(now).setMinutes(60, 0, 0)) : was), was })
   }
   if (!edit) return <button type="button" aria-label={said ? words.change + said : words.add} className={cn(field, !said && "text-muted-foreground")} onClick={open}>{said ?? words.add}</button>
   // What he typed stays here until it is taken.

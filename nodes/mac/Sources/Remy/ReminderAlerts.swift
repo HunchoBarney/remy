@@ -37,8 +37,12 @@ final class ReminderAlerts {
     nonisolated static let snoozes = [(action: "snooze.10", title: "Snooze 10 Minutes", minutes: 10), (action: "snooze.60", title: "Snooze 1 Hour", minutes: 60)]
     static let givenKey = "reminders.given"
     static let answersKey = "reminders.answers"
+    static let toldKey = "reminders.told"
     /// How many to come macOS keeps at once, soonest first.
     static let most = 40
+    /// How many that were told and left the list are remembered.
+    private static let remembered = 200
+    private static let hour: TimeInterval = 3600
     private static let prefix = "remy-reminder-"
     private nonisolated static let sent = "reminder-"
 
@@ -89,12 +93,20 @@ final class ReminderAlerts {
         center.removeDeliveredNotifications(withIdentifiers: ids)
     }
 
+    var wait: @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+
     /// The brain's last list, unknown until it has said.
     private var list: [Reminder]?
+    private var waiting: Task<Void, Never>?
     /// The ids macOS was given, to come or told.
     private var given: Set<String> {
         get { Set(defaults.stringArray(forKey: Self.givenKey) ?? []) }
         set { defaults.set(newValue.sorted(), forKey: Self.givenKey) }
+    }
+    /// The ids that were told and have left the list, so one that comes back, as when he takes back Done, isn't told again.
+    private var told: [String] {
+        get { defaults.stringArray(forKey: Self.toldKey) ?? [] }
+        set { defaults.set(Array(newValue.suffix(Self.remembered)), forKey: Self.toldKey) }
     }
     private var answers: [Answer] {
         get { defaults.data(forKey: Self.answersKey).flatMap { try? JSONDecoder().decode([Answer].self, from: $0) } ?? [] }
@@ -149,18 +161,28 @@ final class ReminderAlerts {
         if type == "core.alerts" {
             guard !held(), let entries = frame["reminders"] as? [[String: Any]] else { return false }
             list = entries.compactMap(Reminder.init)
-            for answer in answers { send(answer.message) }
-            Task { await keep() }
+            refresh()
             return false
         }
         guard type == "core" || type == "error", let id = frame["id"] as? String, id.hasPrefix(Self.sent) else { return false }
         guard let answer = answers.first(where: { Self.sent + $0.key == id }) else { return true }
-        // Without a code the brain couldn't take it yet, so it goes again with the next list.
-        if type == "error", frame["code"] as? String == nil { return true }
+        // Refused is also how the brain says that it couldn't take it just now. Then it goes again, unless the reminder is gone.
+        if type == "error" {
+            let code = frame["code"] as? String ?? ""
+            let gone = list?.contains { $0.issue == answer.issue } == false
+            guard ["conflict", "not_found", "invalid"].contains(code) || (code == "refused" && gone) else { return true }
+        }
         if type == "core" { list = list?.compactMap { answer.applied(to: $0) } }
         answers.removeAll { $0.key == answer.key }
         Task { await keep() }
         return true
+    }
+
+    /// Sends what the brain hasn't taken and looks again at what to tell, as he may have allowed notifications by now.
+    func refresh() {
+        guard !held(), list != nil else { return }
+        for answer in answers { send(answer.message) }
+        Task { await keep() }
     }
 
     func answer(_ reminder: Reminder, _ press: Press) {
@@ -174,8 +196,9 @@ final class ReminderAlerts {
         send(answer.message)
     }
 
-    /// Another account may sign in next: nothing of this one's is told, kept or sent.
+    /// Another account may sign in next: nothing of this one's is told, kept or sent. Which ones were told stays, for when it is the same.
     func forget() {
+        waiting?.cancel()
         list = nil
         drop(given)
         answers = []
@@ -188,12 +211,25 @@ final class ReminderAlerts {
             return self.current?.isEmpty == false
         }
         guard !held(), let current else { return }
+        lookAgain(current)
         drop(given.subtracting(may ? current.map(\.id) : []))
         guard may else { return }
         // One less than a second away is given at once, so it counts as told already.
-        let date = now().addingTimeInterval(1), told = given
-        for reminder in current where reminder.date <= date && !told.contains(reminder.id) { give(reminder) }
+        let date = now().addingTimeInterval(1), rang = given.union(told)
+        for reminder in current where reminder.date <= date && !rang.contains(reminder.id) { give(reminder) }
         for reminder in current.filter({ $0.date > date }).sorted(by: { $0.at < $1.at }).prefix(Self.most) { give(reminder) }
+    }
+
+    /// The next look is when one is due, which makes room for another, and within the hour.
+    private func lookAgain(_ current: [Reminder]) {
+        waiting?.cancel()
+        guard !current.isEmpty || !answers.isEmpty else { return }
+        let next = current.map { $0.date.timeIntervalSince(now()) }.filter { $0 > 0 }.min() ?? Self.hour
+        waiting = Task { [weak self, wait = self.wait] in
+            try? await wait(min(max(next, 1), Self.hour))
+            guard !Task.isCancelled else { return }
+            self?.refresh()
+        }
     }
 
     /// Giving one to come again replaces it, with the to-do's name as it is now.
@@ -208,6 +244,8 @@ final class ReminderAlerts {
     private func drop(_ ids: Set<String>) {
         guard !ids.isEmpty else { return }
         given.subtract(ids)
+        let date = Int(now().timeIntervalSince1970 * 1000) + 1000
+        told += ids.subtracting(told).filter { id in id.split(separator: ":").last.flatMap { Int($0) }.map { $0 <= date } ?? false }.sorted()
         remove(ids.sorted().map { Self.prefix + $0 })
     }
 }

@@ -855,7 +855,10 @@ export class Work {
     if (others.size !== (issue.others?.length ?? 0) || issue.others?.some((part) => !others.has(part))) changed.others = others.size ? [...others] : undefined;
     const moved = changed.state !== undefined && changed.state !== issue.state;
     if (moved) {
-      changed.closed_at = isOpen({ state: changed.state } as Issue) ? undefined : issue.closed_at ?? store.now;
+      const open = isOpen({ state: changed.state } as Issue);
+      changed.closed_at = open ? undefined : issue.closed_at ?? store.now;
+      // Only he brings a reminder back with the issue: it would ring at once.
+      if (from === "agent" && open && !isOpen(issue)) changed.remind_at = undefined;
       store.append(name, { type: "changed", what: `${STATE_NAMES[issue.state]} → ${STATE_NAMES[changed.state!]}` });
     }
     const saved = this.ready(store.set("issue", issue, changed));

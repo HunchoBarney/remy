@@ -246,6 +246,7 @@ final class OfferAlerts {
     private static let remembered = 200
 
     private let permissionAsk = PermissionAsk()
+    private var askedNow = false
     private var removed = Set<String>()
     var settings = OfferAlertSettings()
     private(set) var permission = "ask"
@@ -368,22 +369,24 @@ final class OfferAlerts {
         }
     }
 
-    /// Whether he lets Remy notify him about something still `wanted`, asking macOS the one time it may.
-    func allowed(_ wanted: @MainActor () -> Bool) async -> Bool {
-        guard wanted(), settings.notify else { return false }
+    /// Whether he lets Remy notify him about something still `wanted`, asking macOS the one time it may. With `always` the
+    /// switch for offers doesn't count, and he is asked once more in a run that finds macOS never got an answer.
+    func allowed(_ wanted: @MainActor () -> Bool, always: Bool = false) async -> Bool {
+        guard wanted(), always || settings.notify else { return false }
         switch await authorizationStatus() {
         case .authorized, .provisional, .ephemeral: break
         case .notDetermined:
-            guard wanted(), settings.notify else { return false }
+            guard wanted(), always || settings.notify else { return false }
             let granted = await permissionAsk.answer(mayAsk: {
-                guard !settings.defaults.bool(forKey: OfferAlertSettings.askedKey) else { return false }
+                guard !askedNow, always || !settings.defaults.bool(forKey: OfferAlertSettings.askedKey) else { return false }
+                askedNow = true
                 settings.defaults.set(true, forKey: OfferAlertSettings.askedKey)
                 return true
             }, ask: requestAuthorization)
             guard granted else { return false }
         default: return false
         }
-        return wanted() && settings.notify
+        return wanted() && (always || settings.notify)
     }
 
     static func content(_ alert: OfferAlert, quiet: Bool) -> UNMutableNotificationContent {

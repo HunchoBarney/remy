@@ -275,6 +275,25 @@ it("lets him set, move and take away a reminder on a to-do, only for a time to c
   expect(at()).toBeUndefined()
 })
 
+it("starts a reminder at a time still to come, and says when notifications are off", async () => {
+  const work = new MockWork("empty")
+  work.delay = 0
+  const today = new Date().setHours(0, 1, 0, 0)
+  const { id } = await work.run({ type: "issue.create", title: "Water the plants", patch: { due: today } }) as { id: string }
+  const el = await open("todos", work, { type: "settings", settings: { appOnly: true, hotkey: "", apps: [], notifications_off: true } })
+  const button = (label: string) => [...document.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent)!.startsWith(label))
+  const press = (label: string) => act(async () => { button(label)!.click(); await new Promise((r) => setTimeout(r, 10)) })
+  await act(async () => { [...el.querySelectorAll<HTMLElement>("main *")].find((n) => !n.children.length && n.textContent === "Water the plants")!.click() })
+  expect(document.body.textContent).not.toContain("Notifications are off")
+  await press("Remind me")
+  expect(document.body.textContent).not.toContain("That time has passed.")
+  await press("Save")
+  expect(work.read().issues.find((i) => i.id === id)!.remind_at).toBeGreaterThan(Date.now())
+  expect(document.body.textContent).toContain("Notifications are off for Remy.")
+  await press("Turn on…")
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "permission.request", app: "Notifications" }))
+})
+
 it("lets him give a to-do a day and a time, and take them off again", async () => {
   const work = new MockWork("empty")
   work.delay = 0

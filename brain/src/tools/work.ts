@@ -275,8 +275,9 @@ export function workTools(core: Core, asker: Asker, ask: (ask: Ask) => never, ch
         return said.join("\n") || "Not done: say what to start.";
       }),
       make("tell_work", "Say something to work in another thread: a correction, an answer or a follow-up.", object({ thread: string("The thread's id."), text: string("What to say.") }, ["thread", "text"]), guarded(({ thread, text }) => {
-        const { id, read_only, issue } = reach(thread);
+        const { id, read_only, issue, agent: whose } = reach(thread);
         if (id === run?.thread) throw new CoreError("invalid", "That's this thread. Just do it.");
+        if (whose === REMY_AGENT && agent.id !== REMY_AGENT) throw new CoreError("refused", "A bot can't give Remy work, which may use more than the bot may.");
         if (readOnly && !read_only) throw new CoreError("refused", "This work may change nothing, and that one may.");
         const said = String(text ?? "").trim();
         if (!said) throw new CoreError("invalid", "Say something.");
