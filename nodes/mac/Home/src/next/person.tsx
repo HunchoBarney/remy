@@ -24,7 +24,7 @@ export const People = ({ route }: { route: Route }) => <ContactsView more={(pers
 /** What the shared work says about someone: his to-dos about them, and what Remy did and is doing. */
 function PersonMore({ person, route }: { person: Contact; route: Route }) {
   const work = useWork()
-  const { people } = useDirectory()
+  const { named: people } = useDirectory()
   const now = useMinute()
   const named = namesPerson(person, people)
   const threads = work.threads.filter((t) => named(t.title) || named(t.about?.label)).slice(0, 4)

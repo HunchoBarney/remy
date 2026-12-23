@@ -10,6 +10,9 @@ export interface ContactWork {
   at: number;
 }
 
+/** What an address is called, for showing it by name. Nothing he dealt with. */
+export type KnownName = Pick<ContactWork, "app" | "id" | "handle" | "name">;
+
 export function contactWork(items: FeedItem[], mail: IncomingMail[]): ContactWork[] {
   const work = new Map<string, ContactWork>();
   for (const item of [...items, ...mail]) {

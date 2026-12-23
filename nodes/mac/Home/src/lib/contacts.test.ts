@@ -1,7 +1,7 @@
 import { expect, it } from "vitest"
 import type { CalendarSource, CalEvent, ConnectedApp, ContactWork, MacContact } from "@/bridge/types"
 import type { MailRow } from "@/lib/mail"
-import { directory, findContacts, mailWork, meetingWork, nameGuests, phoneKey } from "./contacts"
+import { addressNames, directory, findContacts, mailWork, meetingWork, namedPeople, nameGuests, phoneKey } from "./contacts"
 import { byName, firstNames, isTheirs, letterOf, mailQuery, mentions } from "./person"
 
 const card = (id: string, name: string, more: Partial<MacContact> = {}): MacContact => ({ id, name, organization: "", emails: [], phones: [], ...more })
@@ -93,10 +93,24 @@ it("takes a first name for someone only when nobody else has it and it isn't an 
 
 it("names a guest a calendar gives only by address, and keeps the address when it could be two people", () => {
   const guest = (email: string, name = email) => ({ name, email })
-  const people = directory([card("a", "Ana Ruiz", { emails: ["ana@example.com", "desk@example.com"] }), card("b", "Ben Ito", { emails: ["desk@example.com"] })],
-    [mail("p", "Priya@Example.com", "Priya Shah"), mail("s1", "shared@example.com", "Dana Wu"), mail("s2", "shared@example.com", "Jordan Lee"), mail("u", "unknown@example.com", "unknown@example.com")], apps, 10)
+  const names = addressNames([card("a", "Ana Ruiz", { emails: ["ana@example.com", "desk@example.com"] }), card("b", "Ben Ito", { emails: ["desk@example.com"] })],
+    [mail("p", "Priya@Example.com", "Priya Shah"), mail("s1", "shared@example.com", "Dana Wu"), mail("s2", "shared@example.com", "Jordan Lee"), mail("u", "unknown@example.com", "unknown@example.com")])
   const guests = [guest("ana@example.com"), guest("priya@example.com"), guest("priya@example.com", "P. from Acme"), guest("desk@example.com"), guest("shared@example.com"), guest("unknown@example.com"), guest("new@example.com")]
-  expect(nameGuests(guests, people)).toEqual([guest("ana@example.com", "Ana Ruiz"), guest("priya@example.com", "Priya Shah"), ...guests.slice(2)])
+  expect(nameGuests(guests, names)).toEqual([guest("ana@example.com", "Ana Ruiz"), guest("priya@example.com", "Priya Shah"), ...guests.slice(2)])
+})
+
+it("trusts a card only for the addresses on it", () => {
+  const names = addressNames([card("a", "Dana Wu", { emails: ["dana@example.org"] }), card("b", "Ana Ruiz", { emails: ["ana@example.org"] }), card("c", "Ana  Ruiz", { emails: ["ana@example.org", "desk@example.org"] }), card("d", "Ben Ito", { emails: ["desk@example.org"] })],
+    [mail("s1", "shared@example.org", "Dana Wu"), mail("s2", "shared@example.org", "Jordan Lee"), mail("d", "dana@example.org", "D. Wu"), mail("f", "desk@example.org", "Front Desk")])
+  expect([...names]).toEqual([["dana@example.org", "Dana Wu"], ["ana@example.org", "Ana  Ruiz"]])
+})
+
+it("shows someone known only by an address by name, without changing who he can write to", () => {
+  const all = directory([], [mail("sent", "priya@example.com", "priya@example.com", 2), mail("m", "dana@example.org", "Dana Wu", 1)], apps, 10)
+  const shown = namedPeople(all, addressNames([], [mail("p", "priya@example.com", "Priya Shah"), mail("x", "later@example.com", "Jordan Lee")]))
+  expect(shown.map(person => [person.name, person.subtitle])).toEqual([["Priya Shah", "priya@example.com"], ["Dana Wu", "dana@example.org"]])
+  expect(findContacts(shown, "priya sh").map(person => person.ids)).toEqual([all[0].ids])
+  expect(all.map(person => person.name)).toEqual(["priya@example.com", "Dana Wu"])
 })
 
 it("asks Gmail for plain addresses only", () => {

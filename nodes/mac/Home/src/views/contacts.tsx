@@ -104,7 +104,7 @@ const Rows = ({ count }: { count: number }) => (
 function Directory({ focusId, more }: { focusId?: string; more?: (person: Contact) => ReactNode }) {
   const data = useDirectory()
   const { contacts, pinned: marks, status, work, mac, photos } = data
-  const people = peopleIn(data.people)
+  const people = peopleIn(data.named)
   const { place } = contacts
   const { apps, connection, paused, errors, loaded } = useRemyState()
   const box = useRef<HTMLDivElement>(null)

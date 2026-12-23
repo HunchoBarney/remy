@@ -2213,7 +2213,7 @@ export class RemyClient {
       case "feed": {
         const requested = message.id && this.pending.get(message.id) === "load-feed"
         if (Array.isArray(message.items)) this.noteMailboxes([...message.items, ...message.mail ?? []])
-        if (Array.isArray(message.items) && (requested || message.contacts)) this.contacts.update(message.contacts)
+        if (Array.isArray(message.items) && (requested || message.contacts)) this.contacts.update(message.contacts, message.names)
         if (message.updates_reset) {
           this.holdMailUpdates()
           return this.set({ updates: [] })

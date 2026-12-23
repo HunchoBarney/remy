@@ -10,12 +10,12 @@ export function useDirectory() {
   const { contacts } = useClient()
   const { apps } = useRemyState()
   const data = useSyncExternalStore(contacts.subscribe, contacts.snapshot, contacts.snapshot)
-  const { all, events } = contacts.people(apps)
-  return { ...data, people: all, events, contacts }
+  const { all, named, names, events } = contacts.people(apps)
+  return { ...data, people: all, named, addresses: names, events, contacts }
 }
 
 export function useNamedGuests<T extends { name: string; email?: string }>(guests: T[]) {
-  return nameGuests(guests, useDirectory().people)
+  return nameGuests(guests, useDirectory().addresses)
 }
 
 const sources = () => import("@/bridge/contact-sources")
@@ -36,7 +36,7 @@ export function useContactReads(wanted: boolean) {
 }
 
 export function ContactSearch({ query, heading = "Contacts", openContacts, fallback }: { query: string; heading?: string; openContacts?: (id: string) => void; fallback?: ReactNode }) {
-  const { people } = useDirectory()
+  const { named: people } = useDirectory()
   const { features } = useRemyState()
   useContactReads(features.includes("core.v1") && query.trim() !== "")
   const matches = useMemo(() => query.trim() ? findContacts(people, query) : [], [people, query])

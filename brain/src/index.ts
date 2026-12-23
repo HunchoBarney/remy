@@ -2,7 +2,7 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type { Bot } from "./bot-contract.ts";
 import { botAnswer, botInput, Bots, type BotUsage } from "./bots.ts";
 import { BotFollowups, type Followup } from "./bot-followups.ts";
-import { type ContactWork, contactWork } from "./contacts.ts";
+import { type ContactWork, contactWork, type KnownName } from "./contacts.ts";
 import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, type Tool, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn, windowHint } from "./agent.ts";
@@ -7247,7 +7247,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** The feed for this home's connected apps, from each app's cached read where it's fresh. */
-  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false, retry = false, bots = false, includeContacts = false, digest = false): Promise<{ items: unknown[]; mail?: RecentMail[]; mail_more?: true; open?: OpenMail[]; at: number; partial?: string[]; reading?: string[]; checks?: ReadCheck[]; updates?: string[]; updates_discarded?: true; gmailCurrent?: () => boolean; contacts?: ContactWork[]; waitingOn?: Followup[]; botRevision?: number }> {
+  private async feedNow(home: string | undefined, timeZone: string, kinds?: string[], reportFailure = false, mailActions = false, retry = false, bots = false, includeContacts = false, digest = false): Promise<{ items: unknown[]; mail?: RecentMail[]; mail_more?: true; open?: OpenMail[]; at: number; partial?: string[]; reading?: string[]; checks?: ReadCheck[]; updates?: string[]; updates_discarded?: true; gmailCurrent?: () => boolean; contacts?: ContactWork[]; names?: KnownName[]; waitingOn?: Followup[]; botRevision?: number }> {
     const { feedApps, run, gmail, gmailCurrent, outlook = [], google, calendarUnavailable } = await this.cloudReads(home, !kinds?.length || kinds.includes("invite")).catch((error) => {
       console.error(JSON.stringify({ event: "feed_inventory_failed", ...feedFailure(error) }));
       if (error instanceof Refusal || (error instanceof ComposioError && error.refusedRemy)) throw error;
@@ -7292,10 +7292,6 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         if (row.dealt || muted.has(`${row.app}:${row.from?.id}`)) row.matters = false;
         else if (shown.has(row.id) && !row.answered && row.reply_expected !== false) row.matters = true;
       }
-      // A thread he answered or cleared leaves what Home gets people from, and its sent copy may carry only an address.
-      if (contacts) for (const one of contactWork(mail.rows.filter((row) => (row.answered || row.dealt) && row.can_reply && !muted.has(`${row.app}:${row.from?.id}`)), [])) {
-        if (!contacts.some(({ id }) => id === one.id)) contacts.push(one);
-      }
       this.mailTaught.apply(mail.rows.filter((row) => !this.feed.hidden(row.id)));
       for (const row of mail.rows) {
         const draft = row.can_reply && !row.answered ? this.feed.draft(row) : undefined;
@@ -7316,12 +7312,15 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }
     const { tracking, revision } = this.bots.snapshot();
     const sources = [...gmail, ...outlook];
+    // A thread he answered or cleared leaves `contacts`, and its sent copy may carry only an address.
+    const names: KnownName[] | undefined = contacts && mail && contactWork(mail.rows.filter((row) => (row.answered || row.dealt) && row.can_reply), [])
+      .flatMap(({ app, id, handle, name }) => name === handle ? [] : [{ app, id, handle, name }]);
     if (tracking && !this.wiped && gmailCurrent?.() !== false) {
       const kept = items.flatMap(({ id, app }) => app === "gmail" || app === "outlook" ? this.feed.item(id, true) ?? [] : []);
       this.followups.observe({ enabled: true, sources, items: kept, mail: this.feed.newMail(sources) });
     }
     return { items: shown.filter((item) => item.kind !== "reply" || !answered.has(item.id)), ...(mail ? { mail: mail.rows, ...(mail.more ? { mail_more: true as const } : {}), open: mail.open } : {}), at: Date.now(), gmailCurrent, ...(discarded ? { updates_discarded: true as const } : {}), ...(updates.length ? { updates } : {}), ...(partial.length ? { partial } : {}), ...(reading.length ? { reading } : {}), ...(checks.length ? { checks } : {}),
-      ...(contacts ? { contacts } : {}), ...(bots ? { waitingOn: tracking ? this.followups.list(sources) : [], botRevision: revision } : {}) };
+      ...(contacts ? { contacts } : {}), ...(names?.length ? { names } : {}), ...(bots ? { waitingOn: tracking ? this.followups.list(sources) : [], botRevision: revision } : {}) };
   }
 
   /** Turns deleted from the chat: what was learned from them goes, and so does the model's chat if they were in it. */

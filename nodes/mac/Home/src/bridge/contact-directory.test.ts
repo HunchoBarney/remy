@@ -106,3 +106,13 @@ it("keeps every request about a contact on this Mac", () => {
     expect(homeLink).toContain(`"${type}"`)
   }
 })
+
+it("keeps the names that came beside the feed out of who he can write to", () => {
+  const { contacts } = open()
+  const sent = (handle: string) => ({ app: "gmail", id: handle, handle, name: handle, title: "Re", at: 1 })
+  const called = (id: string, handle: string, name: string) => ({ app: "gmail", id, handle, name })
+  contacts.update([sent("priya@example.com"), sent("shared@example.org")], [called("p", "priya@example.com", "Priya Shah"), called("s1", "shared@example.org", "Dana Wu"), called("s2", "shared@example.org", "Jordan Lee"), called("l", "later@example.com", "Sam Ortiz")])
+  const { all, named } = contacts.people(apps)
+  expect(all.map(person => person.name)).toEqual(["priya@example.com", "shared@example.org"])
+  expect(named.map(person => person.name)).toEqual(["Priya Shah", "shared@example.org"])
+})

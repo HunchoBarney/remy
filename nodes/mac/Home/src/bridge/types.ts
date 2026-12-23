@@ -42,6 +42,8 @@ export type DeviceLinkError = "rate_limited" | "no_account" | "unavailable"
 
 export interface Person { name: string; handle?: string; email?: string; avatar?: string; you?: boolean }
 export interface ContactWork { app: string; handle: string; name: string; id: string; title: string; at: number }
+/** What an address is called, for showing it by name. Nothing he dealt with. */
+export type KnownName = Pick<ContactWork, "app" | "id" | "handle" | "name">
 /** labels are the Mac's own for an address or number ("mobile", "work"), by the value as written. */
 export interface MacContact { id: string; name: string; organization: string; emails: string[]; phones: string[]; title?: string; labels?: Record<string, string> }
 /** One text in his one-on-one chat with `handle`, read from Messages on this Mac and never sent to the brain. */
@@ -185,7 +187,7 @@ export type BrainIn =
   | { type: "device.state"; states: DeviceState[] }
   | { type: "devices.link"; id: string; code?: string; url?: string; app_url?: string; expires_at?: number; error?: DeviceLinkError }
   | { type: "apps.connect"; id: string; connection_key?: string; url?: string; error?: ConnectError; name?: string }
-  | { type: "feed"; checks?: SourceCheck[]; id?: string; /** The invite he just answered, which leaves. */ accepted?: string; /** Google hasn't said that yes landed. */ unconfirmed?: true; items?: FeedItem[]; mail?: MailRow[]; /** His inbox holds more than `mail` lists. */ mail_more?: true; contacts?: ContactWork[]; waitingOn?: WaitingOn[]; botRevision?: number; updates?: string[]; no_reply?: string[]; updates_for?: string; updates_reset?: true; updates_discarded?: true; /** The sender whose mail his last answer settled. */ taught?: TaughtSender; partial?: string[]; reading?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
+  | { type: "feed"; checks?: SourceCheck[]; id?: string; /** The invite he just answered, which leaves. */ accepted?: string; /** Google hasn't said that yes landed. */ unconfirmed?: true; items?: FeedItem[]; mail?: MailRow[]; /** His inbox holds more than `mail` lists. */ mail_more?: true; contacts?: ContactWork[]; names?: KnownName[]; waitingOn?: WaitingOn[]; botRevision?: number; updates?: string[]; no_reply?: string[]; updates_for?: string; updates_reset?: true; updates_discarded?: true; /** The sender whose mail his last answer settled. */ taught?: TaughtSender; partial?: string[]; reading?: string[]; sent?: string[]; failed?: { item: string; error: string; maybe_sent?: true }[] }
   | { type: "run.reviewed"; id: string; run: string; undone: string[]; remaining: string[]; retryable: boolean }
   | ({ type: "place" } & Place)
   | ({ type: "weather"; id?: string } & Weather)
