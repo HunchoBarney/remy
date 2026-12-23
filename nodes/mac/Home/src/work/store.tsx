@@ -66,21 +66,28 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
 }
 
 /** Puts the words he changed on their requests. One that closed before he sent them stays with them, unless they are what went. */
-function withEdits(work: Work, edits: Map<string, Request>): Work {
-  if (!edits.size) return work
-  const open = work.requests.map((r) => ({ ...r, edited: edits.get(r.id)?.edited }))
+function withEdits(work: Work, edits: Map<string, Request>, dropped: Set<string>): Work {
+  const closed = work.closed ?? []
+  const follows = (next: Request, r: Request) => next.at > r.at && next.thread === r.thread && next.mail?.about?.id === r.mail?.about?.id
+  // What he approved without it being sent stays until he drops it or has answered the next one for that conversation.
+  const unsent = closed.filter((r) => r.unsent && !dropped.has(r.id) && !edits.has(r.id) && !closed.some((next) => follows(next, r)))
+  if (!edits.size && !unsent.length) return work
+  const same = (next: Request) => unsent.find((r) => follows(next, r) && wordsOf(next) === wordsOf(r))
+  const open = work.requests.map((r) => ({ ...r, edited: edits.get(r.id)?.edited, before: same(r)?.closed }))
   const left = [...edits.values()].flatMap((kept): Request[] => {
     if (open.some((r) => r.id === kept.id) || !kept.edited?.trim()) return []
-    const now = work.closed?.find((r) => r.id === kept.id)
-    return now && wordsOf(now) === kept.edited ? [] : [{ ...kept, closed: now?.closed ?? "No longer waiting" }]
+    const now = closed.find((r) => r.id === kept.id)
+    return now && !now.unsent && wordsOf(now) === kept.edited ? [] : [{ ...kept, closed: now?.closed ?? "No longer waiting" }]
   })
-  return { ...work, requests: [...open, ...left] }
+  return { ...work, requests: [...open, ...left, ...unsent.filter((r) => !work.requests.some((next) => same(next) === r)).map((r) => ({ ...r, edited: wordsOf(r) }))] }
 }
 
 export class WorkStore {
   private pending: Pending[] = []
   /** Requests whose words he changed, as he last saw them. Every place a request shows has the same words. */
   private edits = new Map<string, Request>()
+  /** Requests he has closed for good. */
+  private dropped = new Set<string>()
   /** Unsaved words by where they go, so closing a card doesn't lose them. */
   readonly drafts = new Map<string, Draft>()
   private listeners = new Set<() => void>()
@@ -107,7 +114,7 @@ export class WorkStore {
       this.base = base
       // Another home starts empty, and nothing he typed follows.
       if (base.loading) { this.edits.clear(); this.drafts.clear() }
-      this.shown = this.pending.reduce(ahead, withEdits(base, this.edits))
+      this.shown = this.pending.reduce(ahead, withEdits(base, this.edits, this.dropped))
     }
     return this.shown
   }
@@ -116,6 +123,7 @@ export class WorkStore {
   edit = (request: Request, text?: string) => {
     if (text === undefined || text === wordsOf(request)) this.edits.delete(request.id)
     else this.edits.set(request.id, { ...request, edited: text })
+    if (request.closed) this.dropped.add(request.id)
     this.base = undefined
     this.tell()
   }

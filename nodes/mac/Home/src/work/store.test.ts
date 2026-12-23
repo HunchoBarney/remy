@@ -97,6 +97,32 @@ it("keeps the words he changed on an email he turns down, until he drops them", 
   expect(store.read().requests).toEqual([])
 })
 
+it("shows an email he approved that wasn't sent, with its words, until he drops it or answers the next one", async () => {
+  const { store, waiting, push } = setup()
+  store.subscribe(() => {})
+  const about = { kind: "mail" as const, id: "18t", label: "Friday?" }
+  const asked: Request = { ...email, thread: "t1", mail: { edit: "Message", about } }
+  const why = "Mike wrote after you were asked, so nothing was sent"
+  const held: Request = { ...asked, closed: why, unsent: true, facts: [email.facts![0], { label: "Message", value: "Hello Mike" }] }
+  push({ requests: [asked] })
+  store.edit(asked, "Hello Mike")
+  const sent = store.run({ type: "request.answer", request: "m1", yes: true, text: "Hello Mike" })
+  push({ requests: [], closed: [held] })
+  waiting[0].done({})
+  await sent
+  expect(store.read().requests).toMatchObject([{ id: "m1", edited: "Hello Mike", closed: why }])
+  const next: Request = { ...asked, id: "m2", at: 1 }
+  push({ requests: [next] })
+  expect(store.read().requests.map((r) => [r.id, r.before])).toEqual([["m2", undefined], ["m1", undefined]])
+  push({ requests: [{ ...next, facts: held.facts }] })
+  expect(store.read().requests.map((r) => [r.id, r.before])).toEqual([["m2", why]])
+  push({ requests: [], closed: [held, { ...next, closed: "Approved" }] })
+  expect(store.read().requests).toEqual([])
+  push({ requests: [], closed: [held] })
+  store.edit(store.read().requests[0])
+  expect(store.read().requests).toEqual([])
+})
+
 it("keeps his unsent words when an email stops waiting, until he drops them", () => {
   const { store, push } = setup()
   store.subscribe(() => {})

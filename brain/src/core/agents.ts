@@ -42,7 +42,7 @@ export interface Body {
   /** What a call does, in a few words for him. */
   title(call: ToolCall): string;
   /** Runs exactly what he said yes to, if this agent still may. */
-  act(job: Job, action: AppAction, signal: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean }>;
+  act(job: Job, action: AppAction, signal: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean; /** Why his email surely didn't go, for him. */ unsent?: string }>;
   guide(job: Job): string;
   /** Why a model call failed, for him, and whether trying again may work. */
   failure(error: unknown): { reason: string; again: boolean };
@@ -416,13 +416,17 @@ export class Agents {
     const { step } = said(call, request);
     this.hub.change(() => this.hub.store.append(run.thread, { type: "step", step, title: request.title, state: "started", tool: call.action!.tool }, run.id));
     const from = Date.now();
-    const unknown = { ok: false, unsure: true, text: UNKNOWN };
+    const unknown: Awaited<ReturnType<Body["act"]>> = { ok: false, unsure: true, text: UNKNOWN };
     const result = await limited(signal, (signal) => this.body.act(job, call.action!, signal), unknown).catch(() => unknown);
     if (!this.stopped && this.hub.store.get("run", run.id)) {
-      this.hub.change(() => this.hub.store.append(run.thread, { type: "step", step, title: request.title, state: result.ok && !result.unsure ? "done" : "failed", tool: call.action!.tool,
-        ...(result.unsure ? { detail: UNCONFIRMED } : {}), ms: Date.now() - from }, run.id));
+      const detail = result.unsure ? UNCONFIRMED : result.unsent;
+      this.hub.change(({ store }) => {
+        store.append(run.thread, { type: "step", step, title: request.title, state: result.ok && !result.unsure ? "done" : "failed", tool: call.action!.tool, ...(detail ? { detail } : {}), ms: Date.now() - from }, run.id);
+        if (result.unsent) store.set("request", store.need("request", request.id), { unsent: result.unsent });
+      });
     }
     return result.unsure ? unconfirmed(request.title, result.text)
+      : result.unsent ? `He said yes to "${request.title}", but nothing was sent. If it should still go, read the conversation again and ask him with a new card, keeping any words he changed.\n${quoted(result.unsent)}`
       : result.ok ? `He said yes to "${request.title}" and it's done.\n${quoted(result.text)}` : `He said yes to "${request.title}", but it failed and nothing changed.\n${quoted(result.text)}`;
   }
 

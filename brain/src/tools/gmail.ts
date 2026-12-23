@@ -37,10 +37,10 @@ const allows = (grants: "all" | MailGrant[], key: string, access: "read" | "writ
   grants === "all" || grants.some((grant) => grant.app === "gmail" && (grant.key === undefined || grant.key === key) && (access === "read" || grant.access === "write"));
 
 /** Sends exactly the email he said yes to, if this agent may still write from that mailbox. Asked again with the same one, it doesn't send again. Once it's in the outbox, stopping comes too late. */
-export async function sendApproved(desk: MailDesk, grants: "all" | MailGrant[], given: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean }> {
+export async function sendApproved(desk: MailDesk, grants: "all" | MailGrant[], given: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean; unsent?: string }> {
   let mail: MailCompose;
   try {
-    mail = composeOf(given);
+    mail = composeOf({ seen: [], ...given });
     if (mail.bcc || mail.files || mail.forward || mail.draft) return { ok: false, text: "Failed: that isn't an email he was shown in full." };
     if (!allows(grants, mail.account, "write") || !(await desk.mailboxes()).some(({ key }) => key === mail.account)) return { ok: false, text: "Failed: sending from that mailbox isn't allowed any more." };
   } catch (error) {
@@ -51,7 +51,7 @@ export async function sendApproved(desk: MailDesk, grants: "all" | MailGrant[], 
   if (out?.state === "sent") return { ok: true, text: `Sent to ${out.to.join(", ")}.` };
   if (out?.state !== "failed") return { ok: false, unsure: true, text: "Gmail didn't say whether it sent." };
   desk.outbox.clear(mail.key);
-  return { ok: false, text: `Failed: ${out.error}` };
+  return { ok: false, text: `Failed: ${out.error}`, ...(mail.thread ? { unsent: out.error } : {}) };
 }
 
 /** What his card says of the conversation an email to `people` answers. A name stands beside its address, so one that looks like an address is left out. */
@@ -177,7 +177,7 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
       title: `${mail.thread ? "Reply" : "Send an email"} to ${mail.to.length > 2 ? `${mail.to[0]} and ${mail.to.length - 1} others` : mail.to.join(" and ")}`, yes: "Send",
       details: [{ label: "From", value: address }, { label: "To", value: mail.to.join(", ") }, ...(mail.cc ? [{ label: "Cc", value: mail.cc.join(", ") }] : []), { label: "Subject", value: mail.subject || "(none)" }, { label: "Message", value: text }],
       mail: { edit: "Message", ...(mail.thread && its ? answersMail(box.key, mail.thread, its, [...mail.to, ...(mail.cc ?? [])]) : {}) }, words: "text",
-      action: { tool: MAIL_SEND, arguments: { ...mail, text, signed: true } },
+      action: { tool: MAIL_SEND, arguments: { ...mail, ...(mail.thread && its ? { seen: its.seen } : {}), text, signed: true } },
     };
   };
 

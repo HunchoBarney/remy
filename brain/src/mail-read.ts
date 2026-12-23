@@ -408,11 +408,30 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
 }
 
 /** A conversation's messages with whatever words Gmail gave for each, for Remy to read rather than for showing. */
-export async function mailWords(run: MailRun, thread: string, signal?: AbortSignal): Promise<{ subject: string; messages: MailMessage[] }> {
+export async function mailWords(run: MailRun, thread: string, signal?: AbortSignal): Promise<{ subject: string; messages: MailMessage[]; /** Every message there is, for `unseen`. */ seen: string[] }> {
   const all = await threadMessages(run, thread, signal);
   const kept = all.filter((raw) => !gmailLabels(raw).has("TRASH"));
   const raws = kept.length ? kept : all;
-  return { subject: raws[0] ? subject(raws[0]) : "", messages: raws.flatMap((raw) => message(raw, true) ?? []) };
+  return { subject: raws[0] ? subject(raws[0]) : "", messages: raws.flatMap((raw) => message(raw, true) ?? []), seen: delivered(all).map((raw) => messageId(raw)!) };
+}
+
+/** A draft gets quoted by nothing, and sending it makes it a new message. */
+const delivered = (raws: Raw[]) => raws.filter((raw) => !gmailLabels(raw).has("DRAFT"));
+const UNSEEN_MS = 10_000;
+
+/**
+ * Why a reply he said yes to can't go. Gmail's reply action quotes the newest message there is, and nothing turns that
+ * off, so his yes covers only a conversation that has no message besides `seen`, those from when he was asked.
+ */
+export async function unseen(run: MailRun, thread: string, seen: string[] = [], signal?: AbortSignal): Promise<string | undefined> {
+  const limit = AbortSignal.timeout(UNSEEN_MS);
+  const now = seen.length ? await threadMessages(run, thread, signal ? AbortSignal.any([signal, limit]) : limit).catch(() => []) : [];
+  if (!now.length) return "That conversation couldn't be read, so nothing was sent";
+  const newer = delivered(now).filter((raw) => !seen.includes(messageId(raw)!)).pop();
+  if (!newer) return undefined;
+  const { name, email } = sender(newer);
+  const who = gmailLabels(newer).has("SENT") ? "You" : name && !name.includes("@") ? name.slice(0, 60) : email || "Someone";
+  return `${who} wrote after you were asked, so nothing was sent`;
 }
 
 /** The words of his latest sent mail, all of it or only to one address, newest first. */

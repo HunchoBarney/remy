@@ -19,6 +19,7 @@ for (const what of ["reply", "accept"] as const) {
     it.onApp((tool) => {
       if (tool === action.tool) done = true;
       if (tool === "GMAIL_FETCH_EMAILS") return reply({ messages: done && what === "reply" ? [mail, sent] : [mail] });
+      if (tool === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID") return reply({ messages: [mail] });
       if (tool === "GOOGLECALENDAR_EVENTS_LIST") return reply({ items: [invite(done && what === "accept" ? "accepted" : "needsAction")] });
       return reply({});
     });

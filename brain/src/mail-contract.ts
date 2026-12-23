@@ -113,6 +113,8 @@ export interface MailCompose {
   signed?: true;
   /** Replies in this conversation. */
   thread?: string;
+  /** The messages `thread` had when he agreed to this reply. With another there by the time it goes, it isn't sent. */
+  seen?: string[];
   /** Forwards this message, its files included. */
   forward?: string;
   files?: MailUpload[];
