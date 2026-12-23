@@ -1,7 +1,7 @@
 import { Git, GitError } from "./git.ts";
 import { refuse, type Remote } from "./projects.ts";
 import type { Task } from "./state.ts";
-import type { Need, Tokens } from "./tokens.ts";
+import { orStopped, type Need, type Tokens } from "./tokens.ts";
 import { fail } from "../protocol.ts";
 
 /**
@@ -10,13 +10,14 @@ import { fail } from "../protocol.ts";
  */
 const CREDENTIAL_HELPER = `!f() { test "$1" = get && { echo username=x-access-token; printf password=; cat <&3; echo; }; }; f`;
 
-const pushFailure = (error: GitError): never => {
+/** `exact` says that it can't be known whether the push arrived, unless the remote itself refused it. */
+const pushFailure = (error: GitError, exact: boolean): never => {
   const said = error.stderr;
   if (/non-fast-forward|fetch first|stale info/.test(said)) return refuse("diverged", "The branch on the remote has commits this task doesn't. Bring them in first.");
   if (/without `?workflows?`? (?:scope|permission)|refusing to allow .* workflow/i.test(said)) return refuse("workflowPermission", "GitHub didn't let Remy change files in .github/workflows.");
   if (/protected branch|GH006|GH013|rule violations/i.test(said)) return refuse("protectedBranch", "The repository's rules refused this push.");
   if (/GH00[17]|secret/i.test(said)) return refuse("secretFound", "GitHub refused the push because a commit seems to contain a secret.");
-  if (/Could not resolve host|Failed to connect|timed out|Connection (?:refused|reset)/i.test(said) || error.exitCode === null) {
+  if (/Could not resolve host|Failed to connect|timed out|Connection (?:refused|reset)/i.test(said) || error.exitCode === null || (exact && !/\[(?:remote )?rejected\]/.test(said))) {
     return fail("unavailable", "The remote can't be reached.", { reason: "offline", detail: "The remote can't be reached. Check the connection and try again." });
   }
   return refuse("pushRefused", "The remote refused this push.");
@@ -28,7 +29,7 @@ const refusedToken = (error: GitError) => /Authentication failed|could not read 
 const touches = async (git: Git, task: Task, known: string | undefined, commit: string, paths: readonly string[]) =>
   (await git.run(task.path, ["diff", "--name-only", "-z", known ?? task.baseCommit, commit, "--", ...paths])).text !== "";
 
-const trackingOf = (remote: Remote, branch: string) => `refs/remotes/${remote.name}/${branch}`;
+export const trackingOf = (remote: Remote, branch: string) => `refs/remotes/${remote.name}/${branch}`;
 
 /** Whether a commit the remote doesn't have brings a Git LFS pointer, whatever `.gitattributes` says by now. */
 const sendsLargeFiles = async (git: Git, task: Task, remote: Remote, commit: string) => {
@@ -45,7 +46,9 @@ const talk = async (git: Git, cwd: string, remote: Remote, tokens: Tokens, args:
   const { needs = [], ...rest } = options;
   const attempt = async (refused: boolean) => {
     if (!remote.usesToken) return git.run(cwd, args, rest);
-    const secret = await tokens.get(remote, { needs, refused });
+    const asked = tokens.get(remote, { needs, refused });
+    const secret = await (rest.signal ? orStopped(rest.signal, asked) : asked);
+    rest.signal?.throwIfAborted();
     return git.run(cwd, ["-c", `credential.helper=${CREDENTIAL_HELPER}`, "-c", "credential.useHttpPath=false", "-c", "http.followRedirects=false", ...args], { ...rest, secret });
   };
   try {
@@ -86,7 +89,7 @@ export const push = async (git: Git, task: Task, remote: Remote | undefined, tok
   } catch (error) {
     if (!(error instanceof GitError)) throw error;
     if (refusedToken(error)) return fail("authRequired", "GitHub didn't accept the push.", { reason: "github", detail: "GitHub didn't let Remy push to this repository." });
-    return pushFailure(error);
+    return pushFailure(error, only !== undefined);
   }
   // Pushing to an address leaves the person's view of the remote behind; bring this one branch up to date.
   await git.run(task.path, ["update-ref", tracking, commit]);

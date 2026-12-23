@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Offer } from "../harness/publish.ts";
+import type { Pull } from "./runs.ts";
 import { ENDED, checkRunId, type EventKind, type FolderSpec, type RunEvent, type RunState } from "../../../../../runner/src/protocol.ts";
 
 /** What he wrote to a run that was going, by the Brain's name for it. */
@@ -19,8 +20,20 @@ export interface Asking {
   /** Its request's number. */
   readonly seq: number;
   readonly offer: Offer;
-  /** What the task had changed then. */
+  /** What the task had changed then, and what he was told about his tests of that. */
   readonly mark: string;
+  readonly tests: string;
+  /** Something of it may have gone out. */
+  readonly sent?: true;
+}
+
+/** What became of his yes to that request. It is on disk before any of it is told, so a crash meanwhile changes nothing. */
+export interface Came {
+  readonly state: "came";
+  readonly seq: number;
+  readonly pull?: Pull;
+  /** Why it isn't what he said yes to. */
+  readonly why?: string;
 }
 
 export interface Saved {
@@ -50,7 +63,7 @@ export interface Saved {
   /** The Brain was told all that it changed and used. */
   readonly counted?: true;
   /** `over` once it was published, refused or couldn't be asked. The next turn may ask again. */
-  readonly publish?: Asking | { readonly state: "over" } | undefined;
+  readonly publish?: Asking | Came | { readonly state: "over" } | undefined;
 }
 
 /**

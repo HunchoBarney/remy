@@ -1,5 +1,6 @@
 // What a task's work asks before it goes to GitHub, and that only what was agreed to goes there. Against real Git and a stand-in for GitHub's API.
 import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { gitHub } from "./hub.mjs";
@@ -14,7 +15,8 @@ const onHub = async () => {
   await connect();
   run.never = new AbortController().signal;
   run.propose = (more = {}, signal = run.never) => run.harness.propose("task", { title: "Fix the sum", words: `I fixed ${run.path}/x.txt.`, repo: undefined, ...more }, signal);
-  run.publish = (offer, signal = run.never) => run.harness.publish("task", offer, signal);
+  run.published = (offer, signal = run.never) => run.harness.publish("task", offer, signal);
+  run.publish = async (offer) => (await run.published(offer)).pullRequest;
   run.refused = async (asked) => (await asked.then(() => assert.fail("it should be refused"), (error) => error)).extra;
   run.remote = (ref = run.plan.branch) => git(run.bare, "for-each-ref", "--format=%(objectname)", `refs/heads/${ref}`);
   run.posts = () => run.hub.calls.filter(([method]) => method === "POST").length;
@@ -83,7 +85,10 @@ test("a pull request whose answer got lost, or that a crash came before, isn't o
     const answer = await api(method, path, body);
     return path.endsWith("/pulls") ? [502, {}] : answer;
   };
-  assert.equal((await run.publish(offer)).number, 1);
+  const { reason, detail: said } = await run.refused(run.publish(offer));
+  assert.equal(reason, "offline");
+  assert.match(said, /is on GitHub, and its pull request may be open already/);
+  assert.equal((await run.publish(offer)).number, 1, "trying again finds it");
   assert.equal(run.posts(), 1);
 
   const crashed = await onHub();
@@ -162,7 +167,7 @@ test("a Stop keeps back what hasn't gone out, and says what has", async () => {
   early.abort();
   await assert.rejects(run.propose({}, early.signal), { name: "AbortError" });
   const { offer } = await run.propose();
-  await assert.rejects(run.publish(offer, early.signal), { name: "AbortError" });
+  await assert.rejects(run.published(offer, early.signal), { name: "AbortError" });
   assert.equal(run.remote(), "");
 
   const { api } = run.server;
@@ -174,6 +179,163 @@ test("a Stop keeps back what hasn't gone out, and says what has", async () => {
   late.abort();
   const { reason, detail: said } = await run.refused(push);
   assert.equal(reason, "stopped");
-  assert.match(said, /^Stopped (while|after)/);
+  assert.match(said, /^Stopped while publishing\./);
   assert.equal(run.posts(), 0, "no pull request follows");
+});
+
+/** Someone else's commit on the branch, on top of what is there. */
+const theirs = ({ root, bare, plan }) => {
+  const other = join(root, "theirs");
+  git(root, "clone", "-q", bare, other);
+  git(other, "checkout", "-q", plan.branch);
+  git(other, "commit", "-q", "--allow-empty", "-m", "theirs");
+  git(other, "push", "-q", "origin", plan.branch);
+  return git(other, "rev-parse", "HEAD");
+};
+
+test("a Stop while GitHub wants another token sends nothing more", async () => {
+  const run = await onHub();
+  write(run.path, { "x.txt": "x\n" });
+  const { offer } = await run.propose();
+  const stop = new AbortController();
+  const { api } = run.server;
+  let posts = 0;
+  run.server.api = async (method, path, body) => (method === "POST" && path.endsWith("/pulls") ? (posts++, [401, {}]) : api(method, path, body));
+  run.onEvent = (event) => {
+    if (event !== "github.needed") return;
+    stop.abort();
+    void run.call("github.token", { host: run.server.host, repository: "someone/thing", token: run.server.token });
+  };
+  const { reason, detail: said } = await run.refused(run.published(offer, stop.signal));
+  assert.equal(reason, "stopped");
+  assert.match(said, /is on GitHub, but its pull request isn't there yet/);
+  assert.equal(posts, 1);
+  assert.equal(run.posts(), 0);
+});
+
+test("a commit that someone else pushed meanwhile never passes for the one he agreed to", async () => {
+  const run = await onHub();
+  write(run.path, { "x.txt": "x\n" });
+  const { offer } = await run.propose();
+  const { api } = run.server;
+  let head;
+  run.server.api = async (method, path, body) => {
+    if (!head && run.remote() === offer.commit) head = theirs(run);
+    return api(method, path, body);
+  };
+  assert.equal((await run.refused(run.publish(offer))).reason, "headMoved");
+  assert.equal(run.posts(), 0);
+  assert.equal(run.remote(), head);
+
+  // Right while it is opened, which GitHub can't be asked to rule out.
+  const late = await onHub();
+  write(late.path, { "x.txt": "x\n" });
+  const { offer: other } = await late.propose();
+  const { api: before } = late.server;
+  late.server.api = async (method, path, body) => {
+    if (path.endsWith("/pulls")) theirs(late);
+    return before(method, path, body);
+  };
+  const { pullRequest, why } = await late.published(other);
+  assert.equal(pullRequest.headCommit, late.remote());
+  assert.match(why, /^Pull request #1 has [0-9a-f]{8} into main on GitHub now, which isn't what you said yes to/);
+});
+
+test("only the pull request he agreed to counts as his, at the commit GitHub says it has", async () => {
+  const run = await onHub();
+  write(run.path, { "x.txt": "x\n" });
+  const { offer } = await run.propose();
+  await run.call("changes.push");
+  run.hub.pulls.push({ number: 1, title: "To another branch", headRefName: offer.branch, headRefOid: offer.commit, baseRefName: "release" });
+  assert.equal((await run.refused(run.publish(offer))).reason, "pullRequestChanged");
+  run.hub.pulls[0].baseRefName = "main";
+  write(run.path, { "x.txt": "more\n" });
+  const { offer: more } = await run.propose();
+  assert.equal(more.number, 1);
+  run.hub.pulls[0].state = "CLOSED";
+  run.hub.pulls.push({ number: 2, title: "Another", headRefName: offer.branch, headRefOid: "c".repeat(40), baseRefName: "main" });
+  assert.equal((await run.refused(run.publish(more))).reason, "pullRequestChanged");
+  assert.equal(run.remote(), offer.commit);
+});
+
+test("a push that would change several pull requests, or has nowhere to go, isn't made", async () => {
+  const run = await onHub();
+  write(run.path, { "x.txt": "x\n" });
+  const { offer } = await run.propose();
+  const both = ["main", "release"].map((baseRefName, at) => ({ number: at + 1, title: baseRefName, headRefName: offer.branch, headRefOid: "0".repeat(40), baseRefName }));
+  run.hub.pulls.push(...both);
+  assert.equal((await run.refused(run.propose())).reason, "sharedBranch");
+  assert.equal((await run.refused(run.publish(offer))).reason, "sharedBranch");
+  run.hub.pulls.length = 0;
+  git(run.bare, "branch", "-m", "main", "trunk");
+  assert.equal((await run.refused(run.publish(offer))).reason, "unknownBase");
+  assert.equal(run.remote(), "");
+});
+
+test("a push whose answer got lost may have arrived, and is found when it is tried again", async () => {
+  const run = await onHub();
+  write(run.path, { "x.txt": "x\n" });
+  const { offer } = await run.propose();
+  run.server.cut = (path) => path.endsWith("/git-receive-pack");
+  const error = await run.publish(offer).then(() => assert.fail("it should fail"), (caught) => caught);
+  assert.equal(error.code, "unavailable");
+  assert.match(error.extra.detail, /may be on GitHub already/);
+  assert.equal(run.remote(), offer.commit);
+  run.server.cut = undefined;
+  assert.equal((await run.publish(offer)).headCommit, offer.commit);
+  assert.equal(run.posts(), 1);
+
+  // Git tries it again by itself, and is refused because it is there.
+  const once = await onHub();
+  write(once.path, { "x.txt": "x\n" });
+  const { offer: other } = await once.propose();
+  let cuts = 0;
+  once.server.cut = (path) => path.endsWith("/git-receive-pack") && ++cuts === 1;
+  assert.equal((await once.publish(other)).headCommit, other.commit);
+  assert.equal(once.posts(), 1);
+});
+
+test("the question names every file and commit that would leave, or isn't asked", async () => {
+  const run = await onHub();
+  write(run.path, { "passing.txt": "readable in the history\n" });
+  await run.call("changes.commit", { message: "One\n\nWith more to say." });
+  rmSync(join(run.path, "passing.txt"));
+  const names = Array.from({ length: 150 }, (_, at) => `file-${at}-${"x".repeat(80)}.txt`);
+  write(run.path, Object.fromEntries(names.map((name) => [name, "text\n"])));
+  const { question } = await run.propose();
+  const all = question.details.filter(({ label }) => label.startsWith("Changes")).map(({ value }) => value).join("\n");
+  for (const name of names) assert.ok(all.includes(`${name} (added)`), name);
+  assert.match(detail({ question }, "Also in its history"), /passing\.txt/);
+  assert.match(detail({ question }, "Commit"), /2 commits in all:\n.* Fix the sum\n.* One\nWith more to say\.$/);
+  assert.ok(question.details.length <= 20 && question.details.every(({ value }) => value.length <= 8_000));
+
+  write(run.path, Object.fromEntries(Array.from({ length: 1_000 }, (_, at) => [`more-${at}-${"y".repeat(180)}.txt`, "text\n"])));
+  assert.equal((await run.refused(run.propose())).reason, "tooMuch");
+});
+
+test("nothing public says where things are on his computer", async () => {
+  const run = await onHub();
+  write(run.path, { "x.txt": "x\n" });
+  const { offer, question } = await run.propose({ title: `Fix ${run.folder}/x.txt`, words: `See ${run.path}/x.txt, ${run.folder}/README.md, ${run.home}/notes and /Users/someone.else/Downloads/log.txt.` });
+  assert.equal(offer.body, "See x.txt, README.md, ~/notes and ~/Downloads/log.txt.");
+  assert.match(detail({ question }, "Commit"), / Fix x\.txt, by /);
+  assert.equal(git(run.path, "log", "-1", "--format=%s"), "Fix x.txt");
+});
+
+test("taking back all that was published is something to publish", async () => {
+  const run = await onHub();
+  write(run.path, { "x.txt": "x\n" });
+  const { offer } = await run.propose();
+  await run.publish(offer);
+  rmSync(join(run.path, "x.txt"));
+  const { offer: undo, question } = await run.propose();
+  assert.equal(question.title, "Add this to pull request #1?");
+  assert.match(detail({ question }, "Changes"), /x\.txt \(deleted\)/);
+  const { api } = run.server;
+  run.server.api = async (...call) => {
+    run.hub.pulls[0].headRefOid = run.remote();
+    return api(...call);
+  };
+  assert.equal((await run.publish(undo)).headCommit, undo.commit);
+  assert.equal(git(run.bare, "ls-tree", "--name-only", run.plan.branch), git(run.bare, "ls-tree", "--name-only", "main"));
 });

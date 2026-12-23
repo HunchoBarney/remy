@@ -390,7 +390,7 @@ export class Harness {
   /** Asks what publishing a task's work would do, for the Brain's runs. */
   propose(threadId: string, input: Parameters<typeof propose>[2], signal: AbortSignal) {
     return this.alone({ threadId }, (task) => propose({
-      ...{ git: this.git, tokens: this.tokens },
+      ...{ git: this.git, tokens: this.tokens, home: this.userHome },
       commit: (message) => this.commit(task, { message }),
       changes: () => this.changes(threadId),
     }, task, input, signal));

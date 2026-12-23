@@ -1,0 +1,252 @@
+// What a run does with his answer to its question whether to publish, whatever comes in between. Driven without T3, Codex or GitHub.
+import assert from "node:assert/strict";
+import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { Journal } from "../src/core/journal.ts";
+import { CoreRuns } from "../src/core/runs.ts";
+import { ProtocolError } from "../src/protocol.ts";
+
+const cleanup = [];
+after(() => cleanup.forEach((run) => run()));
+
+const folder = () => {
+  const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-core-publish-"));
+  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+};
+const RUN = "run_x";
+const command = (op, more = {}) => ({ command: `${op}-${JSON.stringify(more)}`, op, run: RUN, ...more });
+const words = command("message", { text: "One more thing" });
+const yes = command("answer", { request: "q2", yes: true });
+const no = command("answer", { request: "q2", yes: false });
+const stop = command("stop");
+const PULL = { url: "https://example.invalid/pull/1", title: "A", state: "open", head: "a" };
+const lost = () => new ProtocolError("unavailable", "Offline.", { reason: "offline", sent: true, detail: "It may be on GitHub already." });
+const refused = () => new ProtocolError("invalid", "No.", { reason: "pullRequestRefused", detail: "GitHub refused this pull request." });
+const tick = async () => {
+  for (let at = 0; at < 20; at++) await new Promise((done) => setImmediate(done));
+};
+const until = async (what) => {
+  for (let at = 0; at < 1_000 && !what(); at++) await new Promise((done) => setTimeout(done, 10));
+  assert.ok(what());
+};
+
+/** A run that asked him, in `root` if a helper left one there. */
+const asking = (root = folder()) => {
+  if (Journal.all(root).length === 0) {
+    const journal = Journal.create(root, RUN, { runId: RUN, engine: "codex", title: "A", prompt: "A", access: "write", repo: "a/b" });
+    journal.add("state", { state: "running" });
+    journal.add("request", { title: "Publish?", yes: "Publish", details: [{ label: "Changes", value: "Not tested" }] });
+    journal.save({ started: true, publish: { state: "asked", seq: 2, offer: { commit: "a" }, mark: "a", tests: "Not tested" } });
+  }
+  const run = { root, calls: [], sent: [], at: { threadId: "task", active: false, queued: false, sent: false, agents: false, branch: "b", base: "main", outcome: "completed" } };
+  run.changes = { mark: "a", tests: "Not tested", files: 1, additions: 1, deletions: 0 };
+  run.host = {
+    idle() {}, log() {}, parallel: 1, look: () => ({ ...run.at }), had: () => false,
+    changes: async () => run.changes,
+    usage: async () => undefined,
+    propose: async () => void run.calls.push("propose"),
+    publish: async () => (run.calls.push("publish"), { pull: PULL }),
+    next: async (threadId, { text }) => (run.calls.push(text), (run.at.active = true), { threadId, go() {} }),
+    stop: async () => true,
+  };
+  run.core = new CoreRuns({ root, host: run.host, send: (text) => run.sent.push(JSON.parse(text)) });
+  run.connect = (publish = true) => run.core.connect("Mac", [], publish);
+  run.ready = async (...commands) => {
+    run.core.receive(JSON.stringify({ type: "runner.ready", runner: "m", acked: { [RUN]: 2 }, commands }), false);
+    await tick();
+  };
+  run.gets = async (one) => {
+    run.core.receive(JSON.stringify({ type: "runner.command", command: one }), false);
+    await tick();
+  };
+  run.saved = () => Journal.all(root)[0].saved;
+  run.told = (kind) => {
+    const all = Journal.all(root)[0].owed;
+    return all.filter((event) => event.kind === kind).map(({ data }) => data);
+  };
+  run.finish = () => (run.at.active = false, run.core.ended("task"), tick());
+  run.connect();
+  cleanup.push(() => run.core.shut());
+  return run;
+};
+
+test("his words, or a turn of his own, take the question back before an older yes counts", async () => {
+  const run = asking();
+  await run.ready(words, yes);
+  assert.deepEqual(run.calls, ["One more thing"]);
+  assert.deepEqual(run.told("answered"), [{ requestId: `${RUN}.2` }]);
+
+  const own = asking();
+  await own.ready();
+  own.core.moving("task");
+  own.at.active = true;
+  await own.gets(yes);
+  own.core.moved("task");
+  await tick();
+  assert.deepEqual(own.calls, []);
+  await own.finish();
+  assert.deepEqual(own.calls, ["propose"], "he is asked about what is there now");
+
+  const unseen = asking();
+  await unseen.ready();
+  unseen.at.active = true;
+  await unseen.gets(yes);
+  assert.deepEqual(unseen.calls, []);
+  assert.equal(unseen.saved().publish, undefined);
+});
+
+test("what couldn't be published doesn't end a run that goes on with something newer", async () => {
+  const run = asking();
+  let fail;
+  run.host.publish = () => new Promise((_, no) => (fail = no));
+  await run.ready(yes);
+  run.at.active = true;
+  fail(refused());
+  await tick();
+  assert.equal(run.saved().state, "running");
+  assert.deepEqual(run.told("step").map(({ title, ok }) => ({ title, ok })), [{ title: "GitHub refused this pull request.", ok: false }]);
+  await run.finish();
+  assert.deepEqual(run.calls, ["propose"]);
+  assert.equal(run.saved().state, "done");
+});
+
+test("whenever its helper is killed, what became of his yes is told once and the same", async () => {
+  for (const [how, publish] of [["done", async () => ({ pull: PULL })], ["failed", async () => Promise.reject(refused())], ["failed", async () => ({ pull: PULL, why: "It has another commit." })]]) {
+    const run = asking();
+    run.host.publish = publish;
+    const left = [];
+    const { save, add } = Journal.prototype;
+    const keep = () => {
+      const copy = folder();
+      cpSync(run.root, copy, { recursive: true });
+      left.push(copy);
+    };
+    Journal.prototype.save = function (change) {
+      save.call(this, change);
+      if (this.saved.publish?.state !== "asked") keep();
+    };
+    Journal.prototype.add = function (...event) {
+      const added = add.apply(this, event);
+      if (this.saved.publish?.state !== "asked") keep();
+      return added;
+    };
+    try {
+      await run.ready(yes);
+    } finally {
+      Object.assign(Journal.prototype, { save, add });
+    }
+    const outcome = ({ saved, told }) => ({ state: saved().state, reason: told("state").at(-1).reason, pulls: told("pull").length, steps: told("step").length });
+    const expected = outcome(run);
+    assert.equal(expected.state, how);
+    assert.ok(left.length >= 5);
+    for (const copy of left) {
+      const next = asking(copy);
+      // Once its outcome is known, GitHub isn't asked again.
+      next.host.publish = async () => (next.calls.push("publish"), publish());
+      const known = !["yes", undefined].includes(next.saved().publish?.state);
+      await next.ready();
+      assert.deepEqual(outcome(next), expected);
+      if (known) assert.deepEqual(next.calls, []);
+    }
+  }
+});
+
+test("a lost answer is tried again, also by the next helper, until his words wait", async () => {
+  const run = asking();
+  run.host.publish = async () => {
+    run.calls.push("publish");
+    if (run.calls.length === 1) throw lost();
+    return { pull: PULL };
+  };
+  await run.ready(yes);
+  assert.equal(run.saved().state, "running");
+  assert.equal(run.saved().publish.state, "yes");
+  const next = asking((() => {
+    const copy = folder();
+    cpSync(run.root, copy, { recursive: true });
+    return copy;
+  })());
+  await next.ready();
+  assert.deepEqual([next.calls, next.saved().state], [["publish"], "done"]);
+  await until(() => run.saved().state === "done");
+  assert.deepEqual(run.calls, ["publish", "publish"]);
+  assert.equal(run.told("pull").length, 1);
+
+  const spoken = asking();
+  spoken.host.publish = async () => Promise.reject(lost());
+  await spoken.ready(yes);
+  await spoken.gets(words);
+  assert.deepEqual(spoken.calls, ["One more thing"]);
+  assert.deepEqual(spoken.told("step").map(({ title }) => title), ["It may be on GitHub already."]);
+  assert.equal(spoken.saved().state, "running");
+});
+
+test("turned off, it stops what is being published and says so", async () => {
+  const run = asking();
+  let signal;
+  run.host.publish = (_, offer, given) => new Promise((_yes, no) => given.addEventListener("abort", () => no(given.reason), { once: !!(signal = given) }));
+  await run.ready(yes);
+  run.connect(false);
+  assert.ok(signal.aborted);
+  await run.ready();
+  assert.equal(run.saved().state, "failed");
+  assert.match(run.told("state").at(-1).reason, /may not publish from this computer any more, so nothing was published/);
+
+  const looking = asking();
+  looking.changes = { ...looking.changes, mark: "b" };
+  let left;
+  looking.host.propose = (_, input, given) => new Promise((_yes, no) => given.addEventListener("abort", () => no((left = given.reason)), { once: true }));
+  await looking.ready();
+  looking.connect(false);
+  await looking.ready();
+  assert.ok(left);
+  assert.equal(looking.saved().state, "done");
+});
+
+test("a Stop says what may have gone out already, and is quiet when nothing had", async () => {
+  for (const [error, steps] of [[undefined, []], [new ProtocolError("stale", "Stopped.", { reason: "stopped", sent: true, detail: "Stopped while publishing. b is on GitHub." }), ["Stopped while publishing. b is on GitHub."]]]) {
+    const run = asking();
+    run.host.publish = (_, offer, signal) => new Promise((_yes, no) => signal.addEventListener("abort", () => no(error ?? signal.reason), { once: true }));
+    await run.ready(yes);
+    await run.gets(stop);
+    assert.equal(run.saved().state, "stopped");
+    assert.deepEqual(run.told("step").map(({ title }) => title), steps);
+  }
+
+  // One that reached a run whose helper was killed over it.
+  const run = asking();
+  run.host.publish = () => new Promise(() => {});
+  await run.ready(yes);
+  const copy = folder();
+  cpSync(run.root, copy, { recursive: true });
+  const next = asking(copy);
+  await next.ready(stop);
+  assert.equal(next.saved().state, "stopped");
+  assert.deepEqual(next.calls, []);
+  assert.match(next.told("step")[0].title, /may be on GitHub already/);
+});
+
+test("he is asked again once his tests say something else, and a no stays one", async () => {
+  const run = asking();
+  await run.ready();
+  assert.deepEqual(run.calls, []);
+  run.changes = { ...run.changes, tests: "Tests failed" };
+  await run.core.changed("task");
+  await tick();
+  assert.deepEqual(run.calls, ["propose"]);
+  assert.equal(run.told("answered").length, 1);
+
+  const refusal = asking();
+  await refusal.ready(no, yes);
+  assert.deepEqual(refusal.calls, []);
+  assert.equal(refusal.saved().state, "done");
+
+  // Work that took everything back can still have to be published.
+  const undone = asking();
+  undone.changes = { mark: "", tests: "", files: 0, additions: 0, deletions: 0 };
+  await undone.ready();
+  assert.deepEqual(undone.calls, ["propose"]);
+});

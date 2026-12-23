@@ -18,17 +18,23 @@ export const gitHub = (bare) => {
       const { number, after, ...before } = body.variables;
       const repository = { defaultBranchRef: { name: "main" }, squashMergeAllowed: hub.squash, mergeCommitAllowed: hub.merge, rebaseMergeAllowed: hub.rebase };
       const numbered = hub.pulls.find((pull) => pull.number === number);
-      if (after !== undefined) return [200, { data: { repository: { pullRequest: { reviewThreads: threads(numbered.unresolved, after) } } } }];
+      if (after !== undefined && number !== undefined) return [200, { data: { repository: { pullRequest: { reviewThreads: threads(numbered.unresolved, after) } } } }];
       if (body.query.includes("$threads")) return [200, { data: { repository: { pullRequest: { comments: last(hub.comments, 100, before.comments ?? undefined), reviews: last(hub.reviews, 100, before.reviews ?? undefined), reviewThreads: last(hub.threads, 50, before.threads ?? undefined) } } } }];
       if (number !== undefined) return [200, { data: { repository: { ...repository, pullRequest: numbered ? node(numbered) : null } } }];
       const nodes = hub.pulls.filter(({ headRefName }) => headRefName === body.variables.branch).map(node).reverse();
+      if (body.query.includes("$base")) {
+        const { head, base } = body.variables;
+        const [there, onto] = [head, base].map((ref) => git(bare, "for-each-ref", "--format=%(objectname)", ref));
+        return [200, { data: { repository: { ...repository, head: there ? { target: { oid: there } } : null, base: onto ? { name: base.replace("refs/heads/", "") } : null, pullRequests: threads(nodes, after ?? 0) } } }];
+      }
       return [200, { data: { repository: { ...repository, pullRequests: { nodes } } } }];
     }
     hub.calls.push([method, path, body]);
     if (hub.refuse) return hub.refuse;
     if (method === "POST") {
-      hub.pulls.push({ number: hub.pulls.length + 1, title: body.title, isDraft: body.draft, headRefName: body.head, headRefOid: git(bare, "rev-parse", body.head), baseRefName: body.base });
-      return [201, {}];
+      const [number, sha] = [hub.pulls.length + 1, git(bare, "rev-parse", body.head)];
+      hub.pulls.push({ number, title: body.title, isDraft: body.draft, headRefName: body.head, headRefOid: sha, baseRefName: body.base });
+      return [201, { number, html_url: `${hub.site}/${number}`, title: body.title, draft: body.draft, head: { sha }, base: { ref: body.base } }];
     }
     Object.assign(hub.pulls.find((pull) => path.endsWith(`/${pull.number}/merge`)), { state: "MERGED" });
     return [200, { sha: "merge-commit", merged: true }];

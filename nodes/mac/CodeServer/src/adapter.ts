@@ -323,6 +323,18 @@ export class Adapter {
   }
 
   private async harnessRequest(harness: Harness, method: string, params: Record<string, unknown>): Promise<Handled> {
+    if (!OWN_MOVES.has(method) || !this.core) return this.harnessHandled(harness, method, params);
+    // A yes that comes while this goes on is for what was there before.
+    const { core } = this;
+    core.moving(String(params.threadId));
+    try {
+      return await this.harnessHandled(harness, method, params);
+    } finally {
+      core.moved(String(params.threadId));
+    }
+  }
+
+  private async harnessHandled(harness: Harness, method: string, params: Record<string, unknown>): Promise<Handled> {
     switch (method) {
       case "models.list":
         return { result: listModels((await this.codex())?.models ?? []) };
@@ -364,7 +376,6 @@ export class Adapter {
         return { result: { removed: await this.unqueue(harness, params.turnId) } };
       default: {
         const result = await harness.handle(method, params);
-        if (OWN_MOVES.has(method)) this.core?.moved(String(params.threadId));
         return result ? { result } : fail("unsupported", `Unknown method ${method}.`);
       }
     }
@@ -441,7 +452,10 @@ export class Adapter {
         const found = await harness.propose(threadId, input, signal);
         return found && "pullRequest" in found ? { pull: pullOf(found.pullRequest) } : found;
       },
-      publish: async (threadId, offer, signal) => pullOf(await harness.publish(threadId, offer, signal)),
+      publish: async (threadId, offer, signal) => {
+        const { pullRequest, why } = await harness.publish(threadId, offer, signal);
+        return { pull: pullOf(pullRequest), ...(why !== undefined && { why }) };
+      },
       remove: async (threadId) => {
         try {
           // T3 says a moment after a turn's end that its thread rests.
@@ -1708,11 +1722,11 @@ export class Adapter {
   }
 }
 
-/** What he does to a task's branch himself, which can be what a run asks him about. */
-const OWN_MOVES: ReadonlySet<string> = new Set(["changes.commit", "changes.push", "pr.open", "pr.merge"]);
+/** What he does in a task himself, after which what a run asks him about can be done or another. */
+const OWN_MOVES: ReadonlySet<string> = new Set(["turn.message", "changes.commit", "changes.push", "pr.open", "pr.merge"]);
 
 /** Without its checks, which nobody would bring up to date yet. */
-const pullOf = ({ url, title, state, headCommit }: PullRequest): Pull => ({ url, title, state, head: headCommit });
+const pullOf = ({ url, title, state, headCommit }: Pick<PullRequest, "url" | "title" | "state" | "headCommit">): Pull => ({ url, title, state, head: headCommit });
 
 const newTurnId = () => `turn-${randomUUID()}`;
 

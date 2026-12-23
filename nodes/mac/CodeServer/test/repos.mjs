@@ -319,6 +319,7 @@ export const gitServer = async (parent, bare, token) => {
     const out = [];
     child.stdout.on("data", (chunk) => out.push(chunk));
     child.on("close", () => {
+      if (server.cut?.(url.pathname)) return request.socket.destroy();
       const all = Buffer.concat(out);
       const end = all.indexOf("\r\n\r\n");
       const headers = Object.fromEntries(all.subarray(0, end).toString().split("\r\n").map((line) => line.split(": ")));
