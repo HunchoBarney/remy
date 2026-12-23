@@ -189,10 +189,13 @@ export class ContactDirectory {
     return this.state.meetings?.rows.find(event => event.id === id)
   }
 
-  /** Marks his new answer on the meetings this directory has read. */
-  answered(said: (events: CalEvent[]) => CalEvent[]) {
+  /** Marks his new answer on the meetings this directory has read. `again`: Google may keep another on some, so they are read once more. */
+  answered(said: (events: CalEvent[]) => CalEvent[], again: boolean) {
     const { meetings } = this.state
-    if (meetings?.rows) this.set({ meetings: { ...meetings, rows: said(meetings.rows) } })
+    if (!meetings) return
+    const reread = again || meetings.state === "loading"
+    this.set({ meetings: { ...meetings, rows: said(meetings.rows), ...(reread && { state: "ready" }) } })
+    if (reread) this.sources?.loadMeetings(true)
   }
 
   /** Reads Mac Contacts without asking for anything, when macOS already allows it. */

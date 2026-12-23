@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client"
 import { MotionConfig, MotionGlobalConfig } from "motion/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
+import { sourcesOf } from "@/bridge/contact-sources"
 import type { CalEvent, FeedItem, FoundEvent, Inbound, Outbound } from "@/bridge/types"
 import { eventInvite } from "@/lib/invite"
 import { RemyProvider, useRemyState } from "@/state"
@@ -198,4 +199,25 @@ it("never has his search and its own out together, and reads again once his is d
   expect(client.state.foundEvents[0].answer?.status).toBe("no")
   act(() => client.searchEvents(""))
   expect(queries()).toHaveLength(5)
+})
+
+it("reads a person's meetings again after an answer for every date, or one that lands while they load", async () => {
+  const week = { status: "no", series: "weekly" } as const
+  const rows = [on("googlecalendar:a1:p:w1", week), on("googlecalendar:a1:p:w2", week)]
+  const { client, all, receive } = home(rows)
+  const asks = () => all.filter(message => message.id?.startsWith("contacts-meetings-"))
+  const load = async (n: number) => { for (const ask of asks().slice(n)) await receive({ ...ask, type: "calendar", calendars: [], events: rows } as Inbound) }
+  const status = () => client.contacts.meeting("googlecalendar:a1:p:w2")?.answer?.status
+  const answered = (scope: "one" | "all") => receive({ type: "event.answered", event: "googlecalendar:a1:p:w1", answer: "yes", scope, series: "weekly" })
+  act(() => sourcesOf(client.contacts).loadMeetings())
+  await answered("one")
+  expect(asks()).toHaveLength(4)
+  await load(2)
+  await answered("one")
+  expect(asks()).toHaveLength(4)
+  await answered("all")
+  expect([status(), asks().length]).toEqual(["yes", 6])
+  await load(4)
+  expect(status()).toBe("no")
+  act(() => client.contacts.clear())
 })

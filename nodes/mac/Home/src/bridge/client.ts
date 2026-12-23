@@ -686,7 +686,7 @@ export class RemyClient {
     })
     for (const parts of [this.calParts, this.gridParts]) if (parts.brain) parts.brain = { ...parts.brain, events: said(parts.brain.events) }
     this.seenDays = { ...this.seenDays, events: said(this.seenDays.events) }
-    this.contacts.answered(said)
+    this.contacts.answered(said, scope === "all")
     this.set({
       feed, answers, foundEvents: said(s.foundEvents),
       ...(s.calendar && { calendar: { ...s.calendar, events: said(s.calendar.events) } }),
