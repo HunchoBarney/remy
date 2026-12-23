@@ -107,7 +107,8 @@ test("a reply sent from Home is in the conversation he already had open in Mail"
 test("at his window's size Home reads from the ask box to what Remy did, with his day on the right and Remy's face once", async () => {
   const own = await person(rig, { width: 1263, height: 686, dark: true })
   try {
-    await own.sees("What Remy did", 60_000)
+    // The sidebar says these names from the start, so wait for the page's own.
+    for (const name of ["Needs you", "Mail", "What Remy did"]) await own.page.locator(`.day-work section[aria-label="${name}"]`).waitFor({ timeout: 60_000 })
     await own.page.locator(".day-todos li").first().waitFor({ timeout: 30_000 })
     await own.page.getByRole("region", { name: "Today" }).getByText("Design review").waitFor({ state: "attached", timeout: 30_000 })
     await own.shot("home-day-right")
