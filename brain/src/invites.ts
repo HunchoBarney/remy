@@ -69,7 +69,7 @@ function notAsShown(row: GoogleRow | undefined, shown: InvitePress["shown"], tim
  */
 export async function answerInvite(calendar: Calendar, google: GoogleCalendarRoute, press: InvitePress, timeZone: string, stopped: () => boolean): Promise<{ item: ActivityItem; said: string } | undefined> {
   const { event, answer, scope, shown, at } = press;
-  const within = (ms: number) => AbortSignal.timeout(Math.max(0, Math.min(ms, at + ANSWER_MS - Date.now())));
+  const within = (ms: number) => AbortSignal.timeout(Math.max(0, Math.min(ms, at + ANSWER_MS - calendar.now())));
   const read = (ms: number) => {
     const signal = within(ms);
     return pressedEvent((tool, args) => google.run(tool, args, signal), press);
@@ -99,7 +99,7 @@ export async function answerInvite(calendar: Calendar, google: GoogleCalendarRou
       const already = his(before) === wanted;
       if (scope === "one" && already) return undefined;
       if (stopped()) throw new Refusal("Stopped before answering the invite.");
-      if (Date.now() - at > ACCEPT_MS.before) throw new Refusal("That took too long, so nothing was sent. Try again.");
+      if (calendar.now() - at > ACCEPT_MS.before) throw new Refusal("That took too long, so nothing was sent. Try again.");
       let row = await send(scope === "all" ? shown.series! : event, scope === "one" || !already);
       if (row && scope === "all" && row.id !== event) {
         // An answer he gave this one by itself stays when the series gets another, so it's sent again for this one.
@@ -108,7 +108,7 @@ export async function answerInvite(calendar: Calendar, google: GoogleCalendarRou
       }
       console.log(JSON.stringify({ event: "calendar_write", app: "googlecalendar", op: "rsvp" }));
       const { title, start, all_day } = googleEvent(before!, timeZone);
-      const what = scope === "all" ? `every "${title}"` : `"${title}" on ${when(start, timeZone, all_day, Date.now())}`;
+      const what = scope === "all" ? `every "${title}"` : `"${title}" on ${when(start, timeZone, all_day, calendar.now())}`;
       const said = `${SAID[answer]} ${what}`;
       return { said, item: activity({ app: "googlecalendar", text: row ? said : `Sent your ${answer} to ${what}, not confirmed`, undoable: false, ...(row ? { ...proof(row.htmlLink), verified: true } : { verified: false }) }) };
     } finally {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Calendar, type GoogleCalendarRoute } from "../src/calendar.ts";
+import { answerInvite } from "../src/invites.ts";
 import { memorySql } from "./sqlite.ts";
 
 const NOW = Date.parse("2026-12-10T18:00:00Z");
@@ -234,7 +235,7 @@ test("an answer to a whole series ends within the time Home waits, however slow 
     throw Object.assign(new Error("slow"), { name: "TimeoutError" });
   };
   const press = { key: "one", event: "weekly_1", answer: "yes", scope: "all", at: NOW, shown: { title: "Dentist", start: Date.parse(at(2)), end: Date.parse(at(2 + 1 / 24)), series: "weekly" } } as const;
-  const answered = await new Calendar(memorySql(), () => now).answer({ account: { app: "googlecalendar", id: "one" }, key: "one", writable: true, run }, press, "UTC", () => false);
+  const answered = await answerInvite(new Calendar(memorySql(), () => now), { account: { app: "googlecalendar", id: "one" }, key: "one", writable: true, run }, press, "UTC", () => false);
   assert.deepEqual([sent, answered?.item.verified], [["weekly", "weekly_1"], false]);
   assert.ok(now - NOW <= 55_000, `it took ${now - NOW} ms`);
 });

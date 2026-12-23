@@ -590,7 +590,7 @@ export class Calendar {
 
   private readonly undos: Undos;
 
-  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now, scope?: string) {
+  constructor(private readonly sql: Sql, readonly now: () => number = Date.now, scope?: string) {
     this.cache = new PlanCache(sql, now, scope);
     this.undos = new Undos(sql, now);
     sql.exec(`CREATE TABLE IF NOT EXISTS remy_events (id TEXT PRIMARY KEY, title TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
