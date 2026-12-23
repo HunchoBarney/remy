@@ -10,6 +10,27 @@ export const MAX_PIECE_WORDS = 4000;
 /** The most of what an earlier piece said that a later one starts with. */
 const MAX_SAID = 6000;
 const DRAFT = "Plan this goal:";
+const UNCHANGED = "Remy didn't change the plan.";
+
+/** `pieces` with each one after all it waits for. */
+export function inOrder<P extends PlanDraftPiece>(pieces: readonly P[]): P[] {
+  const placed: P[] = [];
+  for (let left = [...pieces]; left.length;) {
+    const next = left.find(({ after }) => !left.some(({ id }) => after.includes(id))) ?? left[0];
+    placed.push(next);
+    left = left.filter((piece) => piece !== next);
+  }
+  return placed;
+}
+
+/** Whether two plans are the same but for the ids and the order they're listed in. */
+function alike(a: readonly PlanDraftPiece[], b: readonly PlanDraftPiece[]): boolean {
+  const plain = (pieces: readonly PlanDraftPiece[]) => {
+    const placed = inOrder(pieces);
+    return JSON.stringify(placed.map(({ title, text, agent, runner, after }) => [title, text, agent, runner, after.map((id) => placed.findIndex((piece) => piece.id === id)).sort((x, y) => x - y)]));
+  };
+  return plain(a) === plain(b);
+}
 
 /** What may happen to a goal's plan. Each method belongs inside `store.change`, like those of `Work`. */
 export class Plans {
@@ -18,8 +39,7 @@ export class Plans {
   private get store() { return this.work.store; }
 
   create(project: string, goal: string): Plan {
-    const { store, work } = this;
-    if (store.need("project", project).archived) throw new CoreError("refused", "This project is archived. Bring it back first.");
+    const { store } = this;
     const plan = store.add("plan", { id: `pln_${crypto.randomUUID()}`, title: firstLine(goal, 160), goal, project, state: "drafting", pieces: [] });
     return this.ask(plan, `${DRAFT}\n${goal}`);
   }
@@ -33,6 +53,7 @@ export class Plans {
   /** Has Remy write it. Whatever runs in this thread gets only the tools for that (tools/plan.ts). */
   private ask(plan: Plan, text: string): Plan {
     const { store, work } = this;
+    if (store.need("project", plan.project).archived) throw new CoreError("refused", "This project is archived. Bring it back first.");
     const thread = plan.thread ?? work.createThread({ title: firstLine(`Plan: ${plan.title}`, 80), project: plan.project, runner: BRAIN_RUNNER, read_only: true }).id;
     const asked = store.set("plan", plan, { state: "drafting", reason: undefined, thread });
     work.startRun(thread, { text, said: work.say(thread, text, "me") });
@@ -43,7 +64,8 @@ export class Plans {
   drafted(name: string, pieces: PlanDraftPiece[]): Plan {
     const plan = this.open(name);
     this.check(pieces);
-    return this.store.set("plan", plan, { state: "ready", reason: undefined, pieces });
+    const same = plan.state === "drafting" && alike(plan.pieces, pieces);
+    return this.store.set("plan", plan, { state: "ready", reason: same ? UNCHANGED : undefined, pieces: same ? plan.pieces : pieces });
   }
 
   update(name: string, pieces: PlanDraftPiece[], expect?: number): Plan {
@@ -85,9 +107,7 @@ export class Plans {
   remove(name: string): void {
     const plan = this.store.need("plan", name);
     if (plan.pieces.some(({ state }) => state === "going")) throw new CoreError("refused", "Stop its work before removing this plan.");
-    // Without its plan, what still runs there would be ordinary work.
-    this.quiet(plan);
-    this.drop(this.store.need("plan", name));
+    this.drop(plan);
   }
 
   /** Stops whatever still writes `plan`. */
@@ -96,6 +116,8 @@ export class Plans {
   }
 
   drop(plan: Plan): void {
+    // Without its plan, what still runs there would be ordinary work.
+    this.quiet(plan);
     for (const { thread } of plan.pieces) {
       const its = thread && this.store.get("thread", thread);
       if (its && its.plan === plan.id) this.store.set("thread", its, { plan: undefined });
@@ -124,7 +146,7 @@ export class Plans {
     if (!name) {
       const plan = this.writtenIn(run.thread);
       if (plan?.state !== "drafting") return;
-      return void store.set("plan", plan, plan.pieces.length ? { state: "ready", reason: state === "failed" ? reason : state === "done" ? "Remy didn't change the plan." : undefined }
+      return void store.set("plan", plan, plan.pieces.length ? { state: "ready", reason: state === "failed" ? reason : state === "done" ? UNCHANGED : undefined }
         : { state: "failed", reason: state === "stopped" ? "You stopped this before the plan was written." : state === "failed" && reason ? reason : "Remy didn't come up with a plan." });
     }
     const plan = store.get("plan", name);

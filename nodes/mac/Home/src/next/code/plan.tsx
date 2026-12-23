@@ -162,18 +162,20 @@ export function PlanDraft({ plan, open: first, name, onStarted }: { plan: Plan; 
   }
   const worded = pieces.map((p) => ({ ...p, title: typed[p.id + ".title"]?.text.trim() || p.title, text: typed[p.id + ".text"]?.text.trim() || p.text }))
   const unsaved = !samePieces(worded, pieces)
+  /** His words for tasks that are no longer in the plan. */
+  const gone = Object.entries(typed).filter(([key, { text }]) => text.trim() && !pieces.some((p) => key.startsWith(p.id + ".")))
   const torn = pieces.some((p) => theirs(p, "title") !== undefined || theirs(p, "text") !== undefined)
   /** Saves every field's words together, and keeps them in their fields if that fails. */
   const settle = async (mine = false) => {
     if (saving || (torn && !mine)) return
-    if (!unsaved) return setTyped({})
+    if (!unsaved) return setTyped(Object.fromEntries(gone))
     setSaving(true)
     const saved = await save(worded)
     setSaving(false)
     // What he typed meanwhile began from what was just saved.
     if (saved) setTyped((now) => Object.fromEntries(Object.entries(now).flatMap(([key, value]) => {
       const p = worded.find((p) => key.startsWith(p.id + "."))
-      return !p || value.text === typed[key]?.text ? [] : [[key, { ...value, was: key.endsWith(".title") ? p.title : p.text }]]
+      return !p ? [[key, value]] : value.text === typed[key]?.text ? [] : [[key, { ...value, was: key.endsWith(".title") ? p.title : p.text }]]
     })))
   }
   const field = (piece: PlanDraftPiece, key: "title" | "text") => {
@@ -221,12 +223,15 @@ export function PlanDraft({ plan, open: first, name, onStarted }: { plan: Plan; 
             ))}</ul>
           </div>
         ))}
+        {gone.map(([key, { text }]) => (
+          <div key={key} className={cn("flex items-start gap-2 border-t px-4 py-2 text-small", warn)}><p className="min-w-0 flex-1 whitespace-pre-wrap">Not saved, its task is gone: {text}</p><Button size="xs" variant="pill" onClick={() => setTyped(({ [key]: _, ...rest }) => rest)}>Dismiss</Button></div>
+        ))}
         {pieces.length < MAX_PIECES && <Line icon={<Plus />} label="Add a task" value={more} write={writeMore} disabled={still} send={() => void sendMore(add)} />}
         <Line icon={<RotateCw />} label="Ask Remy to change the plan" value={different} write={write} disabled={still} send={() => void send(again)} />
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t py-2 pr-2 pl-4">
           <div className="min-w-40 flex-1 text-small text-muted-foreground">{outlook(work, pieces).map((line) => <p key={line}>{line}</p>)}</div>
           {unsaved ? <Button key="save" size="sm" className="rounded-full" disabled={still || saving} onClick={() => void settle(true)}>Save changes</Button>
-            : <Button key="start" size="sm" className="rounded-full" disabled={still || wrong} onClick={() => void start()}><ArrowUp />{starting ? "Starting…" : "Start " + count(pieces.length)}</Button>}
+            : <Button key="start" size="sm" className="rounded-full" disabled={still || wrong} onClick={(e) => { if (e.detail < 2) void start() }}><ArrowUp />{starting ? "Starting…" : "Start " + count(pieces.length)}</Button>}
         </div>
       </>}
     </Card>
@@ -246,7 +251,6 @@ function Line({ icon, label, value, write, send, disabled }: { icon: ReactNode; 
 type Field = { value: string; disabled: boolean; theirs?: string; take: () => void; onChange: (e: { target: { value: string } }) => void; onBlur: () => void }
 function Piece({ piece, all, project, still, title, text, change, remove }: { piece: PlanDraftPiece; all: PlanDraftPiece[]; project: string; still: boolean; title: Field; text: Field; change: (patch: Partial<PlanDraftPiece>) => void; remove?: () => void }) {
   const work = useWork()
-  const [open, setOpen] = useState(false)
   const at = work.projects.find((p) => p.id === project)
   const coder = work.coders.find((c) => c.id === piece.runner)
   const wrong = misplaced(work, piece, project)
@@ -259,7 +263,6 @@ function Piece({ piece, all, project, still, title, text, change, remove }: { pi
     <li aria-label={piece.title} className="px-4 py-2">
       <div className="flex items-center gap-1">
         <input aria-label="Task" maxLength={120} {...titled} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur() }} className="-mx-1 h-7 min-w-0 flex-1 truncate rounded px-1 text-body font-medium outline-none hover:bg-muted/60 focus-visible:bg-muted/60" />
-        <Button size="icon-xs" variant="ghost" className="text-muted-foreground" aria-expanded={open} aria-label={"Instructions: " + piece.title} title="Instructions" onClick={() => setOpen(!open)}><ChevronDown className={cn("transition-transform", open && "rotate-180")} /></Button>
         {remove && <Button size="icon-xs" variant="ghost" className="text-muted-foreground" aria-label={"Remove " + piece.title} disabled={still} onClick={remove}><X /></Button>}
       </div>
       <div className="-ml-2 flex flex-wrap items-center">
@@ -281,8 +284,8 @@ function Piece({ piece, all, project, still, title, text, change, remove }: { pi
       {([[newTitle, takeTitle], [newText, takeText]] as const).map(([changed, take], n) => changed !== undefined && (
         <div key={n} className={cn("flex items-start gap-2 text-small", warn)}><p className="min-w-0 flex-1 whitespace-pre-wrap">Changed meanwhile: {changed}</p><Button size="xs" variant="pill" disabled={still} onClick={take}>Use this</Button></div>
       ))}
-      {!open && <button onClick={() => setOpen(true)} aria-label={"Read the instructions: " + piece.title} className="line-clamp-2 w-full rounded text-left text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">{text.value}</button>}
-      {open && <Textarea aria-label={"What " + nameOf(work, piece) + " is asked"} maxLength={4000} {...worded} className="mt-1 max-h-60 text-body md:text-body" />}
+      {/* All of it shows, because it goes out as his words. */}
+      <Textarea aria-label={"What " + nameOf(work, piece) + " is asked"} maxLength={4000} rows={text.value.split("\n").reduce((rows, line) => rows + 1 + Math.floor(line.length / 80), 0)} {...worded} className="-mx-1 min-h-0 w-auto self-stretch resize-none border-0 px-1 py-0.5 text-small text-muted-foreground hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:text-foreground focus-visible:ring-0 md:text-small dark:bg-transparent" />
     </li>
   )
 }

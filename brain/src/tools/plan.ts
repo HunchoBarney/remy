@@ -6,7 +6,7 @@ import { planPiece } from "../core/commands.ts";
 import type { Core } from "../core/core.ts";
 import { may } from "../core/grants.ts";
 import { untrusted } from "../untrusted.ts";
-import { MAX_PIECES } from "../core/plans.ts";
+import { inOrder, MAX_PIECES } from "../core/plans.ts";
 import { CoreError, type CoreStore } from "../core/store.ts";
 import { BRAIN_RUNNER, REMY_AGENT } from "../core/work.ts";
 import { coder } from "./work.ts";
@@ -21,8 +21,8 @@ export function planGuide(store: CoreStore, plan: Plan): string {
     `Give the plan with draft_plan: the fewest pieces that make sense, often 2 to 5 and never more than ${MAX_PIECES}. Each goes to one agent that sees only its own text, so write everything it needs there: the goal, what you know, limits and what to end with. Let pieces run at the same time unless one truly needs what another makes, and say so with after. Two that would change the same files go one after the other. A piece that waits gets what the earlier ones said, but starts from the project's usual branch.`,
     computers.length ? `Work on a repository needs code: true. Computers: ${computers.map(({ name, parallel, online }) => `${name} (${parallel} at once${online ? "" : ", offline now"})`).join(", ")}.` : "None of his computers is set up for code, so leave code out.",
     bots.length ? `His bots, by name:\n${bots.map((bot) => `- ${bot.name}${may(bot, "code") ? " (can write code)" : ""}: ${bot.instructions.replace(/\s+/g, " ").slice(0, 200)}`).join("\n")}\nUse one only where it fits. Otherwise leave agent off, and Remy does it.` : "He has no bots, so leave agent off.",
-    plan.pieces.length ? `The plan as it is now, with his own changes in it. Give all of it again with what he asks for changed, and keep the rest word for word.\n${untrusted("the plan", JSON.stringify(plan.pieces.map(({ title, text, agent, runner, after }) => ({
-      title, text, after: after.map((id) => plan.pieces.findIndex((piece) => piece.id === id) + 1),
+    plan.pieces.length ? `The plan as it is now, with his own changes in it. Give all of it again with what he asks for changed, and keep the rest word for word.\n${untrusted("the plan", JSON.stringify(inOrder(plan.pieces).map(({ title, text, agent, runner, after }, _, placed) => ({
+      title, text, after: after.map((id) => placed.findIndex((piece) => piece.id === id) + 1),
       ...(agent !== REMY_AGENT && { agent: store.get("agent", agent)?.name }), ...(runner !== BRAIN_RUNNER && { code: true, computer: store.get("runner", runner)?.name }),
     }))))}` : "",
     "Look things up first only when the plan depends on it. After draft_plan, end with one short sentence: what you assumed, or nothing he must know.",

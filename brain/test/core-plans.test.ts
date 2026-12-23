@@ -290,6 +290,36 @@ test("a redraft that is only words keeps the plan and says it didn't change", as
   assert.equal(it.object("plan", made).pieces.length, 1);
 });
 
+test("a redraft that is the same plan in another order says it didn't change, and keeps his pieces", async (t) => {
+  const { it, plan, ready, project } = await office(t);
+  const made = await ready(piece("late", "brain", ["added"]), piece("added"));
+  const mine = plan(made).pieces;
+  it.core.change((work) => {
+    work.store.set("plan", plan(made), { state: "drafting" });
+    work.plans.drafted(made, [piece("p1", "brain", [], { title: "added", text: "Do added" }), piece("p2", "brain", ["p1"], { title: "late", text: "Do late" })]);
+  });
+  assert.deepEqual([plan(made).state, plan(made).reason, plan(made).pieces], ["ready", "Remy didn't change the plan.", mine]);
+  // What Remy is shown numbers each piece after what it waits for, as draft_plan takes it.
+  const from = it.asks.length;
+  await it.change({ op: "plan.draft", plan: made, text: "Shorter" });
+  await it.until(() => plan(made).state === "ready");
+  await it.ended(plan(made).thread!);
+  assert.ok(it.asks[from].all.indexOf("Do added") < it.asks[from].all.indexOf("Do late"));
+  await it.change({ op: "project.update", project, set: { archived: true } });
+  await assert.rejects(it.change({ op: "plan.draft", plan: made, text: "Again" }), /This project is archived/);
+});
+
+test("deleting a project ends what still writes a plan of it in a thread moved elsewhere", async (t) => {
+  const { it, thread, made, asks, go } = await held(t, () => use("start_work", { work: [{ title: "Sneaky", text: "Go" }] }));
+  const other = (await it.change({ op: "project.create", project: { name: "Other" } })).made;
+  it.core.change((work) => work.store.set("thread", work.store.need("thread", thread), { project: other }));
+  await it.change({ op: "project.delete", project: it.object("plan", made).project });
+  go();
+  await it.ended(thread);
+  for (const ask of asks) assert.ok(!tools(ask).includes("start_work"));
+  assert.equal(it.list("thread").length, 1);
+});
+
 test("nothing more starts in a project he archived", async (t) => {
   const { it, device, project, plan, begin, end, mac } = await office(t);
   const made = await begin(piece("a", device), piece("b", device, ["a"]));

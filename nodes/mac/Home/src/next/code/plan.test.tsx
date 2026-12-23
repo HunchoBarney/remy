@@ -131,7 +131,22 @@ it("doesn't start while words in a field aren't saved, even if the field was swi
 
 it("shows what each agent will be told before he starts it", async () => {
   const { el } = await open({ plans: [plan()] })
-  for (const { text } of plan().pieces) expect(el.textContent).toContain(text)
+  expect([...el.querySelectorAll<HTMLTextAreaElement>("section[aria-label='Plan: Launch it'] li textarea")].map((field) => field.value)).toEqual(plan().pieces.map(({ text }) => text))
+})
+
+it("starts nothing on the second click of a double click", async () => {
+  const { button, sent } = await open({ plans: [plan()] })
+  await act(async () => { button("Start 3 tasks").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 })) })
+  expect(sent()).toEqual([])
+})
+
+it("keeps his unsaved words when their task leaves the plan, until he dismisses them", async () => {
+  const { el, all, type, now, press } = await open({ plans: [plan()] })
+  await type(all<HTMLInputElement>("input", "Task")[0], "Mine")
+  await now({ plans: [plan({ pieces: [piece("b"), piece("c", { after: ["b"] })] })] })
+  expect(el.textContent).toContain("its task is gone: Mine")
+  await press("Dismiss")
+  expect(el.textContent).not.toContain("Mine")
 })
 
 it("counts tasks of different steps that can be going at once", async () => {
