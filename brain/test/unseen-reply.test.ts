@@ -120,6 +120,17 @@ for (const where of ["Mail", "Home"] as const) {
     assert.deepEqual(it.replies(), [YES]);
   });
 
+  test(`${where}: his own newer message doesn't hold his reply when Gmail leaves out its labels`, async (t) => {
+    const it = await kay(t);
+    it.writes("a0", "Kay <kay@work.example>", "Here it is.", { labels: ["SENT"], at: Date.now() - 2 * HOUR });
+    const real = globalThis.fetch;
+    const messages = [["a0", "Kay <Kay@work.example>", 2, ["SENT"]], ["a1", DANA, 1, ["INBOX"]], ["a2", "Kay <kay@work.example>", 0]].map(([messageId, sender, hours, labelIds]) =>
+      ({ messageId, sender, threadId: "a", messageTimestamp: new Date(Date.now() - Number(hours) * HOUR).toISOString(), ...(labelIds ? { labelIds } : {}) }));
+    t.mock.method(globalThis, "fetch", (async (url: string, init: RequestInit) => String(url).endsWith("/execute") && JSON.parse(String(init.body)).tool_slug === "GMAIL_FETCH_MESSAGE_BY_THREAD_ID"
+      ? Response.json({ result_type: "completed", data: { messages } }) : real(url, init)) as typeof fetch);
+    assert.equal(await send(it), "sent");
+  });
+
   for (const [what, answer] of [
     ["an answer without its messages", () => ({ historyId: "7" })],
     ["a conversation too long to read to its end", (page: number) => ({ messages: [{ messageId: "a1", threadId: "a", sender: DANA, labelIds: ["INBOX"] }], nextPageToken: `p${page}` })],
@@ -157,10 +168,24 @@ test("Home: a card he never opened is held only for mail that came after its ema
   const { writes, card, replies } = await kay(t);
   writes("a0", PRIYA, "Before all this.", { at: Date.now() - 2 * HOUR });
   writes("a2", DANA, "Still sure?");
-  const held = await card();
+  const held = await card([]);
   assert.deepEqual([held.failed[0].error, replies()], ["Dana Wu wrote after this, so nothing was sent", []]);
   assert.deepEqual(held.failed[0].newer.messages.map((one: any) => one.text), ["Still sure?"]);
   assert.deepEqual((await card(held.failed[0].newer.seen)).sent.length, 1);
+});
+
+test("Home: an older Home, which can't show what came since, keeps its card and his words", async (t) => {
+  const { writes, card, replies } = await kay(t);
+  writes("a2", DANA, "Still sure?");
+  const held = await card();
+  assert.deepEqual([held.type, held.error, replies()], ["error", "Dana Wu wrote after this, so nothing was sent", []]);
+});
+
+for (const [action, more] of [["done", {}], ["snooze", { until: Date.now() + HOUR }], ["mute", {}]] as const) test(`Home: ${action} works on the card he is answering once a newer email has taken its place`, async (t) => {
+  const { arrives, item, say } = await kay(t);
+  await say({ type: "feed.detail", item });
+  await arrives("a2", PRIYA, "Still sure?");
+  assert.equal((await say({ type: "feed.act", item, action, ...more })).type, "feed");
 });
 
 test("Home: a card whose conversation can't be read sends nothing, and can be sent again once it can", async (t) => {

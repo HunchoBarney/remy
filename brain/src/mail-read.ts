@@ -430,8 +430,10 @@ const UNSEEN_MS = 10_000;
 export interface HisReply {
   /** Ends "Priya wrote …": what he had done by then. */
   after: string;
-  /** When he was asked, or when the email his card answers came. Whatever is dated by then, or not dated, he isn't held for. */
+  /** The newest he had been told of: when he was asked, or when the email he answers came. Whatever is dated by then, or not dated, he isn't held for. */
   at?: number;
+  /** When he was asked, if `at` is earlier. */
+  asked?: number;
 }
 /** Why a reply can't go: `why` alone, or as a sentence in `text`. `seen` is every message there is now and `newer` the ones he wasn't shown, oldest first. */
 export interface Held { why: string; text: string; seen: string[]; newer: Raw[] }
@@ -451,12 +453,16 @@ export async function unseen(run: MailRun, thread: string, seen: string[] = [], 
   });
   if (!all || (!his && !all.length)) return held("That conversation couldn't be read");
   const there = delivered(all);
-  const newer = there.filter((raw) => !seen.includes(messageId(raw)!) && (!his || (!gmailLabels(raw).has("SENT") && (his.at === undefined || messageAt(raw) > his.at))));
+  const from = (raw: Raw) => sender(raw).email.toLowerCase();
+  const me = new Set(there.filter((raw) => gmailLabels(raw).has("SENT")).map(from).filter(Boolean));
+  const own = (raw: Raw) => gmailLabels(raw).has("SENT") || (!gmailLabels(raw).size && me.has(from(raw)));
+  const newer = there.filter((raw) => !seen.includes(messageId(raw)!) && (!his || (!own(raw) && (his.at === undefined || messageAt(raw) > his.at))));
   const last = newer.at(-1);
   if (!last) return undefined;
   const { name, email } = sender(last);
   const who = gmailLabels(last).has("SENT") ? "You" : name && !name.includes("@") ? name.slice(0, 60) : email || "Someone";
-  return held(`${who} wrote after ${his?.after ?? "you were asked"}`, there.map((raw) => messageId(raw)!), newer);
+  const after = his?.asked !== undefined && messageAt(last) <= his.asked ? "the email you're answering" : his?.after ?? "you were asked";
+  return held(`${who} wrote after ${after}`, there.map((raw) => messageId(raw)!), newer);
 }
 
 /** The words of his latest sent mail, all of it or only to one address, newest first. */

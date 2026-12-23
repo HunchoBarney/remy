@@ -251,6 +251,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, und
         });
         if (!read) turn.acted?.(action, app, result);
         if (found && result.ok) rememberPage(found, result.data);
+        if (read && result.ok && action.tool.startsWith("GMAIL_")) turn.readMail?.([result.data, ...longestList(result.data)?.items ?? []]);
         turn.actions.push(`${app.name} ${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`);
         return result.ok ? untrusted(app.name, result.text) : `Failed: ${untrusted(app.name, result.text)}`;
       }
@@ -277,6 +278,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, und
       tool, args: base, cursor: pageArg || "page_token",
       items: (page) => {
         const items = longestList(page)?.items ?? [];
+        if (tool.startsWith("GMAIL_")) turn.readMail?.(items);
         read += items.length;
         idField ||= ID_FIELDS.find((field) => items.some((item) => idOf(item, field) !== undefined)) ?? "";
         return items;

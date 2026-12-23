@@ -5362,7 +5362,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         return;
       }
       case "feed.act": {
-        const item = this.feed.item(String(message.item ?? ""), true);
+        const item = this.feed.item(String(message.item ?? ""), true) ?? this.feed.wasAnswering(String(message.item ?? ""));
         if (item?.app === "outlook" && !this.outlookMailEnabled()) throw new Refusal("Outlook mail is unavailable.");
         const apps = await this.apps(home);
         if (message.action === "done" || message.action === "snooze") {
@@ -5507,7 +5507,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const apps = await this.apps(home);
         if (!apps) return send({ type: "error", id: message.id, error: "Cloud apps aren't available." });
         const replies = batch
-          .map((reply) => ({ item: String(reply?.item ?? ""), text: String(reply?.text ?? "").trim(), saved: reply?.saved, edited: reply?.edited, over: reply?.over, seen: Array.isArray(reply?.seen) ? reply.seen.filter(gmailId) : [] }));
+          .map((reply) => ({ item: String(reply?.item ?? ""), text: String(reply?.text ?? "").trim(), saved: reply?.saved, edited: reply?.edited, over: reply?.over, seen: Array.isArray(reply?.seen) ? reply.seen.filter(gmailId) : [], /** An older Home can't show him what came since, and would lose his words with the card. */ shows: Array.isArray(reply?.seen) }));
         const desk = await this.homeMailDesk();
         if (new Set(replies.map((reply) => reply.item)).size !== replies.length) throw new Refusal("Choose each reply only once.");
         const failed: { item: string; error: string; maybe_sent?: true; newer?: { seen: string[]; messages: Message[] } }[] = [];
@@ -5578,8 +5578,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               continue;
             }
             if (unshown) {
-              refused = true;
-              if (unshown.newer.length) this.feed.heldBack(item, Math.max(...unshown.newer.map(messageAt)));
+              refused ||= reply.shows;
+              if (reply.shows && unshown.newer.length) this.feed.heldBack(item, Math.max(...unshown.newer.map(messageAt)));
               failed.push({ item: item.id, error: replies.length > 1 ? `${unshown.why}, so that reply wasn't sent` : unshown.text, ...(unshown.newer.length ? { newer: { seen: unshown.seen, messages: unshown.newer.slice(-5).map((raw) => mailMessage(raw)) } } : {}) });
               continue;
             }
@@ -5810,7 +5810,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           const held = apps && repliesByMail(action) && await this.heldReply(apps, action, stop?.signal);
           const expired = !remoteAllowed();
           const stopped = stop?.signal.aborted || localWrite?.live() === false || approval?.withdrawn;
-          if (held && !expired && !stopped && !cloud) return held;
+          if (held && !expired && !stopped && !cloud && !this.waiting(ws)) return held;
           const ran = expired || stopped || held ? undefined
             : this.local(action, { home, apps: canDispatch ? apps : undefined, signal: stop?.signal, canDispatch, approval, updated: (item) => this.activity(ws, item), window: ws,
               receipt: (item) => {
@@ -5820,8 +5820,9 @@ export class Home extends DurableObject<Env> implements RunnerHome {
               did: (entry) => this.did(entry, by) }) ?? apps?.run(action, stop?.signal);
           const result: { ok: boolean; text: string; data?: unknown; unsure?: boolean } = isCleanup(action) && ran ? await archiveResult(ran) : ran ? await settle(ran)
             : { ok: false, text: expired ? "Remote approval expired before the step was sent." : stopped ? "Stopped before the step was sent." : held ? held.text : "Cloud apps aren't available." };
+          const kept = held && !expired && !stopped ? held.text : undefined;
           if (receiptRun && !result.unsure) this.receiptDone(receiptRun, result.ok ? "done" : "error");
-          return { apps, result };
+          return { apps, result, kept };
         })().finally(() => {
           if (approval) this.tappedSends.delete(approval);
           localWrite?.finish();
@@ -5836,13 +5837,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           send({ type: "turn", turn: this.transcript.add({ who: "remy", text: outcome.question }) });
           return this.schedule();
         }
-        const { apps, result } = outcome;
+        const { apps, result, kept } = outcome;
         const app = apps && !this.receipted(action) ? await apps.appOf(action.tool).catch(() => undefined) : undefined;
         if (app) this.activity(ws, { id: message.id, at: Date.now(), ...receipt(action, app, result) });
         if (!this.receipted(action)) await this.didAct(message.id, action, app, result, by);
         const unsure = result.unsure === true;
         const name = app?.name ?? "The app";
-        const detail = unsure ? approval?.unconfirmed : approval?.partial ?? (approval?.withdrawn && !approval.dispatched ? "Stopped before the step was sent." : undefined);
+        const detail = kept ?? (unsure ? approval?.unconfirmed : approval?.partial ?? (approval?.withdrawn && !approval.dispatched ? "Stopped before the step was sent." : undefined));
         const actions = [`${action.tool}: ${detail ?? (unsure ? "unconfirmed" : result.ok ? "done" : "failed")}`];
         const confirmed = approval?.withdrawn && !unsure ? approval.confirmed : undefined;
         const turn = this.transcript.add({ who: "remy", text: detail ?? confirmed ?? (isCleanup(action) ? result.text : unsure ? `${name} didn't say whether it went through. Check ${name} before trying again.` : result.ok ? "Done." : actionFailed(app?.name, result.text)), actions });
@@ -6840,9 +6841,16 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return last.previous !== null && Number(last.at) - Number(last.previous) <= 2 * CONFIRM_TTL_MS ? null : card.id;
   }
 
+  /** Mail he hasn't been told of in a conversation he answers from Chat. Once it has held a reply he has heard who wrote, so it doesn't hold the next. */
+  private async unseenInChat(run: Parameters<typeof unseen>[0], thread: string, asked = Date.now(), seen?: string[], signal?: AbortSignal) {
+    const held = await unseen(run, thread, seen, signal, { after: "you were asked", at: Math.min(asked, this.feed.newestInChat(thread) ?? asked), asked });
+    if (held) this.feed.readInChat(held.newer);
+    return held;
+  }
+
   /** What to ask him instead when the reply he said yes to can't go yet. It says who wrote and what, so his next yes covers that too. */
   private async heldReply(apps: ComposioApps, action: AppAction, signal?: AbortSignal): Promise<{ text: string; question: string; app: string } | undefined> {
-    const held = await unseen((tool, args, stop) => apps.execute(tool, args, stop, action.account), String(action.arguments.thread_id), action.seen ?? [], signal, { after: "you were asked", at: action.asked });
+    const held = await this.unseenInChat((tool, args, stop) => apps.execute(tool, args, stop, action.account), String(action.arguments.thread_id), action.asked, action.seen, signal);
     if (!held) return undefined;
     if (held.newer.length) action.seen = held.seen;
     const app = await apps.appOf(action.tool).catch(() => undefined) ?? { slug: "gmail", name: "Gmail" };
@@ -6976,12 +6984,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       return { ok: false, text: "I couldn't verify the Gmail account in that cleanup plan, so I archived 0 emails. Ask me for a fresh plan." };
     }
     this.inboxScan = undefined;
-    const held: string[] = [];
+    const held = new Map<string, string[]>();
     const unshown = async (tool: string, args: Record<string, unknown>) => {
       if (bulk.asked === undefined || !repliesByMail({ tool, arguments: args })) return;
-      const why = (await unseen((tool, args, signal) => apps.execute(tool, args, signal), String(args.thread_id), [], context.signal, { after: "you were asked", at: bulk.asked }))?.why;
+      const thread = String(args.thread_id);
+      const why = (await this.unseenInChat((tool, args, signal) => apps.execute(tool, args, signal), thread, bulk.asked, undefined, context.signal))?.why;
       if (!why) return;
-      held.push(why);
+      held.set(why, [...held.get(why) ?? [], bulk.groups?.find((group) => group.ids.includes(thread))?.label ?? String(args.recipient_email ?? "someone")]);
       throw new HeldReply(why);
     };
     const run: ScanRead = async (tool, args, signal) => {
@@ -7024,9 +7033,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     }
     if (!done.done && done.unchecked === planned) return { ok: false, text: "Gmail couldn't recheck your inbox right before archiving, so I archived 0 emails. Try again in a minute." };
     if (!done.done && done.skipped === planned) return { ok: false, text: "Those emails have all left your inbox, been starred or moved to Primary since the plan, so I archived 0 emails." };
-    const unsent = held.length ? ` ${[...new Set(held)].join(". ")}, so ${held.length === 1 ? "that one wasn't" : `those ${fmt(held.length)} weren't`} sent.` : "";
-    if (held.length && context.approval) context.approval[done.unsure ? "unconfirmed" : "partial"] = done.done || done.unsure ? done.text + unsent : `Nothing was sent.${unsent}`;
-    if (held.length && held.length === planned) return { ok: false, text: `Nothing was sent.${unsent}` };
+    const unsent = [...held].map(([why, who]) => ` ${why}, so your ${who.length === 1 ? "reply" : "replies"} to ${new Intl.ListFormat("en-US").format(who)} ${who.length === 1 ? "wasn't" : "weren't"} sent.`).join("");
+    const left = [...held.values()].flat().length;
+    if (left && context.approval) context.approval[done.unsure ? "unconfirmed" : "partial"] = done.done || done.unsure ? done.text + unsent : `Nothing was sent.${unsent}`;
+    if (left && left === planned) return { ok: false, text: `Nothing was sent.${unsent}` };
     const item = activity({ app: String(bulk.app), text: done.receipt, undoable: Boolean(done.restore), afterYes: true, verified: false });
     if (done.restore) this.undos.keep(item.id, done.restore);
     context.receipt?.(item);
@@ -9475,6 +9485,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     turn.local = (action) => action.tool === REMY_FORGET
       ? forgetIn(turn, memory, forgetTarget(action)).then(() => ({ ok: true, text: "Forgotten." })) : this.local(action, here);
     turn.receipted = (action) => this.receipted(action);
+    turn.readMail = (raws) => this.feed.readInChat(raws.filter((raw): raw is Record<string, unknown> => Boolean(raw) && typeof raw === "object"));
     if (cloud) turn.heldReply = (action) => this.heldReply(cloud, action, turn.abort.signal);
     const cleanup: Cleanup | undefined = cloud
       ? { scan: (progress, signal, scope, old) => this.readInbox(attachment.home, progress, signal, scope, cloud, old),

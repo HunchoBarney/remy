@@ -7,9 +7,11 @@ import { composeOf, ready } from "@/lib/mail-compose"
 import { MAIL_FALLBACK_MS, resetMailFallback } from "@/lib/mail-fallback"
 import { unanswered } from "@/lib/mail-needs"
 import { mailKey } from "@/lib/mail-rows"
+import { openMail } from "@/lib/mail"
 import { MailDesk } from "./mail"
 import type { ConnectedApp, Inbound, MailRow as HomeRow } from "./types"
 
+vi.mock("@/lib/mail", async (load) => ({ ...await load<typeof import("@/lib/mail")>(), openMail: vi.fn() }))
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), dismiss: vi.fn() }) }))
 
 const HOUR = 3_600_000
@@ -606,6 +608,32 @@ describe("writing", () => {
     t.desk.sendAgain(t.key)
     expect(t.count("mail.send")).toBe(2)
     expect(t.last("mail.send").compose).toMatchObject({ key: t.key, text: "Mine", shown: ["a-1", "a-2"] })
+  })
+
+  it("opens the conversation of a held reply he sends again from elsewhere, when it has a message he hasn't seen", async () => {
+    for (const written of [true, false]) {
+      vi.mocked(openMail).mockClear()
+      const t = await reply()
+      t.desk.composer(t.key, { text: "Mine", shown: ["a-1"] })
+      t.desk.submit(t.key)
+      const { compose } = t.last("mail.send")
+      t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "failed", { thread: "a", compose })] })
+      await flush()
+      t.desk.go(undefined)
+      const read = thread("a")
+      t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: written ? { ...read, messages: [...read.messages, { ...read.messages[0], id: "a-2", text: "Wait" }], seen: ["a-1", "a-2"] } : { ...read, seen: ["a-1"] } })
+      await flush()
+      t.desk.sendAgain(t.key)
+      t.desk.sendAgain(t.key)
+      await flush()
+      expect(t.count("mail.send")).toBe(written ? 1 : 2)
+      if (!written) continue
+      expect(openMail).toHaveBeenCalledWith({ account: "work", thread: "a" })
+      t.desk.go({ account: "work", id: "a" })
+      t.desk.sendAgain(t.key)
+      expect(t.last("mail.send").compose).toMatchObject({ key: t.key, text: "Mine", shown: ["a-1", "a-2"] })
+      expect(t.count("mail.send")).toBe(2)
+    }
   })
 
   it("says nothing of what was on screen for a forward, a new message or an older brain", async () => {

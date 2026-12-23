@@ -1167,8 +1167,8 @@ export class RemyClient {
     const generation = this.state.homeGeneration
     for (const reply of replies) this.sending.add(reply.item)
     const shown = replies.map((reply) => {
-      const seen = this.state.newerMail[reply.item]?.seen
-      return seen?.length ? { ...reply, seen } : reply
+      const item = [this.state.feed, this.state.mail ?? [], this.state.foundMail].flat().find(({ id }) => id === reply.item)
+      return item?.app === "gmail" ? { ...reply, seen: this.state.newerMail[reply.item]?.seen ?? [] } : reply
     })
     const result = await this.write({ type: "feed.send", replies: shown }, target, "feed", 60_000 * replies.length + 15_000)
     if (generation !== this.state.homeGeneration) return
@@ -2071,9 +2071,12 @@ export class RemyClient {
         this.feedDetailPreviews.delete(message.id)
         // His own reply and its version only ever change together.
         const read = <T extends FeedItem>(f: T): T => f.id !== message.item.id ? f : { ...f, ...(f.saved_reply && { draft: undefined, saved_reply: undefined }), ...message.item }
-        const { id, seen } = message.item
+        const { id, seen, thread = [] } = message.item
+        const card = [s.feed, s.mail ?? [], s.foundMail].flat().find((item) => item.id === id)
+        // What came after the email on the card goes on it too: a list where he answers shows no conversation.
+        const since = card?.app === "gmail" ? thread.filter((one) => !one.from.you && one.at > (card.sent_at ?? card.at)) : []
         return this.set({ feed: s.feed.map(read), mail: s.mail && s.mail.map(read), foundMail: s.foundMail.map(read),
-          ...(seen && { newerMail: { ...s.newerMail, [id]: addNewer(s.newerMail[id], { seen, messages: [] }) } }) })
+          ...(seen && { newerMail: { ...s.newerMail, [id]: addNewer(s.newerMail[id], { seen, messages: since }) } }) })
       }
       case "feed.found":
         if (this.pending.get(message.id) !== "mail-search" || !s.mailSearch) return

@@ -9,7 +9,7 @@ import { contactWork, type ContactWork } from "./contacts.ts";
 import { gist, recentItem, scannedTriage } from "./recent-mail.ts";
 import { outlookMailDetail, readOutlookMail } from "./outlook-mail.ts";
 import { MailFactsStore, WholeMail } from "./mail-facts.ts";
-import { type Raw, sentProof } from "./mail-read.ts";
+import { messageAt, type Raw, sentProof, threadId } from "./mail-read.ts";
 import { SavedReplies, type SavedReply } from "./saved-replies.ts";
 
 export type { IncomingMail } from "./mail-source.ts";
@@ -878,6 +878,20 @@ export class Feed {
     if (!mailboxOf({ id })) return undefined;
     const row = this.sql.exec("SELECT value FROM feed_cache WHERE key = ? AND at > ?", `${id}:answering`, this.now() - DAY).toArray()[0];
     return row && JSON.parse(String(row.value)) as Kept;
+  }
+
+  /** Notes the newest message Chat has read in each conversation: a reply he asks for there answers no more than that. */
+  readInChat(raws: Raw[]): void {
+    this.sql.exec("DELETE FROM feed_cache WHERE key LIKE 'gmail:chat:%' AND at < ?", this.now() - DAY);
+    for (const raw of raws) {
+      const thread = threadId(raw), at = messageAt(raw);
+      if (thread && at && at > (this.newestInChat(thread) ?? 0)) this.sql.exec("INSERT OR REPLACE INTO feed_cache (key, at, value) VALUES (?, ?, ?)", `gmail:chat:${thread}`, this.now(), String(at));
+    }
+  }
+
+  newestInChat(thread: string): number | undefined {
+    const row = this.sql.exec("SELECT value FROM feed_cache WHERE key = ? AND at > ?", `gmail:chat:${thread}`, this.now() - DAY).toArray()[0];
+    return row && Number(row.value);
   }
 
   /** His reply to `item` waits because of newer mail: what was read of the conversation is out of date, and the feed too. */

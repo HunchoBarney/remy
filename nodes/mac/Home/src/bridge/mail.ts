@@ -1309,8 +1309,21 @@ export class MailDesk {
     if (!out) return
     const compose = this.wordsOf(out)
     if (!compose) return void this.askWords(out).then((words) => { if (words) this.sendAgain(key) }, (error: MailError) => { if (error.kind !== "gone") toast.error("Couldn’t send it", { description: error.message }) })
+    const { thread, shown, account } = compose
+    const { open } = this.state
+    const away = thread && shown && out.state === "failed" && !(open && mailKey(open) === mailKey({ account, id: thread }))
+    if (!away) return this.sendStuck(key, compose)
+    // Someone may have written since. He sees that first, and this message waits there for his next press.
+    void this.thread(account, thread).then((read) => {
+      if (read?.messages.some((one) => !shown.includes(one.id) && !one.labels.includes("SENT") && !one.labels.includes("DRAFT"))) openMail({ account, thread })
+      else if (this.stuck(key)) this.sendStuck(key, compose)
+    })
+  }
+
+  private sendStuck(key: string, compose: MailCompose) {
+    const unsure = this.stuck(key)?.state === "unsure"
     this.sends.delete(key)
-    void this.sendMail(this.withShown(compose), out.state === "unsure" ? 0 : undefined)
+    void this.sendMail(this.withShown(compose), unsure ? 0 : undefined)
   }
 
   /** Opens a message that didn't go. The old one is dealt with then and its key is spent, so what he sends from here is a new one. */

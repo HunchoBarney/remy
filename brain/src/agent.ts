@@ -259,6 +259,8 @@ export class Turn {
   learning = true;
   /** Runs an approved action the home does itself, such as deleting one of Remy's own events; undefined for an app's own action. */
   local?: (action: AppAction) => Promise<{ ok: boolean; text: string }> | undefined;
+  /** Notes the mail this turn has read, so a reply is asked for against what was read. */
+  readMail?: (raws: unknown[]) => void;
   /** What to ask him instead when the reply he said yes to can't go yet, because someone has written since. */
   heldReply?: (action: AppAction) => Promise<{ question: string; app: string } | undefined>;
   /** Whether the home pushes its own receipt for this approved action, as for a delete the window asked about. */

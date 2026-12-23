@@ -2192,7 +2192,7 @@ for (const command of ["Stop everything", "Stop the email to Bea", "none"]) {
 }
 
 /** Gmail's reply action quotes the newest message, so his yes covers only the ones the conversation had when he was asked. */
-async function replying(t: TestContext, call: Record<string, unknown>) {
+async function replying(t: TestContext, call: Record<string, unknown>, first?: { read: Record<string, unknown>; then: (wrote: (thread: string, id: string, sender: string, messageText: string, more?: Record<string, unknown>) => void) => void }) {
   const f = await mailFixture(t, undefined, [VOICE_CONFIRMATION], "GMAIL_REPLY_TO_THREAD");
   const threads: Record<string, Record<string, unknown>[] | undefined> = {};
   const wrote = (thread: string, id: string, sender: string, messageText: string, more: Record<string, unknown> = {}) => {
@@ -2200,15 +2200,23 @@ async function replying(t: TestContext, call: Record<string, unknown>) {
   };
   wrote("18a", "18a1", "Ada <ada@example.test>", "Lunch?", { before: true });
   wrote("18b", "18b1", "Bea <bea@example.test>", "Lunch?", { before: true });
-  let broken = false;
+  let broken = false, reading: (() => Promise<unknown>) | undefined;
   const fetch = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    if (init.method === "GET" && input.endsWith(`/tools/${READ}`)) return Response.json({ toolkit: { name: "Gmail", slug: "gmail" }, tags: ["readOnlyHint"] });
     if (!input.endsWith("/execute") || !reads(init)) return fetch(input, init);
     if (broken) return Response.json({ error: { message: "unavailable" } }, { status: 503 });
+    const during = reading;
+    reading = undefined;
+    await during?.();
     return Response.json({ result_type: "completed", data: { messages: threads[JSON.parse(String(init.body)).arguments.thread_id] } });
   });
   const model = f.hooks.model;
-  f.hooks.model = async (input) => f.models() === 1 ? appsCall(call) : model(input);
+  f.hooks.model = async (input) => {
+    if (f.models() === 1 && first) return appsCall(first.read);
+    if (f.models() === 2 && first) first.then(wrote);
+    return f.models() === (first ? 2 : 1) ? appsCall(call, f.models()) : model(input);
+  };
   await f.say("ask", "Reply to the email from Ada");
   const cards = () => f.ws.sent.filter((one) => one.type === "confirm");
   let asked = 0;
@@ -2219,9 +2227,21 @@ async function replying(t: TestContext, call: Record<string, unknown>) {
     else await f.frame(f.ws, "request", { id: `yes${++asked}`, text: "Yes", via });
     await f.drain();
   };
-  return { ...f, wrote, cards, yes, fail: (now: boolean) => { broken = now; }, said: () => f.ws.last("turn")!.turn.text as string };
+  return { ...f, wrote, cards, yes, fail: (now: boolean) => { broken = now; }, whileReading: (run: () => Promise<unknown>) => { reading = run; }, said: () => f.ws.last("turn")!.turn.text as string };
 }
 const HI = { action: "run", tool: "GMAIL_REPLY_TO_THREAD", arguments: { thread_id: "18a", recipient_email: "ada@example.test", message_body: "Hi" } };
+
+test("a reply held while another card came up leaves that card for his yes, and says what happened", async (t) => {
+  const f = await replying(t, HI);
+  f.wrote("18a", "18a2", "Bea Green <bea@example.test>", "Please hold off.");
+  f.whileReading(() => f.frame(f.ws, "request", { id: "other", text: "Email Bea", via: "typed" }).then(f.drain));
+  await f.yes("tap");
+  assert.deepEqual([f.sent, f.cards().length], [[], 2]);
+  assert.match(f.cards()[1].prompt, /bea@example\.test/i);
+  assert.ok(f.ws.sent.some((one) => one.type === "turn" && /Bea Green wrote after you were asked, so nothing was sent/.test(one.turn.text)));
+  await f.yes("tap");
+  assert.deepEqual(f.sent.map((to) => to.toLowerCase()), ["bea@example.test"]);
+});
 
 for (const via of ["tap", "voice", "typed"]) {
   test(`a reply he said yes to by ${via} is asked again when someone has written since, and goes on his next yes`, async (t) => {
@@ -2260,7 +2280,17 @@ for (const via of ["tap", "voice", "typed"]) {
     wrote("18a", "18a2", "Cara <cara@example.test>", "Please hold off.");
     await yes(via);
     assert.deepEqual(sent, ["bea@example.test"]);
-    assert.match(said(), /1 of 2 emails\..* Cara wrote after you were asked, so that one wasn't sent\./);
+    assert.match(said(), /1 of 2 emails\..* Cara wrote after you were asked, so your reply to Ada wasn't sent\./);
+  });
+
+  test(`a reply he said yes to by ${via} is asked again for a message that came after Remy read the conversation, even before he was asked`, async (t) => {
+    const { cards, yes, sent } = await replying(t, HI, { read: { action: "run", tool: "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", arguments: { thread_id: "18a" } },
+      then: (wrote) => wrote("18a", "18a2", "Bea <bea@example.test>", "Please hold off.", { messageTimestamp: new Date(Date.now() - 20_000).toISOString() }) });
+    await yes(via);
+    assert.deepEqual([sent, cards().length], [[], 2]);
+    assert.match(cards()[1].prompt, /^Bea wrote after the email you're answering, so nothing was sent\. Bea: “Please hold off\.”/);
+    await yes(via);
+    assert.deepEqual(sent, ["ada@example.test"]);
   });
 }
 

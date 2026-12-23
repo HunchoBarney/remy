@@ -206,7 +206,7 @@ it("keeps his words when someone wrote since, shows what they said, and sends on
   const sends = () => sent.filter((m) => m.type === "feed.send")
   const press = () => client.sendReplies([{ item: first.id, text: client.state.replyEdits[first.id] ?? "Yes" }], "send")
   const held = press()
-  expect(sends()[0].replies).toEqual([{ item: first.id, text: "Yes" }])
+  expect(sends()[0].replies).toEqual([{ item: first.id, text: "Yes", seen: [] }])
   const newer = { seen: ["1", "2"], messages: [{ from: { name: "Priya" }, at: 2, text: "Wait", app: "gmail" }] }
   const error = "Priya wrote after you opened this, so nothing was sent"
   push({ type: "feed", id: sends()[0].id, items: [card("2", 2, "Priya")], sent: [], failed: [{ item: first.id, error, newer }] })
@@ -224,6 +224,19 @@ it("keeps his words when someone wrote since, shows what they said, and sends on
   expect(client.state.feed).toEqual([])
   expect(client.state.newerMail).toEqual({})
   expect(client.state.replyEdits).toEqual({})
+})
+
+it("puts on the card what its conversation says came after it, before counting that as seen", () => {
+  const { client, push, sent } = open()
+  const first = card("1", 1)
+  push({ type: "settings", settings: { epoch: "e", account_key: "a", hotkey: "", apps: [] }, features: ["feed.detail"] } as unknown as Inbound)
+  push({ type: "feed", items: [first] })
+  client.setReplyDraft(first.id, "Mine")
+  client.loadFeedDetail(first.id)
+  const thread = [{ from: { name: "Dana" }, at: 1, text: "Lunch?", app: "gmail" }, { from: { name: "Priya" }, at: 2, text: "Wait", app: "gmail" }, { from: { name: "Kay", you: true }, at: 3, text: "One moment", app: "gmail" }]
+  push({ type: "feed.detail", id: sent.filter((m) => m.type === "feed.detail").at(-1)!.id, item: { ...first, thread, seen: ["1", "2", "3"] } })
+  expect(client.state.newerMail[first.id].seen).toEqual(["1", "2", "3"])
+  expect(words(client, first.id)).toEqual([["Priya", "Wait"]])
 })
 
 it("keeps his words when the conversation couldn't be read, and says nothing new came", async () => {
