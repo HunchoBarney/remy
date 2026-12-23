@@ -98,6 +98,76 @@ test("Mail has Inbox's place in the sidebar, and he reads and answers an email t
   } finally { await me?.close(); await today.stop() }
 })
 
+test("in the new app a to-do due today is in Calendar and within reach on Home, and both follow what he does to it", async () => {
+  const me = await person(rig)
+  const title = "Water the ferns"
+  const nav = (name, label) => me.page.getByRole("navigation", { name }).getByRole("button", { name: label }).click()
+  const card = me.page.getByRole("dialog")
+  const todos = async (tab = "Open") => {
+    await me.go("Home")
+    await nav("Home", /^To-dos/)
+    await me.page.getByRole("tab", { name: new RegExp("^" + tab) }).click()
+  }
+  const day = (ahead) => me.page.evaluate((days) => { const at = new Date(); at.setDate(at.getDate() + days); return at.toLocaleDateString("en-CA") }, ahead)
+  const date = async (ahead) => {
+    await todos()
+    await me.page.getByRole("option", { name: title }).click()
+    await card.getByRole("button", { name: /Add a date|Change due date/ }).click()
+    await card.getByLabel("Due date").fill(await day(ahead))
+    await card.getByRole("button", { name: "Save", exact: true }).click()
+    await card.getByRole("button", { name: /Change due date/ }).waitFor()
+    await card.getByRole("button", { name: "Close" }).click()
+  }
+  const due = me.page.getByRole("region", { name: "Due today" })
+  const listed = me.page.locator(".day-todos li").filter({ hasText: title })
+  const shows = async (count) => {
+    await me.go("Calendar")
+    await due.waitFor()
+    await due.getByRole("listitem").filter({ hasText: title }).nth(0).waitFor({ state: count ? "visible" : "detached" })
+    assert.equal(await due.getByRole("listitem").filter({ hasText: title }).count(), count, "in Calendar")
+    await me.go("Home")
+    await nav("Home", "Today")
+    await listed.nth(0).waitFor({ state: count ? "visible" : "detached" })
+    assert.equal(await listed.count(), count, "on Home")
+  }
+  try {
+    await me.sees("Design review", 20_000)
+    await todos()
+    await me.page.getByRole("button", { name: "New to-do" }).click()
+    await me.page.getByRole("textbox", { name: "New to-do" }).fill(title)
+    await me.page.keyboard.press("Enter")
+    await me.page.getByRole("option", { name: title }).waitFor()
+    await me.page.keyboard.press("Escape")
+    await date(0)
+    await shows(1)
+
+    const more = me.page.locator(".day-work").getByRole("button", { name: /^Show \d+ more/ }).first()
+    await more.click()
+    const tick = me.page.locator(".day-todos").getByRole("button", { name: "Complete " + title })
+    const reachable = await tick.evaluate((button) => { const box = button.getBoundingClientRect(); return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)) })
+    assert.ok(reachable, "a long middle column pushed the to-do out of the window")
+
+    await date(2)
+    await shows(0)
+    await date(0)
+    await shows(1)
+    await me.go("Calendar")
+    await due.getByRole("button", { name: "Complete " + title }).click()
+    await shows(0)
+    await todos("Done")
+    await me.page.getByRole("option", { name: title }).click()
+    await card.getByRole("button", { name: /Done$/ }).click()
+    await me.page.getByRole("option", { name: "To do" }).click()
+    await card.getByRole("button", { name: "Close" }).click()
+    await shows(1)
+    await me.go("Calendar")
+    await due.getByRole("button", { name: title, exact: true }).click()
+    await card.getByRole("button", { name: "Remove issue" }).click()
+    await shows(0)
+    assert.deepEqual(me.errors, [])
+  } finally { await me.close() }
+})
+
 test("in the new app he answers an email in the Mail area, finds an old one with ⌘K, and writes to someone from People", async () => {
   const me = await person(rig)
   try {
