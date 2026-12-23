@@ -211,7 +211,7 @@ export class Runners {
       if (command.op === "message" && command.instruction) work.missed(run, command.instruction, error);
       else if (command.op === "start" || command.op === "merge") work.moveRun(run.id, "failed", { reason: error });
       else if (command.op === "stop") store.set("run", run, { reason: error });
-      else if (command.op === "message" && !run.stopping && run.state !== "stopped") work.startRun(run.thread, { text: command.text, runner, owed: [id] });
+      else if (command.op === "message" && !run.stopping && run.state !== "stopped") work.startRun(run.thread, { agent: run.agent, text: command.text, runner, owed: [id] });
       else store.append(run.thread, { type: "step", step: id, title: "That didn't reach the work in progress.", state: "failed", detail: error }, run.id);
     });
   }

@@ -32,11 +32,12 @@ export async function makeServices({ model, phone, file, now = Date.now(), mailb
     return boxes.get(row.mailbox)
   }
   const mail = (one) => ({ messageId: one.messageId, threadId: one.threadId, sender: one.sender, to: one.to, subject: one.subject, labelIds: one.labelIds, messageTimestamp: one.messageTimestamp, preview: { subject: one.subject, body: one.body.slice(0, 90) }, messageText: one.body })
-  const deliver = (to, subject, body, threadId) => {
+  const deliver = (to, subject, body, threadId, quoted) => {
     const messageId = "19sent" + (++made).toString(16).padStart(6, "0")
     const at = Date.now()
-    world.gmail.all.unshift({ messageId, threadId: threadId ?? messageId, sender: ME.name + " <" + ME.email + ">", to, subject, labelIds: ["SENT"], messageTimestamp: new Date(at).toISOString(), at, body, from: ME.email, curated: true })
-    state.outbox.push({ to, subject, body, threadId, at })
+    const quote = quoted ? "\n\nOn " + new Date(quoted.at).toUTCString() + ", " + quoted.sender + " wrote:\n" + quoted.body.replace(/^/gm, "> ") : ""
+    world.gmail.all.unshift({ messageId, threadId: threadId ?? messageId, sender: ME.name + " <" + ME.email + ">", to, subject, labelIds: ["SENT"], messageTimestamp: new Date(at).toISOString(), at, body: body + quote, from: ME.email, curated: true })
+    state.outbox.push({ to, subject, body, threadId, at, ...(quoted ? { quoted: quoted.body } : {}) })
     return { id: messageId, threadId: threadId ?? messageId, labelIds: ["SENT"] }
   }
 
@@ -65,11 +66,11 @@ export async function makeServices({ model, phone, file, now = Date.now(), mailb
     return world.gmail.all.splice(at, 1)[0]
   }
 
-  /** A new email arriving now. */
-  state.deliver = ({ from, subject, body, labels = ["INBOX", "UNREAD", "IMPORTANT", "CATEGORY_PERSONAL"] }) => {
+  /** A new email arriving now, in the conversation `thread` if given. */
+  state.deliver = ({ from, subject, body, thread, labels = ["INBOX", "UNREAD", "IMPORTANT", "CATEGORY_PERSONAL"] }) => {
     const messageId = "19new" + (++made).toString(16).padStart(6, "0")
     const at = Date.now()
-    const one = { messageId, threadId: messageId, sender: from, to: ME.email, subject, labelIds: labels, messageTimestamp: new Date(at).toISOString(), at, body, from: /<([^>]+)>/.exec(from)?.[1] ?? from, curated: true }
+    const one = { messageId, threadId: thread ?? messageId, sender: from, to: ME.email, subject, labelIds: labels, messageTimestamp: new Date(at).toISOString(), at, body, from: /<([^>]+)>/.exec(from)?.[1] ?? from, curated: true }
     world.gmail.all.unshift(one)
     world.gmail.inbox.unshift(one)
     changed()
@@ -124,9 +125,12 @@ export async function makeServices({ model, phone, file, now = Date.now(), mailb
     },
     GMAIL_FETCH_MESSAGE_BY_THREAD_ID: ({ thread_id }) => ({ messages: world.gmail.all.filter((one) => one.threadId === thread_id).sort((a, b) => a.at - b.at).map(mail) }),
     GMAIL_SEND_EMAIL: (args) => deliver(args.recipient_email, args.subject ?? "", args.body),
+    /** Composio: "quoting the latest delivered message", whichever that is when it runs. */
     GMAIL_REPLY_TO_THREAD: (args) => {
-      const first = world.gmail.all.find((one) => one.threadId === args.thread_id)
-      return deliver(args.recipient_email ?? first?.sender, "Re: " + (first?.subject ?? "").replace(/^Re: /, ""), args.message_body ?? args.body, args.thread_id)
+      const all = world.gmail.all.filter((one) => one.threadId === args.thread_id)
+      const first = all[0]
+      const newest = all.filter((one) => !one.labelIds.includes("DRAFT")).sort((a, b) => b.at - a.at)[0]
+      return deliver(args.recipient_email ?? first?.sender, "Re: " + (first?.subject ?? "").replace(/^Re: /, ""), args.message_body ?? args.body, args.thread_id, newest)
     },
     GMAIL_FORWARD_MESSAGE: (args) => {
       const of = world.gmail.all.find((one) => one.messageId === args.message_id)

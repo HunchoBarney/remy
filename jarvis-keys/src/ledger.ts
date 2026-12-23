@@ -217,7 +217,8 @@ export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS in_flight (
     id TEXT PRIMARY KEY,
     install_id TEXT NOT NULL,
-    started_at INTEGER NOT NULL
+    started_at INTEGER NOT NULL,
+    renewed_at INTEGER
   )`,
   "CREATE INDEX IF NOT EXISTS in_flight_install ON in_flight (install_id)",
   `CREATE TABLE IF NOT EXISTS reservations (
@@ -371,7 +372,9 @@ const DAY = 86_400_000;
 const MINUTE = 60_000;
 const COMPARISON_EXPIRY = 60 * MINUTE;
 const COMPARISON_LIMIT = 64;
-/** How long a call holds its in-flight slot when its settlement never arrives; its reserve stays charged. */
+/** How long a call holds its in-flight slot after it was last renewed when its settlement never arrives; its reserve stays charged. */
+const IN_FLIGHT_LEASE = 75_000;
+/** The same for a call from a Worker that doesn't renew, counted from its start. */
 const IN_FLIGHT_EXPIRY = 10 * MINUTE;
 const RESERVATION_EXPIRY = 7 * DAY;
 
@@ -439,6 +442,9 @@ export class Ledger {
     for (const statement of SCHEMA) sql.all(statement);
     if (!sql.all<{ name: string }>("PRAGMA table_info(live_open)").some((column) => column.name === "budget")) {
       sql.all("ALTER TABLE live_open ADD COLUMN budget TEXT");
+    }
+    if (!sql.all<{ name: string }>("PRAGMA table_info(in_flight)").some((column) => column.name === "renewed_at")) {
+      sql.all("ALTER TABLE in_flight ADD COLUMN renewed_at INTEGER");
     }
     this.markOwnerDays();
   }
@@ -549,14 +555,15 @@ export class Ledger {
    * the cap within OWNER_WORK_MS.
    * A call admitted with an `inFlight` id also takes one of the install's
    * and the service's in-flight slots until it settles or the slot
-   * expires; the reservation remains independent of the slot.
+   * expires; the reservation remains independent of the slot. With
+   * `renews` the caller keeps the slot by calling `renew` while it runs.
    * A metered Live session also takes `slot`: it's refused while the
    * install has `perInstall` sessions open or the service `global`, and
    * otherwise the reserve stays held on the slot until the session's first
    * usage report. Slots opened a day ago or more no longer count.
    */
   admit(input: {
-    tokenHash: string; route: Route; reserveCents: number; limits: Limits; now: number; live?: boolean; inFlight?: string; work?: string;
+    tokenHash: string; route: Route; reserveCents: number; limits: Limits; now: number; live?: boolean; inFlight?: string; renews?: boolean; work?: string;
     slot?: { id: string; perInstall: number; global: number };
     comparisonHash?: string; reservationID?: string;
   }): { installID: string; budget: BudgetScope; comparisonGeneration?: number; owner?: true; monthPercent?: number } | Denial {
@@ -647,7 +654,8 @@ export class Ledger {
       };
     }
     if (inFlight !== undefined) {
-      this.sql.all("DELETE FROM in_flight WHERE started_at <= ?", now - IN_FLIGHT_EXPIRY);
+      this.sql.all("DELETE FROM in_flight WHERE renewed_at <= ? OR (renewed_at IS NULL AND started_at <= ?)",
+        now - IN_FLIGHT_LEASE, now - IN_FLIGHT_EXPIRY);
       const running = (where = "", ...params: SqlValue[]) =>
         this.sql.all<{ count: number }>(`SELECT COUNT(*) AS count FROM in_flight ${where}`, ...params)[0]?.count ?? 0;
       if (running("WHERE install_id = ?", installID) >= ((owner ? limits.owner?.inFlight : undefined) ?? limits.inFlight.perInstall)) {
@@ -690,7 +698,8 @@ export class Ledger {
       };
     }
     if (inFlight !== undefined) {
-      this.sql.all("INSERT INTO in_flight (id, install_id, started_at) VALUES (?, ?, ?)", inFlight, installID, now);
+      this.sql.all("INSERT INTO in_flight (id, install_id, started_at, renewed_at) VALUES (?, ?, ?, ?)",
+        inFlight, installID, now, input.renews ? now : null);
     }
     if (slot) {
       this.sql.all("INSERT INTO live_open (slot, install_id, cents, opened_at, budget) VALUES (?, ?, ?, ?, ?)",
@@ -707,6 +716,11 @@ export class Ledger {
       this.sql.all("INSERT OR IGNORE INTO owner_work (id, began_at) VALUES (?, ?)", work, now);
     }
     return { installID, budget, ...(comparisonGeneration === undefined ? {} : { comparisonGeneration }), ...whose, ...used };
+  }
+
+  /** Keeps a running call's in-flight slot. One that was freed stays freed: the call may have settled, or another may have its place. */
+  renew(input: { id: string; now: number }): void {
+    this.sql.all("UPDATE in_flight SET renewed_at = ? WHERE id = ?", input.now, input.id);
   }
 
   /** Records the Live session a slot admitted, so its usage reports and its end find the slot. */
@@ -1638,7 +1652,7 @@ export class Ledger {
 
 /** How the app reaches a Ledger: a Durable Object stub in production, a local one in tests. */
 export type LedgerClient = {
-  [K in "register" | "registerSignedIn" | "admit" | "settle" | "noteUnresolvedSettlement" | "setPaused" | "setRevoked" | "usage" | "lookup" | "checkHostedAccess" | "setTier" | "installState" | "addTopup" | "addLiveUsage" | "liveStatus"
+  [K in "register" | "registerSignedIn" | "admit" | "renew" | "settle" | "noteUnresolvedSettlement" | "setPaused" | "setRevoked" | "usage" | "lookup" | "checkHostedAccess" | "setTier" | "installState" | "addTopup" | "addLiveUsage" | "liveStatus"
     | "linkAccount" | "unlinkAccount" | "account" | "setAccountTier"
     | "countCrashReport" | "countSpeaksFirst" | "noteWebhookFailure" | "dueAlerts" | "pruneResponseComparisons" | "pruneReservations"
     | "openLiveSession" | "endLiveSession" | "linkBillingInstall" | "billingCustomer" | "bindBillingCustomer"

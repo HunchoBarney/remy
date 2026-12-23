@@ -22,6 +22,9 @@ export function whenOf(ms: number, now = currentTime()) {
   return day === "Today" ? clock(ms) : day === "Tomorrow" ? `Tomorrow ${clock(ms)}` : `${day} ${clock(ms)}`
 }
 
+/** Whether what came next is far enough from what came before it to say when: another day, or an hour later. */
+export const apart = (before: number, next: number) => next - before >= 3_600_000 || new Date(before).toDateString() !== new Date(next).toDateString()
+
 /** The same inside a phrase: "at 12:07 AM" or "tomorrow at 12:07 AM". */
 export function atTime(ms: number, now = currentTime()) {
   const day = dayLabel(ms, now)

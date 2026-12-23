@@ -1,17 +1,19 @@
 import { useEffect, useReducer, useState, type KeyboardEvent } from "react"
-import { ChevronRight, Folder, Play, Plus, Trash2 } from "lucide-react"
+import { ArrowUpRight, ChevronRight, Folder, Play, Plus, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { DetailCard, Group } from "@/components/detail-card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ago, dayLabel, dueAt, hasTime, isoDay, taskDeadline } from "@/lib/format"
+import { appTitle } from "@/lib/tool-words"
 import { cn } from "@/lib/utils"
+import { useClient } from "@/state"
 import type { IssueState, Thread } from "@/work/model"
 import { cantCode, closed, live } from "@/work/model"
-import { TASK } from "@/work/from-core"
+import { isTask } from "@/work/from-core"
 import { useRun, useStore, useWork, type Draft } from "@/work/store"
 import { taker } from "../ask"
-import { agentChoices, agentOf, Dot, Face, IssueGlyph, issueStates, nameOf, Pick, priorities, Priority, stateLabel, stateWords, useLine, useMinute } from "../bits"
+import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, movesOf, nameOf, Pick, priorities, Priority, stateLabel, stateWords, useLine, useMinute } from "../bits"
 import { PullIcon } from "../pane"
 import { issuePlace, threadPlace, type Route } from "../route"
 
@@ -22,6 +24,7 @@ const field = "-mx-1.5 flex h-7 w-[calc(100%+12px)] items-center gap-2 rounded-m
 export function IssueCard({ id, route, container, onClose }: { id?: string; route: Route; container: HTMLElement | null; onClose?: () => void }) {
   const work = useWork()
   const run = useRun()
+  const client = useClient()
   const now = useMinute()
   const [text, setText, sendText] = useLine(id)
   const [sub, setSub, sendSub] = useLine(id)
@@ -34,18 +37,21 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
   const worked = (t: Thread) => Number(live(t.state)) * 2 + Number(t.issue === issue.id)
   const threads = work.threads.filter((t) => t.issue === issue.id || issue.threads.includes(t.id)).sort((a, b) => worked(b) - worked(a) || b.at - a.at)
   const children = work.issues.filter((i) => i.parent === issue.id)
+  const parent = work.issues.find((i) => i.id === issue.parent)
   const blockers = work.issues.filter((i) => issue.blocked_by?.includes(i.id))
   const agent = agentOf(work, issue.assignee)
   const project = work.projects.find((p) => p.id === issue.project)
   const bot = agent && agent.id !== "remy" && !cantCode(project, agent) ? agent : taker(work, issue.project)
   const running = threads.some((t) => live(t.state))
   const idle = !closed(issue) && !running
-  /** A task from one of his to-do apps is changed there. */
-  const own = !issue.id.startsWith(TASK)
+  /** A task from one of his to-do apps is changed there. Here it can only be ticked off. */
+  const own = !isTask(issue)
   const todo = own && (!issue.project || issue.assignee === "me")
+  const noun = issue.key ? "issue" : "to-do"
+  const from = issue.source === "remy" ? undefined : issue.source
   const rewrite = async (field: "title" | "body", text: string, was: string) => Boolean(await run({ type: "issue.update", issue: issue.id, patch: { [field]: text }, was: { [field]: was } }))
   const remove = () => {
-    if (running) return void toast.error("Stop the work on this issue before removing it.")
+    if (running) return void toast.error(`Stop the work on this ${noun} before removing it.`)
     const undone = new Promise<boolean>((resolve) => {
       const notice = toast(`Removing ${issue.key || issue.title}`, { duration: Infinity, action: { label: "Undo", onClick: () => { clearTimeout(timer); resolve(true) } }, onDismiss: () => resolve(false) })
       const timer = setTimeout(() => { resolve(false); toast.dismiss(notice) }, UNDO_MS)
@@ -69,15 +75,20 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
     <DetailCard open onOpenChange={(o) => !o && close()} container={container} layoutId={"issue-" + issue.id} eyebrow={<>{issue.key || "To-do"}{project && <> · {project.name}</>}</>}
       title={own ? <Words key={issue.id} label="title" value={issue.title} kept={{ in: drafts, at: issue.id + ":title" }} onSave={(text, was) => rewrite("title", text, was)} /> : issue.title}
       aside={<>
-        <Group title="Status"><Pick label="Move to" value={issue.state} choices={issueStates.map((s) => ({ value: s.state, label: s.label, icon: <IssueGlyph state={s.state} /> }))} onPick={(s) => set({ state: s as IssueState })}><button className={field}><IssueGlyph state={issue.state} /> {stateLabel(issue.state)}</button></Pick></Group>
-        <Group title="With"><Pick label="Give it to" value={issue.assignee} choices={agentChoices(work, true, issue.project)} onPick={(assignee) => set({ assignee, ...(assignee !== "me" && { state: "doing" as const }) })}><button className={field}>{issue.assignee === "me" ? "You" : agent ? <><Face agent={agent} size={18} /> {agent.name}</> : <span className="text-muted-foreground">Nobody</span>}</button></Pick></Group>
-        <Group title="Priority"><Pick label="Priority" value={String(issue.priority)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}><button className={field}><Priority level={issue.priority} /> {priorities[issue.priority]}</button></Pick></Group>
+        <Group title="Status"><Pick label="Move to" value={issue.state} choices={movesOf(issue)} onPick={(s) => set({ state: s as IssueState })}><button className={field}><IssueGlyph state={issue.state} /> {stateLabel(issue.state)}</button></Pick></Group>
+        {own && <Group title="With"><Pick label="Give it to" value={issue.assignee} choices={agentChoices(work, true, issue.project)} onPick={(assignee) => set({ assignee, ...(assignee !== "me" && { state: "doing" as const }) })}><button className={field}>{issue.assignee === "me" ? "You" : agent ? <><Face agent={agent} size={18} /> {agent.name}</> : <span className="text-muted-foreground">Nobody</span>}</button></Pick></Group>}
+        {own ? <Group title="Priority"><Pick label="Priority" value={String(issue.priority)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}><button className={field}><Priority level={issue.priority} /> {priorities[issue.priority]}</button></Pick></Group>
+          : issue.priority > 0 && <Group title="Priority"><span className="flex h-7 items-center gap-2 text-body"><Priority level={issue.priority} /> {priorities[issue.priority]}</span></Group>}
         {project && <Group title="Project"><span className="flex h-7 items-center gap-2 text-body"><Folder className="size-3.5" /> {project.name}</span></Group>}
         {todo ? <Group title="Due"><DueDate key={issue.id} due={issue.due} now={now} onSave={async (due) => Boolean(await run({ type: "issue.update", issue: issue.id, patch: { due } }))} /></Group>
-          : issue.due && <Group title="Due"><span className="text-body">{dayLabel(issue.due, now)}</span></Group>}
+          : issue.due && <Group title="Due"><span className="text-body">{own ? dayLabel(issue.due, now) : taskDeadline(issue.due, !hasTime(issue.due), now)!.label}</span></Group>}
+        {from && <Group title="From">{issue.url?.startsWith("https://")
+          ? <button className={field} onClick={() => client.send({ type: "open", target: issue.url! })}><AppMark slug={from} className="size-3.5" /> <span className="truncate">Open in {appTitle(from)}</span> <ArrowUpRight className="size-3.5 shrink-0 text-faint" /></button>
+          : <span className="flex h-7 items-center gap-2 text-body"><AppMark slug={from} className="size-3.5" /> {appTitle(from)}</span>}</Group>}
+        {parent && <Group title="Part of"><button className={field} title={parent.title} onClick={() => route.go(issuePlace(parent))}><IssueGlyph state={parent.state} /> <span className="truncate">{parent.title}</span></button></Group>}
         {blockers.length > 0 && <Group title="Blocked by">{blockers.map((b) => <button key={b.id} className={field} onClick={() => route.go(issuePlace(b))}><IssueGlyph state={b.state} /> <span className="truncate">{b.title}</span></button>)}</Group>}
         {issue.labels.length > 0 && <Group title="Labels"><span className="flex flex-wrap gap-1">{issue.labels.map((l) => <span key={l} className="rounded-full border px-2 text-small text-muted-foreground">{l}</span>)}</span></Group>}
-        {own && <button className={cn(field, "text-muted-foreground")} onClick={remove}><Trash2 className="size-3.5" /> Remove issue</button>}
+        {own && <button className={cn(field, "text-muted-foreground")} onClick={remove}><Trash2 className="size-3.5" /> Remove {noun}</button>}
       </>}>
       {own
         ? <Words key={issue.id} label="description" long value={issue.body ?? ""} disabled={issue.partial} kept={{ in: drafts, at: issue.id + ":body" }} onSave={(text, was) => rewrite("body", text, was)} />
@@ -104,12 +115,12 @@ export function IssueCard({ id, route, container, onClose }: { id?: string; rout
           <Plus className="size-4 text-faint" /><input aria-label="Add a smaller issue" placeholder="Add a smaller issue" value={sub} onChange={(e) => setSub(e.target.value)} className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint" />
         </form>}
       </section>
-      <section aria-label="Comments" className="mt-5 border-t pt-4">
+      {own && <section aria-label="Comments" className="mt-5 border-t pt-4">
         {issue.comments?.map((c) => <div key={c.id} className="mb-3 flex gap-2.5"><span className="mt-px">{c.by === "me" ? <span className="grid size-5 place-items-center rounded-full bg-foreground/80 text-[9px] font-semibold text-background">You</span> : <Face agent={agentOf(work, c.by)} size={20} />}</span><div className="min-w-0 flex-1"><p className="text-small text-muted-foreground"><span className="font-medium text-foreground">{c.name ?? nameOf(work, c.by)}</span> · {ago(c.at, now)}</p><p className="text-body text-pretty wrap-anywhere">{c.text}</p></div></div>)}
         <form onSubmit={(e) => { e.preventDefault(); void sendText((text) => run({ type: "issue.comment", issue: issue.id, text })) }}>
           <input aria-label="Comment" placeholder="Comment" value={text} onChange={(e) => setText(e.target.value)} className="h-9 w-full rounded-full border bg-card px-3.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
         </form>
-      </section>
+      </section>}
     </DetailCard>
   )
 }

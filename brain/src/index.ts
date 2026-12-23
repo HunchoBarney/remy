@@ -225,6 +225,7 @@ type RemoteHold = {
 };
 type CloudHold = { step: RemoteStep & RemoteFields; requester: WebSocket; run: string };
 
+const HALF_HEARD = "I may not have heard all of that, so I didn't stop anything. Say it again if you meant it.";
 const trustedSpeech = (message: { quiet?: unknown; final?: unknown }) => message.quiet === true && message.final === true;
 const LEGACY_PROTECTED_WORDING = /\b(?:pay|payment|purchase|buy|order|checkout|check out|transfer|tip|subscribe|subscription|unsubscribe|cancel|withdraw|donate|delete[ds]?|remove|trash|erase[ds]?|reset|(?:sign|log)[\s\p{Pd}]*(?:in|out)|password|passcode|passkey|two[\s\p{Pd}]+factor|2fa|account|security|permissions?|approve|approval|allow|firewall|filevault|is (?:this|it) you|verify it['’]?s you|enter the number|unlock|disarm|it['’]?s me|clear all|send money|spends money|changes your account|deletes or erases something|gives an app new access|grants? access|restarts or shuts down your Mac|unsaved changes|on a screen showing a payment or order|a delete|a sign[\s\p{Pd}]+in approval)\b/iu;
 const LEGACY_TAP_LEAD = /^(?:Tap what looks like Send\b|Tap the unlabel(?:l)?ed button\b|Tap “(?:continue|next|done|ok|okay|yes|go|agree|got it|→|›|>)” on your iPhone\b|I'm about to (?:press something|drop that on something) on screen I can't name for sure\b|“[\s\S]*” runs as a program on this Mac\.|Run (?:this(?: script)?|the script) in\b|Press Return in [\s\S]+\? I can't read the command it would run\.|That key in [\s\S]+ could submit it, and I couldn't check what it would submit\.|Turning (?:Wi-Fi|Bluetooth) off\b)/iu;
@@ -252,6 +253,8 @@ type RequestContext = {
   card?: string | null;
   /** His spoken words, when they are for a thread. */
   heard?: Hearing;
+  /** He was still saying "stop everything", so it stops nothing: he may go on to "stop everything but the trip". */
+  halfHeard?: boolean;
   withdrawal?: {
     send?: SendApproval; remotes?: RemoteHold[]; jobs: Run[]; targets: SendApproval[];
     recipients?: Map<StopAction, Set<number>>; wholeSend?: boolean; unresolvedChat?: boolean; unresolvedContinuation?: boolean; clarifyExclusion?: string; clarifyRecipient?: boolean; proposals?: ProposalCheck[];
@@ -3869,6 +3872,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       admission: message.type === "request" && !requestReceipts ? this.trackLocal(node, message.id, conn)
         : message.type === "calendar.delete" || (message.type === "feed.act" && message.action === "rsvp") ? this.trackLocal(node, undefined, conn) : undefined,
     };
+    ingress.halfHeard = message.type === "request" && message.via === "voice" && message.final !== true && (message.final === false || this.usesCore(ws))
+      && typeof message.text === "string" && stopsEverything(message.text);
     if (message.type === "bots.change" || message.type === "bots.get") ingress.botLive = this.botLive(ws);
     if (message.type === "request" && !Object.hasOwn(message, "clarification")) {
       const negotiated = voiceConfirmations && message.via === "voice";
@@ -4276,7 +4281,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           }
           ws.send(JSON.stringify({ type: "ok", id: message.id }));
         }
-        if (atIngress && !selected && !ingress.heard && sameClarificationScope(clarificationScope, this.clarificationScope(ws))) {
+        if (atIngress && !selected && !ingress.heard && !ingress.halfHeard && sameClarificationScope(clarificationScope, this.clarificationScope(ws))) {
           const controls = control(message.text, [{ id: atIngress.run, started: atIngress.at, request: "", label: "clarification" }], true);
           const decline = message.via === "voice" && /^\s*(?:no|nope|cancel|never mind)[.!\s]*$/i.test(message.text);
           if (controls?.kind === "stop" || decline) {
@@ -4671,7 +4676,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           const mail = action.arguments as Partial<MailOut>;
           const { key = crypto.randomUUID(), account = "", to = [], subject = "" } = mail;
           const by = rows.coreBy(job.agent, job.run, this.core().store);
-          this.recorded((record) => record.claim(`mail:${key}`, { ...by, key: rows.keyOf({ ...mail, key: action.tool }) }));
+          this.recorded((record) => record.claim(`mail:${key}`, { ...by, key: rows.keyOf({ ...mail, key: action.tool, seen: undefined }) }));
           const result = await sendApproved(desk, may(job.agent, "mail") && !job.readOnly ? job.agent.connections : [], action.arguments, signal);
           if (!result.ok && !result.unsure && !signal?.aborted) this.did(rows.mailed({ ...mail, key, account, to, subject, at: Date.now(), state: "failed" }), { ...by, gone: this.gone() });
           this.agentActivity({ id: `mail:${key}`, at: Date.now(), app: "gmail", undoable: false, afterYes: true,
@@ -4694,8 +4699,8 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const near = AbortSignal.any([signal, AbortSignal.timeout(CONVERSATION_MS)]);
         const id = await (async () => (action.account ?? await new GrantedApps(apps, agent, readOnly).route(action.tool, action.arguments))?.id ?? await apps.connectedAccount("gmail", near))().catch(() => undefined);
         if (!id) return undefined;
-        const its = await mailWords((tool, args, signal) => apps.execute(tool, args, signal, { app: "gmail", id }), thread, near).catch(() => ({ subject: "", messages: [] }));
-        return { account: { app: "gmail", id }, ...answersMail(await connectionKey("gmail", id), thread, its, addresses([recipient_email, extra_recipients, cc, bcc].flat()).map((one) => one.email)) };
+        const its = await mailWords((tool, args, signal) => apps.execute(tool, args, signal, { app: "gmail", id }), thread, near).catch(() => ({ subject: "", messages: [], seen: [] }));
+        return { account: { app: "gmail", id }, seen: its.seen, ...answersMail(await connectionKey("gmail", id), thread, its, addresses([recipient_email, extra_recipients, cc, bcc].flat()).map((one) => one.email)) };
       },
       wait: (work) => this.ctx.waitUntil(work),
       wake: (at) => {
@@ -8860,6 +8865,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (captured != null && !stopsAll && (captured !== ingress?.confirmation || captured !== this.pendingConfirm?.id || !this.waiting(ws))) {
       return void await confirmationChanged();
     }
+    if (ingress?.halfHeard) return void await this.say(ws, id, text, via, HALF_HEARD);
     if (clarification && !clarification.recipient) {
       return void await this.say(ws, id, text, via, "I won't delete anything from this reply. To continue, say delete and the exact item name as a new request.", false);
     }

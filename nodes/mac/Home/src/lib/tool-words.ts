@@ -1,8 +1,10 @@
 /** Connector tools arrive as their own ids, such as "GOOGLECALENDAR_EVENTS_LIST". These say the same in plain words. */
 const apps: Record<string, string> = {
   gmail: "Gmail", googlecalendar: "Google Calendar", googledrive: "Google Drive", googledocs: "Google Docs", googlesheets: "Google Sheets", googletasks: "Google Tasks", googlemeet: "Google Meet",
-  outlook: "Outlook", slack: "Slack", notion: "Notion", linear: "Linear", github: "GitHub", todoist: "Todoist", asana: "Asana", figma: "Figma", discord: "Discord", spotify: "Spotify", trello: "Trello", jira: "Jira", hubspot: "HubSpot", airtable: "Airtable", dropbox: "Dropbox", linkedin: "LinkedIn", youtube: "YouTube",
+  outlook: "Outlook", slack: "Slack", notion: "Notion", linear: "Linear", github: "GitHub", todoist: "Todoist", asana: "Asana", figma: "Figma", discord: "Discord", spotify: "Spotify", trello: "Trello", jira: "Jira", hubspot: "HubSpot", airtable: "Airtable", dropbox: "Dropbox", linkedin: "LinkedIn", youtube: "YouTube", microsoft_todo: "Microsoft To Do", ticktick: "TickTick", clickup: "ClickUp",
 }
+/** What an app is called, from its id. Apple's own to-dos come as "mac". */
+export const appTitle = (slug: string) => slug === "mac" ? "Reminders" : apps[slug] ?? slug[0].toUpperCase() + slug.slice(1)
 type Words = { doing: string; done: string; failed: string }
 const reads: Words = { doing: "Checking", done: "Checked", failed: "Couldn’t check" }
 const verbs: [RegExp, Words][] = [
@@ -20,7 +22,7 @@ function words(tool: string, name?: string): { app: string; say: Words } {
   const [slug, ...rest] = tool.toLowerCase().split(/[_ ]+/)
   const say = rest.map((word) => verbs.find(([verb]) => verb.test(word))?.[1]).find(Boolean) ?? other
   const drafts = say.done === "Added to" && rest.includes("draft")
-  return { app: name || apps[slug] || slug[0].toUpperCase() + slug.slice(1), say: drafts ? draft : say }
+  return { app: name || appTitle(slug), say: drafts ? draft : say }
 }
 
 /** Remy's own tools that arrive as their id, such as "add_task: done". */

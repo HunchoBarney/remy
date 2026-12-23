@@ -200,6 +200,8 @@ export interface Request extends Row {
   /** At least one when it is a question. */
   questions?: Question[];
   state: RequestState;
+  /** Why an email he approved surely didn't go. */
+  unsent?: string;
   run?: string;
   thread?: string;
   agent?: string;
