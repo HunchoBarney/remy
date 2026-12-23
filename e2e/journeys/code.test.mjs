@@ -239,7 +239,7 @@ describe("Code, signed in", () => {
     assert.match((await c.me.page.getByRole("alert").allInnerTexts()).join(" "), /“plain” isn’t a Git project/)
   })
 
-  test("the first message goes out even while Codex is still starting", { todo: "Enter does nothing until Codex is ready, and nothing says so" }, async () => {
+  test("the first message goes out even while Codex is still starting", async () => {
     await c.rig.restart()
     await c.me.reopen()
     await c.me.go("Code")
@@ -247,6 +247,7 @@ describe("Code, signed in", () => {
     assert.match(await c.text(), /Starting…/)
     await c.box().fill("What does this project do?")
     await c.box().press("Enter")
+    await c.me.shot("code-sent-while-starting")
     await c.until("The message going out", async () => ACTIVE.test(await c.text()) || DONE.test(await c.text()), 15_000)
   })
 

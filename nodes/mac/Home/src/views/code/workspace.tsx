@@ -1,8 +1,9 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
+import { lazy, Suspense, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react"
 import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, FileDiff, Folder, FolderPlus, GitBranch, Paperclip, RefreshCw, ShieldQuestion, Square, SquarePen, SquareTerminal, Terminal, X } from "lucide-react"
 import { onlyRead, type CodeClient, type CodeCommand, type CodeThread } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
 import { Engine, Forget, Permissions, Projects, Status } from "./controls"
+import { takesMessages } from "./parts"
 import "./workspace.css"
 
 const Changes = lazy(() => import("./changes"))
@@ -64,6 +65,22 @@ function Transcript({ thread, onlyRead }: { thread?: CodeThread; onlyRead: boole
   )
 }
 
+const lines = new WeakMap<CodeClient, Promise<void>>()
+/** Sends once Codex has started: until then the Mac takes no message. Those that waited go one after another, as each changes what the next is checked against. */
+function sendInTurn(client: CodeClient, command: CodeCommand) {
+  if (client.getSnapshot().codex !== "starting") return client.send(command)
+  const before = lines.get(client)
+  const mine = (async () => {
+    await before
+    while (client.getSnapshot().codex === "starting")
+      await new Promise<void>(done => { const stop = client.subscribe(() => { stop(); done() }) })
+    if (client.getSnapshot().codex === "signedOut") throw new Error("Connect ChatGPT first.")
+    await client.send(command)
+  })()
+  lines.set(client, mine.catch(() => {}))
+  return mine
+}
+
 export function CodeWorkspace({ client }: { client: CodeClient }) {
   const state = useSyncExternalStore(client.subscribe, client.getSnapshot)
   const [target, setTarget] = useState<Destination>(() => {
@@ -95,6 +112,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
     kept.target = target.handoff == null ? { folderId: target.folderId, threadId: target.threadId } : undefined
     kept.signingIn = signingIn || undefined
   }, [client, kept, drafts, target, signingIn])
+  const [, redraw] = useReducer((n: number) => n + 1, 0)
   const alive = useRef(true)
   useLayoutEffect(() => {
     alive.current = true
@@ -102,6 +120,11 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
     const view = {
       restore: (key: string, text: string) => setDrafts(all => all[key]?.text ? all : { ...all, [key]: { ...empty, text } }),
       signingIn: () => setSigningIn(true),
+      unsent: redraw,
+      sent: (key: string, text: string) => setDrafts(all => {
+        const { [key]: draft, ...others } = all
+        return draft?.text === text ? others : all
+      }),
     }
     kept.view = view
     return () => {
@@ -154,16 +177,19 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
     client.consumeOpen()
   }, [client, state.open, state.folders, state.threads, target])
 
-  const sending = pending.includes(key)
+  const unsent = (client.kept === kept && kept?.unsent) || {}
+  const waiting = unsent[key]?.why === undefined ? unsent[key] : undefined
+  const sending = pending.includes(key) || waiting !== undefined
   const changing = pending.includes(`mode:${folder?.id}`)
   const stopping = pending.includes(`stop:${thread?.id}`)
-  const busy = pending.includes(`send:${folder?.id}`) || state.threads.some(t => t.folderId === folder?.id && active(t))
+  const busy = pending.includes(`send:${folder?.id}`) || Object.values(unsent).some(one => one.why === undefined && one.folderId === folder?.id) || state.threads.some(t => t.folderId === folder?.id && active(t))
   const running = thread && active(thread)
+  const why = error ?? unsent[key]?.why
   const approval = thread?.status === "waiting" ? thread.approval : undefined
   const unavailable = (target.threadId && !thread) || !folder
   const supported = folder && folder.mode !== "auto" && state.modes.includes(folder.mode)
   const canSend = supported && !unavailable && !busy && !changing && !sending && !pending.includes("disconnect") &&
-    !state.offline && state.codex === "ready" && !!draft.text.trim()
+    !state.offline && takesMessages(state.codex) && !!draft.text.trim()
 
   const run = async (command: CodeCommand, lock = key) => {
     const keys = command.type === "send" ? [lock, `send:${command.folderId}`] : [lock]
@@ -175,10 +201,21 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
     const keeps = kept && client.kept === kept
     if (command.type === "send") {
       inFlight.current.add(key)
-      if (keeps) delete kept.drafts[key]
+      if (keeps) {
+        delete kept.drafts[key]
+        const { [key]: _, ...others } = kept.unsent ?? {}
+        kept.unsent = state.codex === "starting" ? { ...others, [key]: { folderId: command.folderId, text: draft.text } } : others
+      }
+    }
+    const settle = (why?: string) => {
+      if (command.type !== "send" || !keeps || client.kept !== kept) return
+      const { [key]: _, ...others } = kept.unsent ?? {}
+      kept.unsent = why === undefined ? others : { ...others, [key]: { folderId: command.folderId, text: draft.text, why } }
+      kept.view?.unsent()
     }
     try {
-      await client.send(command)
+      await (command.type === "send" ? sendInTurn(client, command) : client.send(command))
+      settle()
       if (command.type === "connect") {
         setSigningIn(true)
         if (keeps && client.kept === kept) {
@@ -191,6 +228,7 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
         if (command.type === "send" && target.handoff != null && client.handoff?.nonce === target.handoff) {
           client.handoff = undefined
         }
+        if (command.type === "send" && keeps && client.kept === kept && !alive.current) kept.view?.sent(key, draft.text)
         setDrafts(all => {
           if (command.type === "send" && command.threadId && draft.selection && !draft.attached)
             return { ...all, [key]: { ...draft, text: "" } }
@@ -216,7 +254,10 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
         if (!alive.current) kept.view?.restore(key, draft.text)
       }
       if (command.type === "send") edit({ attached: false })
-      if (position === navigation.current) setError(cause instanceof Error ? cause.message : "No reply")
+      const why = cause instanceof Error ? cause.message : "No reply"
+      const seen = alive.current && position === navigation.current
+      settle(seen ? undefined : why)
+      if (seen) setError(why)
     } finally {
       if (command.type === "send") inFlight.current.delete(key)
       keys.forEach(id => locks.current.delete(id))
@@ -288,9 +329,9 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
             : <div className="flex items-center gap-2" role="status">Offline
               <Button variant="ghost" disabled={pending.includes("refresh")} onClick={refresh}><RefreshCw /> Refresh</Button>
             </div>)}
-          {error && <p role="alert" className="mb-2 max-h-16 overflow-y-auto wrap-anywhere text-destructive">{error}</p>}
+          {why && <p role="alert" className="mb-2 max-h-16 overflow-y-auto wrap-anywhere text-destructive">{why}</p>}
           <div className="code-controls">
-            {busy && !running && <p role="status" className="mb-1 text-small">{sending ? "Sending…" : "Another task is active in this folder"}</p>}
+            {busy && !running && <p role="status" className="mb-1 text-small">{sending ? state.codex === "starting" ? "Waiting for Codex" : "Sending…" : "Another task is active in this folder"}</p>}
             {folder && !supported && <p role="status" className="mb-1 text-small">Permission unavailable</p>}
             {thread && approval && <div key={JSON.stringify([thread.id, thread.turnId, approval.id, approval.kind, approval.detail])}
               className="mb-2" role="group" aria-label="Permission request">
@@ -319,8 +360,11 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
               <Button variant="ghost" size="icon" aria-label="Remove attachment" onClick={() => edit({ attached: false })}><X /></Button>
             </div>}
             {!running && (!unavailable || target.handoff != null) &&
-              <textarea aria-label="Task" className="code-input" rows={2} value={draft.text} readOnly={sending}
-                placeholder={thread ? "Follow up…" : "What needs changing?"} onChange={e => edit({ text: e.target.value })}
+              <textarea aria-label="Task" className="code-input" rows={2} value={waiting?.text ?? draft.text} readOnly={sending}
+                placeholder={thread ? "Follow up…" : "What needs changing?"} onChange={e => {
+                  if (kept?.unsent) delete kept.unsent[key]
+                  edit({ text: e.target.value })
+                }}
                 onKeyDown={e => {
                   if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
                   e.preventDefault()

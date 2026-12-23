@@ -1,9 +1,9 @@
 import type { ActivityItem, ConnectedApp, Did as Recorded, Task, TaskList } from "@/bridge/types"
-import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Instruction, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
+import type { Agent as CoreAgent, CoreEvent, CoreKind, CoreObjects, Instruction, Issue as CoreIssue, IssuePriority, IssueState as CoreIssueState, Plan as CorePlan, Project as CoreProject, Request as CoreRequest, Result, Run, Runner, Thread as CoreThread } from "../../../../../brain/src/core-contract"
 import { dueAt } from "@/lib/format"
 import { stepTitle } from "@/lib/tool-words"
 import { accessOf, kindOf, roleOf } from "./agents"
-import type { Agent, Coder, Computer, Connection, Did, Entry, Issue, IssueState, Project, Pull, Request, RequestKind, Spent, Thread, Told } from "./model"
+import type { Agent, Coder, Computer, Connection, Did, Entry, Issue, IssueState, Plan, Project, Pull, Request, RequestKind, Spent, Thread, Told } from "./model"
 
 export interface Lookup { get<K extends CoreKind>(kind: K, id: string | undefined): CoreObjects[K] | undefined }
 /** What a run is doing this moment, which the brain sends and never stores. */
@@ -121,13 +121,14 @@ export function thread(t: CoreThread, all: Run[], results: Result[], live: Map<s
 }
 
 export const told = (i: Instruction): Told => ({ id: i.id, at: i.created_at, text: i.title, targets: i.targets })
+export const plan = ({ id, created_at: at, title, goal, project, state, reason, thread, pieces }: CorePlan): Plan => ({ id, at, title, goal, project, state, reason, thread, pieces })
 
 const kinds: Partial<Record<string, RequestKind>> = { send: "send", merge: "merge", delete: "delete", remove: "delete", buy: "spend", pay: "spend", call: "call", run: "command" }
 const ends: Record<Exclude<CoreRequest["state"], "open">, string> = { approved: "Approved without your changes", declined: "You said no", answered: "Already answered", expired: "No answer in time", canceled: "No longer needed" }
 export const request = (r: CoreRequest, from: Lookup): Request => ({
   id: r.id, agent: r.agent ?? from.get("thread", r.thread)?.agent ?? "remy", kind: r.kind === "question" ? "question" : r.id.startsWith(r.run + ":start") ? "access" : kinds[r.yes?.split(" ")[0].toLowerCase() ?? ""] ?? "access",
   title: r.title, facts: r.details, yes: r.yes ?? "Approve", questions: r.questions, at: r.created_at, expires_at: r.expires_at, thread: r.thread, issue: r.issue,
-  ...(r.mail && { mail: r.mail }), ...(r.state !== "open" && { closed: ends[r.state] }),
+  ...(r.mail && { mail: r.mail }), ...(r.state !== "open" && { closed: r.unsent ?? ends[r.state] }), ...(r.unsent && { unsent: true }), ...((r.state === "canceled" || r.state === "expired") && { lapsed: true }),
 })
 
 export const issue = (i: CoreIssue, body?: string, events?: CoreEvent[]): Issue => ({

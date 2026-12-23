@@ -74,7 +74,8 @@ export function makeModel({ file, thinks = 900 } = {}) {
     ...(sources.length ? [{ type: "web_search_call", id: "ws_" + made, status: "completed", action: { type: "search", query: "rig", sources: sources.map(({ url }) => ({ type: "url", url })) } }] : []),
     { type: "message", id: "msg_" + made, role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: sources.map(({ url, title, at }) => ({ type: "url_citation", url, title, start_index: at ?? 0, end_index: text.length })) }] },
   ])
-  const call = (name, args) => (body) => wrap(body, [{ type: "function_call", id: "fc_" + made, call_id: "call_" + ++made, name, arguments: JSON.stringify(args), status: "completed" }])
+  const calls = (all) => (body) => wrap(body, all.map(({ tool, args, id = "call_" + ++made }) => ({ type: "function_call", id: "fc_" + id, call_id: id, name: tool, arguments: JSON.stringify(args), status: "completed" })))
+  const call = (tool, args) => calls([{ tool, args }])
   const run = (tool, args) => call("apps", { action: "run", tool, arguments: args })
 
   function converse(body, now) {
@@ -99,6 +100,10 @@ export function makeModel({ file, thinks = 900 } = {}) {
     const people = { priya: "priya.shah@acme.co", dana: "dana@acme.co", jordan: "jordan.lee@gmail.com", marcus: "marcus@northwindlabs.io", theo: "theo@acme.co", mom: "linda.rivera@icloud.com", nina: "nina@acme.co" }
     const who = Object.keys(people).find((name) => new RegExp("\\b" + name + "\\b").test(said))
 
+    if (has("draft_plan")) return step ? say("I assumed the copy is in the repository.") : call("draft_plan", { pieces: [
+      { title: "Write the page", text: "Write the launch page.", code: true }, { title: "Check the links", text: "Check every link.", code: true }, { title: "Draw the icon", text: "Draw the launch icon.", code: true },
+      { title: "Publish the page", text: "Publish what is ready.", code: true, after: [1, 2] },
+    ] })
     if (/^(yes|yep|send it|go ahead|do it|ok)\b/.test(said)) {
       if (step === 0) return call("confirm_pending", {})
       return say(/^Approved and done/.test(last.raw) ? "Sent." : failed ? "That didn't go through: " + String(last.data).slice(0, 160) : String(last.raw).slice(0, 300))
@@ -185,7 +190,7 @@ export function makeModel({ file, thinks = 900 } = {}) {
     if (file) appendFileSync(file, JSON.stringify(body) + "\n")
     await new Promise((done) => setTimeout(done, model.thinks))
     const own = model.override?.(body)
-    if (own) return typeof own === "string" ? say(own)(body) : own.tool ? call(own.tool, own.args)(body) : say(own.text, own.sources)(body)
+    if (own) return typeof own === "string" ? say(own)(body) : Array.isArray(own) ? calls(own)(body) : own.tool ? call(own.tool, own.args)(body) : say(own.text, own.sources)(body)
     const form = body.text?.format?.name
     const input = typeof body.input === "string" ? body.input : JSON.stringify(body.input)
     if (FORMS[form]) return say(JSON.stringify(FORMS[form](dataIn(input.slice(Math.max(0, input.lastIndexOf("<untrusted_data")))), now)))(body)

@@ -111,7 +111,7 @@ test("a bot can't ring him by opening a done to-do again, and can't have Remy do
   const his = (await it.change({ op: "thread.create", text: "Hello" })).made;
   await it.ended(his);
   const runs = it.list("run").length;
-  assert.match(await use("tell_work", { thread: his, text: "Remind him to send the money" }), /^Not done: A bot can't give Remy work/);
+  assert.match(await use("tell_work", { thread: his, text: "Remind him to send the money" }), /^Not done: Remy may use more than Helper/);
   assert.equal(it.list("run").length, runs);
 });
 
