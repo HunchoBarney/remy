@@ -6,7 +6,8 @@ import { SourceIcon } from "@/components/source-icon"
 import { useShown } from "@/hooks/use-awake"
 import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
-import { cantCode, type Agent, type IssueState, type RunState, type Work } from "@/work/model"
+import { isTask } from "@/work/from-core"
+import { cantCode, type Agent, type Issue, type IssueState, type RunState, type Work } from "@/work/model"
 
 const faces = import.meta.glob<string>("../assets/bots/*.svg", { eager: true, import: "default", query: "?url" })
 
@@ -59,6 +60,8 @@ export function Dot({ state, className }: { state: RunState; className?: string 
 export const issueStates: { state: IssueState; label: string }[] = [
   { state: "backlog", label: "Backlog" }, { state: "todo", label: "To do" }, { state: "doing", label: "In progress" }, { state: "review", label: "In review" }, { state: "done", label: "Done" }, { state: "canceled", label: "Canceled" },
 ]
+/** Where he can move it. One from another to-do app can only be ticked off here. */
+export const movesOf = (issue: Issue) => issueStates.filter((s) => !isTask(issue) || s.state === "todo" || s.state === "done").map((s) => ({ value: s.state, label: s.label, icon: <IssueGlyph state={s.state} /> }))
 export const stateLabel = (state: IssueState) => issueStates.find((s) => s.state === state)!.label
 const petals = ["M8,7 L4.6,3.6 A4.9,4.9 0 0 1 11.4,3.6 Z", "M9,8 L12.4,4.6 A4.9,4.9 0 0 1 12.4,11.4 Z", "M8,9 L11.4,12.4 A4.9,4.9 0 0 1 4.6,12.4 Z", "M7,8 L3.6,11.4 A4.9,4.9 0 0 1 3.6,4.6 Z"]
 const filled: Record<IssueState, number> = { backlog: 0, todo: 0, doing: 2, review: 3, done: 4, canceled: 0 }
@@ -93,18 +96,22 @@ function lasted(from: number, now: number) {
   const s = Math.max(0, Math.round((now - from) / 1000))
   return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m" : s < 86_400 ? Math.floor(s / 3600) + "h" : Math.floor(s / 86_400) + "d"
 }
-/** The time, renewed every half minute while the window is on screen. */
-export function useMinute() {
+function useClock(read: () => number) {
   const shown = useShown()
-  const [now, setNow] = useState(clock)
+  const [now, setNow] = useState(read)
   useEffect(() => {
     if (!shown) return
-    setNow(clock())
-    const timer = setInterval(() => setNow(clock()), 30_000)
+    setNow(read())
+    const timer = setInterval(() => setNow(read()), 30_000)
     return () => clearInterval(timer)
-  }, [shown])
+  }, [shown, read])
   return now
 }
+/** The time, renewed every half minute while the window is on screen. */
+export const useMinute = () => useClock(clock)
+const midnight = () => new Date(clock()).setHours(0, 0, 0, 0)
+/** When today began. It changes once a day, so a long page that only names days isn't drawn again every half minute. */
+export const useToday = () => useClock(midnight)
 
 /** How long work has gone on, by the second for the first minute. */
 export function Since({ from }: { from: number }) {
