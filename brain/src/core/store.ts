@@ -197,6 +197,11 @@ export class CoreStore {
     return found;
   }
 
+  /** Whether it was here and he deleted it. */
+  removed(kind: CoreKind, id: string): boolean {
+    return this.sql.exec("SELECT 1 FROM core_objects WHERE kind = ? AND id = ? AND data IS NULL", kind, id).toArray().length > 0;
+  }
+
   /** The issue or thread imported from `app`'s `source`, unless it was deleted here. */
   importedFrom<K extends "issue" | "thread">(kind: K, app: string, source: string): CoreObjects[K] | undefined {
     const [row] = this.sql.exec("SELECT data FROM core_objects WHERE json_extract(data, '$.source.id') = ? AND json_extract(data, '$.source.app') = ? AND kind = ?", source, app, kind).toArray();
