@@ -91,3 +91,15 @@ it("offers no merge where that isn't possible, and says why the last one didn't 
   expect(failed.button("Merge…")!.disabled).toBe(false)
   await failed.end()
 })
+
+it("names the branch and size, and has no Checks part for a pull request without any", async () => {
+  const h = await pull()
+  const task = h.source.read().threads.find((t) => t.id === "retry")!
+  expect(h.el.textContent).toContain(task.branch)
+  expect(h.el.textContent).toContain("+" + task.added)
+  expect(h.el.querySelector("[aria-label=Checks]")).not.toBeNull()
+  await h.end()
+  const none = await pull((source) => { source.read().threads.find((t) => t.id === "retry")!.pull!.checks = [] })
+  expect(none.el.querySelector("[aria-label=Checks]")).toBeNull()
+  await none.end()
+})

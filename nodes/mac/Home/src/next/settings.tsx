@@ -1,7 +1,7 @@
 import type { ReactNode } from "react"
 import { Blocks, Bot, ChevronRight, Lightbulb, MonitorSmartphone, ShieldCheck, Sparkles, type LucideIcon } from "lucide-react"
 import { useStopped } from "@/components/connection-notice"
-import { useDevices } from "@/lib/devices"
+import { onlineWords, useDevices } from "@/lib/devices"
 import { planName, planPercent } from "@/lib/plans"
 import { cn } from "@/lib/utils"
 import { useRemyState } from "@/state"
@@ -20,7 +20,7 @@ function Glance({ pick, route }: { pick: (section: SettingsSection) => void; rou
   const devices = useDevices() ?? []
   const stopped = [...new Set(useStopped().map((r) => r.app.name))]
   const connected = apps.filter((a) => a.status === "connected").length
-  const online = devices.filter((d) => d.online).length
+  const coders = work.adds ? work.computers.map((c) => ({ name: c.name, pc: c.kind === "pc", online: !work.offline && c.online })) : []
   const bots = work.agents.filter((a) => a.id !== "remy"), paused = bots.filter((a) => a.paused).length
   const allowed = settings?.apps.filter((a) => a.granted).length ?? 0, asked = settings?.apps.length ?? 0
   const row = (Icon: LucideIcon, label: string, value: ReactNode, go: () => void, warn = false) => (
@@ -34,7 +34,7 @@ function Glance({ pick, route }: { pick: (section: SettingsSection) => void; rou
   return (
     <Group title="This home">
       {loaded.apps && row(Blocks, "Apps", stopped.length ? (stopped.length === 1 ? stopped[0] : stopped.length + " apps") + " stopped" : connected + " connected", () => pick("apps"), stopped.length > 0)}
-      {devices.length > 0 && row(MonitorSmartphone, "Devices", online + " of " + devices.length + " online", () => route.go({ area: "devices" }))}
+      {devices.length > 0 && row(MonitorSmartphone, "Devices", onlineWords(devices, coders), () => route.go({ area: "devices" }))}
       {bots.length > 0 && row(Bot, "Bots", bots.length + (paused ? " · " + paused + " paused" : ""), () => route.go({ area: "bots" }))}
       {loaded.memory && row(Lightbulb, "Remembered", facts.length, () => route.go({ area: "notes" }))}
       {!appOnly && asked > 0 && row(ShieldCheck, "Permissions", allowed + " of " + asked + " allowed", () => pick("permissions"), allowed < asked)}
