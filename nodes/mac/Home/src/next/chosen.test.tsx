@@ -134,3 +134,43 @@ it("goes where the Mac asked while the new app was still being chosen or loaded,
   await vi.waitFor(() => expect(again.el.querySelector("header")).toBeTruthy(), 5000)
   expect(again.el.querySelector("h1")!.textContent).not.toBe("Needs you")
 })
+
+it("shows the same area after the page is loaded again in one window, and Home in a new window or another home", async () => {
+  sessionStorage.clear()
+  let loaded: Awaited<ReturnType<typeof open>>
+  const load = async (key: string | null) => {
+    if (root) act(() => root!.unmount())
+    window.remyHomeKey = key
+    loaded = await open()
+    await loaded.online(["core.v1"])
+    await vi.waitFor(() => expect(loaded.shown()).toBe("new"), 5000)
+    return loaded.el.querySelector("[data-shell=next]")!.getAttribute("data-area")
+  }
+  const enter = (name: string) => act(async () => { loaded.el.querySelector<HTMLButtonElement>(`nav[aria-label=Areas] button[aria-label=${name}]`)!.click(); await vi.dynamicImportSettled() })
+
+  expect(await load("home-a")).toBe("home")
+  await enter("Create")
+  expect(await load("home-a")).toBe("code")
+  expect(JSON.parse(sessionStorage.getItem("remy.area")!)).toEqual({ key: "home-a", area: "code" })
+  await act(async () => { window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "devices", revision: 1 } })) })
+  expect(await load("home-a")).toBe("devices")
+
+  expect(await load("home-b")).toBe("home")
+  await enter("Notes")
+  await loaded!.push({ type: "snapshot.clear" })
+  await vi.waitFor(() => expect(loaded.el.querySelector("[data-shell=next]")!.getAttribute("data-area")).toBe("home"), 5000)
+  await enter("Notes")
+  expect(await load("home-c")).toBe("home")
+
+  await enter("Create")
+  expect(await load(null)).toBe("home")
+  expect(sessionStorage.getItem("remy.area")).toBeNull()
+
+  sessionStorage.setItem("remy.area", JSON.stringify({ key: "home-a", area: "gone" }))
+  expect(await load("home-a")).toBe("home")
+
+  await enter("Create")
+  sessionStorage.clear()
+  expect(await load("home-a")).toBe("home")
+  delete window.remyHomeKey
+})
