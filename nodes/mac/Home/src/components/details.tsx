@@ -501,7 +501,7 @@ function ErrandAnswer({ found, started, className }: { found: Errand; started: b
 /** Uber's own rider link, with only the drop-off point in it. */
 const uberTo = ({ lat, lon }: Pin) => `https://m.uber.com/looking?${encodeURIComponent("drop[0]")}=${encodeURIComponent(JSON.stringify({ latitude: lat, longitude: lon }))}`
 
-function EventDetail({ id, searched, container, go, open, uber }: { id: string; searched?: { account?: string; found?: boolean }; go: (view: View) => void; uber?: boolean } & CardProps) {
+function EventDetail({ id, searched, container, go, open, uber, prep }: { id: string; searched?: { account?: string; found?: boolean }; go: (view: View) => void; uber?: boolean; prep?: boolean } & CardProps) {
   const client = useClient()
   const state = useRemyState()
   const { calendar, agenda, features, stale, foundEvents } = state
@@ -597,6 +597,7 @@ function EventDetail({ id, searched, container, go, open, uber }: { id: string; 
       <EventFacts e={e} />
       {invite && <InviteAnswer invite={invite} status={e.answer?.status} className="mt-3" />}
       {e.notes && <p className="mt-4 text-body whitespace-pre-wrap text-pretty">{e.notes}</p>}
+      {prep && e.prep?.length ? <Group title="Related"><RelatedList items={e.prep} /></Group> : null}
     </DetailCard>
   )
 }
@@ -609,8 +610,8 @@ function TvCard({ container, open }: CardProps) {
   )
 }
 
-/** `uber` offers a ride to an upcoming event's pinned place; only the new app asks for it. */
-export function DetailHost({ container, go, uber }: { container: HTMLElement | null; go: (view: View) => void; uber?: boolean }) {
+/** `uber` offers a ride to an upcoming event's pinned place, and `prep` lists what to look at before it; only the new app asks for them. */
+export function DetailHost({ container, go, uber, prep }: { container: HTMLElement | null; go: (view: View) => void; uber?: boolean; prep?: boolean }) {
   const current = useDetail()
   const { feed, mail, foundMail, suggestions, tasks, unavailableFeedDetails } = useRemyState()
   const [last, setLast] = useState(current)
@@ -636,5 +637,5 @@ export function DetailHost({ container, go, uber }: { container: HTMLElement | n
   if (detail.kind === "suggestion") return item ? <SuggestionDetail key={detail.id} s={item as Suggestion} container={container} open={open} go={go} /> : null
   if (detail.kind === "plan") return <PlanSheet key="plan" paused={detail.id === "paused"} container={container} open={open} />
   if (detail.kind === "task") return item ? <TaskDetail key={detail.id} task={item as Task} container={container} open={open} go={go} /> : null
-  return <EventDetail key={detail.id} id={detail.id} searched={detail.searched} container={container} go={go} open={open} uber={uber} />
+  return <EventDetail key={detail.id} id={detail.id} searched={detail.searched} container={container} go={go} open={open} uber={uber} prep={prep} />
 }
