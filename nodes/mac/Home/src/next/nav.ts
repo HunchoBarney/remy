@@ -1,6 +1,7 @@
-import { useSyncExternalStore } from "react"
+import { useLayoutEffect, useMemo, useSyncExternalStore } from "react"
 import { BookUser, Bot, CalendarDays, Shapes, House, Mail, MonitorSmartphone, NotebookText, Settings2, type LucideIcon } from "lucide-react"
-import type { Area } from "./route"
+import { homeKey } from "@/bridge/snapshot"
+import { Route, type Area } from "./route"
 
 export interface AreaInfo { area: Area; label: string; icon: LucideIcon; keep?: true; /** Its colours in the dither: one petal of the mark each, all four on Home. */ palette?: string[] }
 /** The areas, top to bottom. Change this list to change the app's main places; Settings always sits at the bottom. */
@@ -53,5 +54,33 @@ export function keptChoice<T>(key: string, fallback: T, valid: (value: unknown) 
 }
 const isLayout = (v: unknown): v is Layout => Boolean(v) && Array.isArray((v as Layout).order) && Array.isArray((v as Layout).hidden)
 export const layoutChoice = keptChoice<Layout>(KEY, { order: [], hidden: [] }, isLayout)
+const OPEN = "remy.area"
+/**
+ * The window's history, opening on the area it showed before the page was loaded again. Only that area's name is written,
+ * with the home's key, in storage that goes with the window: a new window, another home or none starts on Home.
+ */
+export function useWindowRoute(homeGeneration: number) {
+  const [route, key] = useMemo(() => {
+    const key = homeKey()
+    let area: Area = "home"
+    try {
+      const kept = JSON.parse(sessionStorage.getItem(OPEN) ?? "null") as { key?: unknown; area?: Area } | null
+      if (!homeGeneration && key && kept?.key === key && areaInfo(kept.area!).area === kept.area) area = kept.area
+    } catch { /* nothing kept, or private mode */ }
+    return [new Route({ area }), key] as const
+  }, [homeGeneration])
+  // Only while this history is the one on screen: an old alert can still move one that was left behind.
+  useLayoutEffect(() => {
+    const keep = () => {
+      try {
+        if (key) sessionStorage.setItem(OPEN, JSON.stringify({ key, area: route.read().area }))
+        else sessionStorage.removeItem(OPEN)
+      } catch { /* private mode */ }
+    }
+    keep()
+    return route.subscribe(keep)
+  }, [route, key])
+  return route
+}
 /** The project Code shows; "" is all of them. */
 export const projectChoice = keptChoice<string>("remy.code.project", "", (v): v is string => typeof v === "string")

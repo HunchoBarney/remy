@@ -8,6 +8,8 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { ChosenShell } from "./chosen"
 import { viewOf } from "./native"
+import { useWindowRoute } from "./nav"
+import type { Route } from "./route"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
@@ -133,4 +135,71 @@ it("goes where the Mac asked while the new app was still being chosen or loaded,
   await again.online(["core.v1"])
   await vi.waitFor(() => expect(again.el.querySelector("header")).toBeTruthy(), 5000)
   expect(again.el.querySelector("h1")!.textContent).not.toBe("Needs you")
+})
+
+it("shows the same area after the page is loaded again in one window, and Home once the window's storage is gone or under another home", async () => {
+  sessionStorage.clear()
+  let loaded: Awaited<ReturnType<typeof open>>
+  const load = async (key: string | null) => {
+    if (root) act(() => root!.unmount())
+    window.remyHomeKey = key
+    loaded = await open()
+    await loaded.online(["core.v1"])
+    await vi.waitFor(() => expect(loaded.shown()).toBe("new"), 5000)
+    return loaded.el.querySelector("[data-shell=next]")!.getAttribute("data-area")
+  }
+  const enter = (name: string) => act(async () => { loaded.el.querySelector<HTMLButtonElement>(`nav[aria-label=Areas] button[aria-label=${name}]`)!.click(); await vi.dynamicImportSettled() })
+
+  expect(await load("home-a")).toBe("home")
+  await enter("Create")
+  expect(await load("home-a")).toBe("code")
+  expect(JSON.parse(sessionStorage.getItem("remy.area")!)).toEqual({ key: "home-a", area: "code" })
+  await act(async () => { window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "devices", revision: 1 } })) })
+  expect(await load("home-a")).toBe("devices")
+
+  expect(await load("home-b")).toBe("home")
+  await enter("Notes")
+  await loaded!.push({ type: "snapshot.clear" })
+  await vi.waitFor(() => expect(loaded.el.querySelector("[data-shell=next]")!.getAttribute("data-area")).toBe("home"), 5000)
+  await enter("Notes")
+  expect(await load("home-c")).toBe("home")
+
+  await enter("Create")
+  expect(await load(null)).toBe("home")
+  expect(sessionStorage.getItem("remy.area")).toBeNull()
+
+  sessionStorage.setItem("remy.area", JSON.stringify({ key: "home-a", area: "gone" }))
+  expect(await load("home-a")).toBe("home")
+
+  await enter("Create")
+  sessionStorage.clear()
+  expect(await load("home-a")).toBe("home")
+  delete window.remyHomeKey
+})
+
+it("goes where the Mac asked while loading, not to the area kept from before the reload", async () => {
+  window.remyHomeKey = "home-a"
+  sessionStorage.setItem("remy.area", JSON.stringify({ key: "home-a", area: "notes" }))
+  const { el, online } = await open()
+  await act(async () => { window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "devices", revision: 2 } })) })
+  await online(["core.v1"])
+  await vi.waitFor(() => expect(el.querySelector("[data-shell=next]")?.getAttribute("data-area")).toBe("devices"), 5000)
+  expect(JSON.parse(sessionStorage.getItem("remy.area")!)).toEqual({ key: "home-a", area: "devices" })
+  delete window.remyHomeKey
+  sessionStorage.clear()
+})
+
+it("leaves the kept area alone when an app that has closed is moved by something that outlived it", async () => {
+  window.remyHomeKey = "home-a"
+  let route!: Route
+  const Probe = () => { route = useWindowRoute(0); return null }
+  root = createRoot(document.body.appendChild(document.createElement("div")))
+  await act(async () => root!.render(<Probe />))
+  act(() => route.go({ area: "notes" }))
+  act(() => root!.unmount())
+  root = undefined
+  route.go({ area: "devices" })
+  expect(JSON.parse(sessionStorage.getItem("remy.area")!)).toEqual({ key: "home-a", area: "notes" })
+  delete window.remyHomeKey
+  sessionStorage.clear()
 })
