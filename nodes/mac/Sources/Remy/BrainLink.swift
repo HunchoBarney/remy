@@ -58,7 +58,7 @@ final class BrainLink {
     /// `brain`: the reply's per-call timing, token counts and reported service tier.
     var onReply: ((_ id: String, _ text: String, _ state: String, _ ms: Int, _ quiet: Bool, _ brain: [BrainCallTiming]) -> Void)?
     var onReplyWithoutHistory: ((String) -> Void)?
-    /// A spoken request is leaving, and what the brain will know it by.
+    /// A spoken request is leaving, also when it goes out again after a drop, and what the brain will know it by.
     var onSpoken: ((_ id: String, _ request: String) -> Void)?
     /// Voice timing (KAR-506), times only: a request's frame left for the brain; one of its tool calls ran here,
     /// on `ProcessInfo.systemUptime`; and the brain's own marks, which arrive just before its reply.
@@ -668,6 +668,7 @@ final class BrainLink {
                let said = sentAt[id], ContinuousClock.now - said < pipelineResendWindow {
                 receipt.lost = false
                 receiptOf[id] = receipt
+                onSpoken?(id, receipt.request)
                 send(frame)
                 expectReceipt(id)
                 continue

@@ -80,7 +80,7 @@ final class HomeLink {
     private var brainSpeaks = false
     private enum TypedRequest { case home, mailOffer }
     private var typed: [String: TypedRequest] = [:]
-    private var asked: [String: (text: String, at: Int, noHistory: Bool)] = [:]
+    private var asked: [String: (text: String, at: Int, noHistory: Bool, aim: [String: Any]?)] = [:]
     private(set) var sessionChat: [(conversation: String, turns: [[String: Any]])] = []
     /// The brain's open question, and the run it holds up.
     private var question: (id: String, run: String, title: String)?
@@ -106,11 +106,11 @@ final class HomeLink {
     private(set) var said: [String] = []
     /// The page that last said where his words go.
     private var aimed: Int?
-    /// Where it said they go while the brain was out of reach, and that for each request he spoke since. A request
-    /// held through the drop leaves before the page hears that the brain is back, so its place goes out just ahead of it.
-    private var moved: [String: Any]?
-    private var movedFor: [String: [String: Any]] = [:]
-    private var movedLast: String?
+    /// Where it said they go, which each request keeps from when he spoke (`asked`), and the last of these the brain was
+    /// sent. What he says around a drop can leave before the page hears that the brain is back, so where it goes is sent
+    /// ahead of it unless the brain was last sent the same. One it never answered may be lost with the connection.
+    private var aim: [String: Any]?
+    private var aimSent: (id: String?, answered: Bool)?
     private(set) var features: [String]?
     /// The brain sends its place once, as it connects; Home may open later.
     private var place: [String: Any]?
@@ -333,6 +333,7 @@ final class HomeLink {
     func connected(_ up: Bool) {
         if !up {
             features = nil
+            if aimSent?.answered == false { aimSent = nil }
             hideConfirmations()
             typed = typed.filter { $0.value != .mailOffer }
         }
@@ -369,17 +370,22 @@ final class HomeLink {
         if opens { (askedInTalk, said) = ([], []) }
         sendTalk()
         // Until a page has said where his words go, the brain would still use the last one's conversation.
-        guard opens, aimed != window.page, features?.contains(BrainLink.coreCapability) == true else { return }
-        forward(["type": "core.watch", "id": "core-talk-" + UUID().uuidString, "logs": [String](), "talk": NSNull()]) {}
+        guard opens, aimed != window.page else { return }
+        let new: [String: Any] = ["type": "core.watch", "id": "core-talk-" + UUID().uuidString, "logs": [String](), "talk": NSNull()]
+        aim = new
+        send(aim: new)
     }
 
-    /// The name the brain knows a spoken request by, which also names the conversation it starts.
+    private func send(aim: [String: Any]) {
+        guard features?.contains(BrainLink.coreCapability) == true else { return }
+        aimSent = (aim["id"] as? String, false)
+        forward(aim) {}
+    }
+
+    /// A spoken request is leaving, maybe again after a drop. The name the brain knows it by also names the conversation it starts.
     func spoke(id: String, as request: String) {
-        if let place = movedFor.removeValue(forKey: id), let name = place["id"] as? String, name != movedLast {
-            movedLast = name
-            forward(place) {}
-        }
-        guard askedInTalk.contains(id) else { return }
+        if let aim = asked[id]?.aim, aim["id"] as? String != aimSent?.id { send(aim: aim) }
+        guard askedInTalk.contains(id), !said.contains(request) else { return }
         said.append(request)
         sendTalk()
     }
@@ -392,12 +398,9 @@ final class HomeLink {
 
     /// A request on its way to the brain or the Mac's own lane, spoken or typed.
     func requested(id: String, text: String) {
-        if talking.phase != .standby {
-            askedInTalk.insert(id)
-            if features == nil, let moved { movedFor[id] = moved }
-        }
+        if talking.phase != .standby { askedInTalk.insert(id) }
         let at = asked[id]?.at ?? now
-        asked[id] = (text, at, false)
+        asked[id] = (text, at, false, aim)
         update(run: id, ["title": text, "state": "running", "started_at": at])
         guard !brainSpeaks, !isTyped(id) else { return }
         make(["type": "turn", "turn": turn(id: id, who: "you", text: text, at: at, via: "voice")])
@@ -507,6 +510,7 @@ final class HomeLink {
         guard var object = message.foundation as? [String: Any], !mailFiles.answered(object) else { return }
         brainSpeaks = true
         made = []
+        if let aimSent, let id = object["id"] as? String, id == aimSent.id { self.aimSent?.answered = true }
         switch object["type"] as? String {
         case "features": features = object["types"] as? [String]
         case "place": place = object
@@ -550,7 +554,8 @@ final class HomeLink {
         let id = message["id"] as? String ?? ""
         if type == "core.watch", message["talk"] != nil {
             aimed = window.page
-            moved = features == nil ? message : nil
+            aim = message
+            if features != nil { aimSent = (id, false) }
         }
         /// The run a card's yes continues when the brain keeps the same one (docs/node-protocol.md, request receipts).
         var answering: String?
@@ -928,6 +933,7 @@ final class HomeLink {
         defaults.removeObject(forKey: Self.receiptKey)
         signedIn = nil
         features = nil
+        (aim, aimSent) = (nil, nil)
     }
 
     private func make(_ message: [String: Any]) {

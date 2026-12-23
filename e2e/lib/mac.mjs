@@ -57,7 +57,6 @@ export class Mac {
     this.reset()
     this.frames = []
     this.pageFrames = []
-    this.movedFor = new Map()
     /** What Live would have read out, with when each request went and its answer came. */
     this.said = []
   }
@@ -71,7 +70,15 @@ export class Mac {
     if (opens) this.spoken = []
     this.voice = { type: "voice", state, partial, said: this.spoken }
     this.send(this.voice)
-    if (opens && !this.aimed && this.features?.includes("core.v1")) this.write({ type: "core.watch", id: "core-talk-" + randomUUID(), logs: [], talk: null })
+    if (!opens || this.aimed) return
+    this.aim = { type: "core.watch", id: "core-talk-" + randomUUID(), logs: [], talk: null }
+    this.sendAim(this.aim)
+  }
+
+  sendAim(aim) {
+    if (!this.features?.includes("core.v1")) return
+    this.aimSent = { id: aim.id, answered: false }
+    this.write(aim)
   }
 
   /** He says `text` to an open microphone, and Live hands it over as a request (`AppVoice.wired`). Returns what is read out. */
@@ -83,8 +90,7 @@ export class Mac {
     const id = "voice-" + randomUUID()
     const turn = { id, text, at: Date.now() }
     this.said.push(turn)
-    this.asked.set(id, { text, at: turn.at })
-    if (!this.features && this.moved) this.movedFor.set(id, this.moved)
+    this.asked.set(id, { text, at: turn.at, aim: this.aim })
     this.update(id, { title: text, state: "running", started_at: turn.at })
     this.sent.set(id, turn.at)
     this.submit(id, { type: "request", id, text, via: "voice", final: true })
@@ -99,7 +105,7 @@ export class Mac {
 
   reset() {
     Object.assign(this, { connected: false, features: undefined, place: undefined, runs: new Map(), activity: [], confirms: new Map(), typed: new Map(), asked: new Map(), sessionChat: [],
-      sent: new Map(), receipts: new Map(), localOf: new Map(), missing: new Map(), reviewable: [], held: new Map(), epoch: randomUUID(), account: undefined, retryAt: undefined })
+      sent: new Map(), receipts: new Map(), localOf: new Map(), missing: new Map(), reviewable: [], held: new Map(), aim: undefined, aimSent: undefined, epoch: randomUUID(), account: undefined, retryAt: undefined })
   }
 
   async token() {
@@ -301,7 +307,11 @@ export class Mac {
     const { type, id = "" } = message
     const fail = (error) => this.send({ type: "error", id, error })
     const ok = (extra = {}) => this.send({ type: "ok", id, ...extra })
-    if (type === "core.watch" && message.talk !== undefined) { this.aimed = true; this.moved = this.features ? undefined : message }
+    if (type === "core.watch" && message.talk !== undefined) {
+      this.aimed = true
+      this.aim = message
+      if (this.features) this.aimSent = { id, answered: false }
+    }
     if (type === "confirm.answer") {
       const card = this.confirms.get(id)
       if (!this.saved.paused) this.confirms.delete(id)
@@ -536,26 +546,31 @@ export class Mac {
       setTimeout(() => this.held.has(id) && this.settle(id, "Remy couldn’t connect, so that request wasn’t sent. Try again in a moment."), 20_000).unref()
       return
     }
-    const spoke = (request) => {
-      if (message.via !== "voice" || !this.voice) return
-      const place = this.movedFor.get(id)
-      this.movedFor.delete(id)
-      if (place && place.id !== this.movedLast) { this.movedLast = place.id; this.write(place) }
-      this.spoken.push(request)
-      this.send(this.voice)
-    }
-    if (!this.features.includes("request.receipts.v1")) { spoke(id.toLowerCase()); return this.write(message) }
+    const voice = message.via === "voice"
+    if (!this.features.includes("request.receipts.v1")) { if (voice) this.spoke(id, id.toLowerCase()); return this.write(message) }
     const request = randomUUID()
     this.localOf.set(request, id)
-    spoke(request)
-    if (this.features.includes("request.receipts.pipeline.v1")) {
-      this.receipts.set(id, { request, frame: { ...message, id: request }, pending: false, sent: true })
-      this.write({ ...message, id: request, reserve: true })
+    if (voice) this.spoke(id, request)
+    if (voice && this.pipelines) {
+      const frame = { ...message, id: request, reserve: true }
+      this.receipts.set(id, { request, frame, pending: false, sent: true, pipelined: true })
+      this.write(frame)
       return this.expect(id)
     }
     this.receipts.set(id, { request, frame: { ...message, id: request }, pending: true })
     this.write({ type: "request.reserve", request })
     this.expect(id)
+  }
+
+  get pipelines() { return this.features?.includes("request.receipts.pipeline.v1") === true }
+
+  /** A spoken request is leaving, maybe again after a drop (`HomeLink.spoke`). */
+  spoke(id, request) {
+    const { aim } = this.asked.get(id) ?? {}
+    if (aim && aim.id !== this.aimSent?.id) this.sendAim(aim)
+    if (this.spoken?.includes(request)) return
+    this.spoken?.push(request)
+    this.send(this.voice)
   }
 
   expect(id) {
@@ -655,6 +670,7 @@ export class Mac {
     const was = this.connected
     this.connected = false
     this.features = undefined
+    if (this.aimSent?.answered === false) this.aimSent = undefined
     for (const [id, receipt] of this.receipts) {
       if (receipt.lost) continue
       if (this.sent.has(id) || (receipt.run && receipt.stopping)) this.lose(id)
@@ -725,7 +741,15 @@ export class Mac {
         this.features = message.types
         this.fromBrain(message)
         this.send({ type: "settings", settings: this.settings() })
-        for (const [, receipt] of this.receipts) if (receipt.lost) this.write({ type: receipt.stopping ? "request.stop" : "request.status", request: receipt.request })
+        for (const [id, receipt] of this.receipts) {
+          if (!receipt.lost) continue
+          if (receipt.stopping) { this.write({ type: "request.stop", request: receipt.request }); continue }
+          if (!this.pipelines || !receipt.pipelined || receipt.run) { this.write({ type: "request.status", request: receipt.request }); continue }
+          receipt.lost = false
+          this.spoke(id, receipt.request)
+          this.write(receipt.frame)
+          this.expect(id)
+        }
         for (const [id, missed] of [...this.missing]) {
           if (!message.types.includes("request.resume.v1")) { this.giveUp(id, missed); continue }
           if (missed.stopping) this.write({ type: "stop", run: id })
@@ -739,6 +763,7 @@ export class Mac {
   }
 
   fromBrain(message) {
+    if (message.id && message.id === this.aimSent?.id) this.aimSent.answered = true
     switch (message.type) {
       case "place": this.place = message; break
       case "calendar": case "tasks": message.part = "brain"; break
