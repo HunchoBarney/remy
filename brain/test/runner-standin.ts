@@ -19,11 +19,16 @@ export class RunnerStandIn {
     if (command.op === "stop") this.report(command.run, { type: "state", state: "stopped" });
   };
 
+  /** What it says it took doesn't arrive. */
+  mute = false;
+  /** He may merge from there. */
+  merges = false;
+
   constructor(readonly name = "Studio Mac", readonly parallel = 2) {}
 
   hello() {
     this.link?.({ type: "runner.hello", name: this.name, engines: ["codex"], parallel: this.parallel, folders: [{ folder: "f1", name: "remy", repo: "HunchoBarney/remy" }],
-      runs: [...this.runs].filter(([, held]) => held.active || held.unacked.length).map(([run, { active, begun }]) => ({ run, active, ...(begun ? { begun: begun.thread } : {}) })) });
+      ...(this.merges ? { merges: true } : {}), runs: [...this.runs].filter(([, held]) => held.active || held.unacked.length).map(([run, { active, begun }]) => ({ run, active, ...(begun ? { begun: begun.thread } : {}) })) });
   }
 
   hear(message: RunnerOutbound) {
@@ -52,9 +57,10 @@ export class RunnerStandIn {
         this.runs.set(command.run, { active: true, next: 1, unacked: [] });
         this.started.push(command);
       }
+      if (command.op === "merge" && !this.runs.has(command.run)) this.runs.set(command.run, { active: true, next: 1, unacked: [] });
       if (command.op === "stop" && !this.runs.has(command.run)) this.runs.set(command.run, { active: true, next: 1, unacked: [] });
       this.told.push(command);
-      this.link?.({ type: "runner.accept", command: command.command, ...(refused ? { error: refused } : {}) });
+      if (!this.mute) this.link?.({ type: "runner.accept", command: command.command, ...(refused ? { error: refused } : {}) });
       if (!refused) this.act(command);
     } else this.link?.({ type: "runner.accept", command: command.command, ...(this.seen.get(command.command) ? { error: this.seen.get(command.command) } : {}) });
   }

@@ -43,6 +43,7 @@ const inbound = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("runner.hello"), name: line, engines: z.array(line).max(20), parallel: z.number().int().min(1).max(64),
     folders: z.array(z.object({ folder: line, name: line, repo: line.optional(), branch: line.optional() })).max(200),
+    merges: on.optional(),
     runs: z.array(z.object({ run: name, active: z.boolean(), begun: name.optional() })).max(1000),
   }),
   z.object({ type: z.literal("runner.accept"), command: name, waiting: line.optional(), error: line.optional() }),
@@ -120,12 +121,12 @@ export class Runners {
     }
   }
 
-  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, runs }: Extract<Sent, { type: "runner.hello" }>): void {
+  private hello(runner: string, kind: Runner["kind"], { name, engines, parallel, folders, merges, runs }: Extract<Sent, { type: "runner.hello" }>): void {
     const { store, devices } = this.hub;
     const held = new Map(runs.map(({ run, active, begun }) => [run, active && !(begun && !store.get("run", run))]));
     this.began.set(runner, new Map(runs.flatMap(({ run, active, begun }): [string, string][] => active && begun && !store.get("run", run) ? [[run, begun]] : [])));
     this.hub.change((work) => {
-      const about = { kind, name, engines, parallel, folders, online: true, seen_at: store.now };
+      const about = { kind, name, engines, parallel, folders, merges: kind === "mac" ? merges : undefined, online: true, seen_at: store.now };
       const known = store.get("runner", runner);
       if (known) store.set("runner", known, about);
       else store.add("runner", { id: runner, ...about });
@@ -140,7 +141,8 @@ export class Runners {
         if (start) {
           // It goes out again below, as it was, unless that may not start any more.
           if (this.barred(run) || work.outdated(run, start)) work.again(run);
-        } else {
+        // A merge order goes out again only while nothing came of it: a computer that lost one could ask about something else by now.
+        } else if (!store.ordersFor(run.id).some(({ op }) => op === "merge")) {
           work.unconfirmed(({ id }) => id === run.id, `${name} no longer has this work.`);
           if (!store.ordersFor(run.id).some((command) => command.op === "stop")) work.moveRun(run.id, run.stopping ? "stopped" : "failed", { reason: run.stopping ? undefined : `${name} no longer has this work.` });
         }
@@ -207,7 +209,7 @@ export class Runners {
         return;
       }
       if (command.op === "message" && command.instruction) work.missed(run, command.instruction, error);
-      else if (command.op === "start") work.moveRun(run.id, "failed", { reason: error });
+      else if (command.op === "start" || command.op === "merge") work.moveRun(run.id, "failed", { reason: error });
       else if (command.op === "stop") store.set("run", run, { reason: error });
       else if (command.op === "message" && !run.stopping && run.state !== "stopped") work.startRun(run.thread, { text: command.text, runner, owed: [id] });
       else store.append(run.thread, { type: "step", step: id, title: "That didn't reach the work in progress.", state: "failed", detail: error }, run.id);
@@ -271,6 +273,8 @@ export class Runners {
         else this.unread(work, run, raw);
       }
       store.setReported(id, last + fresh.length);
+      // It has that order, whether or not it could say so.
+      for (const { command, op } of store.ordersFor(id)) if (op === "merge") store.accepted(runner, command);
     });
     ack(last + fresh.length);
   }
@@ -313,16 +317,24 @@ export class Runners {
       case "request.closed": return work.withdraw(`${run.id}:${report.key}`);
       case "result": {
         const id = `${run.id}:${report.key}`;
-        const known = store.get("result", id);
         const { url, title, pull_request } = report.result;
-        if (known) store.set("result", known, { ...report.result, pull_request: pull_request && { ...known.pull_request, ...pull_request } });
-        else {
+        const own = store.get("result", id);
+        // What a merge says is about a pull request the thread has already.
+        const known = own ? [own] : run.merge ? store.all("result", { thread: run.thread }).filter((result) => result.kind === "pull_request" && result.url === url) : [];
+        for (const result of known) store.set("result", result, { ...report.result, pull_request: pull_request && { ...result.pull_request, ...pull_request } });
+        if (!known.length) {
           store.add("result", { ...report.result, id, run: run.id, thread: run.thread });
           store.append(run.thread, { type: "result", result: id }, run.id);
         }
-        if (report.result.kind === "pull_request" && url && run.issue && store.get("issue", run.issue)) {
-          work.link(run.issue, { kind: "pull_request", url, title, ...(pull_request as PullRequest | undefined) });
-          work.follow(run.issue);
+        if (report.result.kind !== "pull_request" || !url) return;
+        // A merge is news to the issues that have this pull request, whatever the thread is about by now.
+        const issues = run.merge
+          ? new Set(known.flatMap(({ run }) => (run && store.get("run", run)?.issue) || []).filter((issue) => store.get("issue", issue)?.links.some((link) => link.kind === "pull_request" && link.url === url)))
+          : [run.issue];
+        for (const issue of issues) {
+          if (!issue || !store.get("issue", issue)) continue;
+          work.link(issue, { kind: "pull_request", url, title, ...(pull_request as PullRequest | undefined) });
+          work.follow(issue);
         }
         return;
       }

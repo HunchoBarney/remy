@@ -68,6 +68,8 @@ export interface Thread {
   branch?: string
   issue?: string
   pull?: Pull
+  /** Merging `pull` from here. Left out where that can't be done. `asking`: it is being looked up, waits for his yes, or has it. */
+  merge?: { state: "ready" | "busy" | "offline" | "asking"; /** Why the last try didn't merge it. */ why?: string }
   added?: number
   removed?: number
   runner?: string
@@ -243,6 +245,8 @@ export type Command =
   | { type: "thread.say"; thread: string; text: string; key?: string }
   /** The same words to each of these runs of one project, and to nothing that starts after them. */
   | { type: "tell"; project: string; runs: string[]; text: string; key: string }
+  /** Asks him about a pull request of this thread's, and merges nothing: only his yes to that does. */
+  | { type: "pull.merge"; thread: string; url: string }
   | { type: "stop"; thread?: string }
   /** `text`, only with a yes: the words to send instead of the ones he was asked about. */
   | { type: "request.answer"; request: string; yes: boolean; text?: string }

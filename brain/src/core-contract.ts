@@ -124,6 +124,8 @@ export interface Run extends Row {
   reason?: string;
   /** `write` edits, commits and pushes its own branch. Never more than its parent's. */
   access: "read" | "write";
+  /** It only merges the pull request at this address, after his yes to the commit it asks about. It is no part of its thread's own work. */
+  merge?: string;
   /** Its runner was asked to start it, so only that runner can say how it ends. */
   sent?: true;
   /** He pressed Stop and the runner hasn't confirmed it yet. */
@@ -266,6 +268,8 @@ export interface Runner extends Row {
   parallel: number;
   /** The folders he chose there; `folder` is the runner's own id, never a path. */
   folders?: RunnerFolder[];
+  /** He may merge the pull requests of its tasks from Remy (`pull.merge`). */
+  merges?: true;
   online: boolean;
   seen_at?: number;
 }
@@ -361,6 +365,11 @@ export type CoreCommand =
   | { op: "thread.import"; threads: ImportedThread[] }
   /** Says one thing to each of these runs of `project`, 24 at most. Each one that hasn't started, has ended, is stopping, waits for his answer or is elsewhere misses it, and the rest get it. `made` is the `instruction`. */
   | { op: "run.tell"; project: string; runs: string[]; text: string }
+  /**
+   * Asks him whether to merge a pull request of this thread's, at the commit it has when its computer looks. This merges nothing:
+   * only a yes to that request does. Refused while work is going there, and unless its computer is online and `merges`. `made` is the run.
+   */
+  | { op: "pull.merge"; thread: string; url: string }
   | { op: "run.stop"; run: string }
   | { op: "run.stop"; thread: string }
   | { op: "run.stop"; all: true }
@@ -454,6 +463,8 @@ export type RunnerCommand = { command: string; run: string } & (
       /** The issue in full, for the engine to read before `text`. He never wrote it as part of his message, so don't show it as his words. */
       context?: string;
     }
+  /** He wants to merge the pull request at `url`, of the work in `workspace`. Look it up, ask for his yes to that commit, and merge only that one, only after it. */
+  | { op: "merge"; thread: string; workspace: Workspace; url: string }
   /** `instruction`: he told several runs at once, so when this one can't take it nothing else does. */
   | { op: "message"; text: string; instruction?: string }
   | { op: "answer"; request: string; yes: boolean }
@@ -477,8 +488,8 @@ export type RunnerReport =
 
 /** Runner → brain. */
 export type RunnerInbound =
-  /** On every connection, and again whenever its folders or engines change. `runs`: each run it still has reports for or is working on, with `begun`, its thread, while its `runner.begin` is unanswered. */
-  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; runs: { run: string; active: boolean; begun?: string }[] }
+  /** On every connection, and again whenever its folders or engines change. `merges`: it takes `merge`. `runs`: each run it still has reports for or is working on, with `begun`, its thread, while its `runner.begin` is unanswered. */
+  | { type: "runner.hello"; name: string; engines: string[]; parallel: number; folders: RunnerFolder[]; merges?: true; runs: { run: string; active: boolean; begun?: string }[] }
   /** It has `command` safely. `waiting` says why a start is held up there; `error` why it can't be done, which ends a start. */
   | { type: "runner.accept"; command: string; waiting?: string; error?: string }
   /**

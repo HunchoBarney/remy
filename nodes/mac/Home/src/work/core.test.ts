@@ -900,6 +900,53 @@ it("shows a pull request and how much changed from what the run made", async () 
   }))
 })
 
+it("asks to merge a pull request once, merges nothing by that, and shows what became of it in the task", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Ship it"), first = h.runOf(id).id, url = "https://github.com/acme/notes-api/pull/7"
+  h.core.change((work) => {
+    const { store } = h.core
+    work.moveRun(first, "running")
+    work.moveRun(first, "done")
+    store.add("runner", { id: "dev_mac", kind: "mac", name: "MacBook", engines: ["codex"], parallel: 2, online: true, merges: true })
+    store.set("thread", store.need("thread", id), { workspace: { runner: "dev_mac", id: first } })
+    store.add("result", { id: "res_pr", thread: id, run: first, kind: "pull_request", title: "Notes", url, pull_request: { state: "open" } })
+    store.append(id, { type: "result", result: "res_pr" }, first)
+  })
+  const task = () => h.read().threads.find((t) => t.id === id)!
+  const merges = () => h.core.store.all("run", { thread: id }).filter((r) => r.merge)
+  await vi.waitFor(() => expect(task().merge).toEqual({ state: "ready" }))
+  expect(merges()).toEqual([])
+
+  // He pressed twice, the second time before the first showed.
+  await Promise.all([h.store.run({ type: "pull.merge", thread: id, url }), h.store.run({ type: "pull.merge", thread: id, url })])
+  expect(merges()).toHaveLength(1)
+  await vi.waitFor(() => expect(h.source.read().threads.find((t) => t.id === id)?.merge).toEqual({ state: "asking" }))
+  expect(h.core.store.need("result", "res_pr").pull_request).toEqual({ state: "open" })
+
+  const [run] = merges()
+  const asked = h.core.change((work) => { work.moveRun(run.id, "running"); return work.ask({ run: run.id, kind: "approval", title: "Merge pull request #7 into main?", yes: "Merge", details: [{ label: "Commit", value: "4be1c0d27f9a3e58b6d1409c7a2f8e35d06b91c4" }] }) }).value
+  await vi.waitFor(() => expect(h.read().requests).toMatchObject([{ id: asked.id, kind: "merge", thread: id, yes: "Merge", facts: [{ label: "Commit" }] }]))
+  await h.store.run({ type: "request.answer", request: asked.id, yes: true })
+  h.core.change((work) => {
+    h.core.store.set("result", h.core.store.need("result", "res_pr"), { pull_request: { state: "merged" } })
+    work.moveRun(run.id, "done")
+  })
+  await vi.waitFor(() => expect(task()).toMatchObject({ state: "done", pull: { number: 7, state: "merged" } }))
+  expect(task().merge).toBeUndefined()
+  h.source.open(id)
+  await vi.waitFor(() => expect(h.source.entries(id)?.find((entry) => entry.kind === "made")).toMatchObject({ pull: { number: 7, state: "merged" } }))
+})
+
+it("says why it couldn't ask to merge", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Ship it")
+  await h.store.run({ type: "pull.merge", thread: id, url: "https://github.com/acme/notes-api/pull/7" })
+  expect(h.error).toHaveBeenCalledWith("Work is still going on in this task. Merge once it is done.")
+  expect(h.core.store.all("run", { thread: id })).toHaveLength(1)
+})
+
 it("does not borrow diff stats from another run in the same conversation", async () => {
   const h = await open()
   await h.connect()

@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import { checksState, type Check, type Pull, type Thread, type Workspace } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
+import { RequestCard } from "./request"
 import { HerePane, type Here } from "./code/here"
 
 const Changes = lazy(() => import("@/views/code/changes"))
@@ -21,6 +22,24 @@ export const PullIcon = ({ pull, className }: { pull: Pull; className?: string }
   : <GitPullRequest className={cn("size-3.5", checksState(pull) === "fail" ? "text-destructive" : checksState(pull) === "running" ? "text-muted-foreground" : "text-lime-600 dark:text-lime-500", className)} />
 export const pullState: Record<Pull["state"], string> = { draft: "Draft", open: "Open", merged: "Merged", closed: "Closed" }
 
+const mergeWords = { ready: "Shows you the commit, changes and checks first", busy: "Once the work in this task is done", offline: "Its computer is offline", asking: "Checking the pull request…" }
+/** Has its computer look at the pull request as it is now and ask him about that commit. Only his yes to that question merges it. */
+function Merge({ thread: { id, merge }, url }: { thread: Thread; url: string }) {
+  const { run } = useStore()
+  const request = useWork().requests.find((r) => r.thread === id && r.kind === "merge")
+  if (!merge) return null
+  if (merge.state === "asking" && request) return <RequestCard request={request} inThread />
+  return (
+    <section aria-label="Merge">
+      {merge.why && merge.state !== "asking" && <p role="alert" className="mb-2 text-pretty text-destructive">{merge.why}</p>}
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+        <Button size="sm" variant="outline" disabled={merge.state !== "ready"} onClick={() => void run({ type: "pull.merge", thread: id, url })}><GitMerge /> Merge…</Button>
+        <span role="status" className="text-small text-muted-foreground">{mergeWords[merge.state]}</span>
+      </div>
+    </section>
+  )
+}
+
 function PullView({ thread, pull }: { thread: Thread; pull: Pull }) {
   const client = useClient()
   const work = useWork()
@@ -33,6 +52,7 @@ function PullView({ thread, pull }: { thread: Thread; pull: Pull }) {
         <h3 className="mt-1 text-lead font-semibold text-pretty">{pull.title}</h3>
         {pull.body && <p className="mt-1.5 text-pretty text-foreground/85">{pull.body}</p>}
       </div>
+      {pull.url && <Merge thread={thread} url={pull.url} />}
       <section aria-label="Checks">
         <h4 className="mb-1 text-small font-medium text-muted-foreground">Checks</h4>
         <ul>{pull.checks.map((c) => <li key={c.name} className="flex h-7 items-center gap-2"><CheckMark state={c.state} /> <span className="flex-1">{c.name}</span><span className="text-small text-muted-foreground tabular">{c.detail}</span></li>)}</ul>

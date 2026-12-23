@@ -113,6 +113,7 @@ const command = z.union([
   z.strictObject({ op: z.literal("issue.import"), issues: z.array(imported).min(1).max(100) }),
   z.strictObject({ op: z.literal("thread.import"), threads: z.array(importedThread).min(1).max(100).refine((threads) => threads.reduce((sum, { messages }) => sum + messages.length, 0) <= 1000) }),
   z.strictObject({ op: z.literal("run.tell"), project: id, runs: z.array(id).min(1).max(MAX_TOLD), text: words }),
+  z.strictObject({ op: z.literal("pull.merge"), thread: id, url }),
   z.strictObject({ op: z.literal("run.stop"), run: id }),
   z.strictObject({ op: z.literal("run.stop"), thread: id }),
   z.strictObject({ op: z.literal("run.stop"), all: on }),
@@ -167,6 +168,7 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     }
     case "thread.import": return { imported_threads: command.threads.map((thread) => work.importThread(thread)) };
     case "run.tell": return { made: work.tell(command.project, command.runs, command.text).id };
+    case "pull.merge": return { made: work.merge(command.thread, command.url).id };
     case "run.stop": {
       /** A thread's finished runs count too: what they started may still be going. */
       const runs = "run" in command ? [command.run] : ("thread" in command ? work.store.all("run", { thread: command.thread }) : work.activeRuns()).map((run) => run.id);

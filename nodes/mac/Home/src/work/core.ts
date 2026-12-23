@@ -264,6 +264,7 @@ export class CoreSource implements WorkSource {
         const { made } = await this.change({ op: "run.tell", project: command.project, runs: command.runs, text: command.text }, command.key)
         return { id: made }
       }
+      case "pull.merge": await this.change({ op: "pull.merge", thread: command.thread, url: command.url }); return {}
       case "stop": {
         const { unconfirmed = [] } = await this.change(command.thread ? { op: "run.stop", thread: command.thread } : { op: "run.stop", all: true })
         const left = await this.stopped(unconfirmed)

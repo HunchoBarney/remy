@@ -45,7 +45,7 @@ function Questions({ questions, only, answer }: { questions: Question[]; only?: 
 }
 
 /** One "needs you", the same card in Inbox, Home and the conversation that asked. */
-export function RequestCard({ request, route, inThread }: { request: Request; route: Route; inThread?: boolean }) {
+export function RequestCard({ request, route, inThread }: { request: Request } & ({ route: Route; inThread?: boolean } | { route?: undefined; inThread: true })) {
   const work = useWork()
   const { run, edit } = useStore()
   const now = useMinute()
