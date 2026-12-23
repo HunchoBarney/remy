@@ -109,7 +109,9 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
     if (!kept || client.kept !== kept) return
     kept.drafts = Object.fromEntries(Object.entries(drafts)
       .filter(([key, d]) => d.text && !key.startsWith("chat:") && !inFlight.current.has(key)).map(([key, d]) => [key, d.text]))
-    kept.save?.(Object.fromEntries(Object.entries(drafts).filter(([key, d]) => d.text && !key.startsWith("chat:")).map(([key, d]) => [key, d.text])))
+    // One still waiting for Codex from before Code was opened again hasn't gone either.
+    const going = Object.entries(kept.unsent ?? {}).filter(([key, one]) => one.why === undefined && !key.startsWith("chat:")).map(([key, one]) => [key, one.text])
+    kept.save?.({ ...Object.fromEntries(going), ...Object.fromEntries(Object.entries(drafts).filter(([key, d]) => d.text && !key.startsWith("chat:")).map(([key, d]) => [key, d.text])) })
     kept.target = target.handoff == null ? { folderId: target.folderId, threadId: target.threadId } : undefined
     kept.signingIn = signingIn || undefined
   }, [client, kept, drafts, target, signingIn])
@@ -230,8 +232,8 @@ export function CodeWorkspace({ client }: { client: CodeClient }) {
           client.handoff = undefined
         }
         if (command.type === "send" && keeps && client.kept === kept && !alive.current) {
-          if (kept.view) kept.view.sent(key, draft.text)
-          else kept.sent?.(key, draft.text)
+          kept.view?.sent(key, draft.text)
+          kept.sent?.(key, draft.text)
         }
         setDrafts(all => {
           if (command.type === "send" && command.threadId && draft.selection && !draft.attached)

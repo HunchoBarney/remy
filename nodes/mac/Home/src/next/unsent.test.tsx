@@ -472,6 +472,12 @@ it("keeps a message waiting for Codex while the window closes, and drops one tha
   await first.type("Task", "Use blue")
   await send(first)
   first.away()
+  // Code opened again in the same window, with the message still waiting.
+  const el = document.body.appendChild(document.createElement("div")), root = createRoot(el)
+  await act(async () => root.render(<CodeWorkspace client={first.code} />))
+  expect(new Words("home-a").all("code:")).toEqual([["thread:cart", "Use blue"]])
+  act(() => root.unmount())
+  el.remove()
   state = { ...mac, codex: "ready", revision: 2 }
   const next = await page()
   expect(next.field("Task")!.value).toBe("Use blue")

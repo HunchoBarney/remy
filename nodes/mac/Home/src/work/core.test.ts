@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound } from "@/bridge/types"
+import { Words } from "@/bridge/words"
 import type { CoreChange, CoreInbound, CoreObjects, CoreOutbound, PlanDraftPiece, Request, Result, Run } from "../../../../../brain/src/core-contract"
 import { CORE, CoreSource } from "./core"
 import type { Entry } from "./model"
@@ -272,6 +273,22 @@ it("sends the words he changed with his yes, and keeps them when the email was a
   expect(h.error).toHaveBeenCalledWith("That was already answered.")
   expect(h.core.store.need("request", other.id).details[1].value).toBe("Hello")
   await vi.waitFor(() => expect(h.read().requests).toMatchObject([{ id: other.id, edited: "Hello Mike", closed: "Approved without your changes" }]))
+})
+
+it("keeps the words he changed when he says yes while Remy is offline", async () => {
+  const h = await open(), words = new Words("home-a")
+  await h.connect()
+  const run = h.runOf(await h.start("Answer Mike"))
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  h.core.change((work) => work.ask({ run: run.id, kind: "approval", title: "Reply to Mike", yes: "Send", details: [{ label: "To", value: "mike@b.example" }, { label: "Message", value: "Hello" }], mail: { edit: "Message" } } as never))
+  await vi.waitFor(() => expect(h.read().requests).toHaveLength(1))
+  const [asked] = h.read().requests, store = new WorkStore(h.source, () => {}, undefined, () => words)
+  store.edit(asked, "Hello Mike")
+  h.drop()
+  await store.run({ type: "request.answer", request: asked.id, yes: true, text: "Hello Mike" })
+  // By the next time he opens Remy it's over.
+  const later = new WorkStore({ ...h.source, read: () => ({ ...h.read(), requests: [] }) } as never, () => {}, undefined, () => new Words("home-a"))
+  expect(later.read().requests).toMatchObject([{ id: asked.id, edited: "Hello Mike" }])
 })
 
 it("starts the bot he gives an issue to, and leaves the issue alone when the bot can't start", async () => {

@@ -734,13 +734,13 @@ export class CoreSource implements WorkSource {
 
   private get = (query: CoreQuery) => this.ask({ type: "core.get", query })
   private async change(command: CoreCommand, key: string = uuid()) {
-    if (!this.loaded) throw new Refused(OFFLINE)
+    if (!this.loaded) throw new Refused(OFFLINE, "unsent")
     const reply = await this.ask({ type: "core.change", key, command: JSON.parse(JSON.stringify(command)) as CoreCommand })
     this.take(reply)
     return reply
   }
   private ask<S extends Sent>(sent: S) {
-    if (!this.ready) return Promise.reject(new Refused(OFFLINE))
+    if (!this.ready) return Promise.reject(new Refused(OFFLINE, "unsent"))
     return new Promise<Answered<S>>((done, fail) => {
       const message = { ...sent, id: "core-" + uuid() } as unknown as Asked
       const timer = setTimeout(() => { this.waiting.delete(message.id); fail(new Refused(UNSURE)) }, ANSWER_MS)
