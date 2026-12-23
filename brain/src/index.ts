@@ -7,7 +7,7 @@ import type OpenAI from "openai";
 import { type Agent, type AgentInputItem, assistant, Runner, setTracingDisabled, system, type Tool, user } from "@openai/agents";
 import { affirmative, type BrainEnv, buildAgent, type ForgetTarget, cacheable, clock, gated, type NodeLink, type NodeResult, type NodeTool, REMY_MAC, type RunStatus, screenlessNote, screenTrouble, steering, type Status, Turn, windowHint } from "./agent.ts";
 import { type AccountRoute, type ActivityItem, type App, type AppAction, type AppStatus, appRead, connectionKey, ConnectionRemovals, connectorRemoval, ComposioApps, ComposioError, COMPOSIO_TIMEOUT_MS, receipt, REMOVAL_GRACE_MS, type RemovalTarget, settle, UnconfirmedWrite, unknownOutcome } from "./apps.ts";
-import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
+import { ACCEPT_MS, activity, type Ask, Calendar, CALENDAR_APPS, type GoogleCalendarRoute, InviteMoved, invitePress, localDay, madeEvent, nextDay, Refusal, REMY_DELETE_EVENT, REMY_DELETE_GOOGLE_EVENT, startOfDay, Undos } from "./calendar.ts";
 import { Catalog, type CatalogPage, type CatalogRequest } from "./catalog.ts";
 import { type Execute, Feed, type FeedItem, googleEventId, type Kept, type Proof, type ReadCheck, ReadFailure, replyRequest, rsvpRequest, SOURCES, feedFailure, HOME_MAIL_REFRESH_MS } from "./feed.ts";
 import { Quick } from "./quick.ts";
@@ -328,7 +328,7 @@ type Inbound =
   | { type: "did.get"; id: string; before?: number; agent?: string }
   | { type: "calendar.show"; id: string; calendar: string; shown: boolean }
   | { type: "calendar.find"; id: string; query: string }
-  | { type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe" }
+  | Rsvp
   | { type: "tasks.get"; id: string }
   | { type: "run.review"; id: string; run: string; keep: boolean; receipt?: true; activity?: string }
   | { type: "tasks.create" | "tasks.update"; id: string; task: Record<string, unknown>; dedupe?: boolean; key?: string }
@@ -378,6 +378,14 @@ const TYPING_READBACK: Record<string, string> = {
   typing_altered: "The field changed but doesn't show exactly your words, so I stopped and didn't type again.",
 };
 const TYPING_COPIES = new Set([TYPING_UNCONFIRMED, ...Object.values(TYPING_READBACK)]);
+/** An answer to an invite, pressed in the calendar. */
+interface Rsvp {
+  type: "event.rsvp"; id: string; event: string; answer: "yes" | "no" | "maybe";
+  /** The invite as he saw it when he pressed, which Google is checked against. Without it, the last calendar read is what counts. */
+  shown?: Omit<InviteShown, "from"> & { series?: string };
+  /** With `shown`: this event, or every one in its series. */
+  scope?: "one" | "all";
+}
 /** What an invite's row says when he presses Accept; `from` is its organizer's id. */
 interface InviteShown { title: string; start?: number; end?: number; all_day?: boolean; from?: string }
 /** `core`: it negotiated `core.v1`; `coreLogs`: the thread and issue logs its window shows; `runner`: its id as a runner, once it negotiated `runner.v1`; `line`: a phone call with Remy; `phoneWindow`: it asked about Remy's phone. */
@@ -602,6 +610,10 @@ const forgetTarget = ({ arguments: { all, ids, about } }: AppAction): ForgetTarg
   : { ids: (ids ?? []) as number[], ...(typeof about === "string" ? { about } : {}) };
 
 const HISTORY_ITEMS = 30;
+/** An answer pressed on an invite as the record names it: by the feed's id for it, whichever account was selected. */
+const answerWrite = ({ id, event, answer, scope }: Rsvp) =>
+  ({ type: "event.rsvp", id, event: String(event).replace(/^googlecalendar-view:/, "googlecalendar:"), answer, ...(scope === "all" ? { scope } : {}) });
+
 /** How long an invite stays away when Google didn't say his yes landed; then the next read shows whether it did. */
 const UNCONFIRMED_HIDE_MS = 5 * 60 * 1000;
 /** The conversation is dropped an hour after the last request. */
@@ -3981,7 +3993,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const controls = appOnly ? ["app-only.v1", ...(attached(ws).appVoice ? [APP_VOICE_CAPABILITY] : []), ...(this.appTools(attached(ws)).length ? [APP_TOOLS_CAPABILITY] : [])] : gazeFeatures(owner, this.env.GAZE);
         if (tvAllowed(owner, this.env.TV)) controls.push(appOnly ? "devices.pair" : "tv");
         if (attached(ws).github && this.gitHubMac(ws)) controls.push("github.app");
-        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE, "run.tell", "calendar.find"] : []), ...(attached(ws).coreAlerts ? [CORE_ALERTS] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
+        ws.send(JSON.stringify({ type: "features", types: [...FEATURES, ...(attached(ws).bots ? ["bots.v1", ...(this.env.BOT_SCHEDULES === "on" ? ["bots.schedule"] : [])] : []), ...(appOnly ? ["request.resume.v1"] : []), ...(attached(ws).core ? [CORE, "run.tell", "calendar.find", "event.answer"] : []), ...(attached(ws).coreAlerts ? [CORE_ALERTS] : []), ...(attached(ws).runner ? [RUNNER] : []), ...(owner && this.phoneLine() ? ["phone.v1"] : []), ...(this.connectScanCapable(attached(ws)) ? [CONNECT_SCAN_FEATURE] : []), ...(this.outlookMailEnabled() ? [OUTLOOK_MAIL_CAPABILITY] : []), ...(this.mailDeskFor(attached(ws).home) ? [MAIL_CAPABILITY] : []), ...(this.env.WEB_SEARCH_SOURCES === "on" ? ["task.errand"] : []), ...(this.receiptSocket(ws) ? [REQUEST_RECEIPTS_CAPABILITY, ...(attached(ws).receiptsRequired ? [REQUEST_RECEIPTS_REQUIRED_CAPABILITY] : []), ...(attached(ws).receiptsPipeline ? [REQUEST_RECEIPTS_PIPELINE_CAPABILITY] : [])] : []), ...(this.clarificationScope(ws) ? [CLARIFICATION_CAPABILITY] : []), ...(attached(ws).voiceConfirmations ? [VOICE_CONFIRMATION_CAPABILITY] : []), ...(this.pcJoinKey(ws) ? ["devices.pc_sign_in"] : []), ...(attached(ws).keyed ? ["devices.link", ...(this.runnerGate ? ["runners"] : [])] : []), ...controls, ...(this.env.ACCOUNT_SIGN_OUT === "on" ? ["account.sign_out"] : []), ...(billing ? ["billing.test", ...(billingSite(this.env) ? ["billing.site"] : [])] : [])] }));
         this.tellWaiting(ws);
         const place = await this.placeForWindow(ws);
         if (place) ws.send(JSON.stringify({ type: "place", ...place }));
@@ -4426,7 +4438,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         const handled = this.window(ws, message, ingress, inventoryRequest).catch((error) => {
           const checks = error instanceof ReadFailure ? error.checks : undefined;
           if (error instanceof ReadFailure) error = error.cause;
-          if (!pressed.ended && (!(error instanceof Refusal) || /^Couldn't confirm/.test(error.message))) this.did(rows.notWritten(message.type === "feed.act" && message.action === "rsvp" && message.shown ? { type: "event.rsvp", id: message.id, event: message.item, answer: message.answer ?? "yes" } : message as { type: string; id: string }, error instanceof Refusal || unknownOutcome(error)), { gone: pressed.gone });
+          if (!pressed.ended && (!(error instanceof Refusal) || /^Couldn't confirm/.test(error.message))) this.did(rows.notWritten(message.type === "feed.act" && message.action === "rsvp" && message.shown ? { type: "event.rsvp", id: message.id, event: message.item, answer: message.answer ?? "yes" } : message.type === "event.rsvp" && message.shown ? answerWrite(message) : message as { type: string; id: string }, error instanceof Refusal || unknownOutcome(error)), { gone: pressed.gone });
           const status = (error as { status?: unknown } | null | undefined)?.status;
           const detail = error instanceof ComposioError ? (message.type === "apps.disconnect" || message.type === "apps.remove" ? error.summary : error.logged)
             : error instanceof Error ? error.name : "error";
@@ -5923,6 +5935,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
         return;
       }
       case "event.rsvp": {
+        if (message.shown !== undefined) return this.answerShown(ws, home, message, timeZone, admission?.live);
         const id = String(message.event ?? "");
         const { apps, run, google } = await this.inviteRoute(home, id, timeZone);
         const item = await this.calendar.rsvp(apps, run, id, message.answer, timeZone, google);
@@ -6440,6 +6453,37 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     const accepted = await this.calendar.accept(google, now, timeZone, () => this.feed.inviteEvent(within(ACCEPT_MS.reread), now));
     if (!accepted.verified) await this.feed.moved("googlecalendar", google.key);
     return accepted;
+  }
+
+  /**
+   * Answers an invite on the press itself, in the Google account it came to, whichever is selected. Every window of the home hears the
+   * answer; a refusal or a failure is only the pressing one's.
+   */
+  private async answerShown(ws: WebSocket, home: string | undefined, message: Rsvp, timeZone: string, live?: () => boolean): Promise<void> {
+    if (!this.coreOn || !attached(ws).core) throw new Refusal("Answering an invite this way isn't on.");
+    const press = invitePress(message, Date.now());
+    const client = await this.apps(home);
+    const accounts = await client?.activeAccounts(AbortSignal.timeout(ACCEPT_MS.read)).catch(() => undefined);
+    if (!client || !accounts) throw new Refusal("Couldn't check Google Calendar, so nothing was sent. Try again.");
+    const keys = await Promise.all(accounts.map(({ app, id }) => app === "googlecalendar" ? sha256(id) : undefined));
+    const account = accounts[keys.indexOf(press.key)];
+    if (!account) throw new Refusal("That Google Calendar account isn't connected, so nothing was sent.");
+    const google: GoogleCalendarRoute = { account, key: press.key, writable: true, run: (tool, args, deadline) => client.execute(tool, args, deadline, account) };
+    const reread = () => this.feed.moved("googlecalendar", press.key).catch(() => {});
+    const sent = await this.calendar.answer(google, press, timeZone, () => ws.readyState >= 2 || live?.() === false).catch((error) => {
+      if (error instanceof InviteMoved) this.ctx.waitUntil(reread().then(() => this.feedChanged(home)));
+      throw error;
+    });
+    const { answer, scope, shown: { series } } = press;
+    const unconfirmed = sent?.item.verified === false;
+    const write = answerWrite(message);
+    this.didChange(message, sent && rows.written(write, { ...sent.item, text: sent.said }, undefined, unconfirmed ? "unconfirmed" : "done"));
+    const answered = { type: "event.answered", event: message.event, answer, scope, ...(scope === "all" ? { series } : {}), ...(unconfirmed ? { unconfirmed } : {}), ...(sent ? {} : { kept: true }) };
+    this.pushToSocket(ws, JSON.stringify({ ...answered, id: message.id }));
+    for (const other of this.coreSockets()) if (other !== ws && attached(other).home === home) this.pushToSocket(other, JSON.stringify(answered));
+    if (unconfirmed) this.ctx.waitUntil(reread());
+    this.inviteAnswered(home, [...new Set([write.event, ...(scope === "all" ? this.feed.inSeries(press.key, series!) : [])])], unconfirmed ? UNCONFIRMED_HIDE_MS : undefined);
+    if (!(ws.readyState >= 2)) await this.changed(ws, home, timeZone, sent?.item, ["calendar"]);
   }
 
   private async tasksNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> {
@@ -7226,11 +7270,12 @@ export class Home extends DurableObject<Env> implements RunnerHome {
   }
 
   /** An invite he answered leaves every open window now, whether or not their feeds can be read again, and so does a question still open about it. */
-  private inviteAnswered(home: string | undefined, id: string, hideMs?: number): Promise<void> {
-    this.feed.answered(id, hideMs);
-    const asked = this.pendingConfirm && this.pendingAction && this.invites.get(this.pendingAction) === id ? this.ctx.getWebSockets().find((ws) => attached(ws).node === this.pendingNode) : undefined;
+  private inviteAnswered(home: string | undefined, answered: string | string[], hideMs?: number): Promise<void> {
+    const ids = [answered].flat();
+    for (const id of ids) this.feed.answered(id, hideMs);
+    const asked = this.pendingConfirm && this.pendingAction && ids.includes(this.invites.get(this.pendingAction)!) ? this.ctx.getWebSockets().find((ws) => attached(ws).node === this.pendingNode) : undefined;
     if (asked) this.retireQuestion(asked, this.pendingConfirm!);
-    for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home && attached(ws).fed) this.pushToSocket(ws, JSON.stringify({ type: "feed", accepted: id }));
+    for (const id of ids) for (const ws of this.ctx.getWebSockets()) if (attached(ws).home === home && attached(ws).fed) this.pushToSocket(ws, JSON.stringify({ type: "feed", accepted: id }));
     return this.feedChanged(home);
   }
 

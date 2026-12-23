@@ -14,7 +14,7 @@ import { MailActions } from "../src/mail-actions.ts";
 import { Quick, QUICK_DAYS, QUICK_RETURN } from "../src/quick.ts";
 import { SqlMemory } from "../src/memory.ts";
 import { candidates, Suggestions } from "../src/suggest.ts";
-import { Undos } from "../src/calendar.ts";
+import { type CalEvent, Undos } from "../src/calendar.ts";
 import { Transcript } from "../src/transcript.ts";
 import { FORGET_ALL_QUESTION, forgetQuestion } from "../src/tools/memory.ts";
 import { memorySql } from "./sqlite.ts";
@@ -6541,6 +6541,269 @@ test("a question about an invite can't answer it while an accept is on its way, 
   assert.ok(next.other.sent.some((frame) => frame.type === "confirm.cleared" && frame.id === late));
   await next.other.say({ type: "confirm.answer", id: late, yes: true, source: "tap" });
   assert.deepEqual(next.writes.map((args) => args.rsvp_response), ["accepted"]);
+});
+
+type GoogleRow = { id: string; status: string; mine?: string; series?: string; alone?: boolean; more?: Record<string, unknown>; start: Record<string, string>; end: Record<string, string>; title: string };
+/**
+ * A home on the shared core whose Google accounts hold `rows` on their main calendar, answering like Google: a list has only what is in
+ * its time window, and an answer to a series reaches each of its events except one he answered `alone`. `writes` is what Remy sent.
+ */
+async function answering(t: TestContext, { rows: given, other, selected = "ca-cal", zone = "UTC" }: { rows?: (at: (hours: number) => Record<string, string>) => Partial<GoogleRow>[]; other?: string; selected?: string; zone?: string } = {}) {
+  const at = (hours: number) => ({ dateTime: new Date(Date.now() + hours * HOUR).toISOString() });
+  const rows = (given?.(at) ?? [{}]).map((row): GoogleRow => ({ id: "board", status: "confirmed", mine: "needsAction", title: "Board prep", start: at(1), end: at(2), ...row }));
+  const google = { write: [] as ("refused" | "landed" | "lost" | "bare" | "ignored")[], read: undefined as ((page: Record<string, unknown>, args: Record<string, unknown>) => Response | Record<string, unknown> | void) | undefined, hold: undefined as Promise<void> | undefined };
+  const writes: { account?: string; args: Record<string, unknown> }[] = [], reads: { account?: string; args: Record<string, unknown> }[] = [];
+  const shape = ({ id, status, mine, series, title, start, end, more }: GoogleRow) => ({
+    id, status, summary: title, created: new Date(Date.now() - DAY).toISOString(), start, end, organizer: { email: "host@example.test" }, ...(series ? { recurringEventId: series } : {}),
+    attendees: [{ email: "host@example.test", organizer: true, responseStatus: "accepted" }, ...(mine ? [{ email: "me@example.test", self: true, responseStatus: mine }] : [])], ...more,
+  });
+  const provider = homeReadProvider(async (tool, args, account) => {
+    const done = (data: unknown) => Response.json({ result_type: "completed", data });
+    if (tool === "GMAIL_FETCH_EMAILS") return done({ messages: [] });
+    if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return done({ items: [{ id: "home-calendar", primary: true, accessRole: "owner" }] });
+    if (tool === "GOOGLECALENDAR_PATCH_EVENT") {
+      writes.push({ account, args });
+      await google.hold;
+      const how = google.write.shift();
+      if (how === "refused") return Response.json({}, { status: 400 });
+      if (how !== "lost" && how !== "ignored") for (const row of rows) if (row.id === args.event_id || (row.series === args.event_id && !row.alone)) row.mine = String(args.rsvp_response);
+      if (how === "landed" || how === "lost") return Response.json({}, { status: 504 });
+      return done({ response_data: how === "bare" ? { id: args.event_id } : { id: args.event_id, htmlLink: "https://calendar.google.com/event?eid=1", attendees: [{ self: true, responseStatus: how === "ignored" ? "needsAction" : args.rsvp_response }] } });
+    }
+    assert.equal(tool, "GOOGLECALENDAR_EVENTS_LIST");
+    reads.push({ account, args });
+    const within = rows.filter(({ start, end }) => Date.parse(end.dateTime ?? end.date) > Date.parse(String(args.timeMin)) && Date.parse(start.dateTime ?? start.date) < Date.parse(String(args.timeMax)));
+    const page = { items: within.map(shape) };
+    const said = google.read?.(page, args);
+    return said instanceof Response ? said : done(said ?? page);
+  }, selected, other);
+  t.after(provider.restore);
+  const first = home({ COMPOSIO_API_KEY: "fixture", CORE: "on" });
+  const second = first.connect(), old = first.connect(), stranger = first.connect();
+  for (const [node, window] of Object.entries({ first, second, old })) {
+    window.ws.serializeAttachment({ home: "owner", node, conn: node });
+    await window.say({ type: "hello", device: "mac", tools: [], time_zone: zone, capabilities: node === "old" ? [] : ["core.v1"] });
+  }
+  stranger.ws.serializeAttachment({ home: "stranger", node: "stranger", conn: "stranger", core: true });
+  await first.say({ type: "feed.get", id: "feed" });
+  await first.say({ type: "calendar.get", id: "calendar", from: Date.now(), to: Date.now() + 14 * DAY });
+  const events = first.sent.find((frame) => frame.id === "calendar").events as CalEvent[];
+  const feed = first.sent.find((frame) => frame.id === "feed").items as FeedItem[];
+  const shown = ({ title, start, end, all_day, answer }: CalEvent) => ({ title, start, end, all_day, series: answer?.series });
+  const press = (answer: string, more: Record<string, unknown> = {}, window: Pick<typeof first, "say" | "sent"> = first) => {
+    const id = crypto.randomUUID();
+    return window.say({ type: "event.rsvp", id, event: events[0].id, answer, scope: "one", shown: shown(events[0]), ...more }).then(() => window.sent.find((frame) => frame.id === id));
+  };
+  const heard = (window: Pick<typeof first, "sent">) => window.sent.filter((frame) => frame.type === "event.answered");
+  const receipt = () => first.sent.findLast((frame) => frame.type === "activity" && frame.item.app === "googlecalendar")?.item;
+  const did = async () => { await first.say({ type: "did.get", id: "did" }); return first.sent.findLast((frame) => frame.id === "did").items.map((row: any) => [row.text, row.state]); };
+  reads.length = 0;
+  return { ...first, first, second, old, stranger, rows, google, writes, reads, provider, events, feed, shown, press, heard, receipt, did, sentTo: () => writes.map(({ args }) => [args.event_id, args.rsvp_response]) };
+}
+const weekly = (at: (hours: number) => Record<string, string>): Partial<GoogleRow>[] => [1, 25, 49].map((hours) => ({ id: `weekly_${hours}`, series: "weekly", title: "Standup", start: at(hours), end: at(hours + 1) }));
+
+test("yes, no and maybe each go to Google once, and every core window of this home hears it", async (t) => {
+  for (const [answer, rsvp_response, said] of [["yes", "accepted", "Accepted"], ["no", "declined", "Declined"], ["maybe", "tentative", "Said maybe to"]]) {
+    const home = await answering(t);
+    const { events: [event], writes, press, heard, first, second, old, stranger } = home;
+    assert.deepEqual(event.answer, { status: "pending" });
+    assert.equal(first.sent.find((frame) => frame.type === "features").types.includes("event.answer"), true);
+    assert.equal(old.sent.find((frame) => frame.type === "features").types.includes("event.answer"), false);
+    const reply = await press(answer);
+    assert.deepEqual(writes, [{ account: "ca-cal", args: { calendar_id: "primary", event_id: "board", rsvp_response } }]);
+    assert.deepEqual(reply, { type: "event.answered", id: reply.id, event: event.id, answer, scope: "one" });
+    assert.deepEqual([heard(first).length, heard(second), heard(old), stranger.sent], [1, [{ type: "event.answered", event: event.id, answer, scope: "one" }], [], []]);
+    assert.ok(first.sent.some((frame) => frame.type === "feed" && frame.accepted === event.id), "the invite leaves Home");
+    assert.equal(first.sent.findLast((frame) => frame.type === "calendar").events[0].answer.status, answer, "the calendar was read again");
+    assert.deepEqual([home.receipt().text.startsWith(`${said} "Board prep" on `), home.receipt().verified], [true, true]);
+    const [[text, state]] = await home.did();
+    assert.deepEqual([text.startsWith(`${said} “Board prep” on `), state], [true, "done"]);
+  }
+});
+
+test("he can change an answer, and the same one again sends nothing", async (t) => {
+  const { press, sentTo, heard, second, did, first } = await answering(t);
+  await press("yes");
+  await press("no");
+  assert.deepEqual(sentTo(), [["board", "accepted"], ["board", "declined"]]);
+  const rows = await did(), receipts = first.sent.filter((frame) => frame.type === "activity").length;
+  assert.equal((await press("no")).kept, true);
+  assert.equal(sentTo().length, 2);
+  assert.equal(heard(second).at(-1).kept, true);
+  assert.deepEqual([await did(), first.sent.filter((frame) => frame.type === "activity").length], [rows, receipts], "nothing was done, so nothing is recorded");
+});
+
+test("an answer to one event of a series goes to that event, and one to all goes to the series and takes each of its invites off Home", async (t) => {
+  const one = await answering(t, { rows: weekly });
+  assert.deepEqual([one.events[0].answer, one.feed.map((item) => item.series)], [{ status: "pending", series: "weekly" }, ["weekly", "weekly", "weekly"]]);
+  const single = await one.press("yes");
+  assert.deepEqual([one.sentTo(), "series" in single], [[["weekly_1", "accepted"]], false]);
+  const left = one.sent.filter((frame) => frame.type === "feed" && frame.accepted).map((frame) => frame.accepted);
+  assert.deepEqual(left, [one.events[0].id]);
+
+  const all = await answering(t, { rows: weekly });
+  const reply = await all.press("no", { scope: "all" });
+  assert.deepEqual(reply, { type: "event.answered", id: reply.id, event: all.events[0].id, answer: "no", scope: "all", series: "weekly" });
+  assert.deepEqual(all.writes.map(({ args }) => args), [{ calendar_id: "primary", event_id: "weekly", rsvp_response: "declined" }]);
+  assert.deepEqual(all.sent.filter((frame) => frame.type === "feed" && frame.accepted).map((frame) => frame.accepted).sort(), all.feed.map((item) => item.id).sort());
+  assert.equal(all.receipt().text, 'Declined every "Standup"');
+  assert.deepEqual(await all.did(), [["Declined every “Standup”", "done"]]);
+});
+
+test("an answer to all also reaches the event he pressed when he had answered that one by itself", async (t) => {
+  const rows = (at: (hours: number) => Record<string, string>) => weekly(at).map((row, n) => n ? row : { ...row, alone: true, mine: "declined" });
+  const home = await answering(t, { rows });
+  const reply = await home.press("yes", { scope: "all" });
+  assert.deepEqual([home.sentTo(), reply.unconfirmed], [[["weekly", "accepted"], ["weekly_1", "accepted"]], undefined]);
+  for (const how of ["refused", "lost"] as const) {
+    const half = await answering(t, { rows });
+    half.google.write = [undefined as never, how];
+    const answer = await half.press("yes", { scope: "all" });
+    assert.deepEqual([answer.type, answer.unconfirmed, half.writes.length], ["event.answered", true, 2], "the series has it, so it didn't fail");
+    assert.deepEqual(await half.did(), [["Tried to accept every “Standup”, but couldn't confirm it", "unconfirmed"]]);
+  }
+  const same = await answering(t, { rows });
+  same.google.write = ["lost"];
+  assert.equal((await same.press("no", { scope: "all" })).unconfirmed, true, "the answer that event had already says nothing about the series");
+  assert.equal(same.writes.length, 1);
+});
+
+test("nothing is sent for an invite that isn't what he saw, or that Google can't show", async (t) => {
+  const later = (hours: number) => ({ dateTime: new Date(Date.now() + hours * HOUR).toISOString() });
+  const cases: [string, RegExp, (home: Awaited<ReturnType<typeof answering>>) => Record<string, unknown> | void][] = [
+    ["renamed", /has changed/, ({ rows }) => { rows[0].title = "Board dinner"; }],
+    ["starts later", /has changed/, ({ rows }) => { rows[0].start = later(1.5); }],
+    ["ends later", /has changed/, ({ rows }) => { rows[0].end = later(3); }],
+    ["now in a series", /has changed/, ({ rows }) => { rows[0].series = "weekly"; }],
+    ["another series", /has changed/, ({ rows, events, shown }) => { rows[0].series = "weekly"; return { scope: "all", shown: { ...shown(events[0]), series: "other" } }; }],
+    ["moved to another day", /moved or gone/, ({ rows }) => { rows[0].start = later(40); rows[0].end = later(41); }],
+    ["gone", /moved or gone/, ({ rows }) => { rows.length = 0; }],
+    ["cancelled", /cancelled/, ({ rows }) => { rows[0].status = "cancelled"; }],
+    ["his own", /your own event/, ({ rows }) => { rows[0].more = { organizer: { self: true } }; }],
+    ["no longer invited", /isn't an invite/, ({ rows }) => { rows[0].mine = undefined; }],
+    ["a cut list", /nothing was sent/, ({ google }) => { google.read = () => ({ items: [], nextPageToken: "more" }); }],
+    ["a malformed list", /nothing was sent/, ({ google }) => { google.read = () => ({ items: [{ summary: "no id" }] }); }],
+    ["a failed read", /nothing was sent/, ({ google }) => { google.read = () => Response.json({}, { status: 503 }); }],
+    ["a shared calendar", /can't answer/, ({ events }) => ({ event: events[0].id.replace(":p:", ":c:family:") })],
+    ["another account", /isn't connected/, ({ events }) => ({ event: events[0].id.replace(/[0-9a-f]{64}/, "0".repeat(64)) })],
+    ["no such answer", /yes, no or maybe/, () => ({ answer: "sure" })],
+    ["no scope", /every one/, () => ({ scope: undefined })],
+    ["all of one", /doesn't repeat/, () => ({ scope: "all" })],
+    ["nothing shown", /Refresh/, () => ({ shown: null })],
+  ];
+  for (const [name, error, change] of cases) {
+    const home = await answering(t);
+    const reply = await home.press("yes", change(home) ?? {});
+    assert.equal(reply.type, "error", name);
+    assert.match(reply.error, error, name);
+    assert.deepEqual([home.writes, home.heard(home.first), home.heard(home.second)], [[], [], []], name);
+  }
+});
+
+test("the event is found on a later page of Google's list", async (t) => {
+  const { press, google, sentTo, reads } = await answering(t);
+  google.read = (page, args) => args.pageToken || reads.length > 2 ? undefined : { items: [], nextPageToken: "two" };
+  assert.equal((await press("yes")).type, "event.answered");
+  assert.deepEqual([reads[1].args.pageToken, sentTo()], ["two", [["board", "accepted"]]]);
+});
+
+test("a whole-day invite is answered from the calendar's row and from the feed's, which keep its days differently", async (t) => {
+  const day = (by: number) => ({ date: new Date(Date.now() + by * DAY).toISOString().slice(0, 10) });
+  for (const zone of ["America/Los_Angeles", "Pacific/Auckland"]) for (const from of ["calendar", "feed"]) {
+    const { press, events: [event], feed: [item], shown, sentTo, rows } = await answering(t, { zone, rows: () => [{ start: day(3), end: day(5) }] });
+    assert.notEqual(event.start, item.due_at);
+    const row = from === "feed" ? { title: item.title, start: item.due_at, end: item.end_at, all_day: true } : shown(event);
+    const mixed = await press("yes", { shown: { ...row, end: from === "feed" ? event.end : item.end_at } });
+    assert.match(mixed.error, /has changed/, "both ends have to be from the same row");
+    assert.equal((await press("yes", { shown: row })).type, "event.answered", `${from} in ${zone}`);
+    assert.deepEqual(sentTo(), [["board", "accepted"]]);
+    rows[0].end = day(6);
+    assert.match((await press("no", { shown: row })).error, /has changed/);
+  }
+});
+
+test("an answer Google turns down is an error and changes nothing, and one it doesn't record isn't said to be there", async (t) => {
+  for (const [how, error] of [["refused", /Couldn't answer that invite/], ["ignored", /didn't record/]] as const) {
+    const home = await answering(t);
+    home.google.write = [how];
+    const reply = await home.press("yes");
+    assert.match(reply.error, error);
+    assert.deepEqual([home.writes.length, home.heard(home.second), home.receipt()], [1, [], undefined]);
+    assert.equal(home.sent.some((frame) => frame.type === "feed" && frame.accepted), false);
+    if (how === "refused") assert.deepEqual(await home.did(), [["Couldn't set your answer to an invite", "failed"]]);
+  }
+});
+
+test("an answer Google never confirmed is read again, once: found, it counts, and otherwise it says it isn't confirmed", async (t) => {
+  for (const how of ["landed", "bare"] as const) {
+    const found = await answering(t);
+    found.google.write = [how];
+    assert.equal((await found.press("maybe")).unconfirmed, undefined);
+    assert.deepEqual([found.writes.length, found.receipt().verified], [1, true]);
+  }
+  const lost = await answering(t);
+  lost.google.write = ["lost"];
+  const reply = await lost.press("maybe");
+  assert.deepEqual([reply.type, reply.unconfirmed, lost.heard(lost.second)[0].unconfirmed, lost.writes.length], ["event.answered", true, true, 1]);
+  assert.match(lost.receipt().text, /^Sent your maybe to "Board prep" on .*, not confirmed$/);
+  const [[text, state]] = await lost.did();
+  assert.match(text, /^Tried to say maybe to “Board prep” on .*, but couldn't confirm it$/);
+  assert.equal(state, "unconfirmed");
+});
+
+test("an invite is answered in the Google account it came to, also when another is selected, and never in another once that one has left", async (t) => {
+  const { events: [event], press, writes, reads, provider, heard, second, sent, did } = await answering(t, { other: "ca-b", selected: "ca-b" });
+  provider.selectCalendar("ca-cal");
+  assert.equal((await press("yes")).type, "event.answered");
+  assert.deepEqual([writes.map(({ account }) => account), reads[0].account], [["ca-b"], "ca-b"]);
+  const view = event.id.replace("googlecalendar:", "googlecalendar-view:");
+  assert.equal((await press("no", { event: view })).event, view);
+  assert.deepEqual(writes.map(({ account }) => account), ["ca-b", "ca-b"]);
+  assert.equal(heard(second).at(-1).event, view);
+  assert.equal(sent.findLast((frame) => frame.type === "feed" && frame.accepted).accepted, event.id, "the feed's own id");
+  assert.equal((await did())[0][0].startsWith("Declined “Board prep”"), true);
+  provider.removeGmail("ca-b");
+  assert.match((await press("maybe")).error, /isn't connected/);
+  assert.equal(writes.length, 2);
+});
+
+test("two quick presses send one answer, also on two events of one series", async (t) => {
+  const { events, press, google, writes, second, shown } = await answering(t, { rows: weekly });
+  const release = Promise.withResolvers<void>();
+  t.after(release.resolve);
+  google.hold = release.promise;
+  const first = press("yes", { scope: "all" });
+  const again = press("yes", { scope: "all" });
+  const until = async (there: () => boolean) => { for (let n = 0; n < 1000 && !there(); n++) await new Promise((done) => setTimeout(done, 1)); };
+  await until(() => writes.length > 0);
+  const sibling = press("no", { event: events[1].id, shown: shown(events[1]) }, second);
+  await until(() => second.sent.some((frame) => frame.type === "error"));
+  release.resolve();
+  assert.equal((await first).type, "event.answered");
+  assert.match((await again).error, /already being answered/);
+  assert.match((await sibling).error, /already being answered/);
+  assert.equal(writes.length, 1);
+});
+
+test("an answer isn't sent once its window has closed or Home has stopped waiting", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const slow = await answering(t);
+  slow.google.read = () => { t.mock.timers.tick(16_000); };
+  assert.match((await slow.press("yes")).error, /nothing was sent/);
+  const closed = await answering(t);
+  closed.google.read = () => { (closed.ws as { readyState?: number }).readyState = 3; };
+  await closed.press("yes");
+  assert.deepEqual([slow.writes, closed.writes, closed.heard(closed.second)], [[], [], []]);
+});
+
+test("a window that isn't on the core can't answer this way, and an answer without what was shown goes as it always did", async (t) => {
+  const { events: [event], press, old, writes, first, heard, second } = await answering(t);
+  assert.match((await press("yes", {}, old)).error, /isn't on/);
+  assert.deepEqual(writes, []);
+  const reply = await press("yes", { shown: undefined, scope: undefined });
+  assert.deepEqual([reply.type, writes.map(({ args }) => args)], ["calendar", [{ calendar_id: "home-calendar", event_id: "board", rsvp_response: "accepted" }]]);
+  assert.deepEqual([heard(first), heard(second)], [[], []]);
+  assert.equal(reply.events.find((one: CalEvent) => one.id === event.id).answer.status, "yes");
 });
 
 test("an accept that took too long to check isn't sent after Home has stopped waiting", async (t) => {
