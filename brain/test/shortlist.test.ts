@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hisWords, namesStore, shortlist, wanted, type Wanted } from "../src/shortlist.ts";
+import { hisWords, namesStore, shortlist, shortlistTool, wanted, type Wanted } from "../src/shortlist.ts";
 import { lab, last, say, tools, use } from "./agent-lab.ts";
 
 const NOW = Date.parse("2026-12-22T18:00:00Z");
@@ -148,6 +148,21 @@ test("a find that isn't by itself what he asked for is left off whatever it cost
   const snack = await look({ ...dinner, must: [], want: "just one samosa" }, [dish("One samosa", 3, true)], [menu]);
   assert.deepEqual(snack.found!.options.map(({ name, price }) => [name, price!.amount]), [["One samosa", 3]]);
   assert.match(supper.asked.instructions, /never by its price/);
+});
+
+test("what he asked for is never dropped or cut without Remy hearing of it", async () => {
+  const want = "vegetarian dinner".padEnd(160, ".");
+  assert.equal(ready({ ...dinner, want }).want, want);
+  assert.match((wanted({ ...dinner, want: `${want} it feeds four` }) as any).missing, /over 160 characters[\s\S]*Call again/);
+  const must = ["Stock Android", "No subscription fees", "A", "B", "C", "D", "E"];
+  assert.deepEqual([ready({ ...amazon, must }).must, ready({ ...amazon, must }).unchecked], [["A", "B", "C", "D"], ["Stock Android", "No subscription fees", "E"]]);
+  assert.equal(ready({ ...amazon, must: ["USB-C"] }).unchecked, undefined);
+  const card = { service: "amazon", currency: "CAD", options: [{ name: "Anker" }], checked_at: 0 } as any;
+  for (const found of [undefined, card]) {
+    const tool = shortlistTool({ look: async () => found, keep: () => {}, made: () => undefined, his: async () => true });
+    const said = String(await tool.invoke(undefined as any, JSON.stringify({ ...amazon, must: ["Stock Android", "USB-C"] })));
+    assert.match(said, /Not checked: Stock Android\./);
+  }
 });
 
 test("an address, phone number or email never reaches the search, and his words are only data in it", async () => {
@@ -412,7 +427,7 @@ test("with nothing found there is no card, and Remy is told to name nothing from
   const thread = (await it.change({ op: "thread.create", text: "Find dinner" })).made;
   await it.ended(thread);
   assert.deepEqual(it.list("result", { thread }), []);
-  assert.match(last(it.asks.at(-1)!.input), /backs an option shown to have Vegetarian, so there is no card[\s\S]*name nothing from memory/);
+  assert.match(last(it.asks.at(-1)!.input), /including a read page showing it has Vegetarian, so there is no card[\s\S]*name nothing from memory/);
   assert.deepEqual(it.said(thread), ["I found nothing I can stand behind."]);
 });
 

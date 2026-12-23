@@ -28,6 +28,7 @@ const COUNTRIES: Record<string, string> = { US: "USD", CA: "CAD", AU: "AUD", NZ:
 
 const OPTIONS = 3;
 const LABELS = 5;
+const WANT = 160;
 const CODES = [...new Set([...Object.values(STORES).map(([, currency]) => currency), ...Object.values(COUNTRIES)])];
 /** Without the one that is also a word: "3 try". */
 const ANY_CASE = CODES.filter((code) => code !== "TRY").join("|");
@@ -204,6 +205,8 @@ export interface Wanted {
   currency: string;
   max?: number;
   must: string[];
+  /** What he said it has to be that no card can check. */
+  unchecked?: string[];
   count: number;
 }
 
@@ -211,12 +214,15 @@ const NO_STORE = "Which Amazon store he shops at isn't known, and it decides the
 
 /** What to look for, or what Remy has to find out first. */
 export function wanted(args: Record<string, unknown>): Wanted | { missing: string } {
-  const want = clip(args.want, 160);
+  const want = clip(args.want, WANT + 1);
   if (!want) return { missing: "Say what to look for in want." };
+  if (want.length > WANT) return { missing: `want is over ${WANT} characters, and cutting it could lose what he asked for. Call again with it shorter.` };
+  const asked = [...new Set((Array.isArray(args.must) ? args.must : []).map((one) => clip(one, 40)).filter(Boolean))];
+  const must = asked.filter((one) => !unfit(one)).slice(0, LABELS - 1), unchecked = asked.filter((one) => !must.includes(one));
   const max = Number(args.max_price);
   const shared = {
     want, ...(max > 0 && Number.isFinite(max) ? { max } : {}), count: Math.min(OPTIONS, Math.max(1, Math.round(Number(args.options)) || OPTIONS)),
-    must: [...new Set((Array.isArray(args.must) ? args.must : []).map((one) => clip(one, 40)).filter((one) => one && !unfit(one)))].slice(0, LABELS - 1),
+    must, ...(unchecked.length ? { unchecked } : {}),
   };
   if ([want, ...shared.must].some(isPrivate)) return { missing: "want or must has an address, phone number or email in it. Call again without it." };
   if (args.service === "amazon") {
@@ -355,8 +361,8 @@ export function shortlistTool({ look, keep, made, his }: ShortlistHome): Tool {
       + "If he asks for the exact order, write it out from the card.",
     parameters: object({
       service: { type: "string", enum: ["amazon", "doordash"] },
-      want: { type: "string", description: "What he wants and what it's for, with what he'd prefer, the meal and how many it feeds if he said, or that he wants only a side or a single piece. Without his name, address or anything else private." },
-      must: { type: "array", items: { type: "string" }, maxItems: LABELS - 1, description: "Only what he said it has to be or have, one to three words each, such as Vegetarian or USB-C. A find no page shows to have every one is left off, so preferences, the meal size and the price don't go here." },
+      want: { type: "string", description: `What he wants and what it's for, with what he'd prefer, the meal and how many it feeds if he said, or that he wants only a side or a single piece. In at most ${WANT} characters, without his name, address or anything else private.` },
+      must: { type: "array", items: { type: "string" }, maxItems: LABELS - 1, description: "Only what he said it has to be or have, one to three words each, such as Vegetarian or USB-C. A find is left off unless pages show it has each one, so preferences, the meal size and the price don't go here." },
       max_price: { type: "number", description: "The most he wants to pay for one, if he said." },
       options: { type: "integer", minimum: 1, maximum: OPTIONS, description: "How many he asked for, if he said." },
       store: { type: "string", enum: Object.keys(STORES), description: "Amazon: the store he named himself. Never guess it, not even from where he is." },
@@ -371,9 +377,10 @@ export function shortlistTool({ look, keep, made, his }: ShortlistHome): Tool {
       if (!before && asked.store && !(await his(asked.store))) return NO_STORE;
       const found = before ?? await look(asked).catch((error: unknown) => ({ failed: limitReply(error) ?? "The search didn't finish." }));
       if (found && "failed" in found) return `Failed: ${found.failed} There is no card.`;
-      if (!found) return `No page this search read backs an option${asked.must.length ? ` shown to have ${asked.must.join(" and ")}` : ""}, so there is no card. That doesn't mean there is none. Tell him you found nothing you can stand behind, and name nothing from memory. Offer one way to widen it.`;
+      const unchecked = asked.unchecked ? `\nNot checked: ${asked.unchecked.join(", ")}. A card can't check amounts, stock, delivery, hours or fees, or more than ${LABELS - 1} requirements. Unless max_price covers it, tell him.` : "";
+      if (!found) return `No option passed every check${asked.must.length ? `, including a read page showing it has ${asked.must.join(" and ")}` : ""}, so there is no card. That doesn't mean there is none. Tell him you found nothing you can stand behind, and name nothing from memory. Offer one way to widen it.${unchecked}`;
       if (!before) keep(asked.want, found);
-      return `He sees this on the card now. A fact without text is one no page said, and an option without a price has none he can count on.\n${untrusted("web", JSON.stringify(found))}${found.options.length < asked.count ? `\nOnly ${found.options.length} of ${asked.count} could be backed by a page.` : ""}`;
+      return `He sees this on the card now. A fact without text is one no page said, and an option without a price has none he can count on.\n${untrusted("web", JSON.stringify(found))}${found.options.length < asked.count ? `\nOnly ${found.options.length} of ${asked.count} could be backed by a page.` : ""}${unchecked}`;
     },
   });
 }
