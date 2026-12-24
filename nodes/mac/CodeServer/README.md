@@ -11,8 +11,9 @@
 - `src/t3server.ts`: starts and stops the T3 child (ephemeral loopback port, one-time bootstrap token on fd 3).
 - `src/t3client.ts`: the typed RPC socket.
 - `src/harness/`: the coding harness in [HARNESS.md](HARNESS.md), off without `--worktrees`. `harness.ts` is its front door, `projects.ts` opens repositories, `worktree.ts` makes and undoes a task's worktree, `state.ts` remembers tasks and commands across restarts, `git.ts` runs Git, and `tools.ts` finds the person's own tools without his shell.
-- `src/core/`: the runs that the Brain's core gives this Mac, in [HARNESS.md](HARNESS.md) under "The Brain's runs". `journal.ts` is a run on disk, `runs.ts` takes, drives and reports it. The wire itself is `runner/src/core-wire.ts`, shared with the PC runner and bundled in.
-- `src/jsonl.ts`, `src/paths.ts`, `src/args.ts`, `src/diagnostics.ts`, `src/protocol.ts`: framing, the 1 MiB limit, `--allowed-root` checks, options, bounded stderr and the protocol's constants.
+- `src/core/`: the runs that the Brain's core gives this Mac, in [HARNESS.md](HARNESS.md) under "The Brain's runs". `journal.ts` is a run on disk, `runs.ts` takes, drives and reports it, `host.ts` is what it asks of the helper. The wire itself is `runner/src/core-wire.ts`, shared with the PC runner and bundled in.
+- `src/signInLink.ts`: the only sign-in page Swift may open. `src/within.ts`: waiting for something no longer than so long.
+- `src/jsonl.ts`, `src/params.ts`, `src/paths.ts`, `src/args.ts`, `src/diagnostics.ts`, `src/protocol.ts`: framing, the 1 MiB limit, reading a request's parameters, `--allowed-root` checks, options, bounded stderr and the protocol's constants.
 - `test/`: unit tests, end-to-end tests, the idle measurement, `fake-codex/`, and `codex-turn.mjs`, which the build runs on the staged Codex.
 
 ## Build and test
