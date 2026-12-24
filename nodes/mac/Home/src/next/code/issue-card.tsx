@@ -140,7 +140,9 @@ function DueDate({ place, due, now, remind, from, onSave }: { place: string; due
     const fields = (at: number) => ({ date: isoDay(new Date(at)), time: hasTime(at) ? new Date(at).toTimeString().slice(0, 5) : "" })
     const was = due === undefined ? { date: "", time: "" } : fields(due)
     const start = from === undefined ? undefined : { ...fields(from), time: fields(from).time || "09:00" }
-    setEdit({ ...(remind && due === undefined ? start && dueAt(start.date, start.time) > now ? start : fields(new Date(now).setMinutes(60, 0, 0)) : was), was })
+    // WebKit draws an empty date as today's, so the field starts with today in it.
+    const first = !remind ? { date: isoDay(new Date(now)), time: "" } : start && dueAt(start.date, start.time) > now ? start : fields(new Date(now).setMinutes(60, 0, 0))
+    setEdit({ ...(due === undefined ? first : was), was })
   }
   if (!edit) return <button type="button" aria-label={said ? words.change + said : words.add} className={cn(field, !said && "text-muted-foreground")} onClick={open}>{said ?? words.add}</button>
   // What he typed stays here until it is taken.
@@ -159,7 +161,7 @@ function DueDate({ place, due, now, remind, from, onSave }: { place: string; due
   return (
     <form data-keeps-escape className="space-y-1.5" onKeyDown={(e) => { if (e.key === "Escape") setEdit(undefined) }} onSubmit={(e) => { e.preventDefault(); submit() }}>
       <Input type="date" aria-label={words.date} autoFocus required min="1970-01-02" max="9999-12-31" readOnly={saving} value={edit.date} onChange={(e) => setEdit({ ...edit, date: e.target.value })} />
-      <Input type="time" aria-label={words.time} required={remind} readOnly={saving} value={edit.time} onChange={(e) => setEdit({ ...edit, time: e.target.value })} />
+      <Input type="time" aria-label={words.time} className={cn(!edit.time && "[&::-webkit-datetime-edit]:opacity-45")} required={remind} readOnly={saving} value={edit.time} onChange={(e) => setEdit({ ...edit, time: e.target.value })} />
       {past && <p role="status" className="text-small text-muted-foreground">That time has passed.</p>}
       <span className="flex flex-wrap gap-1.5">
         <Button type="submit" size="xs" disabled={saving || past} className="rounded-full px-3">Save</Button>

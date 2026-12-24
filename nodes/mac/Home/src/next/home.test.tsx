@@ -427,6 +427,18 @@ it("starts a reminder at a time still to come, and says when notifications are o
   expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "permission.request", app: "Notifications" }))
 })
 
+it("saves a to-do's date as its field first shows it, which is today", async () => {
+  const work = new MockWork("empty")
+  work.delay = 0
+  const { id } = await work.run({ type: "issue.create", title: "Buy stamps" }) as { id: string }
+  const el = await open("todos", work)
+  const press = (label: string) => act(async () => { [...document.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent)!.startsWith(label))!.click(); await new Promise((r) => setTimeout(r, 10)) })
+  await act(async () => { [...el.querySelectorAll<HTMLElement>("main *")].find((n) => !n.children.length && n.textContent === "Buy stamps")!.click() })
+  await press("Add a date")
+  await press("Save")
+  expect(work.read().issues.find((i) => i.id === id)!.due).toBe(new Date().setHours(23, 59, 59, 0))
+})
+
 it("lets him give a to-do a day and a time, and take them off again", async () => {
   const work = new MockWork("empty")
   work.delay = 0
