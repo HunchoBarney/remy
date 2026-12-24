@@ -116,7 +116,7 @@ test("Year marks every day with events in the year he looks at, and coming back 
   await page.waitForTimeout(1_500)
   const since = reads()
   await view("y", months)
-  assert.match(await on(year + "-01-05"), /1 event$/)
+  await until("January has its dot again", async () => /1 event$/.test(await on(year + "-01-05")))
   await page.waitForTimeout(1_500)
   assert.equal(reads(), since)
   await view("w", week)

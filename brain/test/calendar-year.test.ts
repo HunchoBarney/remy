@@ -146,15 +146,16 @@ test("an event someone moves from another month leaves its old day, in whichever
 
 test("a slow read of a year doesn't put back what a newer check found changed", async () => {
   const { google, calendar, year, get } = open({ [ME]: [timed("moved", NOW + 2 * HOUR), timed("stays", YEAR[0] + 80 * DAY)] });
-  let answer = () => {};
-  const slow = new Promise<void>((done) => { answer = done; });
+  let answer = () => {}, asked = () => {};
+  const slow = new Promise<void>((done) => { answer = done; }), started = new Promise<void>((done) => { asked = done; });
   const old = google.events[ME];
   const reading = readYear(calendar, { apps: ["googlecalendar"], run: (async (tool: string) => {
     if (tool === "GOOGLECALENDAR_LIST_CALENDARS") return { items: [{ id: ME, summary: ME, primary: true, accessRole: "owner" }] };
+    asked();
     await slow;
     return { items: old };
   }) as never }, ...YEAR, PACIFIC, false);
-  await new Promise((done) => setTimeout(done, 5));
+  await started;
   google.events[ME] = [timed("moved", NOW + 5 * HOUR), old[1], timed("added", NOW + 9 * HOUR)];
   await get(NOW, NOW + 3 * DAY);
   answer();
