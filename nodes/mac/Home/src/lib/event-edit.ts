@@ -131,6 +131,13 @@ export function startAt(words: EventWords, plan: EventPlan, from: [string, strin
   return words.repeat && from[0] ? { ...next, repeat: follow(words.repeat, plan.from[0], from[0]) } : next
 }
 
+/** The All day switch. An event that ends at midnight isn't on the day that starts then; "24:00" keeps that midnight for switching back. */
+export function switchDay({ from, to }: Pick<EventPlan, "from" | "to">, all_day: boolean, wasAllDay = false): Pick<EventWords, "from" | "to" | "all_day"> {
+  if (all_day) return { all_day, from, to: to[1] === "00:00" && isDay(to[0]) && to[0] > from[0] ? [addDays(to[0], -1), "24:00"] : to }
+  if (wasAllDay) return { all_day, from: [from[0], "09:00"], to: [to[0], "10:00"] }
+  return { all_day, from, to: to[1] === "24:00" ? [isDay(to[0]) ? addDays(to[0], 1) : to[0], "00:00"] : to }
+}
+
 /** Names as a sentence, with the address of anyone who shares a name with another. */
 export function namesOf(people: { name: string; email?: string }[], most = 6) {
   const said = people.map((one) => one.email && one.email !== one.name && people.filter((other) => other.name === one.name).length > 1 ? `${one.name} (${one.email})` : one.name)

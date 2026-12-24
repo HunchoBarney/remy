@@ -14,7 +14,7 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { useWords } from "@/hooks/use-words"
-import { addDays, asDetails, dayOf, type EventDetails, type EventGuest, type EventPlan, type EventWords, namesOf, patternOf, planOf, type Repeat, SAVE_WAIT_MS, sayRepeat, type Scope, seenOf, startAt, usualRepeats, WEEK, type Weekday, weekdayOf, wordsPlace } from "@/lib/event-edit"
+import { addDays, asDetails, dayOf, type EventDetails, type EventGuest, type EventPlan, type EventWords, namesOf, patternOf, planOf, type Repeat, SAVE_WAIT_MS, sayRepeat, type Scope, seenOf, startAt, switchDay, usualRepeats, WEEK, type Weekday, weekdayOf, wordsPlace } from "@/lib/event-edit"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 
@@ -254,7 +254,7 @@ export function EventEditor({ event, close }: { event: CalEvent; close: () => vo
             <Input type="date" aria-label="End date" min={plan.from[0]} disabled={!mine} value={plan.to[0]} onChange={(e) => change({ to: [e.target.value, plan.to[1]] })} className={cn(plan.all_day && "col-start-2")} />
             {!plan.all_day && <Input type="time" aria-label="End time" disabled={!mine} value={plan.to[1]} onChange={(e) => change({ to: [plan.to[0], e.target.value] })} />}
           </div>
-          <label className="flex w-fit items-center gap-2.5"><Switch size="sm" checked={plan.all_day} disabled={!mine} aria-label="All day" onCheckedChange={(all_day) => change({ all_day, from: all_day ? plan.from : [plan.from[0], details?.all_day ? "09:00" : plan.from[1]], to: all_day ? plan.to : [plan.to[0], details?.all_day ? "10:00" : plan.to[1]] })} />All day</label>
+          <label className="flex w-fit items-center gap-2.5"><Switch size="sm" checked={plan.all_day} disabled={!mine} aria-label="All day" onCheckedChange={(all_day) => change(switchDay(plan, all_day, details?.all_day))} />All day</label>
         </Row>
         {shown.rule && !shown.repeat
           ? <Row label="Repeat"><p className="pt-1.5 text-body">{shown.says ? shown.says[0].toUpperCase() + shown.says.slice(1) : "On its own dates"}. <span className="text-muted-foreground">Change how it repeats in Google Calendar.</span></p></Row>
