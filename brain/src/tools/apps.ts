@@ -1,7 +1,7 @@
 import { tool, type Tool } from "@openai/agents";
 import type { Direct, Turn } from "../agent.ts";
 import type { MailMatches } from "../runs.ts";
-import { type App, type AppAction, type Apps, appRead, asksFirst, ComposioError, longestList, pagingOf, question, tooLarge, unknownOutcome } from "../apps.ts";
+import { type App, type AppAction, type Apps, appRead, asksFirst, ComposioError, longestList, pagingOf, question, repliesByMail, tooLarge, unknownOutcome } from "../apps.ts";
 import { askBulk, type Bulk, bulkAction, type Execute, fmt, type Id, inverseOf, scanAll } from "../bulk.ts";
 import { stripReserved, untrusted } from "../untrusted.ts";
 import type { UndoOffer } from "./inbox.ts";
@@ -235,6 +235,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, und
         if (!app) return "Run takes a tool name from find.";
         if ((mail && action.tool === "GOOGLECALENDAR_CREATE_EVENT") || asksFirst(action.tool, action.arguments)) {
           if (tooLarge(action.arguments)) return "That change has more in it than I can read out to him, so it can't run. Split it into smaller changes.";
+          if (repliesByMail(action)) action.asked = Date.now();
           turn.consent = question(action, app);
           turn.consentAction = action;
           turn.abort.abort();
@@ -250,6 +251,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, und
         });
         if (!read) turn.acted?.(action, app, result);
         if (found && result.ok) rememberPage(found, result.data);
+        if (read && result.ok && action.tool.startsWith("GMAIL_")) turn.readMail?.([connectorData(result.data), ...longestList(result.data)?.items ?? []]);
         turn.actions.push(`${app.name} ${action.tool}: ${result.ok ? "done" : `failed (${result.text.slice(0, 160)})`}`);
         return result.ok ? untrusted(app.name, result.text) : `Failed: ${untrusted(app.name, result.text)}`;
       }
@@ -276,6 +278,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, und
       tool, args: base, cursor: pageArg || "page_token",
       items: (page) => {
         const items = longestList(page)?.items ?? [];
+        if (tool.startsWith("GMAIL_")) turn.readMail?.(items);
         read += items.length;
         idField ||= ID_FIELDS.find((field) => items.some((item) => idOf(item, field) !== undefined)) ?? "";
         return items;
@@ -357,6 +360,7 @@ export function appsTool(apps: Apps, turn: Turn, direct: Direct | undefined, und
     const plan: Bulk = {
       app: "", tool, idsArg: idArg, batch, args: shared, ids, noun, verb,
       ...(grouped ? { groups: parts.map((part) => ({ args: part.args, ids: part.ids, ...(part.label ? { label: part.label } : {}) })) } : {}), ...(steps ? { undo: steps } : {}),
+      ...(repliesByMail({ tool, arguments: shared }) ? { asked: Date.now() } : {}),
     };
     turn.preparingConnector?.(bulkAction(plan));
     const app = await apps.appOf(tool);

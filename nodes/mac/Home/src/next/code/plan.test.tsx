@@ -10,8 +10,8 @@ import { MockWork } from "@/work/mock"
 import type { Command, Plan, PlanPiece, Thread, Work } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { projectChoice } from "../nav"
-import { Route } from "../route"
-import { CodeOverview } from "./overview"
+import { Route, type Place } from "../route"
+import { Create } from "./goal/page"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 delete (Element.prototype as Partial<Element>).animate
@@ -25,7 +25,7 @@ const plan = (more: Partial<Plan> = {}): Plan => ({ id: "pln", at: 1, title: "La
 const task = (id: string, more: Partial<Thread> = {}): Thread => ({ id, title: "Task " + id, agent: "remy", at: 1, state: "running", project: "remy", run: "run-" + id, ...more })
 const pc = { id: "pc", name: "Studio PC", kind: "pc" as const, online: true }
 
-async function open(change: Partial<Work>) {
+async function open(change: Partial<Work>, place: Place = { area: "code", page: "goal", id: "pln" }) {
   let tell = () => {}
   const subscribe = source.subscribe
   source.subscribe = (listener) => { tell = listener; return subscribe(listener) }
@@ -37,7 +37,7 @@ async function open(change: Partial<Work>) {
   const store = new WorkStore(source)
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
-  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={store}><CodeOverview route={new Route({ area: "code" })} native={false} /></WorkProvider></RemyProvider></TooltipProvider>))
+  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={store}><Create route={new Route(place)} /></WorkProvider></RemyProvider></TooltipProvider>))
   const all = <T extends HTMLElement>(tag: string, name: string) => [...document.querySelectorAll<T>(tag)].filter((b) => (b.getAttribute("aria-label") ?? b.textContent!.trim()) === name)
   const button = (name: string) => all<HTMLButtonElement>("button", name)[0]
   const press = (name: string) => act(async () => button(name).click())
@@ -47,31 +47,30 @@ async function open(change: Partial<Work>) {
   })
   const leave = (field: HTMLElement) => act(async () => { field.dispatchEvent(new FocusEvent("focusout", { bubbles: true })) })
   const sent = () => run.mock.calls.map(([command]) => command as Command)
-  const rows = () => [...document.querySelectorAll("section[aria-label^='Plan: '] li")].map((li) => li.querySelector("p")?.textContent)
+  const rows = () => [...document.querySelectorAll("aside li[data-row]")].map((li) => li.textContent)
   return { el, run, now, all, button, press, type, leave, sent, rows }
 }
 
 it("sends a goal the brain didn't answer again as the same press, and keeps his words until it is there", async () => {
-  const { press, type, all, run, sent, button } = await open({})
-  await press("Plan a goal")
+  const { press, type, all, run, sent, button } = await open({}, { area: "code" })
   const goal = () => all<HTMLTextAreaElement>("textarea", "Goal")[0]
-  expect(button("Make a plan").disabled).toBe(true)
+  expect(button("Send").disabled).toBe(true)
   await type(goal(), "Launch it")
   run.mockRejectedValueOnce(new Error("Remy didn’t answer."))
-  await press("Make a plan")
+  await press("Send")
   expect(goal().value).toBe("Launch it")
   run.mockRejectedValueOnce(new Refused("No.", "invalid"))
-  await press("Try again")
+  await press("Send")
   expect(sent()[0]).toEqual({ type: "plan.create", project: "remy", goal: "Launch it", key: expect.any(String) })
   expect(sent()[1]).toEqual(sent()[0])
-  await press("Make a plan")
+  await press("Send")
   expect((sent()[2] as { key: string }).key).not.toBe((sent()[0] as { key: string }).key)
-  expect(goal()).toBeUndefined()
+  expect(all("button", "New goal")).toHaveLength(1)
 })
 
 it("starts exactly the pieces on screen, and only when he presses", async () => {
   const { el, press, sent, button, now } = await open({ plans: [plan({ state: "drafting", pieces: [] })] })
-  expect(el.textContent).toContain("Planning…")
+  expect(el.textContent).toContain("Remy is writing it")
   await now({ plans: [plan()] })
   expect(sent()).toEqual([])
   expect(el.textContent).toContain("First · at the same time")
@@ -131,7 +130,7 @@ it("doesn't start while words in a field aren't saved, even if the field was swi
 
 it("shows what each agent will be told before he starts it", async () => {
   const { el } = await open({ plans: [plan()] })
-  expect([...el.querySelectorAll<HTMLTextAreaElement>("section[aria-label='Plan: Launch it'] li textarea")].map((field) => field.value)).toEqual(plan().pieces.map(({ text }) => text))
+  expect([...el.querySelectorAll<HTMLTextAreaElement>("aside[aria-label='Plan'] li textarea")].map((field) => field.value)).toEqual(plan().pieces.map(({ text }) => text))
 })
 
 it("starts nothing on the second click of a double click", async () => {
@@ -178,7 +177,8 @@ it("says when a computer can't take it all at once, counting only what holds a p
 it("shows what each started piece does and what blocks the rest, once, and starts a blocked one only by his press", async () => {
   const pieces = [piece("a", { state: "failed", reason: "Tests failed.", thread: "ta" }), piece("b", { state: "going", thread: "tb" }), piece("c", { after: ["a", "b"], state: "blocked", reason: "“Task a” failed." }), piece("d", { after: ["b"], state: "waiting" })]
   const { el, rows, press, sent, all } = await open({ plans: [plan({ state: "started", pieces, thread: "wrote" })], threads: [task("wrote", { title: "Plan: Launch it", state: "done", run: undefined }), task("ta", { title: "Task a", state: "failed", run: undefined }), task("tb", { title: "Task b", step: "Reading" })] })
-  expect(rows()).toEqual(["Failed · Tests failed.", "Working · Reading", "Blocked · “Task a” failed.", "After Task b"])
+  await act(async () => all("button", "Tasks4")[0].click())
+  expect(rows()).toEqual(["Task bRemy", "Task aTests failed.Remy", "Task c“Task a” failed.RemyStart anyway", "Task dAfter RemyRemy"])
   expect(el.textContent).toContain("0 of 4 done")
   expect(document.querySelectorAll("article")).toHaveLength(0)
   expect(el.textContent).not.toContain("Plan: Launch it")
@@ -189,30 +189,28 @@ it("shows what each started piece does and what blocks the rest, once, and start
 })
 
 it("isn't offered by a brain that can't", async () => {
-  const { button, now } = await open({ plans: undefined })
-  expect(button("Plan a goal")).toBeUndefined()
+  const { all, now } = await open({ plans: undefined }, { area: "code" })
+  expect(all("textarea", "Goal")).toHaveLength(0)
+  expect(document.querySelectorAll("textarea[aria-label^='Ask ']")).toHaveLength(1)
   await now({ plans: [] })
-  expect(button("Plan a goal")).toBeDefined()
+  expect(all("textarea", "Goal")).toHaveLength(1)
 })
 
 it("brings back a goal and changes to a plan he hadn't sent when the window closed", async () => {
   window.remyHomeKey = "home-a"
-  const again = async (change: Partial<Work>) => { act(() => root?.unmount()); document.body.innerHTML = ""; source.dispose(); source = new MockWork("live"); return open(change) }
-  const first = await open({})
-  await first.press("Plan a goal")
+  const again = async (change: Partial<Work>) => { act(() => root?.unmount()); document.body.innerHTML = ""; source.dispose(); source = new MockWork("live"); return open(change, change.plans ? undefined : { area: "code" }) }
+  const first = await open({}, { area: "code" })
   await first.type(first.all("textarea", "Goal")[0], "Launch it")
   first.run.mockReturnValueOnce(new Promise(() => {}))
-  await first.press("Make a plan")
+  await first.press("Send")
   const next = await again({})
   expect(next.all<HTMLTextAreaElement>("textarea", "Goal")[0].value).toBe("Launch it")
   expect(next.sent()).toEqual([])
-  await next.press("Try again")
+  await next.press("Send")
   expect(next.sent()).toEqual(first.sent())
   const plans = [plan({ id: "other" }), plan()]
   const third = await again({ plans })
   expect(third.all("textarea", "Goal")).toEqual([])
-  const collapsed = [...document.querySelectorAll<HTMLButtonElement>("button[aria-expanded=false]")][0]
-  await act(async () => collapsed.click())
   await third.type(third.all("input", "Task").at(-1)!, "Say it better")
   const last = await again({ plans })
   expect(last.all<HTMLInputElement>("input", "Task").at(-1)!.value).toBe("Say it better")

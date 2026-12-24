@@ -15,6 +15,8 @@ export type { Execute };
 /** The action one yes runs; its arguments are a Bulk, and the home runs it itself. */
 export const REMY_BULK = "REMY_BULK";
 export class WithdrawnRecipient extends Error {}
+/** A reply left unsent because its conversation has a message he hasn't seen, or couldn't be read. */
+export class HeldReply extends Error {}
 /** The undo the home keeps for it: `{app, noun, receipt, steps}`, each step with its ids resolved. */
 export const REMY_BULK_UNDO = "REMY_BULK_UNDO";
 /** Marks an undo that code built from the change he approved; one kept before code built them may carry the model's steps (JARA-148-02). */
@@ -167,6 +169,8 @@ export interface Bulk {
   /** A Gmail inbox cleanup: the account it was planned on, and its biggest senders with their counts for the confirm card. */
   gmailCleanup?: { account?: string; breakdown?: { label: string; count: number }[]; primary?: string[] };
   undo?: BulkStep[];
+  /** On replies by email: when he was asked. One whose conversation has a newer message from someone isn't sent. */
+  asked?: number;
 }
 
 /**
@@ -257,7 +261,7 @@ async function batches(run: Execute, step: BulkStep, ids: Id[], options: { signa
         streak = 0;
         break;
       } catch (error) {
-        if (error instanceof WithdrawnRecipient) break;
+        if (error instanceof WithdrawnRecipient || error instanceof HeldReply) break;
         if (options.retry429 && error instanceof ComposioError && error.status === 429 && attempt < RETRY_MS.length) {
           if (!options.signal?.aborted) await new Promise<void>((resolve) => setTimeout(resolve, RETRY_MS[attempt]));
           if (options.signal?.aborted) return { done, sent, refused: refused + batch.length, unsure, skipped, unchecked: 0, failure: error, stopped: true };

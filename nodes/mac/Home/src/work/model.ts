@@ -125,6 +125,8 @@ export interface Request {
   lapsed?: true
   /** Why the one before it, with the same words, wasn't sent. */
   before?: string
+  /** The one before it, whose place it takes. */
+  replaces?: string
   /** What a question asks, answered all at once. */
   questions?: Question[]
   at: number

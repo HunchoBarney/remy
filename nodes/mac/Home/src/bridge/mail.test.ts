@@ -7,9 +7,11 @@ import { composeOf, ready } from "@/lib/mail-compose"
 import { MAIL_FALLBACK_MS, resetMailFallback } from "@/lib/mail-fallback"
 import { unanswered } from "@/lib/mail-needs"
 import { mailKey } from "@/lib/mail-rows"
+import { openMail } from "@/lib/mail"
 import { MailDesk } from "./mail"
 import type { ConnectedApp, Inbound, MailRow as HomeRow } from "./types"
 
+vi.mock("@/lib/mail", async (load) => ({ ...await load<typeof import("@/lib/mail")>(), openMail: vi.fn() }))
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), dismiss: vi.fn() }) }))
 
 const HOUR = 3_600_000
@@ -583,6 +585,64 @@ describe("writing", () => {
     t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...read, messages: [...read.messages, { ...read.messages[0], id: "a-2", text: "We are in" }] } })
     await flush()
     expect(t.desk.threadOf({ account: "work", id: "a" }).thread!.messages.map((one) => one.text)).toEqual(["Hello", "We are in"])
+  })
+
+  it("says which messages he had on screen, and after a held reply reads the conversation again so the next press sends", async () => {
+    const t = await reply()
+    const read = (seen: string[]) => t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: { ...thread("a"), seen } })
+    void t.desk.thread("work", "a", true)
+    read(["a-1"])
+    await flush()
+    t.desk.composer(t.key, { text: "Mine" })
+    t.desk.submit(t.key)
+    expect(t.last("mail.send").compose).toMatchObject({ text: "Mine", shown: ["a-1"] })
+    t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "held", { thread: "a" })] })
+    await flush()
+    const reads = t.count("mail.thread")
+    const failed = out(t.key, "failed", { thread: "a", error: "Priya wrote after you opened this", compose: t.last("mail.send").compose })
+    for (let i = 0; i < 2; i++) t.say({ type: "mail.outbox", items: [failed] })
+    expect(t.count("mail.thread")).toBe(reads + 1)
+    read(["a-1", "a-2"])
+    await flush()
+    expect(t.desk.snapshot().outbox).toMatchObject([{ state: "failed", compose: { text: "Mine" } }])
+    t.desk.sendAgain(t.key)
+    expect(t.count("mail.send")).toBe(2)
+    expect(t.last("mail.send").compose).toMatchObject({ key: t.key, text: "Mine", shown: ["a-1", "a-2"] })
+  })
+
+  it("opens the conversation of a held reply he sends again from elsewhere, when it has a message he hasn't seen", async () => {
+    for (const written of ["there", "deleted", false] as const) {
+      vi.mocked(openMail).mockClear()
+      const t = await reply()
+      t.desk.composer(t.key, { text: "Mine", shown: ["a-1"] })
+      t.desk.submit(t.key)
+      const { compose } = t.last("mail.send")
+      t.say({ type: "mail.outbox", id: t.last("mail.send").id, items: [out(t.key, "failed", { thread: "a", compose })] })
+      await flush()
+      t.desk.go(undefined)
+      const read = thread("a")
+      t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: written ? { ...read, messages: written === "deleted" ? read.messages : [...read.messages, { ...read.messages[0], id: "a-2", text: "Wait" }], seen: ["a-1", "a-2"] } : { ...read, seen: ["a-1"] } })
+      await flush()
+      t.desk.sendAgain(t.key)
+      t.desk.sendAgain(t.key)
+      await flush()
+      expect(t.count("mail.send")).toBe(written ? 1 : 2)
+      if (!written) continue
+      expect(openMail).toHaveBeenCalledWith({ account: "work", thread: "a" })
+      t.desk.go({ account: "work", id: "a" })
+      t.desk.sendAgain(t.key)
+      expect(t.last("mail.send").compose).toMatchObject({ key: t.key, text: "Mine", shown: ["a-1", "a-2"] })
+      expect(t.count("mail.send")).toBe(2)
+    }
+  })
+
+  it("says nothing of what was on screen for a forward, a new message or an older brain", async () => {
+    const t = await reply()
+    t.desk.composer(t.key, { text: "Mine" })
+    t.desk.submit(t.key)
+    expect(t.last("mail.send").compose).not.toHaveProperty("shown")
+    void t.desk.sendMail(compose({ key: "k9" }))
+    expect(t.last("mail.send").compose).not.toHaveProperty("shown")
   })
 
   it("closes the draft that went from Home, but keeps words he has added since as a new one", async () => {

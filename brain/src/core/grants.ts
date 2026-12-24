@@ -96,7 +96,7 @@ export class GrantedApps implements Apps {
     if (refused) return { ok: false, text: refused };
     const account = action.account ? await this.route(action.tool, action.arguments, await connectionKey(action.account.app, action.account.id)) : await this.route(action.tool, action.arguments);
     const unsent = action.tool === "GMAIL_REPLY_TO_THREAD" ? await unseen((tool, args, signal) => this.apps.execute(tool, args, signal, account), String(action.arguments.thread_id), action.seen, signal) : undefined;
-    if (unsent) return { ok: false, text: unsent, unsent };
+    if (unsent) return { ok: false, text: unsent.text, unsent: unsent.text };
     return this.apps.run({ tool: action.tool, arguments: action.arguments, ...(account ? { account } : {}) }, signal);
   }
 

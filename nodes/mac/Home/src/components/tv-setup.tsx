@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
-import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
+import { motion, useReducedMotionConfig } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { Check, Tv as TvIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"

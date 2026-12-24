@@ -173,7 +173,7 @@ function Plan() {
           </div>
           <div className="mt-3 h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
             <motion.div
-              className={cn("h-full origin-left rounded-full transition-colors duration-300", paused ? "bg-coral" : percent >= 80 ? "bg-amber-500" : "bg-blue")}
+              className={cn("h-full origin-left rounded-full transition-colors duration-200", paused ? "bg-coral" : percent >= 80 ? "bg-amber-500" : "bg-blue")}
               initial={false}
               animate={{ scaleX: percent / 100 }}
               transition={spring}
@@ -436,7 +436,7 @@ function General() {
         <div role="radiogroup" aria-label="Appearance" className="flex gap-5 px-3.5 py-3.5">
           {looks.map(([value, label]) => (
             <button key={value} role="radio" aria-checked={theme === value} onClick={() => setTheme(value)} className="group flex flex-col items-center gap-1.5 outline-none">
-              <span className={cn("rounded-[10px] p-0.5 ring-2 transition-[box-shadow,transform] duration-150 ease-out group-active:scale-[0.97] group-focus-visible:ring-blue/50", theme === value ? "ring-blue" : "ring-transparent")}><Look kind={value} /></span>
+              <span className={cn("rounded-[10px] p-0.5 ring-2 transition-[box-shadow,transform] group-active:scale-[0.97] group-focus-visible:ring-blue/50", theme === value ? "ring-blue" : "ring-transparent")}><Look kind={value} /></span>
               <span className={cn("text-[12px]", theme === value ? "font-medium" : "text-muted-foreground")}>{label}</span>
             </button>
           ))}
@@ -592,7 +592,7 @@ export function SettingsView({ go, section, personal, apps, glance }: { go?: (vi
                 <button
                   onClick={() => pick(s.id)}
                   aria-current={current === s.id ? "page" : undefined}
-                  className={cn("flex h-7 w-full items-center rounded-lg px-2.5 text-left text-[13px] whitespace-nowrap outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring/60", current === s.id ? "bg-foreground/[0.06] font-medium text-foreground dark:bg-white/[0.08]" : "text-muted-foreground hover:text-foreground")}
+                  className={cn("flex h-7 w-full items-center rounded-lg px-2.5 text-left text-[13px] whitespace-nowrap outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60", current === s.id ? "bg-foreground/[0.06] font-medium text-foreground dark:bg-white/[0.08]" : "text-muted-foreground hover:text-foreground")}
                 >
                   {s.label}
                 </button>

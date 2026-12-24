@@ -281,8 +281,8 @@ export function EventDetailPopover({
       {onExpand && (
         <Button
           variant="ghost"
-          size="icon"
-          className="size-7 text-calendar-detail-muted"
+          size="icon-sm"
+          className="text-calendar-detail-muted"
           onClick={(e) => {
             e.stopPropagation();
             onExpand();
@@ -294,8 +294,8 @@ export function EventDetailPopover({
       )}
       <Button
         variant="ghost"
-        size="icon"
-        className="size-7 text-calendar-detail-muted"
+        size="icon-sm"
+        className="text-calendar-detail-muted"
         onClick={(e) => {
           e.stopPropagation();
           onClose();

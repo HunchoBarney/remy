@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import { CircleDot, Folder, Inbox, MessageCircle, NotebookText, SquarePen, UserRoundPlus } from "lucide-react"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command"
 import { ContactSearch } from "@/components/contact-search"
@@ -24,17 +24,22 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
   const { facts, turns, learning, appOnly, paused, settings } = useRemyState()
   const { notes } = useNotebook()
   const [query, setQuery] = useState("")
-  useEffect(() => { if (!open) setQuery("") }, [open])
+  // Empty each time it opens, not as it closes, or the whole list flashes up while it goes.
+  const [was, setWas] = useState(open)
+  if (was !== open) {
+    setWas(open)
+    if (open) setQuery("")
+  }
   const q = query.trim().toLowerCase()
   const has = (...text: (string | undefined)[]) => Boolean(q) && text.join(" ").toLowerCase().includes(q)
-  const then = (fn: () => void) => { onOpenChange(false); fn() }
+  const then = (fn: () => void) => { if (!open) return; onOpenChange(false); fn() }
   const typed = useRef("")
-  typed.current = query.trim()
+  typed.current = open ? query.trim() : ""
   const asking = useRef(new Set<string>())
   /** It closes once the thread has started, unless the box holds other words by then. */
   const ask = async () => {
     const text = typed.current
-    if (asking.current.has(text)) return
+    if (!text || asking.current.has(text)) return
     asking.current.add(text)
     const a = await run({ type: "thread.start", text, agent: "remy" })
     asking.current.delete(text)
@@ -50,11 +55,11 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
           <CommandEmpty>No matches</CommandEmpty>
           <PaletteGroup heading="Chats and threads" items={work.threads.filter((t) => has(t.title, t.branch, t.pull && "#" + t.pull.number))}>{(t) => <CommandItem key={t.id} value={"thread " + t.id} keywords={[q]} onSelect={() => then(() => route.go(threadPlace(t)))}><Face agent={agentOf(work, t.agent)} size={18} /><span className="truncate">{t.title}</span><CommandShortcut className="tracking-normal">{ago(t.at)}</CommandShortcut></CommandItem>}</PaletteGroup>
           <PaletteGroup heading="Issues and to-dos" items={work.issues.filter((i) => has(i.title, i.key))}>{(i) => <CommandItem key={i.id} value={"issue " + i.id} keywords={[q]} onSelect={() => then(() => route.go(issuePlace(i)))}><IssueGlyph state={i.state} /><span className="truncate">{i.title}</span><CommandShortcut className="tracking-normal">{i.key}</CommandShortcut></CommandItem>}</PaletteGroup>
-          {open && <MailSearch query={query} run={then} />}
-          {open && <ContactSearch heading="People" query={query} openContacts={(id) => then(() => { client.contacts.select(id); route.go({ area: "contacts" }) })} />}
+          <MailSearch query={query} run={then} />
+          <ContactSearch heading="People" query={query} openContacts={(id) => then(() => { client.contacts.select(id); route.go({ area: "contacts" }) })} />
           <PaletteGroup heading="Bots" items={work.agents.filter((a) => has(a.name, a.role))}>{(a) => <CommandItem key={a.id} value={"bot " + a.id} keywords={[q]} onSelect={() => then(() => route.go({ area: "bots", id: a.id }))}><Face agent={a} size={18} /> {a.name}<CommandShortcut className="truncate pl-6 tracking-normal">{a.role}</CommandShortcut></CommandItem>}</PaletteGroup>
           <PaletteGroup heading="Projects" items={work.projects.filter((p) => has(p.name, p.repo))}>{(p) => <CommandItem key={p.id} value={"project " + p.id} keywords={[q]} onSelect={() => then(() => { projectChoice.set(p.id); route.go({ area: "code" }) })}><Folder /> {p.name}</CommandItem>}</PaletteGroup>
-          {open && <EventSearch query={query} run={then} openCalendar={() => route.go({ area: "calendar" })} />}
+          <EventSearch query={query} run={then} openCalendar={() => route.go({ area: "calendar" })} />
           {q && <PaletteGroup heading="Notes" items={matchingNotes(notes, q)}>{(n) => <CommandItem key={n.id} value={"note " + n.id} keywords={[q]} onSelect={() => then(() => route.go({ area: "notes", page: "note", id: n.id }))}><NotebookText /><span className="truncate">{noteTitle(n)}</span></CommandItem>}</PaletteGroup>}
           <PaletteGroup heading="What Remy knows" items={facts.filter((f) => has(f.text))}>{(f) => <CommandItem key={f.id} value={"fact " + f.id} keywords={[q]} onSelect={() => then(() => route.go({ area: "notes", page: "fact", id: f.id }))}><NotebookText /><span className="truncate">{f.text}</span></CommandItem>}</PaletteGroup>
           {q && <CommandGroup heading="Remy"><CommandItem value={"ask " + q} keywords={["ask"]} onSelect={() => void ask()}><MessageCircle /><span className="truncate">Ask Remy “{query.trim()}”</span></CommandItem></CommandGroup>}

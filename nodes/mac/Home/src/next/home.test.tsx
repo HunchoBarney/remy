@@ -98,7 +98,7 @@ it("counts a call that needs his yes once everywhere, and shows its card above t
     await vi.waitFor(async () => { await act(async () => {}); expect(shown().length).toBeGreaterThan(0) })
     const cards = shown()
     expect(cards).toHaveLength(1)
-    expect(main.querySelector("article[aria-label='Call Juniper Room?']")).toBeNull()
+    await vi.waitFor(async () => { await act(async () => {}); expect(main.querySelector("article[aria-label='Call Juniper Room?']")).toBeNull() })
     expect(cards[0].compareDocumentPosition(main.querySelector("article")!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     close()
   }
@@ -295,7 +295,7 @@ it("puts a reminder above everything at its time, until he says done or snoozes 
   const mom = await make("Call mom", now - 5 * MIN), soon = await make("Take the bread out", now + 400)
   await make("Next week", now + 7 * 24 * 60 * MIN)
   const el = await open(undefined, work)
-  const due = () => [...el.querySelectorAll('[aria-label="Reminders"] li')].map((li) => li.querySelector(".text-body")!.textContent)
+  const due = () => [...el.querySelectorAll('[aria-label="Reminders"] li')].filter((li) => !li.closest("[inert]")).map((li) => li.querySelector(".text-body")!.textContent)
   const press = (label: string) => act(async () => { document.querySelector<HTMLElement>(`[aria-label="${label}"]`)!.click(); await new Promise((r) => setTimeout(r, 10)) })
   const of = (id: string) => work.read().issues.find((i) => i.id === id)!
   expect(due()).toEqual(["Call mom"])

@@ -26,19 +26,26 @@ before(async () => { rig = await startRig({ core: true, connected: ["linear"], b
 after(async () => { await me?.close(); await rig?.stop() })
 
 const addRepository = async (typed, repo) => {
-  const main = me.page.getByRole("main"), box = main.getByRole("textbox", { name: "Repository" })
-  await main.getByRole("button", { name: "Add a repository" }).click()
+  const page = me.page, box = page.getByRole("textbox", { name: "Repository" })
+  await page.getByRole("main").getByRole("button", { name: "Repositories" }).click()
+  await page.getByRole("button", { name: "Add a repository" }).click()
   await box.fill(typed)
   await me.page.evaluate(() => { const bridge = window.remy, receive = bridge.receive; window.heard = []; bridge.receive = (message) => { receive(message); window.heard.push(message.id) } })
   const from = rig.mac.pageFrames.length
   await box.press("Enter")
-  await main.getByText(repo, { exact: true }).waitFor()
+  await page.getByText(repo, { exact: true }).waitFor()
   // It shows before it is saved, and no work starts until the page has heard that it is.
   await until("the repository never finished saving", () => {
     const frames = rig.mac.pageFrames.slice(from), sent = frames.filter((one) => one.message.command?.op === "project.update").map((one) => one.message.id)
     const saved = frames.find((one) => one.to === "page" && one.message.type !== "error" && sent.includes(one.message.id))
     return saved && me.page.evaluate((id) => window.heard.includes(id), saved.message.id)
   })
+  await page.keyboard.press("Escape")
+}
+/** One agent takes it, instead of a team. A choice he made and didn't send is still there when he comes back. */
+const alone = async () => {
+  await me.page.getByRole("main").getByRole("button", { name: /^(A team|Remy)$/ }).click()
+  await me.page.getByRole("option", { name: "Remy" }).click()
 }
 
 test("a Linear issue starts coding work with the issue in it, and starting it twice makes no second issue", async () => {
@@ -72,11 +79,13 @@ test("a coding task starts on the computer that has the project, or on the one h
 
   await me.go("Create")
   await addRepository("https://github.com/acme/notes-api", "acme/notes-api")
+  await alone()
 
   await send("Add a test for empty notes")
   await got(runner, "Add a test for empty notes")
 
   await me.go("Create")
+  await alone()
   await computer("MacBook Pro").click()
   await option("Studio PC").click()
   // The picker hands the focus back to its button once it has closed, which would take it from what he types next.
@@ -87,6 +96,7 @@ test("a coding task starts on the computer that has the project, or on the one h
 
   pc.close()
   await me.go("Create")
+  await alone()
   await computer("MacBook Pro").click()
   await option("Studio PC").getByText("Offline").waitFor()
   await me.page.keyboard.press("Escape")
@@ -115,13 +125,15 @@ test("Create makes a project, messages one helper and stops the group without st
   await me.go("Create")
   const main = me.page.getByRole("main")
   const button = (name) => main.getByRole("button", { name, exact: typeof name === "string" })
-  await button("New project").click()
+  await main.getByRole("button", { name: /^notes-api|^Project/ }).first().click()
+  await me.page.getByRole("option", { name: "New project" }).click()
   const name = main.getByRole("textbox", { name: "Project name" })
   await name.fill("Northstar")
   await name.press("Enter")
-  await main.getByRole("navigation", { name: "Projects" }).locator("[aria-current]").getByText("Northstar").waitFor()
+  await button("Northstar").waitFor()
   const project = (await get({ op: "list", kind: "project" })).changes.find(({ object }) => object.name === "Northstar").object.id
   await addRepository("acme/northstar", "acme/northstar")
+  await alone()
   const box = main.getByRole("textbox").first()
   await box.fill("Check the launch plan")
   await box.press("Enter")
@@ -131,29 +143,24 @@ test("Create makes a project, messages one helper and stops the group without st
   await change({ op: "thread.send", thread: first.thread, text: "Check it again" })
   const lead = await until("the Mac never got the second run", () => runner.started.find((one) => one.text === "Check it again"))
   assert.equal((await thread(lead.thread)).project, project)
-  await button(/^Check the launch plan/).click()
   await main.getByRole("log", { name: "Conversation" }).waitFor()
   const child = { run: "run_" + randomUUID(), thread: "thr_" + randomUUID() }
   runner.runs.set(child.run, { active: true, next: 1, reports: [] })
   runner.write({ type: "runner.begin", ...child, parent: lead.run, title: "Read the checklist" })
   runner.report(lead.run, { type: "usage", usage: { input: 150, output: 40, cached: 80, session: "talk" } })
   runner.report(child.run, { type: "state", state: "running" })
-  await me.go("Create")
   // Both of the lead's runs are in one conversation, so the second one's total has the first's in it.
-  await main.getByText("190 tokens · 2 tasks shown · 2 of 3 runs reported", { exact: true }).waitFor()
-  const card = main.getByRole("article").filter({ hasText: "Check the launch plan" })
-  await card.getByText("190 tokens · 2 runs", { exact: true }).waitFor()
-  await card.getByText("With helpers · 190 tokens · 2 tasks shown · 2 of 3 runs reported", { exact: true }).waitFor()
-  await main.getByText("Tokens unavailable", { exact: true }).waitFor()
+  await main.getByText("190+ tokens", { exact: true }).waitFor()
   runner.report(child.run, { type: "usage", usage: { input: 60, output: 10, session: "other" } })
-  await main.getByText("260 tokens · 2 tasks shown", { exact: true }).waitFor()
-  await button(/Message .*: Read the checklist/).click()
-  await box.fill("Compare it with last week")
-  await box.press("Enter")
+  await main.getByText("260 tokens", { exact: true }).waitFor()
+  await main.getByRole("complementary").getByRole("button", { name: /Read the checklist/ }).click()
+  const beside = main.getByRole("complementary").getByRole("textbox", { name: "Reply" })
+  await beside.fill("Compare it with last week")
+  await beside.press("Enter")
   await until("the helper never got it", async () => (await thread(child.thread)).said.includes("me: Compare it with last week"))
   assert.ok(!(await thread(lead.thread)).said.includes("me: Compare it with last week"))
-  await button(/^Stop group:/).click()
-  await button("Stop group").click()
+  await button("Stop all").click()
+  await main.getByRole("group", { name: "Stop all 2?" }).getByRole("button", { name: "Stop" }).click()
   const stopping = async (run) => (await get({ op: "read", kind: "run", id: run })).changes.find(({ object }) => object.id === run).object.stopping
   await until("the group didn't stop together", async () => await stopping(lead.run) && await stopping(child.run))
   assert.ok(!await stopping(runner.started.find((one) => one.text === "Add a test for empty notes").run))
@@ -167,7 +174,6 @@ test("one message goes to the tasks he picks in Create, once each, and he sees w
   const button = (name) => main.getByRole("button", { name, exact: true })
   const first = (await get({ op: "list", kind: "project" })).changes.map(({ object }) => object)
   const project = first.find(({ name }) => name === "Northstar").id
-  await main.getByRole("navigation", { name: "Projects" }).getByText("Northstar").click()
   const titles = ["Write the guide", "Check the links", "Draw the map", "Leave this one alone"]
   const work = titles.map((title) => ({ title, run: "run_" + randomUUID(), thread: "thr_" + randomUUID() }))
   const lead = (await get({ op: "list", kind: "thread", project })).changes.find(({ object }) => object.title === "Check the launch plan").object.id
@@ -185,14 +191,16 @@ test("one message goes to the tasks he picks in Create, once each, and he sees w
   const [guide, links, map, alone] = work
   const heard = (text) => runner.told.filter((one) => one.text.endsWith(text)).map((one) => one.run)
 
-  await button("Message several").click()
-  for (const { title } of [guide, links, map]) await main.getByRole("checkbox", { name: "Send to " + title }).click()
-  const box = main.getByRole("textbox", { name: "Message to the picked tasks" })
+  await me.page.getByRole("button", { name: /Check the launch plan/ }).first().click()
+  await main.getByTitle("Who gets it").click()
+  for (const { title } of [guide, links, map]) await me.page.getByRole("menuitemcheckbox", { name: title }).click()
+  await me.page.keyboard.press("Escape")
+  const box = main.getByRole("textbox", { name: "Message" })
   await box.fill("Call it Northstar everywhere")
   runner.report(map.run, { type: "message", text: "Drawn." }, { type: "state", state: "done" })
-  await main.getByRole("list", { name: "Goes to" }).getByText("Done · won’t get it").waitFor()
+  await main.getByText("Won’t get it: Draw the map: done").waitFor()
   runner.over.add(links.run)
-  await button("Send to 2 tasks").click()
+  await button("Send").click()
   const got = main.getByRole("list", { name: "Who got it" })
   await got.getByText("Got it", { exact: true }).waitFor()
   await got.getByText("Didn’t get it. That work already ended.").waitFor()

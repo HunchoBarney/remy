@@ -39,7 +39,7 @@ function Attached({ composer, file }: { composer: Composer; file: ComposerFile }
   const done = file.size ? Math.min(1, (file.sent ?? 0) / file.size) : 0
   return (
     <li className="relative flex h-8 max-w-64 min-w-0 items-center gap-2 overflow-hidden rounded-lg bg-foreground/[0.05] pr-1 pl-2 text-small">
-      {file.request && <span role="progressbar" aria-label={"Attaching " + file.name} aria-valuenow={Math.round(done * 100)} className="absolute inset-y-0 left-0 bg-blue/12 transition-[width] duration-200" style={{ width: done * 100 + "%" }} />}
+      {file.request && <span role="progressbar" aria-label={"Attaching " + file.name} aria-valuenow={Math.round(done * 100)} className="absolute inset-y-0 left-0 bg-blue/12 transition-[width]" style={{ width: done * 100 + "%" }} />}
       <span className="relative grid size-4 shrink-0 place-items-center text-muted-foreground">{file.request ? <Spinner className="size-3.5" /> : <Icon className="size-4" strokeWidth={1.5} />}</span>
       <span title={file.name} className="relative min-w-0 truncate">{file.name}</span>
       <span title={file.error} className={cn("relative shrink-0", file.error ? "text-coral" : "text-muted-foreground")}>{file.error ? "Not attached" : fileSize(file.size)}</span>
@@ -143,9 +143,9 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
         <>
           {accounts.length > 1 && (
             <div className="flex h-8 items-center gap-2">
-              <label htmlFor={key + "-from"} className="w-8 shrink-0 text-small text-muted-foreground">From</label>
+              <label htmlFor={key + "-from"} className="w-9 shrink-0 text-small text-muted-foreground">From</label>
               {composer.forward || composer.thread ? <span className="truncate">{from?.address}</span> : (
-                <select id={key + "-from"} value={composer.account} onChange={(e) => desk.from(key, e.target.value)} className="-ml-1 h-6 min-w-0 rounded bg-transparent text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+                <select id={key + "-from"} value={composer.account} onChange={(e) => desk.from(key, e.target.value)} className="h-6 min-w-0 rounded bg-transparent text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
                   {accounts.filter((account) => !account.error).map((account) => <option key={account.key} value={account.key}>{account.address}</option>)}
                 </select>
               )}

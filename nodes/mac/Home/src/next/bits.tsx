@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react"
-import { Check, ChevronsUp, MessageCircle } from "lucide-react"
+import { ChevronsUp, MessageCircle } from "lucide-react"
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { SourceIcon } from "@/components/source-icon"
@@ -157,10 +157,9 @@ export function Pick({ label, value, choices, onPick, open, onOpenChange, childr
           <CommandList className="max-h-64">
             <CommandEmpty>No matches</CommandEmpty>
             {choices.map((c) => (
-              <CommandItem key={c.value} value={c.label + " " + c.value} onSelect={() => { change(false); onPick(c.value) }}>
+              <CommandItem key={c.value} value={c.label + " " + c.value} data-checked={value === c.value} className={cn(value === undefined && "[&>svg:last-child]:hidden")} onSelect={() => { change(false); onPick(c.value) }}>
                 {c.icon}<span className="min-w-0 flex-1 truncate">{c.label}</span>
                 {c.hint && <span className="shrink-0 text-meta text-muted-foreground">{c.hint}</span>}
-                {value === c.value && <Check className="size-3.5" />}
               </CommandItem>
             ))}
           </CommandList>
