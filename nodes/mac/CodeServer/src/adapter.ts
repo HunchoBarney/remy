@@ -1371,6 +1371,8 @@ export class Adapter {
   /** Makes a run T3 began by itself for a message the task's turn. The message stays noted until that turn ends. */
   private takeOver(harness: Harness, threadId: string, { messageId, commandId }: Sent): () => void {
     const task = harness.task(threadId)!;
+    // Otherwise T3 went on to another message of his, and what the lost turn was writing ends there.
+    const same = [...this.turns.values()].some((one) => one.messageId === messageId);
     const turn = this.newTurn(threadId, task.path, task.mode, undefined, messageId);
     this.given.delete(messageId);
     harness.resumed(threadId, { turnId: turn.turnId, messageId, mode: task.mode, model: task.model, effort: task.effort }, commandId);
@@ -1379,7 +1381,7 @@ export class Adapter {
     this.slots.hold(turn);
     return () => {
       this.emit("turn.thread", { turnId: turn.turnId, threadId });
-      this.follow(turn, true);
+      this.follow(turn, same);
     };
   }
 

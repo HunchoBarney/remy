@@ -1,6 +1,6 @@
 // What a run does with his answer to its question whether to publish, whatever comes in between. Driven without T3, Codex or GitHub.
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -629,6 +629,24 @@ test("a message whose turn lost the engine is told whole once the task takes tha
   const ends = await lost();
   await ends.gets(stop);
   assert.deepEqual(ends.texts(), ["It’s in the "]);
+});
+
+test("a finished message isn't shown as unfinished again by the next helper", async () => {
+  for (const [what, end] of Object.entries({ "it was told whole": (run) => run.core.spoke("task", "m1", "One, two."), "a part of it was kept": (run) => run.core.launched("task") })) {
+    const run = await writing();
+    run.write("m1", "One, ");
+    await pause();
+    const { writing: before } = run.saved();
+    end(run);
+    // It is killed before that is off its disk.
+    const file = join(run.root, RUN, "run.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), writing: before }));
+    const next = asking(run.root);
+    await next.ready();
+    assert.deepEqual(next.sent.filter(({ type }) => type === "runner.live"), [], what);
+    await next.gets(stop);
+    assert.equal(next.told("text").length, 1, what);
+  }
 });
 
 test("one message that ends after the next has begun doesn't hold up what is shown of that", async () => {

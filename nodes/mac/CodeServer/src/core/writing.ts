@@ -7,6 +7,9 @@ const PART_CHARS = 16_000;
 /** More of a message than this isn't shown before it is finished. */
 const SHOWN_CHARS = 64_000;
 
+/** What was kept of a message goes by a name of its own, so the whole one can still be told. */
+const partOf = (id: string) => `${id}:part`;
+
 /** What there is of a message that isn't finished. */
 export interface Unfinished {
   readonly id: string;
@@ -30,7 +33,9 @@ export class Writing {
     this.journal = journal;
     this.send = send;
     this.guard = guard;
-    this.parts = new Map(journal.saved.writing?.map(({ id, text }) => [id, { text }]));
+    // An earlier helper may have ended between telling one and taking it off the disk.
+    const untold = journal.saved.writing?.filter(({ id }) => !journal.told.has(id) && !journal.told.has(partOf(id)));
+    this.parts = new Map(untold?.map(({ id, text }) => [id, { text }]));
   }
 
   private get left(): readonly Unfinished[] {
@@ -87,7 +92,7 @@ export class Writing {
   /** Nothing more comes of them. Whatever ended them, he keeps what the agent had written by then. */
   keep() {
     for (const { id, text } of this.left) {
-      const part = `${id}:part`;
+      const part = partOf(id);
       if (text.trim() !== "" && !this.journal.told.has(id) && !this.journal.told.has(part)) this.journal.add("text", { id: part, text });
     }
     this.parts.clear();
