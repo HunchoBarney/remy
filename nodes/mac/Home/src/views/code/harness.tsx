@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { ArrowLeft, Folder, GitBranch, SquarePen, X } from "lucide-react"
-import type { CodeClient } from "@/bridge/code"
+import type { CodeClient, CodeThread } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
 import { Changes } from "./changes-pane"
 import { Composer } from "./composer"
@@ -22,12 +22,12 @@ type Place = { folderId?: string; threadId?: string; write?: boolean }
 const TaskList = memo(Projects)
 /** The list redraws when a task appears, moves or changes state, not on each word one of them writes. */
 function useListed(client: CodeClient) {
-  const listed = useCode(client, s => JSON.stringify(s.threads.filter(t => !t.parentId).map(({ id, folderId, title, status, mode }) => ({ id, folderId, title, status, mode }))))
+  const listed = useCode(client, s => JSON.stringify(s.threads.filter(t => !t.parentId).map(({ id, folderId, title, status, mode, waitingFor }) => ({ id, folderId, title, status, mode, waitingFor }))))
   const folders = useCode(client, s => s.folders)
   const offline = useCode(client, s => s.offline)
   return useMemo(() => ({
     ...client.getSnapshot(), folders, offline,
-    threads: (JSON.parse(listed) as { id: string; folderId: string; title: string; status: "running"; mode?: "ask" }[]).map(t => ({ ...t, branch: "", steps: [] })),
+    threads: (JSON.parse(listed) as Pick<CodeThread, "id" | "folderId" | "title" | "status" | "mode" | "waitingFor">[]).map(t => ({ ...t, branch: "", steps: [] })),
   }), [client, listed, folders, offline])
 }
 

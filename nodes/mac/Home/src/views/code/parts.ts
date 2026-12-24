@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react"
 import type { CodeClient, CodeCommand, CodeFolder, CodeKept, CodeSnapshot, CodeThread, EngineState } from "@/bridge/code"
+import { waitsBecause } from "../../../../CodeServer/src/waits"
 import { tooLong } from "./limits"
 
 /** Reads one stable part of the snapshot, so a task that streams doesn't redraw the others. */
@@ -191,18 +192,10 @@ export const isWorking = (thread: CodeThread) => isActive(thread) || thread.test
 /** A task that was stopped or failed keeps what is queued until he writes again or takes it back. */
 export const isHeld = (thread: CodeThread) => ["interrupted", "failed"].includes(thread.status) && Boolean(thread.queue?.length)
 
-const ordinal = (n: number) => `${n}${["th", "st", "nd", "rd"][n % 100 > 10 && n % 100 < 14 ? 0 : n % 10] ?? "th"}`
-
 export type TaskState = { label: string; tone: "needsYou" | "active" | "queued" | "done" | "read" | "failed" | "stopped"; why?: string }
 export function taskState(thread: CodeThread): TaskState {
   if (thread.status === "waiting") return { label: "Needs you", tone: "needsYou" }
-  if (thread.waitingFor) {
-    const { position, why } = thread.waitingFor
-    return {
-      label: "Waiting", tone: "queued",
-      why: `${why === "memory" ? "This Mac is low on memory" : "Other tasks are running"}${position > 0 ? ` · ${ordinal(position)} in line` : ""}`,
-    }
-  }
+  if (thread.waitingFor) return { label: "Waiting", tone: "queued", why: waitsBecause(thread.waitingFor.position, thread.waitingFor.why) }
   if (thread.status === "starting") return { label: "Starting", tone: "active" }
   if (thread.status === "stopping") return { label: "Stopping", tone: "active" }
   if (thread.status === "running") return thread.fixing ? { label: "Fixing", tone: "active", why: thread.fixing.reason } : { label: "Running", tone: "active" }

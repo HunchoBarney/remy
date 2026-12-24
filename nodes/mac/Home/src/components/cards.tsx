@@ -1,6 +1,6 @@
 import { clock as currentTime } from "@/lib/clock"
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react"
-import { motion, useReducedMotionConfig } from "motion/react"
+import { useReducedMotionConfig } from "motion/react"
 import { useTheme } from "next-themes"
 import { BadgeCheck, CircleAlert, Square, Undo2 } from "lucide-react"
 import { toast } from "sonner"
@@ -183,7 +183,7 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
       {stuck && <StuckRunActions run={run} className="ml-[30px]" />}
       {running && !stuck && run.progress !== undefined && (
         <div className="mt-1.5 ml-[30px] h-[2px] overflow-hidden rounded-full bg-muted">
-          <motion.div className="h-full origin-left rounded-full" style={{ background: color }} initial={false} animate={{ scaleX: run.progress }} transition={{ duration: 0.6, ease: [0.23, 1, 0.32, 1] }} />
+          <div className="h-full origin-left rounded-full transition-transform duration-600 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none" style={{ background: color, transform: `scaleX(${run.progress})` }} />
         </div>
       )}
       <InlineError message={errors[target]} onRetry={() => client.stopRun(run.id)} onDismiss={() => client.clearError(target)} />

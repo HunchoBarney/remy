@@ -126,9 +126,13 @@ export function Follow({ stamp, earlier, className, label, children }: { stamp: 
   const [below, setBelow] = useState(false)
   const latest = () => { const box = list.current; if (box) box.scrollTop = box.scrollHeight; near.current = true; setBelow(false) }
   useLayoutEffect(() => { if (near.current) latest(); else setBelow(true) }, [stamp])
-  const atEnd = () => { const box = list.current; return Boolean(box?.clientHeight) && box!.scrollHeight - box!.scrollTop - box!.clientHeight < 40 }
-  // A taller window can show the end without a scroll.
-  useLayoutEffect(() => onResize(list.current!, () => { if (atEnd()) { near.current = true; setBelow(false) } }), [])
+  const tall = useRef(0)
+  const atEnd = (height = list.current?.clientHeight) => { const box = list.current; return Boolean(box && height) && box!.scrollHeight - box!.scrollTop - height! < 40 }
+  // At its end it stays there when the offline notice makes it shorter. A taller window can show the end without a scroll.
+  useLayoutEffect(() => onResize(list.current!, () => {
+    if (atEnd() || near.current && atEnd(tall.current)) latest()
+    tall.current = list.current?.clientHeight || tall.current
+  }), [])
   const back = async () => {
     const box = list.current!, from = box.scrollHeight - box.scrollTop
     near.current = false

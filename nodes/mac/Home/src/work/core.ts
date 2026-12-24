@@ -74,6 +74,10 @@ export class CoreSource implements WorkSource {
   /** How many screens show each log, newest last. */
   private shown = new Map<string, number>()
   private catching = new Set<string>()
+  /** Logs that got an event from further on, which wasn't kept. */
+  private behind = new Set<string>()
+  /** The words being written that a conversation showed when the link dropped or he left it, after which event. They stay until all that came since is here. */
+  private kept = new Map<string, { seq: number; lives: [string, from.Live][] }>()
   private listeners = new Set<() => void>()
   private made?: Work
   private talks = new Map<string, Entry[] | undefined>()
@@ -244,14 +248,37 @@ export class CoreSource implements WorkSource {
   entries = (thread: string): Entry[] | undefined => {
     if (this.talks.has(thread)) return this.talks.get(thread)
     const log = this.copy.logs.get(thread)
-    // Words being written come after lines that are still on their way.
-    const said = log && from.entries(log.events, this.copy.get("thread", thread)?.agent ?? "remy", this.copy, [...this.lives].filter(([, l]) => l.log === thread && !(l.text && this.catching.has(thread))))
+    const said = log && from.entries(log.events, this.copy.get("thread", thread)?.agent ?? "remy", this.copy, this.writing(thread))
     const runs = this.copy.all("run").filter((run) => run.thread === thread && from.active(run))
     if (said && runs.length && runs.every(({ id }) => this.ended.has(id))) said.push({ id: "ended:" + runs[0].id, at: Math.max(this.copy.get("thread", thread)?.last_at ?? 0, said.at(-1)?.at ?? 0), kind: "notice", text: "Stopped" })
     const made = said && share(this.said.get(thread), said)
     this.talks.set(thread, made)
     this.said.set(thread, made)
     return made
+  }
+
+  /** The words on screen that aren't a line yet. */
+  private writing(log: string) {
+    const kept = this.kept.get(log)
+    // New ones come after lines that are still on their way.
+    if (!kept) return this.catching.has(log) ? [] : [...this.lives].filter(([, live]) => live.log === log && live.text)
+    const since = this.copy.logs.get(log)?.events.filter((e) => e.seq > kept.seq && e.body.type === "message" && e.body.from !== "me") ?? []
+    return kept.lives.filter(([run]) => !since.some((e) => e.run === run))
+  }
+
+  /** The words on screen stay there until `goOn`, or until their message is here. */
+  private keep(log: string) {
+    if (!this.kept.has(log)) this.kept.set(log, { seq: this.copy.logs.get(log)!.events.at(-1)?.seq ?? 0, lives: this.writing(log) })
+  }
+
+  /** All that came since is here. Words nobody has sent again stay until they are, because after a restart the servers wait for the computer that writes them. */
+  private goOn(log: string) {
+    const kept = this.writing(log)
+    if (!this.kept.delete(log)) return
+    for (const [id, live] of kept) {
+      const run = this.copy.get("run", id), now = this.lives.get(id)
+      if (!now?.text && run && from.active(run)) this.lives.set(id, { ...live, step: now?.step })
+    }
   }
 
   open = (log: string) => {
@@ -274,10 +301,16 @@ export class CoreSource implements WorkSource {
   }
 
   private part(log: string) {
-    if (!this.copy.logs.has(log) || !log.startsWith("thr_")) return this.copy.leave(log)
+    if (!this.copy.logs.has(log) || !log.startsWith("thr_")) return this.forget(log)
+    this.keep(log)
     this.left.delete(log)
     this.left.add(log)
-    for (const old of [...this.left].slice(0, -LEFT)) { this.left.delete(old); if (!this.shown.has(old)) this.copy.leave(old) }
+    for (const old of [...this.left].slice(0, -LEFT)) { this.left.delete(old); if (!this.shown.has(old)) this.forget(old) }
+  }
+
+  private forget(log: string) {
+    this.copy.leave(log)
+    this.kept.delete(log)
   }
 
   earlier = (log: string) => {
@@ -703,6 +736,7 @@ export class CoreSource implements WorkSource {
       this.drop(() => true, "That was for another home.")
       this.copy = new Copy()
       this.lives.clear()
+      this.kept.clear()
       this.ended.clear()
       this.bodies.clear()
       this.shown.clear()
@@ -722,6 +756,7 @@ export class CoreSource implements WorkSource {
       else {
         this.starting++
         this.loaded = false
+        for (const log of this.copy.logs.keys()) this.keep(log)
         this.lives.clear()
         clearTimeout(this.timers.get("retry"))
         this.drop(({ message }) => message.type === "runners.remove", UNSURE)
@@ -752,7 +787,7 @@ export class CoreSource implements WorkSource {
       if (turn !== this.starting) return
       if (fresh) this.copy.clear()
       // What belongs to these went with it, so they are read whole again.
-      if (fresh) for (const log of this.left) if (!this.shown.has(log)) this.copy.leave(log)
+      if (fresh) for (const log of this.left) if (!this.shown.has(log)) this.forget(log)
       if (fresh) this.left.clear()
       if (fresh) {
         this.past = reply.more ? {} : undefined
@@ -858,6 +893,7 @@ export class CoreSource implements WorkSource {
     void this.watch()
     try {
       if (this.copy.logs.has(log)) {
+        this.keep(log)
         await this.catchUp(log)
         if (kind === "thread") return
       }
@@ -880,12 +916,16 @@ export class CoreSource implements WorkSource {
     this.catching.add(log)
     try {
       for (let more = true; more && this.copy.logs.has(log);) {
+        this.behind.delete(log)
         const reply = await this.get({ op: "events", log, after: this.copy.logs.get(log)!.events.at(-1)?.seq ?? 0, limit: 200 })
         this.copy.append(reply.events)
-        more = Boolean(reply.more)
+        // The answer may be from before one that came while it was on its way.
+        more = Boolean(reply.more) || this.behind.has(log)
       }
     } finally {
       this.catching.delete(log)
+      // Dropped again before it was all here, or left, it stays as he saw it.
+      if (this.ready && this.shown.has(log)) this.goOn(log)
       this.changed()
     }
   }
@@ -899,8 +939,10 @@ export class CoreSource implements WorkSource {
       const read = this.bodies.get(id)
       if (read && read.at < body_at && this.shown.has(id)) void this.load(id)
     }
+    const behind = this.copy.append(events)
+    for (const log of behind) (this.keep(log), this.behind.add(log))
     for (const { run, body } of events) if (run && body.type === "message" && body.from !== "me") { const now = this.lives.get(run); if (now?.text) this.lives.set(run, { ...now, text: undefined }) }
-    for (const log of this.copy.append(events)) void this.catchUp(log).catch(() => undefined)
+    for (const log of behind) void this.catchUp(log).catch(() => undefined)
     for (const log of new Set(events.map((e) => e.log))) if (this.shown.has(log)) this.look(log)
     this.changed()
     void this.count()
