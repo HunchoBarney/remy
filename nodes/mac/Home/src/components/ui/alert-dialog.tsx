@@ -10,9 +10,10 @@ import { CursorBack, useCursorBack } from "@/lib/cursor"
 function AlertDialog({
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Root>) {
+  const [root, back] = useCursorBack(props)
   return (
-    <CursorBack value={useCursorBack(props.open)}>
-      <AlertDialogPrimitive.Root data-slot="alert-dialog" {...props} />
+    <CursorBack value={back}>
+      <AlertDialogPrimitive.Root data-slot="alert-dialog" {...props} {...root} />
     </CursorBack>
   )
 }
@@ -21,7 +22,7 @@ function AlertDialogTrigger({
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Trigger>) {
   return (
-    <AlertDialogPrimitive.Trigger data-slot="alert-dialog-trigger" {...props} />
+    <AlertDialogPrimitive.Trigger data-slot="alert-dialog-trigger" data-opener={React.use(CursorBack).id} {...props} />
   )
 }
 
@@ -41,7 +42,7 @@ function AlertDialogOverlay({
     <AlertDialogPrimitive.Overlay
       data-slot="alert-dialog-overlay"
       className={cn(
-        "fixed inset-0 z-50 bg-black/10 duration-120 ease-out-strong supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        "fixed inset-0 z-50 bg-black/10 duration-120 ease-out-strong supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:pointer-events-none! data-closed:animate-out data-closed:fade-out-0",
         className
       )}
       {...props}
@@ -65,11 +66,12 @@ function AlertDialogContent({
         data-slot="alert-dialog-content"
         data-size={size}
         className={cn(
-          "group/alert-dialog-content fixed top-1/2 left-1/2 z-50 grid w-full -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-popover-foreground ring-1 ring-foreground/10 duration-120 ease-out-strong outline-none data-[size=default]:max-w-xs data-[size=sm]:max-w-xs data-[size=default]:sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "group/alert-dialog-content fixed top-1/2 left-1/2 z-50 grid w-full -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-popover-foreground ring-1 ring-foreground/10 duration-120 ease-out-strong outline-none data-[size=default]:max-w-xs data-[size=sm]:max-w-xs data-[size=default]:sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:pointer-events-none! data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           className
         )}
-        onCloseAutoFocus={(event) => { onCloseAutoFocus?.(event); back(event) }}
+        onCloseAutoFocus={(event) => { onCloseAutoFocus?.(event); back.late(event) }}
         {...props}
+        data-over={back.id}
       />
     </AlertDialogPortal>
   )

@@ -3,8 +3,11 @@ import { act, StrictMode, useState } from "react"
 import { flushSync } from "react-dom"
 import { createRoot } from "react-dom/client"
 import { afterEach, expect, it } from "vitest"
-import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogTitle } from "@/components/ui/alert-dialog"
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog"
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet"
 import { DetailCard } from "@/components/detail-card"
 import { pick, toPage } from "./cursor"
 
@@ -113,6 +116,68 @@ it("moves it to the page a pick opened, and back where it was when the pick open
   await act(async () => pick(() => show(false), () => { at = "notes" }, () => at))
   await settle()
   expect(document.activeElement).toBe(page)
+})
+
+const kinds = {
+  Menu: () => <DropdownMenu><DropdownMenuTrigger>Menu</DropdownMenuTrigger><DropdownMenuContent><DropdownMenuItem>Yes</DropdownMenuItem></DropdownMenuContent></DropdownMenu>,
+  Picker: () => <Popover><PopoverTrigger>Picker</PopoverTrigger><PopoverContent><button>Yes</button></PopoverContent></Popover>,
+  Dialog: () => <Dialog><DialogTrigger>Dialog</DialogTrigger><DialogContent aria-describedby={undefined}><DialogTitle>Dialog</DialogTitle></DialogContent></Dialog>,
+  Sheet: () => <Sheet><SheetTrigger>Sheet</SheetTrigger><SheetContent aria-describedby={undefined}><SheetTitle>Sheet</SheetTitle></SheetContent></Sheet>,
+  Confirm: () => <AlertDialog><AlertDialogTrigger>Confirm</AlertDialogTrigger><AlertDialogContent aria-describedby={undefined}><AlertDialogTitle>Sure?</AlertDialogTitle><AlertDialogCancel>No</AlertDialogCancel></AlertDialogContent></AlertDialog>,
+}
+const over = () => document.activeElement!.closest("[data-over]")
+async function row() {
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); el.remove() }
+  await act(async () => root.render(<StrictMode><main data-page>{Object.entries(kinds).map(([name, Kind]) => <Kind key={name} />)}<input /></main></StrictMode>))
+  const button = (name: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === name)!
+  // A menu opens as the press goes down, and the others when it comes up.
+  const press = (name: string) => act(async () => {
+    button(name).focus()
+    if (name === "Menu") button(name).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))
+    else button(name).click()
+  })
+  return { button, press, input: el.querySelector("input")! }
+}
+
+it.each(Object.keys(kinds))("gives the cursor back to the button of a %s, and leaves what he opens next alone", async (name) => {
+  const { button, press } = await row()
+  await press(name)
+  await settle()
+  expect(over()).not.toBeNull()
+  await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })) })
+  expect(document.activeElement).toBe(button(name))
+  const next = name === "Picker" ? "Dialog" : "Picker"
+  await press(next)
+  await settle()
+  expect(document.querySelectorAll("[data-over]")).toHaveLength(1)
+  expect(over()).not.toBeNull()
+  await escape()
+  expect(document.activeElement).toBe(button(next))
+})
+
+it("leaves the cursor alone when what closes never had it, as with the choices under a box he types in", async () => {
+  const taken: Element[] = []
+  let choices: (open: boolean) => void
+  function Field() {
+    const [open, setOpen] = useState(false)
+    choices = setOpen
+    return <main data-page><input onFocus={(e) => taken.push(e.currentTarget)} /><Popover open={open} onOpenChange={setOpen}><PopoverTrigger>Pick</PopoverTrigger><PopoverContent onOpenAutoFocus={(e) => e.preventDefault()}>Choices</PopoverContent></Popover></main>
+  }
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); el.remove() }
+  await act(async () => root.render(<Field />))
+  el.querySelector("input")!.focus()
+  await act(async () => choices(true))
+  await settle()
+  expect(document.querySelector("[data-over]")).not.toBeNull()
+  await act(async () => choices(false))
+  await settle()
+  expect(document.querySelector("[data-over]")).toBeNull()
+  expect(document.activeElement).toBe(el.querySelector("input"))
+  expect(taken).toHaveLength(1)
 })
 
 let card: (id: string | undefined) => void, column: (name: string) => void, chat: (on: boolean) => void

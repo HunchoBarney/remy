@@ -1,19 +1,20 @@
-import { createContext, useCallback, useEffect, useRef } from "react"
+import { createContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { flushSync } from "react-dom"
 
-const closing = ["dialog", "alertdialog"].map((role) => `[role=${role}][data-state=closed]`).join()
+const closing = ["dialog", "alertdialog", "menu"].map((role) => `[role=${role}][data-state=closed]`).join()
 
-/** Whether the cursor is nowhere, or in a dialog that is going away. */
+/** Whether the cursor is nowhere, or in something that is going away. */
 const lost = () => {
   const at = document.activeElement
   return !at || at === document.body || Boolean(at.closest(closing))
 }
 
-const cards = ["[data-detail-card]", "[data-slot=dialog-content]", "[data-slot=alert-dialog-content]"].map((card) => card + "[data-state=open]").join()
+const cards = ["[data-detail-card]", "[data-slot=dialog-content]", "[data-slot=alert-dialog-content]", "[data-slot=sheet-content]"].map((card) => card + "[data-state=open]").join()
 
 const take = (el: HTMLElement | null | undefined) => {
-  el?.focus({ preventScroll: true })
-  return Boolean(el) && document.activeElement === el
+  if (!el || el.closest(closing)) return false
+  el.focus({ preventScroll: true })
+  return document.activeElement === el
 }
 
 /** Puts the cursor on the card open over the page, unless something open already has it. False where nothing is open. */
@@ -35,46 +36,121 @@ export function toPage() {
   return take(page)
 }
 
-/** Where the cursor is. A menu is gone by the time what it opened closes, so in one it is the button that opened the menu. */
-function here() {
-  let at = document.activeElement as HTMLElement | null
-  for (let menu = at?.closest("[role=menu]"); menu; menu = at?.closest("[role=menu]")) at = document.getElementById(menu.getAttribute("aria-labelledby") ?? "")
-  return at === document.body ? null : at
-}
+/** Where each thing that opens over the page gives the cursor back, by its id. The best place comes first. */
+const places = new Map<string, { current: HTMLElement[] }>()
+
+const over = (el: Element | null) => el?.closest<HTMLElement>("[data-over]")?.dataset.over
+
+/** Where to give the cursor back if it is on `at` now: there, or if what `at` is in has closed by then, where that gave it back. */
+const from = (at: Element | null): HTMLElement[] =>
+  !at || at === document.body ? [] : [at as HTMLElement, ...(places.get(over(at) ?? "")?.current ?? [])]
+
+/** What he did that is being answered now. Radix wraps a press outside in an event of its own. */
+const doing = (): Event | undefined => (window.event as CustomEvent<{ originalEvent?: Event } | undefined> | undefined)?.detail?.originalEvent ?? window.event
+
+interface Opens { open?: boolean; defaultOpen?: boolean; onOpenChange?: (open: boolean) => void }
 
 /**
- * Remembers where the cursor was when a dialog opened and puts it back when it closes: there, on `or`, or on the page.
- * `or` is the one from while it was open, because a card that is closing may no longer know what it showed.
- * It goes back at once, so words typed while the dialog fades aren't lost. Where something else has the cursor by then,
- * it stays there. Opened again before it has faded, the dialog takes the cursor again. The handler is for the dialog's `onCloseAutoFocus`, for when it was taken away without closing.
+ * For anything that opens over the page. Gives the cursor back when it closes: to the button that opened it, else to where
+ * the cursor was, else to `or`, else to the page. `or` is the one from while it was open, because a card that is closing
+ * may no longer know what it showed.
+ *
+ * It goes back at once, so words typed while it fades aren't lost, and again once it has left the page if a press took it
+ * nowhere meanwhile. It only gives back a cursor it had: where he has moved on to something else, that keeps it, because
+ * taking the cursor from what he opened next would close it. Opened again before it has faded, it takes the cursor again.
+ *
+ * Radix holds the cursor in a menu or dialog until just after what he picked there has shown, so a box that takes the
+ * cursor as it appears is refused it. That box is where it goes then. Radix also puts the cursor back in a menu that is
+ * fading when the mouse leaves an item, so what had it gets it again.
+ *
+ * Returns what its Radix root needs, and what its button and its content need, for `CursorBack`.
  */
-export function useCursorBack(open: boolean | undefined, or?: () => HTMLElement | undefined) {
-  const from = useRef<HTMLElement | null>(null)
+export function useCursorBack({ open, defaultOpen = false, onOpenChange }: Opens, or?: () => HTMLElement | undefined) {
+  const id = useId()
+  const [own, setOwn] = useState(defaultOpen)
+  const shown = open ?? own
+  const back = useRef<HTMLElement[]>([])
   const was = useRef(false)
-  if (open && !was.current) from.current = here()
-  was.current = Boolean(open)
+  const pressed = useRef(false)
+  const next = useRef<HTMLElement>(undefined)
+  const seen = useRef(false)
+  const opened = useRef(0)
+  if (shown && !was.current) {
+    next.current = undefined
+    seen.current = true
+    back.current = from(pressed.current ? document.querySelector(`[data-opener="${id}"]`) : document.activeElement)
+    pressed.current = false
+  }
+  was.current = shown
   const other = useRef(or)
-  if (open) other.current = or
-  const back = useCallback(() => { if (lost() && !take(from.current) && !take(other.current?.())) toPage() }, [])
+  if (shown) other.current = or
+  const had = useRef(false)
   const inside = useRef<HTMLElement | null>(null)
-  useEffect(() => {
-    if (!open) return
-    if (inside.current?.isConnected) take(inside.current)
-    return () => {
-      const at = document.activeElement as HTMLElement | null
-      inside.current = at?.closest(closing) ? at : null
-      back()
+
+  const { give, late } = useMemo(() => {
+    const give = () => {
+      if (!had.current || !(lost() || around(document.activeElement, back.current[0]))) return
+      if (!take(next.current) && !back.current.some(take) && !take(other.current?.())) toPage()
     }
-  }, [open, back])
-  return useCallback((event: Event) => {
-    if (event.defaultPrevented) return
-    back()
-    if (from.current) event.preventDefault()
-  }, [back])
+    return { give, late: (event: Event) => {
+      if (event.defaultPrevented) return
+      event.preventDefault()
+      give()
+    } }
+  }, [])
+
+  useEffect(() => {
+    places.set(id, back)
+    return () => void places.delete(id)
+  }, [id])
+  useLayoutEffect(() => {
+    if (!shown) return
+    opened.current = performance.now()
+    had.current = over(document.activeElement) === id
+    const moved = ({ target }: FocusEvent) => {
+      const el = target as HTMLElement
+      if (over(el) === id) { had.current = true; inside.current = el } else if (!around(el, back.current[0])) had.current = false
+    }
+    document.addEventListener("focusin", moved)
+    return () => document.removeEventListener("focusin", moved)
+  }, [shown, id])
+  useEffect(() => {
+    if (!shown) {
+      if (!seen.current) return
+      const taken = ({ target, relatedTarget }: FocusEvent) => {
+        if (over(target as HTMLElement) === id && over(relatedTarget as HTMLElement | null) !== id && !take(relatedTarget as HTMLElement | null)) give()
+      }
+      document.addEventListener("focusin", taken)
+      return () => document.removeEventListener("focusin", taken)
+    }
+    if (inside.current?.isConnected) take(inside.current)
+    const refused = ({ target, relatedTarget }: FocusEvent) => {
+      if (!was.current && relatedTarget && over(target as HTMLElement) === id && over(relatedTarget as HTMLElement) !== id) next.current = relatedTarget as HTMLElement
+    }
+    document.addEventListener("focusout", refused, true)
+    return () => {
+      document.removeEventListener("focusout", refused, true)
+      if (!had.current) inside.current = null
+      give()
+    }
+  }, [shown, id, give])
+
+  const change = useCallback((on: boolean) => {
+    // Radix also takes the press that opens it again, before it has faded, for a press outside it.
+    const at = doing()?.timeStamp
+    if (!on && at && at <= opened.current) return
+    if (on) { opened.current = performance.now(); pressed.current = true }
+    setOwn(on)
+    onOpenChange?.(on)
+  }, [onOpenChange])
+  return [{ open: shown, onOpenChange: change }, useMemo(() => ({ id, late }), [id, late])] as const
 }
 
-/** Hands a dialog's `useCursorBack` to its content. */
-export const CursorBack = createContext<(event: Event) => void>(() => {})
+/** Whether `el` is a box around the place, such as the dialog its button is in. Picking something can put the cursor on that box first: that isn't him. */
+const around = (el: Element | null, place?: HTMLElement) => Boolean(el && place && el !== place && el.contains(place) && !el.matches("[data-page]"))
+
+/** Hands what `useCursorBack` returns to the button (`id`, as `data-opener`) and the content (`id`, as `data-over`, and `late`, for its `onCloseAutoFocus`). */
+export const CursorBack = createContext<{ id?: string; late: (event: Event) => void }>({ late: () => {} })
 
 /**
  * Does what he picked in search. Search closes first, so whatever opens can take the cursor and gives it back to where it

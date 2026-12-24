@@ -27,7 +27,7 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
 }) {
   const reduce = useReducedMotionConfig()
   const card = useRef<HTMLDivElement>(null)
-  const cursorBack = useCursorBack(open, () => morphRow(layoutId))
+  const [root, back] = useCursorBack({ open, onOpenChange }, () => morphRow(layoutId))
   // It grows evenly, a little, out from the row: matching the row's own shape would squash the words on the way.
   useLayoutEffect(() => {
     const el = card.current
@@ -40,12 +40,12 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
   }, [open, layoutId])
   const away = { opacity: 0, transform: reduce ? "none" : "scale(0.94)" }
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+    <Dialog.Root {...root}>
       <AnimatePresence>
         {open && (
           <Dialog.Portal forceMount container={container}>
             <Dialog.Overlay forceMount asChild>
-              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: quick }} transition={appear} className="absolute inset-0 z-40 bg-black/[0.18] backdrop-blur-[6px] dark:bg-black/45" />
+              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: quick }} transition={appear} className="absolute inset-0 z-40 data-closed:pointer-events-none! bg-black/[0.18] backdrop-blur-[6px] dark:bg-black/45" />
             </Dialog.Overlay>
             <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center p-6">
               <Dialog.Content
@@ -57,7 +57,7 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
                   e.preventDefault()
                   ;(e.currentTarget as HTMLElement).focus()
                 }}
-                onCloseAutoFocus={cursorBack}
+                onCloseAutoFocus={back.late}
               >
                 <motion.div
                   ref={card}
@@ -68,8 +68,9 @@ export function DetailCard({ open, onOpenChange, container, layoutId, eyebrow, t
                   style={{ borderRadius: 18 }}
                   tabIndex={-1}
                   data-detail-card
+                  data-over={back.id}
                   className={cn(
-                    "pointer-events-auto relative flex max-h-full w-full flex-col overflow-hidden border bg-popover text-popover-foreground shadow-[0_24px_80px_-20px_rgb(0_0_0/0.35),0_2px_8px_-2px_rgb(0_0_0/0.08)] outline-none",
+                    "pointer-events-auto relative flex max-h-full data-closed:pointer-events-none! w-full flex-col overflow-hidden border bg-popover text-popover-foreground shadow-[0_24px_80px_-20px_rgb(0_0_0/0.35),0_2px_8px_-2px_rgb(0_0_0/0.08)] outline-none",
                     aside ? "max-w-[820px]" : size === "sm" ? "max-w-[480px]" : "max-w-[600px]"
                   )}
                 >
