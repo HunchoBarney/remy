@@ -1315,7 +1315,8 @@ export class MailDesk {
     if (!away) return this.sendStuck(key, compose)
     // Someone may have written since. He sees that first, and this message waits there for his next press.
     void this.thread(account, thread).then((read) => {
-      if (read?.messages.some((one) => !shown.includes(one.id) && !one.labels.includes("SENT") && !one.labels.includes("DRAFT"))) openMail({ account, thread })
+      const his = read?.messages.filter((one) => one.labels.includes("SENT") || one.labels.includes("DRAFT")).map((one) => one.id)
+      if ((read?.seen ?? read?.messages.map((one) => one.id))?.some((id) => !shown.includes(id) && !his?.includes(id))) openMail({ account, thread })
       else if (this.stuck(key)) this.sendStuck(key, compose)
     })
   }

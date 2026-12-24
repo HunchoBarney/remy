@@ -59,7 +59,7 @@ import { APP_VOICE_CAPABILITY, appVoiceRequest, type SpokenLine, spokenLines, TA
 import { homeBriefing, homeBriefingRequest, LOCAL_ITEM_SPEECH_CAPABILITY, LOCAL_SPEECH_CAPABILITY, spokenItems } from "./home-briefing.ts";
 import { alertKind, OFFER_ALERTS_CAPABILITY } from "./offer-alerts.ts";
 import { MAIL_CAPABILITY, type MailAnswer, type MailOut, type MailRequest } from "./mail-contract.ts";
-import { addresses, gmailId, mailWords, messageAt, unseen } from "./mail-read.ts";
+import { addresses, gmailId, mailWords, messageAt, type Raw, unseen } from "./mail-read.ts";
 import { HELP_MS, MailDesk, mailLooks } from "./mail-desk.ts";
 import { type SavedReply, staleReply } from "./saved-replies.ts";
 import { MAIL_RETRY_MS, MAIL_SCAN_MS, type MailSource, OUTLOOK_MAIL_CAPABILITY } from "./mail-source.ts";
@@ -5821,6 +5821,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           const result: { ok: boolean; text: string; data?: unknown; unsure?: boolean } = isCleanup(action) && ran ? await archiveResult(ran) : ran ? await settle(ran)
             : { ok: false, text: expired ? "Remote approval expired before the step was sent." : stopped ? "Stopped before the step was sent." : held ? held.text : "Cloud apps aren't available." };
           const kept = held && !expired && !stopped ? `${held.text}.` : undefined;
+          if (held && kept) this.feed.readInChat(held.newer);
           if (receiptRun && !result.unsure) this.receiptDone(receiptRun, result.ok ? "done" : "error");
           return { apps, result, kept };
         })().finally(() => {
@@ -5830,6 +5831,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
           if (receiptRun && work) this.finishReceiptWork(receiptRun, work);
         });
         if ("question" in outcome) {
+          this.feed.readInChat(outcome.newer);
           const history = await this.history();
           history.push(system("The person approved this in the Home window, but he was asked again instead."), assistant(outcome.text));
           await this.ctx.storage.put({ history: history.slice(-HISTORY_ITEMS), historyAt: Date.now() });
@@ -6841,15 +6843,13 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     return last.previous !== null && Number(last.at) - Number(last.previous) <= 2 * CONFIRM_TTL_MS ? null : card.id;
   }
 
-  /** Mail he hasn't been told of in a conversation he answers from Chat. Once it has held a reply he has heard who wrote, so it doesn't hold the next. */
-  private async unseenInChat(run: Parameters<typeof unseen>[0], thread: string, asked = Date.now(), seen?: string[], signal?: AbortSignal) {
-    const held = await unseen(run, thread, seen, signal, { after: "you were asked", at: Math.min(asked, this.feed.newestInChat(thread) ?? asked), asked });
-    if (held) this.feed.readInChat(held.newer);
-    return held;
+  /** Mail he hasn't been told of in a conversation he answers from Chat. Whoever tells him notes it as read, so it doesn't hold his next reply. */
+  private unseenInChat(run: Parameters<typeof unseen>[0], thread: string, asked = Date.now(), seen?: string[], signal?: AbortSignal) {
+    return unseen(run, thread, seen, signal, { after: "you were asked", at: Math.min(asked, this.feed.newestInChat(thread) ?? asked), asked });
   }
 
   /** What to ask him instead when the reply he said yes to can't go yet. It says who wrote and what, so his next yes covers that too. */
-  private async heldReply(apps: ComposioApps, action: AppAction, signal?: AbortSignal): Promise<{ text: string; question: string; app: string } | undefined> {
+  private async heldReply(apps: ComposioApps, action: AppAction, signal?: AbortSignal): Promise<{ text: string; question: string; app: string; newer: Raw[] } | undefined> {
     const held = await this.unseenInChat((tool, args, stop) => apps.execute(tool, args, stop, action.account), String(action.arguments.thread_id), action.asked, action.seen, signal);
     if (!held) return undefined;
     if (held.newer.length) action.seen = held.seen;
@@ -6858,7 +6858,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       const { from, text } = mailMessage(raw), words = text.replace(/\s+/g, " ").trim();
       return `${from.name}: “${words.length > 200 ? `${words.slice(0, 200)}…` : words}”`;
     });
-    return { text: held.text, question: [`${held.text}.`, ...said, question(action, app)].join(" "), app: app.name };
+    return { text: held.text, question: [`${held.text}.`, ...said, question(action, app)].join(" "), app: app.name, newer: held.newer };
   }
 
   private ask(ws: WebSocket, ask: Omit<Ask, "kind" | "receipt"> & { kind?: "send" | "other"; receipt?: Ask["receipt"] }, before?: NonNullable<Home["pendingConfirm"]>, run?: Home["pendingRun"]): void {
@@ -6984,12 +6984,14 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       return { ok: false, text: "I couldn't verify the Gmail account in that cleanup plan, so I archived 0 emails. Ask me for a fresh plan." };
     }
     this.inboxScan = undefined;
-    const held = new Map<string, string[]>();
+    const held = new Map<string, string[]>(), newer: Raw[] = [];
     const unshown = async (tool: string, args: Record<string, unknown>) => {
       if (bulk.asked === undefined || !repliesByMail({ tool, arguments: args })) return;
       const thread = String(args.thread_id);
-      const why = (await this.unseenInChat((tool, args, signal) => apps.execute(tool, args, signal), thread, bulk.asked, undefined, context.signal))?.why;
-      if (!why) return;
+      const found = await this.unseenInChat((tool, args, signal) => apps.execute(tool, args, signal), thread, bulk.asked, undefined, context.signal);
+      if (!found) return;
+      const { why } = found;
+      newer.push(...found.newer);
       held.set(why, [...held.get(why) ?? [], bulk.groups?.find((group) => group.ids.includes(thread))?.label ?? String(args.recipient_email ?? "someone")]);
       throw new HeldReply(why);
     };
@@ -7035,6 +7037,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     if (!done.done && done.skipped === planned) return { ok: false, text: "Those emails have all left your inbox, been starred or moved to Primary since the plan, so I archived 0 emails." };
     const unsent = [...held].map(([why, who]) => ` ${why}, so your ${who.length === 1 ? "reply" : "replies"} to ${new Intl.ListFormat("en-US").format(who)} ${who.length === 1 ? "wasn't" : "weren't"} sent.`).join("");
     const left = [...held.values()].flat().length;
+    this.feed.readInChat(newer);
     if (left && context.approval) context.approval[done.unsure ? "unconfirmed" : "partial"] = done.done || done.unsure ? done.text + unsent : `Nothing was sent.${unsent}`;
     if (left && left === planned) return { ok: false, text: `Nothing was sent.${unsent}` };
     const item = activity({ app: String(bulk.app), text: done.receipt, undoable: Boolean(done.restore), afterYes: true, verified: false });
@@ -9486,7 +9489,10 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       ? forgetIn(turn, memory, forgetTarget(action)).then(() => ({ ok: true, text: "Forgotten." })) : this.local(action, here);
     turn.receipted = (action) => this.receipted(action);
     turn.readMail = (raws) => this.feed.readInChat(raws.filter((raw): raw is Record<string, unknown> => Boolean(raw) && typeof raw === "object"));
-    if (cloud) turn.heldReply = (action) => this.heldReply(cloud, action, turn.abort.signal);
+    if (cloud) turn.heldReply = async (action) => {
+      const held = await this.heldReply(cloud, action, turn.abort.signal);
+      return held && { ...held, busy: this.waiting(ws) && this.pendingAction !== action };
+    };
     const cleanup: Cleanup | undefined = cloud
       ? { scan: (progress, signal, scope, old) => this.readInbox(attachment.home, progress, signal, scope, cloud, old),
         compactConsent: remoteCloud || onCall, undo: (app) => this.undoOffer(attachment.home, app || "gmail"),

@@ -611,7 +611,7 @@ describe("writing", () => {
   })
 
   it("opens the conversation of a held reply he sends again from elsewhere, when it has a message he hasn't seen", async () => {
-    for (const written of [true, false]) {
+    for (const written of ["there", "deleted", false] as const) {
       vi.mocked(openMail).mockClear()
       const t = await reply()
       t.desk.composer(t.key, { text: "Mine", shown: ["a-1"] })
@@ -621,7 +621,7 @@ describe("writing", () => {
       await flush()
       t.desk.go(undefined)
       const read = thread("a")
-      t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: written ? { ...read, messages: [...read.messages, { ...read.messages[0], id: "a-2", text: "Wait" }], seen: ["a-1", "a-2"] } : { ...read, seen: ["a-1"] } })
+      t.say({ type: "mail.thread", id: t.last("mail.thread").id, thread: written ? { ...read, messages: written === "deleted" ? read.messages : [...read.messages, { ...read.messages[0], id: "a-2", text: "Wait" }], seen: ["a-1", "a-2"] } : { ...read, seen: ["a-1"] } })
       await flush()
       t.desk.sendAgain(t.key)
       t.desk.sendAgain(t.key)
