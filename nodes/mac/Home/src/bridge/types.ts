@@ -48,7 +48,7 @@ export type KnownName = Pick<ContactWork, "app" | "id" | "handle" | "name">
 export interface MacContact { id: string; name: string; organization: string; emails: string[]; phones: string[]; title?: string; labels?: Record<string, string> }
 /** One text in his one-on-one chat with `handle`, read from Messages on this Mac and never sent to the brain. */
 export interface ChatMessage { id: string; at: number; text: string; handle: string; you?: true }
-export type ContactLink = "call" | "facetime" | "facetime-audio" | "message" | "settings"
+export type ContactLink = "call" | "facetime" | "facetime-audio" | "message" | "card" | "settings"
 /** A file Remy found or a message carries; preview is a thumbnail URL when the app gives one. */
 export interface FileRef { name: string; kind: "pdf" | "slides" | "doc" | "sheet" | "image" | "file"; app: string; where: string; size?: number; pages?: number; modified?: number; url?: string; preview?: string }
 /** One message as it was written, where it was written. */
@@ -222,6 +222,8 @@ export type NodeIn =
   | { type: "connection"; state: Connection; /** When the Mac next tries Remy's servers, in ms, while it can't reach them. */ retry_at?: number }
   /** The Mac signed out or changed account: the saved Home goes, with everything from it on screen. */
   | { type: "snapshot.clear" }
+  /** The signed-in home's key, once this Mac knows whose it is. */
+  | { type: "home.key"; key: string }
   | { type: "voice"; state: VoiceState; level?: number; partial?: string; /** What he asked for in this talk, by the brain's names for those requests, oldest first. */ said?: string[]; error?: string }
   | { type: "agenda"; items: AgendaItem[] }
   | { type: "activity"; items: ActivityItem[] }

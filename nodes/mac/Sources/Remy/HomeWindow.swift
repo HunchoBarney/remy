@@ -260,6 +260,14 @@ final class HomeWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNa
         forgetStoredPage()
     }
 
+    /// Tells the open page the key of the home just signed in to, so words
+    /// typed before it came are kept too, also after that page loads again.
+    /// Tests replace it.
+    lazy var sendHomeKey: @MainActor (String) -> Void = { [weak self] key in
+        if let self, let controller = webView?.configuration.userContentController { installSavedHomeKey(controller) }
+        self?.send(["type": "home.key", "key": key])
+    }
+
     /// What a press on the page's title areas does, as on any title bar: one
     /// moves the window, a double-click follows his choice in System Settings.
     enum TitlePress: Equatable {

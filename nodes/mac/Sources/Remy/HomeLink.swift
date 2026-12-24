@@ -216,6 +216,7 @@ final class HomeLink {
         answers.removeAll()
         place = nil
         window.forgetSavedHome()
+        brain.runner?.accountChanged()
         window.send(["type": "activity", "items": activity])
     }
 
@@ -223,9 +224,10 @@ final class HomeLink {
     /// another account is forgotten before it could show.
     func savedHome(account: String) {
         if let saved = defaults.string(forKey: Self.savedHomeAccountName), saved != account { forgetSavedHome() }
-        _ = savedHomeKey()
+        if let key = savedHomeKey() { window.sendHomeKey(key) }
         defaults.set(account, forKey: Self.savedHomeAccountName)
         window.codeAccountChanged()
+        brain.runner?.accountChanged()
     }
 
     /// Code's history follows the Remy account, not one sign-in: signing back

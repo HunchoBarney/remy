@@ -935,6 +935,7 @@ function CalendarStateProvider({
   onVisibleRangeChange,
   loading = false,
   takeDraft,
+  onDraftEdit,
   renderEventContent,
   renderEventDetails,
   children,
@@ -1161,6 +1162,21 @@ function CalendarStateProvider({
   React.useEffect(() => {
     draftStateRef.current = activeDraftState;
   }, [activeDraftState]);
+
+  const hasTypedDraftRef = React.useRef(false);
+  const typedDraft =
+    activeDraftState &&
+    isEventDraftEdited(activeDraftState.event, activeDraftState.base)
+      ? activeDraftState.event
+      : null;
+  const reportDraftEdit = React.useEffectEvent(
+    (draft: CalendarEvent | null) => onDraftEdit?.(draft),
+  );
+  React.useEffect(() => {
+    if (!typedDraft && !hasTypedDraftRef.current) return;
+    hasTypedDraftRef.current = typedDraft !== null;
+    reportDraftEdit(typedDraft);
+  }, [typedDraft]);
 
   /** A change to a repeating event's date that waits for its answer */
   const [pendingSeriesChange, setPendingSeriesChange] =

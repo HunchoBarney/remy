@@ -18,7 +18,7 @@ delete (Element.prototype as Partial<Element>).animate
 let root: Root | undefined
 let source: MockWork
 beforeEach(() => { source = new MockWork("live") })
-afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; projectChoice.set(""); source.dispose() })
+afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear(); projectChoice.set(""); source.dispose() })
 
 const task = (id: string, more: Partial<Thread> = {}): Thread => ({ id, title: "Task " + id, agent: "patch", at: 1, state: "running", project: "remy", run: "run-" + id, ...more })
 

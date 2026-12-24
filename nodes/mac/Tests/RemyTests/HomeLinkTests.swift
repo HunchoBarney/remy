@@ -319,6 +319,21 @@ struct HomeLinkTests {
         #expect(home.savedHomeKey() != a)
     }
 
+    @Test func theOpenPageHearsTheKeyOfTheHomeSignedInTo() {
+        let home = home()
+        var keys: [String?] = []
+        home.window.sendHomeKey = { keys.append($0) }
+        home.savedHome(account: "acct_a")
+        let a = home.savedHomeKey()
+        #expect(keys == [a])
+        home.savedHome(account: "acct_b")
+        #expect(keys == [a, home.savedHomeKey()])
+        #expect(keys.first != keys.last)
+        home.held = { true }
+        home.savedHome(account: "acct_b")
+        #expect(keys.count == 2)
+    }
+
     @Test func thePageReadsTheSavedHomeKeyAsJSON() {
         #expect(HomeWindow.savedHomeKeyScript("k\"1").source == "window.remyHomeKey = \"k\\\"1\";")
         #expect(HomeWindow.savedHomeKeyScript(nil).source == "window.remyHomeKey = null;")

@@ -1,4 +1,5 @@
 import { applyUpdate, keepUnchanged } from "./code-updates"
+import type { Words } from "./words"
 
 export type Permission = "ask" | "edit" | "auto"
 export type EngineState = "missing" | "signedOut" | "ready" | "limit" | "unavailable" | "starting"
@@ -158,6 +159,10 @@ export type CodeKept = {
   drafts: Record<string, string>
   target?: { folderId?: string; threadId?: string }
   signingIn?: boolean
+  /** Writes the unsent text down for the next time Remy opens. */
+  save?(drafts: Record<string, string>): void
+  /** Drops what went after its view had closed. */
+  sent?(key: string, text: string): void
   /** What he sent while Codex starts, by draft, and why one came back where he couldn't see it. */
   unsent?: Record<string, { folderId: string; text: string; why?: string }>
   /** The open Code view, told about answers that reach a view already closed. */
@@ -189,7 +194,7 @@ export type CodeUpdate = {
 
 type Request = { command: CodeCommand; revision: number; turnId?: string }
 type Post = (request: Request) => Promise<(CodeSnapshot | CodeUpdate) & { rejection?: string }>
-type Home = { state: object; subscribe(listener: () => void): () => void }
+type Home = { state: object; words?: Words; subscribe(listener: () => void): () => void }
 
 const nativeCode = () => (window.webkit?.messageHandlers as { remyCode?: { postMessage: Post } } | undefined)?.remyCode
 
@@ -212,6 +217,8 @@ export class LocalCode implements CodeClient {
   private post: Post
   private home?: Home
   private generation?: unknown
+  private words?: Words
+  private key?: string | null
   private awaitingRefresh = false
 
   constructor(post: Post = nativePost) {
@@ -223,11 +230,28 @@ export class LocalCode implements CodeClient {
   bindHome(home: Home) {
     const sync = () => {
       const generation = "homeGeneration" in home.state ? home.state.homeGeneration : undefined
+      const { words } = home
+      // Signed in with Code open: what was left unsent joins what he has typed since.
+      const signedIn = words && words === this.words && !this.key && words.key
+      this.key = words?.key
+      if (signedIn) {
+        const back = words.all<string>("code:")
+        this.kept.drafts = { ...Object.fromEntries(back), ...this.kept.drafts }
+        for (const [key, text] of back) this.kept.view?.restore(key, text)
+      }
       if (home === this.home && generation === this.generation) return
       this.home = home
       this.generation = generation
+      this.words = words
       this.handoff = undefined
-      this.kept = { drafts: {} }
+      const left = () => Object.fromEntries(words?.all<string>("code:") ?? [])
+      this.kept = { drafts: left(), ...(words && {
+        save: (drafts) => {
+          const was = left()
+          for (const key of new Set([...Object.keys(was), ...Object.keys(drafts)])) if (was[key] !== drafts[key]) words.set("code:" + key, drafts[key])
+        },
+        sent: (key, text) => { if (words.get("code:" + key) === text) words.set("code:" + key, undefined) },
+      }) }
       this.awaitingRefresh = true
       this.update(disconnected)
     }

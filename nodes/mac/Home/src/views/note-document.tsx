@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { NoteEditor } from "@/components/note-editor"
 import { markdown, noteText, noteTitle, type Note, type Notebook } from "@/bridge/notes"
 import { backlinks } from "@/lib/note-graph"
+import { useWords } from "@/hooks/use-words"
 import { useClient, useRemyState } from "@/state"
 import { NoteLinks } from "./note-links"
 
@@ -58,7 +59,10 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
   const { features, connection, errors, writing, facts } = useRemyState()
   const [dialog, setDialog] = useState<"history" | "remember" | "trash" | "discard" | null>(null)
   const [selection, setSelection] = useState("")
-  const [excerpt, setExcerpt] = useState("")
+  const [picked, setPicked] = useState("")
+  // What he changed in the words he picked, there again when he picks the same ones
+  const [fact, keepFact] = useWords<{ from: string; text: string }>("note:" + id + ":fact")
+  const excerpt = fact?.from === picked ? fact.text : picked
   const [generation, resetEditor] = useState(0)
   const [exporting, setExporting] = useState(false)
   const normalized = excerpt.replace(/\s+/g, " ").trim()
@@ -68,6 +72,7 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
     if (!book.current() || !normalized || normalized.length > 500 || !available || writing.remember) return
     const result = await client.write({ type: "memory.remember", text: normalized, session: book.session }, "remember", "memory")
     if (book.current() && result?.remembered) {
+      keepFact(undefined)
       setDialog(null)
       toast.success("Saved to Memory")
     }
@@ -90,7 +95,7 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
         {trashed ? <Button variant="ghost" size="sm" onClick={() => book.edit(id, { trashed: false })}><Undo2 />Restore</Button> : <>
           <Button size="xs" variant="ghost" disabled={!selection.trim() || !available}
             title={!available ? "Memory unavailable" : "Save selected text to Memory"}
-            onClick={() => { client.clearError("remember"); setExcerpt(selection.replace(/\s+/g, " ").trim()); setDialog("remember") }}>
+            onClick={() => { client.clearError("remember"); setPicked(selection.replace(/\s+/g, " ").trim()); setDialog("remember") }}>
             <Brain />Remember this
           </Button>
           <Button variant="ghost" size="icon-sm" aria-label={note.pinned ? "Unpin" : "Pin"} title={note.pinned ? "Unpin" : "Pin"} onClick={() => book.edit(id, { pinned: !note.pinned })}>{note.pinned ? <PinOff /> : <Pin />}</Button>
@@ -130,11 +135,11 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
           {dialog === "remember" && <>
             <DialogTitle>Save to Memory?</DialogTitle>
             <DialogDescription>Remy will use this fact in conversations. It stays in Memory if you trash the note.</DialogDescription>
-            <Textarea aria-label="Fact preview" className="max-h-[35dvh]" value={excerpt} onChange={e => setExcerpt(e.target.value)} disabled={writing.remember} />
+            <Textarea aria-label="Fact preview" className="max-h-[35dvh]" value={excerpt} onChange={e => keepFact(e.target.value === picked ? undefined : { from: picked, text: e.target.value })} disabled={writing.remember} />
             <span className="text-xs text-muted-foreground">{normalized.length} / 500</span>
             {errors.remember && <p role="alert">{errors.remember}</p>}
             <DialogFooter>
-              <Button variant="ghost" disabled={writing.remember} onClick={() => setDialog(null)}>Cancel</Button>
+              <Button variant="ghost" disabled={writing.remember} onClick={() => { keepFact(undefined); setDialog(null) }}>Cancel</Button>
               <Button disabled={!available || !normalized || normalized.length > 500 || writing.remember} onClick={remember}>Save fact</Button>
             </DialogFooter>
           </>}

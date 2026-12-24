@@ -11,11 +11,10 @@ import { useDesk, useMail } from "./use-mail"
 export interface Settles { settle(): boolean }
 
 /** One line of addresses, completed from his contacts and from who he's written with. */
-export function Recipients({ ref, label, value, onChange, autoFocus, children }: { ref?: Ref<Settles>; label: string; value: string[]; onChange: (value: string[]) => void; autoFocus?: boolean; children?: ReactNode }) {
+export function Recipients({ ref, label, value, onChange, text = "", onText, autoFocus, children }: { ref?: Ref<Settles>; label: string; value: string[]; onChange: (value: string[]) => void; text?: string; onText: (text?: string) => void; autoFocus?: boolean; children?: ReactNode }) {
   const desk = useDesk()
   const { people } = useDirectory()
   const accounts = useMail((state) => state.accounts)
-  const [text, setText] = useState("")
   const [on, setOn] = useState(false)
   const [at, setAt] = useState(0)
   const field = useRef<HTMLInputElement>(null)
@@ -25,7 +24,7 @@ export function Recipients({ ref, label, value, onChange, autoFocus, children }:
   const nameOf = (email: string) => known.get(email.toLowerCase())?.name || email
   const add = (emails: string[], rest = "") => {
     onChange([...value, ...emails.filter((email, i) => !value.some((one) => sameAddress(one, email)) && emails.findIndex((one) => sameAddress(one, email)) === i)])
-    setText(rest)
+    onText(rest || undefined)
     setAt(0)
   }
   const take = (person: Known) => add([person.email])
@@ -45,7 +44,7 @@ export function Recipients({ ref, label, value, onChange, autoFocus, children }:
           className="h-6 min-w-24 flex-1 bg-transparent text-body outline-none"
           onFocus={() => setOn(true)}
           onBlur={() => { commit(); setOn(false) }}
-          onChange={(e) => { const next = e.target.value; setAt(0); if (/[,;\n]/.test(next)) { const { found, rest } = readAddresses(next); add(found, rest) } else setText(next) }}
+          onChange={(e) => { const next = e.target.value; setAt(0); if (/[,;\n]/.test(next)) { const { found, rest } = readAddresses(next); add(found, rest) } else onText(next || undefined) }}
           onPaste={(e) => { const { found, rest } = readAddresses(e.clipboardData.getData("text")); if (found.length) { e.preventDefault(); add(found, rest) } }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return
@@ -54,7 +53,7 @@ export function Recipients({ ref, label, value, onChange, autoFocus, children }:
               if (found[at]) { e.preventDefault(); take(found[at]) }
               else if (isAddress(text)) { e.preventDefault(); commit() }
             } else if (e.key === "Backspace" && !text) onChange(value.slice(0, -1))
-            else if (e.key === "Escape" && found.length) { e.stopPropagation(); e.preventDefault(); setText("") }
+            else if (e.key === "Escape" && found.length) { e.stopPropagation(); e.preventDefault(); onText() }
           }} />
       </div>
       {children}

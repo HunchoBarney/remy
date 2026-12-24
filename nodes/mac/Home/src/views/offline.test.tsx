@@ -21,7 +21,7 @@ delete (Element.prototype as Partial<Element>).animate
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), dismiss: vi.fn() }) }))
 
 const cleanup: (() => void)[] = []
-afterEach(() => cleanup.splice(0).forEach(fn => fn()))
+afterEach(() => { cleanup.splice(0).forEach(fn => fn()); localStorage.clear() })
 
 function mount(node: React.ReactNode) {
   const el = document.createElement("div")
@@ -80,7 +80,7 @@ it.each([
 it("keeps both lines when a second is sent before the first is refused", async () => {
   let line!: ReturnType<typeof useLine>
   function Probe() { line = useLine(); return null }
-  mount(<Probe />)
+  mount(<RemyProvider client={home().client}><Probe /></RemyProvider>)
   const write = (text: string) => act(() => line[1](text))
   const answers: ((value: unknown) => void)[] = []
   const send = () => { act(() => { void line[2](() => new Promise(done => { answers.push(done) })) }) }
@@ -98,7 +98,7 @@ it("keeps both lines when a second is sent before the first is refused", async (
 it("brings back a refused line once he empties the field over it", async () => {
   let line!: ReturnType<typeof useLine>
   function Probe() { line = useLine(); return null }
-  mount(<Probe />)
+  mount(<RemyProvider client={home().client}><Probe /></RemyProvider>)
   const write = (text: string) => act(() => line[1](text))
   let answer!: (value: undefined) => void
   let sending!: Promise<void>
@@ -161,7 +161,7 @@ it("says Find needs a connection instead of looking", () => {
 it("puts a line back when it didn't go out, unless he has started another", async () => {
   let line!: ReturnType<typeof useLine>
   function Probe() { line = useLine(); return null }
-  mount(<Probe />)
+  mount(<RemyProvider client={home().client}><Probe /></RemyProvider>)
   const write = (text: string) => act(() => line[1](text))
   write("Water the ferns")
   await act(() => line[2](async () => undefined))

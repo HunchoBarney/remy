@@ -1,11 +1,16 @@
 import { CircleDot } from "lucide-react"
 import { useDirectory } from "@/components/contact-search"
+import { Button } from "@/components/ui/button"
+import { openCard } from "@/lib/call"
 import type { Contact } from "@/lib/contacts"
 import { ago, dayLabel } from "@/lib/format"
+import { useClient } from "@/state"
 import { ContactsView } from "@/views/contacts"
 import { closed } from "@/work/model"
 import { useWork } from "@/work/store"
 import { agentOf, Dot, Face, IssueGlyph, useMinute } from "./bits"
+import { newContact } from "./contact-edit"
+import { ContactForm } from "./contact-form"
 import { DidRow } from "./did"
 import { Line, Part } from "./lines"
 import { issuePlace, threadPlace, type Route } from "./route"
@@ -19,7 +24,24 @@ export function namesPerson(person: Pick<Contact, "id" | "name">, everyone: Pick
   return (text?: string) => Boolean(pattern && text && pattern.test(text.toLowerCase()))
 }
 
-export const People = ({ route }: { route: Route }) => <ContactsView more={(person) => <PersonMore person={person} route={route} />} />
+export function People({ route, container }: { route: Route; container?: HTMLElement | null }) {
+  const work = useWork()
+  return <>
+    <ContactsView more={(person) => <PersonMore person={person} route={route} />} tools={(person) => <PersonTools person={person} route={route} />} make={work.contacts && (() => route.go(newContact))} />
+    <ContactForm route={route} container={container ?? null} />
+  </>
+}
+
+/** Changes who he saved here, opens a Mac card in the Contacts app, and saves anyone known only from elsewhere. */
+function PersonTools({ person, route }: { person: Contact; route: Route }) {
+  const client = useClient()
+  const { contacts } = useWork()
+  const pill = "rounded-full px-3"
+  if (person.mac) return <Button variant="pill" size="sm" className={pill} onClick={() => openCard(client, person.ids[0].slice(4))}>Edit in Contacts</Button>
+  if (!contacts) return null
+  if (person.saved) return <Button variant="pill" size="sm" className={pill} data-morph="contact-edit" onClick={() => route.go({ area: "contacts", page: "edit", id: person.saved!.id })}>Edit</Button>
+  return <Button variant="pill" size="sm" className={pill} data-morph="contact-add" onClick={() => route.go({ ...newContact, id: person.id })}>Add to contacts</Button>
+}
 
 /** What the shared work says about someone: his to-dos about them, and what Remy did and is doing. */
 function PersonMore({ person, route }: { person: Contact; route: Route }) {

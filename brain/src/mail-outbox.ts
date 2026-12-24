@@ -5,13 +5,17 @@ import type { Sql } from "./memory.ts";
 
 /** A message that couldn't go out within this long of when it was due isn't sent later without him. */
 export const LATE_MS = 3 * 60_000;
-/** How long a sent message stays in the list, without its words, for Home to catch up, and how long its key alone is remembered. */
+/** How long a sent message stays in the list, without its words, for Home to catch up. */
 const SHOWN_MS = 10 * 60_000;
-const REMEMBERED_MS = 24 * 60 * 60_000;
+/** How long its key alone is remembered: longer than a Mac keeps words he hasn't sent (90 days), so one that went is never sent again from there. */
+const REMEMBERED_MS = 100 * 24 * 60 * 60_000;
+const LIVE = "state IN ('held', 'sending', 'sent', 'failed', 'unsure')";
 /** How long what Home sent is kept: a press in Mail within `SHOWN_MS` can still be waiting this much later. */
 const HOME_KEPT_MS = SHOWN_MS + SEND_HOLD_MAX_MS + 2 * LATE_MS;
 /** How long after a reply from Mail one from Home in the same conversation is taken for a late press. */
 const JUST_SENT_MS = 2 * 60_000;
+const KEYS_MAX = 100;
+const UNDONE = "undone";
 const NO_ANSWER = "Gmail didn't say whether it sent";
 
 export interface MailCourier {
@@ -44,18 +48,27 @@ export class MailOutbox {
   constructor(private readonly sql: Sql, private readonly courier: MailCourier, private readonly now = () => Date.now(), private readonly recheckMs = 3000) {
     sql.exec(`CREATE TABLE IF NOT EXISTS mail_outbox (key TEXT PRIMARY KEY, account TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL,
       due INTEGER, tried INTEGER, mail TEXT, thread TEXT, error TEXT)`);
+    sql.exec("CREATE INDEX IF NOT EXISTS mail_outbox_state ON mail_outbox (state, at)");
     sql.exec("CREATE TABLE IF NOT EXISTS mail_from_home (id TEXT PRIMARY KEY, account TEXT NOT NULL, thread TEXT NOT NULL, person TEXT NOT NULL, text TEXT NOT NULL, draft TEXT, at INTEGER NOT NULL, key TEXT, asked INTEGER)");
   }
 
-  private rows() {
-    return this.sql.exec("SELECT key, account, state, at, due, tried, mail, thread, error FROM mail_outbox ORDER BY at DESC").toArray().map((row) => ({
+  private rows(where = LIVE, ...values: string[]) {
+    return this.sql.exec(`SELECT key, account, state, at, due, tried, mail, thread, error FROM mail_outbox WHERE ${where} ORDER BY at DESC`, ...values).toArray().map((row) => ({
       key: String(row.key), account: String(row.account), state: String(row.state) as State, at: Number(row.at),
       due: row.due == null ? undefined : Number(row.due), tried: row.tried == null ? undefined : Number(row.tried),
       mail: row.mail == null ? undefined : JSON.parse(String(row.mail)) as MailCompose, thread: row.thread == null ? undefined : String(row.thread), error: row.error == null ? undefined : String(row.error),
     }));
   }
 
-  private row(key: string) { return this.rows().find((row) => row.key === key); }
+  private row(key: string) { return this.rows("key = ?", key)[0]; }
+
+  /** Which of these keys are used up: their message went or was dealt with, so there's nothing left to send. One he took back isn't: its words are still his. */
+  spent(keys: unknown): string[] {
+    return Array.isArray(keys) ? keys.slice(0, KEYS_MAX).filter((key) => {
+      const row = typeof key === "string" ? this.row(key) : undefined;
+      return row?.state === "gone" && row.error !== UNDONE;
+    }) : [];
+  }
 
   /** Everything in it, newest first. What he wrote is left out of the older ones, marked `more`, when all of it is too big for one answer. */
   items(): MailOut[] {
@@ -112,7 +125,7 @@ export class MailOutbox {
 
   /** Whether another message he pressed Send on will take this draft with it. */
   claims(account: string, draft: string, key: string): boolean {
-    return this.rows().some((row) => row.account === account && row.key !== key && row.mail?.draft === draft && row.state !== "sent" && row.state !== "gone");
+    return this.rows().some((row) => row.account === account && row.key !== key && row.mail?.draft === draft && row.state !== "sent");
   }
 
   private whole(): MailOut[] {
@@ -162,7 +175,7 @@ export class MailOutbox {
     if (row?.state !== "held" || this.working.has(key)) throw new Refusal(row && ["held", "sending", "sent"].includes(row.state) ? "It already went" : "There's nothing to undo");
     clearTimeout(this.timers.get(key));
     this.timers.delete(key);
-    this.forget(key);
+    this.forget(key, UNDONE);
   }
 
   /** He has dealt with one that failed or that nobody is sure about. */
@@ -171,8 +184,8 @@ export class MailOutbox {
     if (state === "failed" || state === "unsure" || state === "sent") this.forget(key);
   }
 
-  private forget(key: string): void {
-    this.sql.exec("UPDATE mail_outbox SET state = 'gone', mail = NULL, thread = NULL, error = NULL, at = ? WHERE key = ?", this.now(), key);
+  private forget(key: string, why?: string): void {
+    this.sql.exec("UPDATE mail_outbox SET state = 'gone', mail = NULL, thread = NULL, error = ?, at = ? WHERE key = ?", why ?? null, this.now(), key);
     this.courier.changed();
   }
 

@@ -17,7 +17,11 @@ export class Route {
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   read = () => this.stack[this.index]
   /** Where an area was left; its front page when it hasn't been opened. */
-  last = (area: Area) => this.kept.get(area) ?? { area }
+  last = (area: Area) => {
+    const place = this.kept.get(area) ?? { area }
+    this.kept.set(area, place)
+    return place
+  }
   go = (place: Place) => {
     if (same(place, this.read())) return
     this.stack = [...this.stack.slice(0, this.index + 1), place].slice(-50)
@@ -35,8 +39,9 @@ export class Route {
     this.arrive(next)
   }
   /** Closes what is open on a page. Where he came to it from that page, this goes back, so Back doesn't open it again. */
-  close = () => {
-    const { id: _, ...page } = this.read()
+  close = (to?: Place) => {
+    const { id: _, ...rest } = this.read()
+    const page = to ?? rest
     const before = this.stack[this.index - 1]
     if (before && same(before, page)) this.step(-1)
     else this.go(page)

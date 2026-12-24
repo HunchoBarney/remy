@@ -7,6 +7,8 @@ import { type Devices, Runners } from "./runners.ts";
 import { ACTIVE, OPEN_ISSUE, Work } from "./work.ts";
 
 export const CORE = "core.v1";
+/** The home keeps the contacts he saves in Remy. */
+export const CORE_CONTACTS = "core.contacts";
 /** A device that notifies him of what waits for him. */
 export const CORE_ALERTS = "core.alerts.v1";
 /** What a brain that keeps reminders says, and a device that takes them with its alerts. */
@@ -212,6 +214,8 @@ export class Core {
           found.push(...as("thread", links.flatMap((link) => (link.kind === "thread" ? store.get("thread", link.id) ?? [] : []))));
           found.push(...as("issue", [...blocked_by.map((id) => store.need("issue", id)), ...store.list("issue", { parent: query.id }).objects]), ...as("run", store.list("run", { issue: query.id }).objects));
           return { changes: found, body: store.body(query.id), ...store.events(query.id) };
+        } else if (query.kind === "contact") {
+          return { changes: found, body: store.body(query.id) };
         } else if (query.kind === "agent" || query.kind === "run") {
           found.push(...as("run", store.list("run", query.kind === "agent" ? { agent: query.id } : { parent: query.id }).objects));
         }

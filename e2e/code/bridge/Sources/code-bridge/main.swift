@@ -81,10 +81,34 @@ guard let directory = option("--directory"), let account = option("--account").f
       let helper = option("--helper")
 else { stop("usage: code-bridge --directory <dir> --account <uuid> --helper <executable> [--editing] [--worktrees <dir> --user-home <dir> [--github-token <token>]]") }
 
+/// What BrainLink does for the Brain's coding work: the connection is the rig's stand-in Mac's, and its frames come and go as lines.
+@MainActor
+final class Work {
+    private var terms = BrainRunner.Terms(name: "Studio Mac", publish: false, merge: false)
+    private(set) var runner: BrainRunner!
+
+    init(account: UUID, output: Output) {
+        runner = BrainRunner(terms: { [unowned self] in terms }, send: { output.send(["brain": $0]) })
+        runner.account = { account }
+    }
+
+    func take(_ message: [String: Any]) {
+        if let name = message["name"] as? String { terms.name = name }
+        if let publish = message["publish"] as? Bool { terms.publish = publish }
+        if let merge = message["merge"] as? Bool { terms.merge = merge }
+        if let features = message["features"] as? [String] { runner.connected(features: features) }
+        if message["down"] as? Bool == true { runner.disconnected() }
+        if let frame = message["frame"] as? [String: Any], let type = frame["type"] as? String, let data = try? JSONSerialization.data(withJSONObject: frame) {
+            _ = runner.receive(type, data)
+        }
+    }
+}
+
 let output = Output()
 let asks = Asks()
 let page = Page(output)
 let folder = { (path: String) in URL(fileURLWithPath: path, isDirectory: true) }
+let work = Work(account: account, output: output)
 let sessions: any CodeServing
 do {
     sessions = try Wiring(
@@ -93,7 +117,8 @@ do {
         harness: option("--worktrees").flatMap { worktrees in
             option("--user-home").map { HarnessPlace(worktrees: folder(worktrees), userHome: folder($0)) }
         },
-        github: option("--github-token").map { RigGitHub(token: $0) }
+        github: option("--github-token").map { RigGitHub(token: $0) },
+        brain: work.runner
     ).open(
         pick: { (await asks.ask(["kind": "pick"], on: output)["path"] as? String).map { URL(fileURLWithPath: $0, isDirectory: true) } },
         confirm: { await asks.ask(["kind": "confirm", "detail": $0], on: output)["allow"] as? Bool ?? false },
@@ -153,6 +178,7 @@ let lines = AsyncStream<String> { sink in
 for await line in lines {
     guard let message = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
     if message["op"] as? String == "close" { await close() }
+    if message["op"] as? String == "brain" { work.take(message) }
     if message["op"] as? String == "document" { await page.documentChanged() }
     if let id = message["answer"] as? Int {
         var answer: [String: any Sendable] = [:]

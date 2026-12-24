@@ -175,10 +175,12 @@ export class Mac {
     this.code = await this.codeFactory({
       dir: join(this.dir, "code"), account, onSnapshot: (snapshot) => this.emit("code", snapshot),
       onUpdate: (update) => this.emit("code-update", update), onTerminal: (output) => this.emit("code-terminal", output),
+      onBrain: (frame) => this.write(frame),
       pickFolder: () => (typeof this.panel.folder === "function" ? this.panel.folder() : this.panel.folder) ?? null,
       confirm: (detail) => { this.panel.asked?.push(detail); return typeof this.panel.allow === "function" ? this.panel.allow(detail) : this.panel.allow === true },
       log: (entry) => this.log("code " + JSON.stringify(entry).slice(0, 400)),
     })
+    this.runner = this.code.brain
     if (this.codeSeen && this.codeSeen !== account) this.emit("reload", {})
     this.codeSeen = account
     this.emit("code-ready", {})
@@ -187,7 +189,7 @@ export class Mac {
   async stopCode() {
     await this.codeStarting
     const code = this.code
-    this.code = this.codeStarting = undefined
+    this.code = this.codeStarting = this.runner = undefined
     this.emit("code-gone", {})
     if (code) this.codeClosed = await code.close()
   }
@@ -678,6 +680,7 @@ export class Mac {
 
   dropped() {
     const was = this.connected
+    this.runner?.gone?.()
     this.connected = false
     this.features = undefined
     if (this.aimSent?.answered === false) this.aimSent = undefined
@@ -749,6 +752,7 @@ export class Mac {
       }
       case "features":
         this.features = message.types
+        this.runner?.features?.(message.types)
         this.fromBrain(message)
         this.send({ type: "settings", settings: this.settings() })
         for (const [id, receipt] of this.receipts) {

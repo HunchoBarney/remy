@@ -1,5 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { Building2, Pin } from "lucide-react"
+import { photoKey } from "@/bridge/contacts"
 import { PersonAvatar } from "@/components/person"
 import type { Contact } from "@/lib/contacts"
 import { clock, dayLabel } from "@/lib/format"
@@ -113,7 +114,7 @@ export function ContactList({ items, chosen, choose, open, isPinned, photos, scr
         {items.slice(from, to).map((item, i) => {
           const index = from + i
           return item.person
-            ? <Row key={item.person.ids[0]} item={item} top={tops[index]} index={index} count={items.length} chosen={index === selected} pinned={isPinned(item.person)} photo={item.person.mac ? photos[item.person.ids[0].slice(4)] : undefined} />
+            ? <Row key={item.person.ids[0]} item={item} top={tops[index]} index={index} count={items.length} chosen={index === selected} pinned={isPinned(item.person)} photo={photos[photoKey(item.person) ?? ""]} />
             : <h3 key={"head-" + item.head} style={{ top: tops[index], height: HEAD }} className="absolute inset-x-0 flex items-end px-2.5 pb-1 text-meta font-medium text-muted-foreground">{item.head}</h3>
         })}
       </div>
