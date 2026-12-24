@@ -414,6 +414,27 @@ struct HomeLinkTests {
         #expect(mac.withLock { $0.asked } == 2)
     }
 
+    @Test @MainActor func anOlderLoginAnswerNeverReplacesHisOwnChange() async {
+        let (asked, asking) = AsyncStream.makeStream(of: Void.self)
+        let answer = DispatchSemaphore(value: 0)
+        let older = Task {
+            await OpenAtLogin.check(asking: {
+                asking.finish()
+                answer.wait()
+                return .off
+            })
+        }
+        for await _ in asked {}
+        OpenAtLogin.learn(.on)
+        answer.signal()
+        let changed = await older.value
+        #expect(!changed)
+        #expect(OpenAtLogin.known == .on)
+        let later = await OpenAtLogin.check(asking: { .off })
+        #expect(later)
+        #expect(OpenAtLogin.known == .off)
+    }
+
     private func privateDefaults() -> UserDefaults {
         UserDefaults(suiteName: "remy.home.staged.\(UUID().uuidString)")!
     }

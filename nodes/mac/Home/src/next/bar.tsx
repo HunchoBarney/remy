@@ -64,10 +64,13 @@ function Needs({ route }: { route: Route }) {
 /** The lost link, in the bar so it never pushes down what he is reading. */
 function Offline() {
   const client = useClient()
-  if (!useOffline()) return null
+  const offline = useOffline()
+  // The status is here before it says anything, or VoiceOver wouldn't read it out.
+  const status = <span role="status" className="sr-only">{offline && "Can't reach Remy's servers"}</span>
+  if (!offline) return status
   return (
     <Popover>
-      <span role="status" className="sr-only">Can't reach Remy's servers</span>
+      {status}
       <PopoverTrigger asChild><button className={pill}><WifiOff className="size-3.5 text-muted-foreground" /> Offline</button></PopoverTrigger>
       <PopoverContent align="end" className="w-[280px] flex-row items-center gap-3 py-3 pr-3 pl-3.5">
         <p className="min-w-0 flex-1 text-body font-medium">Can't reach Remy's servers<span className="tabular block text-small font-normal text-muted-foreground"><Retrying /></span></p>

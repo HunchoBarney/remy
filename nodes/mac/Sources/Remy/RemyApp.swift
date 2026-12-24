@@ -551,14 +551,21 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if account == .signedIn { signedOutHere = false } else if signedOutHere { account = .signedOut }
         if account.needsReplacement {
             switch await Relink.recover() {
-            case .adopted: account = .signedIn
+            case .adopted:
+                account = .signedIn
+                // Home may already be open, and asked with the sign-in this one replaced.
+                home.lookUpAccount()
             case .retry: account = .unknown
             case .none:
                 requireSignIn(account)
                 return
             }
         }
-        if account == .signedOut { markSignInProblem(account) }
+        if account == .signedOut {
+            // Nothing he asked while Home was open waits for the next account.
+            brain.stop()
+            markSignInProblem(account)
+        }
         showSetup(account: account)
     }
 

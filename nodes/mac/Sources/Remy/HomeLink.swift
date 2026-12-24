@@ -853,6 +853,7 @@ final class HomeLink {
                 if let permission = Permission.allCases.first(where: { $0.title == app }) { await permission.ask() }
                 else if app == "Notifications" { await OfferAlerts.ask() }
                 else if app == "Calendar" || app == "Reminders" { _ = await AppIntegrations.store(for: app == "Calendar" ? .event : .reminder) }
+                if app == "Calendar" || app == "Reminders" { await checkEventKit() }
                 refreshPermissions()
                 ok(id)
             }
@@ -922,7 +923,7 @@ final class HomeLink {
         lookUpAccount()
     }
 
-    private func lookUpAccount() {
+    func lookUpAccount() {
         guard held?() != true else { return }
         let session = homeSession
         Task {
@@ -1280,10 +1281,14 @@ final class HomeLink {
 
     private func sendCalendar(id: String?) {
         guard let range else { return }
+        sendCalendar(id: id, range: range)
+    }
+
+    private func sendCalendar(id: String?, range: (from: Int, to: Int)) {
         guard eventKit.access != nil else {
             Task {
                 await eventKit.ready()
-                sendCalendar(id: id)
+                sendCalendar(id: id, range: range)
             }
             return
         }

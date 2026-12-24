@@ -18,11 +18,21 @@ enum OpenAtLogin {
     /// off the main thread: at launch, and whenever he comes back to Remy.
     @MainActor private(set) static var known: State?
 
-    /// Whether the answer changed.
-    @MainActor static func check() async -> Bool {
-        let before = known
-        known = await Task.detached(priority: .userInitiated) { state }.value
-        return known != before
+    @MainActor private static var turn = 0
+
+    /// Whether the answer changed. One asked for before a later question, or before he changed it himself, is dropped.
+    @MainActor static func check(asking: @escaping @Sendable () -> State = { OpenAtLogin.state }) async -> Bool {
+        turn += 1
+        let mine = turn
+        let answer = await Task.detached(priority: .userInitiated) { asking() }.value
+        guard mine == turn else { return false }
+        defer { known = answer }
+        return known != answer
+    }
+
+    @MainActor static func learn(_ answer: State) {
+        turn += 1
+        known = answer
     }
 
     static var state: State {
@@ -48,7 +58,7 @@ enum OpenAtLogin {
     }
 
     @MainActor static func set(_ on: Bool, defaults: UserDefaults = .standard) throws {
-        defer { known = state }
+        defer { learn(state) }
         if on { try SMAppService.mainApp.register() }
         else { try SMAppService.mainApp.unregister() }
         defaults.set(true, forKey: defaultedKey)
