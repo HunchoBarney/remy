@@ -13,6 +13,7 @@ import { clock as currentTime } from "@/lib/clock"
 import { findContacts, fold, type Contact } from "@/lib/contacts"
 import { letterOf, peopleIn, type People } from "@/lib/person"
 import { dayLabel } from "@/lib/format"
+import { room } from "@/lib/room"
 import { useClient, useRemyState } from "@/state"
 
 export { ContactSearch } from "@/components/contact-search"
@@ -93,7 +94,7 @@ function Nobody({ data, make }: { data: ReturnType<typeof useDirectory>; make?: 
           {status === "denied" ? <Button className="rounded-full px-3.5" onClick={() => openContactsSettings(client)}>Open System Settings</Button>
             : status !== "ready" && <Button className="rounded-full px-3.5" disabled={status === "reading"} onClick={() => contacts.readMac()}>Show Mac Contacts</Button>}
           {!gmail && connection === "online" && <Button variant="pill" className="rounded-full px-3.5" disabled={phase === "opening" || phase === "browser"} onClick={() => client.connectApp("gmail")}>Connect Gmail</Button>}
-          {make && <Button variant="pill" data-morph="contact-new" className="rounded-full px-3.5 @[800px]/contacts:hidden" onClick={make}><Plus />New contact</Button>}
+          {make && <Button variant="pill" data-morph="contact-new" className="rounded-full px-3.5 group-data-[room~=800]/contacts:hidden" onClick={make}><Plus />New contact</Button>}
         </div>
       </div>
     </section>
@@ -209,10 +210,10 @@ function Directory({ focusId, more, tools, make }: { focusId?: string } & Extras
   const nobody = !people.all.length
   const loading = nobody && (waiting || (online && !loaded.apps && !errors["load-apps"]) || status === "reading")
   return (
-    <div ref={box} className="grid h-full min-h-0 grid-cols-[minmax(208px,34%)_minmax(0,1fr)] gap-x-3 pr-2 pl-3 @[660px]/contacts:grid-cols-[264px_minmax(0,1fr)] @[660px]/contacts:gap-x-6 @[800px]/contacts:grid-cols-[168px_236px_minmax(0,1fr)] @[800px]/contacts:gap-x-3 @[1000px]/contacts:grid-cols-[180px_288px_minmax(0,1fr)] @[1000px]/contacts:gap-x-6">
-      <div className="hidden min-h-0 flex-col pt-1 @[800px]/contacts:flex"><ContactSidebar groups={groups} scope={query ? "all" : scope} go={go} make={make} /></div>
+    <div ref={box} className="grid h-full min-h-0 grid-cols-[minmax(208px,34%)_minmax(0,1fr)] gap-x-3 pr-2 pl-3 group-data-[room~=660]/contacts:grid-cols-[264px_minmax(0,1fr)] group-data-[room~=660]/contacts:gap-x-6 group-data-[room~=800]/contacts:grid-cols-[168px_236px_minmax(0,1fr)] group-data-[room~=800]/contacts:gap-x-3 group-data-[room~=1000]/contacts:grid-cols-[180px_288px_minmax(0,1fr)]! group-data-[room~=1000]/contacts:gap-x-6!">
+      <div className="hidden min-h-0 flex-col pt-1 group-data-[room~=800]/contacts:flex"><ContactSidebar groups={groups} scope={query ? "all" : scope} go={go} make={make} /></div>
       {nobody && !loading ? <Nobody data={data} make={make} /> : <><section aria-label="Contact directory" onKeyDown={move} className="flex min-h-0 min-w-0 flex-col gap-1">
-        <div className="flex shrink-0 items-center gap-1 @[800px]/contacts:hidden">
+        <div className="flex shrink-0 items-center gap-1 group-data-[room~=800]/contacts:hidden">
           <ScopeMenu groups={groups} scope={query ? "all" : scope} go={go} />
           {make && <Button variant="ghost" size="icon-sm" aria-label="New contact" title="New contact (⌘N)" data-morph="contact-new" className="ml-auto shrink-0 rounded-full" onClick={make}><Plus /></Button>}
         </div>
@@ -242,11 +243,13 @@ function Directory({ focusId, more, tools, make }: { focusId?: string } & Extras
   )
 }
 
+const contactsRoom = room(660, 800, 1000)
+
 export function ContactsView(extras: Extras) {
   const { contacts } = useClient()
   const { focus } = useSyncExternalStore(contacts.subscribe, contacts.snapshot, contacts.snapshot)
   const [first] = useState(() => contacts.place.focused)
   const fresh = focus && focus.revision !== first ? focus : undefined
   useEffect(() => { if (focus) contacts.place.focused = focus.revision }, [contacts, focus])
-  return <div className="@container/contacts h-full"><Directory key={fresh?.revision} focusId={fresh?.id} {...extras} /></div>
+  return <div ref={contactsRoom} className="group/contacts h-full"><Directory key={fresh?.revision} focusId={fresh?.id} {...extras} /></div>
 }

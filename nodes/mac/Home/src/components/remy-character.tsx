@@ -4,6 +4,9 @@ import { useAwake } from "@/hooks/use-awake"
 import { cn } from "@/lib/utils"
 import { FaceOnce } from "./remy-mark"
 
+/** The thinking wave moves an arm by about a pixel, slowly: more frames a second than this can't be seen. */
+const WAVE_FPS = 24
+
 /**
  * The desktop buddy's character on the web: the Pillow D-pad with Drops
  * eyes, ported from nodes/mac/Sources/RemyBuddy (RemyMark.swift,
@@ -207,9 +210,9 @@ function Character({ state = "idle", level = 0, size = 28, className, label }: C
   }, [state, reduce, awake])
 
   useEffect(() => {
-    const moving = state === "listening" || state === "speaking" || state === "thinking"
     const weights = [1, 0.8, 0.6, 0.8]
     let id = 0
+    let wait = 0
     const frame = (ms: number) => {
       const goal = target.current
       shown.current += (goal - shown.current) * (goal > shown.current ? 0.55 : 0.12)
@@ -219,12 +222,15 @@ function Character({ state = "idle", level = 0, size = 28, className, label }: C
         offsets[i].x.set(arm.dir[0] * reach)
         offsets[i].y.set(arm.dir[1] * reach)
       })
-      if (!reduce && (moving || listening.get() > 0 || waving.get() > 0)) id = requestAnimationFrame(frame)
+      if (reduce) return
+      if (state === "thinking") {
+        if (awake) wait = window.setTimeout(() => { id = requestAnimationFrame(frame) }, 1000 / WAVE_FPS)
+      } else if (waving.get() > 0 || listening.isAnimating() || (listening.get() > 0 && Math.abs(goal - shown.current) > 0.002)) id = requestAnimationFrame(frame)
     }
     id = requestAnimationFrame(frame)
-    return () => cancelAnimationFrame(id)
+    return () => { cancelAnimationFrame(id); clearTimeout(wait) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, reduce])
+  }, [state, reduce, awake, level])
 
   return (
     <svg width={size} height={size} viewBox="0 0 100 100" className={className} style={{ overflow: "visible" }} role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
