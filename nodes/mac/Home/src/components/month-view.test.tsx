@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from "react"
+import { act, Activity } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { getMonthShown, getPeriodStart } from "@/lib/event-utils"
@@ -24,6 +24,7 @@ beforeEach(() => {
 afterEach(() => {
   unmount()
   Reflect.deleteProperty(HTMLElement.prototype, "clientHeight")
+  Reflect.deleteProperty(HTMLElement.prototype, "clientWidth")
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -260,6 +261,50 @@ it.each([100, 200, 300])("lands once when he goes to Week %d ms after a scroll",
   expect(title(el)).toMatch(/January/)
   pass(1000)
   expect(week(el)).toEqual(landed)
+})
+
+it.each([0, 100, 170, 300, 1000])("finishes a scroll he left Calendar %d ms after, once he is back", (wait) => {
+  height = 600
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); el.remove() }
+  const events = [{ id: "late", title: "Late", start: new Date(2027, 1, 3, 9), end: new Date(2027, 1, 3, 10) }]
+  const calendar = (mode: "visible" | "hidden") => act(() => root.render(<Activity mode={mode}><Calendar timeZone="America/Los_Angeles" defaultEvents={events} createEvent={() => null} /></Activity>))
+  const rows = () => el.querySelector<HTMLElement>("[style*='translateY']")!.style.transform
+  calendar("visible")
+  key("m")
+  pass(1000)
+  const rest = rows()
+  wheel(el, 400)
+  pass(wait)
+  calendar("hidden")
+  pass(5000)
+  calendar("visible")
+  pass(1000)
+  expect(title(el)).toBe("January 2027")
+  // The date moved with the rows, so the events of the new weeks are there
+  expect(rows()).toBe(rest)
+  expect(el.querySelector("[data-event-id='late']")).not.toBeNull()
+  press("Next month")
+  expect(title(el)).toBe("February 2027")
+})
+
+it("goes back to the days he left when he had scrolled Week sideways", () => {
+  height = 600
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 760 })
+  const el = open()
+  key("w")
+  pass(1000)
+  const whole = week(el)
+  act(() => { el.querySelector("[role=group]")!.dispatchEvent(new WheelEvent("wheel", { deltaX: 200, bubbles: true, cancelable: true })) })
+  pass(1000)
+  const left = week(el)
+  expect(left).toHaveLength(7)
+  expect(left[0]).not.toBe(whole[0])
+  expect(whole).toContain(left[0])
+  key("m")
+  key("w")
+  expect(week(el)).toEqual(left)
 })
 
 it("goes back to the week he left, or to the month he moved to", () => {

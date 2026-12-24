@@ -115,14 +115,6 @@ export function useVerticalScroll({
     setIsAnimating(false);
   }, []);
 
-  // A view that has closed must not move the date
-  useEffect(
-    () => () => {
-      if (snapTimer.current) clearTimeout(snapTimer.current);
-    },
-    [],
-  );
-
   // Programmatic slide animation for button/keyboard navigation
   const triggerSlideAnimation = useCallback(
     (rowsDelta: number) => {
@@ -176,19 +168,29 @@ export function useVerticalScroll({
       }
 
       scrollEndTimer.current = setTimeout(() => {
+        scrollEndTimer.current = null;
         snapAndNavigate(accumulatedDelta.current);
       }, SCROLL_END_DEBOUNCE_MS);
     };
 
     container.addEventListener("wheel", handleWheel, { passive: false });
 
+    // The cleanup below stopped a scroll before it settled, as when he leaves
+    // Calendar just after it: settle it now that the view is back
+    if (rowHeight > 0 && (scrollEndTimer.current || snapTimer.current)) {
+      scrollEndTimer.current = null;
+      snapTimer.current = null;
+      snapAndNavigate(accumulatedDelta.current);
+    }
+
+    // A view that is hidden or closed must not move the date. The timers stay
+    // set, to show that the scroll hasn't settled.
     return () => {
       container.removeEventListener("wheel", handleWheel);
-      if (scrollEndTimer.current) {
-        clearTimeout(scrollEndTimer.current);
-      }
+      if (scrollEndTimer.current) clearTimeout(scrollEndTimer.current);
+      if (snapTimer.current) clearTimeout(snapTimer.current);
     };
-  }, [containerRef, snapAndNavigate, disabled]);
+  }, [containerRef, rowHeight, snapAndNavigate, disabled]);
 
   return {
     scrollOffset,
