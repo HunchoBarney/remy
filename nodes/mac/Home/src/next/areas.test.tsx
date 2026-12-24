@@ -280,6 +280,19 @@ it("manages one account from its row: which bots may use it, and removing it", a
   expect(document.querySelector('[aria-label="Who may use hello@remy.example"]')).toBeNull()
 })
 
+it("says why an account can't be removed, in place of a button that does nothing", async () => {
+  const twins = ["k1", "k2"].map((key) => ({ key, account: "karan@example.com", status: "connected" }))
+  source.read().connections = twins.map((m) => ({ id: "gmail:" + m.key, slug: "gmail", account_key: m.key, app: "Gmail", account: m.account, status: "connected" as const, allowed: { remy: "act" } }))
+  const { el } = await open(({ route }) => <Settings route={route} />, { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected", accounts: twins }, { slug: "linear", name: "Linear", status: "connected" }] })
+  await press(el, "Apps")
+  expect(el.textContent).toContain("Connected · Removal unavailable")
+  await press(el, "Manage Gmail (karan@example.com · Connection 2)")
+  const manage = document.querySelector('[data-slot="popover-content"]')!
+  expect(manage.textContent).toContain("Removal unavailable")
+  expect([...manage.querySelectorAll("button")].filter((b) => /Remove/.test(b.textContent!))).toEqual([])
+  expect(manage.className).toContain("max-h-(--radix-popover-content-available-height)")
+})
+
 it("keeps a stopped app to one button, with reconnecting behind it", async () => {
   const { el } = await open(({ route }) => <Bar route={route} search={() => {}} stop={() => {}} dock={false} setDock={() => {}} />, notion)
   await press(el, "Notion stopped")

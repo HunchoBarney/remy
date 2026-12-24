@@ -128,17 +128,16 @@ function RemoveConnection({ row, disabled, removing, onRemove }: { row: Connecti
 /** Everything he can do with one account that works, behind one button. */
 function Manage({ row, uses, last, disabled, removing }: { row: Connection; uses: ReactNode; last?: string; disabled: boolean; removing: boolean }) {
   const [open, setOpen] = useState(false)
+  const removable = row.key && !row.ambiguous
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild><Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" disabled={removing} aria-label={`Manage ${label(row)}`}>{removing ? "Removing…" : "Manage"}</Button></PopoverTrigger>
-      <PopoverContent align="end" aria-label={label(row)} className="w-[340px] gap-0 p-1.5">
-        {uses}
-        {(last || row.key) && (
-          <div className="mt-1.5 flex min-h-9 items-center gap-2 border-t pt-1.5 pl-1.5">
-            <p className="min-w-0 flex-1 text-meta text-muted-foreground">{last}</p>
-            {row.key && <RemoveConnection key={removalIdentity(row)} row={row} disabled={disabled} removing={false} onRemove={() => setOpen(false)} />}
-          </div>
-        )}
+      <PopoverContent align="end" collisionPadding={10} aria-label={label(row)} className="flex max-h-(--radix-popover-content-available-height) w-[340px] flex-col gap-0 p-1.5">
+        <div className="min-h-0 overflow-y-auto">{uses}</div>
+        <div className="mt-1.5 flex min-h-9 shrink-0 items-center gap-2 border-t pt-1.5 pl-1.5">
+          <p className="min-w-0 flex-1 text-meta text-muted-foreground">{[last, !removable && "Removal unavailable"].filter(Boolean).join(" · ")}</p>
+          {removable && <RemoveConnection key={removalIdentity(row)} row={row} disabled={disabled} removing={false} onRemove={() => setOpen(false)} />}
+        </div>
       </PopoverContent>
     </Popover>
   )
@@ -168,7 +167,7 @@ function ConnectionRow({ row, notice = false, uses }: { row: Connection; notice?
           {notice ? <p className="min-w-0 font-medium">{stopped(row)}</p> : (
             <div className="min-w-0">
               <p className="text-[13px]">{app.name}</p>
-              <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground">{[accountName(row), description, fault, ...(uses ? [] : [read, (!key || row.ambiguous) && "Removal unavailable"])].filter(Boolean).join(" · ")}</p>
+              <p className="mt-0.5 text-[11.5px] leading-[16px] text-muted-foreground">{[accountName(row), description, fault, ...(who ? [] : [read, (!key || row.ambiguous) && "Removal unavailable"])].filter(Boolean).join(" · ")}</p>
             </div>
           )}
         </div>
