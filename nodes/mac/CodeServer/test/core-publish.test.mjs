@@ -73,6 +73,26 @@ const asking = (root = folder()) => {
   return run;
 };
 
+test("a run that hasn't begun tells why it waits and its place in line, and one that works doesn't", async () => {
+  const root = folder();
+  const journal = Journal.create(root, RUN, { runId: RUN, engine: "codex", title: "A", prompt: "A", access: "write", repo: "a/b" });
+  journal.save({ started: true, state: "queued" });
+  const run = asking(root);
+  const queued = (position, why) => run.core.heard("task", "turn.queued", { turnId: "one", position, ...(why && { why }) });
+  run.at.active = true;
+  run.core.receive(JSON.stringify({ type: "runner.ready", runner: "m", acked: {}, commands: [] }), false);
+  await tick();
+  queued(1, "memory");
+  queued(12, "limit");
+  queued(0);
+  assert.deepEqual(run.told("waiting"), [{ reason: "This Mac is low on memory · 1st in line" }, { reason: "Other tasks are running · 12th in line" }, {}]);
+
+  const works = asking();
+  await works.ready();
+  works.core.heard("task", "turn.queued", { turnId: "two", position: 1, why: "memory" });
+  assert.deepEqual(works.told("waiting"), []);
+});
+
 test("his words, or a turn of his own, take the question back before an older yes counts", async () => {
   const run = asking();
   await run.ready(words, yes);

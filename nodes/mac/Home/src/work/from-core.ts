@@ -118,7 +118,7 @@ export function thread(t: CoreThread, all: Run[], results: Result[], live: Map<s
     parent: t.parent, project: t.project, branch: t.workspace?.branch, issue: t.issue, about: t.about, pull: made && pull(made, results), merge: mergeOf(t, made, all, last, from), added: diff?.stats?.added, removed: diff?.stats?.removed,
     diff: diff && { revision: diff.revision, full: !!diff.full, title: diff.title, workspace: t.workspace?.id },
     detached: !!t.parent && !!work && (!work.parent || (from.get("run", work.parent)?.thread ?? t.parent) !== t.parent),
-    ...(takes && { run: takes.id }), stopping: run?.stopping, spent: whole ? spent(runs) : undefined,
+    ...(takes && { run: takes.id }), stopping: run?.stopping, ...(run?.cut && { cut: run.id }), spent: whole ? spent(runs) : undefined,
     result: newest(results.filter((r) => r.kind !== "diff"))?.title,
     ...(runner && runner.kind !== "brain" && { runner: runner.name, runner_id: runner.id }), ...(unread && { unread }),
   }

@@ -17,7 +17,8 @@ const line = z.string().trim().min(1).max(500);
 const count = z.number().nonnegative();
 const on = z.literal(true);
 const reports = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("state"), state: z.enum(["running", "done", "failed", "stopped"]), reason: line.optional() }),
+  z.object({ type: z.literal("state"), state: z.enum(["running", "done", "failed", "stopped"]), reason: line.optional(), cut: on.optional() }),
+  z.object({ type: z.literal("waiting"), reason: line.optional() }),
   z.object({ type: z.literal("message"), text: z.string().min(1).max(64_000), from: z.literal("me").optional() }),
   z.object({ type: z.literal("step"), key, title: line, state: z.enum(["started", "done", "failed"]), tool: line.optional(), detail: z.string().max(4000).optional(), ms: count.optional() }),
   z.object({
@@ -299,7 +300,10 @@ export class Runners {
     switch (report.type) {
       case "state":
         if (run.state === "queued" && report.state !== "stopped") work.moveRun(run.id, "running", { reason: report.state === "running" ? report.reason : undefined });
-        if (report.state !== "running") work.moveRun(run.id, report.state, { reason: report.reason });
+        if (report.state !== "running") work.moveRun(run.id, report.state, { reason: report.reason, cut: report.state === "stopped" && !run.stopping ? report.cut : undefined });
+        return;
+      case "waiting":
+        if (run.state === "queued" && run.reason !== report.reason) store.set("run", run, { reason: report.reason });
         return;
       case "message": return void work.say(run.thread, report.text, report.from ?? "agent", run);
       case "step": {

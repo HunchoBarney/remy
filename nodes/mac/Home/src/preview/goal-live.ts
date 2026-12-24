@@ -66,6 +66,9 @@ export class LiveGoals implements WorkSource {
       thread("t9", title("p9"), "kit", "running", 7, 0),
       thread("t10", title("p10"), "echo", "running", 6, 0, { branch: "rem-219/iphone" }),
       thread("site1", "Make the pricing page load faster", "pixel", "running", 4, 0, { project: "site", branch: "site-34/pricing" }),
+      thread("cutoff", "Show the total in the cart", "patch", "stopped", 9, 1, { project: "site", branch: "site-35/total", step: "Remy closed while this was running.", cut: "run-cutoff" }),
+      thread("died", "Sort the receipts by date", "scout", "failed", 9, 3, { project: "site", branch: "site-36/receipts", step: "Codex stopped unexpectedly. Reply here to go on from where it was." }),
+      thread("inline", "Add a dark mode switch", "juno", "queued", 2, 0, { project: "site", step: "This Mac is low on memory · 1st in line", started_at: undefined, spent: { tokens: 0, runs: 0, reported: 0 } }),
       thread("words", "Translate the app into 40 languages", "remy", "running", 12, 0, { project: "gaze" }),
       ...tongues.map((name, i) => thread("w" + i, name, ["patch", "scout", "wren", "fern", "otto", "kit"][i % 6], i < 8 ? "done" : i < 36 ? "running" : "queued", 11.5 - i * 0.02, i < 8 ? 6 - i * 0.6 : 0, { project: "gaze", parent: "words", ...(i < 8 && { step: "All 214 lines fit" }), ...(i >= 36 && { started_at: undefined, step: "Waiting for a computer", spent: { tokens: 0, runs: 0, reported: 0 } }) })),
       thread("folders", "Accept worktrees and detached folders", "patch", "done", 420, 300, { added: 214, removed: 61, pull: pull(509, "Accept worktrees and detached folders", "merged", "pass"), step: "Any Git folder opens now" }),
@@ -82,6 +85,9 @@ export class LiveGoals implements WorkSource {
     this.log.set("lead", [you(26, "Remy says Offline whenever my Wi-Fi blips. Get reconnecting solid before Friday."), say(25.5, "I split it into 12 tasks. Four can start now, and the rest follow as those finish."), say(10.9, "Patch cut the first retry to half a second. That frees up the Wi-Fi fix, the timing and the iPhone.")])
     this.log.set("words", [you(12, "Translate the app into 40 languages. Keep every line short enough to fit."), say(11.8, "One agent for each language. Each one also checks that its lines fit.")])
     this.log.set("site1", [you(4, "The pricing page is slow on my phone. Make it load faster.")])
+    this.log.set("cutoff", [you(9, "Show the total at the bottom of the cart."), did(8.6, ["", "Read", "src/cart.tsx", "118 lines"]), say(8, "The cart adds up its items in two places. I’ll make one total and use it in both.", "patch"), did(6, ["", "Edited", "src/cart.tsx", "+14 −6"]), did(3, ["", "Ran", "npm test"]), e(1, { kind: "notice", text: "Remy closed while this was running." })])
+    this.log.set("died", [you(9, "Sort the receipts by date, newest first."), did(8.6, ["", "Read", "src/receipts.ts", "64 lines"]), did(6, ["", "Edited", "src/receipts.ts", "+5 −1"]), e(3, { kind: "notice", text: "Codex stopped unexpectedly. Reply here to go on from where it was." })])
+    this.log.set("inline", [you(2, "Add a dark mode switch to Settings.")])
     this.log.set("folders", [you(420, "My folders all get refused. Make worktrees work."), say(300, "Any Git folder opens now, including worktrees and folders with no branch checked out.", "patch")])
     this.log.set("retry", [you(460, "Uploads give up on the first error. Try once more."), say(420, "It tries once more after two seconds, then says what went wrong.", "patch")])
     this.log.set("leak", [you(26 * 60, "The player uses more and more memory."), say(25 * 60, "It keeps every buffer it has played. Letting go of them after 30 seconds fixes it.", "scout")])

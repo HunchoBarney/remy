@@ -522,7 +522,7 @@ export class Work {
   }
 
   /** Moves a run on. Undefined when it already ended or can't go there, so a late or repeated report changes nothing. */
-  moveRun(name: string, state: RunState, { reason, runner, usage }: { reason?: string; runner?: string; usage?: Usage } = {}): Run | undefined {
+  moveRun(name: string, state: RunState, { reason, runner, usage, cut }: { reason?: string; runner?: string; usage?: Usage; cut?: true } = {}): Run | undefined {
     const { store } = this;
     const run = store.get("run", name);
     if (!run || !NEXT[run.state].includes(state)) return undefined;
@@ -531,7 +531,7 @@ export class Work {
     if (next) reason = AGAIN;
     if (state === "done" && run.issue) reason = this.outcome(run, reason);
     const moved = store.set("run", run, {
-      state, reason, ...(runner ? { runner } : {}), ...(usage ? { usage } : {}), lost: undefined,
+      state, reason, ...(runner ? { runner } : {}), ...(usage ? { usage } : {}), ...(cut && !next ? { cut } : {}), lost: undefined,
       ...(state === "running" && !run.started_at ? { started_at: store.now } : {}), ...(ended ? { ended_at: store.now, stopping: undefined } : {}),
     });
     store.append(run.thread, { type: "run", state, ...(reason ? { reason } : {}) }, name);

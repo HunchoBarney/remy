@@ -74,7 +74,7 @@ export interface Folder { folder: string; name: string; repo?: string; branch?: 
 /** One part of a question. With `options` he picks one, `several` lets him pick more, and `open` lets him write his own. Without, he writes. */
 export interface QuestionPart { text: string; options?: string[]; several?: boolean; open?: boolean }
 
-export type EventKind = "state" | "text" | "step" | "request" | "answered" | "check" | "commit" | "push" | "pull" | "usage";
+export type EventKind = "state" | "waiting" | "text" | "step" | "request" | "answered" | "check" | "commit" | "push" | "pull" | "usage";
 
 /**
  * One entry of a run's append-only log. `seq` counts from 1 with no gaps. Events are summaries: diffs, file
@@ -82,7 +82,8 @@ export type EventKind = "state" | "text" | "step" | "request" | "answered" | "ch
  *
  * A `request` with `questions` (`QuestionPart[]`) asks those instead of for a yes. One for a yes can have `details`, each with
  * a `label` and a `value`, and `yes`, the word on its button. A `text` with `from: "me"` is what he typed on the device
- * itself. A `pull` is the run's pull request as GitHub has it: `url`, `title`, `state` and `head`, its newest commit.
+ * itself. A `waiting` says in `reason` what a queued run waits for on its device, and without one that it waits no more. A
+ * `state` that ends a run can have `cut`: the device closed while it worked, and he can go on with it. A `pull` is the run's pull request as GitHub has it: `url`, `title`, `state` and `head`, its newest commit.
  */
 export interface RunEvent { runId: string; seq: number; at: number; kind: EventKind; data: Record<string, unknown> }
 

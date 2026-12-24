@@ -1537,3 +1537,35 @@ test("a computer that can't merge refuses, one that lost a merge says so, and se
   it.run();
   assert.deepEqual([it.object("run", second).state, it.object("run", second).reason], ["failed", "Studio Mac no longer has this work."]);
 });
+
+test("a run waiting on the Mac says why there and forgets it once it runs, and one the Mac's closing cut off says it can go on", () => {
+  const standIn = new RunnerStandIn();
+  standIn.act = () => {};
+  const it = online(standIn);
+  const { thread, run } = start(it);
+  const say = (...reports: RunnerReport[]) => { standIn.report(run, ...reports); it.run(); return it.object("run", run); };
+  assert.equal(say({ type: "waiting", reason: "This Mac is low on memory · 1st in line" }).reason, "This Mac is low on memory · 1st in line");
+  assert.equal(it.object("run", run).state, "queued");
+  assert.equal(say({ type: "waiting" }).reason, undefined);
+  say({ type: "waiting", reason: "Other tasks are running · 1st in line" });
+  assert.equal(say({ type: "state", state: "running" }).reason, undefined);
+  assert.equal(say({ type: "waiting", reason: "Too late" }).reason, undefined);
+  const ended = say({ type: "state", state: "stopped", reason: "Remy closed while this was running.", cut: true });
+  assert.deepEqual([ended.state, ended.reason, ended.cut], ["stopped", "Remy closed while this was running.", true]);
+  it.change({ op: "thread.send", thread, text: "Go on." });
+  it.run();
+  assert.equal(standIn.started.length, 2);
+  assert.equal(standIn.started[1].text, "Go on.");
+});
+
+test("a run he had stopped before the Mac closed isn't offered to go on", () => {
+  const standIn = new RunnerStandIn();
+  const it = online(standIn);
+  const { run } = start(it);
+  standIn.act = () => {};
+  it.change({ op: "run.stop", run });
+  it.run();
+  standIn.report(run, { type: "state", state: "stopped", reason: "Remy closed while this was running.", cut: true });
+  it.run();
+  assert.equal(it.object("run", run).cut, undefined);
+});

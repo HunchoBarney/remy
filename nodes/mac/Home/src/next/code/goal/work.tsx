@@ -11,7 +11,7 @@ import { agentOf, Since } from "../../bits"
 import { CheckMark, hasPane, PaneBody, panes, PullIcon, pullState } from "../../pane"
 import { issuePlace, type Route } from "../../route"
 import { useStopThread } from "../../stop"
-import { names, paneOf } from "../../thread"
+import { GoOn, names, paneOf } from "../../thread"
 import { NextStep, useHere } from "../here"
 import { PlanDraft } from "../plan"
 import { Follow, Heading, Mark, plain, quiet, Row, Stop, Tabs, TaskMark, Words } from "./bits"
@@ -139,7 +139,8 @@ function Agent({ goal, thread, name, tab: asked, route }: { goal: Goal; thread: 
   const said = entries?.filter((e) => e.kind !== "request" && e.kind !== "team" && (!leads || e.kind === "steps"))
   const helpers = busy ? 0 : goal.team.filter((t) => t.parent === thread.id && live(t.state)).length
   const under = started(goal, thread.id).filter((t) => live(t.state)).length
-  const now = thread.stopping ? "Stopping" : asks ? "Waiting for your answer" : thread.step ?? (thread.state === "queued" ? "Waiting to start" : busy ? "Thinking" : helpers ? `Waiting for ${helpers} ${helpers === 1 ? "helper" : "helpers"}` : undefined)
+  // Why it failed or stopped is said once, in the conversation.
+  const now = thread.stopping ? "Stopping" : asks ? "Waiting for your answer" : thread.state === "failed" || (thread.state === "stopped" && !helpers) ? undefined : thread.step ?? (thread.state === "queued" ? "Waiting to start" : busy ? "Thinking" : helpers ? `Waiting for ${helpers} ${helpers === 1 ? "helper" : "helpers"}` : undefined)
   return (
     <>
       <header className={cn("flex h-9 shrink-0 items-center gap-2 pr-3", solo ? "pl-4" : "pl-2")}>
@@ -156,7 +157,8 @@ function Agent({ goal, thread, name, tab: asked, route }: { goal: Goal; thread: 
           <div className="space-y-2">
             {facts.length > 0 && <p className="flex min-w-0 gap-1.5 pb-1 text-small text-foreground/60 tabular">{facts.map((fact, i) => <span key={i} className="contents">{i > 0 && <span>·</span>}{fact}</span>)}</p>}
             {!said ? <Skeleton className="h-14" /> : said.map((e) => <Words key={e.id} entry={e} open />)}
-            {now ? <p role="status" className="flex items-center gap-2 text-body"><Mark state={asks ? "asks" : "works"} /><span className="min-w-0 truncate" title={now}>{now}</span></p> : said && !said.length && <p className="text-body text-muted-foreground">Nothing has run yet</p>}
+            {now ? <p role="status" className="flex items-center gap-2 text-body"><Mark state={asks ? "asks" : on || helpers ? "works" : "rests"} /><span className="min-w-0 truncate" title={now}>{now}</span></p> : said && !said.length && <p className="text-body text-muted-foreground">Nothing has run yet</p>}
+            {said && !leads && <GoOn thread={thread} />}
           </div>
         </Follow>
       ) : <div role="tabpanel" className="min-h-0 flex-1 overflow-auto px-4 py-3 text-body"><PaneBody thread={thread} here={here} pane={tab} asked /></div>}

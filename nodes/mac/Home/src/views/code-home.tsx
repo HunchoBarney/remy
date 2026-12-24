@@ -10,7 +10,7 @@ type Props = { openCode: () => void; client?: RowsClient }
 type Section = "decisions" | "working" | "ready"
 const labels = {
   starting: "Starting", running: "Running", waiting: "Review", stopping: "Stopping",
-  interrupted: "Interrupted", completed: "Review changes", failed: "Failed",
+  interrupted: "Stopped", completed: "Review changes", failed: "Failed",
 }
 function sectionFor({ status }: CodeThread): Section {
   if (status === "waiting") return "decisions"

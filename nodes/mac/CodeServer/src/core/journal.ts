@@ -74,8 +74,12 @@ export interface Saved {
   readonly started?: true;
   /** He stopped it. Nothing of it begins any more. */
   readonly stopping?: true;
+  /** The opening of Remy that it last worked in. */
+  readonly app?: string | undefined;
   /** It was cut off, and the agent hasn't been told yet. */
   readonly cut?: boolean;
+  /** It ended because Remy closed. These words of his never reached the agent, and go with the next run there. */
+  readonly left?: readonly string[] | undefined;
   /** How often it went on after it was cut off. */
   readonly attempts: number;
   /** What it was told ahead of his words. */

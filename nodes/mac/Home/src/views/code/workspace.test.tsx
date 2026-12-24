@@ -57,6 +57,13 @@ function mount(initial: Partial<CodeSnapshot> = {}, engine: Pick<CodeClient, "wa
 }
 
 describe("Code workspace", () => {
+  it("marks a task he stopped calmly, and one that failed with a warning", () => {
+    const { el } = mount({ threads: [{ ...thread, status: "interrupted" }, { ...thread, id: "two", title: "Two", status: "failed" }] })
+    const row = (label: string) => el.querySelector(`button[aria-label="${label}"]`)!
+    expect(row("Cart, Stopped").querySelector(".text-destructive")).toBeNull()
+    expect(row("Two, Failed").querySelector(".text-destructive")).not.toBeNull()
+  })
+
   it("does not turn the second click of Send into Stop", async () => {
     const v = mount()
     v.type("Follow up")

@@ -9,7 +9,7 @@ import { onCard } from "@/lib/phone"
 import { apart, whenOf } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { checksState, childrenOf, live, type Entry, type Thread, type Work } from "@/work/model"
-import { useEntries, useStore, useWork } from "@/work/store"
+import { useEntries, useRun, useStore, useWork } from "@/work/store"
 import { Ask } from "./ask"
 import { agentOf, BotFace, Dot, Face, IssueGlyph, Since, stateWords, useToday } from "./bits"
 import { NextStep, useHere } from "./code/here"
@@ -116,6 +116,16 @@ export function Working({ thread, lead, helpers }: { thread: Thread; lead: boole
   )
 }
 
+/** Goes on with what was cut off when its computer closed, in the same conversation. Pressed again, or in two places, it is the same press. */
+export function GoOn({ thread, className }: { thread: Thread; className?: string }) {
+  const { offline } = useWork()
+  const run = useRun()
+  const [going, setGoing] = useState(false)
+  if (!thread.cut) return null
+  const go = async () => { setGoing(true); await run({ type: "thread.say", thread: thread.id, text: "Go on.", key: "go-on:" + thread.cut }); setGoing(false) }
+  return <Button size="sm" variant="pill" className={cn("flex rounded-full px-3.5 text-small", className)} disabled={offline || going} onClick={() => void go()}>Continue</Button>
+}
+
 export const names = { changes: "Changes", tests: "Tests", terminal: "Terminal", pull: "Pull request" } as const
 export const paneOf = { Changes: "changes", Tests: "tests", Terminal: "terminal", "Pull request": "pull" } as const
 
@@ -190,6 +200,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
                   return <Fragment key={entry.id}><Moment before={before?.at} at={entry.at} today={today} /><Line entry={entry} route={route} lead={!before || !("agent" in before) || before.agent !== mine} /></Fragment>
                 })}
                 {said && (busy || children.length > 0) && <Working thread={thread} helpers={busy ? 0 : children.length} lead={!last || !("agent" in last) || last.agent !== thread.agent} />}
+                {said && <GoOn thread={thread} className="mx-auto" />}
               </div>
             </div>
             {below && <Button size="sm" variant="outline" className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded-full shadow-sm" onClick={latest}><ArrowDown /> Latest</Button>}

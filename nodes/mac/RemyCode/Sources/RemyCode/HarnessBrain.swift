@@ -118,7 +118,7 @@ extension CodeHelper {
     func joinBrain(link: String, projects: [String], terms: BrainRunner.Terms) async throws {
         let _: Nothing = try await ask("runner.connect", [
             "name": .string(terms.name), "folders": .array(projects.map(JSON.string)), "link": .string(link),
-            "publish": .bool(terms.publish), "merge": .bool(terms.merge),
+            "publish": .bool(terms.publish), "merge": .bool(terms.merge), "app": .string(BrainRunner.opening),
         ])
     }
 

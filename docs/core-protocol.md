@@ -111,7 +111,7 @@ A device that executes runs, such as the Mac's coding helper, adds `runner.v1` t
 |---|---|
 | `runner.hello {name, engines, parallel, folders, merges?, runs}` | On every connection, and when its folders or engines change. `merges: true`: it takes `merge`, which only counts from a Mac. `runs` lists every run it is working on or still has reports for, with `begun: <its thread>` while its `runner.begin` is unanswered |
 | `runner.accept {command, waiting?, error?}` | It has the command saved, or can't do it |
-| `runner.report {run, seq, reports}` | What happened, numbered from 1 in each run |
+| `runner.report {run, seq, reports}` | What happened, numbered from 1 in each run. `waiting {reason?}` says what a queued run waits for there. A `stopped` with `cut: true` was cut off because the device closed: it stays stopped until he goes on with it |
 | `runner.begin {run, thread, parent?, title, reason?, by?, text?, folder?, access?, model?, effort?}` | A run began there: a child agent, a fix for a failing check, or one he started on the device (`by: "me"`) |
 | `runner.live {run, step?, text?}` | The current step or streaming words. Never stored |
 | `runner.part {fetch, text?, next?, error?}` | The answer to `runner.fetch` |

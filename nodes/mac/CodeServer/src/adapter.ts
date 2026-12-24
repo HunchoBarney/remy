@@ -396,6 +396,7 @@ export class Adapter {
     const name = optionalString(params.name, "name") ?? fail("invalid", "name is required.");
     if (!Array.isArray(params.folders)) return fail("invalid", "folders must be a list of open projects.");
     const named = optionalString(params.link, "link");
+    const app = optionalString(params.app, "app");
     const link = ++this.links;
     const open = new Set(params.folders);
     const folders = await harness.offered(params.folders);
@@ -405,7 +406,7 @@ export class Adapter {
         if (link !== this.links) return;
         this.link = named;
         this.offered = open;
-        this.core?.connect(name, folders.map(({ folder }) => folder), params.publish === true, params.merge === true);
+        this.core?.connect(name, folders.map(({ folder }) => folder), params.publish === true, params.merge === true, app);
       },
     };
   }
@@ -460,6 +461,21 @@ export class Adapter {
       advance: async (threadId) => {
         await harness.recover();
         await this.advanceOrFail(harness, threadId);
+      },
+      unread: async (threadId) => {
+        await harness.recover();
+        return this.ask(threadId, async (task) => {
+          const waited = new Set(task.queue?.map(({ turnId }) => turnId));
+          // T3 may work on one by itself, which ends here too.
+          const begin = await this.adopt(harness, task, true);
+          if (typeof begin === "function") {
+            begin();
+            const turn = this.activeByThread.get(threadId);
+            if (turn) await this.stopTurn(turn);
+          }
+          const back = (harness.task(threadId)?.queue ?? []).filter(({ turnId }) => !waited.has(turnId));
+          return { words: back.map(({ text }) => text), take: () => back.forEach(({ turnId }) => harness.unqueue(threadId, turnId)) };
+        });
       },
       answer: async (params) => (await this.turnAnswer(params)).result.accepted === true,
       stop: async (threadId) => {

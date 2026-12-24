@@ -7,7 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { Refused } from "@/work/core"
 import { MockWork } from "@/work/mock"
-import type { Command, Plan, Request, Thread, Told, Work } from "@/work/model"
+import type { Command, Entry, Plan, Request, Thread, Told, Work } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { projectChoice } from "../../nav"
 import { Route, type Place } from "../../route"
@@ -265,6 +265,26 @@ it("takes no press for a moment when a question takes the place of one that went
     await act(async () => { vi.advanceTimersByTime(700) })
     expect(held()).toBeNull()
   } finally { vi.useRealTimers() }
+})
+
+it("goes on with work that was cut off at one press, and shows why it stopped once and as no work", async () => {
+  const cut = task("a", { state: "stopped", step: "Remy closed while this was running.", cut: "run-a", run: undefined })
+  const log: Entry[] = [{ id: "e1", at: 1, kind: "you", text: "Fix the cart" }, { id: "e2", at: 2, kind: "notice", text: "Remy closed while this was running." }]
+  for (const [threads, place] of [[[cut], "chat"], [[cut, task("b", { agent: "scout" })], "goal"]] as const) {
+    source.entries = () => log
+    const { el, press, sent, button } = await open([...threads], place === "chat" ? { plans: [] } : {}, { area: "code", page: "chat", id: "a" })
+    expect(el.querySelectorAll("[role=log]")).toHaveLength(2)
+    expect([...el.querySelectorAll("[role=log] p")].filter((p) => p.textContent === "Remy closed while this was running.")).toHaveLength(1)
+    expect(el.querySelector("aside [aria-label=Working]")).toBeNull()
+    expect([...el.querySelectorAll("button")].filter((b) => b.textContent === "Continue")).toHaveLength(1)
+    await press("Continue")
+    expect(sent()).toEqual([{ type: "thread.say", thread: "a", text: "Go on.", key: "go-on:run-a" }])
+    expect(button("Continue")!.disabled).toBe(false)
+    act(() => root!.unmount())
+    root = undefined
+    document.body.innerHTML = ""
+    vi.restoreAllMocks()
+  }
 })
 
 it("says which helpers stop with an agent before it stops them", async () => {
