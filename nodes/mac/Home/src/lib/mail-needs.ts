@@ -42,7 +42,7 @@ const LETTERS = new Set(["person", "invite"])
 /** Somebody's mail he hasn't answered. Until Remy has read it, that's what a person wrote him this week; after, only what wants an answer. */
 export const unansweredAt = (row: MailRow, now = clock(), fallback = false) =>
   row.sort?.reply === "yes" ? !quiet(row)
-  : row.sort?.reply === undefined && important(row) && LETTERS.has(row.sort.kind) && row.at > now - WEEK && (fallback || fallbackReady(rowKey(row), now))
+  : row.sort?.reply === undefined && important(row) && LETTERS.has(row.sort!.kind) && row.at > now - WEEK && (fallback || fallbackReady(rowKey(row), now))
 
 export const unanswered = (row: MailRow) => unansweredAt(row)
 
