@@ -35,7 +35,7 @@ export function Conversation({ messages }: { messages: Message[] }) {
               {m.where && <span className="truncate text-muted-foreground">{m.where}</span>}
               <span className="shrink-0 text-faint tabular">{ago(m.at, clock())}</span>
               {m.url && (
-                <button onClick={() => open(m.url)} aria-label={`Open in ${appName(m.app)}`} className="ml-auto shrink-0 rounded-full p-0.5 text-muted-foreground opacity-0 transition-opacity duration-150 group-hover/msg:opacity-100 focus-visible:opacity-100"><ArrowUpRight className="size-3.5" /></button>
+                <button onClick={() => open(m.url)} aria-label={`Open in ${appName(m.app)}`} className="ml-auto shrink-0 rounded-full p-0.5 text-muted-foreground opacity-0 transition-opacity group-hover/msg:opacity-100 focus-visible:opacity-100"><ArrowUpRight className="size-3.5" /></button>
               )}
             </p>
             <p className="mt-0.5 text-body text-pretty whitespace-pre-wrap">{m.text}</p>
@@ -56,7 +56,7 @@ export function FileTile({ file, large }: { file: FileRef; large?: boolean }) {
   const wide = file.kind === "slides" || file.kind === "image"
   const meta = [kindName[file.kind], file.pages && `${file.pages} ${file.kind === "slides" ? "slides" : "pages"}`, file.size && size(file.size), file.modified && `edited ${ago(file.modified, clock())}`].filter(Boolean).join(" · ")
   return (
-    <button onClick={() => open(file.url)} className={cn("group/file flex w-full gap-3 rounded-card border bg-card p-2 text-left transition-[background-color,transform] duration-150 ease-out hover:bg-muted/50 active:scale-[0.99]", large && "flex-col")}>
+    <button onClick={() => open(file.url)} className={cn("group/file flex w-full gap-3 rounded-card border bg-card p-2 text-left transition-[background-color,transform] hover:bg-muted/50 active:scale-[0.99]", large && "flex-col")}>
       <span className={cn("relative grid shrink-0 place-items-center overflow-hidden rounded-[7px] border bg-white", large ? "aspect-video w-full" : wide ? "h-[45px] w-[80px]" : "h-[56px] w-[44px]")}>
         {file.preview ? <img src={file.preview} alt="" className="size-full object-cover" draggable={false} /> : <Icon className="size-5 text-muted-foreground" />}
       </span>
@@ -112,7 +112,7 @@ export function RelatedList({ items }: { items: Related[] }) {
         const when = r.kind === "pr" || !r.at ? "" : r.at > now ? `${dayLabel(r.at, now)}, ${timeOf(r.at)}` : ago(r.at, now)
         return (
           <li key={i}>
-            <button onClick={() => open(r.url ?? r.app)} className="flex w-full items-start gap-2.5 rounded-row px-2 py-1.5 text-left transition-colors duration-150 hover:bg-muted/70">
+            <button onClick={() => open(r.url ?? r.app)} className="flex w-full items-start gap-2.5 rounded-row px-2 py-1.5 text-left transition-colors hover:bg-muted/70">
               <AppLogo src={logoOf(r.app)} name={r.app} className="mt-0.5 size-4 rounded" />
               <span className="min-w-0 flex-1">
                 <span className={cn("block truncate text-body", r.kind === "pr" && "font-mono text-[12px]")}>{r.title}</span>

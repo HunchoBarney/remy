@@ -443,8 +443,9 @@ export type CoreCommand =
   | { op: "plan.start"; plan: string; expect: number }
   /** Starts one `blocked` piece without what it waits for. One that isn't blocked any more stays as it is. */
   | { op: "plan.go"; plan: string; piece: string }
-  /** Refused while a piece is going. What its pieces did stays. */
-  | { op: "plan.delete"; plan: string }
+  | { op: "plan.rename"; plan: string; expect?: number; title: string }
+  /** Refused while a piece is going. What its pieces did stays, unless `everything` deletes their threads and its own too, and then it is refused while any of those is still going. */
+  | { op: "plan.delete"; plan: string; everything?: true }
   | { op: "run.stop"; run: string }
   | { op: "run.stop"; thread: string }
   | { op: "run.stop"; all: true }

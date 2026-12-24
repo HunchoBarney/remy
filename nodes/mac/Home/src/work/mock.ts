@@ -1,7 +1,7 @@
 import { clock } from "@/lib/clock"
 import { every, weekdays } from "@/lib/schedule"
 import { coderFor, codes, contactDraft, refusal } from "./from-core"
-import { editRepo, live, withHelpers, type About, type Answer, BRAIN, type Command, type Computer, type ContactDraft, type Entry, type Issue, type NewAgent, type Plan, type PlanPiece, type Request, type SavedContact, type Thread, type Told, type Work, type Workspace } from "./model"
+import { editRepo, live, withHelpers, withPlan, type About, type Answer, BRAIN, type Command, type Computer, type ContactDraft, type Entry, type Issue, type NewAgent, type Plan, type PlanPiece, type Request, type SavedContact, type Thread, type Told, type Work, type Workspace } from "./model"
 import type { WorkSource } from "./store"
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR
@@ -308,6 +308,11 @@ export class MockWork implements WorkSource {
     this.later(6000, tick)
   }
 
+  private dropThreads(gone: Thread[]) {
+    if (gone.some((t) => live(t.state))) throw new Error("Stop its work before deleting this thread.")
+    this.set({ threads: this.work.threads.filter((t) => !gone.includes(t)) })
+  }
+
   private dropProject(gone: string) {
     const { threads, issues, projects, agents, plans } = this.work
     const its = ({ project }: { project?: string }) => project === gone
@@ -346,13 +351,7 @@ export class MockWork implements WorkSource {
         return { id }
       }
       case "thread.rename": this.thread(command.thread, { title: command.title }); return {}
-      case "thread.delete": {
-        if (await command.undone) return {}
-        const gone = withHelpers(this.work.threads, command.thread)
-        if (gone.some((t) => live(t.state))) throw new Error("Stop its work before deleting this thread.")
-        this.set({ threads: this.work.threads.filter((t) => !gone.includes(t)) })
-        return {}
-      }
+      case "thread.delete": if (!await command.undone) this.dropThreads(withHelpers(this.work.threads, command.thread)); return {}
       case "thread.say": {
         this.add(command.thread, { kind: "you", text: command.text })
         const t = this.work.threads.find((x) => x.id === command.thread)!
@@ -403,7 +402,13 @@ export class MockWork implements WorkSource {
         this.plan(plan.id, { pieces: plan.pieces.map((p) => (p.id === command.piece && p.state === "blocked" ? this.begin(plan, p) : p)) })
         return {}
       }
-      case "plan.delete": this.set({ plans: this.work.plans!.filter((p) => p.id !== command.plan) }); return {}
+      case "plan.rename": this.plan(command.plan, { title: command.title }); return {}
+      case "plan.delete": {
+        if (await command.undone) return {}
+        if (command.everything) this.dropThreads(withPlan(this.work.threads, this.work.plans!.find((p) => p.id === command.plan)!))
+        this.set({ plans: this.work.plans!.filter((p) => p.id !== command.plan) })
+        return {}
+      }
       case "pull.merge": {
         const t = this.work.threads.find((x) => x.id === command.thread)!, { merge, pull } = t
         if (merge?.state !== "ready" || !pull) return {}

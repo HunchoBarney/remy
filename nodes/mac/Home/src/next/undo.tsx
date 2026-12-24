@@ -11,13 +11,16 @@ export const takenBack = (words: string) => new Promise<boolean>((resolve) => {
     waiting.splice(waiting.indexOf(end), 1)
     clearTimeout(timer)
     window.removeEventListener("keydown", key)
+    window.removeEventListener("input", type, true)
     toast.dismiss(notice)
     resolve(undone)
   }
+  let typed = false
+  const type = () => { typed = true }
   const key = (e: KeyboardEvent) => {
     if (e.key.toLowerCase() !== "z" || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.defaultPrevented || waiting.at(-1) !== end) return
-    // In a field it takes back what he typed.
-    if ((e.target as Element).closest?.("input, textarea, [contenteditable]")) return
+    // In a field it takes back what he typed since.
+    if (typed && (e.target as Element).closest?.("input, textarea, [contenteditable]")) return
     e.preventDefault()
     end(true)
   }
@@ -25,4 +28,5 @@ export const takenBack = (words: string) => new Promise<boolean>((resolve) => {
   const timer = setTimeout(() => end(false), UNDO_MS)
   waiting.push(end)
   window.addEventListener("keydown", key)
+  window.addEventListener("input", type, true)
 })

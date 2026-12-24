@@ -138,30 +138,35 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
     return () => client.closeCalendarGrid()
   }, [client, range, settings?.epoch])
   const byId = useMemo(() => new Map(events.map((e) => [calendarEventKey(e), e])), [events])
-  const infos: CalendarInfo[] = calendars.map((c) => ({ id: c.id, name: c.name, color: colorName(c.color), email: c.account }))
-  const shown = new Set(calendars.filter((c) => c.shown).map((c) => c.id))
-  const mapped: DetailedCalendarEvent[] = events.filter((e) => shown.has(e.calendar)).map((e) => ({
-    id: calendarEventKey(e),
-    title: e.title,
-    start: new Date(e.start),
-    end: new Date(e.end),
-    isAllDay: e.all_day,
-    calendarId: e.calendar,
-    location: e.place,
-    conference: e.link ? { provider: conferenceProvider(e.link), url: href(e.link) } : undefined,
-    description: e.notes,
-    leaveBy: e.leave_by ? new Date(e.leave_by) : undefined,
-    travel: e.travel,
-  }))
+  const infos: CalendarInfo[] = useMemo(() => calendars.map((c) => ({ id: c.id, name: c.name, color: colorName(c.color), email: c.account })), [calendars])
+  const mapped: DetailedCalendarEvent[] = useMemo(() => {
+    const shown = new Set(calendars.filter((c) => c.shown).map((c) => c.id))
+    return events.filter((e) => shown.has(e.calendar)).map((e) => ({
+      id: calendarEventKey(e),
+      title: e.title,
+      start: new Date(e.start),
+      end: new Date(e.end),
+      isAllDay: e.all_day,
+      calendarId: e.calendar,
+      location: e.place,
+      conference: e.link ? { provider: conferenceProvider(e.link), url: href(e.link) } : undefined,
+      description: e.notes,
+      leaveBy: e.leave_by ? new Date(e.leave_by) : undefined,
+      travel: e.travel,
+    }))
+  }, [events, calendars])
   const requestDelete = (id: string) => {
     const event = byId.get(id)
     if (event) client.send({ type: "calendar.delete", event: eventDeletion(event) }, "calendar-edit")
   }
-  const guests = (id: string) => {
+  /** Its cached guests, and his answer, go once its account needs signing in again, or has left. */
+  const signedIn = (id: string) => {
     const event = byId.get(id)
     const source = calendars.find((c) => c.id === event?.calendar)
-    // Cached guests go once their account needs signing in again, or has left.
-    if (source?.source === "googlecalendar" && !among(calendarKeys(state), source.connection_key)) return
+    return source?.source === "googlecalendar" && !among(calendarKeys(state), source.connection_key) ? undefined : event
+  }
+  const guests = (id: string) => {
+    const event = signedIn(id)
     return event?.guest_list ?? event?.attendees
   }
   return (
@@ -187,7 +192,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         onEventCreate={(e) => client.send({ type: "calendar.create", event: draftEvent(e, fallback) }, "calendar-edit")}
         onEventUpdate={(e) => { const was = byId.get(e.id); if (was) client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit") }}
       >
-        <HomeEventDetails.Provider value={{ requestDelete, offline, guests, words: client.words }}>
+        <HomeEventDetails.Provider value={{ requestDelete, offline, guests, invite: signedIn, words: client.words }}>
           <CalendarShortcuts enabled viewOnly />
           <div data-remy-calendar role="region" aria-label="Calendar grid" tabIndex={0} className="flex h-full min-h-0 w-full gap-0 overflow-hidden rounded-xl border focus-visible:outline-ring">
             <Sidebar rail={rail} />

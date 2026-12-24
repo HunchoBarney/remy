@@ -1,17 +1,17 @@
-import { useState, type ReactNode } from "react"
+import { memo, useState, useSyncExternalStore, type ReactNode } from "react"
 import type { LucideIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
 import type { Thread } from "@/work/model"
 import { childrenOf, live } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
-import { agentOf, Dot, Face, stateWords } from "./bits"
+import { agentOf, Dot, Face, statusOf } from "./bits"
 import { PullIcon } from "./pane"
 import { threadPlace, type Place, type Route } from "./route"
 
 /** The pieces every area's second sidebar is built from, so each has its own content and the same feel. */
 export function SideItem({ icon: Icon, lead, label, count, current, onClick, strong }: { icon?: LucideIcon; lead?: ReactNode; label: string; count?: ReactNode; current?: boolean; onClick: () => void; strong?: boolean }) {
   return (
-    <button onClick={onClick} aria-current={current ? "page" : undefined} className="relative flex h-[30px] w-full shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-body text-sidebar-foreground/85 outline-none transition-colors duration-100 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60 aria-[current=page]:text-sidebar-foreground">
+    <button onClick={onClick} aria-current={current ? "page" : undefined} className="relative flex h-[30px] w-full shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-body text-sidebar-foreground/85 outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60 aria-[current=page]:text-sidebar-foreground">
       {current && <span className="nav-pill absolute inset-0 rounded-lg bg-sidebar-accent" />}
       {Icon ? <Icon className="relative size-4 shrink-0" strokeWidth={1.75} /> : lead && <span className="relative shrink-0">{lead}</span>}
       <span className={cn("relative min-w-0 flex-1 truncate", strong && "font-medium text-sidebar-foreground")}>{label}</span>
@@ -22,7 +22,7 @@ export function SideItem({ icon: Icon, lead, label, count, current, onClick, str
 export function SideGroup({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section aria-label={title} className="mt-4">
-      <div className="mb-0.5 flex h-6 items-center justify-between pr-1 pl-2.5"><h3 className="text-meta font-medium text-sidebar-foreground/55">{title}</h3>{action}</div>
+      <div className="mb-0.5 flex h-6 items-center justify-between pr-1 pl-2.5"><h3 title={title} className="min-w-0 truncate text-meta font-medium text-sidebar-foreground/55">{title}</h3>{action}</div>
       {children}
     </section>
   )
@@ -45,15 +45,15 @@ export function ordered(threads: Thread[]) {
 }
 
 /** One conversation in a sidebar: a name for a chat; what it is doing or why it failed; its branch and pull request too for coding. */
-export function ThreadItem({ thread, place, route, child }: { thread: Thread; place: Place; route: Route; child?: boolean }) {
+export const ThreadItem = memo(function ThreadItem({ thread, place, route, child }: { thread: Thread; place: Place; route: Route; child?: boolean }) {
   const work = useWork()
   const current = place.page === "chat" && place.id === thread.id
   const active = live(thread.state)
   const loud = active || thread.state === "failed"
   const rich = Boolean(thread.project)
-  const said = loud ? thread.step ?? (active ? undefined : stateWords.failed) : undefined
+  const said = loud ? statusOf(thread) : undefined
   return (
-    <button onClick={() => route.go(threadPlace(thread))} aria-current={current ? "page" : undefined} title={thread.title} className={cn("relative flex w-full items-start gap-2 rounded-lg py-[5px] pr-2 pl-2.5 text-left outline-none transition-colors duration-100 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60", child && "pl-7")}>
+    <button onClick={() => route.go(threadPlace(thread))} aria-current={current ? "page" : undefined} title={thread.title} className={cn("relative flex w-full items-start gap-2 rounded-lg [content-visibility:auto] py-[5px] pr-2 pl-2.5 text-left outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60", said || rich ? "[contain-intrinsic-size:auto_35px]" : "[contain-intrinsic-size:auto_20px]", child && "pl-7")}>
       {current && <span className="nav-pill absolute inset-0 rounded-lg bg-sidebar-accent" />}
       <Face agent={agentOf(work, thread.agent)} size={child ? 15 : 18} className="relative mt-px" />
       <span className="relative min-w-0 flex-1">
@@ -71,11 +71,13 @@ export function ThreadItem({ thread, place, route, child }: { thread: Thread; pl
       </span>
     </button>
   )
-}
+})
 /** The rest of the conversations, which stay with Remy until he looks for them. */
 export function Older() {
   const [loading, setLoading] = useState(false)
-  const older = useStore().source.older?.()
+  const { source, subscribe } = useStore()
+  const more = () => Boolean(source.older?.())
+  const older = useSyncExternalStore(subscribe, more, more) && source.older?.()
   if (!older) return null
   return <button disabled={loading} onClick={() => { setLoading(true); void older().catch(() => undefined).finally(() => setLoading(false)) }} className="h-[30px] w-full rounded-lg px-2.5 text-left text-small text-sidebar-foreground/55 outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{loading ? "Loading…" : "Show older"}</button>
 }

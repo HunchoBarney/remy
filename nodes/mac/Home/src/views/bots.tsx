@@ -192,8 +192,8 @@ export function BotsView({ openCode, openChat }: { openCode?: () => void; openCh
   const edit = (value: Bot | "new") => { client.clearError("bots-change"); setEditor(value) }
   const avatar = (n: number, size: number) => n === -1 ? <RemyMark size={size} /> : n === -2 ? <Code2 size={size} /> : <img className="shrink-0" width={size} height={size} alt="" src={botAvatar(n)} />
   const notice = errors["bots-change"] || errors["bots-load"]
-  return <div ref={view} className="flex h-full min-w-0 gap-7 px-5 pb-5 text-body @min-[800px]/view:gap-11">
-    <div className={cn("w-full shrink-0 overflow-y-auto px-0.5 pb-3 @min-[580px]/view:block @min-[580px]/view:w-[28%]", detail && "hidden")}>
+  return <div ref={view} className="flex h-full min-w-0 gap-7 px-5 pb-5 text-body group-data-[room~=800]/view:gap-11">
+    <div className={cn("w-full shrink-0 overflow-y-auto px-0.5 pb-3 group-data-[room~=580]/view:block group-data-[room~=580]/view:w-[28%]", detail && "hidden")}>
       <div className="sticky top-0 z-10 mb-3 bg-transparent py-1.5">
         <label className="flex h-9 items-center gap-2 rounded-xl border bg-card/85 px-3 shadow-xs backdrop-blur-xl focus-within:ring-2 focus-within:ring-ring/50">
           <Search className="size-4 shrink-0 text-muted-foreground" />
@@ -220,8 +220,8 @@ export function BotsView({ openCode, openChat }: { openCode?: () => void; openCh
         </button>)}
       </>}
     </div>
-    <section className={cn("min-w-0 flex-1 flex-col pt-3 pr-1 @min-[580px]/view:flex", detail ? "flex" : "hidden")}>
-      <button className="mb-2 flex items-center gap-1 self-start @min-[580px]/view:hidden" onClick={() => setDetail(false)}><ArrowLeft className="size-4" /> All bots</button>
+    <section className={cn("min-w-0 flex-1 flex-col pt-3 pr-1 group-data-[room~=580]/view:flex", detail ? "flex" : "hidden")}>
+      <button className="mb-2 flex items-center gap-1 self-start group-data-[room~=580]/view:hidden" onClick={() => setDetail(false)}><ArrowLeft className="size-4" /> All bots</button>
       <header className="mb-5 flex shrink-0 flex-wrap items-center gap-3">
         {avatar(selected.avatar, 52)}
         <div className="min-w-0 flex-1 basis-28 wrap-anywhere">

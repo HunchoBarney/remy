@@ -6,24 +6,27 @@ import { Button } from "@/components/ui/button"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import { ago, clock as timeOf, dayLabel } from "@/lib/format"
 import { dayWords, every, nextAt, scheduleWords, weekdays } from "@/lib/schedule"
+import { room } from "@/lib/room"
 import { cn } from "@/lib/utils"
 import { useRemyState } from "@/state"
 import { Confirm } from "@/views/settings"
-import { childrenOf, closed, live, type Access, type Agent, type Did, type NewAgent, type Thread, type Work } from "@/work/model"
+import { atWork, childrenOf, closed, live, type Access, type Agent, type Did, type NewAgent, type Thread, type Work } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { Ask } from "./ask"
-import { agentOf, AppMark, Dot, Face, Since, Pick, stateWords, useMinute } from "./bits"
+import { agentOf, AppMark, Dot, Face, Since, Pick, stateWords, statusOf, useMinute } from "./bits"
 import { draftBot } from "./bot-draft"
 import { Words } from "./code/issue-card"
 import { DidRow } from "./did"
 import { PullIcon } from "./pane"
-import { RequestCard } from "./request"
+import { useRequestCards } from "./request"
 import { addDevice, issuePlace, useAreaPlace, type Route } from "./route"
 import { Older, Side, SideItem } from "./side"
 import { useStopThread } from "./stop"
 import { ThreadView } from "./thread"
 import { UsersRound } from "lucide-react"
 import { Unsaved } from "@/components/unsaved"
+
+const wide = room(720, 820)
 
 /** What an agent is on right now: the thread that is live, or nothing. */
 export function nowOf(work: Work, agent: Agent) {
@@ -54,7 +57,7 @@ export function BotsSide({ route }: { route: Route }) {
           const { thread } = nowOf(work, a)
           return (
             <li key={a.id}>
-              <button onClick={() => route.go({ area: "bots", id: a.id })} aria-current={here === a.id ? "page" : undefined} className="relative flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left outline-none transition-colors duration-100 hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">
+              <button onClick={() => route.go({ area: "bots", id: a.id })} aria-current={here === a.id ? "page" : undefined} className="relative flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60">
                 {here === a.id && <span className="nav-pill absolute inset-0 rounded-xl bg-sidebar-accent" />}
                 <Face agent={a} size={32} state={thread?.state} className="relative" />
                 <span className="relative min-w-0 flex-1"><span className="block truncate text-body font-medium">{a.name}</span><span className="block truncate text-small text-sidebar-foreground/60">{thread ? thread.step ?? thread.title : idleLine(a, now, on)}</span></span>
@@ -71,30 +74,27 @@ function Everyone({ route }: { route: Route }) {
   const work = useWork()
   const now = useMinute()
   const on = useSchedules()
-  const midnight = new Date(now).setHours(0, 0, 0, 0)
   const coming = work.agents.flatMap((agent) => { const at = startsAt(agent, now, on); return at ? [{ agent, at }] : [] }).sort((a, b) => a.at - b.at)
   const finished = work.threads.filter((t) => t.state && !live(t.state)).sort((a, b) => b.at - a.at).slice(0, 6)
   return (
-    <div className="@container h-full overflow-y-auto px-6 pb-10">
-      <div className="mx-auto grid max-w-[1080px] gap-x-8 gap-y-8 @min-[820px]:grid-cols-[minmax(0,1fr)_320px]">
+    <div ref={wide} className="group/wide h-full overflow-y-auto px-6 pb-10">
+      <div className="mx-auto grid max-w-[1080px] gap-x-8 gap-y-8 group-data-[room~=820]/wide:grid-cols-[minmax(0,1fr)_320px]">
         <div className="min-w-0"><ul aria-label="Everyone">
           {work.agents.map((a) => {
             const { thread, more } = nowOf(work, a)
             const kids = thread ? childrenOf(work, thread.id).filter((c) => live(c.state)) : []
-            const today = work.did.filter((d) => d.agent === a.id && d.at >= midnight).length
             return (
               <li key={a.id} className="group flex items-start gap-4 border-b py-4 first:pt-1 last:border-0">
-                <button onClick={() => route.go({ area: "bots", id: a.id })} aria-label={a.name} className="rounded-2xl outline-none transition-transform duration-150 ease-out hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={a} size={56} className={thread?.state === "running" ? "face-work" : undefined} /></button>
+                <button onClick={() => route.go({ area: "bots", id: a.id })} aria-label={a.name} className="rounded-2xl outline-none transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={a} size={56} className={thread && atWork(work, thread) ? "face-work" : undefined} /></button>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline gap-2">
-                    <button onClick={() => route.go({ area: "bots", id: a.id })} className="rounded text-lead font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{a.name}</button>
+                    <button onClick={() => route.go({ area: "bots", id: a.id })} className="rounded text-lead font-semibold underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">{a.name}</button>
                     <span className="min-w-0 truncate text-small text-muted-foreground">{a.role}</span>
-                    <span className="ml-auto shrink-0 text-small text-muted-foreground tabular">{today ? today + " done today" : idleLine(a, now, on)}</span>
                   </div>
                   {thread ? (
                     <button onClick={() => route.open(thread)} className="mt-1 -ml-2 flex w-[calc(100%+8px)] items-center gap-2 rounded-lg px-2 py-1 text-left outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
                       <Dot state={thread.state!} /><span className="min-w-0 truncate text-body font-medium">{thread.title}</span>
-                      <span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{thread.step}</span>
+                      <span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{statusOf(thread)}</span>
                       {kids.length > 0 && <span className="flex -space-x-1.5">{kids.map((k) => <Face key={k.id} agent={agentOf(work, k.agent)} size={18} />)}</span>}
                       {thread.started_at && <Since from={thread.started_at} />}
                     </button>
@@ -111,7 +111,7 @@ function Everyone({ route }: { route: Route }) {
             <button key={t.id} onClick={() => route.open(t)} className="-mx-2 flex h-9 w-[calc(100%+16px)] items-center gap-2.5 rounded-row px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
               <Face agent={agentOf(work, t.agent)} size={22} />
               <span className="min-w-0 truncate font-medium">{t.title}</span>
-              <span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{t.state === "done" ? t.step : t.step ?? stateWords[t.state!]}</span>
+              <span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{t.state === "done" ? cameOf(t, []) : statusOf(t)}</span>
               {t.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={t.pull} />#{t.pull.number}</span>}
               {t.state !== "done" && <Dot state={t.state!} />}
               <span className="shrink-0 text-small text-faint tabular">{ago(t.at, now)}</span>
@@ -283,7 +283,7 @@ function When({ agent }: { agent: Agent }) {
 
 /** What a task is doing or came to, unless its title or what is listed below already says so. */
 const cameOf = (t: Thread, did: Did[]) => {
-  const said = t.state === "failed" ? t.step ?? stateWords.failed : live(t.state) ? t.step : t.result ?? t.step
+  const said = t.state === "failed" ? t.step ?? stateWords.failed : live(t.state) ? statusOf(t) : t.result ?? t.step
   return said === t.title || did.some((d) => d.thread === t.id && [d.text, d.about, d.why].includes(said)) ? undefined : said
 }
 
@@ -293,21 +293,24 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
   const stop = useStopThread()
   const now = useMinute()
   const { thread } = nowOf(work, agent)
-  const requests = work.requests.filter((r) => r.agent === agent.id)
+  const cards = useRequestCards(work.requests.filter((r) => r.agent === agent.id), route)
   const threads = work.threads.filter((t) => t.agent === agent.id && t !== thread).sort((a, b) => b.at - a.at)
   const issues = work.issues.filter((i) => i.assignee === agent.id && !closed(i))
-  const did = work.did.filter((d) => d.agent === agent.id)
+  const ran = (d: Did) => Boolean(d.thread) && d.item?.kind === "agent" && d.item.id === agent.id
+  // The last run of a task listed here is that task's own line, so it isn't said again below.
+  const did = work.did.filter((d, _, all) => d.agent === agent.id && !(ran(d) && threads.some((t) => t.id === d.thread) && all.find((o) => ran(o) && o.thread === d.thread) === d))
   const project = work.projects.find((p) => p.id === agent.project)
   const busy = thread?.state === "running" || thread?.state === "queued"
+  const working = thread && atWork(work, thread)
   const bot = agent.kind !== "lead"
   const [starting, setStarting] = useState(false)
   const runNow = async () => { setStarting(true); await run({ type: "agent.run", agent: agent.id }); setStarting(false) }
   const remove = async () => { if (await run({ type: "agent.delete", agent: agent.id })) route.go({ area: "bots" }) }
   return (
-    <div className="@container h-full overflow-y-auto px-6 pb-10">
+    <div ref={wide} className="group/wide h-full overflow-y-auto px-6 pb-10">
       <div className="mx-auto max-w-[1000px]">
         <header className="flex items-center gap-4 pb-4">
-          <Face agent={agent} size={76} className={busy ? "face-work" : undefined} />
+          <Face agent={agent} size={76} className={working ? "face-work" : undefined} />
           <div className="min-w-0 flex-1">
             <h2 className="text-display font-semibold">{bot ? <Words place={"bot:" + agent.id + ":name"} label="name" value={agent.name} onSave={async (name, was) => Boolean(await run({ type: "agent.update", agent: agent.id, patch: { name }, was: { name: was } }))} /> : agent.name}</h2>
             <p className="text-body text-muted-foreground">{agent.role}</p>
@@ -322,16 +325,16 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
             <Dot state={thread.state!} />
             <button onClick={() => route.open(thread)} className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
               <span className="block truncate text-body font-medium">{thread.title}</span>
-              {busy ? <TextShimmer as="span" duration={2} className="block truncate text-small">{thread.step ?? "Working"}</TextShimmer> : <span className="block truncate text-small text-muted-foreground">{thread.step ?? stateWords[thread.state!]}</span>}
+              {working ? <TextShimmer as="span" duration={2} className="block truncate text-small">{statusOf(thread)!}</TextShimmer> : <span className="block truncate text-small text-muted-foreground">{statusOf(thread)}</span>}
             </button>
             {thread.started_at && <Since from={thread.started_at} />}
             {busy && <Button size="xs" variant="ghost" onClick={() => void stop(thread.id)}><Square className="size-2.5! fill-current" /> Stop</Button>}
           </div>
         )}
         <Ask key={agent.id} place={"bot:" + agent.id} agent={agent.id} quiet placeholder={"Ask " + agent.name} onStarted={route.open} onAddDevice={() => route.go(addDevice)} />
-        <div className="mt-6 grid gap-x-10 gap-y-7 @min-[720px]:grid-cols-[minmax(0,1fr)_280px]">
+        <div className="mt-6 grid gap-x-10 gap-y-7 group-data-[room~=720]/wide:grid-cols-[minmax(0,1fr)_280px]">
           <div className="space-y-7">
-            {requests.length > 0 && <section aria-label="Needs you" className="space-y-2"><h3 className="text-small font-semibold">Needs you</h3>{requests.map((r) => <RequestCard key={r.id} request={r} route={route} />)}</section>}
+            {cards && <section aria-label="Needs you" className="-mb-2"><h3 className="mb-2 text-small font-semibold">Needs you</h3>{cards}</section>}
             {issues.length > 0 && <section aria-label="Issues"><h3 className="mb-1 text-small font-semibold">On its list</h3>{issues.map((i) => <button key={i.id} onClick={() => route.go(issuePlace(i))} className="-mx-2 flex h-8 w-[calc(100%+16px)] items-center gap-2.5 rounded-lg px-2 text-left text-body outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50"><Dot state={i.state === "doing" ? "running" : i.state === "review" ? "needs_you" : "queued"} /><span className="text-small text-muted-foreground tabular">{i.key}</span><span className="min-w-0 flex-1 truncate">{i.title}</span></button>)}</section>}
             <section aria-label="Work">
               <h3 className="mb-1 text-small font-semibold">Past work</h3>
@@ -385,7 +388,7 @@ function NewBot({ route, container, open }: { route: Route; container: HTMLEleme
       <textarea autoFocus aria-label="What should it do?" placeholder="What should it do?" rows={2} value={text} readOnly={busy} onChange={(e) => write(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void create() } }} className="field-sizing-content min-h-16 w-full resize-none rounded-card border bg-card px-3.5 py-2.5 text-[14px] leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring/40" />
       {!bot ? <div className="mt-3 flex flex-col items-start gap-1">{examples.map((e) => <Button key={e} size="sm" variant="ghost" className="max-w-full rounded-full font-normal text-muted-foreground" onClick={() => write(e)}><span className="truncate">{e}</span></Button>)}</div> : (
         <div className="mt-5 flex gap-5">
-          <button aria-label="Another face" title="Another face" onClick={() => change({ face: (bot.face + 1) % 6 })} className="size-[84px] shrink-0 rounded-2xl outline-none transition-transform duration-150 ease-out hover:-translate-y-0.5 active:scale-95 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={bot} size={84} /></button>
+          <button aria-label="Another face" title="Another face" onClick={() => change({ face: (bot.face + 1) % 6 })} className="size-[84px] shrink-0 rounded-2xl outline-none transition-transform hover:-translate-y-0.5 active:scale-95 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={bot} size={84} /></button>
           <div className="min-w-0 flex-1 space-y-3">
             <div><input aria-label="Name" value={bot.name} maxLength={24} onChange={(e) => change({ name: e.target.value })} className="-ml-1.5 w-full rounded-md bg-transparent px-1.5 text-[19px] font-semibold tracking-[-0.01em] outline-none hover:bg-muted/60 focus:bg-muted/70" /><p className="text-body text-muted-foreground">{bot.role}</p></div>
             <div className="flex flex-wrap gap-1.5 text-small">

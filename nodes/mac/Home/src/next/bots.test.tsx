@@ -161,6 +161,20 @@ it("says how its past work ended", async () => {
   expect(text).not.toContain("Nothing yet")
 })
 
+it("says once that a task it lists has run, and keeps its earlier runs", async () => {
+  const { part } = await open("pixel", [], (work) => {
+    const task = work.threads.find((t) => t.agent === "pixel" && t.state === "failed")!
+    task.title = "Tidy the icons"
+    const ran = (id: string, at: number, text: string) => ({ id, at, agent: "pixel", text, thread: task.id, task: task.title, item: { kind: "agent" as const, id: "pixel" } })
+    work.did = [ran("last", 3, "Pixel didn't finish its run"), ran("before", 2, "Pixel finished its run"), { ...ran("sent", 1, "Sent the icons"), item: undefined }]
+  })
+  const text = part("Work")!.textContent!
+  expect(text).toContain("Tidy the icons")
+  expect(text).not.toContain("Pixel didn't finish its run")
+  expect(text).toContain("Pixel finished its runTidy the icons")
+  expect(text).toContain("Sent the iconsTidy the icons")
+})
+
 it("says what another running task is doing now, not what it made before", async () => {
   const { source, part } = await open("patch", [], (work) => work.threads.push({ ...work.threads.find((t) => t.id === "reconnect")!, id: "second", title: "Second task", parent: undefined, at: 1, step: "Running the tests now", result: "Yesterday’s pull request" }))
   expect(source.read().threads.some((t) => t.id === "second")).toBe(true)

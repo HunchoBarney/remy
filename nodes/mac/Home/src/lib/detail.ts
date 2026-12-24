@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react"
 
 /** caret: open the card's draft straight into editing, with the caret at this offset. A plan card's id is "change", or "paused" when the month's budget ran out.
  * searched: ⌘K opened this event's card, so it only reads; `account` is the connection it came from, and it leaves with it. */
-export type Detail = { kind: "feed" | "suggestion" | "task" | "event" | "plan" | "tv" | "call"; id: string; caret?: number; searched?: { account?: string; found?: boolean } } | null
+export type Detail = { kind: "feed" | "suggestion" | "task" | "event" | "plan" | "tv" | "call" | "whoop"; id: string; caret?: number; searched?: { account?: string; found?: boolean } } | null
 
 let current: Detail = null
 const listeners = new Set<() => void>()
@@ -16,6 +16,8 @@ export function openDetail(next: Detail) {
 export function closeDetail(expected: Detail) {
   if (current === expected) openDetail(null)
 }
+
+export const shownDetail = () => current
 
 export const useDetail = () => useSyncExternalStore(subscribe, () => current)
 

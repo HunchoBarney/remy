@@ -26,23 +26,23 @@ export const pullState: Record<Pull["state"], string> = { draft: "Draft", open: 
 
 const mergeWords = { ready: "Shows you the commit, changes and checks first", busy: "Once the work in this task is done", offline: "Its computer is offline", asking: "Checking the pull request…" }
 /** Has its computer look at the pull request as it is now and ask him about that commit. Only his yes to that question merges it. */
-function Merge({ thread: { id, merge }, url }: { thread: Thread; url: string }) {
+function Merge({ thread: { id, merge }, url, asked }: { thread: Thread; url: string; asked?: boolean }) {
   const { run } = useStore()
   const request = useWork().requests.find((r) => r.thread === id && r.kind === "merge")
   if (!merge) return null
-  if (merge.state === "asking" && request) return <RequestCard request={request} inThread />
+  if (merge.state === "asking" && request && !asked) return <RequestCard request={request} inThread />
   return (
     <section aria-label="Merge">
       {merge.why && merge.state !== "asking" && <p role="alert" className="mb-2 text-pretty text-destructive">{merge.why}</p>}
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
         <Button size="sm" variant="outline" disabled={merge.state !== "ready"} onClick={() => void run({ type: "pull.merge", thread: id, url })}><GitMerge /> Merge…</Button>
-        <span role="status" className="text-small text-muted-foreground">{mergeWords[merge.state]}</span>
+        <span role="status" className="text-small text-muted-foreground">{merge.state === "asking" && request ? "Waiting for your answer" : mergeWords[merge.state]}</span>
       </div>
     </section>
   )
 }
 
-function PullView({ thread, pull }: { thread: Thread; pull: Pull }) {
+function PullView({ thread, pull, asked }: { thread: Thread; pull: Pull; asked?: boolean }) {
   const client = useClient()
   const work = useWork()
   const now = useMinute()
@@ -59,7 +59,7 @@ function PullView({ thread, pull }: { thread: Thread; pull: Pull }) {
         </p>}
         {pull.body && <p className="mt-1.5 whitespace-pre-wrap text-pretty text-foreground/85 wrap-anywhere">{pull.body}</p>}
       </div>
-      {pull.url && <Merge thread={thread} url={pull.url} />}
+      {pull.url && <Merge thread={thread} url={pull.url} asked={asked} />}
       {pull.checks.length > 0 && <section aria-label="Checks">
         <h4 className="mb-1 text-small font-medium text-muted-foreground">Checks</h4>
         <ul>{pull.checks.map((c) => <li key={c.name} className="flex h-7 items-center gap-2"><CheckMark state={c.state} /> <span className="flex-1">{c.name}</span><span className="text-small text-muted-foreground tabular">{c.detail}</span></li>)}</ul>
@@ -72,10 +72,13 @@ function PullView({ thread, pull }: { thread: Thread; pull: Pull }) {
   )
 }
 
-const tabs: { pane: Pane; label: string }[] = [{ pane: "changes", label: "Changes" }, { pane: "tests", label: "Tests" }, { pane: "terminal", label: "Terminal" }, { pane: "pull", label: "Pull request" }]
-/** This Mac's working copy or what the computer it runs on last sent. */
+export const panes: { pane: Pane; label: string }[] = [{ pane: "changes", label: "Changes" }, { pane: "tests", label: "Tests" }, { pane: "terminal", label: "Terminal" }, { pane: "pull", label: "Pull request" }]
+export const hasPane = (thread: Thread, here: Here | undefined, pane: Pane) => Boolean(here) || pane === "changes" || pane === "terminal" || (pane === "pull" && Boolean(thread.pull))
+/** This Mac's working copy or what the computer it runs on last sent. `asked`: what waits for his yes already shows beside it. */
+export const PaneBody = ({ thread, here, pane, asked }: { thread: Thread; here?: Here; pane: Pane; asked?: boolean }) =>
+  here ? <ViewBoundary key={pane}><HerePane here={here} pane={pane} /></ViewBoundary> : pane === "pull" ? thread.pull && <PullView thread={thread} pull={thread.pull} asked={asked} /> : <Sent key={[thread.id, pane, thread.diff?.workspace].join()} thread={thread} pane={pane} />
 export function WorkPane({ thread, here, pane: asked, show, close }: { thread: Thread; here?: Here; pane: Pane; show: (pane: Pane) => void; close: () => void }) {
-  const has = (pane: Pane) => Boolean(here) || pane === "changes" || pane === "terminal" || (pane === "pull" && Boolean(thread.pull))
+  const has = (pane: Pane) => hasPane(thread, here, pane)
   const pane = has(asked) ? asked : "changes"
   return (
     <aside aria-label="Workspace" className="mx-3 mb-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-card border bg-card/95">
@@ -84,10 +87,10 @@ export function WorkPane({ thread, here, pane: asked, show, close }: { thread: T
         <Button size="icon-xs" variant="ghost" aria-label="Close workspace" autoFocus onClick={close}><X /></Button>
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-0.5 border-b px-1.5 py-1" role="tablist">
-        {tabs.filter((t) => has(t.pane)).map((t) => <button key={t.pane} role="tab" aria-selected={pane === t.pane} onClick={() => show(t.pane)} className="h-7 rounded-md px-2.5 text-small font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-muted aria-selected:text-foreground">{t.label}</button>)}
+        {panes.filter((t) => has(t.pane)).map((t) => <button key={t.pane} role="tab" aria-selected={pane === t.pane} onClick={() => show(t.pane)} className="h-[24px] rounded-md px-2.5 text-small font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-muted aria-selected:text-foreground">{t.label}</button>)}
       </div>
       <div className="min-h-0 flex-1 overflow-auto p-3 text-body" role="tabpanel">
-        {here ? <ViewBoundary key={pane}><HerePane here={here} pane={pane} /></ViewBoundary> : pane === "pull" ? thread.pull && <PullView thread={thread} pull={thread.pull} /> : <Sent key={[thread.id, pane, thread.diff?.workspace].join()} thread={thread} pane={pane} />}
+        <PaneBody thread={thread} here={here} pane={pane} />
       </div>
     </aside>
   )

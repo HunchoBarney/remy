@@ -39,6 +39,7 @@ async function open(at: string, change: Partial<Work> = {}) {
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
   await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={store}><NextShell native={false} route={route} /><Toaster /></WorkProvider></RemyProvider></TooltipProvider>))
+  await act(() => vi.dynamicImportSettled())
   const pass = (ms = 300) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
   const named = (b: Element) => b.getAttribute("aria-label") ?? b.textContent!.trim()
   const button = (name: string) => [...document.querySelectorAll<HTMLElement>("button, [role=menuitem]")].find((b) => named(b) === name)
@@ -59,9 +60,9 @@ async function open(at: string, change: Partial<Work> = {}) {
   return { source, store, route, errors, pass, button, menu, press, write, items, dialog, thread }
 }
 
-it("renames a chat, and keeps his words open when that is refused", async () => {
+it("renames a goal, and keeps his words open when that is refused", async () => {
   const { source, errors, menu, write, press, dialog, thread } = await open("folders")
-  await menu("Chat options", "Rename")
+  await menu("Goal options", "Rename")
   const run = vi.spyOn(source, "run").mockRejectedValueOnce(new Error("Remy didn’t answer. Try again."))
   await write("  Worktrees, at last  ")
   await press("Save")
@@ -75,7 +76,7 @@ it("renames a chat, and keeps his words open when that is refused", async () => 
 
 it("shows a name given on another device before his replaces it", async () => {
   const { source, pass, menu, write, press, dialog, thread } = await open("folders")
-  await menu("Chat options", "Rename")
+  await menu("Goal options", "Rename")
   await write("Mine")
   act(() => void source.run({ type: "thread.rename", thread: "folders", title: "Theirs", was: "" }))
   await pass()
@@ -88,7 +89,7 @@ it("takes a chat away at once, brings it back on Undo, and deletes it once that 
   const { store, route, pass, menu, press, thread } = await open("folders")
   const shown = () => store.read().threads.some((t) => t.id === "folders")
   const place = route.read()
-  await menu("Chat options", "Delete")
+  await menu("Goal options", "Delete")
   expect([shown(), Boolean(thread("folders"))]).toEqual([false, true])
   expect(route.read()).toEqual({ area: "code" })
   await press("Undo")
@@ -96,24 +97,30 @@ it("takes a chat away at once, brings it back on Undo, and deletes it once that 
   expect(route.read()).toEqual(place)
   await pass(10_000)
   expect(thread("folders")).toBeTruthy()
-  await menu("Chat options", "Delete")
+  await menu("Goal options", "Delete")
   await pass(5_000)
   expect(thread("folders")).toBeTruthy()
   await pass(1_500)
   expect(thread("folders")).toBeUndefined()
 })
 
-it("takes back the newest delete with ⌘Z, and leaves a field's own undo alone", async () => {
+it("takes back the newest delete with ⌘Z, and leaves what he typed since to its field", async () => {
   const { store, pass, route, menu } = await open("folders")
   const shown = (id: string) => store.read().threads.some((t) => t.id === id)
   const undo = (on: Element = document.body) => act(async () => { on.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true })) })
   const other = store.read().threads.find((t) => t.id !== "folders" && !live(t.state) && !store.read().threads.some((c) => c.parent === t.id))!
-  await menu("Chat options", "Delete")
+  await menu("Goal options", "Delete")
   act(() => route.go(threadPlace(other)))
   await pass()
   await menu("Chat options", "Delete")
   expect([shown("folders"), shown(other.id)]).toEqual([false, false])
-  await undo(document.body.appendChild(document.createElement("input")))
+  const box = document.body.appendChild(document.createElement("input"))
+  await undo(box)
+  await pass()
+  expect(shown(other.id)).toBe(true)
+  await menu("Chat options", "Delete")
+  box.dispatchEvent(new Event("input", { bubbles: true }))
+  await undo(box)
   expect(shown(other.id)).toBe(false)
   await undo()
   await pass()
@@ -128,7 +135,7 @@ it("leaves him where he went while a chat was being stopped", async () => {
   const really = source.run.bind(source)
   let go = () => {}
   vi.spyOn(source, "run").mockImplementation(async (command) => { if (command.type === "stop") await new Promise<void>((done) => { go = done }); return really(command) })
-  await menu("Chat options", "Stop and delete…")
+  await menu("Goal options", "Stop and delete…")
   await press("Stop and delete")
   const place = threadPlace(thread("folders")!)
   act(() => route.go(place))
@@ -143,12 +150,12 @@ it("leaves him where he went while a chat was being stopped", async () => {
 it("stops a chat that is working, with everything under it, before it deletes any of it", async () => {
   const { source, errors, pass, menu, press, dialog, thread } = await open("ship")
   const run = vi.spyOn(source, "run")
-  await menu("Chat options", "Stop and delete…")
+  await menu("Goal options", "Stop and delete…")
   expect(dialog()!.textContent).toContain("Get reconnecting solid before Friday")
   expect(dialog()!.textContent).toContain("The chats it started are deleted too.")
   await press("Cancel")
   expect(run).not.toHaveBeenCalled()
-  await menu("Chat options", "Stop and delete…")
+  await menu("Goal options", "Stop and delete…")
   await press("Stop and delete")
   expect(run.mock.calls.map(([c]) => c.type)).toEqual(["stop", "thread.delete"])
   await pass(7_000)
@@ -159,7 +166,7 @@ it("stops a chat that is working, with everything under it, before it deletes an
 it("deletes nothing when what is going can't be stopped", async () => {
   const { source, menu, press, thread } = await open("ship")
   const run = vi.spyOn(source, "run").mockResolvedValue({ unconfirmed: ["ship"] })
-  await menu("Chat options", "Stop and delete…")
+  await menu("Goal options", "Stop and delete…")
   await press("Stop and delete")
   expect(run.mock.calls.map(([c]) => c.type)).toEqual(["stop"])
   expect(thread("ship")).toBeTruthy()
@@ -167,12 +174,12 @@ it("deletes nothing when what is going can't be stopped", async () => {
 
 it("offers Delete only where the brain can, and nothing while offline", async () => {
   const old = await open("folders", { deletes: false })
-  await old.menu("Chat options")
+  await old.menu("Goal options")
   expect(old.items()).toEqual(["Rename"])
   act(() => root!.unmount())
   document.body.innerHTML = ""
   const away = await open("folders", { offline: true })
-  await away.menu("Chat options")
+  await away.menu("Goal options")
   expect([...document.querySelectorAll("[role=menuitem]")].map((i) => i.hasAttribute("data-disabled"))).toEqual([true, true])
 })
 
@@ -191,4 +198,79 @@ it("renames a project, and says what goes with it before it deletes one", async 
   expect([thread("folders"), work.issues.find((i) => i.project === "remy")]).toEqual([undefined, undefined])
   expect(work.agents.find((a) => a.id === "patch")).toMatchObject({ project: undefined, paused: true })
   expect(projectChoice.read()).toBe("")
+})
+
+const set = (source: MockWork, change: Partial<Work>) => (source as unknown as { set: (change: Partial<Work>) => void }).set(change)
+const planned = (source: MockWork) => source.read().plans![0]
+async function plan() {
+  const it = await open("folders")
+  void it.source.run({ type: "plan.create", project: "remy", goal: "Launch the site", key: "p" })
+  await it.pass(20_000)
+  const { id, pieces } = planned(it.source)
+  act(() => it.route.go({ area: "code", page: "goal", id }))
+  await it.pass()
+  return { ...it, id, start: async () => { void it.source.run({ type: "plan.start", plan: id, pieces }); await it.pass(1_000) } }
+}
+
+it("renames and deletes a goal that is still a plan", async () => {
+  const { source, store, route, pass, menu, write, press, id } = await plan()
+  await menu("Goal options", "Rename")
+  await write("Launch day")
+  await press("Save")
+  expect(planned(source).title).toBe("Launch day")
+  expect(document.querySelector(`[aria-label=Create] [title="Launch day"]`)).toBeTruthy()
+  await menu("Goal options", "Delete")
+  expect([store.read().plans, route.read()]).toEqual([[], { area: "code" }])
+  await press("Undo")
+  expect(route.read()).toEqual({ area: "code", page: "goal", id })
+  await menu("Goal options", "Delete")
+  await pass(7_000)
+  expect(source.read().plans).toEqual([])
+})
+
+it("stops a planned goal's agents, then deletes their chats with it", async () => {
+  const { source, errors, pass, menu, press, dialog, start } = await plan()
+  await start()
+  const team = planned(source).pieces.flatMap((p) => p.thread ?? [])
+  expect(team.length).toBeGreaterThan(0)
+  await menu("Goal options", "Stop and delete…")
+  expect(dialog()!.textContent).toContain("Its agents’ chats are deleted too.")
+  await press("Stop and delete")
+  await pass(7_000)
+  expect(source.read().plans).toEqual([])
+  expect(source.read().threads.filter((t) => team.includes(t.id))).toEqual([])
+  expect(errors).toEqual([])
+})
+
+it("stops a helper he went on with himself too, before it goes with its chat", async () => {
+  const { source, menu, press } = await open("ship")
+  act(() => set(source, { threads: source.read().threads.map((t) => (t.id === "reconnect" ? { ...t, detached: true } : t)) }))
+  const run = vi.spyOn(source, "run")
+  await menu("Goal options", "Stop and delete…")
+  await press("Stop and delete")
+  expect(run.mock.calls.flatMap(([c]) => (c.type === "stop" ? [c.thread] : []))).toEqual(["ship", "reconnect"])
+})
+
+it("says a chat wasn't deleted when the link went while it was being stopped", async () => {
+  const { source, pass, menu, press, thread } = await open("ship")
+  const run = vi.spyOn(source, "run").mockImplementation(async () => { set(source, { offline: true }); return { unreached: true } })
+  await menu("Goal options", "Stop and delete…")
+  await press("Stop and delete")
+  await act(() => vi.dynamicImportSettled())
+  await pass()
+  expect(run.mock.calls.map(([c]) => c.type)).toEqual(["stop"])
+  expect(thread("ship")).toBeTruthy()
+  expect(document.body.textContent).toContain("“Get reconnecting solid before Friday” wasn’t deleted, because Remy isn’t connected.")
+})
+
+it("lists every project with its menu, and goes back to the goal when one agent's chat is deleted", async () => {
+  const { source, route, pass, menu, press } = await open("reconnect-logs")
+  const groups = [...document.querySelectorAll("[aria-label=Create] section")].map((g) => [g.getAttribute("aria-label"), Boolean(g.querySelector("[aria-label='Project options']"))])
+  expect(groups).toEqual(source.read().projects.map((p) => [p.name, true]))
+  expect(source.read().threads.some((t) => t.project === "gaze")).toBe(false)
+  await menu("Chat options", "Delete")
+  expect(route.read()).toEqual({ area: "code", page: "chat", id: "ship" })
+  await press("Undo")
+  await pass()
+  expect(route.read()).toEqual({ area: "code", page: "chat", id: "reconnect-logs" })
 })

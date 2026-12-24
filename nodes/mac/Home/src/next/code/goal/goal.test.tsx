@@ -1,0 +1,491 @@
+// @vitest-environment happy-dom
+import { act } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { RemyClient } from "@/bridge/client"
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { RemyProvider } from "@/state"
+import { Refused } from "@/work/core"
+import { MockWork } from "@/work/mock"
+import type { Command, Plan, Request, Thread, Told, Work } from "@/work/model"
+import { WorkProvider, WorkStore } from "@/work/store"
+import { projectChoice } from "../../nav"
+import { Route, type Place } from "../../route"
+import { conversation, goalsOf } from "./goals"
+import { Create } from "./page"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+delete (Element.prototype as Partial<Element>).animate
+Element.prototype.hasPointerCapture = () => false
+Element.prototype.scrollIntoView = () => {}
+let root: Root | undefined
+let source: MockWork
+beforeEach(() => { source = new MockWork("live") })
+afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear(); delete window.remyHomeKey; projectChoice.set(""); source.dispose() })
+
+const bots = ["patch", "scout", "juno", "atlas", "pixel"]
+const task = (id: string, more: Partial<Thread> = {}): Thread => ({ id, title: "Task " + id, agent: "patch", at: 1, state: "running", project: "remy", run: "run-" + id, ...more })
+/** A started plan with one task for each of these, so everything typed beside it goes to the team. */
+const planOf = (threads: Thread[], more: Partial<Plan> = {}): Plan => ({ id: "pln", at: 1, title: "Launch it", goal: "Launch it", project: "remy", state: "started", pieces: threads.map((t) => ({ id: t.id, title: t.title, text: t.title, agent: t.agent, runner: "brain", after: [], state: "going", thread: t.id })), ...more })
+const question = (thread: string, more: Partial<Request> = {}): Request => ({ id: "ask-" + thread, agent: "patch", kind: "question", title: "Which one for " + thread + "?", yes: "Answer", at: 1, thread, questions: [{ id: "q", text: "Which one for " + thread + "?", options: ["This", "That"] }], ...more }) as Request
+
+async function open(threads: Thread[], change: Partial<Work> = {}, place: Place = { area: "code", page: "goal", id: "pln" }) {
+  let tell = () => {}
+  const subscribe = source.subscribe
+  source.subscribe = (listener) => { tell = listener; return subscribe(listener) }
+  let shown: Work = { ...source.read(), requests: [], threads, plans: [planOf(threads.filter((t) => t.project === "remy"))], tells: true, told: [], ...change }
+  vi.spyOn(source, "read").mockImplementation(() => shown)
+  const now = (change: Partial<Work>) => act(async () => { shown = { ...shown, ...change }; tell() })
+  const run = vi.spyOn(source, "run").mockResolvedValue({ id: "ins" })
+  const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  const route = new Route(place)
+  const el = document.body.appendChild(document.createElement("div"))
+  root = createRoot(el)
+  await act(async () => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}><Create route={route} /></WorkProvider></RemyProvider></TooltipProvider>))
+  const name = (b: Element) => b.getAttribute("aria-label") ?? b.textContent!.trim()
+  const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => name(b) === label)
+  const press = (label: string) => act(async () => button(label)!.click())
+  const box = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message']")!
+  const type = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), text)
+    box().dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const choices = () => [...document.querySelectorAll<HTMLElement>("[role=menuitemcheckbox]")]
+  const openTo = () => act(async () => { document.querySelector("[title='Who gets it']")!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })) })
+  const pick = (...names: string[]) => act(async () => { for (const one of names) choices().find((c) => c.textContent === one)!.click() })
+  const answer = () => document.querySelector<HTMLInputElement>("section[aria-label='Needs you'] input")!
+  const fill = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(answer(), text)
+    answer().dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  const rows = (list: string) => [...(document.querySelector(`ul[aria-label='${list}']`)?.querySelectorAll("li") ?? [])].map((li) => li.textContent)
+  const sent = () => run.mock.calls.map(([command]) => command as Command)
+  return { el, run, now, button, press, type, box, choices, openTo, pick, rows, sent, route, answer, fill }
+}
+const team = () => bots.slice(0, 3).map((agent, i) => task("abc"[i], { agent }))
+
+it("sends his words to everyone at work on the plan, once", async () => {
+  const { type, press, sent, box } = await open([...team(), task("asks", { agent: "atlas", state: "needs_you" }), task("site", { project: "site" })])
+  expect(box().placeholder).toBe("Message everyone at work")
+  await type("Use the new names")
+  await press("Send")
+  expect(sent()).toEqual([{ type: "tell", project: "remy", runs: ["run-a", "run-b", "run-c"], text: "Use the new names", key: expect.any(String) }])
+  expect(box().value).toBe("")
+})
+
+it("sends to exactly those he picked, and leaves out what changed since, saying why", async () => {
+  const { openTo, pick, choices, type, press, sent, now, el } = await open([...team(), task("stops", { agent: "atlas", stopping: true }), task("waits", { agent: "pixel", state: "queued", run: undefined })])
+  await openTo()
+  expect(choices().map((c) => c.textContent)).toEqual(["Everyone at work3", "Patch", "Scout", "Juno"])
+  await pick("Patch", "Scout")
+  const [a, b, c] = team()
+  await now({ threads: [a, { ...b, run: "run-later" }, c] })
+  expect(el.textContent).toContain("Won’t get it: Scout: on to other work now")
+  await type("Use the new names")
+  await press("Send")
+  expect(sent()).toMatchObject([{ type: "tell", runs: ["run-a"] }])
+})
+
+it("sends a press the brain didn't answer again as the same press, and a refused one as a new one", async () => {
+  const { type, press, sent, run, now, el, box } = await open(team())
+  await type("Use the new names")
+  run.mockRejectedValueOnce(new Error("Remy didn’t answer."))
+  await press("Send")
+  expect(box().value).toBe("Use the new names")
+  expect(el.textContent).toContain("won’t reach anyone twice")
+  const [a, b] = team()
+  await now({ threads: [a, { ...b, state: "done", run: undefined }] })
+  run.mockRejectedValueOnce(new Refused("No.", "invalid"))
+  await press("Send again")
+  expect(sent()[1]).toEqual(sent()[0])
+  await press("Send")
+  expect(sent()[2]).toMatchObject({ runs: ["run-a"] })
+  expect((sent()[2] as { key: string }).key).not.toBe((sent()[0] as { key: string }).key)
+})
+
+it("shows who has it, who is still to get it and who missed it and why", async () => {
+  const told: Told = { id: "ins", at: 2, text: "Use the new names", targets: [
+    { run: "run-a", thread: "a", title: "Task a", state: "taken" },
+    { run: "run-b", thread: "b", title: "Task b", state: "waiting" },
+    { run: "run-c", thread: "c", title: "Task c", state: "missed", reason: "It had already finished." },
+    { run: "run-d", thread: "d", title: "Task d", state: "waiting" },
+    { run: "run-e", thread: "e", title: "Task e", state: "unconfirmed", reason: "Studio PC was removed." },
+  ] }
+  const [a, b, c] = team()
+  const { rows, el } = await open([a, { ...b, runner_id: "pc" }, c, task("d", { agent: "atlas", stopping: true, run: undefined }), task("e", { agent: "pixel" })], { told: [told], coders: [{ id: "pc", name: "Studio PC", kind: "pc", online: false }] as Work["coders"] })
+  expect(el.textContent).toContain("1 of 5 got it")
+  expect(rows("Who got it")).toEqual(["Task aGot it", "Task bGoes when Studio PC is back online", "Task cDidn’t get it. It had already finished.", "Task dNot confirmed yet", "Task eCan’t tell if it got this. Studio PC was removed."])
+})
+
+it("asks him to pick when there are too many at work for one message", async () => {
+  const { box, now, type, button } = await open(Array.from({ length: 25 }, (_, i) => task("n" + i)))
+  expect(box().placeholder).toBe("Pick who gets it first")
+  await type("Use the new names")
+  expect(button("Send")!.disabled).toBe(true)
+  await now({ tells: false })
+  expect(box().placeholder).toBe("Open an agent to message it")
+})
+
+it("shows one question at a time, each agent once, and opens the one he presses", async () => {
+  const threads = [task("a", { state: "needs_you" }), task("b", { agent: "scout", state: "needs_you" }), task("c", { agent: "juno" })]
+  const { el, press, route, button } = await open(threads, { requests: [question("a"), question("b", { agent: "scout" })] })
+  const asks = () => el.querySelector("section[aria-label='Needs you']")!.textContent
+  expect(asks()).toContain("1 of 2")
+  expect(asks()).toContain("Which one for a?")
+  expect(asks()).not.toContain("Which one for b?")
+  await press("Next question")
+  expect(asks()).toContain("Which one for b?")
+  expect([...el.querySelectorAll("aside li[data-row]")].map((li) => li.textContent!.slice(0, 5))).toEqual(["Patch", "Scout", "JunoT"])
+  await act(async () => [...el.querySelectorAll<HTMLButtonElement>("aside li[data-row] button")][2].click())
+  expect(route.read()).toEqual({ area: "code", page: "chat", id: "c" })
+  expect(el.querySelector("aside h2")!.textContent).toBe("Juno")
+  await press("All agents")
+  expect(route.read()).toEqual({ area: "code", page: "goal", id: "pln" })
+  expect(button("All agents")).toBeUndefined()
+})
+
+it("stops the whole team only after he says so twice, and one agent at once", async () => {
+  const { press, sent, route } = await open(team())
+  await press("Stop all")
+  expect(sent()).toEqual([])
+  await press("Stop")
+  expect(sent().map((c) => c.type)).toEqual(["stop", "stop", "stop"])
+  await act(async () => route.go({ area: "code", page: "chat", id: "b" }))
+  await act(async () => [...document.querySelectorAll<HTMLButtonElement>("aside button")].find((b) => b.textContent === "Stop")!.click())
+  expect(sent().at(-1)).toMatchObject({ type: "stop", thread: "b" })
+})
+
+it("puts every piece of work in one goal, and a lead that only talks beside its team", () => {
+  const work: Work = { ...source.read(), plans: [planOf([task("p")], { thread: "wrote" })], requests: [], threads: [
+    task("p"), task("wrote", { title: "Plan: Launch it" }),
+    task("lead", { agent: "remy" }), task("one", { parent: "lead" }), task("two", { parent: "one" }), task("own", { parent: "lead", detached: true }),
+    task("home", { project: undefined }), task("from-home", { parent: "home" }),
+  ] }
+  expect(goalsOf(work).map((g) => [g.id, g.team.map((t) => t.id)]).sort()).toEqual([["from-home", ["from-home"]], ["lead", ["lead", "one", "two"]], ["own", ["own"]], ["pln", ["p"]]])
+})
+
+it("keeps a goal nothing changed in, so only the row that changed redraws", () => {
+  const one = task("one"), two = task("two"), work: Work = { ...source.read(), plans: [], requests: [], threads: [one, two] }
+  const [first, second] = goalsOf(work)
+  expect(goalsOf({ ...work, activity: [] } as Work)).toBe(goalsOf(work))
+  const next = goalsOf({ ...work, threads: [one, { ...two, step: "Reading" }] })
+  expect(next.find((g) => g.id === first.id) === first).toBe(first.id === "one")
+  expect(next.find((g) => g.id === second.id) === second).toBe(second.id === "one")
+})
+
+it("puts things that happen together on one line, and the goal without what Remy was told around it", () => {
+  const work: Work = { ...source.read(), requests: [], threads: [task("w", { state: "done" }), task("a", { started_at: 10 }), task("b", { started_at: 20 })], plans: [planOf([task("a"), task("b")], { thread: "w" })] }
+  const lines = conversation([{ kind: "you", id: "1", at: 1, text: "Plan this goal:\nLaunch it" }], goalsOf(work)[0])
+  expect(lines.map((l) => (l.kind === "event" ? [l.what, ...l.threads.map((t) => t.id)] : l.kind === "entry" && l.entry.kind === "you" && l.entry.text))).toEqual(["Launch it", ["Started", "a", "b"]])
+})
+
+const chat = (more: Partial<Thread> = {}): Thread[] => [task("lead", { agent: "remy", ...more }), task("help", { agent: "scout", parent: "lead" })]
+const beside = { area: "code", page: "chat", id: "lead" } as const
+
+it("goes back to Remy's own box when the helper he picked has finished, and never sends its words to Remy by itself", async () => {
+  const { openTo, pick, choices, now, el, type, box, button } = await open(chat(), { plans: [] }, beside)
+  const reply = () => el.querySelector<HTMLTextAreaElement>("textarea[aria-label='Reply']")
+  expect(reply()).toBeTruthy()
+  await openTo()
+  expect(choices().map((c) => c.textContent)).toEqual(["Only Remy", "Everyone at work2", "Remy", "Task help"])
+  await pick("Task help")
+  await type("Check the links")
+  const [lead, help] = chat()
+  await now({ threads: [lead, { ...help, state: "done", run: undefined }] })
+  expect(box().value).toBe("Check the links")
+  expect(box().placeholder).toBe("Pick who gets it")
+  expect(button("Send")!.disabled).toBe(true)
+  await pick("Only Remy")
+  expect(reply()!.value).toBe("Check the links")
+})
+
+it("gives him Remy's box again without a press when he had typed nothing", async () => {
+  const { openTo, pick, now, el } = await open(chat(), { plans: [] }, beside)
+  await openTo()
+  await pick("Task help")
+  const [lead, help] = chat()
+  await now({ threads: [lead, { ...help, state: "done", run: undefined }] })
+  expect(el.querySelector("textarea[aria-label='Reply']")).toBeTruthy()
+})
+
+it("lets him pick someone else on a plan when the one he picked has finished", async () => {
+  const [a, b] = team()
+  const { openTo, pick, choices, now, type, press, sent, button } = await open([a, b])
+  await openTo()
+  await pick("Patch")
+  await now({ threads: [{ ...a, state: "done", run: undefined }, b] })
+  await type("Use the new names")
+  expect(button("Send")!.disabled).toBe(true)
+  expect(choices().map((c) => c.textContent)).toEqual(["Scout"])
+  await pick("Scout")
+  await press("Send")
+  expect(sent()).toMatchObject([{ type: "tell", runs: ["run-b"] }])
+})
+
+it("keeps writing to the one he picked until he picks someone else", async () => {
+  const { openTo, pick, type, press, sent } = await open(team())
+  await openTo()
+  await pick("Patch")
+  await type("Use the new names")
+  await press("Send")
+  await type("And the new colours")
+  await press("Send")
+  expect(sent().map((c) => c.type === "tell" && c.runs)).toEqual([["run-a"], ["run-a"]])
+})
+
+it("doesn't offer a choice when only one can take it, or the brain can't pass it on", async () => {
+  const [a, b] = team()
+  const { now } = await open([a, { ...b, state: "needs_you" }])
+  expect(document.querySelector("[title='Who gets it']")).toBeNull()
+  await now({ threads: team() })
+  expect(document.querySelector("[title='Who gets it']")).toBeTruthy()
+  await now({ tells: false })
+  expect(document.querySelector("[title='Who gets it']")).toBeNull()
+})
+
+it("stays at the question he is answering when another comes, and keeps his words when he looks at that one", async () => {
+  const threads = [task("a", { state: "needs_you" }), task("b", { agent: "scout", state: "needs_you" })]
+  const own = { questions: [{ id: "q", text: "Which name?", options: ["This"], open: true as const }] }
+  const { el, now, press, fill, answer, route, button } = await open(threads, { requests: [question("a", { at: 1, ...own })] })
+  await fill("The short one")
+  await now({ requests: [question("b", { at: 2, agent: "scout" }), question("a", { at: 1, ...own })] })
+  const asks = () => el.querySelector("section[aria-label='Needs you']")!.textContent
+  expect(asks()).toContain("1 of 2")
+  expect(answer().value).toBe("The short one")
+  await press("Next question")
+  expect(asks()).toContain("Which one for b?")
+  await press("Next question")
+  expect(answer().value).toBe("The short one")
+  await act(async () => route.go({ area: "code", page: "chat", id: "b" }))
+  expect(asks()).toContain("Which one for b?")
+  await press("All agents")
+  expect(button("Next question")).toBeTruthy()
+})
+
+it("takes no press for a moment when a question takes the place of one that went", async () => {
+  vi.useFakeTimers()
+  try {
+    const threads = [task("a", { state: "needs_you" }), task("b", { agent: "scout", state: "needs_you" })]
+    const { el, now } = await open(threads, { requests: [question("a", { at: 1 }), question("b", { at: 2, agent: "scout" })] })
+    const held = () => el.querySelector("section[aria-label='Needs you'] [inert]")
+    expect(held()).toBeNull()
+    await now({ requests: [question("b", { at: 2, agent: "scout" })] })
+    expect(held()?.textContent).toContain("Which one for b?")
+    await act(async () => { vi.advanceTimersByTime(700) })
+    expect(held()).toBeNull()
+  } finally { vi.useRealTimers() }
+})
+
+it("says which helpers stop with an agent before it stops them", async () => {
+  const { press, sent, el, route } = await open([...team(), task("h1", { parent: "a", agent: "atlas" }), task("h2", { parent: "h1", agent: "pixel" })])
+  await act(async () => route.go({ area: "code", page: "chat", id: "a" }))
+  await act(async () => [...el.querySelectorAll<HTMLButtonElement>("aside button")].find((b) => b.textContent === "Stop")!.click())
+  expect(el.textContent).toContain("Stop it and its 2 helpers?")
+  expect(sent()).toEqual([])
+  await press("Stop")
+  expect(sent()).toMatchObject([{ type: "stop", thread: "a" }])
+})
+
+it("keeps what he typed about a plan away from its team once it has started", async () => {
+  const [a, b] = team()
+  const { el, now, button, press, box, sent } = await open([a, b], { plans: [planOf([a, b], { state: "ready" })] })
+  const ask = () => el.querySelector<HTMLTextAreaElement>("textarea[aria-label='Change the plan']")!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(ask(), "Also add tests")
+    ask().dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  await now({ plans: [planOf([a, b])] })
+  expect(box().value).toBe("")
+  expect(button("Send")!.disabled).toBe(true)
+  expect(el.textContent).toContain("Not sent before the plan started: Also add tests")
+  await press("Use it")
+  expect(box().value).toBe("Also add tests")
+  expect(el.textContent).not.toContain("Not sent before")
+  expect(sent()).toEqual([])
+})
+
+it("says why a task can't start, and leads to where he starts it anyway", async () => {
+  const plan = planOf([task("a")])
+  plan.pieces.push({ id: "z", title: "Publish it", text: "", agent: "scout", runner: "brain", after: ["a"], state: "blocked", reason: "“Task a” failed." })
+  const { el, button } = await open([task("a")], { plans: [plan] })
+  expect(el.querySelector("aside")!.textContent).toContain("ScoutCan’t start: “Task a” failed.")
+  await act(async () => el.querySelector<HTMLButtonElement>("aside [data-row='scout'] button")!.click())
+  expect(button("Start anyway")).toBeTruthy()
+})
+
+it("shows what Remy is doing beside his helpers, and moves the keyboard with him to an agent and back", async () => {
+  const { el, press } = await open(chat({ step: "Reading the notes" }), { plans: [] }, beside)
+  expect(el.querySelector("[role=log]")!.textContent).toContain("Reading the notes")
+  await act(async () => { const row = el.querySelector<HTMLButtonElement>("aside [data-row='help'] button")!; row.click() })
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("All agents")
+  await press("All agents")
+  expect(document.activeElement?.closest("[data-row]")?.getAttribute("data-row")).toBe("help")
+})
+
+it("hides only the words he told several, not others that begin the same", () => {
+  const [lead, help] = chat()
+  const work: Work = { ...source.read(), plans: [], requests: [], threads: [lead, help] }
+  const told = (text: string): Told => ({ id: "ins", at: 5, text, targets: [{ run: "run-lead", thread: "lead", title: "Task lead", state: "taken" }] })
+  const said = (text: string, one: Told) => conversation([{ kind: "you", id: "1", at: 6, text }], goalsOf(work)[0], [one]).some((l) => l.kind === "entry")
+  expect(said("Continue", told("Continue"))).toBe(false)
+  expect(said("Continue with the API first", told("Continue"))).toBe(true)
+  expect(said("A long message that was cut", told("A long message…"))).toBe(false)
+  expect(said("Two lines\n\n- of it", told("Two lines - of it"))).toBe(false)
+})
+
+it("starts the goal he entered while the app was opening, once, when it is ready", async () => {
+  const { projects, agents } = source.read()
+  const { now, sent, route } = await open([], { loading: true, projects: [], agents: [], plans: [] }, { area: "code" })
+  const goal = document.querySelector<HTMLTextAreaElement>("textarea")!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(goal, "Launch the site")
+    goal.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  await act(async () => { goal.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })) })
+  expect(sent()).toEqual([])
+  await now({ loading: false, projects, agents })
+  expect(sent()).toMatchObject([{ type: "plan.create", goal: "Launch the site", project: projects[0].id }])
+  expect(route.read()).toMatchObject({ page: "goal", id: "ins" })
+})
+
+const write = (field: HTMLTextAreaElement, text: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text)
+  field.dispatchEvent(new Event("input", { bubbles: true }))
+})
+const working = (id: string, project: string, at: number) => task(id, { project, at })
+
+it("starts his goal in the project he saw when he began to type, whatever happens elsewhere meanwhile", async () => {
+  const [one, two] = source.read().projects
+  const { now, sent, press } = await open([working("x", one.id, 5), working("y", two.id, 2)], { plans: [] }, { area: "code" })
+  await write(document.querySelector("textarea")!, "Launch it")
+  await now({ threads: [working("x", one.id, 5), working("y", two.id, 9)] })
+  await press("Send")
+  expect(sent()).toMatchObject([{ type: "plan.create", project: one.id }])
+})
+
+it("leaves a plan as soon as he removes it, and stays where he goes next", async () => {
+  const [a, b] = team()
+  const { press, run, route, el, now } = await open([a, b], { plans: [planOf([a, b], { state: "ready" })] })
+  let answer = (_: { id: string }) => {}
+  run.mockReturnValueOnce(new Promise((done) => { answer = done }))
+  await press("Remove plan")
+  await press("Remove")
+  expect(el.textContent).not.toContain("This work is gone")
+  expect(route.read().id).toBeUndefined()
+  await act(async () => route.go({ area: "code", page: "chat", id: "a" }))
+  await act(async () => answer({ id: "pln" }))
+  await now({ plans: [] })
+  expect(route.read()).toMatchObject({ page: "chat", id: "a" })
+})
+
+it("shows a question an agent waits for before words he kept from a request that closed, unless he goes back to those", async () => {
+  const threads = [task("a", { state: "running" }), task("b", { agent: "scout", state: "needs_you" })]
+  const kept = { id: "old", agent: "patch", kind: "send", title: "Send the note?", yes: "Send", at: 1, thread: "a", edited: "My words", closed: true } as unknown as Request
+  const { el, now, press } = await open(threads, { requests: [kept] })
+  const asks = () => el.querySelector("section[aria-label='Needs you']")!.textContent
+  expect(asks()).toContain("Send the note?")
+  await now({ requests: [question("b", { at: 2, agent: "scout" }), kept] })
+  expect(asks()).toContain("Which one for b?")
+  await press("Next question")
+  expect(asks()).toContain("Send the note?")
+  await now({ told: [] })
+  expect(asks()).toContain("Send the note?")
+})
+
+it("takes only what was sent out of the box, and nothing joins it on the way", async () => {
+  const [a, b] = team()
+  const { el, now, press, type, box, button, run, sent } = await open([a, b], { plans: [planOf([a, b], { state: "ready" })] })
+  await write(el.querySelector("textarea[aria-label='Change the plan']")!, "Also add tests")
+  await now({ plans: [planOf([a, b])] })
+  await type("Hello")
+  let answer = (_: { id: string }) => {}
+  run.mockReturnValueOnce(new Promise((done) => { answer = done }))
+  await press("Send")
+  expect(button("Use it")!.disabled).toBe(true)
+  await press("Use it")
+  await act(async () => answer({ id: "ins" }))
+  expect(box().value).toBe("")
+  expect(el.textContent).toContain("Also add tests")
+  await press("Use it")
+  expect(box().value).toBe("Also add tests")
+  expect(sent()).toHaveLength(1)
+})
+
+it("doesn't bring back a question about stopping by itself", async () => {
+  const helper = (id: string, more: Partial<Thread> = {}) => task(id, { parent: "a", agent: "atlas", ...more })
+  const { now, el, route } = await open([...team(), helper("h1")])
+  await act(async () => route.go({ area: "code", page: "chat", id: "a" }))
+  await act(async () => [...el.querySelectorAll<HTMLButtonElement>("aside button")].find((b) => b.textContent === "Stop")!.click())
+  expect(el.textContent).toContain("Stop it and its helper?")
+  await now({ threads: [...team(), helper("h1", { state: "done", run: undefined })] })
+  await now({ threads: [...team(), helper("h1", { state: "done", run: undefined }), helper("h2")] })
+  expect(el.textContent).not.toContain("Stop it and its helper?")
+})
+
+it("keeps the keyboard in the box when the one he wrote to has finished", async () => {
+  const { openTo, pick, now, el, box } = await open(chat(), { plans: [] }, beside)
+  await openTo()
+  await pick("Task help")
+  await act(async () => { document.querySelector("[role=menu]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })) })
+  // The menu hands the focus back to its button a moment after it closes.
+  await vi.waitFor(() => expect(document.activeElement?.getAttribute("title")).toBe("Who gets it"))
+  await act(async () => box().focus())
+  const [lead, help] = chat()
+  await now({ threads: [lead, { ...help, state: "done", run: undefined }] })
+  expect(document.activeElement).toBe(el.querySelector("textarea[aria-label='Reply']"))
+})
+
+it("brings back a message to several, who gets it, and that it may have arrived, after the window closed", async () => {
+  window.remyHomeKey = "home-a"
+  const first = await open(team())
+  await first.openTo()
+  await first.pick("Patch", "Scout")
+  await first.type("Use the new names")
+  first.run.mockReturnValueOnce(new Promise(() => {}))
+  await first.press("Send")
+  act(() => root?.unmount()); document.body.innerHTML = ""; source.dispose(); source = new MockWork("live")
+  const next = await open(team())
+  expect(next.box().value).toBe("Use the new names")
+  expect(next.sent()).toEqual([])
+  await next.press("Send again")
+  expect(next.sent()).toEqual(first.sent())
+  expect(next.box().value).toBe("")
+})
+
+it("keeps his goal's words with the project they were for, when he looks at other work or the window closes", async () => {
+  window.remyHomeKey = "home-a"
+  const [one, two] = source.read().projects
+  const first = await open([working("x", one.id, 5), working("y", two.id, 2)], { plans: [] }, { area: "code" })
+  await write(document.querySelector("textarea")!, "Launch it")
+  await act(async () => first.route.go({ area: "code", page: "chat", id: "y" }))
+  const later = [working("x", one.id, 5), working("y", two.id, 9)]
+  await first.now({ threads: later })
+  await act(async () => first.route.go({ area: "code" }))
+  expect(first.button(one.name)).toBeTruthy()
+  act(() => root?.unmount()); document.body.innerHTML = ""; source.dispose(); source = new MockWork("live")
+  const next = await open(later, { plans: [] }, { area: "code" })
+  await next.press("Send")
+  expect(next.sent()).toMatchObject([{ type: "plan.create", project: one.id, goal: "Launch it" }])
+})
+
+it("shows a waiting question before one he stepped to that has closed since", async () => {
+  const threads = [task("a", { state: "needs_you" }), task("b", { agent: "scout", state: "needs_you" })]
+  const a = question("a"), b = question("b", { at: 2, agent: "scout" })
+  const { el, now, press } = await open(threads, { requests: [a, b] })
+  const asks = () => el.querySelector("section[aria-label='Needs you']")!.textContent
+  await press("Next question")
+  expect(asks()).toContain("Which one for b?")
+  await now({ requests: [a, { ...b, closed: true } as unknown as Request] })
+  expect(asks()).toContain("Which one for a?")
+})
+
+it("leaves a plan as soon as he closes it", async () => {
+  const [a, b] = team().slice(0, 2).map((t) => ({ ...t, state: "done" as const, run: undefined }))
+  const done = planOf([a, b])
+  done.pieces.forEach((p) => { p.state = "done" })
+  const { press, run, route } = await open([a, b], { plans: [done] })
+  run.mockReturnValueOnce(new Promise(() => {}))
+  await press("Close plan")
+  await press("Close")
+  expect(route.read().id).toBeUndefined()
+})

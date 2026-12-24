@@ -7,8 +7,8 @@ import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 import type { About } from "@/work/model"
 import { useStore, useWork } from "@/work/store"
-import { useMessageTarget } from "./code/side"
-import { threadPlace, usePlace, type Route } from "./route"
+import { heardAt } from "./code/goal/goals"
+import { usePlace, type Route } from "./route"
 
 const doing = { listening: "Listening", thinking: "Thinking", speaking: "Speaking" }
 /** The end of what he is saying, since the newest words are the ones to check. */
@@ -52,12 +52,12 @@ const SAID = "thr_said_"
  */
 function useSpeech(route: Route) {
   const { source } = useStore()
-  const { threads, loading } = useWork()
+  const work = useWork()
+  const { threads, loading } = work
   const { appOnly, settings, voice } = useRemyState()
   const talking = useTalking()
   const page = usePlace(route)
-  const recipient = useMessageTarget(page)
-  const place = recipient ? threadPlace(recipient) : page
+  const here = page.area === "code" ? heardAt(work, page) : page.page === "chat" ? page.id : undefined
   const dock = useSyncExternalStore(listen, () => beside, () => beside)
   const [away, setAway] = useState(() => document.hidden)
   useEffect(() => {
@@ -76,7 +76,7 @@ function useSpeech(route: Route) {
   const speaks = Boolean(appOnly && settings?.talk)
   // While the page loads in the middle of a talk, the brain knows better than the page where he is talking.
   const knows = !(loading && said.length)
-  const to = JSON.stringify(next ? next.id : away ? null : dock ? dock.thread ?? dock.about ?? null : place.page === "chat" && place.id ? place.id : null)
+  const to = JSON.stringify(next ? next.id : away ? null : dock ? dock.thread ?? dock.about ?? null : here ?? null)
   // Said again as the microphone opens and closes: the brain sends his next words to a conversation he started by voice, which may not have reached this page.
   useEffect(() => { if (speaks && knows) source.talk?.(JSON.parse(to)) }, [source, speaks, knows, to, talking])
 

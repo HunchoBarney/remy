@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react"
+import { useRef } from "react"
 import { ArrowUp, History, Mic, PenLine, Reply, Square, Video, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -7,6 +7,7 @@ import { DRAFT_BATCH } from "@/bridge/client"
 import { clock } from "@/lib/clock"
 import { useNextEvent } from "./next-up"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { useGrow } from "@/hooks/use-grow"
 import { useClient, useRemyState } from "@/state"
 import { cn } from "@/lib/utils"
 import { InlineError } from "./inline-error"
@@ -23,12 +24,7 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
   const talking = talk && !paused && voice.state !== "standby"
   const listening = !appOnly && !paused && voice.state === "listening"
 
-  useEffect(() => {
-    const el = area.current
-    if (!el) return
-    el.style.height = "auto"
-    el.style.height = `${Math.min(el.scrollHeight, 120)}px`
-  }, [text])
+  useGrow(area, text, 120)
 
   const eligible = feed.filter((f) => (f.kind === "reply" || f.kind === "mention") && !f.maybe_sent && f.reply_expected !== false)
   const replies = eligible.filter((f) => f.from && (f.reply_expected === undefined || !reviewMail(f))).sort((a, b) => (a.rank ?? 50) - (b.rank ?? 50))
@@ -56,7 +52,7 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
     <div className={cn("flex flex-col p-1", className)}>
       <div
         className={cn(
-          "relative rounded-[22px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow] duration-200 ease-out",
+          "relative rounded-[22px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-[border-color,box-shadow]",
           "focus-within:border-ring/50 focus-within:shadow-[0_0_0_3px_rgb(80_126_236/0.14)]"
         )}
       >
@@ -86,7 +82,7 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
               if (!e.repeat) send()
             }}
             placeholder={paused ? "Resume Remy to ask" : listening ? "Listening…" : "Ask Remy"}
-            className="block min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint"
+            className="field-sizing-content block max-h-[120px] min-h-8 w-full flex-1 resize-none bg-transparent py-1.5 text-[14px] leading-[20px] outline-none placeholder:text-faint"
           />
           {groups.length > 0 && <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
@@ -134,7 +130,7 @@ export function Composer({ autoFocus, className, onSend }: { autoFocus?: boolean
             </TooltipTrigger>
             <TooltipContent>{talking ? "Stop talking" : "Talk to Remy"}</TooltipContent>
           </Tooltip>}
-          <Button size="icon-sm" aria-label="Send" disabled={!canSend} onClick={send} className="rounded-full transition-[opacity,transform] duration-150 active:scale-[0.96]">
+          <Button size="icon-sm" aria-label="Send" disabled={!canSend} onClick={send} className="rounded-full transition-[opacity,transform]">
             <ArrowUp />
           </Button>
         </div>

@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from "react"
-import { AnimatePresence, motion } from "motion/react"
+import { motion } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
+import { MovingRow } from "@/components/moving-row"
 import { toast } from "sonner"
 import { Ellipsis, Mail, ThumbsDown, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -110,7 +112,7 @@ export function Feedback({ s }: { s: Suggestion }) {
     { label: "Dismiss", Icon: X, run: () => client.actOnSuggestion(s.id, "dismiss") },
   ]
   return (
-    <RowActions className="absolute top-1.5 right-1.5 gap-0.5 rounded-full bg-card opacity-0 shadow-[0_0_0_4px_var(--card)] transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+    <RowActions className="absolute top-1.5 right-1.5 gap-0.5 rounded-full bg-card opacity-0 shadow-[0_0_0_4px_var(--card)] transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
       {buttons.map(({ label, Icon, run }) => (
         <Tooltip key={label}>
           <TooltipTrigger asChild><Button size="icon-xs" variant="ghost" aria-label={label} className="rounded-full text-muted-foreground" onClick={run}><Icon /></Button></TooltipTrigger>
@@ -175,7 +177,7 @@ function Row({ s, onChat }: { s: Suggestion; onChat: () => void }) {
       </div>
       {mail && <MailActions s={s} className="mr-12 max-w-[42%]" onChat={onChat} />}
       {!mail && s.offer && s.kind !== "brief" && (
-        <RowActions className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+        <RowActions className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
           <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={accept}>{s.offer.label}</Button>
         </RowActions>
       )}
@@ -226,7 +228,7 @@ export function ScanStatus() {
             : <span className="block font-medium text-foreground">{title}</span>}
           <span className="block text-muted-foreground tabular">{detail}</span>
         </span>
-        {scan.retry && scan.state !== "running" && <Button size="xs" variant="outline" className="h-6 shrink-0 rounded-full px-2.5" onClick={() => client.retryScan()}>Try again</Button>}
+        {scan.retry && scan.state !== "running" && <Button size="xs" variant="outline" className="shrink-0 rounded-full px-2.5" onClick={() => client.retryScan()}>Try again</Button>}
       </div>
       <InlineError message={errors.scan} onRetry={scan.retry ? () => client.retryScan() : undefined} onDismiss={() => client.clearError("scan")} />
     </div>
@@ -246,16 +248,16 @@ export function Proactive({ limit = 3, cards, onChat, ready, skip = () => false 
       action={ready === undefined && sourced.length > 0 ? <span className="text-small text-muted-foreground tabular" aria-label={`${sourced.length} from Remy`}>{sourced.length}</span> : undefined}
     >
       {ready && <div data-live className="day-slot">{ready}</div>}
-      <ul className={cn(cards && "grid grid-cols-1 gap-2 px-3 @[480px]/home:grid-cols-3")}>
+      <ul className={cn(cards && "grid grid-cols-1 gap-2 px-3 group-data-[room~=480]/home:grid-cols-3")}>
         <AnimatePresence initial={false}>
           {shown.map((s) => cards ? (
-            <motion.li key={s.id} className={cn((s.card || s.ticket_needs_date) && "@[480px]/home:col-span-3")} layout initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
+            <motion.li key={s.id} className={cn((s.card || s.ticket_needs_date) && "group-data-[room~=480]/home:col-span-3")} layout layoutDependency={shown.map((x) => x.id).join()} initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={spring}>
               <Card s={s} onChat={onChat} />
             </motion.li>
           ) : (
-            <motion.li key={s.id} layout="position" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring} className="overflow-hidden">
+            <MovingRow as="li" key={s.id}>
               <Row s={s} onChat={onChat} />
-            </motion.li>
+            </MovingRow>
           ))}
         </AnimatePresence>
       </ul>

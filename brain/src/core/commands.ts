@@ -153,7 +153,8 @@ const command = z.union([
   z.strictObject({ op: z.literal("plan.update"), plan: id, expect, pieces: z.array(planPiece).min(1).max(MAX_PIECES) }),
   z.strictObject({ op: z.literal("plan.start"), plan: id, expect: z.number().int().nonnegative() }),
   z.strictObject({ op: z.literal("plan.go"), plan: id, piece }),
-  z.strictObject({ op: z.literal("plan.delete"), plan: id }),
+  z.strictObject({ op: z.literal("plan.rename"), plan: id, expect, title: line(200) }),
+  z.strictObject({ op: z.literal("plan.delete"), plan: id, everything: on.optional() }),
   z.strictObject({ op: z.literal("pull.merge"), thread: id, url }),
   z.strictObject({ op: z.literal("run.stop"), run: id }),
   z.strictObject({ op: z.literal("run.stop"), thread: id }),
@@ -214,7 +215,8 @@ export function apply(work: Work, command: CoreCommand, run?: Run, from: "me" | 
     case "plan.update": return { made: work.plans.update(command.plan, command.pieces, command.expect).id };
     case "plan.start": return { made: work.plans.start(command.plan, command.expect).id };
     case "plan.go": return { made: work.plans.go(command.plan, command.piece).id };
-    case "plan.delete": work.plans.remove(command.plan); return {};
+    case "plan.rename": return { made: work.plans.rename(command.plan, command.title, command.expect).id };
+    case "plan.delete": work.plans.remove(command.plan, command.everything); return {};
     case "pull.merge": return { made: work.merge(command.thread, command.url).id };
     case "run.stop": {
       /** A thread's finished runs count too: what they started may still be going. */

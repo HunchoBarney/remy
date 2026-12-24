@@ -93,10 +93,10 @@ export function ConfirmCard({ confirm }: { confirm: Confirm }) {
           </ul>
         ) : null}
         <div className="mt-2.5 flex gap-2">
-          <Button size="sm" variant={confirm.kind === "delete" ? "destructive" : "default"} disabled={answering} onClick={() => answer(true)} className="rounded-full px-3.5 active:scale-[0.97]">
+          <Button size="sm" variant={confirm.kind === "delete" ? "destructive" : "default"} disabled={answering} onClick={() => answer(true)} className="rounded-full px-3.5">
             {verbs[confirm.kind]}
           </Button>
-          <Button size="sm" variant="ghost" disabled={answering} onClick={() => answer(false)} className="rounded-full px-3 active:scale-[0.97]">Not now</Button>
+          <Button size="sm" variant="ghost" disabled={answering} onClick={() => answer(false)} className="rounded-full px-3">Not now</Button>
         </div>
         <InlineError message={errors[target]} onDismiss={() => client.clearError(target)} />
       </div>
@@ -115,12 +115,12 @@ export function StuckRunActions({ run, className }: { run: Run; className: strin
   return (
     <>
       <div className={cn("mt-2 flex flex-wrap gap-1.5", className)}>
-        <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" onClick={() => client.send({ type: "open", target: run.app }, target)}>Take over in {run.app}</Button>
-        <Button size="xs" variant="outline" className="rounded-full px-3 active:scale-[0.97]" disabled={writing[retry]} onClick={(event) => {
+        <Button size="xs" className="rounded-full px-3" onClick={() => client.send({ type: "open", target: run.app }, target)}>Take over in {run.app}</Button>
+        <Button size="xs" variant="outline" className="rounded-full px-3" disabled={writing[retry]} onClick={(event) => {
           if (event.detail > 1) return
           void client.write({ type: "request", via: "typed", text: `Try another way: ${run.title}`, receipt: true }, retry, "ok")
         }}>Try another way</Button>
-        <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground active:scale-[0.97]" disabled={writing[target]} onClick={() => client.stopRun(run.id)}>Stop</Button>
+        <Button size="xs" variant="ghost" className="rounded-full text-muted-foreground" disabled={writing[target]} onClick={() => client.stopRun(run.id)}>Stop</Button>
       </div>
       <InlineError message={errors[retry]} onDismiss={() => client.clearError(retry)} />
     </>
@@ -142,7 +142,7 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
     <div className={cn("flex gap-3 rounded-xl border bg-card px-3", dense ? "py-1.5" : "py-2", run.frame && !finished && "pl-2")}>
       {run.frame && !finished && (
         <>
-          <button onClick={() => setBig(true)} aria-label={`Watch ${run.app}`} className={cn("relative shrink-0 overflow-hidden rounded-[7px] border bg-muted outline-none", "transition-transform duration-150 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring/50", dense ? "h-[28px] w-[44px] self-center" : "h-[44px] w-[70px]")}>
+          <button onClick={() => setBig(true)} aria-label={`Watch ${run.app}`} className={cn("relative shrink-0 overflow-hidden rounded-[7px] border bg-muted outline-none", "transition-transform active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring/50", dense ? "h-[28px] w-[44px] self-center" : "h-[44px] w-[70px]")}>
             <img src={run.frame} alt="" className="size-full object-cover object-top" draggable={false} />
             {running && <span className="absolute top-1 left-1 size-1.5 rounded-full bg-coral shadow-[0_0_0_2px_rgb(255_255_255/0.8)]" aria-hidden />}
           </button>
@@ -174,7 +174,7 @@ export function RunCard({ run, color, dense }: { run: Run; color: string; dense?
           </div>
         </div>
         {!finished && !stuck && (
-          <Button size="xs" variant="ghost" disabled={writing[target]} onClick={() => client.stopRun(run.id)} className="rounded-full text-muted-foreground active:scale-[0.97]">
+          <Button size="xs" variant="ghost" disabled={writing[target]} onClick={() => client.stopRun(run.id)} className="rounded-full text-muted-foreground">
             <Square className="size-2.5 fill-current" /> Stop
           </Button>
         )}
@@ -223,8 +223,8 @@ export function ReviewCard({ run }: { run: Run }) {
         ))}
       </ul>
       <div className="mt-2.5 ml-[30px] flex gap-1.5">
-        <Button size="xs" className="rounded-full px-3 active:scale-[0.97]" disabled={writing[target]} onClick={() => review(true)}>Keep</Button>
-        <Button size="xs" variant="ghost" className="rounded-full px-3 text-muted-foreground active:scale-[0.97]" disabled={run.undoRetryable === false || writing[target]} onClick={() => review(false)}><Undo2 /> Undo</Button>
+        <Button size="xs" className="rounded-full px-3" disabled={writing[target]} onClick={() => review(true)}>Keep</Button>
+        <Button size="xs" variant="ghost" className="rounded-full px-3 text-muted-foreground" disabled={run.undoRetryable === false || writing[target]} onClick={() => review(false)}><Undo2 /> Undo</Button>
       </div>
       <InlineError message={errors[target]} />
     </div>
@@ -235,7 +235,7 @@ export function ActivityRow({ item, onUndo }: { item: ActivityItem; onUndo: (ite
   const client = useClient()
   const { errors, writing } = useRemyState()
   return (
-    <div className="group flex min-h-11 items-center gap-3 rounded-lg px-2 py-1.5 transition-colors duration-150 hover:bg-muted/60">
+    <div className="group flex min-h-11 items-center gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-muted/60">
       <AppIcon app={item.app} />
       <div className="min-w-0 flex-1">
         <p className={cn("truncate text-[13px] transition-colors", item.undone && "text-muted-foreground line-through decoration-faint")} title={item.text}>{item.text}</p>
@@ -254,7 +254,7 @@ export function ActivityRow({ item, onUndo }: { item: ActivityItem; onUndo: (ite
         {item.undone ? (
           <span className="text-[11.5px] text-muted-foreground">Undone</span>
         ) : item.undoable ? (
-          <Button size="xs" variant="ghost" disabled={writing[`undo-${item.id}`]} onClick={() => onUndo(item)} className="rounded-full text-muted-foreground active:scale-[0.97]">
+          <Button size="xs" variant="ghost" disabled={writing[`undo-${item.id}`]} onClick={() => onUndo(item)} className="rounded-full text-muted-foreground">
             <Undo2 /> Undo
           </Button>
         ) : null}

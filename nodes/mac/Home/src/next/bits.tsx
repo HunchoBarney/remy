@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react"
-import { Check, ChevronsUp, MessageCircle } from "lucide-react"
+import { ChevronsUp, MessageCircle } from "lucide-react"
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { SourceIcon } from "@/components/source-icon"
@@ -8,7 +8,9 @@ import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import { isTask } from "@/work/from-core"
-import { cantCode, type Agent, type Issue, type IssueState, type RunState, type Work } from "@/work/model"
+import { cantCode, type Agent, type Issue, type IssueState, type RunState, type Thread, type Work } from "@/work/model"
+
+export { useMinute, useToday } from "@/hooks/use-minute"
 
 const faces = import.meta.glob<string>("../assets/bots/*.svg", { eager: true, import: "default", query: "?url" })
 
@@ -64,6 +66,8 @@ export function useLine(place = "") {
 }
 
 export const stateWords: Record<RunState, string> = { queued: "Queued", running: "Working", needs_you: "Needs you", done: "Done", failed: "Failed", stopped: "Stopped" }
+/** What a task is doing in its own words, or the word for its state when it gave none. */
+export const statusOf = (t: Pick<Thread, "state" | "step">) => t.step ?? (t.state && stateWords[t.state])
 const dots: Record<RunState, string> = { queued: "bg-faint", running: "bg-blue work-pulse", needs_you: "bg-coral", done: "bg-lime-600 dark:bg-lime-500", failed: "bg-destructive", stopped: "bg-faint" }
 export function Dot({ state, className }: { state: RunState; className?: string }) {
   return <span role="img" aria-label={stateWords[state]} className={cn("size-[7px] shrink-0 rounded-full", dots[state], className)} />
@@ -108,23 +112,6 @@ function lasted(from: number, now: number) {
   const s = Math.max(0, Math.round((now - from) / 1000))
   return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m" : s < 86_400 ? Math.floor(s / 3600) + "h" : Math.floor(s / 86_400) + "d"
 }
-function useClock(read: () => number) {
-  const shown = useShown()
-  const [now, setNow] = useState(read)
-  useEffect(() => {
-    if (!shown) return
-    setNow(read())
-    const timer = setInterval(() => setNow(read()), 30_000)
-    return () => clearInterval(timer)
-  }, [shown, read])
-  return now
-}
-/** The time, renewed every half minute while the window is on screen. */
-export const useMinute = () => useClock(clock)
-const midnight = () => new Date(clock()).setHours(0, 0, 0, 0)
-/** When today began. It changes once a day, so a long page that only names days isn't drawn again every half minute. */
-export const useToday = () => useClock(midnight)
-
 /** How long work has gone on, by the second for the first minute. */
 export function Since({ from }: { from: number }) {
   const shown = useShown()
@@ -157,10 +144,9 @@ export function Pick({ label, value, choices, onPick, open, onOpenChange, childr
           <CommandList className="max-h-64">
             <CommandEmpty>No matches</CommandEmpty>
             {choices.map((c) => (
-              <CommandItem key={c.value} value={c.label + " " + c.value} onSelect={() => { change(false); onPick(c.value) }}>
+              <CommandItem key={c.value} value={c.label + " " + c.value} data-checked={value === c.value} className={cn(value === undefined && "[&>svg:last-child]:hidden")} onSelect={() => { change(false); onPick(c.value) }}>
                 {c.icon}<span className="min-w-0 flex-1 truncate">{c.label}</span>
                 {c.hint && <span className="shrink-0 text-meta text-muted-foreground">{c.hint}</span>}
-                {value === c.value && <Check className="size-3.5" />}
               </CommandItem>
             ))}
           </CommandList>

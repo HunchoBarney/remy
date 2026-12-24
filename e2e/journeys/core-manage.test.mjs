@@ -20,11 +20,14 @@ const item = (name) => me.page.getByRole("menuitem", { name, exact: true })
 const area = (name) => me.page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name, exact: true }).click()
 const heading = (name) => me.page.getByRole("heading", { name, exact: true })
 const chat = async (title) => { await area("Home"); await me.page.getByRole("navigation", { name: "Home" }).getByRole("button", { name: title }).first().click(); await button("Chat options").waitFor() }
-const project = async (name) => { await area("Create"); await me.page.getByRole("navigation", { name: "Projects" }).getByRole("button", { name, exact: true }).click(); await button("Project options").waitFor() }
+/** A project in Create's sidebar, with its goals. */
+const group = (name) => me.page.getByRole("navigation", { name: "Create" }).getByRole("region", { name, exact: true })
+const project = async (name) => { await area("Create"); await group(name).getByRole("button", { name: "Project options" }).waitFor() }
+const goal = async (name, title) => { await area("Create"); await group(name).getByRole("button", { name: title }).first().click(); await button("Goal options").waitFor() }
 /** Picks the last thing in a menu with the keyboard alone. */
-const pick = async (menu, name) => {
+const pick = async (menu, name, from = button(menu)) => {
   const on = (it) => until(`the keyboard never reached ${it}`, () => item(it).evaluate((el) => el === document.activeElement))
-  await button(menu).focus()
+  await from.focus()
   await me.page.keyboard.press("Enter")
   await on("Rename")
   await me.page.keyboard.press("ArrowDown")
@@ -126,6 +129,65 @@ test("nothing can be renamed or deleted offline, and a chat he was deleting come
   assert.ok(await one("thread", id))
 })
 
+test("he renames a goal in Create with the keyboard, and deletes it once the work he stops has ended", async () => {
+  const id = await elsewhere({ op: "project.create", project: { name: "Reading room", prefix: "READ", repos: [{ repo: "acme/room" }] } })
+  const thread = await elsewhere({ op: "thread.create", project: id, runner: mac, text: "Paint the reading corner" })
+  const kept = await elsewhere({ op: "thread.create", project: id, runner: mac, text: "Oil the hinges" })
+  await until("the work never started", () => runner.started.find((run) => run.thread === thread))
+  await goal("Reading room", /Paint the reading corner/)
+  await button("Goal options").focus()
+  await me.page.keyboard.press("Enter")
+  await item("Rename").waitFor()
+  await me.page.keyboard.press("Enter")
+  await me.page.getByRole("textbox", { name: "Name" }).waitFor()
+  await me.page.keyboard.type("Reading corner")
+  await me.page.keyboard.press("Enter")
+  await heading("Reading corner").waitFor()
+  await group("Reading room").getByRole("button", { name: /Reading corner/ }).waitFor()
+  await pick("Goal options", "Stop and delete…")
+  await me.page.getByRole("alertdialog").getByRole("button", { name: "Stop and delete" }).click()
+  await me.page.getByText("Deleting “Reading corner”").waitFor()
+  assert.equal(await group("Reading room").getByRole("button", { name: /Reading corner/ }).count(), 0)
+  await until("it was never deleted", async () => !(await one("thread", thread)))
+  assert.ok(await one("thread", kept))
+})
+
+test("a goal stays, and says so, when the link goes while its work is being stopped", async () => {
+  const thread = (await all("thread")).find(({ title }) => title === "Oil the hinges").id
+  await goal("Reading room", /Oil the hinges/)
+  const take = runner.take
+  runner.take = (command) => { if (command.op === "stop") rig.mac.setOnline(false); else take(command) }
+  await pick("Goal options", "Stop and delete…")
+  await me.page.getByRole("alertdialog").getByRole("button", { name: "Stop and delete" }).click()
+  await me.page.getByText("“Oil the hinges” wasn’t deleted, because Remy isn’t connected.").waitFor()
+  await group("Reading room").getByRole("button", { name: /Oil the hinges/ }).waitFor()
+  runner.take = take
+  rig.mac.setOnline(true)
+  await until("the Mac never came back", () => rig.mac.features?.includes("runner.v1"))
+  runner.hello()
+  assert.ok(await one("thread", thread))
+})
+
+test("a goal with a plan takes a new name, and its chat goes with it", async () => {
+  const project = (await all("project")).find(({ name }) => name === "Reading room").id
+  const plan = await elsewhere({ op: "plan.create", project, goal: "Open the garden door" })
+  const { thread } = await until("the plan never came to rest", async () => { const it = await one("plan", plan); return it.state !== "drafting" && !(await one("thread", it.thread))?.active && it })
+  await goal("Reading room", /Open the garden door/)
+  await pick("Goal options", "Delete")
+  await me.page.getByText("Deleting “Open the garden door”").waitFor()
+  await me.page.keyboard.press("Meta+z")
+  await heading("Open the garden door").waitFor()
+  await button("Goal options").click()
+  await item("Rename").click()
+  await me.page.getByRole("textbox", { name: "Name" }).fill("Garden door")
+  await me.page.keyboard.press("Enter")
+  await heading("Garden door").waitFor()
+  await group("Reading room").getByRole("button", { name: /Garden door/ }).waitFor()
+  await pick("Goal options", "Delete")
+  await until("the plan was never deleted", async () => !(await one("plan", plan)))
+  assert.equal(await one("thread", thread), undefined)
+})
+
 test("deleting a project says what goes, stops its work first, and keeps its bots, paused", async () => {
   const id = await elsewhere({ op: "project.create", project: { name: "Harbour Books shop", prefix: "SHOP", repos: [{ repo: "acme/shop" }] } })
   const other = await elsewhere({ op: "project.create", project: { name: "Garden", prefix: "GARD", repos: [] } })
@@ -135,13 +197,14 @@ test("deleting a project says what goes, stops its work first, and keeps its bot
   const thread = await elsewhere({ op: "thread.create", project: id, runner: mac, text: "Add a page for picture books" })
   await until("the work never started", () => runner.started.find((run) => run.thread === thread))
   await project("Harbour Books shop")
-  await button("Project options").click()
+  const menu = group("Harbour Books shop").getByRole("button", { name: "Project options" })
+  await menu.click()
   await item("Stop and delete…").click()
   const card = me.page.getByRole("alertdialog")
   await card.getByText("Its chats, issues and plans are deleted for good. Its bots stay, paused. Your own folders and GitHub aren’t touched.").waitFor()
   await card.getByRole("button", { name: "Cancel" }).click()
   assert.ok(await one("project", id))
-  await pick("Project options", "Stop and delete…")
+  await pick("Project options", "Stop and delete…", menu)
   await card.waitFor()
   await me.page.keyboard.press("Tab")
   assert.equal(await card.getByRole("button", { name: "Stop and delete" }).evaluate((it) => it === document.activeElement), true)

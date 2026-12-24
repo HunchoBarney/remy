@@ -6,12 +6,14 @@ import { dayLabel, whenOf } from "@/lib/format"
 import { isTask } from "@/work/from-core"
 import { blocked, closed, live, issueThread, type Issue, type IssuePatch, type IssueState } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
-import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, issueStates, movesOf, Pick, priorities, Priority, useLine, useMinute } from "../bits"
-import { keptChoice, projectChoice } from "../nav"
+import { taker } from "../ask"
+import { agentChoices, agentOf, AppMark, Dot, Face, IssueGlyph, issueStates, movesOf, Pick, priorities, Priority, statusOf, useLine, useMinute } from "../bits"
+import { keptChoice, projectChoice, useProject } from "../nav"
 import { PullIcon } from "../pane"
 import { useAreaPlace, type Route } from "../route"
 import { IssueCard } from "./issue-card"
-import { useProject } from "./side"
+import { Heading, Tabs } from "./goal/bits"
+import { ProjectPick } from "./project"
 import { TodosSide } from "./todos-side"
 
 type Show = "all" | "mine" | "bots" | "done"
@@ -38,7 +40,7 @@ function Live({ issue }: { issue: Issue }) {
   if (!thread) return null
   const active = live(thread.state)
   return <>
-    {active && thread.state && <span className="flex min-w-0 max-w-52 items-center gap-1.5 text-small text-muted-foreground"><Dot state={thread.state} /><span className="truncate">{thread.step}</span></span>}
+    {active && thread.state && <span className="flex min-w-0 max-w-52 items-center gap-1.5 text-small text-muted-foreground"><Dot state={thread.state} /><span className="truncate">{statusOf(thread)}</span></span>}
     {thread.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={thread.pull} />{thread.pull.number}</span>}
   </>
 }
@@ -67,19 +69,22 @@ function Row({ issue, on, menu, setMenu, open, hover }: { issue: Issue; on: bool
   useEffect(() => { if (on) ref.current?.scrollIntoView({ block: "nearest" }) }, [on])
   const set = (patch: IssuePatch) => void run({ type: "issue.update", issue: issue.id, patch })
   const held = blocked(work, issue)
+  const bot = agentOf(work, issue.assignee) ?? taker(work, issue.project)
+  const starts = issue.project && issue.state === "todo" && !held && bot && !issue.threads.some((id) => live(work.threads.find((t) => t.id === id)?.state))
   return (
-    <div ref={ref} role="option" aria-selected={on} data-morph={"issue-" + issue.id} onClick={open} onMouseMove={on ? undefined : hover} className={cn("group flex h-9 items-center gap-2.5 rounded-lg px-3 text-body", on && "bg-muted/80")}>
+    <div ref={ref} role="option" aria-selected={on} data-morph={"issue-" + issue.id} onClick={open} onMouseMove={on ? undefined : hover} className={cn("group flex h-[30px] items-center gap-2.5 rounded-lg px-3 text-body", on && "bg-foreground/[0.055]")}>
       {isTask(issue) ? <span className="grid size-5 place-items-center"><Priority level={issue.priority} /></span> : <Pick label="Priority" value={String(issue.priority)} open={menu === "priority"} onOpenChange={(o) => setMenu(o ? "priority" : undefined)} choices={[4, 3, 2, 1, 0].map((p) => ({ value: String(p), label: priorities[p], icon: <Priority level={p} /> }))} onPick={(p) => set({ priority: Number(p) })}>
-        <button aria-label={priorities[issue.priority]} onClick={(e) => e.stopPropagation()} className="grid size-5 place-items-center rounded outline-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring/50"><Priority level={issue.priority} /></button>
+        <button aria-label={priorities[issue.priority]} onClick={(e) => e.stopPropagation()} className="relative grid size-5 place-items-center rounded outline-none after:absolute after:-inset-1 hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring/50"><Priority level={issue.priority} /></button>
       </Pick>}
       <Pick label="Move to" value={issue.state} open={menu === "state"} onOpenChange={(o) => setMenu(o ? "state" : undefined)} choices={movesOf(issue)} onPick={(s) => set({ state: s as IssueState })}>
-        <button aria-label="Move" onClick={(e) => e.stopPropagation()} className="grid size-5 place-items-center rounded outline-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring/50"><IssueGlyph state={issue.state} /></button>
+        <button aria-label="Move" onClick={(e) => e.stopPropagation()} className="relative grid size-5 place-items-center rounded outline-none after:absolute after:-inset-1 hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring/50"><IssueGlyph state={issue.state} /></button>
       </Pick>
       <span className="w-[62px] shrink-0 truncate text-small text-muted-foreground tabular">{issue.key || (issue.source && <span className="flex items-center gap-1.5">{issue.source !== "remy" && <AppMark slug={issue.source} className="size-3.5" />} To-do</span>)}</span>
       <span className={cn("min-w-0 shrink truncate font-medium", issue.state === "done" && "font-normal text-muted-foreground")}>{issue.title}</span>
       {held && <span className="shrink-0 text-small text-muted-foreground">Blocked</span>}
       <span className="flex-1" />
       <Live issue={issue} />
+      {starts && <Button size="xs" variant="pill" title={"Start with " + bot.name} onClick={(e) => { e.stopPropagation(); set({ assignee: bot.id, state: "doing" }) }} className="rounded-full px-2.5 opacity-0 group-hover:opacity-100 group-aria-selected:opacity-100 focus-visible:opacity-100">Start</Button>}
       {issue.labels.map((l) => <span key={l} className="shrink-0 rounded-full border px-1.5 text-meta text-muted-foreground @max-[760px]/issues:hidden">{l}</span>)}
       {issue.remind_at && !closed(issue) && <span role="img" aria-label={"Reminder " + whenOf(issue.remind_at, now)} className={cn("flex shrink-0 items-center gap-1 text-small tabular", issue.remind_at <= now ? "text-coral" : "text-muted-foreground")}><Bell className="size-3" />{whenOf(issue.remind_at, now)}</span>}
       {issue.due && <Due at={issue.due} now={now} />}
@@ -98,11 +103,11 @@ function Board({ issues, open }: { issues: Issue[]; open: (id: string) => void }
         return (
           <section key={state} aria-label={label} onDragOver={(e) => { e.preventDefault(); if (over !== state) setOver(state) }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(undefined) }}
             onDrop={(e) => { setOver(undefined); const id = e.dataTransfer.getData("text/issue"); if (id) void run({ type: "issue.update", issue: id, patch: { state } }) }}
-            className={cn("flex w-[236px] min-w-[200px] flex-1 shrink-0 flex-col rounded-card transition-colors duration-100", over === state && "bg-muted/70")}>
+            className={cn("flex w-[236px] min-w-[200px] flex-1 shrink-0 flex-col rounded-card transition-colors", over === state && "bg-muted/70")}>
             <h3 className="flex h-8 shrink-0 items-center gap-2 px-2 text-small font-semibold"><IssueGlyph state={state} /> {label} <span className="font-normal text-muted-foreground tabular">{cards.length}</span></h3>
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-1">
               {cards.map((i) => (
-                <div key={i.id} draggable role="button" tabIndex={0} data-morph={"issue-" + i.id} onDragStart={(e) => e.dataTransfer.setData("text/issue", i.id)} onClick={() => open(i.id)} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(i.id) }} className="rounded-card border bg-card p-2.5 text-body shadow-[0_1px_2px_rgb(0_0_0/0.04)] outline-none transition-shadow duration-100 hover:shadow-[0_2px_8px_rgb(0_0_0/0.08)] focus-visible:ring-2 focus-visible:ring-ring/50">
+                <div key={i.id} draggable role="button" tabIndex={0} data-morph={"issue-" + i.id} onDragStart={(e) => e.dataTransfer.setData("text/issue", i.id)} onClick={() => open(i.id)} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(i.id) }} className="rounded-card border bg-card p-2.5 text-body shadow-[0_1px_2px_rgb(0_0_0/0.04)] outline-none transition-shadow hover:shadow-[0_2px_8px_rgb(0_0_0/0.08)] focus-visible:ring-2 focus-visible:ring-ring/50">
                   <div className="flex items-center gap-1.5 text-small text-muted-foreground"><Priority level={i.priority} />{i.key || (i.source && i.source !== "remy" && <AppMark slug={i.source} className="size-3.5" />)}<span className="flex-1" /><Assignee issue={i} /></div>
                   <p className="mt-0.5 line-clamp-3 font-medium text-pretty">{i.title}</p>
                   <div className="mt-1.5 flex min-w-0 items-center gap-2 empty:hidden"><Live issue={i} /></div>
@@ -162,11 +167,10 @@ export function Issues({ route, container, todos }: { route: Route; container: H
   let group: IssueState | undefined
   return (
     <div className="@container/issues flex h-full flex-col">
-      <div className="flex h-10 shrink-0 items-center gap-1 px-4 pb-1.5">
-        <div role="tablist" aria-label="Show" className="flex items-center gap-0.5">
-          {(todos ? todoShows : shows).map((s) => <button key={s.show} role="tab" aria-selected={show === s.show} onClick={() => (todos ? setMine : showChoice.set)(s.show)} className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-small font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-foreground/[0.07] aria-selected:text-foreground">{todos && s.show === "mine" ? "Open" : s.label}<span className="font-normal text-faint tabular">{matching(work.issues, s.show, project?.id, todos).length}</span></button>)}
-        </div>
+      <div className="flex h-9 shrink-0 items-center gap-1 pr-3 pl-2">
+        <Tabs label="Show" on={show} pick={(next) => (todos ? setMine : showChoice.set)(next)} tabs={(todos ? todoShows : shows).map((s) => ({ tab: s.show, label: todos && s.show === "mine" ? "Open" : s.label, count: matching(work.issues, s.show, project?.id, todos).length }))} />
         <span className="flex-1" />
+        {!todos && <ProjectPick />}
         <Button size="icon-sm" variant="ghost" aria-label={board ? "List" : "Board"} title={(board ? "List" : "Board") + " (B)"} onClick={() => boardChoice.set(!board)}>{board ? <List /> : <Columns3 />}</Button>
         <Button size="sm" variant="pill" className="rounded-full" title={(todos ? "New to-do" : "New issue") + " (C)"} onClick={() => setAdding(true)}><Plus /> {todos ? "New to-do" : "New issue"}</Button>
       </div>
@@ -180,12 +184,12 @@ export function Issues({ route, container, todos }: { route: Route; container: H
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1">
         {board ? <Board issues={show === "done" ? issues : [...issues, ...matching(work.issues, "done", project?.id, todos).filter((i) => show !== "mine" || todos || i.assignee === "me")]} open={open} /> : (
-          <div role="listbox" aria-label={todos ? "To-dos" : "Issues"} className="h-full overflow-y-auto px-2 pb-8">
-            {issues.map((i, n) => {
+          <div role="listbox" aria-label={todos ? "To-dos" : "Issues"} className="goal-lines h-full overflow-y-auto px-2 pb-8">
+            {issues.map((i) => {
               const heading = i.state !== group ? (group = i.state) : undefined
               return (
-                <div key={i.id}>
-                  {heading && <h3 className={cn("flex h-7 items-center gap-2 px-3 text-small text-muted-foreground", n > 0 && "mt-2.5")}>{issueStates.find((s) => s.state === heading)!.label} <span className="text-faint tabular">{issues.filter((x) => x.state === heading).length}</span></h3>}
+                <div key={i.id} data-row={heading ? "first" : ""}>
+                  {heading && <Heading count={issues.filter((x) => x.state === heading).length}>{issueStates.find((s) => s.state === heading)!.label}</Heading>}
                   <Row issue={i} on={current?.id === i.id} menu={current?.id === i.id ? menu : undefined} setMenu={(m) => { setCursor(i.id); setMenu(m) }} open={() => open(i.id)} hover={() => !menu && setCursor(i.id)} />
                 </div>
               )

@@ -70,6 +70,7 @@ A Mac that says `appOnly: true` gets no device tools. It may offer `app-only.too
 
 - `image` is a base64 PNG with no `data:` prefix.
 - `github.*` messages, offered to the owner's Mac while the Remy GitHub App is on, are in [github-app.md](github-app.md).
+- `whoop.*` messages, offered to the owner's Mac while his WHOOP connection is on, are in [whoop.md](whoop.md).
 - **A result counts only from the socket the call went to.** A `result` or `asking` for a call id that went to another socket is dropped and logged as `result_refused`.
 - A call times out after 30 s, or 5 minutes after its first `asking`. Later `asking` messages for the same call don't extend it again.
 
@@ -93,6 +94,14 @@ A client advertises `scan.progress` in its hello before it can receive a `scan` 
 - Completing a matched Gmail or Google Calendar sign-in starts the read only while its initiating connection is still authorized. Sign-out or relink invalidates the attempt and cancels work; after the attempt expires or the connection is replaced, connect again rather than using its old retry ID. Gmail reads the prior 14 days. Google Calendar reads the next 30 calendar days from the verified primary route, never a guessed account. The scan reports truncation as partial and leaves previously observed sent evidence intact. These connection reads never call a classifier, run a search, or write to Gmail or Calendar.
 - Home and “what should I know?” use the same ordered sourced offers. The ordinary `reply.text` is a generic pointer to Home, not item content. A terminal push to the initiating client can carry `speak: {mode: "count", text}` only if it advertised `speech.local` and there are offers. Play this at most once per scan, never on status replay. Legacy clients receive no envelope.
 - Item speech goes only to a Mac that advertises both `speech.local` and `speech.items.v1` (KAR-500), and only on the reply to its own voice request for “what should I know?”: `reply.speak {mode: "items", text, ids, expires_at}`. `reply.text` stays the count pointer, and neither the transcript nor model history holds the item text. The Mac hands Live only the quiet reply, ends the Live conversation, and says `text` with the on-device synthesizer. While another request's spoken answer is still to come, or he is mid-request on the Mac, it keeps the conversation and has Live say only the count pointer after that answer, never the item text; it drops the envelope after `expires_at` (60 s), for a typed request, or while paused, and Stop or a new wake cuts it off. Nothing in this protocol grants permission to send or write.
+
+## Answering an invite (`event.answer`)
+
+The brain lists `event.answer` in `features` only to a window on the core. Google Calendar only; without the feature, `event.rsvp` and `feed.act rsvp` work as before.
+
+- **What he can answer.** An event in `calendar` or `calendar.found` carries `answer: {status, series?}` when it is on the account's own main calendar and someone else invited him. `status` is `yes`, `no`, `maybe` or `pending`; `series` is the repeating event it belongs to. A Google invite in `feed` carries `series` too. An event without `answer` has nothing to press: his own, one on a shared calendar, or one from another app.
+- **The press.** `event.rsvp {id, event, answer, scope, shown: {title, start, end, all_day?, series?}}`. `scope` is `one` or `all`, and `all` needs `shown.series`. `shown` is the event as his row had it. The brain reads it again in the event's own account and sends nothing if it differs, is gone, or can't be checked.
+- **The answer.** `event.answered {id?, event, answer, scope, series?, unconfirmed?, kept?}` goes to the window that pressed, and without `id` to the home's other core windows. `unconfirmed` means Google never said it landed, and the brain doesn't send it again. `kept` means Google already had that answer, so nothing was sent. A refusal or failure is an `error` to the pressing window alone.
 
 ## Important offers outside Home (KAR-500)
 

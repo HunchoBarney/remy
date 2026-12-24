@@ -24,7 +24,11 @@ const planThreads = async () => (await rig.mac.ask({ type: "core.get", query: { 
 const main = (who) => who.page.getByRole("main")
 const button = (who, name) => main(who).getByRole("button", { name, exact: true })
 /** What a row of the started plan says. */
-const row = (who, title) => main(who).getByRole("listitem", { name: title, exact: true })
+const row = (who, title) => main(who).getByRole("listitem").filter({ hasText: title })
+/** The goal, from the list beside every page of Create. */
+const group = (who, name, count) => main(who).getByRole("heading", { name: name + count, exact: true }).or(main(who).getByRole("heading", { name: name + " " + count, exact: true })).waitFor()
+const opens = (who) => who.page.getByRole("button", { name: /Launch the new page/ }).first().click()
+const tasks = (who) => main(who).getByRole("tab", { name: /^Tasks/ }).click()
 const ends = (title, state) => runner.report(runner.started.find((one) => one.title === title).run, { type: "state", state })
 
 before(async () => {
@@ -38,10 +42,10 @@ before(async () => {
 after(async () => { await me?.close(); await other?.close(); await rig?.stop() })
 
 test("one goal becomes a plan he changes on one screen and sees on another, and nothing starts yet", async () => {
-  await button(me, "Plan a goal").click()
   const goal = main(me).getByRole("textbox", { name: "Goal" })
   await goal.fill("Launch the new page")
   await goal.press("Enter")
+  await opens(other)
   await button(other, "Start 4 tasks").waitFor()
   await main(other).getByText("MacBook Pro does 2 at a time, so some may wait their turn").waitFor()
 
@@ -55,30 +59,30 @@ test("one goal becomes a plan he changes on one screen and sees on another, and 
 
 test("one press starts what he saw once, and the rest waits its turn on both screens", async () => {
   await button(other, "Start 4 tasks").dblclick()
-  await row(me, "Write the page").getByText("Working").waitFor()
-  await row(me, "Check the links").getByText("Working").waitFor()
-  await row(me, "Draw two icons").getByText("Queued · Waiting for other work on MacBook Pro to finish.").waitFor()
-  await row(me, "Publish the page").getByText("After Write the page, Check the links").waitFor()
+  await main(me).getByText("0 of 4 done").waitFor()
+  await tasks(me)
+  await group(me, "In progress", 3)
+  await row(me, "Publish the page").getByText(/^After /).waitFor()
   assert.deepEqual(runner.started.map((one) => one.title), ["Write the page", "Check the links"])
 
   await rig.restart()
   await codes()
   await until("the plan never came back", async () => (await plans()).length === 1)
   assert.deepEqual([(await planThreads()).length, runner.started.length], [3, 2], "nothing started again")
-  for (const who of [me, other]) { await who.reopen(); await who.go("Create") }
+  for (const who of [me, other]) { await who.reopen(); await who.go("Create"); await opens(who); await tasks(who) }
 })
 
 test("what waits for failed work says so, and starts only on his press", async () => {
   ends("Write the page", "done")
-  await row(me, "Write the page").getByText("Done").waitFor()
-  await row(me, "Draw two icons").getByText("Working").waitFor()
+  await group(me, "Done", 1)
+  await until("the icons never started", () => runner.started.length === 3)
   ends("Check the links", "failed")
-  await row(me, "Publish the page").getByText(/^Blocked · .*Check the links/).waitFor()
+  await row(me, "Publish the page").getByText(/Check the links.* failed/).waitFor()
   await main(other).getByText("1 of 4 done").waitFor()
   await me.shot("core-plan-blocked")
   assert.equal(runner.started.length, 3)
   await row(me, "Publish the page").getByRole("button", { name: "Start anyway" }).click()
-  await row(other, "Publish the page").getByText("Working").waitFor()
+  await group(other, "In progress", 2)
   assert.deepEqual(runner.started.map((one) => one.title), ["Write the page", "Check the links", "Draw two icons", "Publish the page"])
   assert.deepEqual([...me.errors, ...other.errors].filter((error) => !/WebSocket|ERR_/.test(error)), [])
 })

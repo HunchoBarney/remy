@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ReactNode } from "react"
 import { Words } from "@/bridge/words"
-import { editRepo, emptyWork, withHelpers, wordsOf, type About, type Answer, type Command, type Entry, type Issue, type Request, type Work, type Workspace } from "./model"
+import { useFields } from "@/lib/fields"
+import { editRepo, emptyWork, withHelpers, withPlan, wordsOf, type About, type Answer, type Command, type Entry, type Issue, type Request, type Thread, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
 export interface WorkSource {
@@ -26,6 +27,10 @@ export interface WorkSource {
   reload?(): void
   /** Loads the rows before the oldest of what was done. */
   olderDid?(): void
+  /** Notes what each conversation runs now. The returned call shows those runs as stopped, once this Mac has confirmed it, until the servers say more about them. */
+  stopping?(): (threads: string[]) => void
+  /** This Mac is at work on these, so an earlier Stop says nothing about them any more. */
+  resumed?(threads: string[]): void
   /** Loads conversations older than those in `read`; undefined when all are there. */
   older?(): (() => Promise<void>) | undefined
 }
@@ -44,6 +49,12 @@ function under(older: Command, newer: Command): Command | undefined {
   return older
 }
 
+/** All of it but these chats, and what they ask him. */
+function without(work: Work, threads: Thread[]): Work {
+  const gone = new Set(threads.map((t) => t.id))
+  return { ...work, threads: work.threads.filter((t) => !gone.has(t.id)), requests: work.requests.filter((r) => !r.thread || !gone.has(r.thread)) }
+}
+
 /** Applies what a command will do before the answer arrives, so a click never waits for the network. */
 export function ahead(work: Work, { command, at: now, last }: Pending): Work {
   const patchIssue = (id: string, change: (issue: Issue) => Issue) => ({ ...work, issues: work.issues.map((i) => (i.id === id ? change(i) : i)) })
@@ -57,12 +68,12 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
       return here ? i : { ...i, comments: [...comments, { id: "sending", by: "me", at: now, text: command.text }] }
     })
     case "pull.merge": return { ...work, threads: work.threads.map((t) => (t.id === command.thread ? { ...t, merge: { state: "asking" as const } } : t)) }
-    case "thread.delete": {
-      const gone = new Set(withHelpers(work.threads, command.thread).map((t) => t.id))
-      return { ...work, threads: work.threads.filter((t) => !gone.has(t.id)), requests: work.requests.filter((r) => !r.thread || !gone.has(r.thread)) }
-    }
+    case "thread.delete": return without(work, withHelpers(work.threads, command.thread))
     case "plan.update": return { ...work, plans: work.plans?.map((p) => (p.id === command.plan ? { ...p, pieces: command.pieces } : p)) }
-    case "plan.delete": return { ...work, plans: work.plans?.filter((p) => p.id !== command.plan) }
+    case "plan.delete": {
+      const plan = work.plans?.find((p) => p.id === command.plan)
+      return { ...(plan && command.everything ? without(work, withPlan(work.threads, plan)) : work), plans: work.plans?.filter((p) => p !== plan) }
+    }
     case "request.answer": return { ...work, requests: work.requests.filter((r) => r.id !== command.request) }
     case "agent.update": return { ...work, agents: work.agents.map((a) => (a.id === command.agent ? { ...a, ...command.patch } : a)) }
     case "connection.allow": return { ...work, connections: work.connections.map((c) => {
@@ -94,7 +105,12 @@ function withEdits(work: Work, edits: Map<string, Edited>, dropped: Set<string>)
   const unsent = closed.filter((r) => r.unsent && !dropped.has(r.id) && !edits.has(r.id) && !closed.some((next) => follows(next, r)))
   if (!edits.size && !unsent.length) return work
   const same = (next: Request) => unsent.find((r) => follows(next, r) && wordsOf(next) === wordsOf(r))
-  const open = work.requests.map((r) => ({ ...r, edited: edits.get(r.id)?.edited, before: same(r)?.closed }))
+  const open = work.requests.map((r) => {
+    const last = same(r)
+    // Asked again more than once, only the oldest one takes the place.
+    const heir = last && work.requests.filter((next) => same(next) === last).at(-1) === r
+    return { ...r, edited: edits.get(r.id)?.edited, before: last?.closed, replaces: heir ? last.id : undefined }
+  })
   const left = [...edits.values()].flatMap((kept): Request[] => {
     if (open.some((r) => r.id === kept.id) || !kept.edited?.trim()) return []
     const now = closed.find((r) => r.id === kept.id)
@@ -200,21 +216,22 @@ export function useStore() {
   if (!store) throw new Error("WorkProvider is missing")
   return store
 }
+/** The work. The component redraws when a list it reads changes, not on every change. */
 export function useWork(): Work {
   const store = useStore()
-  return useSyncExternalStore(store.subscribe, store.read, store.read)
+  return useFields(store.subscribe, store.read)
 }
 export const useRun = () => useStore().run
 
 /** One conversation's entries; undefined while they load. */
-export function useEntries(thread: string) {
+export function useEntries(thread: string | undefined) {
   const { source, subscribe } = useStore()
   const kept = useRef<() => void>(undefined)
   const listen = useCallback((listener: () => void) => {
-    kept.current = source.open(thread)
+    kept.current = thread ? source.open(thread) : undefined
     const off = subscribe(listener)
     return () => { off(); kept.current?.() }
   }, [source, subscribe, thread])
-  const get = () => source.entries(thread)
+  const get = () => (thread ? source.entries(thread) : undefined)
   return useSyncExternalStore(listen, get, get)
 }

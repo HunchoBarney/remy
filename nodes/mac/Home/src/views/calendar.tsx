@@ -5,11 +5,13 @@ import { CalendarCN } from "@/views/calendar-cn"
 import type { OwnToDo } from "@/views/home"
 import { useClient, useRemyState } from "@/state"
 
+const NONE: never[] = []
+
 export function CalendarView({ todos, todosLoading }: { todos?: OwnToDo[]; todosLoading?: boolean }) {
   const client = useClient()
   const { calendar, calendarGrid, errors, connection } = useRemyState()
   const offline = connection === "offline"
-  const calendars = (calendarGrid ?? calendar)?.calendars ?? []
+  const calendars = (calendarGrid ?? calendar)?.calendars ?? NONE
   const writable = calendars.filter((c) => c.writable)
   const fallback = writable.find((c) => c.source !== "remy")?.id ?? writable[0]?.id ?? "remy"
   return (
@@ -20,7 +22,7 @@ export function CalendarView({ todos, todosLoading }: { todos?: OwnToDo[]; todos
         : <InlineError message={errors["load-grid"]} onRetry={() => client.refreshCalendar()} />}
       <CalendarOffer />
       <div className="min-h-0 flex-1">
-        <CalendarCN events={calendarGrid?.events ?? []} calendars={calendars} fallback={fallback} rail={<CalendarRail todos={todos} todosLoading={todosLoading} />} filter={<CalendarFilter />} />
+        <CalendarCN events={calendarGrid?.events ?? NONE} calendars={calendars} fallback={fallback} rail={<CalendarRail todos={todos} todosLoading={todosLoading} />} filter={<CalendarFilter />} />
       </div>
     </div>
   )

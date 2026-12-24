@@ -4,6 +4,7 @@ import { MockBrain } from "@/bridge/mock"
 import { withBotFixtures } from "@/bridge/mock-bots"
 import { withContactFixtures } from "@/bridge/mock-contacts"
 import { withPhoneFixtures } from "@/bridge/mock-phone"
+import { withWhoopFixtures } from "@/bridge/mock-whoop"
 import { type DeskScene, deskScenes, withMailDesk } from "@/bridge/mock-mail-desk"
 import { RemyClient } from "@/bridge/client"
 import type { Bridge } from "@/bridge/types"
@@ -20,6 +21,7 @@ import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import { wordsOf } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
+import { LiveGoals } from "./goal-live"
 import { MailMain, MailSide } from "./mail"
 import { actOnMail, inBox, mailOf, newest, onSent, reply, startMail, useMail } from "./mail-store"
 
@@ -48,6 +50,10 @@ const withoutWork = (bridge: Bridge): Bridge => ({
   subscribe: (listener) => bridge.subscribe((message) => { if (message.type !== "run" && message.type !== "confirm") listener(message) }),
 })
 
+/** `?goal` puts goals that move in Create. */
+const goal = params.has("goal")
+const Shell = ({ route }: { route: Route }) => <NextShell native={false} mail={desk ? mailSlot : mail} route={route} />
+
 /** The whole app against stand-ins, for reacting to. Places are in the address, so any screen can be linked. */
 export default function NextPreview() {
   const [source] = useState(() => {
@@ -70,16 +76,16 @@ export default function NextPreview() {
     const mock = new MockBrain()
     mock.setMode(state === "empty" ? "empty" : state === "offline" ? "offline" : "live")
     const bridge = withoutWork(withBotFixtures(withContactFixtures(mock, state === "empty" ? "empty" : "default"), state === "empty"))
-    return new RemyClient(withPhoneFixtures(desk ? withMailDesk(bridge, desk) : bridge, params.get("phone") ?? ""))
+    return new RemyClient(withWhoopFixtures(withPhoneFixtures(desk ? withMailDesk(bridge, desk) : bridge, params.get("phone") ?? ""), params.get("whoop") ?? ""))
   }, [])
-  const [store] = useState(() => new WorkStore(source, sayRefused(() => route), undefined, () => client.words))
+  const [store] = useState(() => new WorkStore(goal ? new LiveGoals(source) : source, sayRefused(() => route), undefined, () => client.words))
   const [code] = useState(() => (import.meta.env.DEV && codeHere(params.get("code") ?? "")) || codeClient)
   return (
     <MotionConfig reducedMotion="user">
       <RemyProvider client={client}>
         <WorkProvider store={store}><CodeHere value={code}>
           <div className="grid h-dvh place-items-center bg-[var(--desk)] p-0 min-[1100px]:p-5">
-            <div className="h-full max-h-[1040px] w-full max-w-[1680px] overflow-hidden min-[1100px]:rounded-[12px] min-[1100px]:shadow-[var(--window-shadow)]"><NextShell native={false} mail={desk ? mailSlot : mail} route={route} /></div>
+            <div className="h-full max-h-[1040px] w-full max-w-[1680px] overflow-hidden min-[1100px]:rounded-[12px] min-[1100px]:shadow-[var(--window-shadow)]"><Shell route={route} /></div>
           </div>
         </CodeHere></WorkProvider>
       </RemyProvider>

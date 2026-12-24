@@ -47,6 +47,12 @@ it("names the work a message reaches now, not what starts after it or what is st
   expect(project(original).run).toBeUndefined()
 })
 
+it("starts its clock only once it has started, and says when its computer is offline", () => {
+  const waits: Run = { ...original, id: "waits", state: "queued" }
+  expect(thread({ ...task, state: "queued" }, [waits], [], new Map(), { get: () => undefined }, false, true, new Set(["waits"]))).toMatchObject({ state: "needs_you", started_at: undefined })
+  expect(project({ ...original, state: "running", started_at: 3, lost: true })).toMatchObject({ started_at: 3, lost: true })
+})
+
 const holding = (...runs: Run[]) => ({ get: (_: string, id?: string) => runs.find((run) => run.id === id) as never })
 
 it("shows the changes of the latest run that has any, also when an earlier one's arrive after them", () => {

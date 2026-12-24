@@ -1,5 +1,6 @@
-import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
-import { AnimatePresence, motion, useReducedMotionConfig } from "motion/react"
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
+import { motion, useReducedMotionConfig } from "motion/react"
+import { AnimatePresence } from "@/components/in-place"
 import { useTheme } from "next-themes"
 import { toast } from "sonner"
 import { BookUser, Bot, CalendarDays, CodeXml, Inbox, ListChecks, History, House, Mail, MessageCircle, MonitorSmartphone, NotebookText, PanelLeft, RotateCw, Search, Settings2, WifiOff, type LucideIcon } from "lucide-react"
@@ -26,7 +27,9 @@ import { HomeDither } from "@/components/home-dither"
 import { useDither } from "@/lib/dither"
 import { useMailCheck } from "@/hooks/use-mail-check"
 import { useMediaQuery } from "@/hooks/use-media-query"
+import { useMinute } from "@/hooks/use-minute"
 import { useClient, useRemyState } from "@/state"
+import { viewRoom } from "@/lib/room"
 import { cn } from "@/lib/utils"
 import { codeClient } from "@/bridge/code"
 import { acknowledgeNativeView } from "@/bridge/native"
@@ -188,7 +191,7 @@ function Sidebar({ view, go, openApps, native, collapsed }: { view: View; go: (v
               aria-description={count ? `${count} decisions` : undefined}
               title={collapsed ? undefined : shortcut ? `${name} (${shortcut})` : name}
               className={cn(
-                "relative flex h-8 items-center gap-2.5 overflow-hidden rounded-lg px-3 text-[13px] text-sidebar-foreground/80 transition-colors duration-150 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60",
+                "relative flex h-8 items-center gap-2.5 overflow-hidden rounded-lg px-3 text-[13px] text-sidebar-foreground/80 transition-colors outline-none hover:bg-sidebar-accent/60 focus-visible:ring-2 focus-visible:ring-ring/60",
                 "shrink-0",
                 (v === "activity" || v === "tasks") && "mt-2",
                 view === v && "text-sidebar-foreground"
@@ -226,7 +229,7 @@ function NoteResults({ query, select }: { query: string; select: (id: string) =>
   </PaletteGroup>
 }
 
-export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: ReactNode }) {
+export function Shell({ native }: { native: boolean }) {
   const client = useClient()
   const { learning, link, quick, settings, paused, facts, turns, feed, stale, appOnly, homeGeneration } = useRemyState()
   const nav = useNav()
@@ -267,6 +270,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   const sidebarButton = useRef<HTMLButtonElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const viewSlot = useRef<HTMLDivElement>(null)
+  const slot = useCallback((el: HTMLDivElement | null) => { viewSlot.current = el; return viewRoom(el) }, [])
   const holdFocus = () => {
     if (!heading.current) return
     heading.current.tabIndex = -1
@@ -284,6 +288,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   useEffect(() => { if (!palette) setQuery("") }, [palette])
   const m = useMotions(Boolean(useReducedMotionConfig()))
   const dither = useDither()
+  useMinute()
 
   useLayoutEffect(() => {
     sidebar.setPeek(false)
@@ -370,7 +375,7 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
   const threads = needle && stale.feed === undefined ? feed.filter((item) => !(item.kind === "reply" && (item.app === "gmail" || item.app === "outlook"))).filter((item) =>
     matches(item.title) || matches(item.from?.name) || matches(item.snippet) || item.thread?.some((message) => matches(message.text))
   ) : []
-  const openCode = () => setView("code")
+  const openCode = useCallback(() => setView("code"), [])
   const unavailable = <Unavailable name={titles[view]} back={() => setView("home")} />
   const contacts = nav.find((item) => String(item.view) === "contacts")
 
@@ -407,11 +412,11 @@ export function Shell({ native, dayPreview }: { native: boolean; dayPreview?: Re
         <div className="relative min-h-0 flex-1">
             <div
               key={view}
-              ref={viewSlot}
-              className={cn("@container/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "mail" ? "overflow-hidden" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
+              ref={slot}
+              className={cn("group/view absolute inset-0", view === "chat" ? "flex flex-col" : view === "mail" ? "overflow-hidden" : view === "calendar" ? "flex flex-col overflow-hidden" : "overflow-y-auto")}
             >
               <ViewBoundary onRetry={holdFocus} onLoaded={landFocus}>
-              {view === "home" && <Home preview={native ? undefined : dayPreview} go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
+              {view === "home" && <Home go={(to) => (to === "settings" ? openSettings("apps") : setView(to))} />}
               {view === "calendar" && <Suspense><CalendarView /></Suspense>}
               {view === "tasks" && <Suspense><Tasks /></Suspense>}
               {view === "inbox" && <Suspense><InboxView onChat={() => setView("chat")} /></Suspense>}

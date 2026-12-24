@@ -104,10 +104,17 @@ export class Plans {
       : later.has(other.id) && other.state === "blocked" ? { ...other, state: "waiting", reason: undefined } : other));
   }
 
-  remove(name: string): void {
-    const plan = this.store.need("plan", name);
+  rename(name: string, title: string, expect?: number): Plan {
+    return this.store.set("plan", this.work.current("plan", name, expect), { title });
+  }
+
+  /** `everything`: the thread it was written in and those of its pieces go too, with the threads their agents started. */
+  remove(name: string, everything?: true): void {
+    const { store, work } = this;
+    const plan = store.need("plan", name);
     if (plan.pieces.some(({ state }) => state === "going")) throw new CoreError("refused", "Stop its work before removing this plan.");
     this.drop(plan);
+    if (everything) for (const { thread } of [plan, ...plan.pieces]) if (thread && store.get("thread", thread)) work.deleteThread(thread, true);
   }
 
   /** Stops whatever still writes `plan`. */
