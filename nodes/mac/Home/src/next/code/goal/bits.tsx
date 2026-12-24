@@ -27,7 +27,9 @@ const outOfView = (el: Element | null) => {
 /** A thin ring going round while something works. */
 const Works = () => <svg ref={outOfView} {...ring} className={cn(ring.className, "goal-works")}>{track}<path d={ARC} /></svg>
 
-const STEPS = 12, RING = 12
+/** In pixels: a heading, a row, the line between two rows, and a ring, which is `size-3`. */
+export const HEAD = 26, ROW = 30, LINE = 1, RING = 9.75
+const STEPS = 12
 /**
  * What goes round in the rings of a whole list. Each ring on its own is a layer the window puts together again on every
  * frame, which 40 agents at work made most of what it did. Here they are one picture with every step of the turn side
@@ -40,7 +42,7 @@ export function Rings({ at }: { at: { id: string; y: number }[] }) {
   return (
     <div aria-hidden className="pointer-events-none absolute top-0 left-5 w-3 overflow-hidden" style={{ height }}>
       <svg width={STEPS * RING} height={height} className="goal-rings block max-w-none text-blue" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-        <pattern id={id} width={STEPS * RING} height={RING} patternUnits="userSpaceOnUse">{Array.from({ length: STEPS }, (_, n) => <path key={n} d={ARC} transform={`translate(${n * RING} 0) rotate(${(n * 360) / STEPS} 6 6)`} />)}</pattern>
+        <pattern id={id} width={STEPS * RING} height={RING} viewBox={`0 0 ${STEPS * 12} 12`} patternUnits="userSpaceOnUse">{Array.from({ length: STEPS }, (_, n) => <path key={n} d={ARC} transform={`translate(${n * 12} 0) rotate(${(n * 360) / STEPS} 6 6)`} />)}</pattern>
         {at.map((one) => <rect key={one.id} width={STEPS * RING} height={RING} stroke="none" fill={`url(#${id})`} style={{ transform: `translateY(${one.y}px)` }} />)}
       </svg>
     </div>

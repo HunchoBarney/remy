@@ -229,7 +229,8 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   }, [client])
 
   const go = (view: View) => route.go(placeFor(view, Boolean(mail)))
-  const folders = sideOpen && !narrow
+  // Only Mail asks, which always has a sidebar. It doesn't change with the area, or going to another would redraw them all.
+  const folders = wide && !narrow
   const views = useMemo(() => {
     const inbox = <div className="h-full overflow-y-auto"><TodayInbox onChat={() => route.go(placeFor("chat", Boolean(mail)))} /></div>
     const view = (area: Area) => {
@@ -245,8 +246,12 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         case "settings": return <div className="h-full overflow-y-auto"><Settings route={route} /></div>
       }
     }
-    return new Map(visited.map((area) => [area, <Timely of={() => view(area)} />]))
-  }, [visited, route, mail, dayPreview, root, native, folders])
+    const made = new Map<Area, ReactNode>()
+    return (area: Area) => {
+      if (!made.has(area)) made.set(area, <Timely of={() => view(area)} />)
+      return made.get(area)
+    }
+  }, [route, mail, dayPreview, root, native, folders])
   return (
     <FaceOnce value>
     <Alerts route={route} />
@@ -277,7 +282,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
             <Activity key={a} mode={a === place.area ? "visible" : "hidden"}>
               <InPlace>
                 <div ref={viewRoom} className="group/view absolute inset-0 flex flex-col overflow-hidden [&>*]:min-h-0 [&>*]:flex-1" data-shell={a}>
-                  <ViewBoundary><Suspense>{views.get(a)}</Suspense></ViewBoundary>
+                  <ViewBoundary><Suspense>{views(a)}</Suspense></ViewBoundary>
                 </div>
               </InPlace>
             </Activity>

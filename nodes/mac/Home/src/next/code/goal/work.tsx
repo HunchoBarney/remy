@@ -14,7 +14,7 @@ import { useStopThread } from "../../stop"
 import { names, paneOf } from "../../thread"
 import { NextStep, useHere } from "../here"
 import { PlanDraft } from "../plan"
-import { Follow, Heading, Mark, plain, quiet, Rings, Row, Stop, Tabs, TaskMark, Words } from "./bits"
+import { Follow, HEAD, Heading, LINE, Mark, plain, quiet, RING, Rings, ROW, Row, Stop, Tabs, TaskMark, Words } from "./bits"
 import { agentPlace, agentRows, alone, goalPlace, goalsOf, NOTE, short, spentOn, started, workers, type AgentRow, type Goal, type Tab } from "./goals"
 
 const Empty = ({ children }: { children: string }) => <p className="px-4 py-3 text-body text-muted-foreground">{children}</p>
@@ -28,14 +28,13 @@ const Head = memo(function Head({ order, label, count }: { order: string; label:
 function Groups<T>({ groups, id, works, children }: { groups: { label: string; items: T[] }[]; id: (item: T) => string; /** Its mark is a ring going round. */ works: (item: T) => boolean; children: (item: T, order: string) => ReactElement }) {
   const order = groups.flatMap((g) => [g.label, ...g.items.map(id)]).join()
   const shown = groups.filter((g) => g.items.length)
-  // Where each ring is, from the heights of a heading, a row and the line between two rows.
   let y = 0
   const rings = shown.flatMap((g) => {
-    y += 32
+    y += HEAD
     return g.items.flatMap((item, n) => {
-      const top = y + Number(n > 0)
-      y = top + 30
-      return works(item) ? [{ id: id(item), y: top + 9 }] : []
+      const top = y + (n && LINE)
+      y = top + ROW
+      return works(item) ? [{ id: id(item), y: top + (ROW - RING) / 2 }] : []
     })
   })
   return (
