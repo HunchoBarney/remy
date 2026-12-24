@@ -48,6 +48,14 @@ it("says at once when he is offline, and why a press did nothing", () => {
   expect(says()).toMatch(/^Read-only while offline · Updated 5 ?m/)
 })
 
+it("says he paused Remy, not that anything is being refreshed", () => {
+  const { push, says } = open()
+  push({ type: "paused", paused: true })
+  expect(says()).toMatch(/^Read-only while Remy is paused · Updated 5 ?m/)
+  push({ type: "paused", paused: false })
+  expect(says()).not.toContain("paused")
+})
+
 it("says what couldn't be refreshed first, with Retry, and still why a press did nothing", () => {
   const { el, send, push, says } = open()
   push({ type: "connection", state: "online" })

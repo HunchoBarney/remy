@@ -10,10 +10,10 @@ const kept = () => { try { return localStorage.getItem(KEY) === "on" } catch { r
 
 let loaded: ComponentType<{ bridge: Bridge; native: boolean }> | undefined
 let stopKeeping: (() => void) | undefined
-/** Has the new app ready before anything is drawn when it was the last one shown, so the kept frame gives way to it and not to an empty page. Where the Mac asks to go meanwhile is kept for it. */
+/** Has the new app ready before anything is drawn when it was the last one shown, so the kept frame gives way to it and not to an empty page. Where the Mac asks to go before either app is listening is kept for it. */
 export const loadChosen = async () => {
-  if (!kept()) return
   stopKeeping = keepNavigation()
+  if (!kept()) return
   loaded = (await import("./app")).default
 }
 

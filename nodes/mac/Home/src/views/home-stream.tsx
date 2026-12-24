@@ -89,7 +89,7 @@ function WaitingOn({ go, link }: { go: Navigate; link: boolean }) {
 export function HomeStream({ go, needsConnect, needsEmail, limit, reminders, decisions, decided, working, done: finished, held, judged }: { go: Navigate; needsConnect: boolean; needsEmail?: boolean; limit: number; reminders?: ReactNode; decisions?: ReactNode; decided?: number; working?: ReactNode; done?: ReactNode; held?: Held | null; judged?: boolean }) {
   const client = useClient()
   const state = useRemyState()
-  const { runs, features, writing, errors, loaded, connection } = state
+  const { runs, features, writing, errors, loaded, connection, paused } = state
   const { on: hasPhone } = usePhone()
   const [allNeeds, setAllNeeds] = useState(false)
   const live = runs.filter(r => r.state === "running" || r.state === "waiting")
@@ -98,7 +98,7 @@ export function HomeStream({ go, needsConnect, needsEmail, limit, reminders, dec
   /** Nothing is known yet of what comes first, so the rest waits for it instead of being pushed down by it. */
   const [waited, setWaited] = useState(false)
   useEffect(() => { const timer = setTimeout(() => setWaited(true), LATE_MS); return () => clearTimeout(timer) }, [])
-  const first = own && !waited && (held?.state === "reading" && !held.room || connection !== "offline" && (!loaded.feed && !errors["load-feed"] || !loaded.apps && !errors["load-apps"]))
+  const first = own && !waited && !paused && (held?.state === "reading" && !held.room || connection !== "offline" && (!loaded.feed && !errors["load-feed"] || !loaded.apps && !errors["load-apps"]))
   /** Offers only to draft a reply that Needs you already shows drafted. */
   const drafted = new Set(own ? inboxItems(state, judged).feed.filter((item) => item.draft).map((item) => "gmail.next:" + item.id) : [])
   const slot = (section: CodeSlot["section"]) => CodeHome && !own ? <Suspense><CodeHome section={section} openCode={() => go("code")} /></Suspense> : null

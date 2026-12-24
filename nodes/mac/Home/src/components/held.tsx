@@ -7,12 +7,12 @@ import { Skeleton } from "./ui/skeleton"
 export interface Room { asks: number[]; working: number; todos: [id: string, due: number][] }
 
 /** Home while the core hasn't been read: what it last held, or null when that isn't known, and whether the answer is on its way, slow, or can't come. */
-export interface Held { state: "reading" | "late" | "offline"; room: Room | null }
+export interface Held { state: "reading" | "late" | "offline" | "paused"; room: Room | null }
 
 /** A read slower than this says so, and nothing waits for it any more. */
 export const LATE_MS = 4000
 const MOST = 60
-const says = { late: "Your bots’ work is taking longer than usual to load", offline: "Your bots’ work can’t load while offline" }
+const says = { late: "Your bots’ work is taking longer than usual to load", offline: "Your bots’ work can’t load while offline", paused: "Your bots’ work can’t load while Remy is paused" }
 
 function readRoom(): Room | null {
   try {
@@ -27,14 +27,14 @@ function readRoom(): Room | null {
 }
 
 /** The space to keep while the core is read, then null, when the room Home takes now is kept for the next opening. */
-export function useHeld({ loading, offline }: { loading?: boolean; offline?: boolean }, now: Omit<Room, "asks"> & { asks: string[] }): Held | null {
+export function useHeld({ loading, offline, paused }: { loading?: boolean; offline?: boolean; paused?: boolean }, now: Omit<Room, "asks"> & { asks: string[] }): Held | null {
   const [room] = useState(readRoom)
   const [late, setLate] = useState(false)
   useEffect(() => {
-    if (!loading || offline) return setLate(false)
+    if (!loading || offline || paused) return setLate(false)
     const timer = setTimeout(() => setLate(true), LATE_MS)
     return () => clearTimeout(timer)
-  }, [loading, offline])
+  }, [loading, offline, paused])
   const latest = useRef(now)
   latest.current = now
   const changed = JSON.stringify(now)
@@ -49,7 +49,7 @@ export function useHeld({ loading, offline }: { loading?: boolean; offline?: boo
     }, 300)
     return () => clearTimeout(timer)
   }, [loading, changed])
-  return loading ? { state: offline ? "offline" : late ? "late" : "reading", room } : null
+  return loading ? { state: paused ? "paused" : offline ? "offline" : late ? "late" : "reading", room } : null
 }
 
 /** One row's space. It moves only while its row is on its way. */

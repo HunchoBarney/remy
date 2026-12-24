@@ -18,8 +18,8 @@ beforeEach(() => {
 })
 afterEach(() => { close(); vi.useRealTimers(); delete host.webkit; delete host.remyHomeKey })
 
-function Rows({ loading, offline, working }: { loading?: boolean; offline?: boolean; working: number }) {
-  const held = useHeld({ loading, offline }, { asks: [], working, todos: [] })
+function Rows({ loading, offline, paused, working }: { loading?: boolean; offline?: boolean; paused?: boolean; working: number }) {
+  const held = useHeld({ loading, offline, paused }, { asks: [], working, todos: [] })
   return held ? <><HeldAsks held={held} /><HeldWorking held={held} /></> : <p>read</p>
 }
 function open(props: Parameters<typeof Rows>[0]) {
@@ -43,7 +43,7 @@ it("keeps the space of every conversation that was working, a busy day's too, un
   expect(el.textContent).toBe("read")
 })
 
-it.each([["with work to keep space for", 2], ["with nothing to keep space for", 0], ["the first time", null]] as const)("says loading, slow and offline apart, once, %s", (_, working) => {
+it.each([["with work to keep space for", 2], ["with nothing to keep space for", 0], ["the first time", null]] as const)("says loading, slow, offline and paused apart, once, %s", (_, working) => {
   if (working !== null) lastOpen(working)
   const el = open({ loading: true, working: 0 })
   const said = () => el.textContent!.replace(/\u00a0/g, "")
@@ -52,6 +52,9 @@ it.each([["with work to keep space for", 2], ["with nothing to keep space for", 
   expect(said()).toBe("Your bots’ work is taking longer than usual to load")
   act(() => root!.render(<Rows loading offline working={0} />))
   expect(said()).toBe("Your bots’ work can’t load while offline")
+  act(() => root!.render(<Rows loading paused working={0} />))
+  act(() => { vi.advanceTimersByTime(LATE_MS) })
+  expect(said()).toBe("Your bots’ work can’t load while Remy is paused")
   expect(spaces(el)).toBe(working ?? 0)
 })
 

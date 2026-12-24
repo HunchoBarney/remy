@@ -24,6 +24,8 @@ export function keepNavigation() {
   window.addEventListener("remy:navigate", keep, true)
   return () => window.removeEventListener("remy:navigate", keep, true)
 }
+/** Reads it without taking it, so the shell that may replace this one still can. */
+export const keptNavigation = () => asked
 export function takeNavigation() {
   const detail = asked
   asked = undefined

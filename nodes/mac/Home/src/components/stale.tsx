@@ -67,7 +67,7 @@ const refresh = (client: RemyClient, part: Shown) => {
 
 /** When these parts were last sent, while it is worth saying: after a moment, at once when offline, failed or `pressed`. */
 function useSaid(parts: readonly Shown[]) {
-  const { connection, errors, stale } = useRemyState()
+  const { connection, errors, stale, paused } = useRemyState()
   const since = useStaleSince(parts)
   const failed = parts.filter((part) => stale[part] !== undefined && errors[`load-${part}`])
   const [late, setLate] = useState(false)
@@ -98,8 +98,8 @@ function useSaid(parts: readonly Shown[]) {
   // A press is answered once its own part is fresh, though others aren't.
   useEffect(() => { if (presses.length && !pressed) setPresses([]) }, [presses, pressed])
   const offline = connection === "offline"
-  if (since === null || (!late && !pressed && !offline && !failed.length)) return null
-  return { since, offline, failed, pressed, retrying, setRetrying }
+  if (since === null || (!late && !pressed && !offline && !paused && !failed.length)) return null
+  return { since, offline, paused, failed, pressed, retrying, setRetrying }
 }
 
 export function StaleLine({ parts }: { parts: readonly [Shown] }) {
@@ -107,14 +107,14 @@ export function StaleLine({ parts }: { parts: readonly [Shown] }) {
   const { connection } = useRemyState()
   const said = useSaid(parts)
   if (!said) return null
-  const { since, offline, failed, retrying, setRetrying } = said
+  const { since, offline, paused, failed, retrying, setRetrying } = said
   const [part] = parts, error = failed.length > 0
   const retry = () => { setRetrying(true); refresh(client, part) }
   return (
     <div data-live data-stale-line={part} className="flex shrink-0 items-center justify-between gap-2 px-3 text-small text-muted-foreground">
       <span role="status" className="min-w-0 wrap-anywhere">
-        <strong className="font-medium text-foreground">{sections[part]}</strong> · <span data-stale>Updated {ago(since, Date.now())}{!offline && !error ? " · refreshing" : ""}</span>
-        {offline ? " · Offline" : error ? " · Refresh failed" : null}
+        <strong className="font-medium text-foreground">{sections[part]}</strong> · <span data-stale>Updated {ago(since, Date.now())}{!paused && !offline && !error ? " · refreshing" : ""}</span>
+        {paused ? " · Paused" : offline ? " · Offline" : error ? " · Refresh failed" : null}
         {part !== "apps" && " · Saved items are read-only"}
       </span>
       {connection === "online" && <Button size="xs" variant="ghost" aria-label={`Retry ${sections[part]}`} disabled={retrying} onClick={retry}><RotateCw /> Retry</Button>}
@@ -132,17 +132,23 @@ export function StaleNote() {
   const { connection } = useRemyState()
   const said = useSaid(onHome)
   const since = useStaleSince(saved)
-  if (!said || (since === null && !said.pressed && (said.offline || !said.failed.length))) return null
-  const { offline, failed, pressed, retrying, setRetrying } = said
+  if (!said || (since === null && !said.pressed && (said.offline || said.paused || !said.failed.length))) return null
+  const { offline, paused, failed, pressed, retrying, setRetrying } = said
   const names = failed.map((part) => sections[part]).join(", ")
-  const why = [
-    offline ? "Read-only while offline" : pressed && "Read-only until refreshed",
-    !offline && failed.length > 0 && (failed.length > 1 ? "Couldn’t refresh" : "Couldn’t refresh " + names),
-  ].filter(Boolean).join(" · ") || "Refreshing"
+  const held = paused ? " while Remy is paused" : offline ? " while offline" : pressed && " until refreshed"
+  const failing = !paused && !offline && failed.length > 0
+  const why = held || failing ? [
+    held && "Read-only", held,
+    failing && (held ? " · " : "") + "Couldn’t refresh", failing && failed.length === 1 && " " + names,
+  ].filter(Boolean) : ["Refreshing"]
   const age = since !== null && `Updated ${ago(since, Date.now())}`
   return (
     <div data-live data-stale-note className="flex min-w-0 items-center gap-1 text-small text-muted-foreground">
-      <span role="status" className="pointer-events-auto truncate" title={[why, failed.length > 1 && names, age].filter(Boolean).join(" · ")}>{why}{age && <> · <span data-stale>{age}</span></>}</span>
+      {/* One line high and wrapping, so what doesn't fit is left out whole and never cut mid-word. */}
+      <span role="status" className="pointer-events-auto flex h-[1lh] min-w-0 flex-wrap overflow-hidden whitespace-pre" title={[why.join(""), failed.length > 1 && names, age].filter(Boolean).join(" · ")}>
+        {why.map((words, at) => <span key={at}>{words}</span>)}
+        {age && <span> · <span data-stale>{age}</span></span>}
+      </span>
       {connection === "online" && failed.length > 0 && <Button size="xs" variant="ghost" className="pointer-events-auto" disabled={retrying} onClick={() => { setRetrying(true); failed.forEach((part) => refresh(client, part)) }}><RotateCw /> Retry</Button>}
     </div>
   )

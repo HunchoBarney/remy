@@ -213,6 +213,14 @@ it("goes where the Mac asked while the app's code was loading, before anything w
   expect(el.querySelector("[data-shell=next]")?.getAttribute("data-area")).toBe("devices")
 })
 
+it("keeps where the Mac asked to go also when the new app wasn't the last one shown", async () => {
+  await loadChosen()
+  window.dispatchEvent(new CustomEvent("remy:navigate", { detail: { type: "navigate", view: "devices", revision: 5 } }))
+  const { el, online } = await open()
+  await online(["core.v1"])
+  await vi.waitFor(() => expect(el.querySelector("[data-shell=next]")?.getAttribute("data-area")).toBe("devices"), 5000)
+})
+
 it("draws the new app at once when it was the last one shown and its code was loaded first", async () => {
   localStorage.setItem("remy.core", "on")
   await loadChosen()

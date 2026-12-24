@@ -34,9 +34,9 @@ function lineText(reading: WhoopReading): string[] {
 /** Last night and today's recovery, in one quiet line of his day. */
 export function WhoopDay() {
   const { on, ready, status, reading, kept } = useWhoopDay()
-  const { features, connection } = useRemyState()
+  const { features, connection, paused } = useRemyState()
   if (!status && kept && (!features.length || features.includes(WHOOP_FEATURE))) {
-    const why = connection === "offline" ? "WHOOP can't load while offline" : reading && "Couldn't load WHOOP"
+    const why = paused ? "WHOOP can't load while Remy is paused" : connection === "offline" ? "WHOOP can't load while offline" : reading && "Couldn't load WHOOP"
     return <div className="day-whoop text-muted-foreground" role="status" aria-label={why ? undefined : "Loading WHOOP"}>{why || <Skeleton className="h-3 w-44" />}</div>
   }
   if (!on || !ready || !status || !hasLine(status)) return null

@@ -210,6 +210,11 @@ it("puts nothing below what needs him until that is known, and after a moment sa
     expect(text(el)).toContain("Your bots’ work is taking longer than usual to load")
     close()
     expect(text(await open(undefined, new MockWork("empty"), gmail, { type: "feed", items: [] }, offer))).toContain("Block Friday afternoon")
+    close()
+    const paused = await open(undefined, loading, gmail, { type: "paused", paused: true })
+    await act(async () => { await vi.advanceTimersByTimeAsync(LATE_MS) })
+    expect(text(paused)).toContain("Your bots’ work can’t load while Remy is paused")
+    expect(text(paused)).not.toContain("longer than usual")
   } finally { vi.useRealTimers() }
 })
 
