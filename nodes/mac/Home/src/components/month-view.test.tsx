@@ -2,7 +2,7 @@
 import { act, Activity } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { getMonthShown, getPeriodStart } from "@/lib/event-utils"
+import { getMonthShown, getMostShownMonth, getPeriodStart } from "@/lib/event-utils"
 import { Calendar } from "./calendar"
 import type { CalendarEvent } from "./calendar-types"
 
@@ -350,6 +350,53 @@ it.each([0, 1] as const)("goes to a week with a day of the month he moved to, wi
     const name = title(el)
     key("w")
     key("m")
+    expect(title(el)).toBe(name)
+  }
+}, 20_000)
+
+it.each(settings)("names the month most of the days on screen are in, in Week and Day, weeks from day %d, weekends %s", (weekStartsOn, showWeekends) => {
+  height = 600
+  const el = open(weekStartsOn, showWeekends)
+  key("w")
+  // The month of the middle day on screen: Wednesday, or Thursday in a full week from Monday
+  const middle = new Date(2026, 11, weekStartsOn === 1 && showWeekends ? 17 : 16)
+  for (let n = 0; n < 60; n++) {
+    expect(title(el), `Week of ${middle}`).toContain(month(middle))
+    press("Next week")
+    middle.setDate(middle.getDate() + 7)
+  }
+  key("d")
+  const day = new Date(2026, 11, 16)
+  for (let n = 0; n < 25; n++) {
+    expect(title(el), `${day}`).toContain(month(day))
+    press("Next day")
+    do day.setDate(day.getDate() + 1); while (!showWeekends && [0, 6].includes(day.getDay()))
+  }
+}, 20_000)
+
+it("names the later month when two fill as many days", () => {
+  expect(month(getMostShownMonth([new Date(2026, 11, 31), new Date(2027, 0, 1)]))).toBe("January 2027")
+})
+
+it.each(settings)("keeps the month or year in the title when he goes to Week and back, weeks from day %d, weekends %s", (weekStartsOn, showWeekends) => {
+  height = 600
+  const el = open(weekStartsOn, showWeekends)
+  key("m")
+  for (let n = 1; n <= 24; n++) {
+    press("Next month")
+    const name = title(el)
+    key("w")
+    expect(title(el)).toContain(name)
+    key("m")
+    expect(title(el)).toBe(name)
+  }
+  key("y")
+  for (let n = 1; n <= 6; n++) {
+    press("Next year")
+    const name = title(el)
+    key("w")
+    expect(title(el)).toContain(`January ${name}`)
+    key("y")
     expect(title(el)).toBe(name)
   }
 }, 20_000)
