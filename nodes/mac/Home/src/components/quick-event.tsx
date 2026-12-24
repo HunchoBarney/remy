@@ -11,7 +11,6 @@ import { clock } from "@/lib/clock"
 import { cn } from "@/lib/utils"
 import { pickCalendar } from "@/lib/card-apply"
 import { calendarAdd, todaySchedule } from "@/lib/calendar-adapt"
-import { getPeriodStart } from "@/lib/event-utils"
 import { parseQuickEvent, repeatedHour } from "@/lib/quick-event"
 import { useClient, useRemyState } from "@/state"
 import type { CalendarSource, NewEvent } from "@/bridge/types"
@@ -43,7 +42,7 @@ export function QuickEvent() {
   const client = useClient()
   const { writing, settings, homeGeneration } = useRemyState()
   const [open, setOpen] = useState(false)
-  const { view, goToDate, weekStartsOn, numberOfDays } = useCalendar()
+  const { goToPeriodOf } = useCalendar()
   return (
     <Dialog open={open} onOpenChange={next => {
       if (next) client.clearError(`quick-event-${homeGeneration}`)
@@ -52,7 +51,7 @@ export function QuickEvent() {
       <DialogTrigger asChild>
         <Button size="sm" aria-label="New event" disabled={writing[`quick-event-${homeGeneration}`]} className="shrink-0 rounded-full"><Plus /><span className="max-[560px]:sr-only">New event</span></Button>
       </DialogTrigger>
-      {open && <EventDraft place="event:new" key={`${homeGeneration}:${settings?.epoch}`} close={() => setOpen(false)} onAdded={start => goToDate(getPeriodStart(new Date(start), view, weekStartsOn, numberOfDays))} />}
+      {open && <EventDraft place="event:new" key={`${homeGeneration}:${settings?.epoch}`} close={() => setOpen(false)} onAdded={start => goToPeriodOf(new Date(start))} />}
     </Dialog>
   )
 }
