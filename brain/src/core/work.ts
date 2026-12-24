@@ -10,7 +10,7 @@ export const BRAIN_RUNNER = "brain";
 /** Runs the Brain works on at once. One that is waiting for him or for its helpers doesn't count. */
 export const BRAIN_PARALLEL = 16;
 export const ACTIVE = ["queued", "running", "needs_you"] as const satisfies RunState[];
-const OPEN_ISSUE = ["backlog", "todo", "in_progress", "in_review"] as const satisfies IssueState[];
+export const OPEN_ISSUE = ["backlog", "todo", "in_progress", "in_review"] as const satisfies IssueState[];
 /** What an issue with no project's key starts with. */
 const PERSONAL = "TODO";
 const MAX_BLOCKERS = 50;
@@ -862,6 +862,7 @@ export class Work {
       changed.blocked_by = this.blockers(name, changed.blocked_by);
       store.setBlockers(name, changed.blocked_by, issue.blocked_by);
     }
+    if ("due" in changed !== "due_day" in changed) Object.assign(changed, { due: changed.due, due_day: changed.due_day });
     const others = new Set(issue.others);
     /** A part stays someone else's while any of their words may be in it: until he writes it anew over nothing, or empties it. */
     const wrote = (part: "title" | "body", old: string, now: string) => {
@@ -878,12 +879,24 @@ export class Work {
     if (others.size !== (issue.others?.length ?? 0) || issue.others?.some((part) => !others.has(part))) changed.others = others.size ? [...others] : undefined;
     const moved = changed.state !== undefined && changed.state !== issue.state;
     if (moved) {
-      changed.closed_at = isOpen({ state: changed.state } as Issue) ? undefined : issue.closed_at ?? store.now;
+      const open = isOpen({ state: changed.state } as Issue);
+      changed.closed_at = open ? undefined : issue.closed_at ?? store.now;
+      // Only he brings a reminder back with the issue: it would ring at once.
+      if (from === "agent" && open && !isOpen(issue)) changed.remind_at = undefined;
       store.append(name, { type: "changed", what: `${STATE_NAMES[issue.state]} → ${STATE_NAMES[changed.state!]}` });
     }
     const saved = this.ready(store.set("issue", issue, changed));
     if (moved && isOpen(saved) !== isOpen(issue)) for (const held of store.blocks(name)) this.ready(store.need("issue", held));
     return saved;
+  }
+
+  /** Sets when to remind him of an open issue, or clears it. */
+  remind(name: string, at: number | null, was?: number): Issue {
+    const { store } = this;
+    const issue = store.need("issue", name);
+    if (was !== undefined && issue.remind_at !== was) throw new CoreError("conflict", "That reminder has already changed.", { kind: "issue", object: issue });
+    if (at !== null && !isOpen(issue)) throw new CoreError("refused", `${name} is already ${STATE_NAMES[issue.state].toLowerCase()}, so there's nothing to remind him of.`);
+    return store.set("issue", issue, { remind_at: at ?? undefined });
   }
 
   comment(name: string, text: string, from: "me" | "agent" = "me", run?: Run): void {
