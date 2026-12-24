@@ -1,5 +1,5 @@
 /** One of each thing that opens over the page, made from the shared components, for overlays.mjs to open and close. */
-import { StrictMode, useEffect, useState, type ReactNode } from "react"
+import { StrictMode, useEffect, useRef, useState, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import { MotionConfig } from "motion/react"
 import { DetailCard } from "@/components/detail-card"
@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet"
+import { FIELD_POPOVER_ATTRIBUTE, useFieldPopover } from "@/hooks/use-field-popover"
 import "@/index.css"
 
 const kinds = ["menu", "picker", "dialog", "sheet", "confirm", "card"] as const
@@ -108,9 +109,30 @@ function Page() {
         {(["menu", "picker"] as const).map((from) => kinds.filter((to) => to !== "menu" && to !== "picker").map((to) => <Leads key={from + to} from={from} to={to} />))}
         {kinds.map((kind) => <Replies key={kind} from={kind} />)}
         <ByKey />
+        <div id="details" tabIndex={-1} style={{ width: 600, paddingBottom: 40 }}><Field id="from" /><Field id="to" /></div>
       </div>
       <button id="far" style={{ position: "fixed", left: 24, bottom: 24, width: 160, height: 40 }} onClick={() => setPressed(pressed + 1)}>Pressed {pressed}</button>
     </main>
+  )
+}
+
+/** A box whose choices open beside it while he types in it, like the times in an event's details. */
+function Field({ id }: { id: string }) {
+  const [open, setOpen] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  const { inputProps, notePress, noteReturnFocus } = useFieldPopover({ inputRef: input, open, onEnter: () => setOpen(true), onCommit: () => {}, onRestore: () => {}, onClose: () => setOpen(false) })
+  return (
+    <Popover open={open}>
+      <span onPointerDown={notePress} style={{ position: "relative" }}>
+        <PopoverTrigger asChild disabled><button type="button" tabIndex={-1} aria-hidden className="pointer-events-none absolute inset-0 opacity-0" /></PopoverTrigger>
+        <input ref={input} id={id} {...inputProps} />
+      </span>
+      <PopoverContent data-overlay={id} {...{ [FIELD_POPOVER_ATTRIBUTE]: "" }} className="animate-none!" onMouseDown={(e) => e.preventDefault()} onFocusCapture={() => {
+        if (document.activeElement === input.current) return
+        noteReturnFocus()
+        input.current?.focus({ preventScroll: true })
+      }}>Choices</PopoverContent>
+    </Popover>
   )
 }
 

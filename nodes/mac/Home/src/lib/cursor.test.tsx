@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, StrictMode, useState } from "react"
+import { act, StrictMode, useRef, useState, type ReactNode } from "react"
 import { flushSync } from "react-dom"
 import { createRoot } from "react-dom/client"
 import { afterEach, expect, it } from "vitest"
@@ -9,6 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet"
 import { DetailCard } from "@/components/detail-card"
+import { EventDetailTimeField } from "@/components/event-detail-time-field"
 import { pick, toPage } from "./cursor"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -199,6 +200,67 @@ it("leaves the cursor alone when what closes never had it, as with the choices u
   expect(document.querySelector("[data-over]")).toBeNull()
   expect(document.activeElement).toBe(el.querySelector("input"))
   expect(taken).toHaveLength(1)
+})
+
+async function draw(page: ReactNode) {
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); el.remove() }
+  await act(async () => root.render(<StrictMode><main data-page>{page}</main></StrictMode>))
+  return el
+}
+
+it("lets go of a time in an event's details when he clicks beside it", async () => {
+  const nine = { date: new Date(2026, 11, 24, 9), label: "9 AM" }
+  function Details() {
+    const panel = useRef<HTMLDivElement>(null)
+    return <div ref={panel} tabIndex={-1} id="details"><EventDetailTimeField value={nine.date} getOptions={() => [nine]} getMatches={() => [nine]} onCommit={() => true} formatValue={() => nine.label} label="Start" testId="start" panelRef={panel} leading={null} /></div>
+  }
+  const el = await draw(<Details />)
+  const list = () => document.querySelector("[data-over]")
+  await act(async () => el.querySelector("input")!.focus())
+  await settle()
+  expect(list()).not.toBeNull()
+  expect(document.activeElement).toBe(el.querySelector("input"))
+  await act(async () => el.querySelector("input")!.blur())
+  expect(list()).toBeNull()
+  expect(document.activeElement).toBe(document.body)
+  await act(async () => el.querySelector("input")!.focus())
+  await settle()
+  await act(async () => el.querySelector<HTMLElement>("#details")!.focus())
+  await settle()
+  expect(list()).toBeNull()
+  expect(document.activeElement).toBe(el.querySelector("#details"))
+})
+
+it("goes to the page, not to a button he never pressed, when a key opened its picker with the cursor nowhere", async () => {
+  let pickOne: (open: boolean) => void
+  function Row() {
+    const [open, setOpen] = useState(false)
+    pickOne = setOpen
+    return <Popover open={open} onOpenChange={setOpen}><PopoverTrigger>Move</PopoverTrigger><PopoverContent><button>Done</button></PopoverContent></Popover>
+  }
+  const el = await draw(<Row />)
+  await act(async () => pickOne(true))
+  await settle()
+  expect(over()).not.toBeNull()
+  await escape()
+  expect(document.activeElement).toBe(el.querySelector("main"))
+})
+
+it("goes to the page when a dialog that never took the cursor closes and it was nowhere", async () => {
+  function Editor() {
+    const [open, setOpen] = useState(false)
+    show = setOpen
+    return <Dialog open={open} onOpenChange={setOpen}><DialogContent aria-describedby={undefined} onOpenAutoFocus={(e) => e.preventDefault()}><DialogTitle>Edit event</DialogTitle></DialogContent></Dialog>
+  }
+  const el = await draw(<Editor />)
+  await act(async () => show(true))
+  await settle()
+  expect(document.activeElement).toBe(document.body)
+  await escape()
+  expect(dialog()).toBeNull()
+  expect(document.activeElement).toBe(el.querySelector("main"))
 })
 
 let card: (id: string | undefined) => void, column: (name: string) => void, chat: (on: boolean) => void

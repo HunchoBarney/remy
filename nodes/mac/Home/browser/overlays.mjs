@@ -228,6 +228,34 @@ for (const from of kinds) check(`a box that a pick in a ${from} puts on the page
   assert.deepEqual(await me.cursor(), { on: from + " reply" })
   assert.equal(await me.page.getByLabel(from + " reply").inputValue(), "hello")
 })
+for (const [way, leave, on, open] of [
+  ["he clicks beside it", async (me) => { const at = await me.page.locator("#details").boundingBox(); await me.page.mouse.click(at.x + 300, at.y + at.height - 10) }, "details", []],
+  ["he presses Tab", (me) => me.key("Tab"), "to", ["to"]],
+  ["he clicks the next one", (me) => me.press("to"), "to", ["to"]],
+  ["he presses Escape", (me) => me.key("Escape"), "body", []],
+]) check(`a box with choices beside it is let go of when ${way}`, {}, async (me) => {
+  await me.press("from")
+  await me.opens("from")
+  await me.settle()
+  assert.deepEqual(await me.cursor(), { on: "from" })
+  await leave(me)
+  await me.page.waitForTimeout(200)
+  await me.until(me.open, open)
+  assert.deepEqual(await me.cursor(), { on })
+})
+for (const kind of kinds) check(`a ${kind} closes on an Escape pressed while it was still opening`, {}, async (me) => {
+  const early = await me.page.evaluate(() => performance.now())
+  await me.press(kind + "-a")
+  await me.opens(kind + "-a")
+  await me.settle()
+  await me.page.waitForTimeout(100)
+  await me.page.evaluate((early) => {
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
+    Object.defineProperty(event, "timeStamp", { value: early })
+    document.activeElement.dispatchEvent(event)
+  }, early)
+  await me.until(me.open, [])
+})
 
 describe("the cursor and what opens over the page", { concurrency: Number(process.env.JOBS ?? 6) }, () => {
   for (const [name, run] of cases) it(name, { timeout: 40_000 }, run)

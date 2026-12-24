@@ -55,11 +55,13 @@ interface Opens { open?: boolean; defaultOpen?: boolean; onOpenChange?: (open: b
 /**
  * For anything that opens over the page. Gives the cursor back when it closes: to the button that opened it, else to where
  * the cursor was, else to its button as it is now, which a pick may have drawn anew, else to `or`, else to the page. `or`
- * is the one from while it was open, because a card that is closing may no longer know what it showed.
+ * is the one from while it was open, because a card that is closing may no longer know what it showed. Where a key opened
+ * it with the cursor nowhere, it goes to the page and not to the button: Enter there would press what he never went to.
  *
  * It goes back at once, so words typed while it fades aren't lost, and again once it has left the page if a press took it
- * nowhere meanwhile. It only gives back a cursor it had: where he has moved on to something else, that keeps it, because
- * taking the cursor from what he opened next would close it. Opened again before it has faded, it takes the cursor again.
+ * nowhere meanwhile. It only gives back a cursor it had, or one that was nowhere when it opened: where he has moved on to
+ * something else, that keeps it, because taking the cursor from what he opened next would close it. Opened again before it
+ * has faded, it takes the cursor again.
  *
  * Radix holds the cursor in a menu or dialog until just after what he picked there has shown, so a box that takes the
  * cursor as it appears is refused it. That box is where it goes then. Radix also puts the cursor back in a menu that is
@@ -91,8 +93,8 @@ export function useCursorBack({ open, defaultOpen = false, onOpenChange }: Opens
 
   const { give, late } = useMemo(() => {
     const give = () => {
-      if (!had.current || !(lost() || around(document.activeElement, back.current[0]))) return
-      if (!take(next.current) && !back.current.some(take) && !take(opener(id)) && !take(other.current?.())) toPage()
+      if (!(had.current || !back.current.length) || !(lost() || around(document.activeElement, back.current[0]))) return
+      if (!take(next.current) && !back.current.some(take) && !(back.current.length && take(opener(id))) && !take(other.current?.())) toPage()
     }
     return { give, late: (event: Event) => {
       if (event.defaultPrevented) return
@@ -109,8 +111,9 @@ export function useCursorBack({ open, defaultOpen = false, onOpenChange }: Opens
     if (!shown) return
     opened.current = performance.now()
     had.current = over(document.activeElement) === id
-    const moved = ({ target }: FocusEvent) => {
-      const el = target as HTMLElement
+    // A box that keeps the cursor while its choices are open takes it back before this hears it had gone.
+    const moved = () => {
+      const el = document.activeElement as HTMLElement
       if (over(el) === id) { had.current = true; inside.current = el } else if (!around(el, back.current[0])) had.current = false
     }
     document.addEventListener("focusin", moved)
@@ -139,8 +142,9 @@ export function useCursorBack({ open, defaultOpen = false, onOpenChange }: Opens
 
   const change = useCallback((on: boolean) => {
     // Radix also takes the press that opens it again, before it has faded, for a press outside it.
-    const at = doing()?.timeStamp
-    if (!on && at && at <= opened.current) return
+    // An Escape he pressed while it was still opening is meant for it.
+    const by = doing()
+    if (!on && by && by.type !== "keydown" && by.timeStamp <= opened.current) return
     if (on) { opened.current = performance.now(); pressed.current = true }
     setOwn(on)
     onOpenChange?.(on)

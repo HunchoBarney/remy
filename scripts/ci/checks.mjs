@@ -44,7 +44,7 @@ export const checks = {
   },
   overlays: {
     // One of each thing that opens over the page, opened and closed in the engines the apps run in, with no Brain behind them.
-    inputs: ["browser/", "src/index.css", "src/assets/dither-still.light.png", "src/assets/dither-still.dark.png", "src/components/detail-card.tsx", "src/components/in-place.tsx",
+    inputs: ["browser/", "src/index.css", "src/assets/dither-still.light.png", "src/assets/dither-still.dark.png", "src/components/detail-card.tsx", "src/components/in-place.tsx", "src/hooks/use-field-popover.ts",
       ...["alert-dialog", "button", "dialog", "dropdown-menu", "popover", "sheet"].map((name) => `src/components/ui/${name}.tsx`),
       ...["cursor", "detail", "motion", "utils"].map((name) => `src/lib/${name}.ts`)].map((path) => "nodes/mac/Home/" + path),
     cwd: "nodes/mac/Home/browser", node: NODE, uses: ["home"], cores: 4,
