@@ -2,6 +2,7 @@ import type { toast } from "sonner"
 import type { CodeClient, CodeThread, LocalCode } from "@/bridge/code"
 import type { RemyClient } from "@/bridge/client"
 import { live, type Thread, type Work } from "@/work/model"
+import type { WorkSource } from "@/work/store"
 
 /** How long a stopped request may take to end before he is told it hasn't. */
 const STOP_MS = 5_000
@@ -49,7 +50,8 @@ function family(work: Work, ids: string[]) {
 }
 
 /** Remy's servers can't be reached: stops what runs on this Mac by the Mac's own Stop, and says what stopped and what couldn't be. */
-export async function stopHere(say: typeof toast, work: Work, code: CodeClient, ids: string[]) {
+export async function stopHere(say: typeof toast, work: Work, code: CodeClient, ids: string[], source: WorkSource) {
+  const confirm = source.stopping?.()
   const { here, elsewhere } = await split(family(work, ids), code)
   const ends = await Promise.all(here.map(async ({ thread, task }) => {
     // Between turns it may still wait for his answer or publish, and only a task at work can be stopped here. One he
@@ -59,6 +61,7 @@ export async function stopHere(say: typeof toast, work: Work, code: CodeClient, 
     const now = code.getSnapshot().threads.find(({ id }) => id === task.id)
     return { thread, end: !now || active(now) ? "unsure" : now.status === "interrupted" ? "stopped" : "idle" }
   }))
+  confirm?.(ends.flatMap(({ thread, end }) => (end === "stopped" ? [thread.id] : [])))
   const names = (end: string) => ends.flatMap((one) => (one.end === end ? [quoted(one.thread.title)] : []))
   const [stopped, idle, unsure] = [names("stopped"), names("idle"), names("unsure")]
   const bad = unsure.length + idle.length + elsewhere.length > 0
@@ -75,9 +78,14 @@ export async function stopHere(say: typeof toast, work: Work, code: CodeClient, 
 
 /** What Stop everything couldn't stop of the work the servers know. */
 export type Left = { /** Didn't confirm in time. */ unsure: string[]; /** The servers didn't stop it. */ away: string[]; /** They can be reached, but were slow to answer. */ late?: boolean; /** What they know never got to this page. */ unknown?: boolean }
-/** The rest, once this Mac's own tasks were asked to stop. */
-export const leftElsewhere = async (work: Work, code: CodeClient): Promise<Left> =>
-  ({ unsure: [], away: (await split(work.threads.filter((thread) => live(thread.state)), code)).elsewhere.map(away), late: !work.offline, unknown: work.loading })
+/** The rest, once this Mac's own tasks were asked to stop. `confirm` hears which conversations that ended, if it did. `before` is what the tasks were when he pressed. */
+export async function leftElsewhere(work: Work, code: CodeClient, before: CodeThread[], confirm?: (threads: string[]) => void): Promise<Left> {
+  const { here, elsewhere } = await split(work.threads.filter((thread) => live(thread.state)), code)
+  // One the servers call queued may not have got here yet, and then it still begins.
+  const had = ({ thread, task }: (typeof here)[number]) => thread.state !== "queued" || before.some((was) => was.id === task.id && active(was))
+  confirm?.(here.flatMap((one) => (!active(one.task) && had(one) ? [one.thread.id] : [])))
+  return { unsure: [], away: elsewhere.map(away), late: !work.offline, unknown: work.loading }
+}
 
 /**
  * Says everything stopped only when Remy's own work and every coding task confirmed it. Loaded when it's first needed,

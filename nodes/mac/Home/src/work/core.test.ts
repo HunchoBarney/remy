@@ -604,6 +604,119 @@ it("gives up a Stop the brain didn't get before the link went, and never sends i
   expect(h.error).not.toHaveBeenCalled()
 })
 
+/** Work on his Mac: a conversation whose run that computer was sent and has begun. */
+const onMac = async (h: Awaited<ReturnType<typeof open>>, text: string) => {
+  const id = await h.start(text)
+  h.core.change(() => {
+    if (!h.core.store.all("runner").some((r) => r.id === "dev_mac")) h.core.store.add("runner", { id: "dev_mac", name: "MacBook", kind: "mac", engines: ["codex"], parallel: 3, online: true })
+    h.core.store.set("run", h.runOf(id), { sent: true, runner: "dev_mac" })
+  })
+  h.core.change((work) => work.moveRun(h.runOf(id).id, "running"))
+  await settle()
+  return id
+}
+const shows = (h: Awaited<ReturnType<typeof open>>, id: string) => h.read().threads.find((t) => t.id === id)
+
+it("ends the conversation with a line that says it stopped, as the servers would, and only once", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await onMac(h, "Long job"), next = await onMac(h, "Other job")
+  for (const one of [id, next]) h.source.open(one)
+  await settle()
+  h.core.change(() => { const { id: _, revision: _r, created_at: _c, updated_at: _u, started_at: _s, sent: _t, ...rest } = h.runOf(next); h.core.store.add("run", { ...rest, id: "run_next", state: "queued" }) })
+  await settle()
+  const lines = (one: string) => h.source.entries(one)?.flatMap((e) => (e.kind === "notice" ? [e.text] : []))
+  h.drop()
+  expect(lines(id)).toEqual([])
+  h.source.stopping()([id, next])
+  expect([lines(id), lines(next)]).toEqual([["Stopped"], []])
+  h.core.change((work) => work.moveRun(h.runOf(id).id, "stopped"))
+  await h.connect()
+  await settle()
+  expect(lines(id)).toEqual(["Stopped"])
+})
+
+it("shows only the run this Mac stopped as stopped, until the servers say more about it", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await onMac(h, "Long job"), other = await onMac(h, "Other job"), run = h.runOf(id)
+  h.drop()
+  const kept = vi.spyOn(localStorage, "setItem")
+  h.source.stopping()([id])
+  expect(shows(h, id)).toMatchObject({ state: "stopped", step: undefined, started_at: undefined })
+  expect(shows(h, id)?.run).toBeUndefined()
+  expect(shows(h, other)).toMatchObject({ state: "running", run: h.runOf(other).id })
+  expect(kept).not.toHaveBeenCalled()
+
+  // Losing touch with this Mac tells them nothing about the run.
+  h.core.change(() => h.core.store.set("run", run, { lost: true }))
+  await h.connect()
+  expect(h.read().offline).toBe(false)
+  expect(shows(h, id)).toMatchObject({ state: "stopped", step: undefined })
+  h.core.change(() => h.core.store.set("run", h.runOf(id), { lost: undefined }))
+  await settle()
+  expect(shows(h, id)).toMatchObject({ state: "running", run: run.id })
+  h.core.change(() => h.core.store.set("run", h.runOf(id), { lost: true }))
+  await settle()
+  expect(shows(h, id)?.state, "their newer word was forgotten").toBe("running")
+  h.core.change((work) => work.moveRun(run.id, "done"))
+  await settle()
+  expect(shows(h, id)?.state).toBe("done")
+})
+
+it("never shows a newer run of the same conversation as stopped", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await onMac(h, "Long job"), first = h.runOf(id)
+  h.drop()
+  const confirm = h.source.stopping()
+  h.core.change((work) => work.moveRun(first.id, "stopped"))
+  h.elsewhere({ op: "thread.send", thread: id, text: "Go on" })
+  const second = h.core.store.all("run", { thread: id }).find((r) => r.id !== first.id)!
+  h.core.change(() => h.core.store.set("run", second, { sent: true, runner: "dev_mac" }))
+  h.core.change((work) => work.moveRun(second.id, "running"))
+  await h.connect()
+  confirm([id])
+  expect(shows(h, id)).toMatchObject({ state: "running", run: second.id })
+})
+
+it("goes by the work that still waits behind the run this Mac stopped", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await onMac(h, "Long job"), first = h.runOf(id)
+  h.core.change(() => { const { id: _, revision: _r, created_at: _c, updated_at: _u, started_at: _s, sent: _t, ...rest } = first; h.core.store.add("run", { ...rest, id: "run_next", state: "queued" }) })
+  await settle()
+  h.drop()
+  h.source.stopping()([id])
+  expect(shows(h, id)?.state).toBe("queued")
+})
+
+it("shows what the servers last said again once this Mac works on that conversation again", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await onMac(h, "Long job"), other = await onMac(h, "Other job")
+  h.drop()
+  h.source.stopping()([id, other])
+  h.source.resumed([id])
+  expect([id, other].map((one) => shows(h, one)?.state)).toEqual(["running", "stopped"])
+})
+
+it("asks him nothing for a run this Mac stopped, and its piece of a plan is stopped too", async () => {
+  const h = await open()
+  await h.connect([CORE, "plan.start"])
+  const id = await onMac(h, "Long job"), project = h.core.change((work) => work.createProject({ name: "Remy" })).value.id
+  h.core.change((work) => {
+    work.ask({ kind: "question", title: "Which one?", run: h.runOf(id).id, thread: id, questions: [{ id: "q", text: "Which one?", options: [] }] } as never)
+    h.core.store.add("plan", { id: "pln_a", title: "Launch", goal: "Launch", project, state: "started", pieces: [{ id: "p", title: "Long job", text: "Long job", agent: "remy", runner: "dev_mac", after: [], state: "going", thread: id }] })
+  })
+  await settle()
+  const seen = () => [h.read().requests.length, h.read().plans?.[0].pieces[0].state]
+  expect(seen()).toEqual([1, "going"])
+  h.drop()
+  h.source.stopping()([id])
+  expect(seen()).toEqual([0, "stopped"])
+})
+
 it("says within seconds that a Stop got no answer", async () => {
   const h = await open()
   await h.connect()

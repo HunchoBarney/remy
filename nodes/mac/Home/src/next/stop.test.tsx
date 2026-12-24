@@ -8,7 +8,9 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { mountCode, task, type Mounted } from "@/views/code/harness-mount"
 import { MockWork } from "@/work/mock"
+import type { Bridge, Inbound, Outbound } from "@/bridge/types"
 import type { Answer, Command, Thread, Work } from "@/work/model"
+import { CORE, CoreSource } from "@/work/core"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { CodeHere } from "./code/here"
 import { Create } from "./code/goal/page"
@@ -196,3 +198,98 @@ it("names the task on this Mac that didn't stop, and the request the servers sti
   await everything([thread("a")], [onMac("a", "stopping")], { rejection: "Action not confirmed. Check Code.", chat: "Book a table" })
   expect(warned()).toEqual(["Couldn’t stop “Book a table”, because Remy isn’t connected. Try again once it is. The coding task “Task a” may still be running. Open Code to check."])
 }, 10_000)
+
+/** The whole app over what Remy's servers last sent, with the link down: conversations in Create that each run on a computer, and this Mac's own tasks. */
+async function cut(ids: string[], tasks: CodeThread[], { at = ids[0], confirms = true, state = "running" } = {}) {
+  const row = { revision: 1, created_at: 1, updated_at: 1 }
+  const changes = [
+    { kind: "agent", object: { ...row, id: "remy", kind: "remy", name: "Remy", avatar: 0, instructions: "", tools: "all", connections: "all" } },
+    { kind: "project", object: { ...row, id: "prj", name: "Remy", prefix: "REM", repos: [{ repo: "a/b" }], folders: [] } },
+    { kind: "runner", object: { ...row, id: "dev_mac", name: "MacBook", kind: "mac", engines: ["codex"], parallel: 3, online: true } },
+    ...ids.flatMap((id) => [
+      { kind: "thread", object: { ...row, id, title: "Task " + id, agent: "remy", project: "prj", runner: "dev_mac", state, active: 1, last_at: 1 } },
+      { kind: "run", object: { ...row, id: "run-" + id, thread: id, agent: "remy", title: "Task " + id, state, runner: "dev_mac", access: "write", root: "run-" + id, depth: 0, sent: true, started_at: 1 } },
+    ]),
+  ]
+  const listeners = new Set<(message: Inbound) => void>()
+  const push = (message: unknown) => listeners.forEach((l) => l(message as Inbound))
+  const bridge: Bridge = {
+    subscribe: (l) => { listeners.add(l); return () => { listeners.delete(l) } },
+    send: (raw: Outbound) => {
+      const { id, type, query } = raw as unknown as { id: string; type: string; query?: { op: string } }
+      if (type.startsWith("core.")) queueMicrotask(() => push({ type: "core", id, revision: 1, changes: query?.op === "open" ? changes : [], events: [] }))
+    },
+  }
+  let now = tasks, revision = codeClient.getSnapshot().revision + 1
+  const snapshot = (): CodeSnapshot => ({ revision: ++revision, codex: "ready", claude: "missing", modes: ["ask"], folders: [], harness: true, threads: now })
+  const set = (status: CodeThread["status"], which = (_: CodeThread) => true) => { now = now.map((t) => (which(t) ? { ...t, status } : t)) }
+  const post = async ({ command }: { command: { type: string; threadId?: string } }) => {
+    if (confirms && command.type === "stopAll") set("interrupted")
+    if (confirms && command.type === "stop") set("interrupted", (t) => t.id === command.threadId)
+    return { ...snapshot(), ...(!confirms && command.type.startsWith("stop") && { rejection: "Action not confirmed. Check Code." }) }
+  }
+  Object.assign(window, { webkit: { messageHandlers: { remyCode: { postMessage: post } } } })
+  const remy = new RemyClient(bridge), core = new CoreSource(bridge, remy)
+  vi.spyOn(remy, "stopRun").mockResolvedValue(true as never)
+  remy.start()
+  ends.push(core.start())
+  const store = new WorkStore(core)
+  await act(async () => { push({ type: "connection", state: "online" }); push({ type: "features", types: [CORE] }) })
+  await until(() => expect(store.read().threads).toHaveLength(ids.length))
+  await act(async () => { view = mountCode(() => <TooltipProvider><RemyProvider client={remy}><WorkProvider store={store}><NextShell native={false} route={new Route({ area: "code", page: "chat", id: at })} /></WorkProvider></RemyProvider></TooltipProvider>) })
+  await act(async () => { push({ type: "connection", state: "offline" }) })
+  const { el, find } = view!
+  return {
+    click: view!.click,
+    /** What still says that work is going on. */
+    going: () => ({
+      rows: ids.filter((id) => el.querySelector(`div[title="Task ${id}"] [aria-label=Working]`)),
+      dot: Boolean(el.querySelector("nav[aria-label=Areas] button[aria-label=Create] [aria-label=Working]")),
+      thinking: Boolean(el.textContent?.includes("Thinking")), stop: Boolean(find("Stop")), everything: Boolean(el.querySelector("button[title^='Stop everything']")),
+    }),
+    /** The Mac says by itself what a task is now. */
+    mac: (status: CodeThread["status"], id: string) => act(async () => { set(status, (t) => t.core === id); codeClient.receive(snapshot()) }),
+  }
+}
+const ends: (() => void)[] = []
+afterEach(() => { ends.splice(0).forEach((end) => end()) })
+const all = (rows: string[]) => ({ rows, dot: true, thinking: true, stop: true, everything: true })
+const none = { rows: [], dot: false, thinking: false, stop: false, everything: false }
+
+it("shows a task as stopped everywhere once this Mac stopped it, and as before once it works on it again", async () => {
+  const { click, going, mac } = await cut(["a"], [onMac("a")])
+  expect(going()).toEqual(all(["a"]))
+  await click("Stop")
+  await until(() => expect(said()).toEqual(["Stopped “Task a”."]))
+  expect(going()).toEqual(none)
+  await mac("running", "a")
+  expect(going()).toEqual(all(["a"]))
+})
+
+it("leaves a task as it was that this Mac couldn't confirm, and one that runs elsewhere", async () => {
+  const { click, going } = await cut(["a", "b"], [onMac("a")], { confirms: false })
+  await click("Stop")
+  await until(() => expect(warned()).toEqual(["Couldn’t confirm “Task a” stopped on this Mac. Try again."]))
+  expect(going()).toEqual(all(["a", "b"]))
+})
+
+it("shows only this Mac's work as stopped when he stops everything", async () => {
+  const { going } = await cut(["a", "b"], [onMac("a")])
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", metaKey: true, bubbles: true })) })
+  await until(() => expect(warned()).toEqual(["Couldn’t stop “Task b” on MacBook, because Remy isn’t connected. Try again once it is."]))
+  expect(going()).toEqual({ ...none, rows: ["b"], dot: true, everything: true })
+})
+
+it("doesn't show work as stopped that the servers sent and this Mac never began", async () => {
+  const { going } = await cut(["a"], [onMac("a", "interrupted")], { state: "queued" })
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", metaKey: true, bubbles: true })) })
+  await until(() => expect(said().length + warned().length).toBe(1))
+  expect(going()).toMatchObject({ rows: ["a"], everything: true })
+})
+
+it("shows a task as stopped that he stopped elsewhere on this Mac, but not one a crash cut off", async () => {
+  const { going, mac } = await cut(["a", "b"], [onMac("a"), { ...onMac("b"), error: "Code stopped while this task was running." }])
+  await mac("interrupted", "a")
+  await mac("interrupted", "b")
+  expect(going()).toEqual({ ...none, rows: ["b"], dot: true, everything: true })
+})
