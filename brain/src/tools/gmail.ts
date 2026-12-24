@@ -5,7 +5,7 @@ import type { RequestMail } from "../core-contract.ts";
 import type { MailCompose, MailMessage } from "../mail-contract.ts";
 import { type MailDesk, mailFailure } from "../mail-desk.ts";
 import { addresses, gmailId, htmlText, mailPage, mailSender, mailWords } from "../mail-read.ts";
-import { composeOf, saveDraft } from "../mail-send.ts";
+import { composeOf } from "../mail-send.ts";
 import { mailWritten } from "../mail-source.ts";
 import { untrusted } from "../untrusted.ts";
 
@@ -158,9 +158,9 @@ export function gmailTool(desk: MailDesk, grants: "all" | MailGrant[], { given =
   const full = () => new Refusal(`That's ${DRAFTS_MAX} drafts already. Stop and tell him.`);
   const draft = async (args: Written) => {
     if (drafts.count >= DRAFTS_MAX) throw full();
-    const { box, mail } = await written(args, true);
+    const { box, mail, its } = await written(args, true);
     if (drafts.count++ >= DRAFTS_MAX) throw full();
-    await saveDraft(box.write, mail);
+    await desk.saveForAgent(box.key, mail, its?.messages.flatMap((message) => message.draft !== undefined ? [message.text ?? htmlText(message.html ?? "")] : []) ?? []);
     drafted?.(mail);
     return `Saved in Gmail's Drafts, to ${mail.to.join(", ")}. It hasn't been sent; only he can send it.`;
   };

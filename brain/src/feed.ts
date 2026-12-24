@@ -62,7 +62,7 @@ export interface FeedItem {
   /** Remy's suggested reply, once the window asked for one with feed.draft. */
   draft?: string;
   /** He has begun a reply himself, in Mail or in Gmail: `draft` is then his own words, or nothing when only Mail can show them. A Send names the `version` he saw. */
-  saved_reply?: { version: number; thread: string };
+  saved_reply?: { version: number; thread: string; /** The message in Mail it was saved from. */ key?: string };
   reply_expected?: boolean | null;
   /** A send to it timed out and Remy couldn't yet tell whether it posted; a Send checks the thread first. */
   maybe_sent?: boolean;
@@ -1298,7 +1298,7 @@ export class Feed {
   reply(item: Kept): Pick<FeedItem, "draft" | "saved_reply"> {
     const saved = this.savedFor(item);
     const draft = !saved ? this.draft(item) : saved.text && saved.to === item.from?.handle?.toLowerCase() && item.at <= saved.version ? saved.text : undefined;
-    return { ...(draft ? { draft } : {}), ...(saved ? { saved_reply: { version: saved.version, thread: saved.thread } } : {}) };
+    return { ...(draft ? { draft } : {}), ...(saved ? { saved_reply: { version: saved.version, thread: saved.thread, ...(saved.composer ? { key: saved.composer } : {}) } } : {}) };
   }
 
   /** The draft Remy wrote for `item`, kept while the item is unchanged. */

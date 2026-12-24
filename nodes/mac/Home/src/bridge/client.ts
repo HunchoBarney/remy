@@ -8,13 +8,14 @@ import type { FoundEvent, BotCommand, BotSnapshot, WaitingOn } from "./types"
 import { ContactDirectory } from "./contacts"
 import { HeldDeletes } from "./held-deletes"
 import { type AnswerState, InviteAnswers, RSVP_WAIT_MS } from "./invites"
+import { HomeReplies, keepReplies, typedReplies } from "./home-replies"
 import { MailLoader } from "./mail-loader"
 import { calendarConflict, TodayRead } from "./today-read"
 import { forgetWords, Words } from "./words"
 import { PHONE_FEATURE, PhoneLine } from "./phone"
 import { WHOOP_FEATURE, WhoopLink } from "./whoop"
 import { toast } from "sonner"
-import type { NewerMail, ReplyBase, SourceCheck, TaughtSender } from "./types"
+import type { KeptBase, NewerMail, SourceCheck, TaughtSender } from "./types"
 import { active, added, appName, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
 import { clearSnapshot, freshParts, homeKey, readSnapshot, setHomeKey, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
 import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, SignIn, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
@@ -132,7 +133,7 @@ export interface RemyState {
   readonly composerDraft: string
   replyEdits: Record<string, string>
   /** Which of his own replies each edit was made from. */
-  replyBases: Record<string, ReplyBase>
+  replyBases: Record<string, KeptBase>
   /** What has come into the conversation of a card he is answering, and what he has been shown of it. */
   newerMail: Record<string, NewerMail>
   /** When each target's latest write was answered with ok. */
@@ -273,6 +274,7 @@ function billingUrl(action: BillingAction, url: string): boolean {
 export class RemyClient {
   readonly contacts = new ContactDirectory((message) => this.send(message))
   readonly mail = new MailLoader((message) => this.bridge.send(message), () => this.words)
+  private replies = new HomeReplies({ mail: this.mail, state: () => this.state, set: (patch) => this.set(patch), busy: (id) => this.sending.has(id) || this.sentReplies.has(id) })
   readonly phone = new PhoneLine((message) => this.send(message), () => this.key)
   readonly whoop = new WhoopLink((message) => this.bridge.send(message))
   readonly invites = new InviteAnswers({
@@ -382,23 +384,7 @@ export class RemyClient {
     }
   }
 
-  private typed() {
-    const kept = this.words.all<{ text: string; base?: ReplyBase }>("reply:").filter(([, { text }]) => typeof text === "string")
-    return {
-      replyEdits: Object.fromEntries(kept.map(([id, { text }]) => [id, text])),
-      replyBases: Object.fromEntries(kept.flatMap(([id, { base }]) => base ? [[id, base]] : [])),
-      composerDraft: this.words.get<string>("chat") ?? "",
-    }
-  }
-
-  /** Writes down the replies he is typing on Home as they change. */
-  private keepReplies(was: Pick<RemyState, "replyEdits" | "replyBases">) {
-    const { replyEdits, replyBases } = this.state
-    for (const id of new Set([...Object.keys(was.replyEdits), ...Object.keys(replyEdits)])) {
-      if (was.replyEdits[id] === replyEdits[id] && was.replyBases[id] === replyBases[id]) continue
-      this.words.set("reply:" + id, replyEdits[id] === undefined ? undefined : { text: replyEdits[id], base: replyBases[id] })
-    }
-  }
+  private typed() { return { ...typedReplies(this.words), composerDraft: this.words.get<string>("chat") ?? "" } }
 
   /** The last Home the brain confirmed, shown at once; every part stays stale until the brain sends it again. */
   private restore(): Partial<RemyState> {
@@ -1062,8 +1048,9 @@ export class RemyClient {
   private set(patch: Partial<RemyState>) {
     const was = this.state
     this.state = { ...was, ...patch }
-    if (was.replyEdits !== this.state.replyEdits || was.replyBases !== this.state.replyBases) this.keepReplies(was)
-    if (patch.connection || patch.features || patch.apps || patch.settings || patch.mail || patch.loaded?.feed !== undefined) this.mail.sync(this.state)
+    keepReplies(this.words, was, this.state)
+    if (patch.connection || patch.features || patch.apps || patch.settings || patch.feed || patch.mail || patch.foundMail || patch.loaded?.feed !== undefined) this.mail.sync(this.state)
+    this.replies.follow()
     this.listeners.forEach((listener) => listener())
     this.saveTimer ??= setTimeout(() => {
       this.saveTimer = undefined
@@ -1235,16 +1222,22 @@ export class RemyClient {
       return
     }
     const generation = this.state.homeGeneration
+    const done = () => replies.forEach(({ item }) => this.sending.delete(item))
     for (const reply of replies) this.sending.add(reply.item)
-    const shown = replies.map((reply) => {
+    const pressing = this.replies.press(replies)
+    const pressed = pressing instanceof Promise ? await pressing : pressing
+    if (generation !== this.state.homeGeneration) return
+    if (!pressed) return done(), this.replies.follow(), this.fail(target, "Your reply changed in Mail. Check it, then send.")
+    const shown = pressed.map((reply) => {
       const item = [this.state.feed, this.state.mail ?? [], this.state.foundMail].flat().find(({ id }) => id === reply.item)
       return item?.app === "gmail" ? { ...reply, seen: this.state.newerMail[reply.item]?.seen ?? [] } : reply
     })
     const result = await this.write({ type: "feed.send", replies: shown }, target, "feed", 60_000 * replies.length + 15_000)
     if (generation !== this.state.homeGeneration) return
-    for (const reply of replies) this.sending.delete(reply.item)
+    done()
+    const sent = new Set(result?.sent ?? [])
+    this.replies.settled(pressed, sent, this.unsureReplies)
     if (!result) return
-    const sent = new Set(result.sent ?? [])
     const confirmed = replies.filter((reply) => sent.has(reply.item)).length
     if (confirmed) toast.success(confirmed === 1 ? "Sent 1 reply" : `Sent ${confirmed} replies`)
     if (confirmed !== replies.length) this.fail(target, result.failed?.[0]?.error ?? SEND_UNCONFIRMED)
@@ -1255,18 +1248,19 @@ export class RemyClient {
     if (this.sending.has(id) || this.sentReplies.has(id)) return
     const { feed, mail, foundMail, replyEdits, replyBases } = this.state
     const item = [feed, mail ?? [], foundMail].flat().find((item) => item.id === id)
-    this.set({ replyEdits: { ...replyEdits, [id]: text }, ...(item && replyEdits[id] === undefined && { replyBases: { ...replyBases, [id]: replyOf(item, this.state).base } }) })
+    const base = this.replies.type(item, text, item ? replyOf(item, this.state).base : {}) ?? (item && replyEdits[id] === undefined ? replyOf(item, this.state).base : replyBases[id])
+    if (base !== true) this.set({ replyEdits: { ...replyEdits, [id]: text }, ...(base && { replyBases: { ...replyBases, [id]: base } }) })
     // Read now, so the brain knows he is answering this one if a newer email takes its place.
     if (item?.app === "gmail" && replyEdits[id] === undefined && this.state.features.includes("feed.detail")) this.loadFeedDetail(id)
   }
 
   /** His reply changed in Mail after he began changing it here: takes Mail's, or keeps this one. */
   settleReply(item: FeedItem, keep: boolean) {
-    if (this.sending.has(item.id)) return
+    if (this.sending.has(item.id) || this.replies.settle(item, keep)) return
     const { [item.id]: _edit, ...replyEdits } = this.state.replyEdits
     const { [item.id]: _base, ...replyBases } = this.state.replyBases
     if (!keep) this.set({ replyEdits, replyBases })
-    else if (item.saved_reply) this.set({ replyBases: { ...replyBases, [item.id]: { over: item.saved_reply.version } } })
+    else if (item.saved_reply) this.set({ replyBases: { ...replyBases, [item.id]: { over: item.saved_reply.version, kept: true } } })
   }
 
   private feedWithReceipts(items: FeedItem[]) {

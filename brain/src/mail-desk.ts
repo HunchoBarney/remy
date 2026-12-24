@@ -3,20 +3,23 @@ import { type AccountRoute, ComposioError, connectionKey, unknownOutcome } from 
 import { Refusal } from "./calendar.ts";
 import { sha256 } from "./homes.ts";
 import { limitReply, transient } from "./keys.ts";
-import type { MailAnswer, MailCompose, MailFile, MailOut, MailRequest, MailView } from "./mail-contract.ts";
+import { type MailAnswer, type MailCompose, type MailFile, type MailOut, type MailRequest, type MailView, OVER_ERROR } from "./mail-contract.ts";
 import { mailHelp, type MailStyle, mailStyle } from "./mail-help.ts";
 import { MailOutbox } from "./mail-outbox.ts";
 import type { Judged } from "./mail-judge.ts";
-import { draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
+import { carries, type Drafts, draftIds, gmailId, mailAccount, mailBody, mailFile, mailPage, type MailRun, mailThread, mailWords, messageId, onlyTo, sentWords, type Sorter, threadMessages, unseen } from "./mail-read.ts";
 import { changeOf, changeThread, composeOf, deliver, fileOf, saveDraft, sentCopy } from "./mail-send.ts";
 import { type MailSent, mailSent, mailSort, sortedView } from "./mail-sort.ts";
 import type { Sql } from "./memory.ts";
-import { SavedReplies, unchanged } from "./saved-replies.ts";
+import { gmailLabels } from "./gmail-metadata.ts";
+import { AGENT_DRAFT, isOver, type SavedReply, SavedReplies, unchanged } from "./saved-replies.ts";
 
 const FILES_GONE = "The draft with these files was sent or deleted. Add the files again.";
 /** A mail read he's waiting on: longer than Gmail's slow days, shorter than his patience. */
 const READ_MS = 20_000;
 const RETRY_MS = 600;
+/** How long Gmail may take to list a draft. */
+const LISTED_MS = 30_000;
 /** How long Remy gets to write or read one for him, and how long what it learned of his style is used. */
 /** How long he waits for the mail help reads, and for each answer of its model. */
 export const HELP_MS = 45_000;
@@ -27,6 +30,8 @@ const HELPS = ["summary", "reply", "event", "task"];
 /** Conversations one change covers, and how many Gmail is asked about at once. */
 const CHANGES_MAX = 100;
 const CHANGES_AT_ONCE = 5;
+/** Messages he's writing that one answer covers. */
+const WRITING_MAX = 200;
 /** How long the list of connected mailboxes is trusted; a connect, a removal or a refusal drops it at once. */
 const ROUTES_MS = 10 * 60_000;
 export const MAIL_ROUTES = "mailRoutes";
@@ -56,6 +61,10 @@ export interface MailHost {
   replied?(): void;
   /** A reply he hasn't sent was saved or thrown away. */
   saved?(): void;
+  /** The reply he had begun here is over: its message in Mail and its Gmail draft go from every window. */
+  over?(account: string, thread: string, its: Over): void;
+  /** Work that goes on after its answer. */
+  later?(work: Promise<unknown>): void;
   timeZone?(): Promise<string | undefined>;
   /** What the judge has said of a mailbox's messages, by Gmail's id. */
   judged?(account: string): Promise<(message: string) => Judged | undefined>;
@@ -63,6 +72,8 @@ export interface MailHost {
   readMs?: number;
   recheckMs?: number;
 }
+/** The Gmail draft a reply was saved as and the message in Mail it was, as in mail.replied. */
+export interface Over { draft?: string; key?: string }
 /** The model Remy answers with, billed to whoever asked. */
 export interface MailMind { client: OpenAI; model: string }
 type Answer = (answer: MailAnswer | { type: "error"; id: string; error: string }) => void;
@@ -117,12 +128,21 @@ export class MailDesk {
       deliver: (mail) => this.deliver(mail),
       sent: async (mail, since, pressed) => sentCopy(this.reader(await this.route(mail.account)), mail, since, pressed),
       gone: async (mail) => {
-        if (mail.thread && !mail.forward) {
-          const route = await this.route(mail.account).catch(() => undefined);
-          if (route) this.replies.sent(await sha256(route.id), mail.thread, mail);
-          this.host.replied?.();
-        }
-        await this.dropDraft(mail);
+        const { account, thread = "" } = mail;
+        const route = await this.route(account).catch(() => undefined);
+        const mailbox = route && await sha256(route.id);
+        const reply = thread && !mail.forward;
+        const over = mailbox && reply ? this.replies.sent(mailbox, thread, mail) : undefined;
+        if (reply) this.host.replied?.();
+        const draft = this.draftOf(mail);
+        if (over) return this.later(draft.then(async (id) => {
+          if (await this.dropDraft(mail, id, undefined, over)) this.replies.deleted(id!);
+          await this.end(account, thread, over);
+        }));
+        const id = await draft;
+        if (!await this.dropDraft(mail, id, mailbox && reply ? this.replies.find(mailbox, thread) : undefined) || !mailbox) return;
+        this.replies.went(mailbox, mail, id!);
+        this.host.over?.(account, thread, { draft: id });
       },
       unclear: unknownOutcome,
       reason: mailFailure,
@@ -219,6 +239,7 @@ export class MailDesk {
   private async deliver(mail: MailCompose): Promise<string | undefined> {
     const route = await this.route(mail.account), timeZone = await this.host.timeZone?.();
     const { thread, seen, shown } = mail;
+    if (mail.draft_files && await this.rewritten(route, mail)) throw new Refusal("You changed this draft somewhere else. Open it again to check it, then send");
     if (thread && seen) {
       const unsent = await unseen(this.reader(route), thread, seen);
       if (unsent) throw new Refusal(unsent.text);
@@ -229,12 +250,58 @@ export class MailDesk {
     return deliver(this.writer(route), mail, timeZone).finally(() => this.sent.delete(mail.account));
   }
 
-  /** The Gmail draft a message was saved as, once the message itself is in Sent. */
-  private async dropDraft(mail: MailCompose): Promise<void> {
+  private later(work: Promise<unknown>): void {
+    if (this.host.later) this.host.later(work);
+    else void work.catch(() => {});
+  }
+
+  /** The Gmail draft a message was saved as, also by a save still under way. */
+  private async draftOf(mail: MailCompose): Promise<string | undefined> {
     const saved = this.drafts.get(mail.key);
     this.drafts.delete(mail.key);
-    const draft = await saved?.id.catch(() => undefined) ?? mail.draft;
-    if (draft && !mail.draft_files) await this.route(mail.account).then((route) => this.deleteDraft(route, draft)).catch((error) => this.failed("mail.draft.discard", error));
+    return await saved?.id.catch(() => undefined) ?? mail.draft;
+  }
+
+  /** Deletes a message's draft once the message itself is in Sent, but not the one that has `his` newer words, or others in Gmail than were saved in `over`. Answers with whether Gmail has it no more. */
+  private async dropDraft(mail: MailCompose, draft: string | undefined, his?: SavedReply, over?: SavedReply): Promise<boolean> {
+    if (!draft || mail.draft_files) return Boolean(draft);
+    if (his && (his.state === "native" || his.draft === draft)) return false;
+    try {
+      const route = await this.route(mail.account);
+      if (over) {
+        const now = await this.says(route, mail.thread!, draft);
+        if (now !== undefined && ![mail.text, ...over.copies].some((text) => unchanged(now, text))) return false;
+      }
+      await this.deleteDraft(route, draft);
+      return true;
+    } catch (error) {
+      await this.failed("mail.draft.discard", error);
+      return false;
+    }
+  }
+
+  /** What a draft in a conversation says in Gmail now, when Gmail lists it. */
+  private async says(route: Route, thread: string, draft: string): Promise<string | undefined> {
+    const run = this.reader(route);
+    const [messages, ids] = await Promise.all([threadMessages(run, thread), draftIds(run)]);
+    const raw = messages.find((one) => ids.get(messageId(one) ?? "") === draft);
+    return raw && String(raw.messageText ?? raw.preview?.body ?? "");
+  }
+
+  /** The words of a draft nothing is kept of here. */
+  private async wordsIn(route: Route, draft: string): Promise<string | undefined> {
+    const run = this.reader(route);
+    const message = [...await draftIds(run)].find(([, id]) => id === draft)?.[0];
+    return message && (await mailBody(run, message)).text;
+  }
+
+  /** Whether the draft this is about to be saved over and sent as has words he wrote somewhere else since. */
+  private async rewritten(route: Route, { thread, draft, base, text }: MailCompose): Promise<boolean> {
+    const row = thread ? this.replies.find(await sha256(route.id), thread) : undefined;
+    if (!row || !draft || (row.state !== "native" && row.draft !== draft) || row.copies.some((copy) => unchanged(copy, text))) return false;
+    if (base !== undefined && base !== row.version) return true;
+    const now = row.draft ? await this.says(route, thread!, draft).catch(() => undefined) : undefined;
+    return now !== undefined && ![text, ...row.copies].some((copy) => unchanged(now, copy));
   }
 
   private saveDraft(run: MailRun, mail: MailCompose): Promise<string> {
@@ -258,32 +325,84 @@ export class MailDesk {
 
   /** The draft to save this message in, or none when that one is going: with another message he sent, or deleted. */
   private free(mail: MailCompose, draft = mail.draft): string | undefined {
-    return draft && !this.retired.has(`${mail.account}:${draft}`) && !this.outbox.claims(mail.account, draft, mail.key) ? draft : undefined;
+    return draft && !this.replies.ended(draft) && !this.retired.has(`${mail.account}:${draft}`) && !this.outbox.claims(mail.account, draft, mail.key) ? draft : undefined;
   }
 
-  /** Home sent what this draft was saved with. Deletes it, unless Gmail's copy is anything else by now; answers whether it did. */
-  async sentFromHome(account: string, thread: string, { draft, text, to }: { draft: string; text: string; to?: string }): Promise<boolean> {
-    const key = `${account}:${draft}`;
-    this.retired.add(key);
+  /** A saved reply in this conversation is over: its Gmail draft goes, and every Mail hears. */
+  private async end(account: string, thread: string, over: SavedReply): Promise<void> {
+    this.host.over?.(account, thread, await this.over(account, thread, over));
+  }
+
+  /** Deletes the Gmail draft of a reply that is over. Answers with what Mail has to let go of. */
+  async over(account: string, thread: string, over: SavedReply): Promise<Over> {
+    const kept = await this.bury(account, thread);
+    const why = over.draft && kept.get(over.draft);
+    return { ...(over.draft && !why ? { draft: over.draft } : {}), ...(over.composer && !over.composer.startsWith(AGENT_DRAFT) && why !== "filed" ? { key: over.composer } : {}) };
+  }
+
+  /** A reply went from Chat, not through Mail. What he had saved with the same words, or an agent had for him, is over. */
+  async sentElsewhere(account: string | undefined, { thread, draft, text, to }: { thread?: string; draft?: string; text?: string; to?: string }): Promise<void> {
+    const routes = await this.accounts();
+    const route = account ? routes.find(({ id }) => id === account) : routes.length === 1 ? routes[0] : undefined;
+    if (!route) return;
+    const mailbox = await sha256(route.id);
+    const its = thread ?? (draft && this.replies.threadOf(mailbox, draft));
+    const over = its && this.replies.sent(mailbox, its, { text: text ?? this.replies.find(mailbox, its)?.copies[0] ?? "", draft, ...(to ? { to: [to] } : {}) });
+    if (over) await this.end(route.key, its, over);
+  }
+
+  /** Deletes the Gmail drafts of the replies here that are over, but none he has changed or put files in since: answers which those are. */
+  private async bury(account: string, thread: string): Promise<Map<string, "changed" | "filed">> {
+    const kept = new Map<string, "changed" | "filed">();
+    const retired: string[] = [];
     try {
-      const route = await this.route(account);
-      const run = this.reader(route);
-      for (let i = 0; i < 2; i++) {
+      const route = await this.route(account), mailbox = await sha256(route.id), run = this.reader(route);
+      for (const { draft } of this.replies.over(mailbox, thread)) if (draft) retired.push(`${account}:${draft}`);
+      for (const key of retired) this.retired.add(key);
+      for (let i = 0; i < 2 && this.replies.over(mailbox, thread).length; i++) {
         // Gmail can take a moment to list one he has just saved.
         if (i) await waits(this.host.recheckMs ?? 3000);
         const [messages, ids] = await Promise.all([threadMessages(run, thread), draftIds(run)]);
-        const copy = messages.find((raw) => ids.get(messageId(raw) ?? "") === draft);
-        if (!copy) continue;
-        if (!to || !onlyTo(copy, to) || !unchanged(copy.messageText ?? copy.preview?.body, text)) return false;
-        await this.deleteDraft(route, draft);
-        return true;
+        const his = this.replies.find(mailbox, thread)?.draft;
+        const drafts = messages.flatMap((raw) => {
+          const id = gmailLabels(raw).has("DRAFT") ? ids.get(messageId(raw) ?? "") : undefined;
+          return id && id !== his ? [{ id, raw, text: raw.messageText ?? raw.preview?.body }] : [];
+        });
+        for (const one of this.replies.over(mailbox, thread)) {
+          const its = drafts.filter(({ id, text }) => one.draft ? id === one.draft : isOver(one, id, text));
+          let how: "gone" | "changed" | "filed" = "gone";
+          for (const { id, raw, text } of its) {
+            const same = one.copies.some((copy) => unchanged(text, copy)) && (!one.to || onlyTo(raw, one.to));
+            if (same && !carries(raw)) await this.deleteDraft(route, id);
+            else kept.set(id, how = same ? "filed" : "changed");
+          }
+          if (its.length || one.at < Date.now() - LISTED_MS) this.replies.settled(one.id, how);
+        }
       }
     } catch (error) {
       await this.failed("mail.draft.discard", error);
     } finally {
-      this.retired.delete(key);
+      for (const key of retired) this.retired.delete(key);
     }
-    return false;
+    return kept;
+  }
+
+  /** What Mail shows of the drafts in a conversation: none that is over, and which version his reply there is. */
+  private async drafted(route: Route, thread: string, since: number): Promise<Drafts> {
+    const mailbox = await sha256(route.id);
+    return (drafts) => {
+      const before = this.replies.find(mailbox, thread);
+      const over = this.replies.over(mailbox, thread);
+      const hidden = drafts.map(({ id, text }) => !(id && id === before?.draft) && over.some((one) => isOver(one, id, text)));
+      if (over.length) this.later(this.bury(route.key, thread));
+      this.replies.seen(mailbox, thread, drafts.filter((_, i) => !hidden[i]).map(({ text }) => text), since);
+      const row = this.replies.find(mailbox, thread);
+      if (row?.version !== before?.version) this.host.saved?.();
+      const shown = row && (row.state === "native" || drafts.some(({ text }) => row.copies.some((copy) => unchanged(text, copy))));
+      if (!shown) return { over: hidden };
+      const its = drafts.filter(({ id, text }, i) => !hidden[i] && (row.draft ? id === row.draft : row.copies.some((copy) => unchanged(text, copy))));
+      return { over: hidden, saved: row.version, ...(its.length === 1 && its[0].id ? { saved_draft: its[0].id } : {}) };
+    };
   }
 
   private async deleteDraft(route: Route, draft: string): Promise<void> {
@@ -298,17 +417,49 @@ export class MailDesk {
     }
   }
 
-  /** Saves a reply where Home finds it too, from before Gmail is asked: what he wrote before it is old from then on. */
-  private async saveReply(route: Route, thread: string, mail: MailCompose): Promise<string> {
+  /**
+   * Saves a reply where Home finds it too, from before Gmail is asked: what he wrote before it is old from then on. There
+   * is one for a conversation, so with `base` it takes the place of that version, and of no other.
+   */
+  private async saveReply(route: Route, thread: string, given: MailCompose, base?: number): Promise<Omit<Extract<MailAnswer, { type: "mail.draft" }>, "type" | "id">> {
     const mailbox = await sha256(route.id);
+    const over = this.replies.overAs(mailbox, given);
+    if (over) throw new Refusal(OVER_ERROR[over]);
+    const his = this.replies.find(mailbox, thread);
+    // Another of the drafts he has in this conversation, not the one kept here.
+    if (base === undefined && given.draft && his?.draft && his.draft !== given.draft && his.composer !== given.key && !this.replies.ended(given.draft)) return { draft: await this.saveDraft(this.writer(route), given) };
+    const before = base === undefined ? undefined : his;
+    // One he pressed Send on is a message in the outbox by now, and these words come after it.
+    const other = before && before.composer !== given.key && !this.outbox.items().some((item) => item.key === before.composer) ? before : undefined;
+    if (other && other.version !== base) return { draft: other.draft ?? "", changed: { version: other.version, ...(other.text ? { text: other.text } : {}) } };
+    const mail = other?.text && other.draft && !given.draft && !given.files?.length ? { ...given, draft: other.draft } : given;
+    const row = other && this.replies.row(mailbox, thread);
     const version = this.replies.saving(mailbox, thread, { ...mail, draft: this.free(mail) });
     let draft: string | undefined;
     try {
-      return draft = await this.saveDraft(this.writer(route), mail);
+      draft = await this.saveDraft(this.writer(route), mail);
     } finally {
-      this.replies.saved(mailbox, thread, version, draft);
+      // Until Gmail has this one, the other is still his, so trying again takes its place then.
+      if (row && !draft) this.replies.restore(row, version, mail.draft && mail.draft === other?.draft ? mail.text : undefined);
+      else this.replies.saved(mailbox, thread, version, draft, mail.text);
       this.host.saved?.();
     }
+    if (other && other.draft !== draft && !(other.state === "native" && given.draft) && !other.copies.some((copy) => unchanged(copy, mail.text))) {
+      this.replies.end(mailbox, thread, other, mail);
+      this.later(this.bury(route.key, thread));
+    }
+    return { draft, version };
+  }
+
+  /** Leaves an agent's reply in his Drafts as the conversation's one draft. One he began himself stays instead. */
+  async saveForAgent(account: string, mail: MailCompose, drafts: string[]): Promise<void> {
+    const route = await this.route(account);
+    if (!mail.thread) return void await saveDraft(this.writer(route), mail);
+    const mailbox = await sha256(route.id);
+    this.replies.seen(mailbox, mail.thread, drafts, Date.now());
+    const his = this.replies.find(mailbox, mail.thread);
+    if (his && !his.composer?.startsWith(AGENT_DRAFT)) throw new Refusal("He has already begun his own reply there, and it stays. Give him your words instead.");
+    await this.saveReply(route, mail.thread, { ...mail, key: AGENT_DRAFT + mail.key }, his?.version ?? 0);
   }
 
   /** Something put together from a mailbox's reads, given up if the mailbox was removed while it was made. */
@@ -363,7 +514,8 @@ export class MailDesk {
       case "mail.thread": {
         if (!gmailId(message.thread)) throw new Refusal("That conversation is gone");
         const route = await this.route(message.account);
-        return send({ type: "mail.thread", id, thread: await this.from(route, (run) => mailThread(run, message.account, message.thread, undefined, () => this.sorter(route, true))) });
+        const drafts = await this.drafted(route, message.thread, Date.now());
+        return send({ type: "mail.thread", id, thread: await this.from(route, (run) => mailThread(run, message.account, message.thread, undefined, () => this.sorter(route, true), drafts)) });
       }
       case "mail.body": {
         if (!gmailId(message.message)) throw new Refusal("That message is gone");
@@ -426,7 +578,8 @@ export class MailDesk {
 
   private async write(message: Exclude<MailRequest, MailRead | { type: "mail.help" }>, send: (answer: MailAnswer) => void): Promise<void> {
     const { id } = message;
-    const outbox = (keys?: unknown) => send({ type: "mail.outbox", id, items: this.outbox.items(), ...(keys ? { spent: this.outbox.spent(keys) } : {}) });
+    const outbox = (keys?: unknown, writing?: unknown) => send({ type: "mail.outbox", id, items: this.outbox.items(), ...(keys ? { spent: this.outbox.spent(keys) } : {}),
+      ...(Array.isArray(writing) ? { over: writing.slice(0, WRITING_MAX).filter((one) => typeof one === "string" && this.replies.ended(one)) } : {}) });
     switch (message.type) {
       case "mail.change": {
         const change = changeOf(message.change);
@@ -450,7 +603,8 @@ export class MailDesk {
       }
       case "mail.send": {
         const mail = composeOf(message.compose);
-        await this.route(mail.account);
+        const over = this.replies.overAs(await sha256((await this.route(mail.account)).id), mail);
+        if (over && !(over === "sent" && this.outbox.knows(mail))) throw new Refusal(OVER_ERROR[over]);
         this.outbox.hold(mail, message.hold);
         return outbox([mail.key]);
       }
@@ -461,7 +615,7 @@ export class MailDesk {
         this.outbox.clear(String(message.key));
         return outbox();
       case "mail.outbox":
-        return outbox(message.keys);
+        return outbox(message.keys, message.writing);
       case "mail.outbox.item":
         return send({ type: "mail.outbox.item", id, item: this.outbox.item(String(message.key)) });
       case "mail.draft.save": {
@@ -469,15 +623,21 @@ export class MailDesk {
         if (mail.forward) throw new Refusal("A forward can't be saved as a draft yet");
         const route = await this.route(mail.account);
         if (this.outbox.items().some((item) => item.key === mail.key && item.state !== "failed" && item.state !== "unsure")) throw new Refusal("It's already on its way");
-        return send({ type: "mail.draft", id, draft: await (mail.thread ? this.saveReply(route, mail.thread, mail) : this.saveDraft(this.writer(route), mail)) });
+        const over = !mail.thread && this.replies.overAs(await sha256(route.id), mail);
+        if (over) throw new Refusal(OVER_ERROR[over]);
+        return send({ type: "mail.draft", id, ...(mail.thread ? await this.saveReply(route, mail.thread, mail, typeof message.base === "number" ? message.base : undefined) : { draft: await this.saveDraft(this.writer(route), mail) }) });
       }
       case "mail.draft.discard": {
         if (typeof message.draft !== "string" || !/^[\w-]{1,128}$/.test(message.draft)) throw new Refusal("That draft is gone");
         const route = await this.route(message.account);
-        const settle = this.replies.discarding(await sha256(route.id), message.draft);
+        const { draft } = message, mailbox = await sha256(route.id);
+        const settle = this.replies.discarding(mailbox, draft, (key) => this.outbox.items().some((item) => item.key === key));
         try {
-          await this.deleteDraft(route, message.draft);
-          settle(true);
+          // A window that was away may still have it open, and is told by its words.
+          const text = this.replies.threadOf(mailbox, draft) ? undefined : await this.wordsIn(route, draft).catch(() => undefined);
+          await this.deleteDraft(route, draft);
+          const its = settle(true, text);
+          if (its) this.host.over?.(route.key, its.thread, { draft, ...(its.key ? { key: its.key } : {}) });
         } catch (error) {
           settle(false);
           throw error;

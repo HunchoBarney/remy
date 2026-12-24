@@ -8,16 +8,20 @@ export interface HomeReply {
   base: ReplyBase
   /** He saved another in Mail after he began this one, so it can't go until he picks. */
   behind: boolean
+  /** That other one's words, when Home has them. */
+  other?: string
 }
 
 export function replyOf(item: FeedItem, { replyEdits, replyBases }: Pick<RemyState, "replyEdits" | "replyBases">): HomeReply {
   const edit = replyEdits[item.id]
   const text = edit ?? item.draft ?? ""
+  const { key, other, ...kept } = replyBases[item.id] ?? {}
+  if (edit !== undefined && key) return { text, base: { key, ...(kept.over !== undefined && { over: kept.over }) }, behind: other !== undefined, other: other?.text }
   if (!item.saved_reply) return { text, base: {}, behind: false }
   const { version } = item.saved_reply
   if (edit === undefined || (item.draft && edit.trim() === item.draft.trim())) return { text, base: item.draft ? { saved: version } : { over: version }, behind: false }
-  const { saved, over } = replyBases[item.id] ?? {}
-  return { text, base: saved !== undefined ? { saved, edited: true } : over !== undefined ? { over } : {}, behind: (saved ?? over) !== version }
+  const { saved, over } = kept
+  return { text, base: saved !== undefined ? { saved, edited: true } : over !== undefined ? { over } : {}, behind: (saved ?? over) !== version, other: item.draft }
 }
 
 const sameMessage = (a: Message, b: Message) => a.at === b.at && a.from.name === b.from.name

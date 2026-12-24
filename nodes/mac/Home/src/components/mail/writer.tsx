@@ -7,15 +7,13 @@ import { Kbd } from "@/components/ui/kbd"
 import { Spinner } from "@/components/ui/spinner"
 import { TextShimmer } from "@/components/ui/text-shimmer"
 import type { Composer, ComposerFile } from "@/bridge/mail"
-import { composeOf, ready, written } from "@/lib/mail-compose"
+import { ready } from "@/lib/mail-compose"
 import { fileSize } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
 import { Act } from "./act"
 import { fileIcon } from "./file-icon"
 import { Recipients, type Settles } from "./recipients"
 import { useDesk, useMail } from "./use-mail"
-
-const AUTOSAVE = 1_500
 
 /** Remy's line under a reply: pressed as it is he drafts one, or he's told what it should say. */
 function RemyLine({ composer }: { composer: Composer }) {
@@ -69,7 +67,7 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
   const reply = composer.thread !== undefined && composer.kind !== "new"
   const edit = (change: Partial<Composer>) => desk.composer(key, { ...change, touched: true })
   const half = (field: "to" | "cc" | "bcc") => ({ text: composer.typing?.[field], onText: (text?: string) => desk.composer(key, { typing: { ...composer.typing, [field]: text } }) })
-  const able = ready(composer) && online
+  const able = ready(composer) && online && !composer.other
 
   useLayoutEffect(() => {
     const el = area.current
@@ -94,23 +92,6 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
     if (drafting.current && !composer.drafting && !card) box.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })
     drafting.current = composer.drafting === true
   }, [composer.drafting, card])
-
-  useEffect(() => {
-    if (!composer.touched || !online || composer.drafting || !written(composer)) return
-    const timer = setTimeout(() => {
-      desk.composer(key, { touched: false })
-      void desk.saveDraft(composeOf(composer))
-    }, AUTOSAVE)
-    return () => clearTimeout(timer)
-  }, [composer, online, desk, key])
-
-  /** Going to another conversation keeps the words here and in Gmail's drafts. */
-  useEffect(() => () => {
-    const now = desk.snapshot().composers[key]
-    if (!now?.touched || now.shut || !written(now) || !desk.snapshot().online) return
-    desk.composer(key, { touched: false })
-    void desk.saveDraft(composeOf(now))
-  }, [desk, key])
 
   const send = () => {
     if (![to, cc, bcc].every((line) => line.current?.settle() ?? true)) return
@@ -159,6 +140,16 @@ export function Writer({ composer, onClose }: { composer: Composer; onClose: () 
       {composer.forward && <p className="mt-3 flex items-center gap-2 text-small text-muted-foreground"><Forward className="size-3.5 shrink-0" /><span className="truncate">{composer.subject.replace(/^\s*fwd?\s*:\s*/i, "")}</span></p>}
       {composer.kept && composer.kept.length > 0 && <ul aria-label="Files" className="mt-3 flex flex-wrap gap-1.5">{composer.kept.map((file) => { const Icon = fileIcon(file); return <li key={file.id} title={file.name} className="flex h-8 max-w-64 min-w-0 items-center gap-2 rounded-lg bg-foreground/[0.05] px-2 text-small"><Icon className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} /><span className="truncate">{file.name}</span><span className="shrink-0 text-muted-foreground">{fileSize(file.size)}</span></li> })}</ul>}
       {composer.files && composer.files.length > 0 && <ul aria-label="Files" className="mt-3 flex flex-wrap gap-1.5">{composer.files.map((file) => <Attached key={file.id} composer={composer} file={file} />)}</ul>}
+      {composer.other && (
+        <div role="status" className="mt-3 flex flex-wrap items-center gap-2 rounded-card bg-muted/60 px-3 py-2 text-small">
+          <div className="min-w-0 flex-1 basis-48">
+            <p className="text-muted-foreground">You have another reply here</p>
+            {composer.other.text !== undefined && <p dir="auto" className="mt-0.5 line-clamp-3 whitespace-pre-line">{composer.other.text}</p>}
+          </div>
+          <Button size="xs" variant="ghost" className="rounded-full" onClick={() => desk.writing.settle(key, true)}>Keep this one</Button>
+          <Button size="xs" variant="pill" className="rounded-full px-2.5" onClick={() => desk.writing.settle(key, false)}>Use the other one</Button>
+        </div>
+      )}
       <InlineError message={composer.trouble} onDismiss={() => desk.composer(key, { trouble: undefined })} />
       <div className="mt-3 flex items-center gap-2">
         <Button size="sm" className="rounded-full pr-1.5 pl-3.5" disabled={!able} onClick={send}>Send <Kbd className="h-4.5 bg-background/20 text-inherit">⌘↩</Kbd></Button>

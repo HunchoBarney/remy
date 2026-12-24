@@ -232,6 +232,12 @@ function message(raw: Raw, whole: boolean): MailMessage | undefined {
   };
 }
 
+/** Whether a message has files or pictures. */
+export function carries(raw: Raw): boolean {
+  const { files, inline } = message(raw, true) ?? { files: [] };
+  return files.length > 0 || Boolean(inline) || attached(raw).length > 0;
+}
+
 /** Whether a message goes to this one address, with no copies, files or pictures. */
 export function onlyTo(raw: Raw, email: string): boolean {
   const { to, cc, bcc = [], files, inline } = message(raw, true) ?? { to: [], cc: [], files: [] };
@@ -392,8 +398,11 @@ export async function threadMessages(run: MailRun, thread: string, signal?: Abor
   return oldestFirst(found);
 }
 
+/** Told of the unsent drafts in a conversation, says which are over and so aren't shown, and which version his reply is. */
+export type Drafts = (drafts: { id?: string; text: string }[]) => { over: boolean[]; saved?: number; saved_draft?: string };
+
 /** A whole conversation. A message Gmail sent without its parts is read again when it's one he'll see open, and left for mail.body otherwise. */
-export async function mailThread(run: MailRun, account: string, thread: string, signal?: AbortSignal, sorting?: () => Promise<Sorter>): Promise<MailThread> {
+export async function mailThread(run: MailRun, account: string, thread: string, signal?: AbortSignal, sorting?: () => Promise<Sorter>, unsent?: Drafts): Promise<MailThread> {
   const sorter = soon(sorting?.());
   const raws = await threadMessages(run, thread, signal);
   if (!raws.length) throw new Error("Gmail did not return that conversation");
@@ -408,10 +417,13 @@ export async function mailThread(run: MailRun, account: string, thread: string, 
   }));
   const ids = await drafts;
   const sort = (sorter.now() ?? await sorter.wait())(raws);
-  const all = messages.filter((one): one is MailMessage => one !== undefined).map((one) => one.draft === undefined ? one : { ...one, draft: ids?.get(one.id) ?? "" });
+  const written = raws.filter((raw) => gmailLabels(raw).has("DRAFT") && !gmailLabels(raw).has("TRASH"));
+  const { over, ...his } = unsent?.(written.map((raw) => ({ id: ids?.get(messageId(raw)!), text: text(raw.messageText ?? raw.preview?.body) }))) ?? { over: [] };
+  const hidden = new Set(written.filter((_, i) => over[i]).map(messageId));
+  const all = messages.filter((one): one is MailMessage => one !== undefined && !hidden.has(one.id)).map((one) => one.draft === undefined ? one : { ...one, draft: ids?.get(one.id) ?? "" });
   const kept = all.some((one) => !one.labels.includes("TRASH")) ? all.filter((one) => !one.labels.includes("TRASH")) : all;
-  return fitThread({ id: thread, account, subject: subject(raws[0]), labels: [...new Set(raws.flatMap((raw) => [...gmailLabels(raw)]))], messages: kept, seen: delivered(raws).map((raw) => messageId(raw)!),
-    ...(sort ? { sort } : {}) });
+  return fitThread({ id: thread, account, subject: subject(raws[0]), labels: [...new Set(raws.flatMap((raw) => hidden.has(messageId(raw)) ? [] : [...gmailLabels(raw)]))], messages: kept, seen: delivered(raws).map((raw) => messageId(raw)!),
+    ...(sort ? { sort } : {}), ...his });
 }
 
 /** A conversation's messages with whatever words Gmail gave for each, for Remy to read rather than for showing. */

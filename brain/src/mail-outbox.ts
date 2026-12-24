@@ -2,6 +2,7 @@ import { Refusal } from "./calendar.ts";
 import { type MailCompose, type MailOut, SEND_HOLD_MAX_MS, SEND_HOLD_MS } from "./mail-contract.ts";
 import { FRAME_BYTES, jsonBytes } from "./mail-read.ts";
 import type { Sql } from "./memory.ts";
+import { unchanged } from "./saved-replies.ts";
 
 /** A message that couldn't go out within this long of when it was due isn't sent later without him. */
 export const LATE_MS = 3 * 60_000;
@@ -50,6 +51,8 @@ export class MailOutbox {
       due INTEGER, tried INTEGER, mail TEXT, thread TEXT, error TEXT)`);
     sql.exec("CREATE INDEX IF NOT EXISTS mail_outbox_state ON mail_outbox (state, at)");
     sql.exec("CREATE TABLE IF NOT EXISTS mail_from_home (id TEXT PRIMARY KEY, account TEXT NOT NULL, thread TEXT NOT NULL, person TEXT NOT NULL, text TEXT NOT NULL, draft TEXT, at INTEGER NOT NULL, key TEXT, asked INTEGER)");
+    // Unsure from the start, so one the brain was restarted in the middle of stays so.
+    if (!sql.exec("SELECT 1 FROM pragma_table_info('mail_from_home') WHERE name = 'unsure'").toArray().length) sql.exec("ALTER TABLE mail_from_home ADD COLUMN unsure INTEGER");
   }
 
   private rows(where = LIVE, ...values: string[]) {
@@ -96,22 +99,42 @@ export class MailOutbox {
     return states.find((state) => state !== "sent") ?? states[0];
   }
 
-  /** Home is sending a reply in this conversation, saved as `draft` if he wrote it in Mail, so nothing else can until it's settled. Call the answer then, with whether Gmail refused it. */
-  sendingFromHome(account: string, thread: string, person: string, text: string, draft?: string): (refused: boolean) => void {
+  /** Home is sending a reply in this conversation, saved as `draft` if he wrote it in Mail, so nothing else can until it's settled. Call the answer then, with whether Gmail refused it, or didn't say. */
+  sendingFromHome(account: string, thread: string, person: string, text: string, draft?: string): (refused: boolean, unsure?: boolean) => void {
     const key = `${account}:${thread}`;
     this.fromHome.add(key);
     const id = crypto.randomUUID();
-    this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, draft, at) VALUES (?, ?, ?, ?, ?, ?, ?)", id, account, thread, person.toLowerCase(), text, draft ?? null, this.now());
-    return (refused) => {
+    this.sql.exec("INSERT INTO mail_from_home (id, account, thread, person, text, draft, at, unsure) VALUES (?, ?, ?, ?, ?, ?, ?, 1)", id, account, thread, person.toLowerCase(), text, draft ?? null, this.now());
+    return (refused, unsure = false) => {
       this.fromHome.delete(key);
       if (refused) this.sql.exec("DELETE FROM mail_from_home WHERE id = ?", id);
+      else if (!unsure) this.sql.exec("UPDATE mail_from_home SET unsure = NULL WHERE id = ?", id);
     };
+  }
+
+  /** When Home first sent these words here without Gmail saying whether they went. Call `settle` once Gmail's Sent has told. */
+  unsureFromHome(account: string, thread: string, person: string, text: string): { at: number; text: string; settle(went: boolean): void } | undefined {
+    const rows = this.sql.exec("SELECT id, at, text FROM mail_from_home WHERE key IS NULL AND unsure = 1 AND account = ? AND thread = ? AND person = ? ORDER BY at", account, thread, person.toLowerCase()).toArray()
+      .filter((row) => unchanged(row.text, text));
+    return rows[0] && { at: Number(rows[0].at), text: String(rows[0].text), settle: (went) => {
+      for (const { id } of rows) this.sql.exec(went ? "UPDATE mail_from_home SET unsure = NULL WHERE id = ?" : "DELETE FROM mail_from_home WHERE id = ?", String(id));
+    } };
+  }
+
+  /** Home sent what he had open in Mail as this message, so there's nothing left of it to send. */
+  spend(key: string, account: string): void {
+    if (!this.row(key)) this.sql.exec("INSERT INTO mail_outbox (key, account, state, at) VALUES (?, ?, 'gone', ?)", key, account, this.now());
+  }
+
+  /** Whether this message, or the reply from Home it may be again, is settled here when he presses Send. */
+  knows(mail: MailCompose): boolean {
+    return Boolean(this.row(mail.key) ?? this.homeSent(mail, this.now()));
   }
 
   /** The reply from Home a message he pressed Send on at `pressed` may be again: when it went, and by when an email it answers had come. That's when Home sent it for the same draft, or else when he first pressed this one. */
   private homeSent(mail: MailCompose, pressed: number): { at: number; asked: number } | undefined {
     if (!mail.thread || mail.forward || mail.to.length !== 1 || mail.cc?.length || mail.bcc?.length || mail.files?.length || mail.draft_files) return undefined;
-    const row = this.sql.exec(`SELECT at, draft, asked FROM mail_from_home WHERE key = ? OR (key IS NULL AND account = ? AND thread = ? AND person = ? AND text = ? AND at > ?)
+    const row = this.sql.exec(`SELECT at, draft, asked FROM mail_from_home WHERE key = ? OR (key IS NULL AND account = ? AND thread = ? AND person = ? AND text = ? AND (at > ? OR unsure = 1))
       ORDER BY key IS NULL, draft IS ? DESC, at LIMIT 1`, mail.key, mail.account, mail.thread, mail.to[0].toLowerCase(), mail.text.trim(), pressed - SHOWN_MS, mail.draft ?? null).toArray()[0];
     if (!row) return undefined;
     const at = Number(row.at);
@@ -139,7 +162,7 @@ export class MailOutbox {
   private prune(): void {
     this.sql.exec("UPDATE mail_outbox SET state = 'gone', mail = NULL, thread = NULL WHERE state = 'sent' AND at < ?", this.now() - SHOWN_MS);
     this.sql.exec("DELETE FROM mail_outbox WHERE state = 'gone' AND at < ?", this.now() - REMEMBERED_MS);
-    this.sql.exec("DELETE FROM mail_from_home WHERE at < ? AND (key IS NULL OR key NOT IN (SELECT key FROM mail_outbox WHERE state NOT IN ('sent', 'gone')))", this.now() - HOME_KEPT_MS);
+    this.sql.exec("DELETE FROM mail_from_home WHERE (at < ? OR (at < ? AND unsure IS NULL)) AND (key IS NULL OR key NOT IN (SELECT key FROM mail_outbox WHERE state NOT IN ('sent', 'gone')))", this.now() - REMEMBERED_MS, this.now() - HOME_KEPT_MS);
   }
 
   /** Takes a message to send once Undo has passed. The same key again is the same message, unless he's trying one that failed again. */

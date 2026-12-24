@@ -45,6 +45,31 @@ export const forwardSubject = (subject: string) => /^\s*fwd?\s*:/i.test(subject)
 
 export const newKey = () => crypto.randomUUID()
 
+/** The draft in a conversation that is the reply its `saved` is about: the one the brain names, or else the only one. */
+export const savedDraft = ({ messages, saved_draft: named }: MailThread) => {
+  const drafts = messages.filter((message) => message.draft !== undefined)
+  if (named && drafts.some((message) => message.draft === named)) return named
+  return drafts.length === 1 ? drafts[0].draft || undefined : undefined
+}
+
+/** The draft Reply goes on with: the one Home shows, or else the last. */
+export const lastDraft = (thread: MailThread) => {
+  const drafts = thread.messages.filter((message) => message.draft)
+  return drafts.find((message) => message.draft === savedDraft(thread)) ?? drafts.at(-1)
+}
+
+/** Whether its Gmail draft has words from somewhere else that he hasn't turned down, so it isn't this one's to delete. */
+export const theirs = ({ other }: Composer) => other?.version !== undefined
+
+/** A message with the addresses he had typed but not yet entered. */
+export function withTyped(composer: Composer): Composer {
+  const { typing, to, cc, bcc } = composer
+  const more = (had: string[], text = "") => readAddresses(text).found.filter((email) => !had.some((one) => sameAddress(one, email)))
+  const found = { to: more(to, typing?.to), cc: more(cc, typing?.cc), bcc: more(bcc, typing?.bcc) }
+  if (!found.to.length && !found.cc.length && !found.bcc.length) return composer
+  return { ...composer, to: [...to, ...found.to], cc: [...cc, ...found.cc], bcc: [...bcc, ...found.bcc], typing: undefined, touched: true }
+}
+
 /** Gmail's limit for everything attached to one message. */
 export const FILES_MAX = 20 * 1024 * 1024
 const uploaded = (composer: Composer): MailUpload[] => (composer.files ?? []).flatMap(({ key, name, mime, size }) => key ? [{ key, name, mime, size }] : [])
@@ -54,7 +79,7 @@ export const uploading = (composer: Composer) => (composer.files ?? []).some((fi
 export const composeOf = (composer: Composer): MailCompose => ({
   key: composer.key, account: composer.account, to: composer.to, subject: composer.subject, text: composer.text,
   ...(composer.cc.length && { cc: composer.cc }), ...(composer.bcc.length && { bcc: composer.bcc }),
-  ...(composer.thread && { thread: composer.thread }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }),
+  ...(composer.thread && { thread: composer.thread }), ...(composer.forward && { forward: composer.forward }), ...(composer.draft && { draft: composer.draft }), ...(composer.thread && composer.base !== undefined && { base: composer.base }),
   ...(uploaded(composer).length && { files: uploaded(composer) }), ...(composer.kept && composer.draft && { draft_files: true as const }),
 })
 
