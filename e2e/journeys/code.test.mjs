@@ -7,7 +7,7 @@ import { person } from "../lib/person.mjs"
 import { buildHome, startRig } from "../rig.mjs"
 
 const home = process.env.REMY_RIG_NO_BUILD ? undefined : buildHome()
-const DONE = /^(Completed|Failed|Interrupted)$/m
+const DONE = /^(Completed|Failed|Stopped)$/m
 const ACTIVE = /^(Starting|Running|Needs you|Stopping)$/m
 const ANSWER = /is a small HTTP service that stores short notes/
 
@@ -73,7 +73,7 @@ describe("Code, signed in", () => {
     await c.send("Explain the store slowly")
     await c.writing()
     await c.task().getByRole("button", { name: "Stop" }).click()
-    await c.until("Stop", async () => /^Interrupted$/m.test(await c.text()), 5_000)
+    await c.until("Stop", async () => /^Stopped$/m.test(await c.text()), 5_000)
     await c.send("Shorter, please")
     await c.finish()
     assert.match(await c.text(), /Earlier you asked: "Explain the store slowly"/)
@@ -269,7 +269,7 @@ describe("Code, signed in", () => {
     await c.rig.restart()
     await c.me.reopen()
     await c.open()
-    await c.list().getByRole("button", { name: /, Interrupted$/ }).first().click()
+    await c.list().getByRole("button", { name: /, Stopped$/ }).first().click()
     await c.box().fill("Continue")
     await c.box().press("Enter")
     await c.until("The follow-up finishing", async () => /^Completed$/m.test(await c.text()), 8_000)
