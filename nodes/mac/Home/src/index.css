@@ -574,6 +574,7 @@ select {
     inset: 0 0 auto 0;
     z-index: -1;
     height: 220px;
+    max-height: 100%;
     border-radius: inherit;
     pointer-events: none;
     background: url("./assets/dither-still.light.png") center top / 2400px 340px no-repeat;
