@@ -68,6 +68,7 @@ function misplaced(work: Work, piece: PlanDraftPiece, project: string) {
   return !coder ? "Choose a computer" : takes(coder, at) ? undefined : at?.folders?.length ? coder.name + " doesn’t have this project" : "Needs a repository"
 }
 
+const SEND_FIRST = "Send or clear the change you’re writing first"
 /** Words in a field that aren't saved, by piece and field, and what was there when he began. */
 type Typed = Record<string, { text: string; was: string }>
 const untyped: Typed = {}
@@ -147,7 +148,7 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
         {remove}
       </header>
       {plan.reason && !drafting && <p className={cn("flex items-start gap-1.5 px-4 pb-2 text-small", warn)}><CircleAlert className="mt-px size-3.5 shrink-0" />{plan.reason}</p>}
-      {plan.state === "failed" && <div className="px-4 pb-3"><Button size="sm" variant="pill" className="rounded-full" disabled={work.offline} onClick={() => void run({ type: "plan.draft", plan: plan.id, was: pieces })}><RotateCw />Try again</Button></div>}
+      {plan.state === "failed" && <div className="space-y-2 px-4 pb-3">{waits && <p className="text-small text-muted-foreground">{SEND_FIRST}</p>}<Button size="sm" variant="pill" className="rounded-full" disabled={work.offline || waits} onClick={() => void run({ type: "plan.draft", plan: plan.id, was: pieces })}><RotateCw />Try again</Button></div>}
       {pieces.length > 0 && <>
         <div className="min-h-0 flex-1 overflow-y-auto pb-2">
         {stepsOf(pieces).map((step, n) => (
@@ -166,7 +167,7 @@ export function PlanDraft({ plan, removed }: { plan: Plan; removed?: () => void 
         </div>
         {project && !project.repo && pieces.some((p) => misplaced(work, p, project.id) && work.coders.some((c) => c.id === p.runner)) && <div className="shrink-0 border-t px-1 py-1.5"><Repositories project={project} /></div>}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t py-2.5 pr-4 pl-4">
-          <div className="min-w-40 flex-1 text-small text-muted-foreground">{(waits ? ["Send or clear the change you’re writing first"] : outlook(work, pieces)).map((line) => <p key={line}>{line}</p>)}</div>
+          <div className="min-w-40 flex-1 text-small text-muted-foreground">{(waits ? [SEND_FIRST] : outlook(work, pieces)).map((line) => <p key={line}>{line}</p>)}</div>
           {unsaved ? <Button key="save" size="sm" className="rounded-full" disabled={still || saving} onClick={() => void settle(true)}>Save changes</Button>
             : adding ? <Button key="add" size="sm" className="rounded-full" disabled={still} onClick={() => void sendMore(add)}>Add this task</Button>
             : <Button key="start" size="sm" className="rounded-full" disabled={still || wrong || waits} onClick={(e) => { if (e.detail < 2) void start() }}><ArrowUp />{starting ? "Starting…" : "Start " + count(pieces.length)}</Button>}

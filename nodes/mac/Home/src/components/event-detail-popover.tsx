@@ -349,6 +349,7 @@ export function EventDetailPopover({
       role="dialog"
       aria-label="Event details"
       data-calendar-popover=""
+      data-clear=""
       data-side={placedAt.split("-")[0]}
       tabIndex={-1}
       // The views' own click handlers never see a press in the details, or in

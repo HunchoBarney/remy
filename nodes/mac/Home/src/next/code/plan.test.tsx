@@ -115,6 +115,16 @@ it("doesn't start while he is writing a change to the plan", async () => {
   expect(button("Start 3 tasks").disabled).toBe(false)
 })
 
+it("doesn't write a plan again without the change he is writing", async () => {
+  const { el, all, type, button } = await open({ plans: [plan({ state: "failed", reason: "It stopped." })] })
+  const box = all<HTMLTextAreaElement>("textarea", "Change the plan")[0]
+  await type(box, "Leave the database alone")
+  expect(button("Try again").disabled).toBe(true)
+  expect(el.textContent).toContain("Send or clear the change you’re writing first")
+  await type(box, "")
+  expect(button("Try again").disabled).toBe(false)
+})
+
 it("never saves his words over someone else's in the same field without his say", async () => {
   const { el, all, type, leave, now, press, sent, button } = await open({ plans: [plan()] })
   const title = () => all<HTMLInputElement>("input", "Task")[0]

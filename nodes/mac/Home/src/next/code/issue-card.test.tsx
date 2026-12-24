@@ -23,7 +23,7 @@ beforeEach(async () => {
   client.start()
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
-  await act(async () => root.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source, vi.fn())}><Issues route={route} container={el} /></WorkProvider></RemyProvider></TooltipProvider>))
+  await act(async () => root.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source, vi.fn(), undefined, () => client.words)}><Issues route={route} container={el} /></WorkProvider></RemyProvider></TooltipProvider>))
 })
 afterEach(() => { act(() => root.unmount()); document.body.innerHTML = ""; localStorage.clear() })
 
@@ -90,6 +90,24 @@ it("keeps his words when a save fails, also after he has closed the issue", asyn
   expect(field("Description")).toBeNull()
   expect(button("Edit description")!.textContent).toBe("Also the phone.")
   expect(saved("i218").body).toBe("Also the phone.")
+})
+
+it("starts with the description on screen while the title is still being saved", async () => {
+  source.delay = 300
+  await open("i218")
+  await press("Edit description")
+  await type("Description", "First line. Second line.")
+  await press("Edit title")
+  await type("Title", "Stop everything")
+  await act(async () => { field("Title")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
+  const run = vi.spyOn(source, "run")
+  await press("Start with Patch")
+  expect(field("Description")!.value).toBe("First line. Second line.")
+  expect(field("Description")!.readOnly, "on its way with the press").toBe(true)
+  expect(run.mock.calls.map(([command]) => command.type)).toEqual(["issue.update"])
+  await vi.waitFor(async () => { await answered(); expect(run.mock.calls.length).toBeGreaterThan(1) }, 3000)
+  expect(run.mock.calls.slice(0, 2).map(([command]) => command)).toMatchObject([{ patch: { body: "First line. Second line." } }, { patch: { state: "doing" } }])
+  expect(saved("i218")).toMatchObject({ title: "Stop everything", body: "First line. Second line." })
 })
 
 it("says it changed somewhere else before an older draft can replace it", async () => {

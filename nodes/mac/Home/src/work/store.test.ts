@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest"
 import { Words } from "@/bridge/words"
 import { sendDraft } from "@/lib/draft"
+import { lineAt } from "@/lib/line"
 import { emptyWork, type Agent, type Answer, type Command, type Issue, type Request, type Work } from "./model"
 import { WorkStore, type WorkSource } from "./store"
 
@@ -167,12 +168,16 @@ it("saves the words he hasn't saved on an issue before the work on it starts", a
   words.set("issue:i1:body", draft("Don’t touch the sign-in.", ""))
   words.set("line:comment:i1", { all: [{ text: "Ask me first" }], going: [] })
   const sent = store.run(start)
-  await vi.waitFor(() => expect(waiting).toHaveLength(1))
-  expect(waiting[0].command).toEqual({ type: "issue.update", issue: "i1", patch: { title: "One, on every screen", body: "Don’t touch the sign-in." }, was: { title: "One", body: "" } })
+  // The press shows at once, and nothing has started.
+  expect(store.read().issues[0]).toMatchObject({ assignee: "patch", state: "doing" })
+  expect(waiting.map(({ command }) => command)).toMatchObject([
+    { type: "issue.update", issue: "i1", patch: { title: "One, on every screen", body: "Don’t touch the sign-in." }, was: { title: "One", body: "" } },
+    { type: "issue.comment", issue: "i1", text: "Ask me first" },
+  ])
   push({ issues: [{ ...issue, title: "One, on every screen", body: "Don’t touch the sign-in." }] })
   waiting[0].done({})
-  await vi.waitFor(() => expect(waiting).toHaveLength(2))
-  expect(waiting[1].command).toMatchObject({ type: "issue.comment", issue: "i1", text: "Ask me first" })
+  await new Promise((done) => setTimeout(done))
+  expect(waiting).toHaveLength(2)
   waiting[1].done({})
   await vi.waitFor(() => expect(waiting).toHaveLength(3))
   expect(waiting[2].command).toMatchObject(start)
@@ -216,6 +221,27 @@ it("waits for a save already on its way, and starts once however often he presse
   waiting[0].done({ id: "t1" })
   expect(await Promise.all(sent)).toEqual([{ id: "t1" }, { id: "t1" }])
   expect(waiting).toHaveLength(1)
+})
+
+it("keeps what he writes after he pressed, and saves only what was there when he did", async () => {
+  const { store, words, waiting } = setup()
+  let saved!: (taken: boolean) => void
+  sendDraft(words, "issue:i1:title", draft("One, on every screen", "One"), new Promise((done) => { saved = done }))
+  words.set("issue:i1:body", draft("First line.", ""))
+  words.set("line:comment:i1", { all: [{ text: "Ask me first" }], going: [] })
+  const sent = store.run(start)
+  words.set("issue:i1:body", draft("First line. Second line.", ""))
+  lineAt(words, "comment:i1").write("And ano")
+  saved(true)
+  expect(waiting.map(({ command }) => command)).toMatchObject([{ type: "issue.update", patch: { body: "First line." } }, { type: "issue.comment", text: "Ask me first" }])
+  waiting[0].done({})
+  waiting[1].done({})
+  await vi.waitFor(() => expect(waiting).toHaveLength(3))
+  expect(waiting[2].command).toMatchObject(start)
+  waiting[2].done({ id: "t1" })
+  await sent
+  expect(words.get("issue:i1:body")).toMatchObject({ text: "First line. Second line." })
+  expect(lineAt(words, "comment:i1").read()).toBe("And ano")
 })
 
 it("saves what a bot does before it runs", async () => {

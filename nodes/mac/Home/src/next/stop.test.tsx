@@ -71,6 +71,15 @@ it("stops what Remy is doing from Ask Remy's panel", async () => {
   expect(warned()).toEqual([])
 })
 
+it("offers nothing to ask while he has words of his own in Ask Remy's box", async () => {
+  const { type } = await open([], [], { place: { area: "mail" }, dock: true, offline: false })
+  expect(document.body.textContent).toContain("Catch me up")
+  await type("Ask Remy", "Only from Priya")
+  expect(document.body.textContent).not.toContain("Catch me up")
+  await type("Ask Remy", "")
+  expect(document.body.textContent).toContain("Catch me up")
+})
+
 it("stops a goal's work on this Mac, with what it started, and names what runs elsewhere", async () => {
   const { click, stops } = await open([thread("a"), thread("b", { runner: "Studio PC" }), thread("c", { runner: undefined }), thread("h", { parent: "a", agent: "juno" })], [onMac("a"), onMac("h"), onMac("other")])
   await click("Stop all")

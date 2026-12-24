@@ -47,19 +47,21 @@ export function useNoticePlace(notices: RefObject<HTMLElement | null>) {
       }
       // What he scrolls or opens under them moves without a word, so they look again while they are up.
       timer ??= setInterval(place, 100)
-      if (list.matches(":hover")) return
+      const hovered = list.matches(":hover")
+      if (hovered && !room) return
+      const height = heights.reduce((sum, height) => sum + height + BEHIND, -BEHIND)
       const page = document.querySelector("[data-shell=next] [data-page]"), left = page?.getBoundingClientRect().left ?? 0, at = left + "," + innerWidth
-      if (!room || at !== foldedAt) {
+      if (!hovered && (!room || at !== foldedAt)) {
         const keep = page ? boxes("[data-clear]") : [], width = list.offsetWidth
-        const size = { width, height: heights.reduce((sum, height) => sum + height + BEHIND, -BEHIND) }
-        const clear = keep.length ? clearLeft(size, { left, top: 0, right: innerWidth, bottom: innerHeight }, innerWidth / 2, [...keep, ...boxes("textarea")]) : innerWidth / 2 - width / 2
+        const clear = keep.length ? clearLeft({ width, height }, { left, top: 0, right: innerWidth, bottom: innerHeight }, innerWidth / 2, [...keep, ...boxes("textarea")]) : innerWidth / 2 - width / 2
         room = 0
         foldedAt = at
         setFolded(clear === undefined)
         set("--notice-middle", clear === undefined ? undefined : clear + width / 2)
         if (clear !== undefined) return set("--notice-room")
       }
-      room = Math.max(room, EDGE + Math.max(...heights) + 2 * BEHIND + GAP)
+      // Under the pointer the pile opens, and the page ends above all of it.
+      room = Math.max(room, EDGE + (hovered ? height : Math.max(...heights) + 2 * BEHIND) + GAP)
       set("--notice-room", room)
     }
     const seen = new MutationObserver(place)

@@ -14,7 +14,7 @@ import { Confirm } from "@/views/settings"
 import { roleOf } from "@/work/agents"
 import { atWork, childrenOf, closed, live, type Access, type Agent, type AgentKind, type Did, type NewAgent, type Thread, type Work } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
-import { Ask } from "./ask"
+import { Ask, useBoxWords } from "./ask"
 import { agentOf, AppMark, Dot, Face, Since, Pick, stateWords, statusOf, useMinute } from "./bits"
 import { draftBot, isMail } from "./bot-draft"
 import { Words } from "./code/issue-card"
@@ -306,6 +306,9 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
   const working = thread && atWork(work, thread)
   const bot = agent.kind !== "lead"
   const [starting, setStarting] = useState(false)
+  /** What he is writing to it, which a run now would leave behind. */
+  const [asking] = useBoxWords("bot:" + agent.id)
+  const first = agent.paused ? "Resume it first" : asking.trim() ? "Send or clear what you’re writing first" : undefined
   const runNow = async () => { setStarting(true); await run({ type: "agent.run", agent: agent.id }); setStarting(false) }
   const remove = async () => { if (await run({ type: "agent.delete", agent: agent.id })) route.go({ area: "bots" }) }
   return (
@@ -318,7 +321,7 @@ function Room({ agent, route }: { agent: Agent; route: Route }) {
             <p className="text-body text-muted-foreground">{agent.role}</p>
           </div>
           {bot && <>
-            <Button size="sm" className="rounded-full" disabled={agent.paused || starting} title={agent.paused ? "Resume it first" : undefined} onClick={() => void runNow()}><Zap className="fill-current" /> Run now</Button>
+            <Button size="sm" className="rounded-full" disabled={Boolean(first) || starting} title={first} onClick={() => void runNow()}><Zap className="fill-current" /> Run now</Button>
             <Button variant="pill" size="sm" className="rounded-full" onClick={() => void run({ type: "agent.update", agent: agent.id, patch: { paused: !agent.paused } })}>{agent.paused ? <><Play className="fill-current" /> Resume</> : <><Pause className="fill-current" /> Pause</>}</Button>
           </>}
         </header>

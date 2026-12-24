@@ -187,7 +187,7 @@ export class WorkStore {
     return shown ? { ...command, was: { ...Object.fromEntries(Object.keys(command.patch).map((key) => [key, shown[key as keyof typeof shown]])), ...command.was } } : command
   }
 
-  /** Saves what he wrote on what this starts and hasn't saved, so the work begins with every word on the screen. Rejects when some of it isn't saved. Undefined with nothing to save. */
+  /** Saves what he wrote on what this starts and hasn't saved, so the work begins with every word on the screen. All of it goes as he presses, so what he writes after that stays his. Rejects when some of it isn't saved. Undefined with nothing to save. */
   private saveFirst(command: Command): Promise<void> | undefined {
     const { issue, agent } = startsOn(command, this.read()), words = this.words()
     const fields = [
@@ -201,19 +201,19 @@ export class WorkStore {
     if (!going.length && !unsaved.length && !comment?.read().trim()) return undefined
     const stop = (why = "") => { throw new Error(("Nothing started, because what you wrote isn’t saved yet. " + why).trim()) }
     return (async () => {
-      if ((await Promise.all(going)).includes(false)) stop()
       const torn = unsaved.find((at) => at.value !== at.draft.was && !at.partial)
       if (torn) stop(torn.of + " was changed somewhere else too. Open it and choose which to keep.")
       let why: string | undefined
-      const save = async (command: Command) => Boolean(await this.run(command, (message) => { why = message }))
+      const save = async (command: Command) => Boolean(await this.run(command, (message) => { why ??= message }))
       for (const mine of [unsaved.filter((at) => at.field !== "instructions"), unsaved.filter((at) => at.field === "instructions")]) {
         if (!mine.length) continue
         const patch = Object.fromEntries(mine.map(({ field, text }) => [field, text])), was = Object.fromEntries(mine.map(({ field, draft }) => [field, draft.was]))
         const saved = save("instructions" in patch ? { type: "agent.update", agent: agent!.id, patch, was } : { type: "issue.update", issue: issue!.id, patch, was })
         for (const { place, draft } of mine) sendDraft(words, place, draft, saved)
-        if (!await saved) stop(why)
+        going.push(saved)
       }
-      while (comment?.read().trim()) if (!await comment.send((text, key) => save({ type: "issue.comment", key, issue: issue!.id, text }))) stop(why)
+      while (comment?.read().trim()) going.push(comment.send((text, key) => save({ type: "issue.comment", key, issue: issue!.id, text })))
+      if ((await Promise.all(going)).includes(false)) stop(why)
     })()
   }
 
@@ -223,9 +223,20 @@ export class WorkStore {
     if (waiting) return waiting
     const saved = this.saveFirst(pressed)
     if (!saved) return this.send(this.seen(pressed), fail)
-    const started = saved.then(() => this.send(this.seen(pressed), fail), (error: Error) => { this.failed.set(pressed, "unsent"); fail(error.message); return undefined })
+    // It shows at once, like any other press, and goes back if his words can't be saved.
+    const entry: Pending = { command: pressed, at: this.now() }
+    const shown = (on: boolean) => {
+      this.pending = on ? [...this.pending, entry] : this.pending.filter((p) => p !== entry)
+      this.base = undefined
+      this.tell()
+    }
+    const started = saved.then(() => {
+      this.pending = this.pending.filter((p) => p !== entry)
+      return this.send(this.seen(pressed), fail)
+    }, (error: Error) => { shown(false); this.failed.set(pressed, "unsent"); fail(error.message); return undefined })
       .finally(() => this.starting.delete(pressedKey))
     this.starting.set(pressedKey, started)
+    shown(true)
     return started
   }
 
