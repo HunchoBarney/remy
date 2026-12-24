@@ -8,6 +8,7 @@ import type { CalEvent, Inbound, Outbound } from "@/bridge/types"
 import type { DetailedCalendarEvent } from "@/components/calendar-types"
 import { CalendarRail } from "@/components/calendar-rail"
 import { NextEvent, useNextEvent } from "@/components/next-up"
+import { isDeclinedByViewer } from "@/lib/event-utils"
 import { RemyProvider } from "@/state"
 import { CalendarView } from "./calendar"
 
@@ -177,6 +178,24 @@ it("rolls over at local midnight and does not hold until the new read completes"
   expect(el.querySelector("output")!.textContent).toBe("")
   answer(reads().at(-1)!, [])
   expect(button("Hold")).toBeDefined()
+})
+
+it("strikes through a meeting he said no to, and leaves it out of Next, his gaps and what he can hold", () => {
+  const you = { name: "Sam", you: true }, dana = { name: "Dana", organizer: true, status: "yes" as const }
+  const events: CalEvent[] = [
+    { ...review, id: "no", title: "Vendor pitch", start: at(14), end: at(15), answer: { status: "no" } },
+    { ...review, id: "outlook", title: "Old sync", start: at(14, 30), end: at(15), attendees: [dana, { ...you, status: "no" }] },
+    { ...review, id: "yes", title: "Kickoff", start: at(16), end: at(17), answer: { status: "yes" } },
+    { ...review, id: "holder", title: "Team lunch", start: at(17), end: at(17, 30), attendees: [{ name: "Dana", you: true, status: "no" }], guest_list: [{ name: "Dana", status: "no" }, { ...you, status: "yes" }] },
+  ]
+  const { el, button, reads, answer } = open(events)
+  expect(el.querySelector("output")!.textContent).toBe("Kickoff")
+  expect(el.textContent).toContain("2 h 15 min until Kickoff")
+  expect(el.textContent).not.toMatch(/until (Vendor pitch|Old sync)/)
+  act(() => button("Next week")!.click())
+  answer(reads().at(-1)!, events)
+  const drawn = (provider.props as unknown as { events: DetailedCalendarEvent[] }).events
+  expect(drawn.map((e) => [e.title, isDeclinedByViewer(e)])).toEqual([["Vendor pitch", true], ["Old sync", true], ["Kickoff", false], ["Team lunch", false]])
 })
 
 it("merges overlaps without treating hidden, all-day or tomorrow's events as timed meetings", () => {
@@ -815,9 +834,19 @@ describe("deleting an event", () => {
     expect(asked.dialog()!.textContent).toContain("This only deletes this date.")
     expect(asked.actions()).toEqual([])
     cleanup.splice(0).forEach((fn) => fn())
-    const plain = await press({ ...standup, repeats: undefined }, mac)
+    const plain = await press({ ...standup, repeats: undefined, guest_list: [] }, mac)
     expect([plain.dialog(), plain.shown()]).toEqual([null, []])
     await pass(6100)
     expect(plain.actions()).toMatchObject([{ type: "calendar.delete", event: "mac:s@1" }])
+  })
+
+  it("asks before any event from a Mac that doesn't say who is on it", async () => {
+    const { dialog, actions, shown } = await press({ id: "mac:r@1", calendar: mac.id, title: "Review", start: at(180), end: at(181) }, mac)
+    expect(dialog()!.textContent).toContain("If others are invited, Calendar may tell them it’s cancelled.")
+    await pass(6100)
+    expect([actions(), shown().length]).toEqual([[], 1])
+    act(() => [...dialog()!.querySelectorAll("button")].find((b) => b.textContent === "Delete")!.click())
+    await pass(0)
+    expect(actions()).toMatchObject([{ type: "calendar.delete", event: "mac:r@1" }])
   })
 })

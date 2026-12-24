@@ -1014,6 +1014,27 @@ test("KAR-419: only a connection the provider ended shows as needing him, with w
   ], "the reconnected Gmail account's old expired row isn't lost; a pending Calendar, Notion or Slack sign-in isn't a lost connection");
 });
 
+test("a reconnected account is listed once, without the lost connection it replaced, and one that still needs him stays", async () => {
+  const row = (id: string, status: string, name: string, day: number) => ({ id, status, name, day });
+  const listed = async (slug: string, ...rows: ReturnType<typeof row>[]) => {
+    const items = rows.map(({ id, status, name, day }) => ({ id, user_id: "owner", toolkit: { slug }, status, state: { val: { displayName: name } },
+      created_at: `2026-12-${day}T10:00:00Z`, updated_at: "2026-12-15T10:00:00Z" }));
+    const worked = { get: async () => items.map(({ id }) => id), put: async () => {} };
+    const apps = new ComposioApps("key", "owner", { get: async () => "saved", put: async () => {}, worked }, async (input) =>
+      Response.json({ items: String(input).includes("/connected_accounts") ? items : [{ slug, name: slug }] }));
+    return (await apps.list("accounts"))[0].accounts!.map(({ account, status }) => [account, status]);
+  };
+  const sam = row("s0", "EXPIRED", "sam@fixture.test", 10), other = row("s1", "EXPIRED", "other@fixture.test", 10), again = row("s2", "ACTIVE", "sam@fixture.test", 16);
+  assert.deepEqual(await listed("gmail", sam, again, other), [["sam@fixture.test", "connected"], ["other@fixture.test", "needs_auth"]]);
+  assert.deepEqual(await listed("googlecalendar", row("s0", "FAILED", "sam@fixture.test", 10), again), [["sam@fixture.test", "connected"]]);
+  assert.deepEqual(await listed("github", row("s0", "EXPIRED", "samrivera", 10), row("s2", "ACTIVE", "samrivera", 16)), [["samrivera", "connected"]]);
+  assert.deepEqual(await listed("gmail", sam, other), [["sam@fixture.test", "needs_auth"], ["other@fixture.test", "needs_auth"]]);
+  assert.deepEqual(await listed("gmail", sam, row("s2", "ACTIVE", "sam@fixture.test", 11)), [["sam@fixture.test", "needs_auth"], ["sam@fixture.test", "connected"]],
+    "one that worked beside it all along didn't replace it");
+  assert.deepEqual(await listed("slack", sam, again), [["sam@fixture.test", "needs_auth"], ["sam@fixture.test", "connected"]],
+    "two workspaces can share his address");
+});
+
 test("KAR-419: a working app past the first page of connections still reads as connected, and an unread page never reads as signed out", async () => {
   const pages = new Map<string, { items: unknown[]; next_cursor?: string | null }>([
     ["", { items: Array.from({ length: 100 }, (_, i) => ({ id: `x${i}`, toolkit: { slug: "gmail" }, status: "INITIATED" })), next_cursor: "p2" }],

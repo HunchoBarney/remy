@@ -38,14 +38,6 @@ struct HomeLinkTests {
         #expect(HomeEventKit.pin(of: event.structuredLocation, in: event.location ?? "") == nil)
     }
 
-    @Test func anAllDayEventIsKeptOnItsOwnDays() {
-        let start = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000))
-        let midnight = Calendar.current.date(byAdding: .day, value: 1, to: start)!
-        #expect(Calendar.current.isDate(HomeEventKit.kept(end: midnight, from: start, allDay: true), inSameDayAs: start))
-        #expect(HomeEventKit.kept(end: midnight, from: start, allDay: false) == midnight)
-        #expect(HomeEventKit.kept(end: start, from: start, allDay: true) == start)
-    }
-
     private func home() -> HomeLink {
         let home = HomeLink(brain: BrainLink(tools: NodeTools(consent: LocalConsent())), defaults: defaults)
         home.window.forgetStoredPage = {}

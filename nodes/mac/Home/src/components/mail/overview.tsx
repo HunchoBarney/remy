@@ -3,6 +3,7 @@ import { ConfirmCard, ShowMore } from "@/components/cards"
 import { PersonAvatar } from "@/components/person"
 import { clock } from "@/lib/clock"
 import { morphId, openDetail, type Detail } from "@/lib/detail"
+import { useKnown } from "@/lib/known"
 import type { MailOut, MailRow } from "@/lib/mail"
 import { conversationOf, mailInbox } from "@/lib/mail-inbox"
 import { inShort, needsHim } from "@/lib/mail-needs"
@@ -62,6 +63,8 @@ const said = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" 
 export function Overview() {
   const desk = useDesk()
   const home = useRemyState()
+  const known = useKnown()
+  const named = (row: MailRow) => ({ ...row, people: row.people.map(known) })
   const list = useMail((state) => state.list)
   const mailbox = useMail((state) => state.mailbox)
   const threads = useMail((state) => state.revision)
@@ -76,10 +79,10 @@ export function Overview() {
   const here = (item: { connection_key?: string }) => !mailbox || !item.connection_key || item.connection_key === mailbox
   const shown = new Set(needs.all.map(mailKey))
   const offers = mail.offers.filter(here).map((offer) => ({ offer, row: conversationOf(desk, offer) })).filter(({ row }) => !row || !shown.has(mailKey(row)))
-  const words = inShort(needs, now)
+  const words = inShort({ ...needs, people: needs.people.map(named), dated: needs.dated.map(named) }, now)
 
   const conversation = (row: MailRow, draft?: true) => {
-    const { text, face } = who(row)
+    const { text, face } = who(named(row))
     const mark = evidence(row, now)
     return <Line key={mailKey(row)} name={face.name || face.email} title={row.subject || "(No subject)"} text={said(text, row.snippet)} side={mark && mark.waits === undefined ? mark.text : when(row.at, now)} warm={mark?.soon} onOpen={() => desk.go(row, draft)} onPoint={() => desk.prefetch(row)} />
   }
@@ -92,14 +95,14 @@ export function Overview() {
       {mail.confirms.length > 0 && <div className="space-y-2 px-3">{mail.confirms.map((confirm) => <ConfirmCard key={confirm.id} confirm={confirm} />)}</div>}
       <Part title="Needs you" limit={SHOWN + stuck.length}>{[...stuck.map((out) => <Unsent key={out.key} out={out} />), ...needs.all.map((row) => conversation(row))]}</Part>
       <Part title="From Remy" limit={FEW}>{offers.map(({ offer, row }) => {
-        const from = offer.source?.find((one) => !one.from.you)?.from.name
+        const from = known(offer.source?.find((one) => !one.from.you)?.from)?.name
         return <Line key={offer.id} name={from ?? "Remy"} title={offer.title} text={said(from, offer.detail)} detail={{ kind: "suggestion", id: offer.id }} onOpen={row && (() => desk.go(row))} />
       })}</Part>
       <Part title="No reply yet" limit={FEW}>{mail.owed.filter(here).map((item) => {
-        const row = conversationOf(desk, item)
-        return <Line key={item.id} name={item.from?.name ?? item.title} title={item.title} text={said(item.from?.name, item.snippet)} side={when(item.at, now)} detail={{ kind: "feed", id: item.id }} onOpen={row && (() => desk.go(row))} />
+        const row = conversationOf(desk, item), from = known(item.from)?.name
+        return <Line key={item.id} name={from ?? item.title} title={item.title} text={said(from, item.snippet)} side={when(item.at, now)} detail={{ kind: "feed", id: item.id }} onOpen={row && (() => desk.go(row))} />
       })}</Part>
-      <Part title="Outlook" limit={FEW}>{mail.others.map((item) => <Line key={item.id} name={item.from?.name ?? item.title} title={item.title} text={said(item.from?.name, item.ask ?? item.snippet)} side={when(item.at, now)} detail={{ kind: "feed", id: item.id }} />)}</Part>
+      <Part title="Outlook" limit={FEW}>{mail.others.map((item) => <Line key={item.id} name={known(item.from)?.name ?? item.title} title={item.title} text={said(known(item.from)?.name, item.ask ?? item.snippet)} side={when(item.at, now)} detail={{ kind: "feed", id: item.id }} />)}</Part>
       <Part title="Drafts" limit={FEW} onAll={drafts.more ? () => desk.open({ label: "DRAFT" }, mailbox) : undefined}>{drafts.rows.map((row) => conversation(row, true))}</Part>
     </div>
   )

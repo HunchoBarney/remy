@@ -121,26 +121,10 @@ final class HomeEventKit {
                     if let pin = Self.pin(of: event.structuredLocation, in: location) { item["pin"] = pin }
                 }
                 if let notes = event.notes?.nilIfEmpty { item["notes"] = notes }
-                if event.hasRecurrenceRules { item["repeats"] = true }
-                let guests = Self.guests(of: event)
-                if !guests.isEmpty { item["guest_list"] = guests }
                 events.append(item)
             }
         }
         return ["calendars": sources, "events": events]
-    }
-
-    /// Everyone on an event, so Home can say who hears of a delete.
-    private static func guests(of event: EKEvent) -> [[String: Any]] {
-        let organizer = event.organizer
-        var people = (event.attendees ?? []).filter { $0.participantType != .room && $0.participantType != .resource }
-        if !people.isEmpty, let organizer, !people.contains(where: { $0.url == organizer.url }) { people.insert(organizer, at: 0) }
-        return people.map { person in
-            var guest: [String: Any] = ["name": person.name ?? person.url.absoluteString.replacingOccurrences(of: "mailto:", with: "")]
-            if person.isCurrentUser { guest["you"] = true }
-            if person.url == organizer?.url { guest["organizer"] = true }
-            return guest
-        }
     }
 
     /// Where Calendar puts the event's place, unless the point was left behind by an older one.
@@ -203,11 +187,6 @@ final class HomeEventKit {
 
     private var lastSaved: EKEvent?
 
-    /// Home ends an all-day event on the midnight after its last day, which Calendar would count as one day more.
-    static func kept(end: Date, from start: Date, allDay: Bool) -> Date {
-        allDay && end > start ? end.addingTimeInterval(-1) : end
-    }
-
     /// Adds or changes an event; returns the activity line for it.
     func save(event fields: [String: Any], id: String?) throws -> String {
         guard calendarAllowed, let store = allowedStore() else { throw HomeError("Remy isn't allowed to use Calendar. Allow it in Settings.") }
@@ -233,9 +212,8 @@ final class HomeEventKit {
         }
         event.title = (fields["title"] as? String)?.trimmingCharacters(in: .whitespaces).nilIfEmpty ?? "New event"
         event.startDate = Date(timeIntervalSince1970: start / 1000)
-        let allDay = fields["all_day"] as? Bool ?? false
-        event.endDate = Self.kept(end: Date(timeIntervalSince1970: end / 1000), from: event.startDate, allDay: allDay)
-        event.isAllDay = allDay
+        event.endDate = Date(timeIntervalSince1970: end / 1000)
+        event.isAllDay = fields["all_day"] as? Bool ?? false
         if let place = fields["place"] as? String { event.location = place.nilIfEmpty }
         if let notes = fields["notes"] as? String { event.notes = notes.nilIfEmpty }
         if let link = fields["link"] as? String {

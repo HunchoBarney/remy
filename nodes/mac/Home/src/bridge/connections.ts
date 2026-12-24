@@ -12,6 +12,12 @@ export function active(app?: ConnectedApp) {
   return app.accounts?.filter(a => a.status === "connected" && !a.removal).map(a => a.key) ?? [app.account ?? ""]
 }
 
+/** What an app is called, for one whose sign-in may have ended before he has it. */
+export function appName({ apps, catalog, connectingApps }: Pick<RemyState, "apps" | "catalog" | "connectingApps">, slug: string) {
+  const known = [...apps, ...catalog?.apps ?? []].find(app => app.slug === slug) ?? connectingApps[slug]
+  return known?.name ?? { gmail: "Gmail", googlecalendar: "Google Calendar" }[slug] ?? slug
+}
+
 /** The Google Calendar accounts still signed in, or null while the inventory can't say: unread, or naming no account and not read again yet. */
 export function calendarKeys({ apps, loaded, removing, stale }: { apps: ConnectedApp[]; loaded: { apps?: boolean }; removing: string[]; stale: { apps?: number } }) {
   const google = apps.find(app => app.slug === "googlecalendar")

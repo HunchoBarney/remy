@@ -164,6 +164,89 @@ it("puts every piece of work in one goal, and a lead that only talks beside its 
   expect(goalsOf(work).map((g) => [g.id, g.team.map((t) => t.id)]).sort()).toEqual([["from-home", ["from-home"]], ["lead", ["lead", "one", "two"]], ["own", ["own"]], ["pln", ["p"]]])
 })
 
+it("names the tasks one bot does side by side, before and after they end", async () => {
+  const mine = ["Write the list", "Book the cabin", "Plan the drive"].map((title, i) => task("abc"[i], { title, agent: "remy", started_at: 10 + i }))
+  const { el, now } = await open(mine)
+  const rows = () => [...el.querySelectorAll("aside li[data-row]")].map((li) => li.querySelector("[title]")!.textContent).sort()
+  const lines = () => [...el.querySelectorAll("[role=log] p")].map((p) => p.textContent).filter((text) => /^(Started|Finished|Stopped|Couldn)/.test(text!))
+  const all = ["Book the cabin", "Plan the drive", "Write the list"], named = "Write the list, Book the cabin and Plan the drive"
+  expect(rows()).toEqual(all)
+  for (const [state, verb] of [["done", "Finished"], ["stopped", "Stopped"], ["failed", "Couldn’t finish"]] as const) {
+    await now({ threads: mine.map((t, i) => ({ ...t, state, run: undefined, at: 200_000 + i })) })
+    expect(rows()).toEqual(all)
+    expect(lines()).toEqual(["Started " + named, verb + " " + named])
+  }
+})
+
+it("names each bot where it has one task, before and after they end, and that task in a folded line", async () => {
+  const mine = ["patch", "scout", "juno", "atlas", "pixel", "remy", "rivet"].map((agent, i) => task("t" + i, { agent, started_at: 10 + i }))
+  const { el, now } = await open(mine)
+  const rows = () => [...el.querySelectorAll("aside li[data-row]")].map((li) => li.getAttribute("data-row")).sort()
+  const named = mine.map((t) => t.agent).sort()
+  expect(rows()).toEqual(named)
+  await now({ threads: mine.map((t) => ({ ...t, state: "done" as const, run: undefined, at: 200_000 })) })
+  expect(rows()).toEqual(named)
+  const line = [...el.querySelectorAll("[role=log] details")].at(-1)!
+  expect(line.querySelector("summary")!.textContent).toBe("Finished 7 tasks")
+  expect(line.querySelector("li")!.textContent).toBe("Patch · Task t0")
+})
+
+it("keeps every name, and the keyboard on its row, when he goes back to a task that ended while its bot does the next", async () => {
+  const a = task("a", { state: "done", run: undefined, started_at: 10, at: 20 }), b = task("b", { started_at: 200_000 }), c = task("c", { agent: "scout", started_at: 11 })
+  const plan = planOf([a, b, c])
+  plan.pieces[0].state = "done"
+  plan.pieces[1].after = ["a"]
+  plan.pieces.push({ id: "z", title: "Publish it", text: "", agent: "juno", runner: "brain", after: ["b"], state: "waiting" }, { id: "y", title: "Announce it", text: "", agent: "patch", runner: "brain", after: ["z"], state: "waiting" })
+  const { el, now, press } = await open([a, b, c], { plans: [plan] })
+  const names = () => [...el.querySelectorAll("aside li[data-row]")].map((li) => li.querySelector("[title]")!.textContent).sort()
+  const events = () => [...el.querySelectorAll("[role=log] p")].map((p) => p.textContent)
+  const all = ["Publish it", "Task a", "Task b", "Task c"], before = events()
+  expect(names()).toEqual(all)
+  expect(before).toEqual(expect.arrayContaining(["Started Task a and Task c", "Finished Task a", "Started Task b"]))
+  expect(el.querySelector("aside li[data-row=z]")!.textContent).toContain("Waiting to start")
+  const row = el.querySelector<HTMLElement>("aside li[data-row=c] button")!
+  row.focus()
+  for (const again of [{ ...a, state: "running" as const, run: "again" }, a]) {
+    await now({ threads: [again, b, c] })
+    expect(names()).toEqual(all)
+    expect(events()).toEqual(expect.arrayContaining(["Started Task a and Task c", "Started Task b"]))
+    expect(document.activeElement).toBe(row)
+  }
+  await press("Tasks5")
+  expect([...el.querySelectorAll("aside li, aside [data-row]")].find((r) => r.textContent!.startsWith("Publish it"))!.textContent).toContain("After Task b")
+})
+
+it("keeps the keyboard on a task he starts anyway, and gives a bot that only waits a line for what it does first", async () => {
+  const a = task("a", { state: "failed", run: undefined }), b = task("b")
+  const plan = planOf([a]), piece = (id: string, agent: string, state: "blocked" | "waiting" | "done", after: string[]) => ({ id, title: "Do " + id, text: "", agent, runner: "brain", after, state })
+  plan.pieces[0].state = "failed"
+  plan.pieces.push(piece("p", "patch", "blocked", ["a"]), piece("gone", "scout", "done", []), piece("later", "scout", "waiting", ["sooner"]), piece("sooner", "scout", "waiting", ["p"]))
+  const { el, now } = await open([a], { plans: [plan] })
+  const rows = () => [...el.querySelectorAll("aside li[data-row]")].map((li) => li.getAttribute("data-row")).sort()
+  expect(rows()).toEqual([plan.pieces[0].id, "p", "sooner"].sort())
+  const row = el.querySelector<HTMLElement>("aside li[data-row=p] button")!
+  row.focus()
+  await now({ threads: [a, b], plans: [{ ...plan, pieces: plan.pieces.map((one) => (one.id === "p" ? { ...one, state: "going" as const, thread: "b" } : one)) }] })
+  expect(rows()).toEqual([plan.pieces[0].id, "p", "sooner"].sort())
+  expect(el.querySelector("aside li[data-row=p]")!.textContent).toContain("Task b")
+  expect(document.activeElement).toBe(row)
+})
+
+it("counts dozens of tasks as tasks, and names each one when he opens the line", async () => {
+  const { el, route } = await open(Array.from({ length: 40 }, (_, i) => task("n" + i, { agent: "remy", state: "done", run: undefined, at: 50 })))
+  const line = el.querySelector("[role=log] details")!
+  expect(line.querySelector("summary")!.textContent).toBe("Finished 40 tasks")
+  expect(line.querySelectorAll("li")).toHaveLength(40)
+  await act(async () => line.querySelectorAll<HTMLButtonElement>("li button")[7].click())
+  expect(route.read()).toEqual({ area: "code", page: "chat", id: "n7" })
+})
+
+it("says which of a bot's tasks asks him", async () => {
+  const mine = [task("a", { agent: "remy", state: "needs_you" }), task("b", { agent: "remy" })]
+  const { el } = await open(mine, { requests: [question("a", { agent: "remy" })] })
+  expect(el.querySelector("section[aria-label='Needs you'] p")!.textContent).toBe("Remy needs you · Task a")
+})
+
 it("keeps a goal nothing changed in, so only the row that changed redraws", () => {
   const one = task("one"), two = task("two"), work: Work = { ...source.read(), plans: [], requests: [], threads: [one, two] }
   const [first, second] = goalsOf(work)

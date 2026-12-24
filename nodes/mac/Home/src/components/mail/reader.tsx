@@ -9,6 +9,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { clock } from "@/lib/clock"
 import { morphId, openDetail } from "@/lib/detail"
 import type { MailEventDraft, MailHandOff, MailHelp, MailMessage, MailOut, MailRow, MailTaskDraft, MailThread } from "@/lib/mail"
+import { useKnown } from "@/lib/known"
 import { lastWritten, replyPeople } from "@/lib/mail-compose"
 import { mailText } from "@/lib/mail-html"
 import { conversationOf, mailInbox } from "@/lib/mail-inbox"
@@ -225,7 +226,7 @@ function Listed({ row }: { row: MailRow }) {
   return (
     <div className="mx-auto max-w-[760px] px-3 pt-1">
       <h2 dir="auto" className="text-[19px] leading-[25px] font-semibold tracking-[-0.01em] text-pretty wrap-anywhere select-text">{row.subject || "(No subject)"}</h2>
-      <p className="mt-3 text-small text-muted-foreground">{who(row).text} · {when(row.at, clock())}</p>
+      <p className="mt-3 text-small text-muted-foreground">{who({ ...row, people: row.people.map(useKnown()) }).text} · {when(row.at, clock())}</p>
       <p dir="auto" className="mt-2 text-body wrap-anywhere select-text">{row.snippet}</p>
       <p role="status" className="mt-4 text-small text-muted-foreground">Offline. The rest of this conversation needs a connection.</p>
     </div>

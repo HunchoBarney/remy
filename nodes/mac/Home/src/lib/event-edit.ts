@@ -27,8 +27,10 @@ export const fieldsOf = (start: number, end: number, all_day = false): Pick<Even
 /** Google calendars Remy can change guests and repeats on. */
 export const takesGuests = (calendar: Pick<CalendarSource, "source" | "writable"> | undefined, features: string[]) =>
   Boolean(calendar?.writable && calendar.source === "googlecalendar" && features.includes(EVENT_EDIT))
+/** An older Mac app doesn't say who is on its events, or which ones repeat, so any of them may be shared. */
+export const unsaid = (event: CalEvent) => event.id.startsWith("mac:") && !event.guest_list
 /** An event a plain save would change behind its guests' or its organizer's backs, or on one date of many. */
-export const isShared = (event: CalEvent) => Boolean(event.repeats || event.answer || (event.guest_list ?? event.attendees)?.some((one) => !one.you))
+export const isShared = (event: CalEvent) => Boolean(unsaid(event) || event.repeats || event.answer || (event.guest_list ?? event.attendees)?.some((one) => !one.you))
 
 /** An event from the calendar, to show while Google is asked for the rest of it. */
 export const asDetails = ({ title, start, end, all_day, place, notes, guest_list, attendees }: CalEvent): EventDetails => ({ title, start, end, all_day, place, notes, guests: guest_list ?? attendees ?? [], can: "nothing" })

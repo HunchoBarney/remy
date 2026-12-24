@@ -8,6 +8,7 @@ import { RemyProvider } from "@/state"
 import { MockWork } from "@/work/mock"
 import type { Work } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
+import { draftBot } from "./bot-draft"
 import { Bots } from "./bots"
 import { Route } from "./route"
 
@@ -21,8 +22,9 @@ async function open(id: string, features: string[] = [], change: (work: Work) =>
   const source = new MockWork("live"), route = new Route()
   change(source.read())
   route.go({ area: "bots", id })
+  const send = vi.fn()
   let receive: (message: never) => void = () => {}
-  const client = new RemyClient({ send: vi.fn(), subscribe: (l) => { receive = l; return () => {} } })
+  const client = new RemyClient({ send, subscribe: (l) => { receive = l; return () => {} } })
   client.start()
   receive({ type: "features", types: features } as never)
   const el = document.body.appendChild(document.createElement("div"))
@@ -41,7 +43,9 @@ async function open(id: string, features: string[] = [], change: (work: Work) =>
   const enter = async (field: Element) => { await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) }); await settle() }
   const part = (label: string) => el.querySelector(`section[aria-label="${label}"]`)
   return {
-    el, route, source, limits, button, press, type, leave, enter, part,
+    client,
+    push: (message: object) => act(async () => receive(message as never)),
+    el, route, source, send, limits, button, press, type, leave, enter, part,
     bot: () => source.read().agents.find((a) => a.id === id),
     pick: async (now: string, next: string) => {
       await click([...limits()!.querySelectorAll("button")].find((b) => b.textContent === now))
@@ -180,4 +184,169 @@ it("says what another running task is doing now, not what it made before", async
   expect(source.read().threads.some((t) => t.id === "second")).toBe(true)
   expect(part("Work")!.textContent).toContain("Second taskRunning the tests now")
   expect(part("Work")!.textContent).not.toContain("Yesterday’s pull request")
+})
+
+const wanted = async (change?: (work: Work) => void, reading = false) => {
+  const page = await open("remy", [], change)
+  /** Answers the last time his apps were asked for. */
+  const listed = () => page.push({ type: "apps", id: page.send.mock.calls.map(([m]) => m as { type: string; id: string }).filter((m) => m.type === "apps.list").at(-1)!.id, apps: [] })
+  await page.push({ type: "connection", state: "online" })
+  if (!reading) await listed()
+  await act(async () => page.route.go({ area: "bots", page: "new" }))
+  const dialog = () => document.querySelector("[role=dialog]")!
+  return { ...page, listed, dialog, says: () => dialog().querySelector("[role=status]")?.textContent, ask: (text: string) => page.type(dialog().querySelector("textarea")!, text) }
+}
+
+it.each(["Read my mail every morning and tell me what matters", "Read my email every morning and tell me what matters", "Keep my mailbox tidy"])("gives a bot his mail accounts for “%s”", async (text) => {
+  const { dialog, says, ask } = await wanted()
+  await ask(text)
+  expect(dialog().textContent).toContain("Handles mail")
+  expect(dialog().textContent).toContain("karan@example.com· Read and act")
+  expect(says()).toBeUndefined()
+})
+
+it.each([
+  ["Fix bugs in the mail app", "code"], ["Fix failing tests in our mail service every night", "code"], ["Research new laptops and mail me a summary", "research"], ["Track my parcel and email me when it moves", "research"],
+  ["Watch my inbox every day", "mail"], ["Build a digest of my email every morning", "mail"], ["Handle my mail, then email me a summary", "mail"],
+  ["Fix the bugs in our mail integration", "code"], ["Fix the bug in the mail-server", "code"],
+  ["Email clients who haven’t paid every Monday", "mail"], ["Email service updates to my customers", "mail"], ["Send an email template to new customers", "mail"], ["Email me every day with what is unread", "mail"],
+])("makes “%s” a %s bot", (text, kind) => expect(draftBot(text, new MockWork("live").read()).kind).toBe(kind))
+
+it("says a mail bot can't read his mail once its mail accounts are taken away", async () => {
+  const { button, dialog, press, says, ask } = await wanted()
+  await ask("Read my mail every morning, called Posty")
+  await press("Remove karan@example.com")
+  expect(says()).toBeUndefined()
+  await press("Remove hello@remy.example")
+  expect(says()).toBe("Posty can’t read your mail until it has a mail account.")
+  expect(button("Connect Gmail")).toBeUndefined()
+  await ask("Fix failing tests every night")
+  expect(dialog().textContent).toContain("Codes remy")
+  expect(says()).toBeUndefined()
+})
+
+it("leaves out the accounts he took away in a draft kept from before, and doesn't send how it was changed", async () => {
+  const { client, source, button, dialog, press } = await wanted()
+  await act(async () => client.words.set("new bot", { text: "Read my mail every morning, called Posty", edits: { connections: { "gmail-1": "read" } } }))
+  expect(button("Remove hello@remy.example")).toBeUndefined()
+  expect(dialog().textContent).toContain("karan@example.com· Read only")
+  await press("· Read only")
+  const run = vi.spyOn(source, "run")
+  await press("Create Posty")
+  const { agent } = run.mock.calls[0][0] as unknown as { agent: object }
+  expect(agent).toMatchObject({ name: "Posty", connections: { "gmail-1": "act" } })
+  expect(agent).not.toHaveProperty("access")
+})
+
+/** Picks a kind on New bot's card, and reads the accounts it then has. */
+const kinds = async (page: Awaited<ReturnType<typeof wanted>>) => {
+  const has = () => [...page.dialog().querySelectorAll("[aria-label^=Remove]")].map((b) => b.parentElement!.textContent!.trim())
+  const choose = async (now: string, next: string) => {
+    await page.press(now)
+    const item = [...document.querySelectorAll<HTMLElement>("[cmdk-item]")].find((c) => c.textContent!.startsWith(next))!
+    await act(async () => item.click())
+    return has()
+  }
+  return { has, choose }
+}
+
+it("lets him say what a new bot does, and swaps only the accounts it guessed", async () => {
+  const page = await wanted()
+  const { has, choose } = await kinds(page)
+  const mail = ["karan@example.com· Read and act", "hello@remy.example· Read and act"]
+  await page.ask("Keep an eye on the letters, called Posty")
+  expect(has()).toEqual([])
+  expect(await choose("Helps out", "Handles mail")).toEqual(mail)
+  expect(page.says()).toBeUndefined()
+  expect(await choose("Account", "Slack")).toEqual([...mail, "Remy· Read only"])
+  expect(await choose("Handles mail", "Finds things out")).toEqual(["Remy· Read only"])
+  expect(await choose("Finds things out", "Codes")).toEqual(["HunchoBarney· Read and act", "Remy· Read only"])
+  expect(page.dialog().textContent).toContain("Codes remy")
+  expect(await choose("Codes", "Keeps your day")).toEqual(["karan@example.com· Read and act", "karan@example.com· Read and act", "Remy· Read only"])
+  expect(await choose("Keeps your day", "Handles mail")).toEqual([...mail, "Remy· Read only"])
+  const run = vi.spyOn(page.source, "run")
+  await page.press("Create Posty")
+  const { agent } = run.mock.calls[0][0] as unknown as { agent: { project?: string } }
+  expect(agent).toMatchObject({ name: "Posty", kind: "mail", role: "Handles mail", connections: { "gmail-1": "act", "gmail-2": "act", slack: "read" } })
+  expect(agent.project).toBeUndefined()
+  expect(agent).not.toHaveProperty("added")
+})
+
+it("keeps an account he added though the kind he left would have guessed it, and one he took away stays away", async () => {
+  const page = await wanted()
+  const { has, choose } = await kinds(page)
+  await page.ask("Read my mail every morning, called Posty")
+  await page.press("Remove hello@remy.example")
+  await choose("Account", "GitHub")
+  expect(await choose("Handles mail", "Codes")).toEqual(["HunchoBarney· Read only"])
+  expect(await choose("Codes", "Helps out")).toEqual(["HunchoBarney· Read only"])
+  expect(await choose("Helps out", "Handles mail")).toEqual(["karan@example.com· Read and act", "HunchoBarney· Read only"])
+  await page.ask("Fix failing tests every night")
+  expect(has()).toEqual(["karan@example.com· Read and act", "HunchoBarney· Read only"])
+})
+
+it("says a bot has no mail account when he makes it a mail bot without one", async () => {
+  const page = await wanted((work) => { work.connections = work.connections.filter((c) => c.slug !== "gmail") })
+  const { choose } = await kinds(page)
+  await page.ask("Keep an eye on the letters, called Posty")
+  expect(page.says()).toBeUndefined()
+  await choose("Helps out", "Handles mail")
+  expect(page.says()).toBe("Posty can’t read your mail until it has a mail account. Connect Gmail")
+  await choose("Handles mail", "Helps out")
+  expect(page.says()).toBeUndefined()
+})
+
+it.each([
+  ["every account it had", { connections: { "gmail-1": "read", slack: "read" } }],
+  ["what he changed", { access: { "gmail-1": "read", "gmail-2": null, slack: "read" } }],
+] as const)("tells his accounts from its guesses in a draft that kept %s", async (_, edits) => {
+  const page = await wanted()
+  const { has, choose } = await kinds(page)
+  await act(async () => page.client.words.set("new bot", { text: "Read my mail every morning, called Posty", edits }))
+  expect(has()).toEqual(["karan@example.com· Read only", "Remy· Read only"])
+  expect(await choose("Handles mail", "Helps out")).toEqual(["Remy· Read only"])
+  expect(await choose("Helps out", "Handles mail")).toEqual(["karan@example.com· Read only", "Remy· Read only"])
+})
+
+it("says nothing about mail accounts until his apps are read", async () => {
+  const { listed, says, ask } = await wanted((work) => { work.connections = [] }, true)
+  await ask("Read my mail every morning")
+  expect(says()).toBeUndefined()
+  await listed()
+  expect(says()).toContain("can’t read your mail")
+})
+
+it("offers Gmail to a mail bot when he has no mail account", async () => {
+  const { press, says, send, ask } = await wanted((work) => { work.connections = work.connections.filter((c) => c.slug !== "gmail") })
+  await ask("Read my mail every morning, called Posty")
+  expect(says()).toBe("Posty can’t read your mail until it has a mail account. Connect Gmail")
+  await press("Connect Gmail")
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "apps.connect", slug: "gmail" }))
+})
+
+it("gives a bot he already changed the Gmail he connects from there, and drops an account that is gone", async () => {
+  const kept = (work: Work) => work.connections.filter((c) => c.slug !== "gmail")
+  const { source, dialog, press, says, ask } = await wanted((work) => { work.connections = kept(work) })
+  const now = (connections: Work["connections"], more: Partial<Work> = {}) => act(async () => {
+    vi.spyOn(source, "read").mockReturnValue({ ...source.read(), ...more, connections })
+    ;(source as unknown as { listeners: Set<() => void> }).listeners.forEach((tell) => tell())
+  })
+  await ask("Read my mail and Slack every morning, called Posty")
+  await press("Remove Remy")
+  expect(says()).toContain("can’t read your mail")
+  const others = kept(source.read()), gmail = { id: "g", slug: "gmail", app: "Gmail", account: "new@example.com", status: "connected" as const, allowed: {} }
+  await now([...others, gmail])
+  expect(says()).toBeUndefined()
+  expect(dialog().textContent).toContain("new@example.com· Read and act")
+  expect(dialog().textContent).not.toContain("Remy· Read")
+  await now([...others, { ...gmail, status: "needs_auth" }])
+  expect(says()).toContain("Connect Gmail")
+  await now([...others, gmail])
+  await press("· Read and act")
+  expect(dialog().textContent).toContain("new@example.com· Read only")
+  await now(others)
+  expect(dialog().textContent).not.toContain("new@example.com")
+  expect(says()).toContain("Connect Gmail")
+  await now([], { loading: true })
+  expect(says()).toBeUndefined()
 })

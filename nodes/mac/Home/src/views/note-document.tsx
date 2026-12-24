@@ -1,16 +1,17 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState, type ClipboardEvent, type ComponentRef, type KeyboardEvent } from "react"
 import { Brain, Download, History, Network, Pin, PinOff, Trash2, Undo2 } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog"
 import { Textarea } from "@/components/ui/textarea"
-import { NoteEditor } from "@/components/note-editor"
+import { NoteEditor, type TitleMove } from "@/components/note-editor"
 import { markdown, noteText, noteTitle, type Note, type Notebook } from "@/bridge/notes"
 import { backlinks } from "@/lib/note-graph"
 import { useWords } from "@/hooks/use-words"
 import { useClient, useRemyState } from "@/state"
 import { NoteLinks } from "./note-links"
 
+const titleLimit = 256
 const date = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
 
 function Revisions({ book, note, restore }: { book: Notebook; note: Note; restore: (version: Note) => void }) {
@@ -63,6 +64,50 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
   // What he changed in the words he picked, there again when he picks the same ones
   const [fact, keepFact] = useWords<{ from: string; text: string }>("note:" + id + ":fact")
   const excerpt = fact?.from === picked ? fact.text : picked
+  const text = useRef<ComponentRef<typeof NoteEditor>>(null)
+  const title = useRef<HTMLInputElement>(null)
+  /** Backspace brought him up and is still held, so it takes nothing from the title. */
+  const held = useRef(false)
+  const toTitle = (caret: number) => {
+    title.current?.focus()
+    title.current?.setSelectionRange(caret, caret)
+  }
+  const moveTitle = ({ from, to, tail, caret, back }: TitleMove) => {
+    const now = title.current!.value
+    // He may have changed the title since, so only the words that moved come back or go
+    const next = now === from ? to : back ? now + tail : now.endsWith(tail) ? now.slice(0, now.length - tail.length) : now
+    title.current!.value = next
+    book.edit(id, { title: next })
+    if (back) toTitle(now === from ? caret : now.length)
+  }
+  const titleKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (trashed || e.nativeEvent.isComposing || e.keyCode === 229) return
+    if (e.key === "Backspace" && held.current && e.repeat) return e.preventDefault()
+    held.current = false
+    const { value, selectionEnd } = e.currentTarget
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "z" && text.current?.step(value, e.shiftKey)) return e.preventDefault()
+    if (e.key !== "Enter" || e.metaKey || e.ctrlKey || e.altKey) return
+    e.preventDefault()
+    const at = selectionEnd ?? value.length, tail = value.slice(at)
+    if (tail.trim()) text.current?.take(tail.trimStart(), 0, { from: value, to: value.slice(0, at), tail, caret: at })
+    else text.current?.start()
+  }
+  const titlePaste = (e: ClipboardEvent<HTMLInputElement>) => {
+    const words = e.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n").replace(/^\s*\n/, "").trimEnd()
+    const line = words.indexOf("\n")
+    if (trashed || line < 0) return
+    e.preventDefault()
+    const { value, selectionStart, selectionEnd } = e.currentTarget
+    const start = selectionStart ?? value.length, caret = selectionEnd ?? value.length, tail = value.slice(caret)
+    let to = value.slice(0, start) + words.slice(0, line).trimEnd(), rest = words.slice(line + 1).replace(/^\s*\n/, "")
+    if (to.length > titleLimit) {
+      const space = to.lastIndexOf(" ", titleLimit)
+      const cut = space > 0 ? space : /[\uD800-\uDBFF]/.test(to[titleLimit - 1]) ? titleLimit - 1 : titleLimit
+      rest = to.slice(cut).trimStart() + "\n" + rest
+      to = to.slice(0, cut)
+    }
+    text.current?.take(rest + tail, rest.length, { from: value, to, tail, caret })
+  }
   const [generation, resetEditor] = useState(0)
   const [exporting, setExporting] = useState(false)
   const normalized = excerpt.replace(/\s+/g, " ").trim()
@@ -120,8 +165,8 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
       <div className="min-h-0 flex-1 overflow-y-auto pt-2 pr-1 pb-12" onBlur={e => {
         if (!e.currentTarget.contains(e.relatedTarget) && saving === "saving") void book.save(id)
       }}>
-        <input aria-label="Note title" className="mb-2 w-full bg-transparent text-[26px] leading-tight font-semibold tracking-tight outline-none placeholder:text-faint focus-visible:underline decoration-ring/40 underline-offset-4" readOnly={trashed} value={note.title} placeholder="Untitled" maxLength={256} autoFocus={!note.version && !note.body} onChange={e => book.edit(id, { title: e.target.value })} />
-        <NoteEditor key={generation} body={note.body} readOnly={trashed} onChange={body => book.edit(id, { body })} onSelection={setSelection} />
+        <input ref={title} aria-label="Note title" className="mb-2 w-full bg-transparent text-[26px] leading-tight font-semibold tracking-tight outline-none placeholder:text-faint focus-visible:underline decoration-ring/40 underline-offset-4" readOnly={trashed} value={note.title} placeholder="Untitled" maxLength={titleLimit} autoFocus={!note.version && !note.body} onChange={e => book.edit(id, { title: e.target.value })} onKeyDown={titleKey} onPaste={titlePaste} />
+        <NoteEditor ref={text} key={generation} body={note.body} readOnly={trashed} onChange={body => book.edit(id, { body })} onTitle={moveTitle} onBack={() => { held.current = true; toTitle(title.current!.value.length) }} onSelection={setSelection} />
         {!trashed && <div className="mt-5 flex flex-wrap items-center gap-2">
           <NoteLinks note={note} change={links => book.edit(id, { links })} openCode={openCode} />
         </div>}

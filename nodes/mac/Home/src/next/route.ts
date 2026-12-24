@@ -52,6 +52,8 @@ export class Route {
   }
 }
 export const addDevice: Place = { area: "devices", page: "add" }
+/** What Remy remembers, beside his notes. A place of its own each time, so asking again opens it again. */
+export const memory = (): Place => ({ area: "notes", page: "memory" })
 export const usePlace = (route: Route) => useSyncExternalStore(route.subscribe, route.read, route.read)
 /** An area's own place, whether or not it is the one on screen, so a hidden area never re-renders to another's page. */
 export const useAreaPlace = (route: Route, area: Area) => {

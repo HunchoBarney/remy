@@ -182,6 +182,13 @@ function answered(r: CoreRequest): string {
   return said.length ? r.title + " — " + said.join(" · ") : r.title
 }
 
+/** The commands of a log, each once and in the order they began, as a terminal shows them. */
+export function commands(events: CoreEvent[]): string {
+  const ran = new Map<string, string>()
+  for (const { run, body } of events) if (body.type === "step" && body.tool === "command" && body.detail) ran.set(run + ":" + body.step, `$ ${body.detail}${body.state === "failed" ? "\nFailed" : ""}`)
+  return [...ran.values()].join("\n")
+}
+
 /** A log as a conversation: his words, theirs, and the work between them folded into one line. */
 export function entries(events: CoreEvent[], agentName: string, from: Lookup, live: Iterable<[string, Live]>): Entry[] {
   const out: Entry[] = []

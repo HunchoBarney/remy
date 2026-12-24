@@ -1,9 +1,9 @@
 import { every, weekdays } from "@/lib/schedule"
 import { roleOf } from "@/work/agents"
-import type { Access, AgentKind, NewAgent, Schedule, Work } from "@/work/model"
+import type { Access, AgentKind, Connection, NewAgent, Schedule, Work } from "@/work/model"
 
 const kinds: [AgentKind, RegExp][] = [
-  ["mail", /\b(e-?mails?|gmail|inbox|repl(y|ies)|newsletters?|receipts?)\b/i],
+  ["mail", /\b((e-?)?mails?|mailbox(es)?|gmail|inbox|repl(y|ies)|newsletters?|receipts?)\b/i],
   ["code", /\b(code|coding|repo|bugs?|tests?|pull requests?|prs?|issues?|refactor|dependabot|dependenc(y|ies)|deploys?|ci|build)\b/i],
   ["plan", /\b(calendar|schedule|meetings?|day|agenda|to-?dos?|remind)\b/i],
   ["research", /\b(research|find|look up|compare|watch|track|prices?|news|flights?)\b/i],
@@ -12,6 +12,8 @@ const names: Record<AgentKind, string[]> = { lead: [], code: ["Rivet", "Forge", 
 const needs: Record<AgentKind, { slugs: string[]; access: Access }> = {
   lead: { slugs: [], access: "act" }, code: { slugs: ["github"], access: "act" }, mail: { slugs: ["gmail", "outlook"], access: "act" }, plan: { slugs: ["googlecalendar", "todoist"], access: "act" }, research: { slugs: [], access: "read" }, general: { slugs: [], access: "read" },
 }
+/** The accounts a mail bot can read. */
+export const isMail = (c: Connection) => needs.mail.slugs.includes(c.slug)
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 const dayNames = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
@@ -28,9 +30,19 @@ export function readSchedule(text: string): Schedule | undefined {
   return undefined
 }
 
-/** A bot from one sentence, ready to look over. Every guess is shown and can be changed before it exists. */
-export function draftBot(text: string, work: Work): NewAgent {
-  const kind = kinds.map(([k, r]) => [k, text.match(new RegExp(r.source, "gi"))?.length ?? 0] as const).filter(([, n]) => n).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "general"
+const built = /\b((e-?|g)?mail|mailbox|inbox)(?=[ -](apps?|services?|servers?|client|integration|api|code|repo|sync|sending|parser|templates?|page|view)\b)/gi
+const told = /\b(e-?)?mail(?= (me|us)\b)/gi
+/** What is asked for, without mail that is only what the code is about, or how he hears of other work. */
+function asked(text: string) {
+  const [, [, code], , [, research]] = kinds
+  const rest = code.test(text) ? text.replace(built, "") : text
+  return code.test(rest) || research.test(rest) ? rest.replace(told, "") : rest
+}
+
+/** A bot from one sentence, ready to look over. Every guess is shown and can be changed before it exists. `picked` is the kind he chose himself. */
+export function draftBot(text: string, work: Work, picked?: AgentKind): NewAgent {
+  const job = asked(text)
+  const kind = picked ?? kinds.map(([k, r]) => [k, job.match(new RegExp(r.source, "gi"))?.length ?? 0] as const).filter(([, n]) => n).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "general"
   const lower = text.toLowerCase()
   const project = work.projects.find((p) => lower.includes(p.name.toLowerCase())) ?? (kind === "code" ? work.projects[0] : undefined)
   const taken = new Set(work.agents.map((a) => a.name.toLowerCase()))

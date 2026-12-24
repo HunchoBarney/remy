@@ -40,6 +40,8 @@ export interface Did {
   /** The reason or the request that led to it. */
   why?: string;
   state: DidState;
+  /** Work he stopped, so nothing was finished. Its `state` stays "done" for the apps that don't know this. */
+  stopped?: true;
   /** Only while it can be taken back: with `run` through `run.review`, otherwise through `activity.undo`. */
   undo?: true;
   run?: string;
@@ -75,7 +77,7 @@ const hashed = (key: string) => createHash("sha256").update(key).digest("hex");
 /** One connection as rows name it: its hash as in feed ids, and its key. */
 const names = ({ app, id }: AccountRoute) => [hashed(id), hashed(JSON.stringify([app, id]))];
 
-type Kept = Pick<Did, "name" | "text" | "app" | "about" | "item" | "why" | "state" | "thread" | "undone"> & { bare?: string; open?: true };
+type Kept = Pick<Did, "name" | "text" | "app" | "about" | "item" | "why" | "state" | "thread" | "undone" | "stopped"> & { bare?: string; open?: true };
 
 const DAY = 24 * 60 * 60 * 1000;
 export const DID_DAYS = 90;
@@ -365,7 +367,7 @@ function ran(run: Run, store: Pick<CoreStore, "get" | "all">): Entry[] {
     : run.state === "done" ? `${name ? `${name} finished` : "Finished"} ${what}${ready ? ", ready for you" : ""}` : `${name ? `${name} didn't` : "Didn't"} finish ${what}`;
   const pull = store.all("result", { thread: run.thread }).find((result) => result.run === run.id && result.kind === "pull_request");
   return [{
-    id: `core:${run.id}`, at: run.ended_at, from: null, agent: run.agent, name, state: run.state === "failed" ? "failed" : "done", thread: run.thread, about: stopped ? undefined : plain(pull?.title) ?? run.issue,
+    id: `core:${run.id}`, at: run.ended_at, from: null, agent: run.agent, name, state: run.state === "failed" ? "failed" : "done", stopped: stopped || undefined, thread: run.thread, about: stopped ? undefined : plain(pull?.title) ?? run.issue,
     item: pull ? { kind: "pull_request", title: stopped ? undefined : plain(pull.title), url: pullLink(pull.url) } : run.issue ? { kind: "issue", id: run.issue } : name && !stopped ? { kind: "agent", id: run.agent, title: name } : undefined,
     text: line,
     why: run.state === "failed" ? "Something went wrong while it was working." : coreWhy(run, store),

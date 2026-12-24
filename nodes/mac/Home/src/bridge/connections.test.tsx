@@ -162,6 +162,20 @@ describe("from sign-in to first read", () => {
     expect(toast.getToasts()).toContainEqual(expect.objectContaining({ title: said }))
   })
 
+  it("stops waiting for an app whose sign-in he refused, and says so by its name", () => {
+    const { client, push, list, last } = harness(<AppBrowser open onOpenChange={() => {}} />)
+    push({ type: "features", types: ["core.v1"] })
+    list([])
+    act(() => client.browse("", ""))
+    push({ type: "apps.catalog", id: last("apps.catalog").id, apps: [{ slug: "notion", name: "Notion", auth: "managed" }], total: 1 })
+    act(() => client.connectApp("notion"))
+    push({ type: "apps.connect", id: last("apps.connect").id, url: "https://example.test/connect", connection_key: work.key })
+    expect(client.state.connectingApps.notion.phase).toBe("browser")
+    push({ type: "apps", apps: [], signin: { slug: "notion", result: "failed", key: work.key } })
+    expect(client.state.connectingApps.notion).toBeUndefined()
+    expect(toast.getToasts()).toContainEqual(expect.objectContaining({ title: "Couldn’t sign in to Notion. Nothing changed." }))
+  })
+
   it("keeps a sign-in of its own going when another one ends", () => {
     const { client, push, list, last } = harness()
     push({ type: "features", types: ["core.v1"] })

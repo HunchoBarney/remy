@@ -14,6 +14,7 @@ import { CORE, CoreSource } from "@/work/core"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { CodeHere } from "./code/here"
 import { Create } from "./code/goal/page"
+import { Dock } from "./dock"
 import { Route, type Place } from "./route"
 import { NextShell } from "./shell"
 import { ThreadView } from "./thread"
@@ -43,11 +44,11 @@ function work(threads: Thread[], { answer = { unreached: true }, offline = true,
   vi.spyOn(source, "run").mockImplementation(async (command: Command) => (command.type === "stop" ? answer : {}))
   return new WorkStore(source)
 }
-async function open(threads: Thread[], tasks: CodeThread[], { place = { area: "code", page: "goal", id: "pln" }, chat, ...rest }: { place?: Place; chat?: string; answer?: Answer; offline?: boolean } = {}) {
+async function open(threads: Thread[], tasks: CodeThread[], { place = { area: "code", page: "goal", id: "pln" }, chat, dock, ...rest }: { place?: Place; chat?: string; dock?: boolean; answer?: Answer; offline?: boolean } = {}) {
   const store = work(threads, rest), route = new Route(place)
   const remy = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
   await act(async () => {
-    view = mountCode((client) => <TooltipProvider><RemyProvider client={remy}><WorkProvider store={store}><CodeHere value={client}>{chat ? <ThreadView id={chat} route={route} /> : <Create route={route} />}</CodeHere></WorkProvider></RemyProvider></TooltipProvider>, { threads: tasks })
+    view = mountCode((client) => <TooltipProvider><RemyProvider client={remy}><WorkProvider store={store}><CodeHere value={client}>{dock ? <Dock route={route} close={() => {}} /> : chat ? <ThreadView id={chat} route={route} /> : <Create route={route} />}</CodeHere></WorkProvider></RemyProvider></TooltipProvider>, { threads: tasks })
   })
   const mac = view!
   mac.on("stop", ({ threadId }) => { mac.change({ status: "interrupted" }, threadId) })
@@ -60,6 +61,13 @@ it("stops a task on this Mac from Create while the link is down", async () => {
   await click("Stop")
   await until(() => expect(said()).toEqual(["Stopped “Task a”."]))
   expect(stops()).toEqual(["mac-a"])
+  expect(warned()).toEqual([])
+})
+
+it("stops what Remy is doing from Ask Remy's panel", async () => {
+  const { click } = await open([thread("a", { agent: "remy", project: undefined })], [], { place: { area: "mail" }, dock: true, answer: {}, offline: false })
+  await click("Stop")
+  await until(() => expect(source.run).toHaveBeenCalledWith({ type: "stop", thread: "a" }))
   expect(warned()).toEqual([])
 })
 

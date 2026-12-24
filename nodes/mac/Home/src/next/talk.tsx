@@ -35,7 +35,10 @@ const listeners = new Set<() => void>()
 const put = (next?: Beside) => { beside = next; listeners.forEach((l) => l()) }
 const listen = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 
-/** Tells speech what the Dock shows, for as long as it is open. */
+/** Whether the Dock is open on this conversation. */
+export const inDock = (thread: string) => beside?.thread === thread
+
+/** Tells speech and alerts what the Dock shows, for as long as it is open. */
 export function useBeside(thread: string | undefined, about: About | undefined, take: (thread: string) => void) {
   const latest = useRef(take)
   useEffect(() => { latest.current = take })

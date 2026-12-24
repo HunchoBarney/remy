@@ -40,6 +40,10 @@ export function calendarAdd(event: NewEvent, epoch?: string) {
 /** How far ahead Home looks for the next event, even across midnight. */
 export const NEXT_LOOKAHEAD = 3 * 60 * 60_000
 
+/** Whether he said no to it. On someone else's calendar `attendees` marks its holder as him, and `guest_list` marks him. */
+export const declined = ({ answer, attendees, guest_list }: Pick<CalEvent, "answer" | "attendees" | "guest_list">) =>
+  (answer?.status ?? (guest_list ?? attendees)?.find((p) => p.you)?.status) === "no"
+
 export function todaySchedule({ calendar, connection, errors, stale }: RemyState, now: number) {
   const start = new Date(now).setHours(0, 0, 0, 0)
   const end = new Date(now).setHours(24, 0, 0, 0)
@@ -53,9 +57,9 @@ export function todaySchedule({ calendar, connection, errors, stale }: RemyState
     : calendar.incomplete.length ? `Couldn’t check all events in ${calendar.incomplete.join(", ")}.` : undefined
   const sources = covered ? calendar.calendars.filter(c => c.shown) : []
   const shown = new Set(sources.map(c => c.id))
-  const left = covered ? calendar.events.filter(e => !e.all_day && shown.has(e.calendar) && e.end > now && e.start < end)
+  const left = covered ? calendar.events.filter(e => !e.all_day && !declined(e) && shown.has(e.calendar) && e.end > now && e.start < end)
     .sort((a, b) => a.start - b.start) : []
-  const upcoming = covered ? calendar.events.filter(e => !e.all_day && shown.has(e.calendar) && e.end > now && e.start < now + NEXT_LOOKAHEAD)
+  const upcoming = covered ? calendar.events.filter(e => !e.all_day && !declined(e) && shown.has(e.calendar) && e.end > now && e.start < now + NEXT_LOOKAHEAD)
     .sort((a, b) => a.start - b.start) : []
   const event = left.find(e => e.start >= now - 10 * 60_000) ?? upcoming.find(e => e.start >= now - 10 * 60_000) ?? left[0] ?? upcoming[0]
   const color = sources.find(c => c.id === event?.calendar)?.color ?? "#507EEC"

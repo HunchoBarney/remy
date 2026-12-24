@@ -234,6 +234,17 @@ it("shows beside his to-dos what he promised and what others owe him", async () 
   expect(document.body.textContent).not.toContain("Dinner on Sunday?")
 })
 
+it("says how many more there are beside his to-dos than it shows, and shows them when he asks", async () => {
+  const items = Array.from({ length: 7 }, (_, i) => ({ id: "p" + i, app: "gmail", kind: "promised" as const, from: linda, title: "Promise " + (i + 1), at: Date.now() }))
+  const { el, part } = await open(({ route }) => <Issues todos route={route} container={null} />, { type: "feed", items })
+  expect(part("You promised")).toContain("Promise 5")
+  expect(part("You promised")).not.toContain("Promise 6")
+  await press(el, "2 more")
+  expect(part("You promised")).toContain("Promise 7")
+  expect(part("You promised")).not.toContain("more")
+  expect(document.activeElement!.textContent).toMatch(/^Promise 6/)
+})
+
 const press = (el: ParentNode, text: string) => act(async () => { [...el.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent)!.includes(text))!.click() })
 const notion = { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }, { slug: "notion", name: "Notion", status: "needs_auth", stopped_at: Date.now() }] }
 
@@ -314,6 +325,18 @@ it("shows meetings named after someone, what Remy remembers and what it did for 
   expect(part("With Remy")).toMatch(/Mike/)
   expect(part("Notes")).toContain("Mike prefers texts")
   expect(el.textContent!.split("Mike prefers texts")).toHaveLength(2)
+})
+
+it("says this Mac is offline, and doesn't count it as online, while the connection is away", async () => {
+  const { el } = await open(Devices, { type: "devices", devices: [{ id: "mac", kind: "mac", name: "Mac", online: true, this: true }, { id: "phone", kind: "iphone", name: "iPhone", online: true }] })
+  const rows = () => [...el.querySelectorAll("nav button")].map((b) => b.textContent).slice(0, 2)
+  expect(rows()).toEqual(["This MacOnline", "iPhoneOnline"])
+  await act(async () => { push({ type: "connection", state: "offline" } as Inbound); source.setOffline(true) })
+  expect(rows()).toEqual(["This MacOffline", "iPhoneCan't check"])
+  expect(el.querySelector("aside > p")!.textContent).toBe("")
+  act(() => root!.unmount())
+  const { part } = await open(Settings, { type: "settings", settings: { account: { name: "Karanvir Kang", home: "Home", mac: "Mac" }, apps: [] } }, { type: "devices", devices: [{ id: "mac", kind: "mac", name: "Mac", online: true, this: true }] }, { type: "connection", state: "offline" })
+  expect(part("This home")).not.toContain("1 of 1 online")
 })
 
 it("counts his devices the same in Settings as in Devices, with the PCs that only code", async () => {

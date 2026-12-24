@@ -11,8 +11,9 @@ const row = (id: string, name: string, mail_kind = "person", more: Partial<MailR
   ({ id, app: "gmail", kind: "reply", from: { name }, title: `About ${id}`, at: 1_000 - Number(id), mail_kind, matters: mail_kind === "person", ...more })
 const ok = [{ slug: "gmail", key, channel: "feed" as const, status: "ok" as const, checked_at: 1 }]
 
-function show(state: Partial<RemyState>) {
+function show(state: Partial<RemyState>, saved?: Parameters<RemyClient["contacts"]["keep"]>[0]) {
   const client = new RemyClient({ send: vi.fn(), subscribe: () => () => {} })
+  client.contacts.keep(saved)
   client.state = { ...client.state, connection: "online", apps: [{ slug: "gmail", name: "Gmail", status: "connected", accounts: [{ key, status: "connected" }] }],
     loaded: { ...client.state.loaded, feed: true, apps: true }, checks: ok, ...state }
   const el = document.createElement("div")
@@ -51,4 +52,11 @@ it("never calls an inbox empty before Gmail has answered", () => {
 it("leaves a failed read to the line above, and stays away without a mailbox", () => {
   expect(show({ mail: [], partial: ["gmail"], checks: [{ ...ok[0], status: "failed" }] }).text).toBe("")
   expect(show({ mail: [row("1", "Mom")], apps: [] }).text).toBe("")
+})
+
+it("calls a sender what he saved them as, by their address alone", () => {
+  const mail = [row("1", "Marcus Bell", "person", { from: { name: "Marcus Bell", id: "marcus@example.com" } }), row("2", "Marcus Bell", "person", { from: { name: "Marcus Bell", id: "other@example.com" } })]
+  const { text } = show({ mail }, [{ id: "con", name: "Zelda Quill", emails: [{ value: "marcus@example.com" }], phones: [] }])
+  expect(text.match(/Zelda Quill/g)).toHaveLength(1)
+  expect(text.match(/Marcus Bell/g)).toHaveLength(1)
 })

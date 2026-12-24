@@ -15,7 +15,7 @@ import { PHONE_FEATURE, PhoneLine } from "./phone"
 import { WHOOP_FEATURE, WhoopLink } from "./whoop"
 import { toast } from "sonner"
 import type { NewerMail, ReplyBase, SourceCheck, TaughtSender } from "./types"
-import { active, added, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
+import { active, added, appName, belongsTo, cleanBrief, feedSources, readChecks, retainedApps, withoutPrep, withoutRemoved, type Attempt, type Check, type Removal } from "./connections"
 import { clearSnapshot, freshParts, homeKey, readSnapshot, setHomeKey, writeSnapshot, type Snapshot, type SnapshotPart } from "./snapshot"
 import type { MailRow, Part, Weather, Task, TaskList, ActivityItem, AgendaItem, BillingAction, BillingStatus, Bridge, CalEvent, CalendarSource, CatalogApp, CatalogCategory, Confirm, ConnectError, ConnectedApp, Connection, Did, SignIn, Device, DeviceState, DeviceLinkError, Fact, FeedItem, Inbound, MailActionKind, Outbound, PlanUsage, Place, ProactiveSettings, QuickAction, Run, ScanFrame, Settings, Suggestion, Catchup, Errand, Turn, VoiceState, Tv, TvBrand, TvPairState, Travel } from "./types"
 
@@ -710,9 +710,9 @@ export class RemyClient {
 
   private signInEnded({ slug, result, account, key }: SignIn) {
     if (!this.state.features.includes("core.v1")) return
+    toast(result === "repeat" ? `${account} is already connected. Nothing changed.` : `Couldn’t sign in to ${appName(this.state, slug)}. Nothing changed.`)
     // Another window's sign-in, or one he has since replaced, says nothing about the one waiting here.
     if (!key || this.state.connectingApps[slug]?.key === key) this.attempt(slug)
-    toast(result === "repeat" ? `${account} is already connected. Nothing changed.` : `Couldn’t sign in to ${slug === "gmail" ? "Gmail" : "Google Calendar"}. Nothing changed.`)
   }
 
   private attemptFor(id: string) {

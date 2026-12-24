@@ -14,7 +14,7 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { useWords } from "@/hooks/use-words"
-import { addDays, asDetails, dayOf, type EventDetails, type EventGuest, type EventPlan, type EventWords, namesOf, patternOf, planOf, type Repeat, SAVE_WAIT_MS, sayRepeat, type Scope, seenOf, startAt, switchDay, usualRepeats, WEEK, type Weekday, weekdayOf, wordsPlace } from "@/lib/event-edit"
+import { addDays, asDetails, dayOf, type EventDetails, type EventGuest, type EventPlan, type EventWords, namesOf, patternOf, planOf, type Repeat, SAVE_WAIT_MS, sayRepeat, type Scope, seenOf, startAt, switchDay, unsaid, usualRepeats, WEEK, type Weekday, weekdayOf, wordsPlace } from "@/lib/event-edit"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 
@@ -345,6 +345,7 @@ export function SharedDeleter({ event, close }: { event: CalEvent; close: () => 
       <DialogDescription className="wrap-anywhere">
         {!mac && connection !== "online" ? "Offline. Changes need a connection." : [
           event.repeats && "This only deletes this date.",
+          unsaid(event) && "If it repeats, this only deletes this date. If others are invited, Calendar may tell them it’s cancelled.",
           teller && others.length > 0 && !theirs && `${teller} may tell ${namesOf(others)} it’s cancelled.`,
           "Remy can’t undo this.",
         ].filter(Boolean).join(" ")}

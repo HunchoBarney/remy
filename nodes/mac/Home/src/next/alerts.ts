@@ -5,6 +5,7 @@ import { NO_CODER } from "@/work/from-core"
 import { useStore } from "@/work/store"
 import { nameOf } from "./bits"
 import { addDevice, threadPlace, type Place, type Route } from "./route"
+import { inDock } from "./talk"
 
 /** Says what didn't go through, with the way to fix it when there is one. */
 export const sayRefused = (route: () => Route) => (message: string) =>
@@ -22,7 +23,9 @@ export function news(before: Work, after: Work): Alert[] {
   for (const thread of after.threads) {
     const was = before.threads.find((t) => t.id === thread.id)
     if (!was || was.state === thread.state || thread.parent || thread.about) continue
-    if (thread.state === "done" && was.state === "running") alerts.push({ id: "done:" + thread.id, title: nameOf(after, thread.agent) + " finished", detail: thread.title, place: threadPlace(thread) })
+    // A merge that ends with its pull request still open is one he said no to, and nothing finished.
+    const declined = was.merge?.state === "asking" && thread.merge
+    if (thread.state === "done" && was.state === "running" && !declined) alerts.push({ id: "done:" + thread.id, title: nameOf(after, thread.agent) + " finished", detail: thread.title, place: threadPlace(thread) })
     if (thread.state === "failed") alerts.push({ id: "failed:" + thread.id, title: nameOf(after, thread.agent) + " couldn’t finish", detail: thread.title, place: threadPlace(thread) })
   }
   return alerts
@@ -41,6 +44,7 @@ export function Alerts({ route }: { route: Route }) {
     for (const alert of news(before, next)) {
       // A conversation can be on screen in Bots, wherever its alert would open it.
       if ((here.area === alert.place.area || here.page === "chat") && here.page === alert.place.page && here.id === alert.place.id) continue
+      if (alert.place.page === "chat" && alert.place.id && inDock(alert.place.id)) continue
       toast(alert.title, { id: alert.id, description: alert.detail, action: { label: "Open", onClick: () => route.go(alert.place) } })
     }
   })
