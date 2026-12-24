@@ -20,6 +20,10 @@ import {
   formatFullDate,
   getEventDayRange,
   isMultiDayEvent,
+  MONTH_CELL_PADDING_BOTTOM,
+  MONTH_DAY_HEADER_HEIGHT,
+  MONTH_EVENT_GAP,
+  MONTH_EVENT_HEIGHT,
   resolveEventColorStyle,
 } from "@/lib/event-utils";
 import { EventDetailPopover } from "./event-detail-popover";
@@ -260,7 +264,10 @@ export function MonthViewDayCell({
         />
       )}
       {/* Day number — right-aligned like Notion Calendar */}
-      <div className="flex justify-end items-center px-2 pt-0.5 pb-0.5">
+      <div
+        className="flex shrink-0 justify-end items-center px-2"
+        style={{ height: MONTH_DAY_HEADER_HEIGHT }}
+      >
         <button
           type="button"
           aria-label={fullDate}
@@ -284,17 +291,21 @@ export function MonthViewDayCell({
 
       {/* Spanning bars + multi-day drag placeholder */}
       {(barSlots.length > 0 || (showPlaceholder && isMultiDay)) && (
-        <div className="relative flex flex-col gap-px pb-px">
+        <div
+          className="relative flex flex-col"
+          style={{ gap: MONTH_EVENT_GAP, paddingBottom: MONTH_EVENT_GAP }}
+        >
           {/* Multi-day drag placeholder — absolute overlay */}
           {showPlaceholder && isMultiDay && (
             <div
               aria-hidden
               className={cn(
-                "absolute top-0 left-0.5 right-0.5 h-5 rounded-sm border-2 pointer-events-none",
+                "absolute top-0 left-0.5 right-0.5 rounded-sm border-2 pointer-events-none",
                 PLACEHOLDER_BORDER_CLASS,
               )}
               style={{
                 ...placeholderColorStyle,
+                height: MONTH_EVENT_HEIGHT,
                 width: `calc(${placeholderSpan * 100}% - 4px)`,
                 zIndex: 30,
               }}
@@ -353,28 +364,41 @@ export function MonthViewDayCell({
               return (
                 <div
                   key={`bar-placeholder-${index}`}
-                  className="h-5 shrink-0"
+                  className="shrink-0"
+                  style={{ height: MONTH_EVENT_HEIGHT }}
                 />
               );
             }
 
             // spacer — maintains vertical alignment with bars on other days
-            return <div key={`spacer-${index}`} className="h-5 shrink-0" />;
+            return (
+              <div
+                key={`spacer-${index}`}
+                className="shrink-0"
+                style={{ height: MONTH_EVENT_HEIGHT }}
+              />
+            );
           })}
         </div>
       )}
 
       {/* Timed events — overflow-hidden to clip excess */}
-      <div className="relative flex flex-col gap-px px-0.5 pb-0.5 overflow-hidden min-h-0 flex-1">
+      <div
+        className="relative flex flex-col px-0.5 overflow-hidden min-h-0 flex-1"
+        style={{
+          gap: MONTH_EVENT_GAP,
+          paddingBottom: MONTH_CELL_PADDING_BOTTOM,
+        }}
+      >
         {/* Timed event drag placeholder — absolute overlay, doesn't push events */}
         {showPlaceholder && !isMultiDay && (
           <div
             aria-hidden
             className={cn(
-              "absolute inset-x-0.5 top-0 h-5 rounded-sm border-2 pointer-events-none z-30",
+              "absolute inset-x-0.5 top-0 rounded-sm border-2 pointer-events-none z-30",
               PLACEHOLDER_BORDER_CLASS,
             )}
-            style={placeholderColorStyle}
+            style={{ ...placeholderColorStyle, height: MONTH_EVENT_HEIGHT }}
           />
         )}
         {eventSlots.map((slot, index) => {
@@ -401,7 +425,8 @@ export function MonthViewDayCell({
                 type="button"
                 aria-label={`Show ${slot.count} more ${slot.count === 1 ? "event" : "events"} on ${fullDate}`}
                 onClick={() => onMoreClick?.(date)}
-                className="px-1 py-0.5 text-xs font-bold text-foreground rounded-sm text-left cursor-default select-none"
+                className="flex shrink-0 items-center px-1 text-xs font-bold text-foreground rounded-sm cursor-default select-none"
+                style={{ height: MONTH_EVENT_HEIGHT }}
               >
                 {slot.count} more
               </button>
