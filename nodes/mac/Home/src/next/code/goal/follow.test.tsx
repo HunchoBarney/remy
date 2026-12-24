@@ -18,6 +18,7 @@ async function talk() {
   Object.defineProperties(box, { scrollHeight: { get: () => Math.max(size.lines, size.box) }, clientHeight: { get: () => size.box } })
   const scroll = (top: number) => act(async () => { box.scrollTop = top; box.dispatchEvent(new Event("scroll")) })
   const resize = (height: number) => act(async () => { size.box = height; resized() })
+  await resize(size.box)
   return { host, box, size, show, scroll, resize, end: async () => { await act(async () => root.unmount()); host.remove() } }
 }
 
@@ -45,5 +46,25 @@ it("stays where he was reading while another area hides it", async () => {
   await show(1)
   expect(box.scrollTop).toBe(100)
   expect(host.textContent).toContain("Latest")
+  await end()
+})
+
+it("keeps the newest line in sight when the offline notice makes it shorter, but not if he scrolled up", async () => {
+  const { box, scroll, resize, end } = await talk()
+  await scroll(300)
+  await resize(450)
+  expect(box.scrollTop).toBe(800)
+  await scroll(100)
+  await resize(400)
+  expect(box.scrollTop).toBe(100)
+  await end()
+})
+
+it("stays at the step he opened when a second line in the box makes it shorter", async () => {
+  const { box, size, scroll, resize, end } = await talk()
+  await scroll(300)
+  size.lines = 1400
+  await resize(480)
+  expect(box.scrollTop).toBe(300)
   await end()
 })
