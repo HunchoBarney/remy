@@ -14,7 +14,7 @@ const at = (h: number, m = 0) => day.getTime() + h * 3_600_000 + m * 60_000
 const unmounts: (() => void)[] = []
 afterEach(() => unmounts.splice(0).forEach((u) => u()))
 
-function mountDay(events: CalEvent[]) {
+function mountDay(events: CalEvent[], from = day.getTime()) {
   let push: (m: Inbound) => void = () => {}
   const client = new RemyClient({ send: () => {}, subscribe: (l) => { push = l; return () => {} } })
   client.start()
@@ -22,7 +22,7 @@ function mountDay(events: CalEvent[]) {
   document.body.append(el)
   const root = createRoot(el)
   act(() => root.render(<RemyProvider client={client}><DayTimeline /></RemyProvider>))
-  act(() => push({ type: "calendar", from: day.getTime(), to: day.getTime() + 3 * 86_400_000, calendars: [{ id: "cal", name: "Work", source: "remy", color: "#507EEC", writable: true, shown: true }], events }))
+  act(() => push({ type: "calendar", from, to: from + 3 * 86_400_000, calendars: [{ id: "cal", name: "Work", source: "remy", color: "#507EEC", writable: true, shown: true }], events }))
   unmounts.push(() => { act(() => root.unmount()); el.remove() })
   return el
 }
@@ -68,6 +68,53 @@ describe("Home's day timeline (KAR-502)", () => {
       if (zone === undefined) delete process.env.TZ
       else process.env.TZ = zone
     }
+  })
+
+  it("cuts an event that crosses midnight square there, also on the days the clocks change", () => {
+    const zone = process.env.TZ
+    process.env.TZ = "America/Los_Angeles"
+    vi.useFakeTimers({ toFake: ["Date"] })
+    try {
+      for (const [month, date] of [[11, 23], [2, 8], [10, 1]]) {
+        const time = (days: number, h: number, m = 0) => new Date(2026, month, date + days, h, m).getTime()
+        const night = { id: "night", calendar: "cal", title: "Night release", start: time(0, 22), end: time(1, 6) }
+        const block = (now: number, event: CalEvent) => {
+          vi.setSystemTime(now)
+          const el = mountDay([event], time(0, 0)).querySelector<HTMLElement>(`[aria-label^="${event.title}"]`)!
+          const { top, height } = el.style, whole = parseFloat(el.parentElement!.style.height)
+          return { top: parseFloat(top), bottom: parseFloat(top) + parseFloat(height), whole, corners: [el.style.borderTopLeftRadius, el.style.borderBottomLeftRadius] }
+        }
+        const eve = block(time(0, 21), night)
+        expect(eve.bottom).toBe(eve.whole)
+        expect(eve.whole - eve.top).toBe(88)
+        expect(eve.corners).toEqual(["6px", "0px"])
+        const morning = block(time(1, 5), night)
+        expect(morning.top).toBe(0)
+        expect(morning.bottom).toBe((night.end - time(1, 0)) / 3_600_000 * 44 - 2)
+        expect(morning.corners).toEqual(["0px", "6px"])
+        const through = block(time(1, 5), { ...night, end: time(2, 6) })
+        expect([through.top, through.bottom, ...through.corners]).toEqual([0, through.whole, "0px", "0px"])
+        const last = block(time(0, 21), { ...night, title: "Backup", start: time(0, 23, 50), end: time(1, 0) })
+        expect(last.bottom).toBe(last.whole)
+        expect(last.corners).toEqual(["6px", "6px"])
+      }
+    } finally {
+      vi.useRealTimers()
+      if (zone === undefined) delete process.env.TZ
+      else process.env.TZ = zone
+    }
+  })
+
+  it("says both times of an event that crosses midnight, on either side of it", () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    try {
+      const time = (date: number, h: number) => new Date(2026, 11, date, h).getTime()
+      const night = { id: "night", calendar: "cal", title: "Night release", start: time(23, 22), end: time(24, 6) }
+      vi.setSystemTime(time(23, 21))
+      expect(mountDay([night], time(23, 0)).querySelector('[aria-label="Night release, 10:00 PM – Tomorrow 6:00 AM"]')!.textContent).toBe("Night release10:00 PM – Tomorrow 6:00 AM")
+      vi.setSystemTime(time(24, 5))
+      expect(mountDay([night], time(24, 0)).querySelector('[aria-label="Night release, Yesterday 10:00 PM – 6:00 AM"]')!.textContent).toBe("Night releaseYesterday 10:00 PM – 6:00 AM")
+    } finally { vi.useRealTimers() }
   })
 
   it("keeps a stack of all-day events to one line each in a bounded, scrolling strip", () => {

@@ -290,6 +290,9 @@ it("leaves an event out of the Next line only when the hours in view say what an
   expect(says(8, event("dinner", 19, 21))).toBe(false)
   expect(says(9, lunch, event("b", 12, 13), event("c", 12, 13))).toBe(false)
   expect(says(23, event("late", 24.2, 25.2))).toBe(false)
+  expect(says(21, event("night", 22, 30))).toBe(true)
+  expect(says(21, event("just before midnight", 23.5, 30))).toBe(false)
+  expect(says(0.2, event("just after midnight", -2, 0.5))).toBe(false)
   expect(inHours(undefined, { agenda: [], calendar: null }, at(9))).toBe(false)
 })
 
