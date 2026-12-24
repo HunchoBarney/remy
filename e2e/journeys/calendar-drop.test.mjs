@@ -89,7 +89,6 @@ for (const [save, read] of [[0, 0], [1_500, 0], [5_000, 1_500]]) test(`a dropped
   await until("Google has the new time", () => stored() === was + HOUR)
   await me.page.waitForTimeout(read * 2 + 1_500)
   const places = await seen()
-  console.log(places)
   assert.equal(places.length, 1, "it was drawn in one place only")
   assert.ok(places[0].includes(says(was + HOUR)))
 })
@@ -141,10 +140,8 @@ test("a stretch shows at once and stays, and what he saves in Edit event stays f
     await watch()
     await page.getByRole("button", { name: "Save", exact: true }).click()
     await page.getByRole("dialog", { name: "Edit event" }).waitFor({ state: "detached" })
-    const shown = await seen()
     await page.waitForTimeout(4_000)
     const after = await seen()
-    console.log(shown, after)
     assert.equal(after.length, 2, after.join(" | "))
     assert.ok(after[1].includes(drawn), after[1])
   }
@@ -161,6 +158,7 @@ test("⌘Z twice takes back both moves", async () => {
     await page.keyboard.press("Meta+z")
     await until(`Google has it ${back} hours later`, () => stored() === was + back * HOUR)
   }
+  await me.page.getByRole("alert").filter({ hasText: "didn't answer in time" }).waitFor()
   await until("it is drawn where it was", async () => (await swim().getAttribute("aria-label")).includes(`, ${says(was)} to`))
 })
 
@@ -170,9 +168,9 @@ test("a move Google refuses goes back, and Remy says so", async () => {
   await drag(was + HOUR)
   await until("it is back", async () => (await swim().getAttribute("aria-label")).includes(`, ${says(was)} to`))
   await me.page.waitForTimeout(1_000)
-  console.log(await seen(), await me.page.getByRole("alert").allTextContents())
   assert.equal((await seen()).length, 2)
   assert.equal(await said(), 0)
+  await me.page.getByRole("alert").filter({ hasText: "Couldn't change your calendar" }).waitFor()
 })
 
 test("a move Google takes too long to answer goes back, and shows once it lands", async () => {
@@ -180,7 +178,6 @@ test("a move Google takes too long to answer goes back, and shows once it lands"
   rig.fault(SAVE, { delay: 22_000, times: 1 })
   await drag(was + HOUR)
   await until("it is back", async () => (await swim().getAttribute("aria-label")).includes(`, ${says(was)} to`))
-  console.log(await me.page.getByRole("alert").allTextContents())
   await until("it is drawn where Google has it", async () => (await swim().getAttribute("aria-label")).includes(`, ${says(was + HOUR)} to`))
 })
 
@@ -189,17 +186,15 @@ test("every view, the left column and Home draw it where he dropped it before Go
   rig.fault(SAVE, { delay: 12_000 })
   await drag(was + HOUR)
   await page.keyboard.press("Escape")
-  const at = says(was + HOUR), old = says(was)
-  for (const key of ["d", "m", "a", "w"]) {
+  const reads = async (where) => (await page.locator(where).first().innerText()).replace(/\s+/g, " ")
+  for (const [key, drawn] of [["d", "Morning swim 2–3 PM"], ["m", "2 PM Morning swim"], ["a", "Morning swim 2–3 PM"], ["w", "Morning swim 2–3 PM"]]) {
     await page.getByRole("region", { name: "Calendar grid" }).focus()
     await page.keyboard.press(key)
-    await page.waitForTimeout(600)
-    const [views, column] = await page.evaluate(() => [...["[data-remy-calendar] > :not(aside)", "aside[aria-label=Today]"]].map((where) => [...document.querySelectorAll(where)].map((one) => one.innerText).join(" ").replace(/\s+/g, " ")))
-    console.log(key, views.slice(0, 1500), "||", column)
+    await until(`${key} draws it at 2 PM`, async () => (await reads("[data-remy-calendar] > :not(aside)")).includes(drawn))
+    assert.match(await reads("aside[aria-label=Today]"), /Next Morning swim In .{3,12} · 2:00 PM/)
   }
   await me.go("Home")
-  await page.waitForTimeout(500)
-  console.log("Home", (await page.locator("body").innerText()).replace(/\s+/g, " ").match(/.{60}Morning swim.{60}/g))
+  await until("Home draws it at 2 PM", async () => (await reads("body")).includes("Morning swim 2:00 PM"))
   assert.equal(stored(), was, "Google hasn't answered yet")
   await until("Google has it", () => stored() === was + HOUR)
   await me.go("Calendar")

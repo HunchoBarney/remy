@@ -51,13 +51,15 @@ const ODD_LENGTH = /\bfor (?:[\w./-]+ ){0,4}?(?:an hour|hours|hrs|minutes|mins|d
 const OFTEN = "(?:daily|(?:bi-?)?weekly|fortnightly|(?:bi-?)?monthly|quarterly|yearly|annually)"
 const VAGUE = /\b(?:weekend|(?:this|next|coming) (?:week|month|year))\b/i
 const PASSED = /\b(?:yesterday|last|ago)\b/i
-/** Numbers that belong to a title: "1:1 with Sam", "24 hour vet", "30 min call". */
-const NOT_WHEN = /\b(?:1[:-]1|24\/7|(?<!\bin )\d+(?:\.\d+)?[ -]?(?:hours?|hrs?|h|minutes?|mins?|days?|weeks?))\b(?! (?:from|after|before)\b)/gi
+/** Numbers that belong to a title: "1:1 with Sam", "24 hour vet", "30 min call", "5m run". */
+const NOT_WHEN = /\b(?:1[:-]1|24\/7|(?<!\bin )\d+(?:\.\d+)?[ -]?(?:hours?|hrs?|h|minutes?|mins?|m|days?|weeks?))\b(?! (?:from|after|before)\b)/gi
 const ADDRESS = "\\d{1,5} (?:[A-Z0-9][\\w’'.]* ){1,3}(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Way|Plaza|Pl|Place|Ct|Court)\\b"
 const PART = "(morning|afternoon|evening|night)"
 /** A time said so plainly it can't be anything else: "8pm", "19:30", "noon", "at 8", but not "at 5 Guys". */
 const TIMED = `(?:(?:(?:at|from) )?(?:${CLOCK} ?[ap]m\\b|\\d{1,2}:\\d\\d|noon\\b)|(?:at|from) \\d{1,2}(?= *$|[,;.()]| ?[–—-] ?\\d| +(?:[(@–—-]|\\d|(?:at|with|for|from|on|in|to|until|and|this|next|every|each|${Object.keys(COUNT).join("|")})\\b|${DAY}))(?! ?[ap]m))`
-const BARE = `${AMOUNT}[ -]?(hours?|hrs?|h|minutes?|mins?)(?![a-z])${rest(",?(?: and)?")}`
+/** "30m" beside a time is minutes, unless it is as likely a distance: "Dive 9am 30m", "Run 7am 10m", "Swim 6am 400m". */
+const SHORT = "(?<=(?<![\\d.])(?:(?<!\\bdiv(?:e|ing)\\b.*)(?:30|45|60|90)|(?<!\\b(?:div(?:e|ing)|swim(?:ming)?|sprints?|dash|race|run(?:ning)?|jog|walk|hike|climb|row(?:ing)?|ride|bike|cycling)\\b.*)(?:5|[1-9][05]))[ -]?)m"
+const BARE = `${AMOUNT}[ -]?(hours?|hrs?|h|minutes?|mins?|${SHORT})(?![a-z])${rest(",?(?: and)?")}`
 const WHICH = "(?:on |this |next |every |each )?"
 const DATED = `(?:,? ${WHICH}${DAY}){0,2}`
 /** A length straight after a time, or after the day beside it: "8pm, 2 hours", "3pm (1 hour)", "8pm Friday 2h". One that runs into another word is part of a name: "9am 2 hour hike". */
