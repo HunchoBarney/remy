@@ -18,6 +18,11 @@ import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
 
 export const selectStyle = "h-8 w-full min-w-0 truncate rounded-lg border border-input bg-transparent px-2 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60"
+/** A dialog's own background is close to a picked toggle's, so these say it louder. */
+const picked = "text-muted-foreground data-[state=on]:bg-foreground/15 data-[state=on]:text-foreground"
+/** The fields scroll on a short window, and what a Save will do stays in sight above its button. */
+export const tallDialog = "flex max-h-[90dvh] flex-col overflow-hidden sm:max-w-lg"
+export const dialogFields = "-mx-4 grid min-h-0 shrink grid-cols-1 gap-4 overflow-y-auto px-4 py-1"
 const SCOPES: Record<Scope, string> = { one: "This event", following: "This and following", all: "All events" }
 const ANSWERS = { yes: "Going", no: "Not going", maybe: "Maybe", pending: "No answer yet" }
 const DAYS: Record<Weekday, string> = { MO: "Monday", TU: "Tuesday", WE: "Wednesday", TH: "Thursday", FR: "Friday", SA: "Saturday", SU: "Sunday" }
@@ -39,7 +44,7 @@ function ScopeRow({ scopes, value, onChange, disabled }: { scopes: Scope[]; valu
     <Row label="Applies to">
       {scopes.length === 1 ? <p className="pt-1.5 text-body">{SCOPES[scopes[0]]}</p> : (
         <ToggleGroup type="single" size="sm" variant="outline" spacing={0} value={value} disabled={disabled} onValueChange={(next) => next && onChange(next as Scope)} aria-label="Applies to">
-          {scopes.map((scope) => <ToggleGroupItem key={scope} value={scope} className="px-3">{SCOPES[scope]}</ToggleGroupItem>)}
+          {scopes.map((scope) => <ToggleGroupItem key={scope} value={scope} className={cn("px-3", picked)}>{SCOPES[scope]}</ToggleGroupItem>)}
         </ToggleGroup>
       )}
     </Row>
@@ -78,7 +83,7 @@ export function RepeatRow({ value, on, onChange, disabled }: { value: Repeat | n
           </select>
           {value.every === "week" && (
             <ToggleGroup type="multiple" size="sm" variant="outline" spacing={1} value={days} disabled={disabled} aria-label="On these days" onValueChange={(next) => next.length && put({ days: WEEK.filter((day) => next.includes(day)) })}>
-              {WEEK.map((day) => <ToggleGroupItem key={day} value={day} aria-label={DAYS[day]} className="w-8 rounded-full px-0">{DAYS[day][0]}</ToggleGroupItem>)}
+              {WEEK.map((day) => <ToggleGroupItem key={day} value={day} aria-label={DAYS[day]} className={cn("w-8 rounded-full px-0", picked)}>{DAYS[day][0]}</ToggleGroupItem>)}
             </ToggleGroup>
           )}
         </div>
@@ -220,29 +225,31 @@ export function EventEditor({ event, close }: { event: CalEvent; close: () => vo
     if (!now.half) void again()
   }
   return (
-    <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-y-auto sm:max-w-lg" onOpenAutoFocus={(e) => e.preventDefault()}>
+    <DialogContent className={tallDialog} onOpenAutoFocus={(e) => e.preventDefault()}>
       <DialogTitle>Edit event</DialogTitle>
       <DialogDescription className={cn(details && shown.can === "change" && "sr-only")}>
         {!details ? errors[opening] ? "Remy couldn’t open this event." : connection === "online" ? "Opening it from Google Calendar…" : "Offline. Changes need a connection." :
           shown.can === "invite" ? "Only its organizer can change this event. You can add guests." : shown.can === "nothing" ? "Only its organizer can change this event." : "Changes are saved together."}
       </DialogDescription>
       {!details && <InlineError message={errors[opening]} onRetry={() => void again()} />}
-      <Input aria-label="Title" placeholder="Title" maxLength={200} disabled={!mine} value={plan.title} onChange={(e) => change({ title: e.target.value })} />
-      <Row label="When">
-        <div className="grid grid-cols-2 gap-2">
-          <Input type="date" aria-label="Start date" disabled={!mine} value={plan.from[0]} onChange={(e) => change(startAt(words, plan, [e.target.value, plan.from[1]]))} />
-          {!plan.all_day && <Input type="time" aria-label="Start time" disabled={!mine} value={plan.from[1]} onChange={(e) => change(startAt(words, plan, [plan.from[0], e.target.value]))} />}
-          <Input type="date" aria-label="End date" min={plan.from[0]} disabled={!mine} value={plan.to[0]} onChange={(e) => change({ to: [e.target.value, plan.to[1]] })} className={cn(plan.all_day && "col-start-2")} />
-          {!plan.all_day && <Input type="time" aria-label="End time" disabled={!mine} value={plan.to[1]} onChange={(e) => change({ to: [plan.to[0], e.target.value] })} />}
-        </div>
-        <label className="flex w-fit items-center gap-2.5"><Switch size="sm" checked={plan.all_day} disabled={!mine} aria-label="All day" onCheckedChange={(all_day) => change({ all_day, from: all_day ? plan.from : [plan.from[0], details?.all_day ? "09:00" : plan.from[1]], to: all_day ? plan.to : [plan.to[0], details?.all_day ? "10:00" : plan.to[1]] })} />All day</label>
-      </Row>
-      {shown.rule && !shown.repeat
-        ? <Row label="Repeat"><p className="pt-1.5 text-body">{shown.says ? shown.says[0].toUpperCase() + shown.says.slice(1) : "On its own dates"}. <span className="text-muted-foreground">Change how it repeats in Google Calendar.</span></p></Row>
-        : <RepeatRow value={plan.repeat} on={plan.on || dayOf(shown.start)} disabled={!mine} onChange={(repeat) => change({ repeat })} />}
-      <GuestRow line={line} guests={plan.guests} words={words} disabled={!invites} fixed={shown.can === "invite"} onChange={change} />
-      <Row label="Place"><Input aria-label="Place" disabled={!mine} value={plan.place} maxLength={500} onChange={(e) => change({ place: e.target.value })} /></Row>
-      <Row label="Notes"><Textarea aria-label="Notes" disabled={!mine} value={plan.notes} maxLength={8000} onChange={(e) => change({ notes: e.target.value })} className="max-h-40 min-h-16 resize-none text-body [field-sizing:content]" /></Row>
+      <div className={dialogFields}>
+        <Input aria-label="Title" placeholder="Title" maxLength={200} disabled={!mine} value={plan.title} onChange={(e) => change({ title: e.target.value })} />
+        <Row label="When">
+          <div className="grid grid-cols-2 gap-2">
+            <Input type="date" aria-label="Start date" disabled={!mine} value={plan.from[0]} onChange={(e) => change(startAt(words, plan, [e.target.value, plan.from[1]]))} />
+            {!plan.all_day && <Input type="time" aria-label="Start time" disabled={!mine} value={plan.from[1]} onChange={(e) => change(startAt(words, plan, [plan.from[0], e.target.value]))} />}
+            <Input type="date" aria-label="End date" min={plan.from[0]} disabled={!mine} value={plan.to[0]} onChange={(e) => change({ to: [e.target.value, plan.to[1]] })} className={cn(plan.all_day && "col-start-2")} />
+            {!plan.all_day && <Input type="time" aria-label="End time" disabled={!mine} value={plan.to[1]} onChange={(e) => change({ to: [plan.to[0], e.target.value] })} />}
+          </div>
+          <label className="flex w-fit items-center gap-2.5"><Switch size="sm" checked={plan.all_day} disabled={!mine} aria-label="All day" onCheckedChange={(all_day) => change({ all_day, from: all_day ? plan.from : [plan.from[0], details?.all_day ? "09:00" : plan.from[1]], to: all_day ? plan.to : [plan.to[0], details?.all_day ? "10:00" : plan.to[1]] })} />All day</label>
+        </Row>
+        {shown.rule && !shown.repeat
+          ? <Row label="Repeat"><p className="pt-1.5 text-body">{shown.says ? shown.says[0].toUpperCase() + shown.says.slice(1) : "On its own dates"}. <span className="text-muted-foreground">Change how it repeats in Google Calendar.</span></p></Row>
+          : <RepeatRow value={plan.repeat} on={plan.on || dayOf(shown.start)} disabled={!mine} onChange={(repeat) => change({ repeat })} />}
+        <GuestRow line={line} guests={plan.guests} words={words} disabled={!invites} fixed={shown.can === "invite"} onChange={change} />
+        <Row label="Place"><Input aria-label="Place" disabled={!mine} value={plan.place} maxLength={500} onChange={(e) => change({ place: e.target.value })} /></Row>
+        <Row label="Notes"><Textarea aria-label="Notes" disabled={!mine} value={plan.notes} maxLength={8000} onChange={(e) => change({ notes: e.target.value })} className="max-h-40 min-h-16 resize-none text-body [field-sizing:content]" /></Row>
+      </div>
       {(changed || half) && <ScopeRow scopes={plan.scopes} value={plan.scope} disabled={locked} onChange={(scope) => change({ scope })} />}
       {(changed || half) && shown.odd && plan.scopes.length && !plan.scopes.includes("following") ? <p className="text-small text-muted-foreground">{shown.odd === 1 ? "One later date was" : `${shown.odd} later dates were`} changed separately, so this can’t apply to this and following.</p> : null}
       {(changed || half) && <TellRow told={plan.told} tell={tell} disabled={locked} onChange={(tell) => change({ tell })} />}

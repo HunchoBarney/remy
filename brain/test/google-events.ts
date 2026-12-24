@@ -113,7 +113,8 @@ export class GoogleEvents {
     if (tells) for (const { email } of to) if (email !== this.me) this.emails.push({ to: email, about: row.summary, kind });
   }
 
-  private apply({ method, event_id, body = {}, query_params }: Row): Row | undefined {
+  /** One write, as it lands. */
+  change({ method, event_id, body = {}, query_params }: Row): Row | undefined {
     const tells = query_params?.sendUpdates === "all";
     if (method === "POST") {
       if (body.id && this.rows.has(body.id)) throw fail(409, "The requested identifier already exists.");
@@ -152,7 +153,7 @@ export class GoogleEvents {
     if (how === "refuse") throw fail(403, "Forbidden");
     if (how === "lost") throw fail(504, "Gateway Timeout");
     const results = (operations as Row[]).map((one) => {
-      try { return { op_id: one.op_id, status: 200, body: structuredClone(this.apply(one)) }; } catch (error) { return { op_id: one.op_id, status: (error as Row).status, error: (error as Error).message }; }
+      try { return { op_id: one.op_id, status: 200, body: structuredClone(this.change(one)) }; } catch (error) { return { op_id: one.op_id, status: (error as Row).status, error: (error as Error).message }; }
     });
     if (how === "land-lost") throw fail(504, "Gateway Timeout");
     return { results };

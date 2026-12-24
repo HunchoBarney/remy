@@ -214,7 +214,7 @@ export class EventEdits {
       if (!found) {
         // The new dates are there and the old one isn't: an earlier press finished though its answer was lost.
         const made = press.scope === "following" ? await calls.get(await this.newId(press.press)).catch(() => undefined) : undefined;
-        if (made) return this.done(google, press, made, timeZone);
+        if (made) return this.done(press, made, timeZone);
         throw new Refusal(GONE);
       }
       const { change, tell } = press;
@@ -233,7 +233,7 @@ export class EventEdits {
       const body = this.patch(found, change, scope === "all", timeZone);
       await this.send(calls, tell, { method: "PATCH", event_id: String(target.id), body }, String(target.id), target);
       const missed = scope === "all" && (add || remove) ? await this.follow(calls, String(target.iCalUID ?? ""), String(target.id), change, tell).catch(() => true) : false;
-      return this.done(google, press, target, timeZone, missed ? "Some dates that were changed on their own kept their old guests" : undefined);
+      return this.done(press, { ...target, ...body }, timeZone, missed ? "Some dates that were changed on their own kept their old guests" : undefined);
     });
   }
 
@@ -352,7 +352,7 @@ export class EventEdits {
     };
     if (stopped()) throw new Refusal("Stopped before adding the event.");
     const row = await this.put(calls, press, body);
-    return this.done(google, press, row, timeZone, undefined, "Added");
+    return this.done(press, row, timeZone, undefined, "Added");
   }
 
   /**
@@ -367,7 +367,7 @@ export class EventEdits {
     const { repeat: next, ...rest } = change;
     if (next === null && !Object.keys(rest).length) {
       await end(date);
-      return this.done(undefined, press, row, timeZone, undefined, "Stopped repeating");
+      return this.done(press, row, timeZone, undefined, "Stopped repeating");
     }
     const day = change.start === undefined ? Boolean(row.start?.date) : change.all_day === true;
     const start = change.start ?? startOf(row.start, timeZone), finish = change.end ?? startOf(row.end, timeZone);
@@ -388,9 +388,9 @@ export class EventEdits {
       await end(before);
     } catch (error) {
       console.error(JSON.stringify({ event: "event_split_half", ...feedFailure(error) }));
-      return { ...this.done(undefined, press, made, timeZone, "the old ones may still be there too. Save again to finish"), half: true };
+      return { ...this.done(press, made, timeZone, "the old ones may still be there too. Save again to finish"), half: true };
     }
-    return this.done(undefined, press, made, timeZone);
+    return this.done(press, made, timeZone);
   }
 
   /** Deletes one date, this and the later ones, or the whole series. Something already gone counts as deleted. */
@@ -414,11 +414,11 @@ export class EventEdits {
         if (there === undefined || (there && !answered)) throw new Refusal("Couldn't confirm that with Google Calendar. Check the event before you delete it again.");
         if (there) throw new Refusal("Google Calendar didn't delete that event.");
       }
-      return this.done(google, press, row, timeZone, undefined, "Deleted");
+      return this.done(press, row, timeZone, undefined, "Deleted");
     });
   }
 
-  private done(_google: GoogleCalendarRoute | undefined, { scope, event }: EventPress, row: Row, timeZone: string, but?: string, did = "Updated"): Saved {
+  private done({ scope, event }: EventPress, row: Row, timeZone: string, but?: string, did = "Updated"): Saved {
     const { title, start, all_day } = googleEvent(row, timeZone);
     const repeats = Boolean(row.recurrence?.length);
     console.log(JSON.stringify({ event: "calendar_write", app: "googlecalendar", op: did === "Added" ? "create" : did === "Deleted" ? "delete" : "update", scope }));

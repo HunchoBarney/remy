@@ -39,7 +39,8 @@ test("the batch write is never taken for a read", () => {
 test("adding and removing guests keeps every other guest's answer, and only those on it are told", async () => {
   const { google, open, save } = rig();
   google.add({ id: "lunch", summary: "Lunch", start: time("2026-12-12T20:00:00Z"), end: time("2026-12-12T21:00:00Z"), attendees: [ME, guest("ana", "accepted", { comment: "See you" }), guest("bo", "tentative"), guest("cy")] });
-  await save("lunch", await open("lunch"), { add: [{ email: "Dee@example.com", name: "Dee" }, { email: "ANA@example.com", name: "Other Ana" }], remove: ["cy@example.com"] });
+  const { item } = await save("lunch", await open("lunch"), { title: "Long lunch", add: [{ email: "Dee@example.com", name: "Dee" }, { email: "ANA@example.com", name: "Other Ana" }], remove: ["cy@example.com"] });
+  assert.equal(item.text, 'Updated "Long lunch"');
   const { guests } = await open("lunch");
   assert.deepEqual(guests.map(({ email, status }) => [email, status]), [["me@example.com", "yes"], ["ana@example.com", "yes"], ["bo@example.com", "maybe"], ["Dee@example.com", "pending"]]);
   assert.equal(google.rows.get("lunch")!.attendees[1].comment, "See you");
