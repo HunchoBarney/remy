@@ -392,6 +392,26 @@ it("keeps the words he has read while a conversation catches up, when he comes b
   leave()
 })
 
+it("shows a line that came while the answer with the ones before it was on its way", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Fix the login")
+  const leave = h.source.open(id)
+  await settle()
+  leave()
+  h.core.change((work) => work.say(id, "Found it.", "agent", h.runOf(id)))
+  await settle()
+  let late: unknown
+  h.before((message) => { if (message.type === "core.get" && message.query.op === "events" && !late) (late = h.core.handle(message, "mac"), h.mac.deaf = true) })
+  h.source.open(id)
+  expect(late).toBeDefined()
+  h.mac.deaf = false
+  h.core.change((work) => work.say(id, "Fixed it.", "agent", h.runOf(id)))
+  await settle()
+  h.push(late)
+  await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Fix the login", "Found it.", "Fixed it."]))
+})
+
 it("loads an issue's own finished work, however far down his conversations it is", async () => {
   const h = await open()
   const issue = h.elsewhere({ op: "issue.create", issue: { title: "Fix the login" } }).made!

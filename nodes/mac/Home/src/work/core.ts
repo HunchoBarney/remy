@@ -74,6 +74,8 @@ export class CoreSource implements WorkSource {
   /** How many screens show each log, newest last. */
   private shown = new Map<string, number>()
   private catching = new Set<string>()
+  /** Logs that got an event from further on, which wasn't kept. */
+  private behind = new Set<string>()
   /** The words being written that a conversation showed when the link dropped or he left it, after which event. They stay until all that came since is here. */
   private kept = new Map<string, { seq: number; lives: [string, from.Live][] }>()
   private listeners = new Set<() => void>()
@@ -914,9 +916,11 @@ export class CoreSource implements WorkSource {
     this.catching.add(log)
     try {
       for (let more = true; more && this.copy.logs.has(log);) {
+        this.behind.delete(log)
         const reply = await this.get({ op: "events", log, after: this.copy.logs.get(log)!.events.at(-1)?.seq ?? 0, limit: 200 })
         this.copy.append(reply.events)
-        more = Boolean(reply.more)
+        // The answer may be from before one that came while it was on its way.
+        more = Boolean(reply.more) || this.behind.has(log)
       }
     } finally {
       this.catching.delete(log)
@@ -936,7 +940,7 @@ export class CoreSource implements WorkSource {
       if (read && read.at < body_at && this.shown.has(id)) void this.load(id)
     }
     const behind = this.copy.append(events)
-    for (const log of behind) this.keep(log)
+    for (const log of behind) (this.keep(log), this.behind.add(log))
     for (const { run, body } of events) if (run && body.type === "message" && body.from !== "me") { const now = this.lives.get(run); if (now?.text) this.lives.set(run, { ...now, text: undefined }) }
     for (const log of behind) void this.catchUp(log).catch(() => undefined)
     for (const log of new Set(events.map((e) => e.log))) if (this.shown.has(log)) this.look(log)
