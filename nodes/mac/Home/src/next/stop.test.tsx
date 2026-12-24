@@ -176,6 +176,17 @@ it("just says it stopped everything when all of it ran on this Mac, though the l
   expect(said()).toEqual(["Stopped everything Remy was doing"])
 })
 
+it("doesn't claim it stopped anything when nothing was running and the link is down", async () => {
+  await everything([thread("a", { state: "done" })], [onMac("a", "completed")])
+  expect(said()).toEqual(["Nothing is running on this Mac"])
+  expect(warned()).toEqual([])
+})
+
+it("doesn't claim it stopped anything when nothing was running and the servers didn't answer", async () => {
+  await everything([], [], { offline: false })
+  expect(said()).toEqual(["Nothing is running on this Mac"])
+})
+
 it("names only what may still be running when it stops everything with the link down", async () => {
   await everything([thread("a"), thread("b", { runner: "Studio PC" }), thread("c", { state: "done", runner: undefined })], [onMac("a")])
   expect(warned()).toEqual(["Couldn’t stop “Task b” on Studio PC, because Remy isn’t connected. Try again once it is."])
