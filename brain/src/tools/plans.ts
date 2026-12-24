@@ -1,11 +1,12 @@
 import { tool, type Tool } from "@openai/agents";
 import { type Direct, FINAL, type Turn } from "../agent.ts";
-import { type ActivityItem, type Calendar, CALENDAR_APPS, type GoogleCalendarRoute, instant, localDay, MAX_RANGE, nextDay, Refusal, REMY, startOfDay } from "../calendar.ts";
+import { type ActivityItem, type Calendar, CALENDAR_APPS, type GoogleCalendarRoute, googleScope, instant, localDay, MAX_RANGE, nextDay, Refusal, REMY, startOfDay } from "../calendar.ts";
 import { unknownOutcome } from "../apps.ts";
 import type { Execute } from "../feed.ts";
 import type { Planned } from "../did.ts";
 import type { Tasks } from "../tasks.ts";
 import { untrusted } from "../untrusted.ts";
+import { ADD_FIELDS, ADD_GUIDE, addShared, CHANGE_FIELDS, CHANGE_GUIDE, changeShared, type Events, onHisGoogle, openEvent } from "./events.ts";
 
 /** What the voice tools need from the home: its calendar and tasks, its connected apps, and how a change reaches the window. */
 export interface Plans {
@@ -13,6 +14,8 @@ export interface Plans {
   tasks: Tasks;
   cloud(calendar?: boolean): Promise<{ apps: string[]; run?: Execute; google?: GoogleCalendarRoute }>;
   timeZone: string;
+  /** Events on his Google Calendar with guests and repeats, for Remy and the bots that may use all his accounts. */
+  events?: Events;
   /** A change that went through, and what it was for. */
   changed(item: ActivityItem, what: "calendar" | "tasks", thing: Planned): void;
   /** A change the app refused, or never answered (`unsure`); an add unless `change` says otherwise. */
@@ -30,6 +33,8 @@ const SHOWN = 100;
 /** The most a glance shows. */
 const GLANCE = 25;
 const DAY = 24 * HOUR;
+/** Whether a tool stopped to ask him, rather than failed. */
+const asking = (error: unknown) => error instanceof Error && error.message === "needs consent";
 
 /** `ms` on his clock, as the changes take it: a bare date for a whole day. */
 const local = (ms: number, timeZone: string, allDay?: boolean) => {
@@ -52,7 +57,7 @@ export function planReads(plans: Plans, turn: Turn, readOnly = false, glance = f
       turn.onTool?.(step, false);
       return await work(args ?? {});
     } catch (error) {
-      if (turn.abort.signal.aborted) throw error;
+      if (turn.abort.signal.aborted || asking(error)) throw error;
       turn.uncertain ||= unknownOutcome(error);
       console.error(JSON.stringify({ event: "plan_tool_failed", step, error: error instanceof Error ? error.name : "error" }));
       return error instanceof Refusal ? `Not done: ${error.message}` : "Failed: the app didn't answer.";
@@ -102,6 +107,16 @@ export function planReads(plans: Plans, turn: Turn, readOnly = false, glance = f
       }),
     ];
   }
+  /** An event's new times as the tool was given them: it keeps its length, or lasts an hour or a day when it changes kind. */
+  const retimed = (event: { start: number; end: number; all_day?: boolean }, start?: string, end?: string) => {
+    const allDay = start ? BARE.test(String(start)) : event.all_day === true;
+    const begins = start ? instant(start, timeZone) : event.start;
+    const ends = end ? allDay ? startOfDay(nextDay(String(end).slice(0, 10)), timeZone) : instant(end, timeZone)
+      : allDay !== (event.all_day === true) ? (allDay ? startOfDay(nextDay(localDay(begins, timeZone)), timeZone) : begins + HOUR)
+      : allDay ? startOfDay(nextDay(localDay(begins, timeZone), Math.round((event.end - event.start) / DAY)), timeZone) : begins + event.end - event.start;
+    return { start: begins, end: ends, all_day: allDay };
+  };
+  const shared = readOnly ? undefined : plans.events;
   const change = (allowed: string[]) => ({ type: "string", enum: ["list", ...(readOnly ? [] : allowed)] });
   return [
     tool({
@@ -136,15 +151,16 @@ export function planReads(plans: Plans, turn: Turn, readOnly = false, glance = f
     }),
     tool({
       name: "agenda",
-      description: `What is on the person's calendars between two times, Remy's own and the connected ones together. list: the events.${readOnly ? "" : " change and delete: an event on Remy's own calendar, with its id from list. Use apps to change one on another calendar. add_event adds one."}`,
+      description: `What is on the person's calendars between two times, Remy's own and the connected ones together. list: the events.${readOnly ? "" : ` ${shared ? CHANGE_GUIDE : "change and delete: an event on Remy's own calendar, with its id from list. Use apps to change one on another calendar."} add_event adds one.`}`,
       parameters: {
         type: "object",
-        properties: { action: change(["change", "delete"]), from: { ...WHEN, description: `${WHEN.description} Today when left off.` }, to: { ...WHEN, description: `${WHEN.description} The day of from when left off.` },
-          ...(readOnly ? {} : { id: { type: "string" }, title: { type: "string" }, start: WHEN, end: WHEN, place: { type: "string" }, notes: { type: "string" } }) },
+        properties: { action: change([...(shared ? ["open"] : []), "change", "delete"]), from: { ...WHEN, description: `${WHEN.description} Today when left off.` }, to: { ...WHEN, description: `${WHEN.description} The day of from when left off.` },
+          ...(readOnly ? {} : { id: { type: "string" }, title: { type: "string" }, start: WHEN, end: WHEN, place: { type: "string" }, notes: { type: "string" } }), ...(shared ? CHANGE_FIELDS : {}) },
         required: ["action"], additionalProperties: false,
       } as any,
       strict: false,
-      execute: guarded("agenda", async ({ action, from, to, id, title, start, end, place, notes }) => {
+      execute: guarded("agenda", async (args) => {
+        const { action, from, to, id, title, start, end, place, notes } = args;
         if (action === "list" || readOnly) {
           const first = from ? instant(from, timeZone) : startOfDay(localDay(Date.now(), timeZone), timeZone);
           const last = !to ? startOfDay(nextDay(localDay(first, timeZone)), timeZone) : BARE.test(String(to)) ? startOfDay(nextDay(String(to)), timeZone) : instant(to, timeZone);
@@ -156,6 +172,16 @@ export function planReads(plans: Plans, turn: Turn, readOnly = false, glance = f
             last - first > MAX_RANGE ? `This covers only the days before ${localDay(first + MAX_RANGE, timeZone)}. List from there for the rest.` : ""].filter(Boolean).join("\n"));
         }
         const event = plans.calendar.ownEvent(String(id ?? ""));
+        if (event && shared && (action === "open" || args.repeat || args.add_guests?.length)) throw new Refusal("That's on Remy's own calendar, which has no guests or repeats. Only his Google Calendar does.");
+        const his = !event && shared && await onHisGoogle(plans.calendar, await plans.cloud(true), String(id ?? ""));
+        if (his && action === "open") {
+          const { title, start, end, all_day, guests, everyone, says, repeat, scopes, odd, can, place, notes } = await openEvent(shared, his, timeZone);
+          return untrusted("event", JSON.stringify({ title, start: local(start, timeZone, all_day), end: local(all_day ? end - 1 : end, timeZone, all_day), place, notes, guests, guests_on_any_date: everyone, can: can === "invite" ? "add guests" : can, repeats: says, repeat, dates: scopes, changed_later_dates: odd }));
+        }
+        if (his) {
+          turn.abort.signal.throwIfAborted();
+          return changeShared(shared, his, args, (now) => start || end ? retimed(now, start, end) : undefined, timeZone);
+        }
         if (!event) throw new Refusal("That isn't on Remy's own calendar. Use apps for an event on another one.");
         if (turn.canDispatch?.() === false) return "Stopped before changing it.";
         if (action === "delete") {
@@ -163,12 +189,7 @@ export function planReads(plans: Plans, turn: Turn, readOnly = false, glance = f
           if ("prompt" in gone) throw new Refusal("They added that event themselves, so only they can delete it, in Calendar.");
           return done(gone, "calendar", event);
         }
-        const allDay = start ? BARE.test(String(start)) : event.all_day === true;
-        const begins = start ? instant(start, timeZone) : event.start;
-        const ends = end ? allDay ? startOfDay(nextDay(String(end).slice(0, 10)), timeZone) : instant(end, timeZone)
-          : allDay !== (event.all_day === true) ? (allDay ? startOfDay(nextDay(localDay(begins, timeZone)), timeZone) : begins + HOUR)
-          : allDay ? startOfDay(nextDay(localDay(begins, timeZone), Math.round((event.end - event.start) / DAY)), timeZone) : begins + event.end - event.start;
-        const next = { ...event, start: begins, end: ends, all_day: allDay, ...(title ? { title } : {}), ...(place === undefined ? {} : { place }), ...(notes === undefined ? {} : { notes }) };
+        const next = { ...event, ...retimed(event, start, end), ...(title ? { title } : {}), ...(place === undefined ? {} : { place }), ...(notes === undefined ? {} : { notes }) };
         return done(await plans.calendar.update([], undefined, next, timeZone), "calendar", next);
       }),
     }),
@@ -180,6 +201,7 @@ export function planReads(plans: Plans, turn: Turn, readOnly = false, glance = f
  * `mac` runs the Mac's own tools: with no calendar app connected, an event goes to the Mac's Calendar instead of Remy's (KAR-319).
  */
 export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
+  const { events: shared } = plans;
   const write = async (step: string, what: "calendar" | "tasks", { title, final }: { title?: unknown; final?: unknown }, made: (aim: <T extends Planned>(thing: T) => T) => Promise<ActivityItem | string>): Promise<string> => {
     let thing: Planned = { title };
     try {
@@ -192,7 +214,7 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
       if (final === true) turn.finalText = `${item.text}.`;
       return `${item.text}.`;
     } catch (error) {
-      if (turn.abort.signal.aborted) throw error;
+      if (turn.abort.signal.aborted || asking(error)) throw error;
       turn.uncertain ||= unknownOutcome(error);
       if (!(error instanceof Refusal)) plans.failed?.(what, thing, unknownOutcome(error));
       console.error(JSON.stringify({ event: "plan_tool_failed", step, error: error instanceof Error ? error.name : "error" }));
@@ -203,7 +225,7 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
     tool({
       name: "add_event",
       description: turn.node.appOnly && !mac
-        ? "Put an event on the person's connected Google or Outlook calendar, or else Remy's own calendar. It never invites or notifies anyone."
+        ? `Put an event on the person's connected Google or Outlook calendar, or else Remy's own calendar. ${shared ? ADD_GUIDE : "It never invites or notifies anyone."}`
         : "Put an event on the person's calendar: their connected Google or Outlook calendar, or else the Mac's Calendar (Remy's own calendar on a device without one). Use it for \"put X on my calendar\" unless they name the Mac's Calendar app or an iCloud calendar (then use calendar's add). It never invites or notifies anyone, and an event already there isn't added twice.",
       parameters: {
         type: "object",
@@ -212,7 +234,7 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
           end: { type: "string", description: "ISO 8601 with offset; leave it off for an hour. For a whole-day event, the last day (YYYY-MM-DD)." },
           place: { type: "string" }, notes: { type: "string" },
           calendar: { type: "string", description: "Only when the person names a calendar, such as \"work\"." },
-          final: FINAL,
+          ...(shared ? ADD_FIELDS : {}), final: FINAL,
         },
         required: ["title", "start"],
         additionalProperties: false,
@@ -230,6 +252,10 @@ export function planTools(plans: Plans, turn: Turn, mac?: Direct): Tool[] {
             title: args.title, start: seconds(start), end: seconds(end), ...(allDay ? { all_day: true } : {}),
             ...(args.place ? { place: args.place } : {}), ...(args.notes ? { notes: args.notes } : {}), final: args.final,
           }, `Adding ${args.title} to Calendar`);
+        }
+        if (shared && (args.repeat || args.guests?.length)) {
+          if (!google?.writable || !calendar.startsWith(googleScope(google))) throw new Refusal("Only an event on his Google Calendar can have guests or repeat.");
+          return addShared(shared, args, { calendar, title: String(args.title), start, end, ...(allDay ? { all_day: true } : {}), place: args.place, notes: args.notes }, plans.timeZone);
         }
         const event = aim({ calendar, title: args.title, start, end, ...(allDay ? { all_day: true } : {}), place: args.place, notes: args.notes });
         if (calendar === REMY && turn.canDispatch?.() === false) return "Stopped before adding the event.";

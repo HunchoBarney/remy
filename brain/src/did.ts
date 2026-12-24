@@ -445,7 +445,7 @@ export const removed = (app: string, key = app): Entry =>
 /** A change to his calendar or to-dos that an app refused or never answered. */
 export function notWritten(message: Write, unsure: boolean): Row | undefined {
   const [area, op] = message.type.split(".");
-  const verb = ({ create: "Added", update: "Updated", complete: message.done === false ? "Reopened" : "Checked off", rsvp: "Set" } as Record<string, string>)[op];
+  const verb = ({ create: "Added", update: "Updated", delete: "Deleted", complete: message.done === false ? "Reopened" : "Checked off", rsvp: "Set" } as Record<string, string>)[op];
   if (!verb || !["calendar", "tasks", "event"].includes(area)) return undefined;
   const what = given(message);
   const scope = scopeOf(what);

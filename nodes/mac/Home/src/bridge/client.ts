@@ -233,7 +233,7 @@ const FIRST_CONNECT_MS = 20_000
 /** How often, at most, the Home on screen is saved for the next open. */
 const SAVE_MS = 500
 /** Requests that may change something in an app, where asking again after a timeout could do it twice. */
-const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"])
+const SENT_WRITES = new Set<string>(["feed.send", "feed.act", "confirm.answer", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "event.save", "event.delete", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"])
 /** How long an action waits for its answer before it says so. */
 const ANSWER_MS = 15_000
 /** How long a snoozed row can be brought back before the brain is told. */
@@ -485,6 +485,8 @@ export class RemyClient {
         case "calendar.delete": return stale.calendar !== undefined && !mac("calendar", typeof message.event === "string" ? message.event : message.event.id)
         // The brain compares `shown` with Google before it sends, so a saved row can only be refused
         case "event.rsvp": return message.shown ? this.state.connection !== "online" : stale.calendar !== undefined && !mac("calendar", message.event)
+        // The brain compares the event with Google before it sends
+        case "event.open": case "event.save": case "event.delete": return this.state.connection !== "online"
         default: return false
       }
     })()

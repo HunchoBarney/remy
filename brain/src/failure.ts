@@ -12,11 +12,11 @@ const DOING: Record<string, string> = {
   feed: "load what needs you", "feed.act": "do that", "feed.draft": "draft that reply", "feed.detail": "open that item", "feed.find": "search your mail", "feed.send": "send that reply", "feed.mutes": "load your muted senders", "feed.unmute": "unmute that sender",
   quick: "update your shortcuts", usage: "check your usage", billing: "open billing", place: "save your place",
   confirm: "finish that approval", memory: "update Remy's memory", "memory.list": "load Remy's memory",
-  calendar: "change your calendar", "calendar.get": "load your calendar", "calendar.find": "search your calendar", "calendar.show": "show that event", event: "answer that invite",
+  calendar: "change your calendar", "calendar.get": "load your calendar", "calendar.find": "search your calendar", "calendar.show": "show that event", event: "answer that invite", "event.open": "open that event", "event.save": "save that event", "event.delete": "delete that event",
 };
 
 /** Requests that may change something in an app, where asking again could do it twice. */
-const WRITES = new Set(["feed.send", "feed.act", "confirm.answer", "memory.remember", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"]);
+const WRITES = new Set(["feed.send", "feed.act", "confirm.answer", "memory.remember", "calendar.create", "calendar.update", "calendar.delete", "event.rsvp", "event.save", "event.delete", "suggestion.act", "tasks.create", "tasks.update", "tasks.complete"]);
 
 /** Why nothing works when Composio refuses Remy's own key, so nobody is sent to reconnect an account that is fine. */
 export const REMY_FAULT = "the service that links Remy to your apps turned Remy away. That's a problem on Remy's side, not with your account, so there's nothing to reconnect.";
