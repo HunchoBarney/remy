@@ -6,6 +6,7 @@ import { EventSearch } from "@/components/event-search"
 import { MailSearch } from "@/components/mail-search"
 import { PaletteGroup } from "@/components/palette-group"
 import { matchingNotes, noteTitle, useNotebook } from "@/bridge/notes"
+import { pick } from "@/lib/cursor"
 import { ago } from "@/lib/format"
 import { useTheme } from "next-themes"
 import { useClient, useRemyState } from "@/state"
@@ -16,7 +17,7 @@ import { newContact } from "./contact-edit"
 import { issuePlace, threadPlace, type Route } from "./route"
 
 /** One search over everything, and every command. */
-export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox }: { open: boolean; onOpenChange: (open: boolean) => void; route: Route; stop: () => void; dock: () => void; feedback: () => void; inbox?: () => void }) {
+export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox, land }: { open: boolean; onOpenChange: (open: boolean) => void; route: Route; stop: () => void; dock: () => void; feedback: () => void; inbox?: () => void; land: () => void }) {
   const work = useWork()
   const run = useRun()
   const client = useClient()
@@ -32,7 +33,7 @@ export function Palette({ open, onOpenChange, route, stop, dock, feedback, inbox
   }
   const q = query.trim().toLowerCase()
   const has = (...text: (string | undefined)[]) => Boolean(q) && text.join(" ").toLowerCase().includes(q)
-  const then = (fn: () => void) => { if (!open) return; onOpenChange(false); fn() }
+  const then = (fn: () => void) => { if (open) pick(() => onOpenChange(false), fn, route.read, land) }
   const typed = useRef("")
   typed.current = open ? query.trim() : ""
   const asking = useRef(new Set<string>())

@@ -1,0 +1,113 @@
+// @vitest-environment happy-dom
+import { act, StrictMode, useState } from "react"
+import { flushSync } from "react-dom"
+import { createRoot } from "react-dom/client"
+import { afterEach, expect, it } from "vitest"
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogTitle } from "@/components/ui/alert-dialog"
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { pick, toPage } from "./cursor"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+let unmount = () => {}
+afterEach(() => unmount())
+
+let show: (open: boolean) => void, keep: (box: boolean) => void
+function Page({ alert }: { alert: boolean }) {
+  const [open, setOpen] = useState(false)
+  const [box, setBox] = useState(true)
+  show = setOpen
+  keep = setBox
+  return (
+    <main data-page>
+      {box && <textarea />}
+      <input />
+      {alert
+        ? <AlertDialog open={open} onOpenChange={setOpen}><AlertDialogContent aria-describedby={undefined}><AlertDialogTitle>Sure?</AlertDialogTitle><AlertDialogCancel>No</AlertDialogCancel></AlertDialogContent></AlertDialog>
+        : <Dialog open={open} onOpenChange={setOpen}><DialogContent aria-describedby={undefined}><DialogTitle>Search</DialogTitle><button>Yes</button></DialogContent></Dialog>}
+      <Dialog><DialogTrigger>Add</DialogTrigger><DialogContent aria-describedby={undefined}><DialogTitle>Add one</DialogTitle></DialogContent></Dialog>
+    </main>
+  )
+}
+
+const settle = () => act(async () => { await new Promise((done) => setTimeout(done, 20)) })
+async function mount(alert = false) {
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); el.remove() }
+  await act(async () => root.render(<StrictMode><Page alert={alert} /></StrictMode>))
+  const box = el.querySelector("textarea")!
+  box.focus()
+  return { el, box, page: el.querySelector("main")!, input: el.querySelector("input")! }
+}
+const dialog = () => document.querySelector("[role=dialog], [role=alertdialog]")
+const escape = async () => {
+  await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })) })
+  await settle()
+}
+
+it.each([false, true])("puts the cursor back where it was when a dialog nothing on the page opened closes (asks first: %s)", async (alert) => {
+  const { box } = await mount(alert)
+  await act(async () => show(true))
+  await settle()
+  expect(dialog()!.contains(document.activeElement)).toBe(true)
+  await escape()
+  expect(dialog()).toBeNull()
+  expect(document.activeElement).toBe(box)
+})
+
+it("puts it on the page when where it was has gone", async () => {
+  const { page } = await mount()
+  await act(async () => show(true))
+  await settle()
+  await act(async () => keep(false))
+  await escape()
+  expect(document.activeElement).toBe(page)
+})
+
+it("lets the page hold it only until he clicks or moves on, so a click on blank space still scrolls", async () => {
+  const { page, input } = await mount()
+  expect(page.hasAttribute("tabindex")).toBe(false)
+  toPage()
+  expect(document.activeElement).toBe(page)
+  input.dispatchEvent(new Event("pointerdown", { bubbles: true }))
+  expect(page.hasAttribute("tabindex")).toBe(false)
+  toPage()
+  input.focus()
+  expect(page.hasAttribute("tabindex")).toBe(false)
+})
+
+it("leaves it where something else took it", async () => {
+  const { input } = await mount()
+  await act(async () => show(true))
+  await settle()
+  await act(async () => { flushSync(() => show(false)); input.focus() })
+  await settle()
+  expect(document.activeElement).toBe(input)
+})
+
+it("goes back to the button a dialog has of its own", async () => {
+  const { el } = await mount()
+  const add = [...el.querySelectorAll("button")].find((button) => button.textContent === "Add")!
+  add.focus()
+  await act(async () => add.click())
+  await settle()
+  expect(dialog()!.contains(document.activeElement)).toBe(true)
+  await escape()
+  expect(document.activeElement).toBe(add)
+})
+
+it("moves it to the page a pick opened, and back where it was when the pick opened nothing", async () => {
+  const { box, page } = await mount()
+  let at = "home"
+  await act(async () => show(true))
+  await settle()
+  await act(async () => pick(() => show(false), () => {}, () => at))
+  await settle()
+  expect(document.activeElement).toBe(box)
+  await act(async () => show(true))
+  await settle()
+  await act(async () => pick(() => show(false), () => { at = "notes" }, () => at))
+  await settle()
+  expect(document.activeElement).toBe(page)
+})
