@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { bundle } from "../build.mjs";
+import { Journal } from "../src/core/journal.ts";
 
 const outfile = join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), `remy-harness-${process.pid}.mjs`);
 let harness;
@@ -356,5 +357,50 @@ test("his Stop forgets the message at once, also while it is on its way to the e
     assert.deepEqual(adapter.harness.task("task").queue.map(({ turnId }) => turnId), ["next"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("what a turn that lost the engine was writing is told before the answer to his next message, and once when it goes on", async () => {
+  const says = (messageId, text, streaming) => ({ kind: "event", event: { type: "turn-item.updated", payload: { type: "assistant_message", id: `${messageId}-item`, messageId, runId: `run-${messageId}`, text, streaming } } });
+  const works = (messageId) => ({ id: `run-${messageId}`, userMessageId: messageId, status: "running", activeAttemptId: null });
+  const begins = (messageId) => ({ kind: "event", event: { type: "run.updated", payload: works(messageId) } });
+  for (const [goesOn, whole, told] of [
+    ["second", "Again.", ["It’s in the ", "Again."]],
+    ["first", "It’s in the login form.", ["It’s in the login form."]],
+  ]) {
+    const root = mkdtempSync(join(process.env.REMY_TEST_TMPDIR ?? tmpdir(), "remy-order-"));
+    const runs = join(root, "base", "harness", "runs");
+    const journal = Journal.create(runs, "run_x", { runId: "run_x", engine: "codex", title: "A", prompt: "A", access: "read", repo: "a/b" });
+    journal.add("state", { state: "running" });
+    journal.save({ started: true });
+    const sent = ["first", "second"].map((messageId) => ({ messageId, turnId: "one", text: messageId }));
+    new harness.State(join(root, "base", "harness", "state.json")).saveTask({ threadId: "task", commandId: "core:run_x", projectId: "p", root, commonDir: root, path: root, branch: "b", base: "main", baseCommit: "0", title: "t", createdAt: "0", updatedAt: "0", turnId: "one", firstTurnId: "one", mode: "readOnly", model: "m", launched: true, sent });
+    const adapter = new harness.Adapter({
+      options: { baseDir: join(root, "base"), worktrees: join(root, "worktrees"), allowedRoots: [root], serverEntry: "unused", idleExitSeconds: 0 },
+      diagnostics: { log: () => {}, redact: () => {} }, write: () => {}, exit: () => {},
+    });
+    try {
+      const streams = [];
+      const client = { rpc: { "orchestration.subscribeThread": () => {} }, subscribe: (_, item, ended) => (streams.push({ item, ended }), async () => {}) };
+      Object.assign(adapter, { connection: { client }, conversation: async () => ({ runs: [works(goesOn)], messages: [], turnItems: [], providerTurns: [] }) });
+      const turn = adapter.newTurn("task", root, "readOnly", "one", "first");
+      adapter.activeByThread.set("task", turn);
+      adapter.turns.set("one", turn);
+      adapter.follow(turn);
+      streams[0].item(begins("first"));
+      streams[0].item(says("first", "It’s in the ", true));
+      streams[0].ended(new Error("lost"));
+      assert.equal(await turn.finished, "crashed");
+
+      const begin = await adapter.adopt(adapter.harness, adapter.harness.task("task"));
+      begin();
+      streams[1].item(begins(goesOn));
+      streams[1].item(says(goesOn, whole, false));
+      adapter.core.shut();
+      assert.deepEqual(Journal.all(runs)[0].owed.filter(({ kind }) => kind === "text").map(({ data }) => data.text), told, goesOn);
+    } finally {
+      adapter.core.shut();
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 });
