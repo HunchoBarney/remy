@@ -93,10 +93,22 @@ function Replies({ from }: { from: Kind }) {
   return <><Overlay kind={from} id={from + "-reply"} open={open} onOpenChange={setOpen} onPick={() => { setOpen(false); setBox(true) }} />{box && <textarea autoFocus aria-label={from + " reply"} />}</>
 }
 
+/** A card with a box that asks for the cursor, drawn in the page's own element as the app's cards are. */
+function Writes({ container }: { container: HTMLElement | null }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <Button id="writes" onClick={() => setOpen(true)}>writes</Button>
+      <DetailCard open={open} onOpenChange={setOpen} container={container} layoutId="row-writes" title="writes"><div data-overlay="writes"><textarea autoFocus aria-label="Words" /></div></DetailCard>
+    </>
+  )
+}
+
 function Page() {
   const [pressed, setPressed] = useState(0)
+  const [container, setContainer] = useState<HTMLElement | null>(null)
   return (
-    <main data-page style={{ padding: 16, display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+    <main ref={setContainer} data-page style={{ padding: 16, display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
       <input aria-label="Note" />
       {["a", "b"].map((row) => kinds.map((kind) => <Overlay key={kind + row} kind={kind} id={kind + "-" + row} />))}
       <input aria-label="Box" />
@@ -108,6 +120,7 @@ function Page() {
         ))}
         {(["menu", "picker"] as const).map((from) => kinds.filter((to) => to !== "menu" && to !== "picker").map((to) => <Leads key={from + to} from={from} to={to} />))}
         {kinds.map((kind) => <Replies key={kind} from={kind} />)}
+        <Writes container={container} />
         <ByKey />
         <div id="details" tabIndex={-1} style={{ width: 600, paddingBottom: 40 }}><Field id="from" /><Field id="to" /></div>
       </div>

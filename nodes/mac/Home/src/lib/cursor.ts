@@ -123,7 +123,8 @@ export function useCursorBack({ open, defaultOpen = false, onOpenChange }: Opens
     if (!shown) {
       if (!seen.current) return
       const taken = ({ target, relatedTarget }: FocusEvent) => {
-        if (over(target as HTMLElement) === id && over(relatedTarget as HTMLElement | null) !== id && !take(relatedTarget as HTMLElement | null)) give()
+        // Opened again, a box in it can take the cursor before this has stopped listening.
+        if (!was.current && over(target as HTMLElement) === id && over(relatedTarget as HTMLElement | null) !== id && !take(relatedTarget as HTMLElement | null)) give()
       }
       document.addEventListener("focusin", taken)
       return () => document.removeEventListener("focusin", taken)
