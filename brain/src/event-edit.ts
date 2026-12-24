@@ -1,0 +1,423 @@
+import { type ActivityItem, ComposioError, unknownOutcome } from "./apps.ts";
+import { activity, type Attendee, type Calendar, type GoogleCalendarRoute, googleEvent, instant, list, localDay, nextDay, optional, proof, Refusal, SEARCH_PAGES, startOfDay, text, when } from "./calendar.ts";
+import { feedFailure, googleCalendarPage } from "./feed.ts";
+import { addDays, datesOf, daysBetween, firstDay, nthOf, readRule, type Repeat, repeatOf, sayRepeat, WEEK, weekdayOf, writeRule } from "./repeats.ts";
+
+/**
+ * One event on his Google Calendar with its guests and how it repeats: reading it, saving a change and deleting it. Google emails
+ * guests, so every write follows a fresh read that still matches what he saw, is sent once, and is read back.
+ */
+
+export type Scope = "one" | "following" | "all";
+/** A guest he adds; an address is all that tells two people with one name apart. */
+export interface Guest { email: string; name?: string }
+/** The event as he last saw it. `rule` is its repeat as Google wrote it. */
+export interface Seen { title: string; start: number; end: number; all_day?: boolean; guests: string[]; rule?: string[] }
+/** Only what he changed. A null `repeat` makes it happen once. */
+export interface EventChange { title?: string; start?: number; end?: number; all_day?: boolean; place?: string; notes?: string; add?: Guest[]; remove?: string[]; repeat?: Repeat | null }
+/** A Save or a Delete he pressed. `press` names the change, the same each time he tries it, so a new event is never added twice. */
+export interface EventPress { calendar: string; event?: string; press: string; scope: Scope; tell: boolean; at: number; was?: Seen; change: EventChange }
+
+/** What the window needs before it lets him change an event: `can` is what Google lets him do to it. */
+export interface EventDetails {
+  title: string; start: number; end: number; all_day?: boolean; place?: string; notes?: string; guests: Attendee[]; can: "change" | "invite" | "nothing";
+  /** There only when it repeats; `repeat` only when Remy can write that rule. */
+  rule?: string[]; repeat?: Repeat; says?: string; scopes?: { change: Scope[]; delete: Scope[] };
+  /** Dates of the series that were moved, changed or cancelled by themselves, from this one on. */
+  odd?: number;
+}
+export type Saved = { item: ActivityItem; half?: true };
+
+type Row = Record<string, any>;
+interface Loaded { row: Row; master?: Row; zone: string; first: string; date: string; repeat?: Repeat; index: number; /** Undefined when Google's list couldn't show them all. */ odd?: Row[]; own: boolean }
+
+const CALLS = { read: 10_000, write: 20_000 };
+/** All the calls of one Save end this long after it. */
+const SAVE_MS = 55_000;
+const GUESTS_AT_ONCE = 50;
+const EMAIL = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:".]{2,}$/;
+const ANSWERS: Record<string, Attendee["status"]> = { accepted: "yes", declined: "no", tentative: "maybe", needsAction: "pending" };
+const KEPT = ["summary", "description", "location", "colorId", "reminders", "transparency", "visibility", "attachments", "conferenceData", "extendedProperties", "source", "guestsCanInviteOthers", "guestsCanModify", "guestsCanSeeOtherGuests"];
+
+const lower = (value: unknown) => String(value ?? "").trim().toLowerCase();
+const people = (row: Row) => list(row.attendees).filter((one) => !one.resource);
+const emails = (row: Row) => people(row).map((one) => lower(one.email)).sort();
+const rule = (row?: Row) => (Array.isArray(row?.recurrence) ? row.recurrence.map(String) : []) as string[];
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const startOf = (time: Row | undefined, zone: string) => instant(time?.dateTime ?? time?.date, zone);
+const clock = (at: number, zone: string) => new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(at);
+/** A rule whatever order its parts are in, since Google may write them in its own. */
+const parts = (lines: unknown) => (Array.isArray(lines) ? lines : []).map((one) => String(one).toUpperCase().replace(/^RRULE:/, "").split(";").filter((part) => part && !/^(WKST=MO|INTERVAL=1)$/.test(part)).sort().join(";"));
+
+export const names = (guests: { name?: string; email?: string }[]): string => {
+  const said = guests.map(({ name, email }) => name || email || "a guest");
+  return said.length < 3 ? said.join(" and ") : said.length === 3 ? `${said[0]}, ${said[1]} and ${said[2]}` : `${said[0]}, ${said[1]} and ${said.length - 2} others`;
+};
+
+/** What a window or a tool sent, checked. */
+export function eventPress(message: Record<string, unknown>, at: number): EventPress {
+  const { calendar, event, press, scope = "one", tell, was, change } = message;
+  if (typeof calendar !== "string" || !calendar || typeof press !== "string" || press.length < 8 || press.length > 200 || (event !== undefined && (typeof event !== "string" || !event))) throw new Refusal("Refresh the calendar first.");
+  if (scope !== "one" && scope !== "following" && scope !== "all") throw new Refusal("Say whether that's for this event, this and following, or all of them.");
+  if (typeof tell !== "boolean") throw new Refusal("Say whether to tell the guests.");
+  const seen = was as Seen | undefined;
+  if (event !== undefined && !(seen && typeof seen.title === "string" && Number.isFinite(seen.start) && Number.isFinite(seen.end) && Array.isArray(seen.guests))) throw new Refusal("Refresh the calendar first.");
+  return { calendar, ...(event ? { event: event as string } : {}), press, scope, tell, at, ...(seen ? { was: seen } : {}), change: checkedChange(change) };
+}
+
+function checkedChange(value: unknown): EventChange {
+  const given = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const title = given.title === undefined ? undefined : text(given.title, 200);
+  if (given.title !== undefined && !title) throw new Refusal("An event needs a title.");
+  const { start, end } = given as { start?: number; end?: number };
+  if ((start === undefined) !== (end === undefined) || (start !== undefined && !(Number.isFinite(start) && Number.isFinite(end) && Math.abs(end!) < 8e15 && end! >= start))) throw new Refusal("An event needs a start, and an end after it.");
+  const add = list(given.add).map(({ email, name }) => ({ email: String(email ?? "").trim(), ...optional({ name: text(name, 100) }) }));
+  const bad = add.find(({ email }) => !EMAIL.test(email));
+  if (bad) throw new Refusal(bad.email ? `"${bad.email}" isn't an email address.` : "A guest needs an email address.");
+  if (add.length > GUESTS_AT_ONCE) throw new Refusal(`Add up to ${GUESTS_AT_ONCE} guests at a time.`);
+  const repeat = given.repeat === undefined || given.repeat === null ? given.repeat as undefined | null : repeatOf(given.repeat);
+  if (given.repeat && !repeat) throw new Refusal("Remy can't make an event repeat that way.");
+  const remove = Array.isArray(given.remove) ? given.remove.map(lower).filter(Boolean) : [];
+  return {
+    ...(title ? { title } : {}), ...(start === undefined ? {} : { start, end, all_day: given.all_day === true }),
+    ...(typeof given.place === "string" ? { place: given.place.trim().slice(0, 500) } : {}), ...(typeof given.notes === "string" ? { notes: given.notes.trim().slice(0, 8000) } : {}),
+    ...(add.length ? { add } : {}), ...(remove.length ? { remove } : {}), ...(repeat === undefined ? {} : { repeat }),
+  };
+}
+
+/** Whether Google said there is no such event, rather than that it couldn't say. */
+const absent = (error: unknown) => error instanceof ComposioError && (error.status === 404 || error.status === 410 || (error.status < 500 && /\b(404|410)\b|not found|has been deleted/i.test(error.message)));
+
+export class EventEdits {
+  private readonly saving = new Set<string>();
+  constructor(private readonly calendar: Calendar) {}
+
+  private calls(google: GoogleCalendarRoute, calendar: string, at: number, timeZone: string) {
+    const within = (ms: number) => AbortSignal.timeout(Math.max(0, Math.min(ms, at + SAVE_MS - this.calendar.now())));
+    /** The event as Google has it; undefined when it's gone. */
+    const get = async (id: string): Promise<Row | undefined> => {
+      const data = await google.run("GOOGLECALENDAR_EVENTS_GET", { calendar_id: calendar, event_id: id }, within(CALLS.read)).catch((error) => { if (absent(error)) return { status: "cancelled" }; throw error; }) as Row;
+      const row = data?.response_data ?? data;
+      if (row?.status !== "cancelled" && row?.id !== id) throw new Error("Google Calendar didn't return that event.");
+      return row.status === "cancelled" ? undefined : row;
+    };
+    /** The series and every date of it that was changed or cancelled by itself, or undefined when the list was cut short. */
+    const series = async (uid: string): Promise<Row[] | undefined> => {
+      const rows: Row[] = [];
+      let pageToken: string | undefined;
+      for (let read = 0; read < SEARCH_PAGES; read++) {
+        const page = googleCalendarPage(await google.run("GOOGLECALENDAR_EVENTS_LIST", { calendarId: calendar, iCalUID: uid, showDeleted: true, singleEvents: false, maxResults: 250, ...(pageToken ? { pageToken } : {}) }, within(CALLS.read)));
+        rows.push(...page.rows);
+        if (page.malformed) return undefined;
+        if (!page.cursor) return rows;
+        pageToken = page.cursor;
+      }
+      return undefined;
+    };
+    /** Sends the changes once. True when Google answered, whatever it said: the read after it shows what landed. */
+    const write = async (tell: boolean, operations: Row[]): Promise<boolean> => {
+      const query_params = { sendUpdates: tell ? "all" : "none", conferenceDataVersion: 1, supportsAttachments: true };
+      try {
+        await google.run("GOOGLECALENDAR_BATCH_EVENTS", { operations: operations.map((one, n) => ({ op_id: `op${n + 1}`, calendar_id: calendar, query_params, ...one })) }, within(CALLS.write));
+        return true;
+      } catch (error) {
+        console.error(JSON.stringify({ event: "event_write_failed", ...feedFailure(error) }));
+        if (unknownOutcome(error)) return false;
+        if (error instanceof ComposioError && error.status !== 409) throw new Refusal(error.status === 403 ? "Google Calendar doesn't let you change that event." : "Google Calendar didn't take that, so nothing was changed.");
+        if (error instanceof ComposioError) return true;
+        throw error;
+      }
+    };
+    const load = async (id: string): Promise<Loaded | undefined> => {
+      const row = await get(id);
+      if (!row) return undefined;
+      const own = row.organizer?.self === true || row.guestsCanModify === true || !row.organizer;
+      const rows = row.recurringEventId ? await series(String(row.iCalUID ?? "")) : undefined;
+      const master = row.recurringEventId ? rows?.find((one) => one.id === row.recurringEventId && one.recurrence) ?? await get(String(row.recurringEventId)) : row.recurrence?.length ? row : undefined;
+      const from = master ?? row;
+      const zone = String(from.start?.timeZone || timeZone);
+      const dayOf = (time: Row | undefined) => time?.date ? String(time.date) : localDay(startOf(time, zone), zone);
+      const first = dayOf(from.start), date = dayOf(row.originalStartTime ?? row.start);
+      const repeat = readRule(master?.recurrence, first, (at) => localDay(at, zone));
+      const index = repeat ? datesOf(repeat, first, date).indexOf(date) : -1;
+      const listed = rows?.some((one) => one.id === master?.id) || master === row;
+      return { row, master, zone, first, date, repeat, index, own, odd: listed ? (rows ?? []).filter((one) => one.recurringEventId === master!.id && dayOf(one.originalStartTime ?? one.start) >= date) : undefined };
+    };
+    return { get, write, load, series };
+  }
+
+  /** Which dates of a series he may change or delete with one press. Splitting one that has dates of its own from here on would undo those. */
+  private scopes({ master, repeat, index, odd, own }: Loaded): EventDetails["scopes"] {
+    if (!master) return undefined;
+    const split = own && repeat !== undefined && index > 0;
+    return { change: ["one", ...(split && odd?.length === 0 ? ["following" as const] : []), "all"], delete: ["one", ...(split ? ["following" as const] : []), "all"] };
+  }
+
+  async details(google: GoogleCalendarRoute, calendar: string, id: string, timeZone: string): Promise<EventDetails> {
+    const found = await this.calls(google, calendar, this.calendar.now(), timeZone).load(id).catch((error) => {
+      console.error(JSON.stringify({ event: "event_read_failed", ...feedFailure(error) }));
+      throw new Refusal("Couldn't check that event in Google Calendar. Try again.");
+    });
+    if (!found) throw new Refusal("That event has gone; refresh the calendar.");
+    const { row, master, repeat, first, odd } = found;
+    const { title, start, end, all_day, place, notes } = googleEvent(row, timeZone);
+    return {
+      title, start, end, ...(all_day ? { all_day } : {}), ...optional({ place, notes }), can: this.can(google, found),
+      guests: people(row).map((one) => ({ name: String(one.displayName || one.email || "Guest"), ...optional({ email: text(one.email), status: ANSWERS[one.responseStatus] }), ...(one.organizer ? { organizer: true } : {}), ...(one.self ? { you: true } : {}) })),
+      ...(master ? { rule: rule(master), ...(repeat ? { repeat, says: sayRepeat(repeat, first) } : {}), scopes: this.scopes(found), ...(odd?.length ? { odd: odd.length } : {}) } : {}),
+    };
+  }
+
+  private can(google: GoogleCalendarRoute, { row, master, own }: Loaded): EventDetails["can"] {
+    if (!google.writable || row.locked || row.attendeesOmitted || master?.attendeesOmitted || (row.eventType ?? "default") !== "default") return "nothing";
+    return own ? "change" : row.guestsCanInviteOthers !== false && people(row).some((one) => one.self) ? "invite" : "nothing";
+  }
+
+  /** Runs one change to an event at a time: a second press while the first is on its way is refused. */
+  private async once<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const series = id.replace(/_\d{8}(T\d{6}Z)?$/, "");
+    if (this.saving.has(series)) throw new Refusal("That event is already being saved.");
+    this.saving.add(series);
+    try { return await work(); } finally { this.saving.delete(series); }
+  }
+
+  /** The event he pressed Save or Delete on, once it's sure to still be what he saw. */
+  private async pressed(load: (id: string) => Promise<Loaded | undefined>, press: EventPress, timeZone: string, verb: string): Promise<Loaded> {
+    const found = await load(press.event!).catch((error) => {
+      console.error(JSON.stringify({ event: "event_read_failed", ...feedFailure(error) }));
+      throw new Refusal(`Couldn't check that event in Google Calendar, so nothing was ${verb}. Try again.`);
+    });
+    if (!found) throw new Refusal("That event has gone; refresh the calendar.");
+    const now = googleEvent(found.row, timeZone), { title, start, end, all_day, guests, rule: lines } = press.was!;
+    if (now.title !== title || now.start !== start || now.end !== end || Boolean(now.all_day) !== Boolean(all_day) || !same(emails(found.row), guests.map(lower).sort()) || !same(rule(found.master), lines ?? [])) {
+      throw new Refusal(`That event has changed since you opened it, so nothing was ${verb}. Open it again.`);
+    }
+    return found;
+  }
+
+  /** Saves a change to an event, or adds a new one. `stopped` is asked just before anything is sent. */
+  async save(google: GoogleCalendarRoute, press: EventPress, timeZone: string, stopped: () => boolean): Promise<Saved> {
+    if (!google.writable) throw new Refusal("Refresh the calendar first.");
+    if (!press.event) return this.once(press.press, () => this.add(google, press, timeZone, stopped));
+    return this.once(press.event, async () => {
+      const calls = this.calls(google, press.calendar, press.at, timeZone);
+      const found = await this.pressed(calls.load, press, timeZone, "saved");
+      const { change, tell } = press;
+      const can = this.can(google, found);
+      const { add, remove, ...rest } = change;
+      if (can === "nothing" || (can === "invite" && (remove || Object.keys(rest).length))) throw new Refusal(can === "invite" ? "Only its organizer can change that event. You can still add guests." : "Remy can't change that event.");
+      if (!add && !remove && !Object.keys(rest).length) throw new Refusal("There's nothing to save.");
+      const { master, repeat, index } = found;
+      // From its first date on, a series is all of it. Turned off partway, Google would keep only the very first date, so the one he opened is kept instead.
+      const scope = !master ? "one" : press.scope === "following" && index === 0 ? "all" : press.scope === "all" && change.repeat === null && index !== 0 ? "following" : press.scope;
+      if (master && !this.scopes(found)!.change.includes(scope) && !(change.repeat === null && scope === "following" && this.scopes(found)!.delete.includes(scope))) throw new Refusal("Remy can't change this and the following events of that one. Change this event or all of them.");
+      if (master && change.repeat !== undefined && (scope === "one" || !repeat)) throw new Refusal(repeat ? "How it repeats changes for this and the following events, or for all of them." : "Remy can't change how that event repeats. Change it in Google Calendar.");
+      if (stopped()) throw new Refusal("Stopped before saving the event.");
+      if (scope === "following") return this.split(calls, found, press, timeZone);
+      const target = scope === "all" ? master! : found.row;
+      const body = this.patch(found, change, scope === "all", timeZone);
+      await this.send(calls, tell, { method: "PATCH", event_id: String(target.id), body }, String(target.id), target);
+      const missed = scope === "all" && (add || remove) ? await this.follow(calls, String(target.iCalUID ?? ""), String(target.id), change, tell).catch(() => true) : false;
+      return this.done(google, press, target, timeZone, missed ? "Some dates that were changed on their own kept their old guests" : undefined);
+    });
+  }
+
+  /** What to send for a change to one event, or to all of a series: only what he changed. */
+  private patch({ row, master, zone, first, date, repeat }: Loaded, change: EventChange, all: boolean, timeZone: string): Row {
+    const base = all ? master! : row;
+    const body: Row = { ...(change.title === undefined ? {} : { summary: change.title }), ...(change.place === undefined ? {} : { location: change.place }), ...(change.notes === undefined ? {} : { description: change.notes }), ...this.guests(base, change) };
+    const makes = change.repeat === undefined ? undefined : change.repeat;
+    if (change.start === undefined && !makes) return makes === null ? { ...body, recurrence: [] } : body;
+    const wasDay = Boolean(row.start?.date), day = change.start === undefined ? wasDay : change.all_day === true;
+    const start = change.start ?? startOf(row.start, timeZone), end = change.end ?? startOf(row.end, timeZone);
+    // A whole day is a date with no zone, read on his clock; a time keeps the clock the event is on.
+    const on = localDay(start, day ? timeZone : zone);
+    const moved = all ? daysBetween(date, on) : 0;
+    let next = makes ?? (all ? repeat : undefined), from = on;
+    if (all) {
+      const swapped = makes ? undefined : next && this.moved(next, date, on);
+      if (!makes && moved && !next) throw new Refusal("Remy can't move every date of that event to another day. Move this one, or change it in Google Calendar.");
+      if (swapped) next = swapped;
+      from = !moved || (next?.days && next.days.length > 1 && weekdayOf(first) !== weekdayOf(date)) ? first : addDays(first, moved);
+    }
+    if (next) from = firstDay(next, from);
+    if (next?.nth && !makes) next = { ...next, nth: nthOf(from) };
+    if (all && next && (makes ? /month|year/.test(next.every) : moved)) {
+      const dates = datesOf({ ...next, until: undefined, count: undefined }, from, on);
+      if (dates[0] !== from || !dates.includes(on)) throw new Refusal(makes ? "That repeat doesn't fit the first of these events. Open the first one to change it for all of them." : "Remy can't move every date of that event to that day. Move this one, or change it in Google Calendar.");
+    }
+    return { ...body, ...this.times(from, start, end, day, day ? timeZone : zone, wasDay !== day), ...(next && (makes || moved || wasDay !== day) ? { recurrence: writeRule(next, from, day ? undefined : (one) => startOfDay(nextDay(one), zone) - 1000) } : makes === null ? { recurrence: [] } : {}) };
+  }
+
+  /** A repeat after one of its dates moved to another day: that day of the week moves with it. */
+  private moved(repeat: Repeat, from: string, to: string): Repeat {
+    if (!repeat.days || from === to) return repeat;
+    const days = new Set(repeat.days);
+    days.delete(weekdayOf(from));
+    days.add(weekdayOf(to));
+    return { ...repeat, days: WEEK.filter((one) => days.has(one)) };
+  }
+
+  /** Google's start and end for an event as long as `start` to `end`, at that time of day, on the day `from`. */
+  private times(from: string, start: number, end: number, day: boolean, zone: string, swap: boolean): Row {
+    if (day) {
+      const length = Math.max(1, daysBetween(localDay(start, zone), localDay(Math.max(end - 1, start), zone)) + 1);
+      const none = swap ? { dateTime: null, timeZone: null } : {};
+      return { start: { date: from, ...none }, end: { date: addDays(from, length), ...none } };
+    }
+    const at = localDay(start, zone) === from ? start : instant(`${from}T${clock(start, zone)}`, zone), none = swap ? { date: null } : {};
+    return { start: { dateTime: new Date(at).toISOString(), timeZone: zone, ...none }, end: { dateTime: new Date(at + end - start).toISOString(), timeZone: zone, ...none } };
+  }
+
+  /** The whole guest list as Google takes it, each with the answer they gave, or nothing when he didn't change it. */
+  private guests(base: Row, { add = [], remove = [] }: EventChange): { attendees?: Row[] } {
+    const now = list(base.attendees), there = new Set(now.map((one) => lower(one.email)));
+    const kept = now.filter((one) => one.self || one.organizer || one.resource || !remove.includes(lower(one.email)));
+    const fresh = add.filter(({ email }, n) => !there.has(lower(email)) && add.findIndex((one) => lower(one.email) === lower(email)) === n);
+    if (kept.length === now.length && !fresh.length) return {};
+    const mine = lower(base.organizer?.email);
+    const him = !now.length && base.organizer?.self !== false && mine && !mine.endsWith("calendar.google.com") ? [{ email: mine, responseStatus: "accepted" }] : [];
+    const all = [...him, ...kept.map(({ email, displayName, optional: maybe, resource, responseStatus, comment, additionalGuests }) => optional({ email, displayName, optional: maybe, resource, responseStatus, comment, additionalGuests })),
+      ...fresh.filter(({ email }) => lower(email) !== mine).map(({ email, name }) => ({ email, ...optional({ displayName: name }), responseStatus: "needsAction" }))];
+    return { attendees: all.length === 1 && !fresh.length && kept[0]?.self ? [] : all };
+  }
+
+  /** Whether the event now reads as `body` asked. Notes aren't compared: Google cleans their markup. */
+  private landed(row: Row, body: Row): boolean {
+    const at = (time: Row) => time.dateTime ? Date.parse(time.dateTime) : time.date;
+    return (body.summary === undefined || String(row.summary ?? "").trim() === body.summary) && (body.location === undefined || String(row.location ?? "") === body.location)
+      && (!body.start || (at(row.start ?? {}) === at(body.start) && at(row.end ?? {}) === at(body.end)))
+      && (!body.recurrence || same(parts(row.recurrence), parts(body.recurrence))) && (!body.attendees || same(emails(row), emails(body)));
+  }
+
+  /** Sends one change and reads it back. Nothing is sent again: an answer that never came is settled by that read, or he is told. */
+  private async send({ get, write }: ReturnType<EventEdits["calls"]>, tell: boolean, operation: Row, id: string, before?: Row): Promise<Row> {
+    const answered = await write(tell, [operation]);
+    const row = await get(id).catch((error) => {
+      console.error(JSON.stringify({ event: "event_reread_failed", ...feedFailure(error) }));
+      throw new Refusal("Couldn't confirm that with Google Calendar. Check the event before you save it again.");
+    });
+    if (row && this.landed(row, operation.body)) return row;
+    const untouched = answered && (row === undefined ? !before : before?.etag !== undefined && row.etag === before.etag);
+    throw new Refusal(untouched ? "Google Calendar didn't take that, so nothing was changed." : "Couldn't confirm that with Google Calendar. Check the event before you save it again.");
+  }
+
+  /** The dates of a series with their own guest list get the same guests added or removed. True when any still doesn't have them. */
+  private async follow({ series, write }: ReturnType<EventEdits["calls"]>, uid: string, id: string, change: EventChange, tell: boolean): Promise<boolean> {
+    const behind = async () => {
+      const rows = await series(uid);
+      if (!rows) throw new Error("Google Calendar's list was cut short.");
+      return rows.filter((one) => one.recurringEventId === id && one.status !== "cancelled" && list(one.attendees).length && startOf(one.end, "UTC") > this.calendar.now())
+        .map((one) => ({ one, body: this.guests(one, change) })).filter(({ body }) => body.attendees);
+    };
+    const late = await behind();
+    if (!late.length) return false;
+    await write(tell, late.map(({ one, body }) => ({ method: "PATCH", event_id: String(one.id), body })));
+    return (await behind()).length > 0;
+  }
+
+  private async newId(press: string): Promise<string> {
+    // Google takes the letters a to v and digits.
+    return [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(press)))].map((byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 40);
+  }
+
+  /** Puts a new event under an id of Remy's own, so trying again finds the first one rather than adding another. */
+  private async put(calls: ReturnType<EventEdits["calls"]>, press: EventPress, body: Row): Promise<Row> {
+    const id = await this.newId(press.press);
+    const there = await calls.get(id).catch((error) => {
+      console.error(JSON.stringify({ event: "event_read_failed", ...feedFailure(error) }));
+      throw new Refusal("Couldn't reach Google Calendar, so nothing was added. Try again.");
+    });
+    if (!there) return this.send(calls, press.tell, { method: "POST", body: { id, ...body } }, id);
+    // An earlier press landed though its answer was lost; he may have changed something since.
+    return this.landed(there, body) ? there : this.send(calls, press.tell, { method: "PATCH", event_id: id, body }, id, there);
+  }
+
+  private async add(google: GoogleCalendarRoute, press: EventPress, timeZone: string, stopped: () => boolean): Promise<Saved> {
+    const { title, start, end, all_day = false, place, notes, add = [], repeat } = press.change;
+    if (!title || start === undefined || end === undefined) throw new Refusal(title ? "An event needs a start, and an end after it." : "An event needs a title.");
+    const calls = this.calls(google, press.calendar, press.at, timeZone);
+    let from = localDay(start, timeZone);
+    if (repeat) from = firstDay(repeat, from);
+    const body: Row = {
+      summary: title, ...optional({ location: place, description: notes }), ...this.times(from, start, end, all_day, timeZone, false),
+      ...(add.length ? { attendees: add.map(({ email, name }) => ({ email, ...optional({ displayName: name }), responseStatus: "needsAction" })) } : {}),
+      ...(repeat ? { recurrence: writeRule(repeat, from, all_day ? undefined : (one) => startOfDay(nextDay(one), timeZone) - 1000) } : {}),
+    };
+    if (stopped()) throw new Refusal("Stopped before adding the event.");
+    const row = await this.put(calls, press, body);
+    return this.done(google, press, row, timeZone, undefined, "Added");
+  }
+
+  /**
+   * This date and the ones after it, changed: a new series from here, then the old one ended the day before. The new one goes
+   * first, so if Google fails in between he has dates twice, never lost ones, and saving again only ends the old one.
+   */
+  private async split(calls: ReturnType<EventEdits["calls"]>, found: Loaded, press: EventPress, timeZone: string): Promise<Saved> {
+    const { row, master, repeat, zone, first, date, index } = found, { change, tell } = press;
+    const ended = (until: string) => ({ recurrence: writeRule({ ...repeat!, count: undefined, until }, first, master!.start?.date ? undefined : (one) => startOfDay(nextDay(one), zone) - 1000) });
+    const end = (until: string) => this.send(calls, tell, { method: "PATCH", event_id: String(master!.id), body: ended(until) }, String(master!.id), master);
+    const before = datesOf(repeat!, first, date)[index - 1];
+    const { repeat: next, ...rest } = change;
+    if (next === null && !Object.keys(rest).length) {
+      await end(date);
+      return this.done(undefined, press, row, timeZone, undefined, "Stopped repeating");
+    }
+    const day = change.start === undefined ? Boolean(row.start?.date) : change.all_day === true;
+    const start = change.start ?? startOf(row.start, timeZone), finish = change.end ?? startOf(row.end, timeZone);
+    let from = localDay(start, day ? timeZone : zone);
+    const { count, ...endless } = repeat!;
+    let goes: Repeat | undefined = next === null ? undefined : next ?? { ...this.moved(endless, date, from), ...(count ? { count: count - index } : {}) };
+    if (goes) from = firstDay(goes, from);
+    if (goes?.nth && !next) goes = { ...goes, nth: nthOf(from) };
+    const base = next === null ? row : master!;
+    const body: Row = {
+      ...Object.fromEntries(KEPT.flatMap((key) => base[key] === undefined ? [] : [[key, base[key]]])),
+      ...(change.title === undefined ? {} : { summary: change.title }), ...(change.place === undefined ? {} : { location: change.place }), ...(change.notes === undefined ? {} : { description: change.notes }),
+      ...(list(base.attendees).length ? { attendees: list(base.attendees) } : {}), ...this.guests(base, change),
+      ...this.times(from, start, finish, day, day ? timeZone : zone, false), ...(goes ? { recurrence: writeRule(goes, from, day ? undefined : (one) => startOfDay(nextDay(one), zone) - 1000) } : {}),
+    };
+    const made = await this.put(calls, press, body);
+    try {
+      await end(before);
+    } catch (error) {
+      console.error(JSON.stringify({ event: "event_split_half", ...feedFailure(error) }));
+      return { ...this.done(undefined, press, made, timeZone, "the old ones may still be there too. Save again to finish"), half: true };
+    }
+    return this.done(undefined, press, made, timeZone);
+  }
+
+  /** Deletes one date, this and the later ones, or the whole series. Something already gone counts as deleted. */
+  async remove(google: GoogleCalendarRoute, press: EventPress, timeZone: string, stopped: () => boolean): Promise<Saved> {
+    if (!google.writable) throw new Refusal("Refresh the calendar first.");
+    return this.once(press.event!, async () => {
+      const calls = this.calls(google, press.calendar, press.at, timeZone);
+      const found = await this.pressed(calls.load, press, timeZone, "deleted");
+      const { row, master, repeat, first, date, index, zone } = found;
+      const scope = !master ? "one" : press.scope === "following" && index === 0 ? "all" : press.scope;
+      if (master && !this.scopes(found)!.delete.includes(scope)) throw new Refusal("Remy can't delete this and the following events of that one. Delete this event or all of them.");
+      if (stopped()) throw new Refusal("Stopped before deleting the event.");
+      if (scope === "following") {
+        const until = datesOf(repeat!, first, date)[index - 1];
+        await this.send(calls, press.tell, { method: "PATCH", event_id: String(master!.id), body: { recurrence: writeRule({ ...repeat!, count: undefined, until }, first, master!.start?.date ? undefined : (one) => startOfDay(nextDay(one), zone) - 1000) } }, String(master!.id), master);
+      } else {
+        const id = String(scope === "all" ? master!.id : row.id);
+        const answered = await calls.write(press.tell, [{ method: "DELETE", event_id: id }]);
+        const there = await calls.get(id).then(Boolean, () => undefined);
+        if (there === undefined || (there && !answered)) throw new Refusal("Couldn't confirm that with Google Calendar. Check the event before you delete it again.");
+        if (there) throw new Refusal("Google Calendar didn't delete that event.");
+      }
+      return this.done(google, press, row, timeZone, undefined, "Deleted");
+    });
+  }
+
+  private done(_google: GoogleCalendarRoute | undefined, { scope, event }: EventPress, row: Row, timeZone: string, but?: string, did = "Updated"): Saved {
+    const { title, start, all_day } = googleEvent(row, timeZone);
+    const repeats = Boolean(row.recurrence?.length);
+    console.log(JSON.stringify({ event: "calendar_write", app: "googlecalendar", op: did === "Added" ? "create" : did === "Deleted" ? "delete" : "update", scope }));
+    const on = when(start, timeZone, all_day, this.calendar.now());
+    const what = did === "Added" ? `"${title}" to your calendar ${repeats ? "from" : "for"} ${on}` : did === "Stopped repeating" ? `"${title}" after ${on}`
+      : event && scope === "all" ? `every "${title}"` : scope === "following" ? `"${title}" from ${on} on` : `"${title}"${did === "Deleted" ? ` on ${on}` : ""}`;
+    return { item: activity({ app: "googlecalendar", text: `${did} ${what}${but ? `. ${but.replace(/^./, (letter) => letter.toUpperCase())}` : ""}`, undoable: false, ...(did === "Deleted" ? {} : proof(row.htmlLink)), verified: true }) };
+  }
+}
