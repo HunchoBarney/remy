@@ -11,8 +11,33 @@ extension HarnessSessions {
     func sending(_ start: HarnessStore.Start, _ body: (HarnessStore.Start) async throws -> Void) async throws {
         do { try store.put(start) } catch { throw CodeRefusal("Remy couldn’t save this on your Mac, so it wasn’t sent. Try again.") }
         do { try await body(start) } catch {
-            if !closed { answered(start) }
+            if !closed { if stopped(start) { answered(start) } else { store.refuse(start) } }
             throw error
+        }
+    }
+
+    /// Asks for it until there is a clear answer. Without one a helper may have it, so he isn't told that it failed:
+    /// it goes on showing as starting or waiting, where he can stop it or take it back.
+    func insist(_ start: HarnessStore.Start, while wanted: () -> Bool,
+                _ call: () async throws -> @Sendable (CodeHelper, String) async throws -> CodeHelper.Started) async throws -> CodeHelper.Started {
+        var asked = false, wait = 1
+        while true {
+            do {
+                return try await once(try await call(), commandId: start.commandId) {
+                    guard wanted() else { return false }
+                    asked = true
+                    return true
+                }
+            } catch {
+                var no = error is CodeRefusal || error as? CodeError == .stale
+                if let error = error as? HelperError {
+                    let open = await current?.isOpen == true
+                    no = error.code != "unavailable" || open
+                }
+                guard asked, !no, !closed, !Task.isCancelled else { throw error }
+            }
+            for _ in 0..<wait where wanted() && !closed { try? await Task.sleep(for: .seconds(1)) }
+            wait = min(wait * 2, 60)
         }
     }
 

@@ -379,7 +379,7 @@ export class Adapter {
         if (this.core?.busy) this.disarmIdle();
         return { result: {} };
       case "runner.stop":
-        return { result: { stopped: (await this.core?.stopFirst(optionalString(params.threadId, "threadId"))) ?? true } };
+        return { result: { stopped: await this.runnerStop(harness, optionalString(params.threadId, "threadId")) } };
       case "turn.unqueue":
         return { result: { removed: await this.unqueue(harness, params.turnId) } };
       default: {
@@ -994,7 +994,7 @@ export class Adapter {
     } catch {
       // Quitting Remy keeps the task, and the next helper makes its worktree again.
       if (!this.shutdownResult) {
-        await (kept && !signal.aborted ? harness.hold(turn.threadId) : harness.abandon(turn.threadId)).catch((error: unknown) => this.diagnostics.log(`folder: ${messageOf(error)}`));
+        await (kept && !signal.aborted ? this.hold(harness, turn.threadId) : harness.abandon(turn.threadId)).catch((error: unknown) => this.diagnostics.log(`folder: ${messageOf(error)}`));
       }
       turn.preparing = undefined;
       turn.finish(signal.aborted ? "stopped" : "failed");
@@ -1004,6 +1004,24 @@ export class Adapter {
     this.note(() => harness.update(turn.threadId, { ready: true }));
     turn.prepare("turn.workspace", { threadId: turn.threadId, path, branch, base, baseCommit });
     return true;
+  }
+
+  /** Keeps the message of a turn that couldn't begin, first in the queue. */
+  private async hold(harness: Harness, threadId: string) {
+    const before = harness.task(threadId)?.queue?.[0]?.turnId;
+    try {
+      await harness.hold(threadId);
+    } finally {
+      // Also when that couldn't be written: it waits all the same.
+      const first = harness.task(threadId)?.queue?.[0];
+      if (first && first.turnId !== before) this.waits(harness, threadId, [first.turnId]);
+    }
+  }
+
+  /** Says which turns messages have that went back into the queue, last one first, as each goes ahead of what waits. The Brain has its own. */
+  private waits(harness: Harness, threadId: string, turnIds: readonly string[]) {
+    if (this.core?.drives(threadId)) return;
+    for (const { turnId, text } of (harness.task(threadId)?.queue ?? []).toReversed()) if (turnIds.includes(turnId)) this.emit("turn.waits", { turnId, threadId, text });
   }
 
   /** Waits for a place to run, then gives the engine the turn's message. */
@@ -1033,7 +1051,7 @@ export class Adapter {
       const kept = !this.core?.drives(threadId);
       turn.prepare("turn.setup", { stage: "worktree", status: "failed", detail: ["Remy can't save on this Mac. It may be full.", ...(kept ? [WAITS] : [])].join(" ") });
       if (!kept) this.note(() => harness.unqueue(threadId, turnId));
-      await (kept ? harness.hold(threadId) : harness.abandon(threadId)).catch((error: unknown) => this.diagnostics.log(`not saved: ${messageOf(error)}`));
+      await (kept ? this.hold(harness, threadId) : harness.abandon(threadId)).catch((error: unknown) => this.diagnostics.log(`not saved: ${messageOf(error)}`));
       turn.preparing = undefined;
       return turn.finish("failed");
     }
@@ -1293,11 +1311,13 @@ export class Adapter {
         return item?.status === "pending" || deciding ? undefined : { message, read, id: messageId };
       });
       if (settled.some((one) => one === undefined)) continue;
-      const waits = harness.settle(threadId, settled.map((one) => {
+      const answers = settled.map((one) => {
         const { message, read, id } = one!;
         const next = { turnId: newTurnId(), text: message.text, from: [...(message.from ?? []), message.turnId], ...(id === undefined ? {} : { messageId: id }) };
         return { ...message, ...(read ? {} : { next }) };
-      }), hold);
+      });
+      const waits = harness.settle(threadId, answers, hold);
+      this.waits(harness, threadId, answers.flatMap(({ next }) => (next ? [next.turnId] : [])));
       for (const { messageId } of sent) this.given.delete(messageId);
       const next = harness.task(threadId)?.queue?.[0];
       if (waits && next) this.again.add(next.turnId);
@@ -1380,6 +1400,17 @@ export class Adapter {
     // A run may wait for a turn he began here, so that one is stopped too.
     if (this.core?.drives(threadId)) await this.core.stop(threadId);
     return this.endedBy(threadId, this.stopWhole(harness, threadId));
+  }
+
+  /** Ends the Brain's run in a task. Without one, all of them, and what waits in a task where nothing runs: Swift doesn't list each of those. */
+  private async runnerStop(harness: Harness, threadId?: string): Promise<boolean> {
+    const waiting = threadId === undefined ? harness.state.tasks.filter((task) => (task.queue?.length || task.sent) && !this.activeByThread.has(task.threadId) && !this.core?.drives(task.threadId)) : [];
+    const ended = waiting.map(async ({ threadId, queue = [] }) => {
+      const { stopped } = await this.stopWhole(harness, threadId);
+      if (!harness.task(threadId)?.queue?.length) for (const { turnId } of queue) this.emit("turn.finished", { turnId, outcome: "stopped" });
+      return stopped === true;
+    });
+    return (await Promise.all([this.core?.stopFirst(threadId) ?? true, ...ended])).every(Boolean);
   }
 
   private async stopWhole(harness: Harness, threadId: string): Promise<Record<string, unknown>> {
@@ -1624,7 +1655,11 @@ export class Adapter {
     const turn = this.turns.get(turnId);
     if (turn?.running) return this.cancel(turn);
     if (this.ofCore(harness, threadId, turnId)) return this.core!.stop(threadId);
-    if (harness.unqueue(threadId, turnId)) return true;
+    if (harness.unqueue(threadId, turnId)) {
+      // Swift may be hearing just now that it waits.
+      this.emit("turn.finished", { turnId, outcome: "stopped" });
+      return true;
+    }
     harness.overSent(threadId, { turnId });
     return this.isOver(harness, threadId);
   }

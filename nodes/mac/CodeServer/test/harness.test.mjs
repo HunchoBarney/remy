@@ -280,6 +280,32 @@ describe("on a full disk", () => {
       assert.deepEqual([sent, state.task("task").queue.map(({ text }) => text)], [["Next."], ["Go on."]]);
     }));
 
+  test("stop everything takes what waits in any task, listed or not", () =>
+    full({ outcome: "stopped", queue: [{ turnId: "held", text: "Held." }] }, async ({ adapter, state, events, saved }) => {
+      state.saveTask({ ...state.task("task"), threadId: "hidden", projectId: "off the list", queue: [{ turnId: "a", text: "A." }, { turnId: "b", text: "B." }] });
+      const stop = (params) => adapter.harnessRequest(adapter.harness, "runner.stop", params);
+      assert.deepEqual((await stop({ threadId: "task" })).result, { stopped: true });
+      assert.equal(state.task("task").queue.length, 1, "a Stop of one task holds what waits there");
+      assert.deepEqual((await stop({})).result, { stopped: true });
+      for (const id of ["task", "hidden"]) assert.deepEqual([state.task(id).queue, saved().task(id).queue], [[], []]);
+      const told = events.map((line) => (typeof line === "string" ? JSON.parse(line) : line)).filter(({ event }) => event === "turn.finished");
+      assert.deepEqual(told.map(({ params }) => params.turnId).sort(), ["a", "b", "held"]);
+    }));
+
+  test("Swift hears which turn a held message has now, so he sees it and doesn't send it again", () =>
+    full({ queue: [{ turnId: "later", text: "Later." }] }, async ({ adapter, state, events, fills }) => {
+      const begun = await say(adapter, "Go on.", "steer");
+      const turn = adapter.turns.get(begun.result.turnId);
+      fills();
+      begun.after();
+      assert.equal(await turn.finished, "failed");
+      const held = state.task("task").queue[0];
+      assert.equal(held.text, "Go on.");
+      const told = events.map((line) => (typeof line === "string" ? JSON.parse(line) : line)).filter(({ event }) => ["turn.waits", "turn.finished"].includes(event));
+      assert.deepEqual(told.map(({ event, params }) => [event, params.turnId, params.text]), [["turn.waits", held.turnId, "Go on."], ["turn.finished", turn.turnId, undefined]]);
+      assert.equal(told[0].params.threadId, "task");
+    }));
+
   test("his Stop still stops the task", () =>
     full({ turnId: "now", outcome: undefined, queue: [{ turnId: "now", text: "Now." }] }, async ({ adapter, state, fills }) => {
       const stopped = [];

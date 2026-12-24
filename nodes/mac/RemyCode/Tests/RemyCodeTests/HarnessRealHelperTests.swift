@@ -368,6 +368,8 @@ private final class Closing: HelperChannel, @unchecked Sendable {
     private let process: HelperProcess
     private let lock = NSLock()
     private var plan: (method: String, after: Duration?)?
+    /// What the helper has to say before it is closed.
+    private var told: String?
     private var cut = false
     private var starts = 0
     /// How often it was asked to start something.
@@ -380,7 +382,9 @@ private final class Closing: HelperChannel, @unchecked Sendable {
         self.lines = lines
         Task { [weak self] in
             do {
-                for try await line in process.lines { if self?.isCut != true { sink.yield(line) } }
+                for try await line in process.lines {
+                    if self?.isCut != true { sink.yield(line) } else { self?.heard(line) }
+                }
             } catch {}
             if self?.isCut != true { sink.finish() }
         }
@@ -389,9 +393,21 @@ private final class Closing: HelperChannel, @unchecked Sendable {
     private var isCut: Bool { lock.withLock { cut } }
     /// Closes with the next request of this kind: before the helper gets it, or this long after.
     func close(at method: String, after: Duration?) { lock.withLock { plan = (method, after) } }
+    /// Closes with the next request of this kind, as soon as the helper has said this about it.
+    func close(at method: String, once words: String) { lock.withLock { (plan, told) = ((method, .zero), words) } }
+
+    private func heard(_ line: Data) {
+        let text = String(decoding: line, as: UTF8.self)
+        lock.withLock {
+            guard let words = told, text.contains(words) else { return }
+            told = nil
+            ended = Task { [process] in await process.terminate() }
+        }
+    }
 
     func send(_ line: Data) throws {
         let text = String(decoding: line, as: UTF8.self)
+        let listens = lock.withLock { told != nil }
         let after: Duration?? = lock.withLock {
             if text.contains("\"turn.start\"") { starts += 1 }
             guard let plan, text.contains("\"\(plan.method)\"") else { return nil }
@@ -400,6 +416,8 @@ private final class Closing: HelperChannel, @unchecked Sendable {
         }
         guard let after else { return try process.send(line) }
         if after != nil { try process.send(line) }
+        // Its end is what the helper says.
+        if listens { return }
         let ended = Task { [process] in
             if let after { try? await Task.sleep(for: after) }
             return await process.terminate()
@@ -647,9 +665,9 @@ func whatHeStopsBeforeTheRealHelperIsBackNeverReachesCodex() async throws {
     #expect(await trial.sessions.close())
     var sessions = try trial.real.sessions(trial.account, ["--max-running", "1"], through: helpers.add)
     try await sessions.run(["type": "wake"])
-    let cuts: [(after: Duration?, behind: Bool, forgets: Bool)] = [
-        (nil, false, false), (.milliseconds(40), false, false), (.milliseconds(170), false, false), (.milliseconds(300), false, false),
-        (.milliseconds(650), true, false), (.milliseconds(650), true, true),
+    let cuts: [(once: String?, behind: Bool, forgets: Bool)] = [
+        (nil, false, false), ("turn.thread", false, false), ("turn.setup", false, false), ("turn.workspace", false, false),
+        ("turn.queued", true, false), ("turn.queued", true, true),
     ]
     for (i, cut) in cuts.enumerated() {
         let comment: Comment = "\(i)", text = "Damson number \(i) please."
@@ -660,20 +678,25 @@ func whatHeStopsBeforeTheRealHelperIsBackNeverReachesCodex() async throws {
             try await trial.reached("Run sleep 30", before + 1)
         }
         let known = Set(await sessions.snapshot.threads.map(\.id))
-        helpers.last.close(at: "turn.start", after: cut.after)
+        if let words = cut.once { helpers.last.close(at: "turn.start", once: "\"\(words)\"") } else { helpers.last.close(at: "turn.start", after: nil) }
         let id = try #require(try await sessions.run(["type": "send", "folderId": trial.folder, "text": text]).threads.first { !known.contains($0.id) }?.id)
         #expect(await helpers.last.closed())
+        // Once its folder is there Codex may have the words before the helper is gone. Then he stopped it too late for that, but not again.
+        let had = trial.times(text)
+        #expect(had == 0 || (cut.once == "turn.workspace" && had == 1), comment)
 
         sessions = try trial.real.sessions(trial.account, ["--max-running", "1"], through: helpers.add)
         if cut.behind { try await sessions.run(["type": "stop", "threadId": id], turnId: "") } else { #expect(await sessions.stopAll(), comment) }
-        #expect(await sessions.snapshot.thread(id)?.status == .interrupted, comment)
+        // One that Codex had may have been over before.
+        let ends: Set<CodeThread.Status?> = had == 0 ? [.interrupted] : [.interrupted, .completed]
+        #expect(ends.contains(await sessions.snapshot.thread(id)?.status), comment)
         if cut.forgets { try await sessions.run(["type": "forget", "threadId": id]) }
         try await sessions.run(["type": "wake"])
         try await Task.sleep(for: .seconds(3))
         let new = await sessions.snapshot.threads.filter { !known.contains($0.id) }
-        #expect(new.map(\.id) == (cut.forgets ? [] : [id]) && new.allSatisfy { $0.status == .interrupted }, comment)
+        #expect(new.map(\.id) == (cut.forgets ? [] : [id]) && new.allSatisfy { ends.contains($0.status) }, comment)
         #expect(await sessions.snapshot.working.isEmpty, comment)
-        #expect(trial.times(text) == 0 && helpers.last.started == 0, comment)
+        #expect(trial.times(text) == had && helpers.last.started == 0, comment)
     }
     // The next one runs as always.
     let known = Set(await sessions.snapshot.threads.map(\.id))

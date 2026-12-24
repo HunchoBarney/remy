@@ -294,6 +294,132 @@ func aStartHeStoppedIsNotSentAgain(_ command: String, _ before: Bool) async thro
     }
 }
 
+/// With nothing running it begins a turn, and still none of it is called failed while a helper may have it.
+@Test(arguments: [false, true])
+func aMessageToAnIdleTaskNoHelperHasAnsweredGoesOnStartingAndRunsOnce(_ stops: Bool) async throws {
+    let life = try Life(), world = life.world
+    defer { life.trial.remove() }
+    let sessions = try life.trial.sessions(callLimit: .milliseconds(100))
+    let folder = try await life.trial.ready(sessions), task = try await life.trial.start(sessions, folder, "Fix the cart")
+    world.helper.finish(task.thread)
+    try await sessions.until { $0.thread(task.id)?.status == .completed }
+    life.silence(world.helper, "turn.message")
+    try await sessions.run(["type": "message", "threadId": task.id, "text": "Then docs", "delivery": "steer"])
+    try await eventually { world.calls("turn.message").count >= 3 }
+    #expect(await sessions.snapshot.thread(task.id)?.status == .starting)
+    if stops {
+        try await sessions.run(["type": "stop", "threadId": task.id], turnId: await sessions.snapshot.thread(task.id)?.turnId)
+        #expect(await sessions.snapshot.thread(task.id)?.status == .interrupted)
+        #expect(Set(world.calls("turn.revoke").flatMap { $0["commandIds"] as! [String] }) == Set(life.sent("turn.message")))
+    } else {
+        world.helper.on("turn.message", nil)
+        try await eventually { !life.saved.contains("docs") }
+        #expect(await sessions.snapshot.thread(task.id)?.status != .failed)
+    }
+    #expect(Set(life.sent("turn.message")).count == 1)
+    #expect(await sessions.close())
+}
+
+/// It may have it all the same, so his words don't come back to him as unsent.
+@Test(arguments: [false, true], [false, true])
+func aMessageNoHelperHasAnsweredStaysThereAndRunsOnce(_ crashes: Bool, _ takesBack: Bool) async throws {
+    let life = try Life(), world = life.world
+    defer { life.trial.remove() }
+    let sessions = try life.trial.sessions(callLimit: .milliseconds(100))
+    let folder = try await life.trial.ready(sessions), task = try await life.trial.start(sessions, folder, "Fix the cart")
+    func quiet(_ helper: FakeHarness) { helper.on("turn.message") { helper, _, _ in if crashes { helper.crash() } } }
+    quiet(world.helper)
+    world.prepare = quiet
+    let sending = Task { try await sessions.run(["type": "message", "threadId": task.id, "text": "Then docs", "delivery": "queue"]) }
+    try await eventually { world.calls("turn.message").count >= 3 }
+    #expect(await sessions.snapshot.thread(task.id)?.queue?.map(\.text) == ["Then docs"])
+    #expect(life.saved.contains("docs"))
+    if takesBack {
+        let turn = try #require(await sessions.snapshot.thread(task.id)?.queue?.first?.turnId)
+        try await sessions.run(["type": "unqueue", "threadId": task.id, "turnId": turn])
+        await #expect(throws: (any Error).self) { try await sending.value }
+        #expect(await sessions.snapshot.thread(task.id)?.queue == nil)
+        #expect(Set(world.calls("turn.revoke").flatMap { $0["commandIds"] as! [String] }) == Set(life.sent("turn.message")))
+    } else {
+        world.prepare = { _ in }
+        world.helper.on("turn.message", nil)
+        _ = try await sending.value
+        #expect(await sessions.snapshot.thread(task.id)?.queue?.map(\.text) == ["Then docs"])
+    }
+    #expect(Set(life.sent("turn.message")).count == 1, "one command, however often it is asked")
+    #expect(!life.saved.contains("docs"))
+    #expect(await sessions.close())
+}
+
+/// The reason and his words are still there the next day, until he goes on.
+@Test(arguments: [false, true])
+func whatWasRefusedWhileRemyWasOpenIsStillThereAfterItCloses(_ new: Bool) async throws {
+    let life = try Life(), world = life.world
+    defer { life.trial.remove() }
+    let first = try life.trial.sessions()
+    let folder = try await life.trial.ready(first), task = try await life.trial.start(first, folder, "Fix the cart")
+    world.helper.finish(task.thread)
+    try await first.until { $0.thread(task.id)?.status == .completed }
+    let method = new ? "turn.start" : "turn.message", before = world.calls(method).count
+    world.helper.on(method) { helper, id, _ in helper.error(id, "invalid", ["detail": "Its folder is gone."]) }
+    let shown = try await first.run(new ? ["type": "send", "folderId": folder, "text": "Then docs"] : ["type": "message", "threadId": task.id, "text": "Then docs", "delivery": "steer"])
+    let id = new ? try #require(shown.threads.last?.id) : task.id
+    try await first.until { $0.thread(id)?.status == .failed }
+    #expect(await first.close())
+    for _ in 0..<2 {
+        let next = try life.next()
+        try await next.run(["type": "wake"])
+        try await next.until { $0.thread(id)?.status == .failed }
+        #expect(await next.snapshot.thread(id)?.error == "Its folder is gone.")
+        if !new { try await next.run(["type": "open", "threadId": id]) }
+        #expect(await life.words(next, id) == (new ? ["Then docs"] : ["Fix the cart", "Then docs"]))
+        #expect(world.calls(method).count == before + 1, "never by itself")
+        if !new, !life.saved.contains("docs") { Issue.record("it has to be there the next time too") }
+        #expect(await next.close())
+    }
+    let last = try life.next()
+    try await last.run(["type": "wake"])
+    if new {
+        try await last.run(["type": "forget", "threadId": id])
+    } else {
+        try await last.run(["type": "message", "threadId": id, "text": "Go on", "delivery": "steer"])
+        try await eventually { world.calls(method).count == before + 2 }
+    }
+    try await eventually { !life.saved.contains("docs") }
+    #expect(await last.close())
+}
+
+/// The file still has it as unanswered, since nothing could be written when the refusal came.
+@Test(arguments: [false, true])
+func whatWasRefusedOnAFullDiskIsNotSentByTheNextLaunch(_ idle: Bool) async throws {
+    let life = try Life(), world = life.world, held = Held()
+    defer { life.trial.remove() }
+    let first = try life.trial.sessions()
+    let folder = try await life.trial.ready(first), task = try await life.trial.start(first, folder, "Fix the cart")
+    if idle {
+        world.helper.finish(task.thread)
+        try await first.until { $0.thread(task.id)?.status == .completed }
+    }
+    held.hold(world.helper, "turn.message")
+    let sending = Task { try await first.run(["type": "message", "threadId": task.id, "text": "Then docs", "delivery": idle ? "steer" : "queue"]) }
+    try await eventually { held.ids.count == 1 }
+    let file = life.saved
+    #expect(file.contains("docs"))
+    try life.breakDisk()
+    world.helper.error(held.ids[0], "busy", ["reason": "notKept", "detail": "Remy can’t save on this Mac."])
+    if idle { try await first.until { $0.thread(task.id)?.status == .failed } } else { await #expect(throws: (any Error).self) { try await sending.value } }
+    #expect(await first.close())
+    try life.mendDisk()
+    try Data(file.utf8).write(to: life.folder.appending(path: "harness.json"))
+    for _ in 0..<2 {
+        let next = try life.next()
+        try await next.run(["type": "wake"])
+        try await next.until { $0.thread(task.id)?.error == "Your message wasn’t sent. Send it again." }
+        #expect(world.calls("turn.message").count == 1)
+        #expect(await next.close())
+    }
+}
+
 @Test func aMessageQueuedBehindAWaitingTaskOutlivesRemy() async throws {
     for stops in [false, true] {
         let life = try Life(), world = life.world

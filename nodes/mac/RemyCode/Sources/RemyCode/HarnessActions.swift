@@ -478,7 +478,9 @@ extension HarnessSessions {
         lives[id]?.begin = Task {
             func wanted() -> Bool { stopped(start) ? false : !moved(start) }
             do {
-                let started = try await once(try await call(start), commandId: start.commandId, while: wanted)
+                // A new task that nobody answers for ends as not confirmed: its card stays, and the list says if there is one.
+                let started = start.begins ? try await once(try await call(start), commandId: start.commandId, while: wanted)
+                    : try await insist(start, while: wanted) { try await call(start) }
                 if again || current !== helper, start.begins, let thread = started.threadId, await lacks(thread) {
                     // Only the answer is left of it. It may be over because he stopped it, so it isn't started anew by itself.
                     throw CodeRefusal("This task ended before it began. Start it again if you still want it.")
@@ -505,8 +507,8 @@ extension HarnessSessions {
                         ?? (error as? CodeError == .unconfirmed ? CodeError.unconfirmed.localizedDescription : nil)
                     if let detail { edit(id) { if $0.status == .failed { $0.error = detail } } }
                     // He may not have been looking when this failed, so it stays until he goes on or forgets it.
-                    if again, !closed, let thread = thread(id) { end(start, thread.status, thread.error) }
-                    if !again, !closed { answered(start) }
+                    // The next list says what became of a task that can’t go on.
+                    if !closed, again || (!stopped(start) && gone == nil), let thread = thread(id) { end(start, thread.status, thread.error) } else if !closed { answered(start) }
                     await noticeMissingFolder(error)
                 } else {
                     wentOn()
@@ -554,8 +556,9 @@ extension HarnessSessions {
         publish()
         func waiting() -> Int? { lives[id]?.messages.firstIndex { $0.id == message.id } }
         do {
-            let reply = try await once({ try await $0.message(thread: thread, text: text, steer: steer, commandId: $1) },
-                                       commandId: start.commandId, while: { !stopped(start) })
+            let reply = try await insist(start, while: { !stopped(start) }) {
+                { try await $0.message(thread: thread, text: text, steer: steer, commandId: $1) }
+            }
             // Stopped or taken back meanwhile, it doesn't wait any more. A steer may have been read.
             guard steer || !stopped(start) else { throw CodeError.cancelled }
             answered(start)

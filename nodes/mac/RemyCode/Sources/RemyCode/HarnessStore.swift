@@ -61,6 +61,9 @@ struct HarnessStore {
 
     let old: SessionStore
     private let file: URL
+    /// An empty file for each start that may still be sent. One that was refused loses it, which works on a full disk too,
+    /// when the refusal itself can't be written.
+    private let unsent: URL
     private var index: Index
     /// What the file says. It is behind when it couldn't be written.
     private var written: Index
@@ -69,6 +72,7 @@ struct HarnessStore {
     init(directory: URL, account: UUID) throws {
         old = try SessionStore(directory: directory, account: account)
         file = old.copies.deletingLastPathComponent().appendingPathComponent("harness.json")
+        unsent = file.deletingLastPathComponent().appendingPathComponent("unsent", isDirectory: true)
         if FileManager.default.fileExists(atPath: file.path) {
             guard try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true,
                   let saved = try? JSONDecoder().decode(Index.self, from: Data(contentsOf: file)), saved.version == 1
@@ -78,6 +82,10 @@ struct HarnessStore {
             index = Index()
         }
         written = index
+        for (i, start) in starts.enumerated() where start.ended == nil && !mayBeSent(start) {
+            index.starts?[i].ended = .failed
+            index.starts?[i].error = "Your message wasn’t sent. Send it again."
+        }
         var next = index.folders
         for folder in old.folders where !next.contains(where: { $0.id == folder.id || $0.aliases.contains(folder.id) }) {
             if let same = next.firstIndex(where: { $0.path == folder.path }) {
@@ -101,8 +109,13 @@ struct HarnessStore {
             (written, behind) = (next, true)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         } catch { throw CodeError.storage }
+        for start in starts where start.ended == nil && next.starts?.contains(where: { $0.commandId == start.commandId && $0.ended == nil }) != true { unmark(start) }
         (index, behind) = (next, false)
     }
+
+    private func mark(_ start: Start) -> URL { unsent.appendingPathComponent(start.commandId) }
+    private func mayBeSent(_ start: Start) -> Bool { FileManager.default.fileExists(atPath: mark(start).path) }
+    private func unmark(_ start: Start) { try? FileManager.default.removeItem(at: mark(start)) }
 
     /// Something is over, whether that can be saved now or not. `keep` tries again.
     private mutating func note(_ change: (inout Index) -> Void) {
@@ -116,7 +129,7 @@ struct HarnessStore {
     /// Whether the file still has something of a task, or of any, that is over by now and that the next launch would send again.
     func wouldRepeat(_ id: String?) -> Bool {
         written.starts?.contains { old in
-            old.ended == nil && (id == nil || old.taskId == id) && start(old.commandId).map { $0.ended != nil } != false
+            old.ended == nil && mayBeSent(old) && (id == nil || old.taskId == id) && start(old.commandId).map { $0.ended != nil } != false
         } == true
     }
 
@@ -189,7 +202,20 @@ struct HarnessStore {
     }
 
     mutating func put(_ start: Start) throws {
-        try commit { $0.starts = ($0.starts ?? []).filter { $0.commandId != start.commandId } + [start] }
+        do {
+            try FileManager.default.createDirectory(at: unsent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try Data().write(to: mark(start))
+        } catch { throw CodeError.storage }
+        do { try commit { $0.starts = ($0.starts ?? []).filter { $0.commandId != start.commandId } + [start] } } catch {
+            unmark(start)
+            throw error
+        }
+    }
+
+    /// It was refused, and he has it back.
+    mutating func refuse(_ start: Start) {
+        unmark(start)
+        drop { $0.commandId == start.commandId }
     }
 
     /// He stopped these: they are never sent again, and the helper is told. That holds here even when it can't be saved.
@@ -205,7 +231,10 @@ struct HarnessStore {
     }
 
     /// It came to nothing, and is only shown from now on.
-    mutating func end(_ start: Start) { note { $0.starts = ($0.starts ?? []).filter { $0.commandId != start.commandId } + [start] } }
+    mutating func end(_ start: Start) {
+        if start.ended != .interrupted { unmark(start) }
+        note { $0.starts = ($0.starts ?? []).filter { $0.commandId != start.commandId } + [start] }
+    }
 
     /// The helper said that nothing of these runs.
     mutating func settled(_ commands: Set<String>) {
