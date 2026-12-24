@@ -6382,7 +6382,7 @@ test("an invite retains its source calendar when another calendar in the same ac
 
 /** A home with one unanswered invite, and what Remy sent Google about it. */
 async function invited(t: { after: (done: () => void) => void }, given: { start?: { date: string } | { dateTime: string }; end?: { date: string } | { dateTime: string }; zone?: string } = {}) {
-  const at = (hours: number) => ({ dateTime: new Date(Date.now() + hours * HOUR).toISOString() });
+  const now = Date.now(), at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
   const event = { summary: "Board  prep", start: given.start ?? at(1), end: given.end ?? at(2), organizer: { email: "host@example.test" }, status: "needsAction" };
   const google: { answers: boolean; down: boolean; silent: boolean; full?: boolean; says?: string; hold?: Promise<void>; read?: () => void } = { answers: true, down: false, silent: false }, writes: Record<string, unknown>[] = [];
   const provider = homeReadProvider(async (tool, args) => {
@@ -6552,7 +6552,7 @@ type GoogleRow = { id: string; status: string; mine?: string; series?: string; a
  * its time window, and an answer to a series reaches each of its events except one he answered `alone`. `writes` is what Remy sent.
  */
 async function answering(t: TestContext, { rows: given, other, selected = "ca-cal", zone = "UTC" }: { rows?: (at: (hours: number) => Record<string, string>) => Partial<GoogleRow>[]; other?: string; selected?: string; zone?: string } = {}) {
-  const at = (hours: number) => ({ dateTime: new Date(Date.now() + hours * HOUR).toISOString() });
+  const now = Date.now(), at = (hours: number) => ({ dateTime: new Date(now + hours * HOUR).toISOString() });
   const rows = (given?.(at) ?? [{}]).map((row): GoogleRow => ({ id: "board", status: "confirmed", mine: "needsAction", title: "Board prep", start: at(1), end: at(2), ...row }));
   const google = { write: [] as ("refused" | "landed" | "lost" | "bare" | "ignored")[], read: undefined as ((page: Record<string, unknown>, args: Record<string, unknown>) => Response | Record<string, unknown> | void) | undefined, hold: undefined as Promise<void> | undefined };
   const writes: { account?: string; args: Record<string, unknown> }[] = [], reads: { account?: string; args: Record<string, unknown> }[] = [];
