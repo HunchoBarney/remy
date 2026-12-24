@@ -111,4 +111,7 @@ WEB_SEARCH_SOURCES = "on"
 # The Remy GitHub App (docs/github-app.md): "on" gives the owner's home one GitHub sign-in for Remy, bots and coding. Unset is off, and GitHub
 # stays with Composio. It needs the secret GITHUB_APP_KEY, which seals what GitHub hands over.
 # GITHUB_APP = "on"
+# WHOOP (docs/whoop.md): "on" lets the owner's Home show last night's sleep and today's recovery. Unset is off. It needs the secrets
+# WHOOP_CLIENT_ID and WHOOP_CLIENT_SECRET, from the owner's own WHOOP developer app.
+# WHOOP = "on"
 # Outlook mail is off. No broker is bound. See README.md ("Outlook mail grant") for the pre-provisioning requirements.

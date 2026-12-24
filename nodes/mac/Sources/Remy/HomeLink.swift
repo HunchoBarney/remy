@@ -26,6 +26,7 @@ final class HomeLink {
         "mail.outbox", "mail.outbox.item", "mail.outbox.clear", "mail.draft.save", "mail.draft.discard", "mail.upload", "mail.help",
         "phone.get", "phone.set", "phone.ring", "phone.call.shown", "phone.call.get", "phone.call.answer", "phone.call.stop", "phone.call.delete",
         "phone.call.reply", "phone.request.answer",
+        "whoop.status", "whoop.connect", "whoop.disconnect", "whoop.day",
     ]
     /// Reads Home makes on its own: while the brain is out of reach they just
     /// come back empty, since Home already shows it's connecting.
