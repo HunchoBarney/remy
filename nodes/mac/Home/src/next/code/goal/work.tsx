@@ -65,7 +65,7 @@ function Tasks({ goal, route }: { goal: Goal; route: Route }) {
     return { piece: thread ? { ...piece, title: thread.title } : piece, thread, asks: waits(thread), state: piece.state === "done" && !live(thread?.state) ? "done" : piece.state === "going" && !thread ? "doing" : column(thread) }
   }) : workers(goal).map((thread) => ({ thread, piece: { id: thread.id, title: thread.title, text: "", agent: thread.agent, runner: "", after: [] }, asks: waits(thread), state: thread.state === "done" || !thread.state ? "done" : column(thread) }))
   const failed = ({ piece, thread, state }: Task) => state === "todo" && (piece.state === "failed" || thread?.state === "failed")
-  const held = ({ piece, thread, state }: Task) => piece.state === "waiting" ? "After " + [...new Set(plan!.pieces.filter((p) => piece.after.includes(p.id) && p.state !== "done").map((p) => agentOf(work, p.agent)?.name ?? "Someone"))].join(" and ")
+  const held = ({ piece, thread, state }: Task) => piece.state === "waiting" ? "After " + tasks.filter((t) => piece.after.includes(t.piece.id) && t.piece.state !== "done").map((t) => t.piece.title).join(" and ")
     : state !== "todo" ? undefined : piece.reason ?? (thread?.state === "failed" ? "Couldn’t finish" : thread?.state === "stopped" ? "Stopped" : undefined)
   const who = ({ piece }: Task) => agentOf(work, piece.agent)?.name
   const pull = ({ thread }: Task) => thread?.pull && <span className="flex shrink-0 items-center gap-1 text-small text-muted-foreground tabular"><PullIcon pull={thread.pull} className="size-3" />{thread.pull.number}</span>

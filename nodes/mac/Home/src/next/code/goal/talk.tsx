@@ -21,7 +21,13 @@ function Event({ said, goal, route }: { said: Extract<Said, { kind: "event" }>; 
   const { threads, what } = said
   const bots = oneEach(goal)
   const link = (t: Thread) => <button key={t.id} onClick={() => route.go(agentPlace(goal, t))} className="rounded-sm text-foreground/85 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">{bots ? agentOf(work, t.agent)?.name ?? "Someone" : t.title}</button>
-  const names = threads.length > 6 ? threads.length + " agents" : threads.flatMap((t, i) => [i ? (i === threads.length - 1 ? " and " : ", ") : "", link(t)])
+  if (threads.length > 6) return (
+    <details className="group/tasks text-body text-foreground/65">
+      <summary className="flex w-fit cursor-default list-none items-center gap-1 rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">{what} {threads.length} tasks<ChevronRight className="size-3.5 transition-transform group-open/tasks:rotate-90" /></summary>
+      <ul className="mt-1 max-h-52 space-y-1 overflow-y-auto pl-3">{threads.map((t) => <li key={t.id} className="truncate">{link(t)}{bots && <span className="text-foreground/50"> · {t.title}</span>}</li>)}</ul>
+    </details>
+  )
+  const names = threads.flatMap((t, i) => [i ? (i === threads.length - 1 ? " and " : ", ") : "", link(t)])
   return <p className="truncate text-body text-foreground/65">{what} {names}{threads.length === 1 && bots && <span className="text-foreground/50"> · {threads[0].title}</span>}</p>
 }
 
@@ -43,7 +49,7 @@ function Asks({ goal, agent, route }: { goal: Goal; agent?: Thread; route: Route
   if (!request) return null
   if (request.id !== at.id || agent?.id !== at.agent) setAt({ id: request.id, agent: agent?.id, his: at.his && request === was, late: at.late || Boolean(at.id && !stays) })
   const thread = goal.team.find((t) => t.id === request.thread), name = agentOf(work, request.agent)?.name ?? "Someone"
-  const says = request.closed ? name : name + " needs you"
+  const says = (request.closed ? name : name + " needs you") + (thread && thread !== goal.lead && !oneEach(goal) ? " · " + thread.title : "")
   const next = asks[(asks.indexOf(request) + 1) % asks.length]
   return (
     <section aria-label="Needs you" className="mb-2 min-h-0 overflow-y-auto rounded-[14px] border bg-card p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">

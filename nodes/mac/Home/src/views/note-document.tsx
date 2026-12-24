@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState, type ComponentRef } from "react"
 import { Brain, Download, History, Network, Pin, PinOff, Trash2, Undo2 } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
@@ -63,6 +63,7 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
   // What he changed in the words he picked, there again when he picks the same ones
   const [fact, keepFact] = useWords<{ from: string; text: string }>("note:" + id + ":fact")
   const excerpt = fact?.from === picked ? fact.text : picked
+  const text = useRef<ComponentRef<typeof NoteEditor>>(null)
   const [generation, resetEditor] = useState(0)
   const [exporting, setExporting] = useState(false)
   const normalized = excerpt.replace(/\s+/g, " ").trim()
@@ -120,8 +121,12 @@ export function NoteDocument({ note, book, openNote, localGraph, openCode, revie
       <div className="min-h-0 flex-1 overflow-y-auto pt-2 pr-1 pb-12" onBlur={e => {
         if (!e.currentTarget.contains(e.relatedTarget) && saving === "saving") void book.save(id)
       }}>
-        <input aria-label="Note title" className="mb-2 w-full bg-transparent text-[26px] leading-tight font-semibold tracking-tight outline-none placeholder:text-faint focus-visible:underline decoration-ring/40 underline-offset-4" readOnly={trashed} value={note.title} placeholder="Untitled" maxLength={256} autoFocus={!note.version && !note.body} onChange={e => book.edit(id, { title: e.target.value })} />
-        <NoteEditor key={generation} body={note.body} readOnly={trashed} onChange={body => book.edit(id, { body })} onSelection={setSelection} />
+        <input aria-label="Note title" className="mb-2 w-full bg-transparent text-[26px] leading-tight font-semibold tracking-tight outline-none placeholder:text-faint focus-visible:underline decoration-ring/40 underline-offset-4" readOnly={trashed} value={note.title} placeholder="Untitled" maxLength={256} autoFocus={!note.version && !note.body} onChange={e => book.edit(id, { title: e.target.value })} onKeyDown={e => {
+          if (e.key !== "Enter" || e.metaKey || e.ctrlKey || e.altKey || e.nativeEvent.isComposing || e.keyCode === 229) return
+          e.preventDefault()
+          text.current?.start()
+        }} />
+        <NoteEditor ref={text} key={generation} body={note.body} readOnly={trashed} onChange={body => book.edit(id, { body })} onSelection={setSelection} />
         {!trashed && <div className="mt-5 flex flex-wrap items-center gap-2">
           <NoteLinks note={note} change={links => book.edit(id, { links })} openCode={openCode} />
         </div>}
