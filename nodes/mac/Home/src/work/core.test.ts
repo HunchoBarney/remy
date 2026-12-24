@@ -8,6 +8,16 @@ import { atWork, type Entry } from "./model"
 import * as from from "./from-core"
 import { WorkStore } from "./store"
 
+const sight = vi.hoisted(() => {
+  let shown = true
+  const told = new Set<(shown: boolean) => void>()
+  return {
+    look: (now: boolean) => { shown = now; told.forEach((fn) => fn(now)) },
+    awake: { isShown: () => shown, onShown: (fn: (shown: boolean) => void) => { told.add(fn); fn(shown); return () => told.delete(fn) } },
+  }
+})
+vi.mock("@/hooks/use-awake", () => sight.awake)
+
 /** Agents themselves never run here, so the package that runs them isn't needed. */
 vi.mock("@openai/agents", () => ({ Agent: class {}, Runner: class {}, OpenAIResponsesModel: class {} }))
 
@@ -136,6 +146,36 @@ it("follows a conversation from his words through the work to the answer", async
   await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Find the lease", "2 steps", "It’s in Dana’s email from Monday."]))
   expect(h.source.entries(id)![1]).toMatchObject({ items: [{ text: "Searched Gmail", output: "4 found" }, { text: "Read 2 emails" }] })
   expect(h.read().threads[0]).toMatchObject({ state: "done", step: undefined, started_at: undefined })
+})
+
+it("tells nobody of steps and words while the window is out of sight, but does of what ends, and has all of it when he is back", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Find the lease")
+  h.source.open(id)
+  await settle()
+  const run = h.runOf(id), look = sight.look
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  h.core.live({ log: id, run: run.id, step: "Looking in Gmail" })
+  await vi.waitFor(() => expect(h.read().threads[0].step).toBe("Looking in Gmail"))
+  const pause = () => new Promise((done) => setTimeout(done, 250))
+  await pause()
+  const told = vi.fn(), off = h.source.subscribe(told)
+  look(false)
+  h.core.live({ log: id, run: run.id, step: "Reading Dana’s email" })
+  h.core.live({ log: id, run: run.id, text: "It’s in Dana’s" })
+  await pause()
+  expect(told).not.toHaveBeenCalled()
+  look(true)
+  expect(told).toHaveBeenCalledOnce()
+  expect(h.read().threads[0].step).toBe("Reading Dana’s email")
+  expect(said(h.source.entries(id))!.at(-1)).toBe("It’s in Dana’s")
+  look(false)
+  h.core.change((work) => work.moveRun(run.id, "done"))
+  await vi.waitFor(() => expect(h.read().threads[0].state).toBe("done"))
+  expect(told).toHaveBeenCalledTimes(2)
+  look(true)
+  off()
 })
 
 it("shows a reply while it is written: whole when he opens it halfway, once, and past his own words", async () => {
@@ -270,7 +310,7 @@ it("keeps the words when the servers restarted while the link is down, until the
   leave()
 })
 
-it("keeps the words when he stops a reply while the link is down, and lets go of a conversation he left then", async () => {
+it("keeps the words when he stops a reply while the link is down, also in a conversation he left then", async () => {
   const h = await open()
   await h.connect()
   const id = await h.start("Fix the login")
@@ -285,9 +325,70 @@ it("keeps the words when he stops a reply while the link is down, and lets go of
   leave()
   h.core.change((work) => { work.say(id, "It’s in ", "agent", run); work.moveRun(run.id, "stopped") })
   await h.connect()
-  expect(h.source.entries(id)).toBeUndefined()
   leave = h.source.open(id)
+  expect(said(h.source.entries(id))!.slice(0, 2)).toEqual(["Fix the login", "It’s in "])
   await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Fix the login", "It’s in ", "Stopped"]))
+  leave()
+})
+
+it("keeps the words he has read while a conversation catches up, when he comes back to it, opens it twice or misses a line", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Fix the login")
+  const run = h.runOf(id)
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  const write = (from: number, text: string) => h.core.live({ log: id, run: run.id, from, text })
+  const shows = (...texts: string[]) => vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(texts))
+  const seen: ReturnType<typeof said>[] = []
+  let last = ""
+  const see = () => { const now = said(h.source.entries(id)) ?? []; if (JSON.stringify(now) !== last) (last = JSON.stringify(now), seen.push(now)) }
+  h.source.subscribe(see)
+  /** Longer than words wait for the screen, with every answer still on its way. */
+  const slowly = async (act: () => void) => { h.hold(); act(); see(); await settle(); await new Promise((done) => setTimeout(done, 150)); h.release(); await settle() }
+  let leave = h.source.open(id)
+  write(0, "It’s in ")
+  await shows("Fix the login", "It’s in ")
+
+  seen.splice(0)
+  leave()
+  write(8, "the form")
+  await settle()
+  await slowly(() => { leave = h.source.open(id) })
+  await shows("Fix the login", "It’s in the form")
+  expect(seen.splice(0)).toEqual([["Fix the login", "It’s in the form"]])
+
+  // It ended this message and began the next while he was away.
+  leave()
+  h.core.change((work) => work.say(id, "It’s in the form.", "agent", run))
+  write(0, "Now ")
+  await settle()
+  await slowly(() => { leave = h.source.open(id) })
+  await shows("Fix the login", "It’s in the form.", "Now ")
+  expect(seen.splice(0)).toEqual([["Fix the login", "It’s in the form.", "Now "]])
+
+  let also = () => {}
+  await slowly(() => { also = h.source.open(id) })
+  also()
+  expect(seen.splice(0)).toEqual([])
+
+  // The link comes back slowly.
+  h.drop()
+  write(4, "it ")
+  h.hold()
+  await h.connect()
+  await new Promise((done) => setTimeout(done, 150))
+  h.release()
+  await shows("Fix the login", "It’s in the form.", "Now it ")
+  expect(seen.splice(0)).toEqual([["Fix the login", "It’s in the form.", "Now it "]])
+
+  // The end of this message came, but the line before it was lost.
+  h.mac.online = false
+  h.core.change((work) => work.say(id, "Thanks", "me"))
+  await settle()
+  h.mac.online = true
+  await slowly(() => h.core.change((work) => work.say(id, "Now it works.", "agent", run)))
+  await shows("Fix the login", "It’s in the form.", "Thanks", "Now it works.")
+  expect(seen.splice(0)).toEqual([["Fix the login", "It’s in the form.", "Thanks", "Now it works."]])
   leave()
 })
 
@@ -387,6 +488,74 @@ it("catches up on what it missed, in the lists and in the open conversation", as
   await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Watch the build", "It passed."]))
   expect(h.read()).toMatchObject({ offline: false, threads: [{ id, state: "done" }] })
   expect(h.mac.sent.filter((m) => m.type === "core.get" && m.query.op === "open")).toHaveLength(1)
+})
+
+it("keeps the lines of the conversations he left last, also the older ones he read, and reads only what is new when he is back", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Line 0")
+  const say = (from: number, to: number) => h.core.change((work) => { for (let n = from; n <= to; n++) work.say(id, "Line " + n, "me") })
+  say(1, 119)
+  let leave = h.source.open(id)
+  await vi.waitFor(() => expect(h.source.entries(id)?.length).toBeGreaterThan(0))
+  while (h.source.earlier(id)) await h.source.earlier(id)!()
+  expect(said(h.source.entries(id))).toHaveLength(120)
+  leave()
+  await settle()
+  expect(said(h.source.entries(id))).toHaveLength(120)
+  say(120, 121)
+  await settle()
+  h.mac.sent.length = 0
+  leave = h.source.open(id)
+  await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(Array.from({ length: 122 }, (_, n) => "Line " + n)))
+  expect(h.mac.sent.filter((m) => m.type === "core.get" && m.query.op === "read")).toEqual([])
+  leave()
+  for (let n = 0; n < 8; n++) {
+    const other = await h.start("Other " + n), away = h.source.open(other)
+    await vi.waitFor(() => expect(said(h.source.entries(other))).toEqual(["Other " + n]))
+    away()
+  }
+  expect(h.source.entries(id)).toBeUndefined()
+})
+
+it("reads a conversation he left whole again after the servers started him over, with all that belongs to it", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Send the mail")
+  h.core.change((work) => { const run = h.runOf(id); work.moveRun(run.id, "running"); work.say(id, "Sent.", "agent", run); work.moveRun(run.id, "done") })
+  const leave = h.source.open(id)
+  await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Send the mail", "Sent."]))
+  leave()
+  h.drop()
+  await new Promise((done) => setTimeout(done, 5))
+  h.core.change((work) => { for (let n = 0; n < 70; n++) work.createThread({ title: "Newer " + n }) })
+  vi.spyOn(h.core.store as unknown as { since(revision: number): unknown }, "since").mockReturnValue(undefined)
+  await h.connect()
+  await vi.waitFor(() => expect(h.read().threads.length).toBeGreaterThan(0))
+  expect(h.read().threads.some((t) => t.id === id)).toBe(false)
+  h.source.open(id)
+  await vi.waitFor(() => expect(h.read().threads.find((t) => t.id === id)).toMatchObject({ state: "done" }))
+  expect(said(h.source.entries(id))).toEqual(["Send the mail", "Sent."])
+})
+
+it("puts words still being written after the lines that came while he was away", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Write")
+  const leave = h.source.open(id)
+  await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Write"]))
+  leave()
+  h.core.change((work) => { const run = h.runOf(id); work.moveRun(run.id, "running"); work.say(id, "First answer", "agent", run) })
+  const seen = new Set<string>()
+  h.source.subscribe(() => seen.add(JSON.stringify(said(h.source.entries(id)))))
+  h.hold()
+  h.source.open(id)
+  h.push({ type: "core.live", log: id, run: h.runOf(id).id, text: "Second ans", from: 0 })
+  await settle()
+  await new Promise((done) => setTimeout(done, 100))
+  h.release()
+  await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Write", "First answer", "Second ans"]))
+  expect([...seen]).not.toContain(JSON.stringify(["Write", "Second ans"]))
 })
 
 it("says why a run waits, and goes on with one that was cut off once, however often he presses", async () => {

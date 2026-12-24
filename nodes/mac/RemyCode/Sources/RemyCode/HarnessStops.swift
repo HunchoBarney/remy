@@ -71,6 +71,7 @@ extension HarnessSessions {
         for id in unclaimed { owe(id) }
         // A run of the Brain's that was cut off shows as over, or isn't listed yet, and would go on all the same.
         store.stopAll()
+        runsOn = false
         // Before the first list only the helper knows what waits behind his tasks, and it would go on with it.
         let known = listed || !snapshot.threads.contains { $0.readOnly != true }
         if !known { _ = try? await engine() }
@@ -94,7 +95,7 @@ extension HarnessSessions {
         await handOver()
         publish()
         if store.behind { try? store.keep() }
-        return stopped && over && store.stopped.isEmpty && (!store.stoppedAll || (current == nil && !store.behind)) && (known || listed) && saved() && !snapshot.threads.contains { busy($0) || $0.restored }
+        return stopped && !runsOn && over && store.stopped.isEmpty && (!store.stoppedAll || (current == nil && !store.behind)) && (known || listed) && saved() && !snapshot.threads.contains { busy($0) || $0.restored }
     }
 
     /// Whether a task that was only waiting to be sent again surely never is. If not, he sees that.
@@ -204,7 +205,10 @@ extension HarnessSessions {
             await handOver()
             let over = await revoke(pressed.commands)
             return await look(pressed, whole: whole) && over && saved(id)
-        } catch {}
+        } catch {
+            // No helper runs, so nothing of his does, and the next one hears of this Stop first.
+            if pressed.everything, !owed(id), await alone() { reply = .init(stopped: true, unconfirmed: []) }
+        }
         // What was still on its way goes with it.
         if !(await revoke(pressed.commands)), let said = reply { reply = .init(stopped: false, unconfirmed: said.unconfirmed) }
         return answered(pressed, reply, whole: whole)
@@ -299,7 +303,7 @@ extension HarnessSessions {
 
     /// The list calls it over, but its helper would still go on with it for the Brain.
     private func handOver() async {
-        if let current { _ = await stopSaved(on: current) }
+        if let current { await stopSaved(on: current) }
     }
 
     func heard(_ id: String) { if let thread = lives[id]?.thread { store.heard(thread) } }

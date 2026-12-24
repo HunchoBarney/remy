@@ -55,6 +55,8 @@ export interface Task {
   readonly sent?: readonly Sent[];
   /** What T3 called messages that Codex never took and that were given to it again under another name. */
   readonly replaced?: readonly string[];
+  /** The Brain's run whose words that its agent never read one of these turns took along, or he stopped. */
+  readonly carries?: string;
 }
 
 export interface Sent {

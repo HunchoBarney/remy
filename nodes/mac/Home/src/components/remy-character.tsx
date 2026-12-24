@@ -1,6 +1,7 @@
 import { useContext, useEffect, useId, useRef } from "react"
 import { animate, motion, useMotionValue, useReducedMotionConfig, useTransform, type MotionValue } from "motion/react"
 import { useAwake } from "@/hooks/use-awake"
+import { outOfView } from "@/lib/out-of-view"
 import { cn } from "@/lib/utils"
 import { FaceOnce } from "./remy-mark"
 
@@ -121,7 +122,7 @@ const dots: Partial<Record<CharacterState, string>> = { thinking: "bg-blue work-
 export function RemyCharacter(props: CharacterProps) {
   if (!useContext(FaceOnce)) return <Character {...props} />
   const { state = "idle", size = 28, className, label } = props
-  return label ? <span role="img" aria-label={label} className={cn("grid place-items-center", className)} style={{ width: size, height: size }}><span className={cn("size-[7px] rounded-full", dots[state] ?? "bg-faint")} /></span> : null
+  return label ? <span role="img" aria-label={label} className={cn("grid place-items-center", className)} style={{ width: size, height: size }}><span ref={outOfView} className={cn("size-[7px] rounded-full", dots[state] ?? "bg-faint")} /></span> : null
 }
 
 function Character({ state = "idle", level = 0, size = 28, className, label }: CharacterProps) {

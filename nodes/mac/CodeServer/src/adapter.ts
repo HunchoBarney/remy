@@ -12,7 +12,8 @@ import {
 import { join } from "node:path";
 import type { Options } from "./args.ts";
 import type { Pull } from "./core/journal.ts";
-import { CoreRuns, taskName, type Host } from "./core/runs.ts";
+import type { Host } from "./core/host.ts";
+import { CoreRuns, taskName } from "./core/runs.ts";
 import type { Diagnostics } from "./diagnostics.ts";
 import { history } from "./harness/history.ts";
 import { Children } from "./harness/children.ts";
@@ -25,6 +26,7 @@ import { Slots, defaultLimit } from "./harness/slots.ts";
 import { newTurnId, type Queued, type Sent, type Task } from "./harness/state.ts";
 import { findTools } from "./harness/tools.ts";
 import { encodeLine, probeId, type Line } from "./jsonl.ts";
+import { answersFrom, optionalString, promptAndMode, said, steerId } from "./params.ts";
 import { AllowedRoots } from "./paths.ts";
 import {
   MAX_IN_FLIGHT,
@@ -37,11 +39,15 @@ import {
   type TurnMode,
   type TurnOutcome,
 } from "./protocol.ts";
+import { signInLink } from "./signInLink.ts";
 import { T3Client } from "./t3client.ts";
-import { authFrom, isUnknownThread, unchecked, usedBy } from "./t3results.ts";
+import { authFrom, isUnanswered, isUnknownThread, messageOf, tagOf, unchecked, usedBy } from "./t3results.ts";
 import { T3Server, findCodex } from "./t3server.ts";
+import { within } from "./within.ts";
 import { WorkingThreads } from "./workingThreads.ts";
 import { Turn, isTerminalRun } from "./turns.ts";
+
+export { signInLink };
 
 const VERSION = "0.1.0";
 const INTERRUPT_CONFIRM_MS = 15_000;
@@ -62,6 +68,9 @@ const BEGIN_WAIT_MS = 60_000;
 const UNREAD_WAIT_MS = 10_000;
 const UNREAD_ANSWER_MS = 30_000;
 const T3_END_MS = 1_000;
+/** How long Stop everything waits for a task: one that only had messages waiting, and one that works, whose own Stop takes this long at most. */
+const HELD_STOP_MS = 10_000;
+const WORK_STOP_MS = 45_000;
 /** How long T3 may take to count what a turn used. */
 const COUNT_WAIT_MS = 3_000;
 const CHILDREN_STOP_CONFIRM_MS = 10_000;
@@ -84,26 +93,10 @@ interface SignInHold {
   readonly timer: NodeJS.Timeout;
 }
 
-const within = <A>(promise: Promise<A>, ms: number): Promise<A | undefined> =>
-  new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(undefined), ms);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      () => {
-        clearTimeout(timer);
-        resolve(undefined);
-      },
-    );
-  });
-
-const optionalString = (value: unknown, name: string): string | undefined => {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== "string" || value.length === 0) return fail("invalid", `${name} must be a string.`);
-  return value;
-};
+/** The message is kept and may still run: it is no refusal, and asking again later says what became of it. */
+const UNSETTLED = "unsettled";
+const failUnsettled = (): never => fail("unavailable", "It isn't known yet what became of this message.", { reason: UNSETTLED });
+const isUnsettled = (error: unknown) => error instanceof ProtocolError && error.extra.reason === UNSETTLED;
 
 /** Each working copy gets one T3 project, keyed by its real path. */
 const projectIdFor = (cwd: string) =>
@@ -380,7 +373,7 @@ export class Adapter {
         if (this.core?.busy) this.disarmIdle();
         return { result: {} };
       case "runner.stop":
-        return { result: { stopped: (await this.core?.stopFirst(optionalString(params.threadId, "threadId"))) ?? true } };
+        return { result: { stopped: await this.runnerStop(harness, optionalString(params.threadId, "threadId")) } };
       case "turn.unqueue":
         return { result: { removed: await this.unqueue(harness, params.turnId) } };
       default: {
@@ -420,9 +413,9 @@ export class Adapter {
       look: (work) => {
         const task = harness.state.tasks.find(({ commandId }) => commandId === work);
         if (!task) return undefined;
-        const { threadId, branch, base, outcome, queue, sent, turnId } = task;
+        const { threadId, branch, base, outcome, queue, sent, turnId, carries } = task;
         return {
-          ...{ threadId, branch, base, outcome },
+          ...{ threadId, branch, base, outcome, carries },
           active: this.activeByThread.has(threadId),
           queued: queue?.[0] !== undefined && (outcome === "completed" || queue[0].turnId === turnId),
           sent: sent !== undefined,
@@ -451,14 +444,19 @@ export class Adapter {
           if (this.activeByThread.has(threadId)) fail("busy", "A turn is already running on this thread.");
           // Swift shows nothing of a project he removed, so he couldn't see or stop it here.
           if (!this.offered.has(task.projectId)) fail("stale", "This task's project isn't open in Remy on this computer any more.");
-          return begun(await this.nextTurn(harness, task, { turnId: newTurnId(), text, ...said({ commandId }) }, still, asked));
+          return begun(await this.nextTurn(harness, task, { turnId: newTurnId(), text, ...said({ commandId }) }, still, { ...asked, run: true }));
         });
       },
       steer: (threadId, commandId, text) =>
         this.ask(threadId, async (_, still) => {
           const turn = this.activeByThread.get(threadId);
           if (!turn?.running || turn.stopRequested) return fail("stale", "This turn is over.");
-          (await this.steer(harness, turn, text, still, commandId)).after?.();
+          try {
+            (await this.steer(harness, turn, text, still, commandId)).after?.();
+          } catch (error) {
+            // The task has it and settles it, so the run must not say it again.
+            if (!isUnsettled(error)) throw error;
+          }
         }),
       advance: async (threadId) => {
         await harness.recover();
@@ -476,12 +474,17 @@ export class Adapter {
             const turn = this.activeByThread.get(threadId);
             if (turn) await this.stopTurn(turn);
           }
+          // A message of his began one while this waited.
+          if (this.activeByThread.has(threadId)) return undefined;
           const now = harness.task(threadId);
           if (now?.sent) return fail("unavailable", "Codex hasn't said yet what became of a message.");
           return (now?.queue ?? []).filter(({ turnId }) => !waited.has(turnId));
         });
       },
-      take: (threadId, turnIds) => turnIds.forEach((turnId) => harness.unqueue(threadId, turnId)),
+      take: (threadId, turnIds) => {
+        for (const turnId of turnIds) harness.unqueue(threadId, turnId);
+        for (const message of this.core?.left(threadId)?.turns.toReversed() ?? []) this.emit("turn.waits", { ...message, threadId });
+      },
       answer: async (params) => (await this.turnAnswer(params)).result.accepted === true,
       stop: async (threadId) => {
         const [{ stopped }] = await Promise.all([this.endedBy(threadId, this.stopWhole(harness, threadId)), harness.checks.stopOn(threadId)]);
@@ -1015,7 +1018,7 @@ export class Adapter {
     } catch {
       // Quitting Remy keeps the task, and the next helper makes its worktree again.
       if (!this.shutdownResult) {
-        await (kept && !signal.aborted ? harness.hold(turn.threadId) : harness.abandon(turn.threadId)).catch((error: unknown) => this.diagnostics.log(`folder: ${messageOf(error)}`));
+        await (kept && !signal.aborted ? this.hold(harness, turn.threadId) : harness.abandon(turn.threadId)).catch((error: unknown) => this.diagnostics.log(`folder: ${messageOf(error)}`));
       }
       turn.preparing = undefined;
       turn.finish(signal.aborted ? "stopped" : "failed");
@@ -1025,6 +1028,24 @@ export class Adapter {
     this.note(() => harness.update(turn.threadId, { ready: true }));
     turn.prepare("turn.workspace", { threadId: turn.threadId, path, branch, base, baseCommit });
     return true;
+  }
+
+  /** Keeps the message of a turn that couldn't begin, first in the queue. */
+  private async hold(harness: Harness, threadId: string) {
+    const before = harness.task(threadId)?.queue?.[0]?.turnId;
+    try {
+      await harness.hold(threadId);
+    } finally {
+      // Also when that couldn't be written: it waits all the same.
+      const first = harness.task(threadId)?.queue?.[0];
+      if (first && first.turnId !== before) this.waits(harness, threadId, [first.turnId]);
+    }
+  }
+
+  /** Says which turns messages have that went back into the queue, last one first, as each goes ahead of what waits. The Brain has its own. */
+  private waits(harness: Harness, threadId: string, turnIds: readonly string[]) {
+    if (this.core?.drives(threadId)) return;
+    for (const { turnId, text } of (harness.task(threadId)?.queue ?? []).toReversed()) if (turnIds.includes(turnId)) this.emit("turn.waits", { turnId, threadId, text });
   }
 
   /** Waits for a place to run, then gives the engine the turn's message. */
@@ -1054,7 +1075,7 @@ export class Adapter {
       const kept = !this.core?.drives(threadId);
       turn.prepare("turn.setup", { stage: "worktree", status: "failed", detail: ["Remy can't save on this Mac. It may be full.", ...(kept ? [WAITS] : [])].join(" ") });
       if (!kept) this.note(() => harness.unqueue(threadId, turnId));
-      await (kept ? harness.hold(threadId) : harness.abandon(threadId)).catch((error: unknown) => this.diagnostics.log(`not saved: ${messageOf(error)}`));
+      await (kept ? this.hold(harness, threadId) : harness.abandon(threadId)).catch((error: unknown) => this.diagnostics.log(`not saved: ${messageOf(error)}`));
       turn.preparing = undefined;
       return turn.finish("failed");
     }
@@ -1100,7 +1121,7 @@ export class Adapter {
   }
 
   /** Starts a task's next turn with this message, ahead of any queue. */
-  private async nextTurn(harness: Harness, task: Task, message: Queued & { readonly commandId?: string }, still: () => boolean, asked: ModelChoice & { readonly mode?: TurnMode } = {}): Promise<Handled> {
+  private async nextTurn(harness: Harness, task: Task, message: Queued & { readonly commandId?: string }, still: () => boolean, asked: ModelChoice & { readonly mode?: TurnMode; readonly run?: boolean } = {}): Promise<Handled> {
     const { threadId } = task;
     const mode = asked.mode ?? task.mode;
     const unmade = harness.unmade(task);
@@ -1109,7 +1130,12 @@ export class Adapter {
     const modelSelection = await this.modelSelection(mode, asked, task);
     const cwd = plan?.path ?? harness.folder(task);
     if (!still() || !harness.task(threadId)) fail("stale", "This task was stopped.");
-    harness.resumed(threadId, { turnId: message.turnId, prompt: message.text, messageId: message.messageId, from: message.from, mode, model: modelSelection.model, effort: effortOf(modelSelection) }, message.commandId);
+    // A run has them in its text, and until one that waits has begun they are for that.
+    const left = asked.run || !this.core?.drives(threadId) ? this.core?.left(threadId) : undefined;
+    // He may have said the same again.
+    const prompt = [...((!asked.run && left?.words.filter((text) => text !== message.text)) || []), message.text].join("\n\n");
+    harness.resumed(threadId, { ...(left && { carries: left.run }), turnId: message.turnId, prompt, messageId: message.messageId, from: message.from, mode, model: modelSelection.model, effort: effortOf(modelSelection) }, message.commandId);
+    this.waitNoMore(left);
     const turn = this.newTurn(threadId, cwd, mode, message.turnId, message.messageId);
     const ending = this.ending.get(threadId);
     return this.beginAfterReply(turn, async (signal) => {
@@ -1170,6 +1196,9 @@ export class Adapter {
       // One that is being stopped takes nothing more, so this comes after it.
       const stopping = this.activeByThread.get(threadId);
       if (stopping?.stopRequested) await stopping.finished;
+      // Nothing of a run goes on before the Brain is heard, and then the run says what becomes of what it left.
+      const runs = this.core?.drives(threadId) && !this.activeByThread.has(threadId) && asked.sent?.some((sent) => sent.commandId !== undefined && sent.commandId === commandId);
+      if (runs) return failUnsettled();
       const known = await this.alreadyHad(harness, asked, still, commandId);
       if (known) return known;
       // A task stopped before its agent began is gone by then.
@@ -1212,7 +1241,7 @@ export class Adapter {
       return await this.steerInto(harness, turn, sent, still);
     } catch (error) {
       // An error says that nothing happened. Without an answer, the next helper looks what did.
-      if (!this.shutdownResult) this.note(() => harness.overSent(threadId, sent));
+      if (!this.shutdownResult && !isUnsettled(error)) this.note(() => harness.overSent(threadId, sent));
       throw error;
     }
   }
@@ -1314,11 +1343,13 @@ export class Adapter {
         return item?.status === "pending" || deciding ? undefined : { message, read, id: messageId };
       });
       if (settled.some((one) => one === undefined)) continue;
-      const waits = harness.settle(threadId, settled.map((one) => {
+      const answers = settled.map((one) => {
         const { message, read, id } = one!;
         const next = { turnId: newTurnId(), text: message.text, from: [...(message.from ?? []), message.turnId], ...(id === undefined ? {} : { messageId: id }) };
         return { ...message, ...(read ? {} : { next }) };
-      }), hold);
+      });
+      const waits = harness.settle(threadId, answers, hold);
+      this.waits(harness, threadId, answers.flatMap(({ next }) => (next ? [next.turnId] : [])));
       for (const { messageId } of sent) this.given.delete(messageId);
       const next = harness.task(threadId)?.queue?.[0];
       if (waits && next) this.again.add(next.turnId);
@@ -1358,12 +1389,31 @@ export class Adapter {
 
   /** The answer to a message that an earlier helper got but couldn't answer. What that helper still owed him begins first. */
   private async alreadyHad(harness: Harness, task: Task, still: () => boolean, commandId: string | undefined): Promise<Handled | undefined> {
-    const known = () => (commandId === undefined ? undefined : harness.state.command(commandId));
-    const begin = await this.adopt(harness, task);
+    const known = () => {
+      const result = commandId === undefined ? undefined : harness.state.command(commandId);
+      return result?.revoked ? undefined : result;
+    };
+    let begin: Awaited<ReturnType<Adapter["adopt"]>>;
+    try {
+      begin = await this.adopt(harness, task);
+    } catch (error) {
+      // It runs once the engine can be asked, so this is no refusal.
+      if (commandId !== undefined && harness.had(commandId)) failUnsettled();
+      throw error;
+    }
     const now = harness.task(task.threadId);
-    const after = begin === "waits" && now?.queue?.[0] ? (await this.queuedTurn(harness, now, now.queue[0], still))?.after : begin;
+    let after: typeof begin | Handled["after"] = begin;
+    try {
+      if (begin === "waits" && now?.queue?.[0]) after = (await this.queuedTurn(harness, now, now.queue[0], still))?.after;
+    } catch (error) {
+      // What he asks about waits here and still runs, so this is no refusal either.
+      const result = known();
+      if (!result) throw error;
+      this.diagnostics.log(`queue: ${messageOf(error)}`);
+      return { result };
+    }
     const result = known();
-    if (result && !result.revoked) return { result, ...(typeof after === "function" ? { after } : {}) };
+    if (result) return { result, ...(typeof after === "function" ? { after } : {}) };
     if (typeof after === "function") after();
     return undefined;
   }
@@ -1388,6 +1438,7 @@ export class Adapter {
   /** Takes back a message no turn has begun with. */
   private async unqueue(harness: Harness, turnId: unknown): Promise<boolean> {
     if (typeof turnId !== "string") return fail("invalid", "turnId is required.");
+    if (this.core?.forget(turnId)) return true;
     const turn = this.turns.get(turnId);
     if (turn?.running) return !turn.sent && turn.preparing !== undefined && (await this.cancel(turn));
     const task = harness.queuedOn(turnId);
@@ -1405,10 +1456,36 @@ export class Adapter {
     return this.endedBy(threadId, this.stopWhole(harness, threadId));
   }
 
+  /** Ends the Brain's run in a task. Without one, all of them, and what works or waits in any other task: Swift doesn't list each of those. */
+  private async runnerStop(harness: Harness, threadId?: string): Promise<boolean> {
+    for (const task of harness.state.tasks) if ((threadId ?? task.threadId) === task.threadId) this.dropLeft(harness, task.threadId);
+    const works = (id: string) => this.activeByThread.has(id) || (this.children?.active(id).length ?? 0) > 0;
+    const others = threadId === undefined ? harness.state.tasks.filter((task) => (task.queue?.length || task.sent || works(task.threadId)) && !this.core?.works(task.threadId)) : [];
+    const ended = others.map(async ({ threadId }) => {
+      const limit = works(threadId) ? WORK_STOP_MS : HELD_STOP_MS;
+      return (await within(this.endedBy(threadId, this.stopWhole(harness, threadId)), limit))?.stopped === true;
+    });
+    return (await Promise.all([this.core?.stopFirst(threadId) ?? true, ...ended])).every(Boolean);
+  }
+
+  /** What a run of the Brain's left in a task goes nowhere any more. */
+  private dropLeft(harness: Harness, threadId: string) {
+    const left = this.core?.left(threadId);
+    if (left) this.note(() => (harness.dropLeft(threadId, left.run), this.waitNoMore(left)));
+  }
+
+  private waitNoMore(left: ReturnType<CoreRuns["left"]>) {
+    for (const { turnId } of left?.turns ?? []) this.emit("turn.finished", { turnId, outcome: "stopped" });
+  }
+
   private async stopWhole(harness: Harness, threadId: string): Promise<Record<string, unknown>> {
+    this.dropLeft(harness, threadId);
     this.stopped.set(threadId, (this.stopped.get(threadId) ?? 0) + 1);
     const turn = this.activeByThread.get(threadId);
+    const held = (harness.task(threadId)?.queue ?? []).filter(({ turnId }) => turnId !== turn?.turnId);
     this.note(() => harness.unqueue(threadId));
+    // Swift may have heard only now that one of them waits.
+    if (!harness.task(threadId)?.queue?.length) for (const { turnId } of held) this.emit("turn.finished", { turnId, outcome: "stopped" });
     this.note(() => harness.overSent(threadId));
     const ended = !turn || (await this.stopTurn(turn));
     const over = await this.isOver(harness, threadId);
@@ -1432,10 +1509,12 @@ export class Adapter {
 
   private readonly childWorks = (childId: string) => this.children?.working(childId) === true;
 
-  /** A listed task with the Brain's conversation it is in, when the Brain began it. */
-  private readonly named = <A extends object>(task: A): A & { core?: string } => {
+  /** A listed task with the Brain's conversation it is in, when the Brain began it. What a run left there waits for the next turn. */
+  private readonly named = <A extends { threadId: string; queue?: unknown }>(task: A): A & { core?: string } => {
     const core = "commandId" in task ? this.core?.thread(String(task.commandId)) : undefined;
-    return core === undefined ? task : { ...task, core };
+    if (core === undefined) return task;
+    const left = this.core?.left(task.threadId)?.turns ?? [];
+    return { ...task, core, ...(left.length > 0 && { queue: [...left, ...((task.queue as typeof left | undefined) ?? [])] }) };
   };
 
   private async threadRead(harness: Harness, params: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -1647,7 +1726,11 @@ export class Adapter {
     const turn = this.turns.get(turnId);
     if (turn?.running) return this.cancel(turn);
     if (this.ofCore(harness, threadId, turnId)) return this.core!.stop(threadId);
-    if (harness.unqueue(threadId, turnId)) return true;
+    if (harness.unqueue(threadId, turnId)) {
+      // Swift may be hearing just now that it waits.
+      this.emit("turn.finished", { turnId, outcome: "stopped" });
+      return true;
+    }
     harness.overSent(threadId, { turnId });
     return this.isOver(harness, threadId);
   }
@@ -1658,6 +1741,7 @@ export class Adapter {
     if (!Array.isArray(commandIds) || !commandIds.every(valid)) return fail("invalid", "commandIds must be a list of short strings.");
     const stopped = await Promise.all(
       (await harness.revoke(commandIds)).flatMap((had) => [had, ...harness.carried(had.turnId)]).map(async ({ threadId, turnId }) => {
+        this.core?.forget(turnId);
         const over = await this.stopCarried(harness, threadId, turnId);
         const task = harness.task(threadId);
         // Only a task whose own first message went. One that still waits to begin stays, whatever was taken back behind it.
@@ -1824,57 +1908,5 @@ const OWN_MOVES: ReadonlySet<string> = new Set(["turn.message", "changes.commit"
 /** Without its checks, which nobody would bring up to date yet. */
 const pullOf = ({ url, title, state, headCommit }: Pick<PullRequest, "url" | "title" | "state" | "headCommit">): Pull => ({ url, title, state, head: headCommit });
 
-/** What Swift calls this one thing the person said. */
-const said = ({ commandId }: Record<string, unknown>): { readonly commandId?: string } => (typeof commandId === "string" ? { commandId } : {});
-
-/** The engine's id for a message into a running turn, which a repeat of the same command finds again. */
-const steerId = (commandId: string) => MessageId.make(`remy-steer-${encodeURIComponent(commandId)}`);
-
 const refuseChild = (): never =>
   fail("unsupported", "This agent belongs to a task.", { reason: "child", detail: "This agent works for a task. Write to the task or stop it there." });
-
-/** What the person chose or wrote for each question. */
-const answersFrom = (given: unknown): Record<string, string[]> => {
-  const entries = typeof given === "object" && given !== null && !Array.isArray(given) ? Object.entries(given) : [];
-  if (entries.length === 0 || !entries.every(([, value]) => Array.isArray(value) && value.length > 0 && value.every((part) => typeof part === "string" && part.trim() !== ""))) {
-    return fail("invalid", "answers must have a list of answers for each question.");
-  }
-  return Object.fromEntries(entries) as Record<string, string[]>;
-};
-
-const promptAndMode = (params: Record<string, unknown>): { prompt: string; mode: TurnMode } => {
-  if (typeof params.prompt !== "string") return fail("invalid", "prompt must be a string.");
-  if (params.mode !== "readOnly" && params.mode !== "workspaceWrite") return fail("invalid", "mode must be readOnly or workspaceWrite.");
-  return { prompt: params.prompt, mode: params.mode };
-};
-
-const SIGN_IN_PREFIX = "https://auth.openai.com/";
-const SIGN_IN_HINTS = ["id_token_hint", "login_hint"];
-
-/**
- * The sign-in URL Swift may open: `https://auth.openai.com/...` with no userinfo, no port and no
- * identity or token hint. `undefined` while T3 has none yet; `null` for one that must not be relayed.
- */
-export const signInLink = (state: { authorizationUrl: string | null; interaction?: unknown }): string | null | undefined => {
-  const interaction = state.interaction as { type?: string; url?: string } | null | undefined;
-  const candidate = state.authorizationUrl ?? (interaction?.type === "browser" ? interaction.url : undefined);
-  if (!candidate) return undefined;
-  if (!candidate.startsWith(SIGN_IN_PREFIX)) return null;
-  try {
-    const url = new URL(candidate);
-    if (url.origin !== "https://auth.openai.com" || url.username || url.password || url.port) return null;
-    const keys = [...url.searchParams.keys()].map((key) => key.toLowerCase());
-    return SIGN_IN_HINTS.some((hint) => keys.includes(hint)) ? null : candidate;
-  } catch {
-    return null;
-  }
-};
-
-/** The link to T3 broke, so it may have done what it was asked or not. */
-const isUnanswered = (error: unknown) => tagOf(error) === "RpcClientError";
-
-const tagOf = (error: unknown) =>
-  typeof error === "object" && error !== null && "_tag" in error ? String((error as { _tag: unknown })._tag) : error instanceof Error ? error.name : "error";
-
-const messageOf = (error: unknown) =>
-  typeof error === "object" && error !== null && "message" in error ? String((error as { message: unknown }).message) : "";

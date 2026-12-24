@@ -120,6 +120,15 @@ function Timely({ of }: { of: () => ReactNode }) {
   return of()
 }
 
+/** Makes each area's view when it is first asked for, and gives the same one after. */
+function onceEach(make: (area: Area) => ReactNode) {
+  const made = new Map<Area, ReactNode>()
+  return (area: Area) => {
+    if (!made.has(area)) made.set(area, make(area))
+    return made.get(area)
+  }
+}
+
 export function NextShell({ native, mail: slot, dayPreview, route: given }: { native: boolean; mail?: MailSlot; dayPreview?: ReactNode; route?: Route }) {
   const client = useClient()
   const work = useWork()
@@ -205,14 +214,14 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   const titleX = useTransform(slide, (x) => (narrow ? 0 : (x * TITLE) / SIDE))
 
   const stop = useCallback(() => {
-    const confirm = store.source.stopping?.(), before = codeClient.getSnapshot().threads
+    const confirm = store.source.stopping?.(), pressed = { code: codeClient.getSnapshot(), runs: client.state.runs }
     const stopped = Promise.allSettled([client.stopRun(), codeClient.send({ type: "stopAll" })])
     const shared = run({ type: "stop" })
     import("@/lib/stop-everything").then((m) => m.sayStopped(toast, client, codeClient, stopped, shared.then(async (answer) => {
       if (!answer) return undefined
       if (!answer.unreached && !store.read().offline) return { unsure: unstopped(store.read(), answer), away: [] }
       const [, tasks] = await stopped
-      return m.leftElsewhere(store.read(), codeClient, before, tasks.status === "fulfilled" ? confirm : undefined)
+      return m.leftElsewhere(store.read(), codeClient, pressed, tasks.status === "fulfilled" ? confirm : undefined)
     }))).catch(() => toast.error("Remy couldn’t confirm everything stopped"))
   }, [client, run, store])
 
@@ -250,7 +259,8 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
   }, [client])
 
   const go = (view: View) => route.go(placeFor(view, Boolean(mail)))
-  const folders = sideOpen && !narrow
+  // Only Mail asks, which always has a sidebar. It doesn't change with the area, or going to another would redraw them all.
+  const folders = wide && !narrow
   const views = useMemo(() => {
     const inbox = <div className="h-full overflow-y-auto"><TodayInbox onChat={() => route.go(placeFor("chat", Boolean(mail)))} /></div>
     const view = (area: Area) => {
@@ -266,8 +276,8 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
         case "settings": return <div className="h-full overflow-y-auto"><Settings route={route} /></div>
       }
     }
-    return new Map(visited.map((area) => [area, <Timely of={() => view(area)} />]))
-  }, [visited, route, mail, dayPreview, root, native, folders])
+    return onceEach((area) => <Timely of={() => view(area)} />)
+  }, [route, mail, dayPreview, root, native, folders])
   return (
     <FaceOnce value>
     <Alerts route={route} />
@@ -298,7 +308,7 @@ export function NextShell({ native, mail: slot, dayPreview, route: given }: { na
             <Activity key={a} mode={a === place.area ? "visible" : "hidden"}>
               <InPlace>
                 <div ref={viewRoom} className="group/view absolute inset-0 flex flex-col overflow-hidden [&>*]:min-h-0 [&>*]:flex-1" data-shell={a}>
-                  <ViewBoundary><Suspense>{views.get(a)}</Suspense></ViewBoundary>
+                  <ViewBoundary><Suspense>{views(a)}</Suspense></ViewBoundary>
                 </div>
               </InPlace>
             </Activity>

@@ -1,15 +1,21 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { clock } from "@/lib/clock"
 import { useShown } from "./use-awake"
 
+const EVERY = 30_000
 function useClock(read: () => number) {
   const shown = useShown()
   const [now, setNow] = useState(read)
+  const ticked = useRef(clock())
   useEffect(() => {
     if (!shown) return
-    setNow(read())
-    const timer = setInterval(() => setNow(read()), 30_000)
-    return () => clearInterval(timer)
+    let timer: ReturnType<typeof setTimeout>
+    const tick = () => { ticked.current = clock(); setNow(read()); timer = setTimeout(tick, EVERY) }
+    // Back on a screen he left a moment ago, what it says is no older than between two ticks, so it isn't all drawn again.
+    const since = clock() - ticked.current
+    if (since >= 0 && since < EVERY) timer = setTimeout(tick, EVERY - since)
+    else tick()
+    return () => clearTimeout(timer)
   }, [shown, read])
   return now
 }

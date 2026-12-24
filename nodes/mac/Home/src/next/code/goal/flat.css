@@ -6,4 +6,6 @@
 @keyframes goal-works { to { transform: rotate(1turn); } }
 .goal-works { animation: goal-works 1.4s linear infinite; }
 :root[data-asleep] .goal-works { animation-play-state: paused; }
+/* Out of view (out-of-view.ts) they stop. */
+.goal-works[data-out] { animation: none; }
 @media (prefers-reduced-motion: reduce) { .goal-works { animation: none; } }

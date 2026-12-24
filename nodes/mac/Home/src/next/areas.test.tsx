@@ -245,6 +245,54 @@ it("says on Account which app stopped, and leads to it", async () => {
   expect(el.querySelector("h1")?.textContent).toBe("Apps")
 })
 
+const mailboxes = [
+  { key: "k1", account: "karan@example.com", status: "connected" },
+  { key: "k2", account: "hello@remy.example", status: "connected" },
+  { key: "k3", account: "old@remy.example", status: "needs_auth" },
+]
+const gmails = { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected", accounts: mailboxes }] }
+
+it("lists each account once in Settings, with whether it's connected and one thing to do", async () => {
+  source.read().connections = mailboxes.map((m) => ({ id: "gmail:" + m.key, slug: "gmail", account_key: m.key, app: "Gmail", account: m.account, status: m.status as "connected", allowed: { remy: "act" } }))
+  const { el } = await open(({ route }) => <Settings route={route} />, gmails)
+  await press(el, "Apps")
+  for (const { account } of mailboxes) expect(el.textContent!.split(account), account).toHaveLength(2)
+  expect(el.textContent).toContain("karan@example.com · Connected")
+  expect(el.textContent).toContain("old@remy.example · Signed out")
+  const offers = (account: string) => [...el.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? "").filter((name) => name.includes(account))
+  expect(offers("hello@remy.example")).toEqual(["Manage Gmail (hello@remy.example)"])
+  expect(offers("old@remy.example")).toEqual(["Reconnect Gmail (old@remy.example)", "Remove Gmail (old@remy.example)"])
+})
+
+it("manages one account from its row: which bots may use it, and removing it", async () => {
+  source.read().connections = mailboxes.map((m) => ({ id: "gmail:" + m.key, slug: "gmail", account_key: m.key, app: "Gmail", account: m.account, status: m.status as "connected", allowed: { remy: "act" } }))
+  const { client, el } = await open(({ route }) => <Settings route={route} />, gmails)
+  const removed = vi.spyOn(client, "removeAccount").mockImplementation(() => {})
+  await press(el, "Apps")
+  await press(el, "Manage Gmail (hello@remy.example)")
+  const juno = document.querySelector('[aria-label="Who may use hello@remy.example"] [role=radiogroup][aria-label="Juno"]')!
+  await act(async () => [...juno.querySelectorAll("button")].find((b) => b.textContent === "Read")!.click())
+  await vi.waitFor(() => expect(source.read().connections.map((c) => c.allowed.juno)).toEqual([undefined, "read", undefined]))
+  await press(document, "Remove Gmail (hello@remy.example)")
+  expect(removed).not.toHaveBeenCalled()
+  await act(async () => [...document.querySelectorAll<HTMLElement>("[role=alertdialog] button")].find((b) => b.textContent === "Remove")!.click())
+  expect(removed).toHaveBeenCalledExactlyOnceWith("gmail", "k2")
+  expect(document.querySelector('[aria-label="Who may use hello@remy.example"]')).toBeNull()
+})
+
+it("says why an account can't be removed, in place of a button that does nothing", async () => {
+  const twins = ["k1", "k2"].map((key) => ({ key, account: "karan@example.com", status: "connected" }))
+  source.read().connections = twins.map((m) => ({ id: "gmail:" + m.key, slug: "gmail", account_key: m.key, app: "Gmail", account: m.account, status: "connected" as const, allowed: { remy: "act" } }))
+  const { el } = await open(({ route }) => <Settings route={route} />, { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected", accounts: twins }, { slug: "linear", name: "Linear", status: "connected" }] })
+  await press(el, "Apps")
+  expect(el.textContent).toContain("Connected · Removal unavailable")
+  await press(el, "Manage Gmail (karan@example.com · Connection 2)")
+  const manage = document.querySelector('[data-slot="popover-content"]')!
+  expect(manage.textContent).toContain("Removal unavailable")
+  expect([...manage.querySelectorAll("button")].filter((b) => /Remove/.test(b.textContent!))).toEqual([])
+  expect(manage.className).toContain("max-h-(--radix-popover-content-available-height)")
+})
+
 it("keeps a stopped app to one button, with reconnecting behind it", async () => {
   const { el } = await open(({ route }) => <Bar route={route} search={() => {}} stop={() => {}} dock={false} setDock={() => {}} />, notion)
   await press(el, "Notion stopped")

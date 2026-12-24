@@ -85,6 +85,8 @@ public actor HarnessSessions: CodeServing {
 
     var current: CodeHelper?
     var attaching: Task<Void, Never>?
+    /// The helper heard the latest Stop everything and said that something still runs, which may be in a task no list shows.
+    var runsOn = false
     /// The helper before, while its end isn't confirmed.
     var loose: CodeHelper?
     /// What is over couldn't be written down, and is being tried again.
@@ -487,6 +489,12 @@ public actor HarnessSessions: CodeServing {
                     live.said.removeAll { first.text.hasPrefix($0.text) }
                 } else {
                     live.turn = turn
+                    // It waited here until now.
+                    if let message = had.messages.first(where: { $0.turn != nil && $0.turn == turn }) {
+                        let words = HarnessStep(kind: .user, text: message.text, at: max(message.at, live.ended ?? ""))
+                        live.said = [words]
+                        if thread.loaded { thread.append(.user, words.text, at: words.at) }
+                    }
                 }
                 live.mixed = thread.loaded
                 thread.turnId = turn ?? ""
@@ -590,7 +598,9 @@ public actor HarnessSessions: CodeServing {
     func link(turn: String, to id: String) {
         guard !ended.contains(turn) else { return }
         byTurn[turn] = id
-        if lives[id]?.turn == nil, lives[id]?.begin != nil {
+        // One that was put back waits, and says so itself once it begins.
+        let waits = early[turn]?.contains(where: \.waits) == true || lives[id]?.messages.contains { $0.turn == turn } == true
+        if lives[id]?.turn == nil, lives[id]?.begin != nil, !waits {
             lives[id]?.turn = turn
             lives[id]?.unnamed = false
         }
@@ -603,7 +613,8 @@ public actor HarnessSessions: CodeServing {
         let tasks = begun
         begun.removeAll()
         for task in tasks { began(task) }
-        for (turn, events) in early {
+        // The turn a message had comes before the one it has now.
+        for (turn, events) in early.sorted(by: { !$0.value.contains(where: \.waits) && $1.value.contains(where: \.waits) }) {
             early[turn] = nil
             for event in events { route(event, turn: turn) }
         }
@@ -667,6 +678,28 @@ public actor HarnessSessions: CodeServing {
         showQueue(id)
     }
 
+    /// The agent never got this message, so it waits again and is no part of the conversation. The list may have it already.
+    private func putBack(_ turn: String, _ text: String, on id: String) {
+        guard var live = lives[id], live.turn != turn, !live.messages.contains(where: { $0.turn == turn }) else { return }
+        let all = live.said.count
+        // Others may have joined it while it waited for its place.
+        let joined = (0...all).dropFirst().first { live.said.suffix($0).map(\.text).joined(separator: "\n\n") == text }
+        let mine = joined.map { all - $0..<all } ?? live.said.lastIndex { $0.text == text }.map { $0..<$0 + 1 } ?? 0..<0
+        let at = mine.first.flatMap { live.said[$0].at } ?? Self.now()
+        edit(id) { task in
+            // The conversation may have been read since, with them in it, and those that joined as one.
+            for said in Array(live.said[mine]) + (mine.count > 1 ? [HarnessStep(kind: .user, text: text, at: at)] : []) {
+                if let i = task.steps.lastIndex(where: { $0.kind == .user && $0.text == said.text && ($0.id == nil || ($0.at ?? "") >= (said.at ?? at)) }) { task.steps.remove(at: i) }
+            }
+        }
+        // What was being started waits now, so the next turn isn't its first.
+        if !mine.isEmpty { live.unnamed = false }
+        live.said.removeSubrange(mine)
+        live.messages.insert(Message(id: turn, text: text, steer: false, work: count(), turn: turn, at: at), at: 0)
+        lives[id] = live
+        showQueue(id)
+    }
+
     func showQueue(_ id: String) {
         let messages = lives[id]?.messages ?? []
         edit(id) { $0.queue = Self.waiting(messages, behind: $0.steps) }
@@ -685,6 +718,7 @@ public actor HarnessSessions: CodeServing {
     private func apply(_ event: HarnessEvent, turn: String, to id: String) {
         guard let live = lives[id] else { return }
         if let thread = event.thread { bind(id, to: thread) }
+        if case .waits(_, _, let text) = event { return putBack(turn, text, on: id) }
         if live.turn != turn {
             if case .turn(_, .finished) = event {
                 lives[id]?.messages.removeAll { $0.turn == turn }
@@ -959,9 +993,12 @@ extension HarnessEvent {
         switch self {
         case .turn(_, .thread(let thread)): thread
         case .workspace(_, let place): place.threadId
+        case .waits(_, let thread, _): thread
         default: nil
         }
     }
+
+    var waits: Bool { if case .waits = self { true } else { false } }
 
     /// Running text, which can be read back later.
     var bulk: Bool {

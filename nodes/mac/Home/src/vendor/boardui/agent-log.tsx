@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { AgentThinking } from "./agent-thinking";
+import { outOfView } from "@/lib/out-of-view";
 import { cn as cx } from "@/lib/utils";
 
 /**
@@ -91,7 +92,7 @@ export function useRevealMask(reduce: boolean) {
 /** A line the agent is still working on, with a highlight travelling across it. */
 export function ShimmerText({ children }: { children: string }) {
   return (
-    <span aria-label={children} className="agent-progress-loading-text">
+    <span ref={outOfView} aria-label={children} className="agent-progress-loading-text">
       {children}
     </span>
   );

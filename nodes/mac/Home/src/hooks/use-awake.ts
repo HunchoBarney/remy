@@ -9,6 +9,7 @@ let host: { key: boolean; visible: boolean } | undefined
 
 /** Marks the root while the window is hidden or in the background, so CSS animations pause with everything else. */
 const update = () => {
+  if (typeof document === "undefined") return
   const nextShown = host ? host.visible && !document.hidden : !document.hidden
   const next = nextShown && (host ? host.key : document.hasFocus())
   const changed = next !== awake || nextShown !== shown
@@ -45,7 +46,8 @@ const read = <T,>(value: () => T) => () => {
   return value()
 }
 const isAwake = read(() => awake)
-const isShown = read(() => shown)
+/** Whether the window is on screen. */
+export const isShown = read(() => shown)
 
 /** Calls `fn` now and each time the window comes on or goes off screen, whatever is showing in it. */
 export function onShown(fn: (shown: boolean) => void) {

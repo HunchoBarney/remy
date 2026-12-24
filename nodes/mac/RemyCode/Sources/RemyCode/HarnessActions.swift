@@ -184,6 +184,9 @@ extension HarnessSessions {
             guard let folder = store.folder(id), !folder.removed else { throw CodeError.stale }
             guard !snapshot.threads.contains(where: { $0.folderId == folder.id && ($0.working || $0.restored) })
             else { throw CodeRefusal("Stop this project’s tasks and tests first.") }
+            // It would run where he sees nothing of it.
+            guard !snapshot.threads.contains(where: { $0.folderId == folder.id && lives[$0.id]?.messages.contains { $0.turn == nil } == true })
+            else { throw CodeRefusal("A message is still on its way to this project. Take it back, or try again once it has gone.") }
             try store.update(folder.id) { $0.removed = true }
             snapshot.folders.removeAll { $0.id == folder.id }
             snapshot.threads.removeAll { $0.folderId == folder.id }
@@ -478,7 +481,9 @@ extension HarnessSessions {
         lives[id]?.begin = Task {
             func wanted() -> Bool { stopped(start) ? false : !moved(start) }
             do {
-                let started = try await once(try await call(start), commandId: start.commandId, while: wanted)
+                // A new task that nobody answers for ends as not confirmed: its card stays, and the list says if there is one.
+                let started = start.begins ? try await once(try await call(start), commandId: start.commandId, while: wanted)
+                    : try await insist(start, while: wanted) { try await call(start) }
                 if again || current !== helper, start.begins, let thread = started.threadId, await lacks(thread) {
                     // Only the answer is left of it. It may be over because he stopped it, so it isn't started anew by itself.
                     throw CodeRefusal("This task ended before it began. Start it again if you still want it.")
@@ -505,8 +510,8 @@ extension HarnessSessions {
                         ?? (error as? CodeError == .unconfirmed ? CodeError.unconfirmed.localizedDescription : nil)
                     if let detail { edit(id) { if $0.status == .failed { $0.error = detail } } }
                     // He may not have been looking when this failed, so it stays until he goes on or forgets it.
-                    if again, !closed, let thread = thread(id) { end(start, thread.status, thread.error) }
-                    if !again, !closed { answered(start) }
+                    // The next list says what became of a task that can’t go on.
+                    if !closed, again || (!stopped(start) && gone == nil), let thread = thread(id) { end(start, thread.status, thread.error) } else if !closed { answered(start) }
                     await noticeMissingFolder(error)
                 } else {
                     wentOn()
@@ -543,7 +548,9 @@ extension HarnessSessions {
         let thread = try helperId(id)
         edit(id) { $0.kept = nil }
         // With messages held after a Stop, one more joins them, and they go on.
-        let held = !steer && lives[id]?.messages.isEmpty == false
+        lives[id]?.messages.removeAll { $0.id == start.commandId }
+        showQueue(id)
+        let held = !steer && lives[id]?.messages.contains { !$0.again || $0.turn != nil } == true
         guard try task(id).status.active || held else {
             return begin(start, again: again)
         }
@@ -554,8 +561,9 @@ extension HarnessSessions {
         publish()
         func waiting() -> Int? { lives[id]?.messages.firstIndex { $0.id == message.id } }
         do {
-            let reply = try await once({ try await $0.message(thread: thread, text: text, steer: steer, commandId: $1) },
-                                       commandId: start.commandId, while: { !stopped(start) })
+            let reply = try await insist(start, while: { !stopped(start) }) {
+                { try await $0.message(thread: thread, text: text, steer: steer, commandId: $1) }
+            }
             // Stopped or taken back meanwhile, it doesn't wait any more. A steer may have been read.
             guard steer || !stopped(start) else { throw CodeError.cancelled }
             answered(start)
@@ -725,7 +733,8 @@ extension HarnessSessions {
     /// watched stream in stays as it is while its turn runs.
     func read(_ id: String, quietly: Bool = false) async throws {
         guard let thread = lives[id]?.thread else { return }
-        func turn() -> (String, Bool)? { position(id).map { (snapshot.threads[$0].turnId, snapshot.threads[$0].status.active) } }
+        // What waits is no part of it, and that may change while it is read.
+        func turn() -> (String, Bool, [String])? { position(id).map { (snapshot.threads[$0].turnId, snapshot.threads[$0].status.active, lives[id]?.messages.compactMap(\.turn) ?? []) } }
         let before = turn()
         let page: CodeHelper.Items
         do { page = try await look(quietly) { try await $0.read(thread: thread, before: nil, limit: 100) } } catch let error as HelperError

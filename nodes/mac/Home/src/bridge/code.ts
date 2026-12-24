@@ -326,20 +326,13 @@ export class LocalCode implements CodeClient {
     const turnId = thread?.turnId
     const canStop = command.type === "stop" && thread && turnId && ["starting", "running", "waiting", "stopping"].includes(thread.status)
     if (command.type !== "refresh" && command.type !== "stopAll" && !canStop && this.state.offline) throw new Error("Refresh Code first.")
-    let timer: ReturnType<typeof setTimeout> | undefined
     let result: Awaited<ReturnType<Post>>
     try {
-      result = await Promise.race([
-        this.post({ command, revision, ...(turnId && { turnId }) }),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error("No reply. Refresh to check the result.")), 120_000)
-        }),
-      ])
+      // However long this takes, only the Mac knows whether it was done. Giving up here would have him send it twice.
+      result = await this.post({ command, revision, ...(turnId && { turnId }) })
     } catch (error) {
       if (current() && this.state.revision === revision && !this.state.offline) this.update({ ...this.state, offline: true })
       throw error
-    } finally {
-      clearTimeout(timer)
     }
     if (!current()) throw new Error("Home changed.")
     const { rejection, ...snapshot } = result

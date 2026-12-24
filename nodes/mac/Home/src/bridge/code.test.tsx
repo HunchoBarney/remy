@@ -6,7 +6,7 @@ import type { CodeSnapshot } from "./code"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const modules = import.meta.glob(["./code.ts", "../views/code-home.tsx", "../views/code-chat.tsx"])
+const modules = import.meta.glob(["./code.ts", "../views/code-home.tsx", "../views/code-chat.tsx", "../views/code/parts.ts"])
 
 it("exposes local Chat and Home entry points without adding a Brain method", () => {
   expect(Object.keys(modules)).toEqual(expect.arrayContaining(["./code.ts", "../views/code-home.tsx", "../views/code-chat.tsx"]))
@@ -34,6 +34,29 @@ it("does not replay an older snapshot or resend an uncertain action", async () =
   expect(client.getSnapshot().offline).toBe(true)
   await expect(client.send({ type: "answer", threadId: "a", approvalId: "req", allow: true })).rejects.toThrow()
   expect(post).toHaveBeenCalledTimes(3)
+})
+
+it("waits for the Mac however long it takes, so he never gets back a message that may still go out", async () => {
+  vi.useFakeTimers()
+  try {
+    const { LocalCode } = await modules["./code.ts"]() as typeof import("./code")
+    const { actionsFor } = await modules["../views/code/parts.ts"]() as typeof import("../views/code/parts")
+    let answer!: (s: CodeSnapshot) => void
+    const post = vi.fn().mockResolvedValueOnce(state(3)).mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    const client = new LocalCode(post)
+    await client.send({ type: "refresh" })
+    const done = vi.fn()
+    void actionsFor(client).run("a:message", { type: "message", threadId: "a", text: "Then docs", delivery: "queue" }).then(done)
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(done).not.toHaveBeenCalled()
+    expect(client.getSnapshot().offline).toBeFalsy()
+    answer(state(4))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(done).toHaveBeenCalledWith(true)
+    expect(post).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it("keeps Stop available after cancelling native consent", async () => {

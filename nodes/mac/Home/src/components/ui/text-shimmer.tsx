@@ -1,6 +1,7 @@
 'use client';
 import React, { useMemo } from 'react';
 import { useReducedMotionConfig } from 'motion/react';
+import { outOfView } from '@/lib/out-of-view';
 import { cn } from '@/lib/utils';
 
 export type TextShimmerProps = {
@@ -28,6 +29,7 @@ function TextShimmerComponent({
 
   return (
     <Component
+      ref={outOfView}
       className={cn(
         'text-shimmer relative inline-block bg-[length:250%_100%,auto] bg-clip-text',
         'text-transparent [--base-color:#a1a1aa] [--base-gradient-color:#000]',
