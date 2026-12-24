@@ -50,6 +50,9 @@ const from = (at: Element | null): HTMLElement[] =>
 /** What he did that is being answered now. Radix wraps a press outside in an event of its own. */
 const doing = (): Event | undefined => (window.event as CustomEvent<{ originalEvent?: Event } | undefined> | undefined)?.detail?.originalEvent ?? window.event
 
+/** What is open over the page, by its id, in the order it opened: the last is on top. */
+const layers: { id: string; close: () => void }[] = []
+
 interface Opens { open?: boolean; defaultOpen?: boolean; onOpenChange?: (open: boolean) => void }
 
 /**
@@ -66,6 +69,9 @@ interface Opens { open?: boolean; defaultOpen?: boolean; onOpenChange?: (open: b
  * Radix holds the cursor in a menu or dialog until just after what he picked there has shown, so a box that takes the
  * cursor as it appears is refused it. That box is where it goes then. Radix also puts the cursor back in a menu that is
  * fading when the mouse leaves an item, so what had it gets it again.
+ *
+ * Radix gives Escape to what is on top only a moment after that has opened. One he presses before then reaches what is
+ * under it, and is passed on to what is on top.
  *
  * Returns what its Radix root needs, and what its button and its content need, for `CursorBack`.
  */
@@ -90,6 +96,7 @@ export function useCursorBack({ open, defaultOpen = false, onOpenChange }: Opens
   if (shown) other.current = or
   const had = useRef(false)
   const inside = useRef<HTMLElement | null>(null)
+  const close = useRef(() => {})
 
   const { give, late } = useMemo(() => {
     const give = () => {
@@ -117,7 +124,12 @@ export function useCursorBack({ open, defaultOpen = false, onOpenChange }: Opens
       if (over(el) === id) { had.current = true; inside.current = el } else if (!around(el, back.current[0])) had.current = false
     }
     document.addEventListener("focusin", moved)
-    return () => document.removeEventListener("focusin", moved)
+    const layer = { id, close: () => close.current() }
+    layers.push(layer)
+    return () => {
+      document.removeEventListener("focusin", moved)
+      layers.splice(layers.indexOf(layer), 1)
+    }
   }, [shown, id])
   useEffect(() => {
     if (!shown) {
@@ -146,10 +158,13 @@ export function useCursorBack({ open, defaultOpen = false, onOpenChange }: Opens
     // An Escape he pressed while it was still opening is meant for it.
     const by = doing()
     if (!on && by && by.type !== "keydown" && by.timeStamp <= opened.current) return
+    const top = layers.at(-1)
+    if (!on && top && top.id !== id && (by as KeyboardEvent | undefined)?.key === "Escape" && layers.some((layer) => layer.id === id)) return top.close()
     if (on) { opened.current = performance.now(); pressed.current = true }
     setOwn(on)
     onOpenChange?.(on)
-  }, [onOpenChange])
+  }, [id, onOpenChange])
+  useLayoutEffect(() => { close.current = () => change(false) }, [change])
   return [{ open: shown, onOpenChange: change }, useMemo(() => ({ id, late }), [id, late])] as const
 }
 

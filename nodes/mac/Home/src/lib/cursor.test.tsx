@@ -343,3 +343,46 @@ it("stays on the open card when the page a pick opened has a box that takes the 
   await escape()
   expect(document.activeElement!.closest("[data-page]")).not.toBeNull()
 })
+
+function Layers({ under, over }: { under: "card" | "confirm"; over: "card" | "sheet" | "menu" }) {
+  const [open, setOpen] = useState(false)
+  const top = over === "card"
+    ? <><button id="over" onClick={() => setOpen(true)}>Over</button><DetailCard open={open} onOpenChange={setOpen} container={null} layoutId="over" title="Over" /></>
+    : over === "sheet"
+      ? <Sheet><SheetTrigger id="over">Over</SheetTrigger><SheetContent aria-describedby={undefined}><SheetTitle>Over</SheetTitle></SheetContent></Sheet>
+      : <DropdownMenu><DropdownMenuTrigger id="over">Over</DropdownMenuTrigger><DropdownMenuContent><DropdownMenuItem>Over</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
+  const [card, setCard] = useState(true)
+  return under === "card"
+    ? <DetailCard open={card} onOpenChange={setCard} container={null} layoutId="under" title="Under">{top}</DetailCard>
+    : <AlertDialog defaultOpen><AlertDialogContent aria-describedby={undefined}><AlertDialogTitle>Under</AlertDialogTitle>{top}</AlertDialogContent></AlertDialog>
+}
+
+it.each([["confirm", "card"], ["card", "sheet"], ["card", "card"], ["card", "menu"]] as const)("closes only what is on top when Escape comes as it opens (over a %s, a %s)", async (under, over) => {
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); el.remove() }
+  await act(async () => root.render(<StrictMode><Layers under={under} over={over} /></StrictMode>))
+  await settle()
+  const open = () => document.querySelectorAll("[role=dialog][data-state=open], [role=alertdialog][data-state=open], [role=menu][data-state=open]").length
+  const button = document.querySelector<HTMLElement>("#over")!
+  button.focus()
+  const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  // Outside act, as in a browser, what a press opens is there at once and the rest of React's work comes later.
+  env.IS_REACT_ACT_ENVIRONMENT = false
+  if (over === "menu") button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))
+  else button.click()
+  await Promise.resolve()
+  expect(open()).toBe(2)
+  // Browsers keep what is being answered in window.event; happy-dom doesn't.
+  const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
+  Object.assign(window, { event })
+  document.activeElement!.dispatchEvent(event)
+  Object.assign(window, { event: undefined })
+  await new Promise((done) => setTimeout(done, 20))
+  env.IS_REACT_ACT_ENVIRONMENT = true
+  await settle()
+  expect(open()).toBe(1)
+  expect(document.activeElement).toBe(document.querySelector("#over"))
+  await escape()
+  expect(open()).toBe(0)
+})
