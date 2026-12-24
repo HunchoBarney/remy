@@ -103,11 +103,24 @@ test("flight, car and hotel emails make one trip card that one yes can act on", 
   assert.equal(checkIn.task!.due, segments[0].start - 86_400_000);
   assert.match(checkIn.detail!, /24 h before departure/);
   assert.match(card.steps[4].detail!, /3 h before an international flight/);
-  assert.deepEqual(card.steps[5].task!.notes!.split("\n"), ["• Passport", "• Phone charger", "• Medications", "• Clothes for 4 nights", "• Toiletries"]);
+  assert.deepEqual(card.steps[5].task!.notes!.split("\n"), ["• Passport", "• Phone charger", "• Medications", "• Clothes for 3 nights", "• Toiletries"]);
   assert.deepEqual(card.facts.map((one) => one.label), ["Flight", "Car", "Hotel", "Flight", "Confirmation"]);
   assert.equal(card.facts.at(-1)!.value, "QX7K2M (flight) · H48211907 (car) · 77301459 (hotel)");
   assert.ok(!card.facts.some((one) => one.label === "Weather"));
   assert.ok(!card.steps.some((one) => one.label === "Documents to check"));
+});
+
+test("the packing list counts the nights he is away, however late he flies home", () => {
+  const clothes = (...mails: IncomingMail[]) => {
+    const card = tripCard(groupTrips(mails.flatMap((one) => readItinerary(one, home)))[0], now, home)!;
+    return card.steps.find((one) => one.label === "Packing list")!.detail!.match(/Clothes for [^,]+/)![0];
+  };
+  const back = (day: string, arrive: string) => mail(F.flightMail, { text: F.flightMail.text.replace("Mon, Dec 21, 2026", day).replace("Arrive 8:59 PM", "Arrive " + arrive) });
+  const stay = (day: string) => mail(F.hotelMail, { text: F.hotelMail.text.replace("Monday, December 21, 2026", day).replace("3 nights, ", "") });
+  assert.equal(clothes(back("Sun, Dec 20, 2026", "8:59 PM")), "Clothes for 2 nights");
+  assert.equal(clothes(back("Sat, Dec 19, 2026", "8:59 PM")), "Clothes for 1 night");
+  assert.equal(clothes(back("Sun, Dec 20, 2026", "8:59 PM"), stay("Sunday, December 20, 2026")), "Clothes for 2 nights");
+  assert.equal(clothes(stay("Sunday, December 20, 2026")), "Clothes for 2 nights");
 });
 
 test("rental pickup and return use their own airports and local times, without guessing a one-way drop-off", () => {
