@@ -6,6 +6,7 @@ import { PaletteGroup } from "@/components/palette-group"
 import { openDetail } from "@/lib/detail"
 import { clock } from "@/lib/clock"
 import { ago, dayLabel } from "@/lib/format"
+import { useKnown } from "@/lib/known"
 import { useClient, useRemyState } from "@/state"
 
 const TYPING_MS = 250
@@ -16,6 +17,7 @@ const when = (at: number) => clock() - at < 86_400_000 ? ago(at) : new Date(at).
 export function MailSearch({ query, run }: { query: string; run: (open: () => void) => void }) {
   const client = useClient()
   const { apps, connection, features, feed, mail, mailSearch, stale } = useRemyState()
+  const known = useKnown()
   const q = query.trim()
   const searchable = connection === "online" && features.includes("feed.find") && apps.some((app) => app.slug === "gmail" && app.status === "connected")
   useEffect(() => {
@@ -29,7 +31,7 @@ export function MailSearch({ query, run }: { query: string; run: (open: () => vo
   const words = q.toLowerCase().split(/\s+/)
   const has = (...text: (string | undefined)[]) => words.every((word) => text.some((part) => part?.toLowerCase().includes(word)))
   const listed = stale.feed !== undefined ? [] : [...mail ?? [], ...feed.filter((item) => item.kind === "reply" && (item.app === "gmail" || item.app === "outlook")) as MailRow[]]
-    .filter((row) => has(row.title, row.from?.name, row.from?.handle, row.snippet, ...(row.thread ?? []).map((message) => message.text)))
+    .filter((row) => has(row.title, row.from?.name, known(row.from)?.name, row.from?.handle, row.snippet, ...(row.thread ?? []).map((message) => message.text)))
   const found = mailSearch?.query === q ? mailSearch.rows ?? [] : []
   const rows = [...listed, ...found].filter((row, i, all) => all.findIndex(({ id }) => id === row.id) === i)
   const searching = searchable && (mailSearch?.query !== q || !mailSearch.rows)
@@ -42,7 +44,7 @@ export function MailSearch({ query, run }: { query: string; run: (open: () => vo
           openDetail({ kind: "feed", id: row.id })
         })}>
           <Mail /><span className="truncate">{row.title}</span>
-          <CommandShortcut className="max-w-[45%] shrink-0 truncate pl-3 tracking-normal">{row.from?.name} · {when(row.at)}</CommandShortcut>
+          <CommandShortcut className="max-w-[45%] shrink-0 truncate pl-3 tracking-normal">{known(row.from)?.name} · {when(row.at)}</CommandShortcut>
         </CommandItem>
       )}
     </PaletteGroup>

@@ -223,6 +223,12 @@ export function addressNames(mac: Pick<MacContact, "name" | "organization" | "em
   }))
 }
 
+/** Someone as he saved them in Remy, for showing. Whoever he answers, and what a message itself says, stay as they came. */
+export function asSaved<T extends { name: string; email?: string; handle?: string; id?: string; you?: boolean }>(person: T, names: Map<string, string>): T {
+  const name = person.you ? undefined : names.get(emailKey(person.email ?? person.handle ?? person.id ?? ""))
+  return name ? { ...person, name } : person
+}
+
 /** Where a name sorts: letters first, then everything else. */
 const sortKey = (name: string) => (/^[\p{L}]/u.test(fold(name)) ? "0" : "1") + fold(name)
 

@@ -13,6 +13,7 @@ import { clock as timeOf, dayLabel, taskDeadline, until } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { declined, href } from "@/lib/calendar-adapt"
 import { closeDetail, morphId, openDetail, useDetail } from "@/lib/detail"
+import { useKnown } from "@/lib/known"
 import { mailSourceLinks } from "@/lib/mail-sources"
 import { answerable, reviewMail } from "@/lib/inbox"
 import { replyOf, withNewer } from "@/lib/reply"
@@ -126,6 +127,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
   const [read, setRead] = useState(latest)
   if (latest.thread && latest !== read) setRead(latest)
   const item = latest.thread || !read.thread || unavailable ? latest : { ...latest, thread: read.thread, files: read.files, history: read.history }
+  const from = useKnown()(item.from)
   const app = apps.find((a) => a.slug === item.app)
   const listed = mail?.find((row) => row.id === item.id)
   /** Older mail that only a search found is never listed on Home, so there is nothing to teach about it. */
@@ -197,12 +199,12 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
                 <DropdownMenuItem onSelect={() => { void teachMail(client, item, false); closeDetail(detail) }}>Doesn't need me</DropdownMenuItem>
               </>
             )}
-            {item.from && (
+            {from && (
               <>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={async () => {
-                  if (await act("mute")) toast(`Muted ${item.from!.name}`, { action: { label: "Undo", onClick: () => client.send({ type: "feed.unmute", app: item.app, sender: item.from!.id ?? item.from!.name }, target) } })
-                }}>Mute {item.from.name}</DropdownMenuItem>
+                  if (await act("mute")) toast(`Muted ${from.name}`, { action: { label: "Undo", onClick: () => client.send({ type: "feed.unmute", app: item.app, sender: item.from!.id ?? item.from!.name }, target) } })
+                }}>Mute {from.name}</DropdownMenuItem>
               </>
             )}
           </More>
@@ -211,17 +213,17 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
       aside={
         (item.files?.length || item.history?.length || item.from) && (
           <>
-            {item.from && (
+            {from && (
               <div className="flex items-center gap-2.5">
-                <PersonAvatar person={item.from} size="lg" />
+                <PersonAvatar person={from} size="lg" />
                 <div className="min-w-0">
-                  <p className="truncate text-body font-medium">{item.from.name}</p>
-                  <p className="truncate text-small text-muted-foreground">{item.from.email ?? item.from.handle ?? name}</p>
+                  <p className="truncate text-body font-medium">{from.name}</p>
+                  <p className="truncate text-small text-muted-foreground">{from.email ?? from.handle ?? name}</p>
                 </div>
               </div>
             )}
             {item.files?.length ? <Group title="Attachments"><div className="space-y-2">{item.files.map((f) => <FileTile key={f.name} file={f} />)}</div></Group> : null}
-            {item.history?.length ? <Group title={item.from ? `Recent with ${item.from.name.split(" ")[0]}` : "Recent"}><RelatedList items={item.history} /></Group> : null}
+            {item.history?.length ? <Group title={from ? `Recent with ${from.name.split(" ")[0]}` : "Recent"}><RelatedList items={item.history} /></Group> : null}
           </>
         )
       }
@@ -237,7 +239,7 @@ function Thread({ item: latest, container, open, caret }: { item: FeedItem; care
           {drafting ? (
             <div className="grid min-h-28 place-items-start rounded-card border px-3 py-2.5"><TextShimmer as="span" duration={1.4} className="text-body">Drafting</TextShimmer></div>
           ) : (
-            <DraftBox draft={{ app: item.app, to: item.from ? [item.from] : [], text }} text={text} onText={(next) => client.setReplyDraft(item.id, next)} maybeSent={item.maybe_sent} placeholder="Reply" caret={caret} />
+            <DraftBox draft={{ app: item.app, to: from ? [from] : [], text }} text={text} onText={(next) => client.setReplyDraft(item.id, next)} maybeSent={item.maybe_sent} placeholder="Reply" caret={caret} />
           )}
           {stale.feed === undefined && !unavailable && replyExpected && !drafting && !item.draft && !item.saved_reply && replyEdits[item.id] === undefined && !item.maybe_sent && (
             <Button size="xs" variant="ghost" className="absolute top-1.5 right-1.5 rounded-full text-muted-foreground" disabled={sending} onClick={draft}>

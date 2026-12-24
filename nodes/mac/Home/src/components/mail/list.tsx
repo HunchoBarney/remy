@@ -9,6 +9,7 @@ import { TextShimmer } from "@/components/ui/text-shimmer"
 import type { MailDesk, MailList } from "@/bridge/mail"
 import { clock } from "@/lib/clock"
 import { morphId, openDetail } from "@/lib/detail"
+import { useKnown } from "@/lib/known"
 import type { MailAccount, MailRow } from "@/lib/mail"
 import { mailInbox } from "@/lib/mail-inbox"
 import { inLabel, mailKey } from "@/lib/mail-rows"
@@ -69,7 +70,7 @@ interface RowProps { row: MailRow; top: number; current: boolean; cursor: boolea
 
 const Row = memo(function Row({ row, top, current, cursor, selected, picking, now, accounts, view, both, desk }: RowProps) {
   const key = mailKey(row)
-  const { text, face } = who(row)
+  const { text, face } = who({ ...row, people: row.people.map(useKnown()) })
   const mark = evidence(row, now)
   const own = accounts.find((account) => account.key === row.account)
   const tags = row.labels.flatMap((id) => id !== view && own?.labels.find((label) => label.id === id && label.kind === "user") || [])

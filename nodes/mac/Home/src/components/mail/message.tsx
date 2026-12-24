@@ -8,6 +8,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { clock } from "@/lib/clock"
+import { useKnown } from "@/lib/known"
 import type { MailAddress, MailFile, MailMessage, MailThread } from "@/lib/mail"
 import { dayAndTime, exactly, fileKind, fileSize, nameOf, when } from "@/lib/mail-words"
 import { cn } from "@/lib/utils"
@@ -63,7 +64,9 @@ export function Message({ thread, message, open, onToggle, mine, many }: { threa
   const [error, setError] = useState<string>()
   const [tries, setTries] = useState(0)
   const now = clock()
-  const name = message.from.you ? "Me" : nameOf(message.from)
+  const known = useKnown()
+  const from = known(message.from)
+  const name = from.you ? "Me" : nameOf(from)
   const missing = open && message.more === true
   const { connection } = useRemyState()
   const offline = connection !== "online"
@@ -77,20 +80,20 @@ export function Message({ thread, message, open, onToggle, mine, many }: { threa
 
   if (!open) return (
     <button type="button" aria-expanded={false} onClick={onToggle} className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left outline-none hover:bg-foreground/[0.04] focus-visible:ring-2 focus-visible:ring-ring/50">
-      <PersonAvatar person={{ name: nameOf(message.from) }} className="size-7" />
+      <PersonAvatar person={{ name: nameOf(from) }} className="size-7" />
       <span className="shrink-0 font-medium">{name}</span>
       <span dir="auto" className="min-w-0 flex-1 truncate text-muted-foreground">{message.snippet}</span>
       <span className="shrink-0 text-meta text-muted-foreground tabular">{when(message.at, now)}</span>
     </button>
   )
-  const to = [...message.to, ...message.cc].map((person) => short(person, mine))
+  const to = [...message.to, ...message.cc].map((person) => short(known(person), mine))
   const recipients = to.length > 3 ? to.slice(0, 2).join(", ") + " +" + (to.length - 2) : to.join(", ")
   return (
     <article aria-label={`${name}, ${exactly(message.at)}`} className="px-3 py-3">
       <header className="flex items-start gap-3">
-        <PersonAvatar person={{ name: nameOf(message.from) }} className="size-9" />
+        <PersonAvatar person={{ name: nameOf(from) }} className="size-9" />
         <div className="min-w-0 flex-1" onClick={(e) => { if (onToggle && e.target === e.currentTarget) onToggle() }}>
-          <p className="flex min-w-0 items-baseline gap-2"><span dir="auto" className="truncate font-semibold">{name}</span>{!message.from.you && message.from.name && <span className="min-w-0 shrink-[4] truncate text-small text-muted-foreground">{message.from.email}</span>}</p>
+          <p className="flex min-w-0 items-baseline gap-2"><span dir="auto" className="truncate font-semibold">{name}</span>{!from.you && from.name && <span className="min-w-0 shrink-[4] truncate text-small text-muted-foreground">{message.from.email}</span>}</p>
           <button type="button" aria-expanded={details} onClick={() => setDetails(!details)} className="flex max-w-full items-center gap-0.5 rounded text-small text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"><span className="truncate">{recipients ? "to " + recipients : "Details"}</span><ChevronDown className={cn("size-3 shrink-0 transition-transform", details && "rotate-180")} /></button>
         </div>
         <button type="button" disabled={!many} onClick={onToggle} title={exactly(message.at)} className="shrink-0 rounded pt-0.5 text-small text-muted-foreground tabular outline-none focus-visible:ring-2 focus-visible:ring-ring/60">{dayAndTime(message.at, now)}</button>
