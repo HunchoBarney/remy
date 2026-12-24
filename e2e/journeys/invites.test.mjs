@@ -24,7 +24,7 @@ before(async () => {
   me.page.setDefaultTimeout(15_000)
   await me.sees("Design review", 30_000)
 })
-// The tests answer more in a minute than a person does, and the Brain allows a home 60 messages in one.
+// The tests send more in a row than a person does, and the Brain takes 60 messages at once from a home, then one a second.
 beforeEach(() => rig.cloud.rested(rig.account))
 after(async () => { await me?.close(); await rig?.stop() })
 
