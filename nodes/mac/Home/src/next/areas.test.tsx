@@ -234,6 +234,16 @@ it("shows beside his to-dos what he promised and what others owe him", async () 
   expect(document.body.textContent).not.toContain("Dinner on Sunday?")
 })
 
+it("says how many more there are beside his to-dos than it shows, and shows them when he asks", async () => {
+  const items = Array.from({ length: 7 }, (_, i) => ({ id: "p" + i, app: "gmail", kind: "promised" as const, from: linda, title: "Promise " + (i + 1), at: Date.now() }))
+  const { el, part } = await open(({ route }) => <Issues todos route={route} container={null} />, { type: "feed", items })
+  expect(part("You promised")).toContain("Promise 5")
+  expect(part("You promised")).not.toContain("Promise 6")
+  await press(el, "2 more")
+  expect(part("You promised")).toContain("Promise 7")
+  expect(part("You promised")).not.toContain("more")
+})
+
 const press = (el: ParentNode, text: string) => act(async () => { [...el.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent)!.includes(text))!.click() })
 const notion = { type: "apps", apps: [{ slug: "gmail", name: "Gmail", status: "connected" }, { slug: "notion", name: "Notion", status: "needs_auth", stopped_at: Date.now() }] }
 
