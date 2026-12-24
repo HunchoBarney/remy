@@ -20,7 +20,7 @@ vi.mock("@/views/home", () => ({ Home: ({ ask, decisions, working }: Record<stri
 vi.mock("@/views/inbox", () => ({ Inbox: () => null }))
 
 let root: Root | undefined
-afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; vi.useRealTimers() })
+afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear(); vi.useRealTimers() })
 
 async function open({ native = false } = {}) {
   vi.useFakeTimers()

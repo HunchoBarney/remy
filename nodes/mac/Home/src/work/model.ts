@@ -310,13 +310,13 @@ export type Command =
   /** `text`, only with a yes: the words to send instead of the ones he was asked about. */
   | { type: "request.answer"; request: string; yes: boolean; text?: string }
   | { type: "request.answer"; request: string; answers: Record<string, string[]> }
-  | { type: "issue.create"; title: string; patch?: IssuePatch }
+  | { type: "issue.create"; title: string; patch?: IssuePatch; key?: string }
   /** `was` is the words he started from: a change made to them meanwhile is never written over. */
   | { type: "issue.update"; issue: string; patch: IssuePatch; was?: Pick<IssuePatch, "title" | "body"> }
   /** `undone` resolves true when he takes it back, and nothing is removed until it resolves. */
   | { type: "issue.delete"; issue: string; undone?: Promise<boolean> }
-  | { type: "issue.comment"; issue: string; text: string }
-  | { type: "agent.create"; agent: NewAgent }
+  | { type: "issue.comment"; issue: string; text: string; key?: string }
+  | { type: "agent.create"; agent: NewAgent; key?: string }
   /** `was` is what he started from, for words he was typing. */
   | { type: "agent.update"; agent: string; patch: Partial<Omit<Agent, "id">>; was?: Partial<Omit<Agent, "id">> }
   /** One run now. `id` answers with its thread, or with the question it asks first. */

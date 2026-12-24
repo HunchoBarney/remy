@@ -1,6 +1,7 @@
 import { FolderGit2, Plus, X } from "lucide-react"
 import { useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
+import { useWords } from "@/hooks/use-words"
 import { withRepo, type Project } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
 import { Panel, Sheet } from "./overview"
@@ -13,21 +14,24 @@ export const repoName = (typed: string) =>
 export function Repositories({ project }: { project: Project }) {
   const run = useRun()
   const { offline } = useWork()
-  const [adding, setAdding] = useState(false)
-  const [typed, setTyped] = useState("")
+  const [typed = "", setTyped] = useWords<string>("repo:" + project.id)
+  const [adding, setAdding] = useState(Boolean(typed))
   const [wrong, setWrong] = useState("")
   const [asked, setAsked] = useState("")
   const opened = useRef(0)
   const open = () => { opened.current++; setAdding(true) }
-  const close = () => { setAdding(false); setTyped(""); setWrong("") }
+  const close = (next?: string) => { setAdding(false); setTyped(undefined, next); setWrong("") }
   const add = async () => {
     const repo = repoName(typed)
     if (!repo) return setWrong(/^[^\s/]+\/[^\s/]+$/.test(typed.trim()) ? "Remy can’t use that name. Check it on GitHub." : "Write it as owner/name.")
     if (withRepo(project.repos, repo) === project.repos) return setWrong(repo + " is already here.")
-    close()
+    close(typed)
     const at = opened.current
+    const taken = await run({ type: "project.repo", project: project.id, repo })
     // His words come back, unless he has opened this for something else since.
-    if (!(await run({ type: "project.repo", project: project.id, repo })) && at === opened.current) { setAdding(true); setTyped(typed) }
+    if (at !== opened.current) return
+    if (!taken) setAdding(true)
+    setTyped(taken ? undefined : typed)
   }
   return (
     <Panel title="Repositories" action={!adding && <Button size="xs" variant="ghost" className="text-muted-foreground" aria-label="Add a repository" disabled={offline} onClick={open}><Plus /> Add</Button>}>

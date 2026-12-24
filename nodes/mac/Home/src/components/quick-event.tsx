@@ -15,6 +15,7 @@ import { parseQuickEvent, repeatedHour } from "@/lib/quick-event"
 import { useClient, useRemyState } from "@/state"
 import type { CalendarSource, NewEvent } from "@/bridge/types"
 import type { MailEventDraft } from "@/lib/mail"
+import { useWords } from "@/hooks/use-words"
 
 const SOURCE: Record<string, string> = { mac: "On this Mac", googlecalendar: "Google Calendar", outlook: "Outlook", remy: "Remy" }
 
@@ -45,7 +46,7 @@ export function QuickEvent() {
       <DialogTrigger asChild>
         <Button size="sm" aria-label="New event" disabled={writing[`quick-event-${homeGeneration}`]} className="shrink-0 rounded-full"><Plus /><span className="max-[560px]:sr-only">New event</span></Button>
       </DialogTrigger>
-      {open && <EventDraft key={`${homeGeneration}:${settings?.epoch}`} close={() => setOpen(false)} onAdded={start => goToDate(getPeriodStart(new Date(start), view, weekStartsOn, numberOfDays))} />}
+      {open && <EventDraft place="event:new" key={`${homeGeneration}:${settings?.epoch}`} close={() => setOpen(false)} onAdded={start => goToDate(getPeriodStart(new Date(start), view, weekStartsOn, numberOfDays))} />}
     </Dialog>
   )
 }
@@ -53,7 +54,7 @@ export function QuickEvent() {
 const selectStyle = "h-8 w-full min-w-0 truncate rounded-lg border border-input bg-transparent px-2 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
 
 /** The new event he types, the one Remy read in a message, or one drawn on the grid offline, to check and add. */
-export function EventDraft({ close, onAdded, draft, drawn }: { close: () => void; onAdded?: (start: number) => void; draft?: MailEventDraft; drawn?: NewEvent }) {
+export function EventDraft({ place, close, onAdded, draft, drawn }: { place: string; close: () => void; onAdded?: (start: number) => void; draft?: MailEventDraft; drawn?: NewEvent }) {
   const client = useClient()
   const state = useRemyState()
   const active = useRef(true)
@@ -64,11 +65,11 @@ export function EventDraft({ close, onAdded, draft, drawn }: { close: () => void
   const { ready, sources } = todaySchedule(state, clock())
   const timed = draft?.start !== undefined && !draft.all_day ? { title: draft.title, start: draft.start, end: draft.end !== undefined && draft.end > draft.start ? draft.end : draft.start + 3_600_000 } : undefined
   const given = drawn ? drawn.title : draft ? draft.start === undefined ? draft.title : `${draft.title} ${format(draft.start, timed ? "MMMM d 'at' h:mm a" : "MMMM d")}` : ""
-  const [text, setText] = useState(given)
-  const [date, setDate] = useState<string>()
-  const [time, setTime] = useState<string>()
-  const [duration, setDuration] = useState<number>()
-  const [target, setTarget] = useState(() => drawn?.calendar || pickCalendar(sources)?.id)
+  const [mine, keep] = useWords<{ text?: string; date?: string; time?: string; duration?: number; target?: string }>(place)
+  const change = (part: typeof mine) => { const next = { ...mine, ...part }; keep(Object.values(next).some((value) => value !== undefined) ? next : undefined) }
+  const { text = given, date, time, duration } = mine ?? {}
+  const [first] = useState(() => drawn?.calendar || pickCalendar(sources)?.id)
+  const target = mine?.target ?? first
   const typed = useMemo(() => parseQuickEvent(text, clock()), [text])
   // What he drew keeps its time unless the words he types here name another
   const atDrawn = drawn && text.trim() ? { title: text.trim(), start: drawn.start, end: drawn.end } : undefined
@@ -116,6 +117,7 @@ export function EventDraft({ close, onAdded, draft, drawn }: { close: () => void
     const made = result.made
     if (made?.existing) return void toast("Found a similar event. Nothing added. Check your calendar.")
     if (made?.verified !== true) return void toast.error("Not confirmed. Check your calendar before trying again.")
+    keep(undefined)
     const activity = made.activity
     const undo = async () => {
       if (!activity || !isCurrent() || client.state.connection !== "online") return void toast.error("Calendar changed. Check the event before removing it.")
@@ -150,12 +152,8 @@ export function EventDraft({ close, onAdded, draft, drawn }: { close: () => void
       <DialogTitle>New event</DialogTitle>
       <Input aria-label="Event title and time" autoFocus placeholder={drawn ? "Title" : "Guitar lesson Friday at 3"} maxLength={240} value={text} disabled={saving}
         onChange={e => {
-          setText(e.target.value)
-          if (!e.target.value.trim()) {
-            setDate(undefined)
-            setTime(undefined)
-            setDuration(undefined)
-          }
+          const text = e.target.value === given ? undefined : e.target.value
+          change(e.target.value.trim() ? { text } : { text, date: undefined, time: undefined, duration: undefined })
           client.clearError(writeTarget)
         }} />
       <DialogDescription aria-live="polite" className="wrap-anywhere">
@@ -165,12 +163,12 @@ export function EventDraft({ close, onAdded, draft, drawn }: { close: () => void
           `${parsed.title} · ${when()} – ${format(end, day === format(end, "yyyy-MM-dd") ? "h:mm a" : "EEE, MMM d · h:mm a")}`}
       </DialogDescription>
       {base && <div className="grid grid-cols-2 gap-2">
-        <Input type="date" aria-label="Date" value={day} disabled={saving} onChange={e => setDate(e.target.value)} />
-        {!allDay && <><Input type="time" aria-label="Time" value={hour} disabled={saving} onChange={e => setTime(e.target.value)} />
-        <select aria-label="Duration" className={selectStyle} value={minutes} disabled={saving} onChange={e => setDuration(Number(e.target.value))}>
+        <Input type="date" aria-label="Date" value={day} disabled={saving} onChange={e => change({ date: e.target.value })} />
+        {!allDay && <><Input type="time" aria-label="Time" value={hour} disabled={saving} onChange={e => change({ time: e.target.value })} />
+        <select aria-label="Duration" className={selectStyle} value={minutes} disabled={saving} onChange={e => change({ duration: Number(e.target.value) })}>
           {[...new Set([15, 30, 45, 60, 90, 120, minutes, (base.end - base.start) / 60_000])].sort((a, b) => a - b).map(m => <option key={m} value={m}>{m} min</option>)}
         </select></>}
-        <select aria-label="Calendar" className={selectStyle} value={calendar?.id ?? ""} disabled={saving} onChange={e => setTarget(e.target.value)}>
+        <select aria-label="Calendar" className={selectStyle} value={calendar?.id ?? ""} disabled={saving} onChange={e => change({ target: e.target.value })}>
           {!calendar && <option value="">Choose calendar</option>}
           {calendars.map(c => <option key={c.id} value={c.id} disabled={!labels.get(c.id)}>{labels.get(c.id) ?? `${c.name || "Unnamed calendar"} (same name as another)`}</option>)}
         </select>
@@ -181,7 +179,7 @@ export function EventDraft({ close, onAdded, draft, drawn }: { close: () => void
       {validTime && overlap && <p className="truncate text-small text-coral">Overlaps {overlap.title}</p>}
       <InlineError message={state.errors[writeTarget]} />
       <DialogFooter>
-        <DialogClose asChild><Button size="sm" variant="ghost">{saving ? "Close" : "Cancel"}</Button></DialogClose>
+        <DialogClose asChild><Button size="sm" variant="ghost" onClick={() => { if (!saving) keep(undefined) }}>{saving ? "Close" : "Cancel"}</Button></DialogClose>
         <Button size="sm" className="rounded-full" disabled={!canSave} onClick={save}>{saving ? "Adding…" : "Add event"}</Button>
       </DialogFooter>
     </DialogContent>

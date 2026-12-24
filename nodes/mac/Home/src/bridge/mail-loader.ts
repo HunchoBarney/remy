@@ -3,6 +3,7 @@ import type { MailFileOut, MailRequest } from "@/lib/mail"
 import type { RemyState } from "./client"
 import type { MailDesk } from "./mail"
 import type { Inbound } from "./types"
+import type { Words } from "./words"
 
 type Send = (message: MailRequest | MailFileOut) => void
 
@@ -14,7 +15,7 @@ export class MailLoader {
   private loading?: Promise<MailDesk>
   private listeners = new Set<() => void>()
 
-  constructor(private send: Send) {}
+  constructor(private send: Send, private words?: () => Words) {}
 
   /** Says when the store arrives. */
   subscribe = (listener: () => void) => {
@@ -22,9 +23,9 @@ export class MailLoader {
     return () => { this.listeners.delete(listener) }
   }
 
-  start = (Desk: new (send: Send) => MailDesk) => {
+  start = (Desk: new (send: Send, words?: () => Words) => MailDesk) => {
     if (this.desk) return this.desk
-    const desk = this.desk = new Desk(this.send)
+    const desk = this.desk = new Desk(this.send, this.words)
     if (this.cleared) desk.clear()
     if (this.home) desk.sync(this.home)
     queueMicrotask(() => this.listeners.forEach((listener) => listener()))
@@ -45,6 +46,7 @@ export class MailLoader {
   receive(message: Inbound) { return this.desk ? this.desk.receive(message) : message.type.startsWith("mail.") }
   removed(slug: string, key?: string) { this.desk?.removed(slug, key) }
   clear() { this.cleared = true; this.desk?.clear() }
+  again() { this.desk?.again() }
   dispose() { this.desk?.dispose() }
 
   find: MailDesk["find"] = async (query, limit) => (await this.load()).find(query, limit)

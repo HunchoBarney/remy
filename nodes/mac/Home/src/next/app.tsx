@@ -17,7 +17,7 @@ export default function NextApp({ bridge, native }: { bridge: Bridge; native: bo
   const route = useWindowRoute(homeGeneration)
   const shown = useRef(route)
   useEffect(() => { shown.current = route }, [route])
-  const [store] = useState(() => new WorkStore(source, sayRefused(() => shown.current)))
+  const [store] = useState(() => new WorkStore(source, sayRefused(() => shown.current), undefined, () => client.words))
   useEffect(() => source.start(), [source])
   // He may leave from any page, and Home says what happened while he was gone.
   useEffect(() => { watchAway() }, [])

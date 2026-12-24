@@ -331,7 +331,7 @@ export class CoreSource implements WorkSource {
       }
       case "request.answer": await this.change({ op: "request.answer", request: command.request, ...("yes" in command ? { yes: command.yes, text: command.text } : { answers: command.answers }) }); return {}
       case "issue.create": {
-        const { made } = await this.change({ op: "issue.create", issue: { title: command.title, ...this.issuePatch(command.patch ?? {}) } })
+        const { made } = await this.change({ op: "issue.create", issue: { title: command.title, ...this.issuePatch(command.patch ?? {}) } }, command.key)
         return { id: made }
       }
       case "issue.update": {
@@ -346,11 +346,11 @@ export class CoreSource implements WorkSource {
         await this.change({ op: "issue.delete", issue: command.issue, expect })
         return {}
       }
-      case "issue.comment": await this.change({ op: "issue.comment", issue: command.issue, text: command.text }); return {}
+      case "issue.comment": await this.change({ op: "issue.comment", issue: command.issue, text: command.text }, command.key); return {}
       case "agent.create": {
         const { name, instructions, face, kind, project, schedule, connections } = command.agent
         const grants = this.read().connections.flatMap((c) => (connections[c.id] ? [grant(c, connections[c.id])] : []))
-        const { made } = await this.change({ op: "agent.create", agent: { name, instructions, avatar: face, tools: toolsFor(kind, grants), connections: grants, project, schedule } })
+        const { made } = await this.change({ op: "agent.create", agent: { name, instructions, avatar: face, tools: toolsFor(kind, grants), connections: grants, project, schedule } }, command.key)
         return { id: made }
       }
       case "agent.update": {
@@ -852,13 +852,13 @@ export class CoreSource implements WorkSource {
 
   private get = (query: CoreQuery) => this.ask({ type: "core.get", query })
   private async change(command: CoreCommand, key: string = uuid()) {
-    if (!this.loaded) throw new Refused(OFFLINE)
+    if (!this.loaded) throw new Refused(OFFLINE, "unsent")
     const reply = await this.ask({ type: "core.change", key, command: JSON.parse(JSON.stringify(command)) as CoreCommand })
     this.take(reply)
     return reply
   }
   private ask<S extends Sent>(sent: S) {
-    if (!this.ready) return Promise.reject(new Refused(OFFLINE))
+    if (!this.ready) return Promise.reject(new Refused(OFFLINE, "unsent"))
     return new Promise<Answered<S>>((done, fail) => {
       const message = { ...sent, id: "core-" + uuid() } as unknown as Asked
       const timer = setTimeout(() => { this.waiting.delete(message.id); fail(new Refused(UNSURE)) }, ANSWER_MS)

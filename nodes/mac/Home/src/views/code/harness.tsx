@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { ArrowLeft, Folder, GitBranch, SquarePen, X } from "lucide-react"
 import type { CodeClient } from "@/bridge/code"
 import { Button } from "@/components/ui/button"
@@ -32,7 +32,7 @@ function useListed(client: CodeClient) {
 }
 
 /** The harness parts in today's Code view, until the app's one conversation place holds them. */
-export function Harness({ client }: { client: CodeClient }) {
+export function Harness({ client, origin }: { client: CodeClient; origin?: (core: string) => ReactNode }) {
   const listed = useListed(client)
   const open = useCode(client, s => s.open)
   const actions = useActions(client)
@@ -118,6 +118,7 @@ export function Harness({ client }: { client: CodeClient }) {
           {thread && <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-small text-muted-foreground">
             <span className="flex min-w-0 max-w-full items-center gap-1.5" title={folder?.path}><Folder className="size-4 shrink-0" /><span className="truncate">{folder?.name}</span></span>
             {thread.branch && <span className="flex min-w-0 max-w-72 items-center gap-1.5" title={thread.branch}><GitBranch className="size-4 shrink-0" /><span className="truncate">{thread.branch}</span></span>}
+            {thread.core && origin?.(thread.core)}
             <span role="status" className="min-w-0"><TaskStatus state={taskState(thread)} /></span>
           </div>}
           {place.threadId ? <>
