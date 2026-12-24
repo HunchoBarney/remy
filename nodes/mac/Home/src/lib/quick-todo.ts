@@ -11,7 +11,7 @@ export function readWhen(text: string, now: number): { title: string; start: num
   if (when.start.isCertain("timezoneOffset") || /\blast\b/i.test(when.text) || /^(?:sun|sat|wed)$|\bweek(?:end)?$/.test(when.text)) return
   const before = line.slice(0, when.index)
   // “Buy plywood 3/4” is a size, and Black Friday a name.
-  if ((/^\d{1,2}\/\d{1,2}$/.test(when.text) && !/\b(?:by|due|on)\s+$/i.test(before)) || /\b(?:ash|black|cyber|easter|fat|freaky|good|palm|ruby|shrove|super)\s+$/i.test(before)) return
+  if ((/^\d{1,2}\/\d{1,2}$/.test(when.text) && !/\b(?:by|due|on)\s+$/i.test(before)) || (/^(?:mon|tues|wednes|thurs|fri|satur|sun)day\b/i.test(when.text) && /\b(?:ash|black|cyber|easter|fat|freaky|good|palm|ruby|shrove|super)\s+$/i.test(before))) return
   const title = before.replace(/[\s,:–—-]+$/, "").replace(/\s+(?:due(?: by| on)?|by|on|at)$/i, "")
   // “Move lunch to Friday” or “every Friday” says more than when it is due.
   if (!/[\p{L}\p{N}]/u.test(title) || /\b(?:about|after|and|before|between|every(?: other)?|for|from|in|next|of|or|since|than|the|this|through|till?|to|until|with)$/i.test(title)) return
