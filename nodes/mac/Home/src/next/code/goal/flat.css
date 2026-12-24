@@ -3,7 +3,11 @@
 /* Times stay readable where the band runs behind them. */
 .goal-time > span { color: color-mix(in srgb, var(--foreground) 58%, transparent); }
 
+/* In steps, like the Mac's own, so one ring and a list of them go round alike. */
 @keyframes goal-works { to { transform: rotate(1turn); } }
-.goal-works { animation: goal-works 1.4s linear infinite; }
-:root[data-asleep] .goal-works { animation-play-state: paused; }
-@media (prefers-reduced-motion: reduce) { .goal-works { animation: none; } }
+@keyframes goal-rings { to { transform: translateX(-100%); } }
+.goal-works { animation: goal-works 1.4s steps(12) infinite; }
+.goal-rings { animation: goal-rings 1.4s steps(12) infinite; }
+.goal-rings rect { transition: transform 0.3s cubic-bezier(0.23, 1, 0.32, 1); }
+.goal-works[data-out], :root[data-asleep] :is(.goal-works, .goal-rings) { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .goal-works, .goal-rings { animation: none; } .goal-rings rect { transition: none; } }

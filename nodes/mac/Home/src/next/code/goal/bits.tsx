@@ -1,7 +1,6 @@
-import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react"
-import { motion, useReducedMotionConfig } from "motion/react"
+import { memo, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { useReducedMotionConfig } from "motion/react"
 import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, Square } from "lucide-react"
-import { AnimatePresence } from "@/components/in-place"
 import { Prose, WebLink } from "@/components/prose"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { quick } from "@/lib/motion"
@@ -14,17 +13,48 @@ import { ShortlistCard } from "../../shortlist"
 import type { Look } from "./goals"
 import "./flat.css"
 
+const ring = { viewBox: "0 0 12 12", className: "size-3 text-blue", role: "img", "aria-label": "Working", fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" } as const
+const track = <circle cx="6" cy="6" r="4.4" opacity="0.28" />
+const ARC = "M6 1.6 A4.4 4.4 0 0 1 10.4 6"
+let watch: IntersectionObserver | undefined
+/** Marks what is scrolled out of view, so it can rest there. */
+const outOfView = (el: Element | null) => {
+  if (!el || typeof IntersectionObserver === "undefined") return
+  const seen = watch ??= new IntersectionObserver((all) => all.forEach((one) => one.target.toggleAttribute("data-out", !one.isIntersecting)))
+  seen.observe(el)
+  return () => seen.unobserve(el)
+}
 /** A thin ring going round while something works. */
-export const Works = () => <svg viewBox="0 0 12 12" className="goal-works size-3 text-blue" role="img" aria-label="Working" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="6" cy="6" r="4.4" opacity="0.28" /><path d="M6 1.6 A4.4 4.4 0 0 1 10.4 6" /></svg>
-export function Mark({ state }: { state: Look }) {
+const Works = () => <svg ref={outOfView} {...ring} className={cn(ring.className, "goal-works")}>{track}<path d={ARC} /></svg>
+
+const STEPS = 12, RING = 12
+/**
+ * What goes round in the rings of a whole list. Each ring on its own is a layer the window puts together again on every
+ * frame, which 40 agents at work made most of what it did. Here they are one picture with every step of the turn side
+ * by side, and it moves along behind a gap one ring wide. The rows draw the rest of their ring with `<Mark still>`.
+ */
+export function Rings({ at }: { at: { id: string; y: number }[] }) {
+  const id = useId()
+  if (!at.length) return null
+  const height = at.at(-1)!.y + RING
+  return (
+    <div aria-hidden className="pointer-events-none absolute top-0 left-5 w-3 overflow-hidden" style={{ height }}>
+      <svg width={STEPS * RING} height={height} className="goal-rings block max-w-none text-blue" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+        <pattern id={id} width={STEPS * RING} height={RING} patternUnits="userSpaceOnUse">{Array.from({ length: STEPS }, (_, n) => <path key={n} d={ARC} transform={`translate(${n * RING} 0) rotate(${(n * 360) / STEPS} 6 6)`} />)}</pattern>
+        {at.map((one) => <rect key={one.id} width={STEPS * RING} height={RING} stroke="none" fill={`url(#${id})`} style={{ transform: `translateY(${one.y}px)` }} />)}
+      </svg>
+    </div>
+  )
+}
+export function Mark({ state, still }: { state: Look; /** `Rings` turns it. */ still?: boolean }) {
   return (
     <span className="grid size-3 shrink-0 place-items-center">
-      {state === "asks" ? <span role="img" aria-label="Needs you" className="size-[7px] rounded-full bg-coral" /> : state === "works" ? <Works /> : state === "failed" ? <CircleAlert aria-label="Couldn’t finish" className="size-3 text-destructive" strokeWidth={2.25} /> : <span className="size-[5px] rounded-full bg-foreground/25" />}
+      {state === "asks" ? <span role="img" aria-label="Needs you" className="size-[7px] rounded-full bg-coral" /> : state === "works" ? (still ? <svg {...ring}>{track}</svg> : <Works />) : state === "failed" ? <CircleAlert aria-label="Couldn’t finish" className="size-3 text-destructive" strokeWidth={2.25} /> : <span className="size-[5px] rounded-full bg-foreground/25" />}
     </span>
   )
 }
-export function TaskMark({ state, asks, failed }: { state: IssueState; asks?: boolean; failed?: boolean }) {
-  if (asks || failed || state === "doing") return <Mark state={asks ? "asks" : failed ? "failed" : "works"} />
+export function TaskMark({ state, asks, failed, still }: { state: IssueState; asks?: boolean; failed?: boolean; still?: boolean }) {
+  if (asks || failed || state === "doing") return <Mark state={asks ? "asks" : failed ? "failed" : "works"} still={still} />
   return (
     <span className="grid size-3 shrink-0 place-items-center text-muted-foreground">
       {state === "done" ? <Check className="size-3 text-lime-600 dark:text-lime-500" strokeWidth={2.75} aria-label="Done" /> : <span className={cn("size-[9px] rounded-full border-[1.5px] border-current", state === "todo" && "opacity-50")}>{state === "review" && <span className="block size-full scale-50 rounded-full bg-current" />}</span>}
@@ -32,18 +62,18 @@ export function TaskMark({ state, asks, failed }: { state: IssueState; asks?: bo
   )
 }
 
-/** Words that change in place, without the line moving. */
+/** Words that change in place, without the line moving. Out of view they just change. */
 export function Now({ children, className }: { children: string; className?: string }) {
   const reduce = useReducedMotionConfig()
-  // `y` would run on the page's own thread. Motion doesn't leave a transform out by itself for less motion, so this does.
-  const at = (y: number) => (reduce ? {} : { transform: `translateY(${y}px)` })
-  return (
-    <span className={cn("grid min-w-0 flex-1 overflow-hidden", className)} title={children}>
-      <AnimatePresence initial={false}>
-        <motion.span key={children} initial={{ opacity: 0, ...at(5) }} animate={{ opacity: 1, ...at(0) }} exit={{ opacity: 0, ...at(-5) }} transition={quick} className="col-start-1 row-start-1 min-w-0 truncate">{children}</motion.span>
-      </AnimatePresence>
-    </span>
-  )
+  const line = useRef<HTMLSpanElement>(null)
+  const said = useRef(children)
+  useLayoutEffect(() => {
+    if (said.current === children) return
+    said.current = children
+    const el = line.current!
+    if (!reduce && !el.parentElement!.hasAttribute("data-out")) el.animate?.([{ opacity: 0, transform: "translateY(5px)" }, { opacity: 1, transform: "none" }], { duration: quick.duration * 1000, easing: `cubic-bezier(${quick.ease})` })
+  }, [children, reduce])
+  return <span ref={outOfView} className={cn("grid min-w-0 flex-1 overflow-hidden", className)} title={children}><span ref={line} className="min-w-0 truncate">{children}</span></span>
 }
 
 export const Heading = ({ children, count }: { children: ReactNode; count: number }) => <h3 className="flex h-8 items-end gap-1.5 px-3 pb-1.5 text-small font-medium text-foreground/70">{children}<span className="font-normal text-foreground/50 tabular">{count}</span></h3>

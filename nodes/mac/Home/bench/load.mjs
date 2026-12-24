@@ -245,6 +245,8 @@ const use = {
     await openGoal(page)
     return { working: await measure("working", () => stream(page, 6000, "bench.core.tick()"), 0) }
   },
+  // The same 40 agents while none of them says anything new, which is most of the time: what showing them at work costs.
+  "use-next-goal-quiet": async (page, measure) => { await openGoal(page); await page.waitForTimeout(1500); return { quiet: await measure("quiet", undefined, 6000) } },
   "use-next-goal-type": async (page, measure) => {
     await openGoal(page)
     const box = page.locator("[data-shell=code] textarea").first()
