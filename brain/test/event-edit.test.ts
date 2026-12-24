@@ -21,7 +21,7 @@ function rig(options: { writable?: boolean; zone?: string } = {}) {
   };
   const edits = new EventEdits(new Calendar(memorySql(), () => NOW));
   const open = (id: string) => edits.details(route, "primary", id, LA);
-  const seen = ({ title, start, end, all_day, guests, rule }: EventDetails) => ({ title, start, end, ...(all_day ? { all_day } : {}), guests: guests.map((one) => one.email!), ...(rule ? { rule } : {}) });
+  const seen = ({ title, start, end, all_day, guests, rule, everyone }: EventDetails) => ({ title, start, end, ...(all_day ? { all_day } : {}), guests: guests.map((one) => one.email!), ...(rule ? { rule } : {}), ...(everyone ? { everyone: everyone.map((one) => one.email!) } : {}) });
   const press = (id: string | undefined, was: EventDetails | undefined, change: EventChange, scope: Scope = "one", tell = true, name = "press-one") =>
     eventPress({ calendar: "primary", ...(id ? { event: id } : {}), press: name, scope, tell, ...(was ? { was: seen(was) } : {}), change }, NOW);
   const save = (...args: Parameters<typeof press>) => edits.save(route, press(...args), LA, () => false);
@@ -101,8 +101,13 @@ test("a new event whose answer was lost is never added twice, nor its guests tol
   assert.equal(google.rows.size, 1);
   assert.deepEqual(google.emails, [{ to: "ana@example.com", about: "Party", kind: "invite" }]);
   assert.deepEqual([...google.rows.values()][0].recurrence, ["RRULE:FREQ=YEARLY"]);
-  await save(undefined, undefined, { ...change, title: "Big party" });
-  assert.deepEqual([...google.rows.values()].map(({ summary }) => summary), ["Big party"], "a later press with something changed changes the same event");
+  const row = [...google.rows.values()][0];
+  row.attendees[0].responseStatus = "accepted";
+  const { repeat: _, ...once } = change;
+  for (const other of [{ ...change, title: "Dentist" }, once, { ...change, add: [] }, { ...change, place: "Home" }]) {
+    await assert.rejects(save(undefined, undefined, other), /Your last try did add "Party" on Sat Dec 19 7 pm, so nothing more was added/, "it may be another event altogether");
+  }
+  assert.deepEqual([google.rows.size, row.summary, row.attendees[0].responseStatus, google.emails.length, google.writes.length], [1, "Party", "accepted", 1, 2]);
 });
 
 test("a new weekly event starts on the first of its days, and ends on the last day he picked", async () => {
@@ -272,6 +277,155 @@ test("deleting takes one, the rest or all, tells guests only when he says, and a
   await remove("standup_20261221T170000Z", "all");
   assert.deepEqual(starts(), []);
   assert.deepEqual(google.emails.filter(({ kind }) => kind === "cancel").map(({ to }) => to), ["ana@example.com", "bo@example.com"]);
+});
+
+const names = (guests: { email?: string }[] = []) => guests.map(({ email }) => email!.split("@")[0]);
+const HOUR = 3_600_000, DAY = 24 * HOUR;
+
+test("opening one date names everyone on any other, and a guest added to one of them since stops a change to them all", async () => {
+  const { google, open, save } = rig();
+  weekly(google);
+  const own = "standup_20261221T170000Z", id = "standup_20261214T170000Z";
+  await save(own, await open(own), { add: [{ email: "zed@example.com" }], remove: ["ana@example.com", "bo@example.com"] }, "one", false);
+  const was = await open(own);
+  assert.deepEqual([names(was.guests), names(was.everyone)], [["me", "zed"], ["ana", "bo", "zed"]]);
+  assert.deepEqual(names((await open(id)).everyone), ["ana", "bo", "zed"]);
+  google.rows.get("standup")!.attendees.push(guest("cy"));
+  const writes = google.writes.length;
+  for (const scope of ["all", "following"] as const) await assert.rejects(save(own, was, { title: "Sync" }, scope), /has changed since you opened it/);
+  assert.equal(google.writes.length, writes);
+  await save(own, was, { title: "Sync" }, "one", false);
+  const now = await open(id);
+  google.emails.length = 0;
+  await save(id, now, { add: [{ email: "dee@example.com" }] }, "all");
+  assert.deepEqual([...new Set(google.emails.map(({ to }) => to.split("@")[0]))].sort(), [...names(now.everyone), "dee"].sort(), "everyone emailed was named");
+});
+
+test("only one date can change when Google doesn't show them all", async () => {
+  const { google, open, save, remove } = rig(), run = google.run.bind(google);
+  weekly(google);
+  google.run = (tool, args) => tool.endsWith("EVENTS_LIST") ? { ...run(tool, args), nextPageToken: "more" } : run(tool, args);
+  const id = "standup_20261221T170000Z", was = await open(id);
+  assert.deepEqual([was.scopes, was.everyone && names(was.everyone)], [{ change: ["one"], delete: ["one"] }, ["ana", "bo"]]);
+  await assert.rejects(save(id, was, { title: "Sync" }, "all"), /didn't show every date/);
+  await assert.rejects(remove(id, "all"), /didn't show every date/);
+  assert.equal(google.writes.length, 0);
+});
+
+test("a split tried again with something changed keeps the answers guests gave since", async () => {
+  const { google, open, save, starts } = rig();
+  weekly(google);
+  const id = "standup_20261221T170000Z", was = await open(id), run = google.run.bind(google);
+  let gets = 0;
+  google.run = (tool, args) => { if (tool.endsWith("EVENTS_GET") && ++gets === 3) throw Object.assign(new Error("Backend Error"), { status: 503 }); return run(tool, args); };
+  await assert.rejects(save(id, was, { title: "Sync", place: "Room 4" }, "following"), /Couldn't confirm/);
+  const made = [...google.rows.values()].find((one) => one.summary === "Sync")!;
+  made.attendees[2].responseStatus = "accepted";
+  await save(id, was, { title: "Sync up" }, "following");
+  assert.deepEqual([made.summary, made.location, made.attendees.map((one: any) => one.responseStatus)], ["Sync up", "", ["accepted", "accepted", "accepted"]]);
+  assert.deepEqual([starts("Standup").length, starts("Sync up").length], [2, 4]);
+});
+
+test("a series that ends on a day keeps all its dates when they move", async () => {
+  const until = { recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20261222T075959Z"] }, id = "standup_20261214T170000Z";
+  for (const [scope, kept] of [["all", ["2026-12-08T17:00:00Z"]], ["following", ["2026-12-07T17:00:00Z"]]] as const) {
+    const { google, open, save, starts } = rig();
+    weekly(google, until);
+    const was = await open(id);
+    await save(id, was, { start: was.start + DAY, end: was.end + DAY }, scope);
+    assert.deepEqual(starts(), [...kept, "2026-12-15T17:00:00Z", "2026-12-22T17:00:00Z"], scope);
+  }
+});
+
+test("dates changed or deleted on their own are counted, before and after the one he opened", async () => {
+  const { google, open, save, remove } = rig();
+  weekly(google);
+  const id = "standup_20261221T170000Z";
+  await remove("standup_20261214T170000Z", "one", false);
+  assert.deepEqual([(await open(id)).apart, (await open(id)).odd], [1, undefined]);
+  const later = "standup_20261228T170000Z";
+  await save(later, await open(later), { title: "Planning" }, "one", false);
+  assert.deepEqual([(await open(id)).apart, (await open(id)).odd], [2, 1]);
+});
+
+test("a date moved on its own never drags the others to its day", async () => {
+  const { google, open, save, starts } = rig();
+  weekly(google);
+  const id = "standup_20261214T170000Z", first = await open(id);
+  await save(id, first, { start: first.start + DAY, end: first.end + DAY }, "one", false);
+  const was = await open(id);
+  assert.deepEqual([was.day, was.says], ["2026-12-14", "every week on Mon, 6 times"]);
+  await assert.rejects(save(id, was, { start: was.start + DAY, end: was.end + DAY }, "all"), /moved on its own, so it can't move the others/);
+  await save(id, was, { repeat: { every: "week", count: 3 } }, "all");
+  assert.deepEqual(starts(), ["2026-12-07T17:00:00Z", "2026-12-14T17:00:00Z", "2026-12-21T17:00:00Z"]);
+  const again = "standup_20261214T170000Z", monday = await open(again);
+  await save(again, monday, { start: monday.start + DAY, end: monday.end + DAY }, "one", false);
+  const moved = await open(again);
+  await save(again, moved, { start: moved.start + HOUR, end: moved.end + HOUR }, "all");
+  assert.deepEqual(starts(), ["2026-12-07T18:00:00Z", "2026-12-14T18:00:00Z", "2026-12-21T18:00:00Z"]);
+});
+
+test("a move that would lose dates of a series, or change nothing, is refused", async () => {
+  const { google, open, save, starts } = rig();
+  weekly(google, { recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO,TH;COUNT=6"] });
+  const id = "standup_20261210T170000Z", was = await open(id), before = starts();
+  for (const by of [7, 4]) await assert.rejects(save(id, was, { start: was.start + by * DAY, end: was.end + by * DAY }, "all"), /can't move every date of that event to that day/);
+  await assert.rejects(save(id, was, { start: was.start + 4 * DAY, end: was.end + 4 * DAY }, "following"), /can't move those dates to that day/);
+  assert.deepEqual([starts(), google.writes.length], [before, 0]);
+});
+
+test("a repeat falls on the day he sees, whatever zone the event is kept in", async () => {
+  const { google, open, save, starts } = rig();
+  // Friday, December 18, 5 PM for him
+  google.add({ id: "call", summary: "Call", start: time("2026-12-19T01:00:00Z", "UTC"), end: time("2026-12-19T02:00:00Z", "UTC") });
+  await save("call", await open("call"), { repeat: { every: "week", days: ["MO", "TU", "WE", "TH", "FR"], count: 3 } });
+  assert.deepEqual(starts("Call"), ["2026-12-19T01:00:00Z", "2026-12-22T01:00:00Z", "2026-12-23T01:00:00Z"]);
+  // Kept as Tuesdays in UTC, which are his Mondays: shown without a day, and never rewritten a day off
+  google.add({ id: "sync", summary: "Sync", start: time("2026-12-08T01:00:00Z", "UTC"), end: time("2026-12-08T02:00:00Z", "UTC"), recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=TU"] });
+  const id = "sync_20261215T010000Z", was = await open(id);
+  assert.deepEqual([was.repeat, was.says, was.scopes!.change], [undefined, "every week, on dates set in Google Calendar", ["one", "all"]]);
+  await save(id, was, { start: was.start + HOUR, end: was.end + HOUR }, "all");
+  assert.deepEqual(starts("Sync").slice(0, 2), ["2026-12-08T02:00:00Z", "2026-12-15T02:00:00Z"]);
+});
+
+test("a monthly repeat has to be on the week its first date is in", async () => {
+  const { google, open, save } = rig();
+  const third = { start: Date.parse("2026-12-16T18:00:00Z"), end: Date.parse("2026-12-16T19:00:00Z") };
+  await assert.rejects(save(undefined, undefined, { title: "Board", ...third, repeat: { every: "month", nth: 1 } }), /doesn't fall on the event's own day/);
+  google.add({ id: "board", summary: "Board", start: time("2026-12-16T18:00:00Z"), end: time("2026-12-16T19:00:00Z") });
+  await assert.rejects(save("board", await open("board"), { repeat: { every: "month", nth: 1 } }), /doesn't fall on the event's own day/);
+  assert.equal(google.writes.length, 0);
+});
+
+test("a series someone else organizes is never split, and what deleting does follows who organizes it", async () => {
+  const { google, open, save } = rig();
+  weekly(google, { organizer: { email: "ana@example.com" }, guestsCanModify: true });
+  const id = "standup_20261221T170000Z", was = await open(id);
+  assert.deepEqual([was.can, was.theirs, was.scopes], ["change", true, { change: ["one", "all"], delete: ["one", "all"] }]);
+  await assert.rejects(save(id, was, { title: "Sync" }, "following"), /can't change this and the following/);
+  google.add({ id: "town", summary: "Town hall", start: time("2026-12-12T20:00:00Z"), end: time("2026-12-12T21:00:00Z"), attendees: [ME, guest("ana")], attendeesOmitted: true });
+  const town = await open("town");
+  assert.deepEqual([town.can, town.theirs, town.unlisted], ["nothing", undefined, true]);
+});
+
+test("long notes come whole, so adding to them loses nothing", async () => {
+  const { google, open, save } = rig(), notes = "a".repeat(8000) + "END";
+  google.add({ id: "n", summary: "N", description: notes, start: time("2026-12-12T20:00:00Z"), end: time("2026-12-12T21:00:00Z") });
+  await save("n", await open("n"), { notes: `${(await open("n")).notes} x` });
+  assert.equal(google.rows.get("n")!.description, `${notes} x`);
+});
+
+test("deleting what is already gone counts as deleted only when all he asked for is gone", async () => {
+  const { google, open, edits, route, press, starts } = rig();
+  weekly(google);
+  const id = "standup_20261221T170000Z", was = await open(id);
+  const gone = (scope: Scope) => edits.remove(route, press(id, was, {}, scope), LA, () => false);
+  google.change({ method: "DELETE", event_id: id });
+  assert.match((await gone("one")).item.text, /^Deleted "Standup" on/);
+  for (const scope of ["all", "following"] as const) await assert.rejects(gone(scope), /has gone/);
+  assert.equal(starts().length, 5);
+  google.change({ method: "DELETE", event_id: "standup" });
+  assert.match((await gone("all")).item.text, /^Deleted every "Standup"/);
 });
 
 test("what a window sends is checked before Google hears of it", async () => {

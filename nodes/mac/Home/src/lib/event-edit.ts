@@ -1,7 +1,7 @@
 import { format, startOfDay } from "date-fns"
 import type { CalEvent, CalendarSource } from "@/bridge/types"
 import { EVENT_EDIT, type EventChange, type EventDetails, type EventGuest, type Guest, type Scope, type Seen } from "../../../../../brain/src/event-contract"
-import { addDays, movedTo, nthOf, type Repeat, WEEK, weekdayOf } from "../../../../../brain/src/repeats"
+import { addDays, daysBetween, firstDay, movedTo, nthAt, nthOf, type Repeat, WEEK, weekdayOf } from "../../../../../brain/src/repeats"
 
 export { addDays, sayRepeat, WEEK, weekdayOf, type Repeat, type Weekday } from "../../../../../brain/src/repeats"
 export type { EventDetails, EventGuest, Guest, Scope } from "../../../../../brain/src/event-contract"
@@ -33,16 +33,20 @@ export const isShared = (event: CalEvent) => Boolean(event.repeats || event.answ
 /** An event from the calendar, to show while Google is asked for the rest of it. */
 export const asDetails = ({ title, start, end, all_day, place, notes, guest_list, attendees }: CalEvent): EventDetails => ({ title, start, end, all_day, place, notes, guests: guest_list ?? attendees ?? [], can: "nothing" })
 
-export const seenOf = ({ title, start, end, all_day, guests, rule }: EventDetails): Seen =>
-  ({ title, start, end, ...(all_day && { all_day }), guests: guests.flatMap(({ email }) => email ?? []), ...(rule && { rule }) })
+export const seenOf = ({ title, start, end, all_day, guests, rule, everyone }: EventDetails): Seen =>
+  ({ title, start, end, ...(all_day && { all_day }), guests: guests.flatMap(({ email }) => email ?? []), ...(rule && { rule }), ...(everyone && { everyone: everyone.flatMap(({ email }) => email ?? []) }) })
 
 const has = (guests: { email?: string }[], email: string) => guests.some((one) => one.email?.toLowerCase() === email.toLowerCase())
 
-/** The same repeat after its event moved to another day. */
-export function follow(repeat: Repeat, from: string, to: string): Repeat {
-  if (from === to) return repeat
-  const moved = movedTo(repeat, from, to)
-  return moved.nth ? { ...moved, nth: nthOf(to) } : moved
+/** A repeat he picked after its event moved to another day. It still ends on the day he chose. */
+export function follow({ until, ...repeat }: Repeat, from: string, to: string): Repeat {
+  return { ...movedTo(repeat, from, to), ...(until && { until }) }
+}
+
+/** The first day a repeat he picked falls on, from `on`, and that repeat as it starts there. */
+export function startsOn(repeat: Repeat, on: string): { day: string; repeat: Repeat } {
+  const day = firstDay(repeat, on)
+  return { day, repeat: nthAt(repeat, day) }
 }
 
 /** What two repeats have to share to be the same choice, whatever their end. */
@@ -69,25 +73,35 @@ export interface EventPlan {
   guests: EventGuest[]; repeat: Repeat | null; /** The day the repeat is said from: moving one date leaves the others where they are. */ on: string; scope: Scope; scopes: Scope[]; change: EventChange;
   /** Everyone Google would email, with whoever is being taken off. */
   told: (EventGuest & { gone?: true })[];
+  /** Dates changed or deleted on their own that a change to every date may put back. */
+  reset: number;
   wrong?: string;
 }
 
 /** The event with his changes on it, and what Save would send: only what still differs from Google's. */
 export function planOf(words: EventWords, details: EventDetails): EventPlan {
   const was = fieldsOf(details.start, details.end, details.all_day)
-  const all_day = words.all_day ?? Boolean(details.all_day), from = words.from ?? was.from!, to = words.to ?? was.to!
-  const retimed = words.from || words.to || words.all_day !== undefined
+  const opened = dayOf(details.start), own = details.day ?? opened, kept = details.repeat ?? null
+  let chosen = words.repeat !== undefined && !sameRepeat(words.repeat, kept, own) ? words.repeat : undefined
+  let from = words.from ?? was.from!, to = words.to ?? was.to!
+  // Google counts an event's own day whether or not its repeat names it, so the event goes to the first day that does, in sight
+  if (chosen && from[0]) {
+    const first = startsOn(chosen, from[0]), by = daysBetween(from[0], first.day)
+    chosen = first.repeat
+    if (by) [from, to] = [[first.day, from[1]], [to[0] && addDays(to[0], by), to[1]]]
+  }
+  const all_day = words.all_day ?? Boolean(details.all_day)
+  const retimed = words.from || words.to || words.all_day !== undefined || from[0] !== was.from![0]
   const { start, end } = retimed ? timesOf({ from, to, all_day }) : details
   const moved = start !== details.start || end !== details.end || all_day !== Boolean(details.all_day)
   const title = words.title ?? details.title, place = words.place ?? details.place ?? "", notes = words.notes ?? details.notes ?? ""
   const add = (words.add ?? []).filter(({ email }) => !has(details.guests, email))
   const remove = (words.remove ?? []).filter((email) => has(details.guests, email))
-  const kept = details.repeat ?? null
-  const chosen = words.repeat !== undefined && !sameRepeat(words.repeat, kept, dayOf(details.start)) ? words.repeat : undefined
   const offered = details.scopes ? (chosen === undefined ? details.scopes.change : chosen === null && details.scopes.delete.includes("following") ? ["following" as const] : details.scopes.change.filter((one) => one !== "one")) : []
   const scope = words.scope && offered.includes(words.scope) ? words.scope : offered[0] ?? "one"
-  const on = chosen === undefined && kept && scope === "one" ? dayOf(details.start) : from[0]
-  const repeat = chosen !== undefined ? chosen : kept && follow(kept, dayOf(details.start), on)
+  const on = chosen === undefined && kept && (scope === "one" || from[0] === opened) ? own : from[0]
+  const repeat = chosen !== undefined ? chosen : kept && on ? movedTo(kept, own, on) : kept
+  const pool = scope === "one" ? details.guests : details.everyone ?? details.guests, gone = ({ email }: EventGuest) => Boolean(email && remove.some((one) => one.toLowerCase() === email.toLowerCase()))
   const left = details.guests.filter(({ email }) => !email || !has(remove.map((one) => ({ email: one })), email))
   return {
     title, from, to, all_day, place, notes, on, repeat, scope, scopes: offered,
@@ -97,9 +111,11 @@ export function planOf(words: EventWords, details: EventDetails): EventPlan {
       ...(place.trim() !== (details.place ?? "") && { place: place.trim() }), ...(notes.trim() !== (details.notes ?? "") && { notes: notes.trim() }),
       ...(add.length && { add }), ...(remove.length && { remove }), ...(chosen !== undefined && { repeat: chosen }),
     },
-    told: [...left.filter((one) => !one.you), ...add.map(({ email, name }) => ({ name: name ?? email, email })), ...details.guests.filter((one) => !left.includes(one)).map((one) => ({ ...one, gone: true as const }))],
+    told: [...pool.filter((one) => !one.you && !gone(one)), ...add.filter(({ email }) => !has(pool, email)).map(({ email, name }) => ({ name: name ?? email, email })), ...pool.filter(gone).map((one) => ({ ...one, gone: true as const }))],
+    reset: scope === "all" && (moved || chosen) ? details.apart ?? 0 : 0,
     wrong: !title.trim() ? "Add a title." : !Number.isFinite(start) || !Number.isFinite(end) ? "Choose a date and time." : end < start || (all_day && end === start) ? "It ends before it starts."
-      : chosen?.until && chosen.until < on ? "It stops repeating before it starts." : undefined,
+      : chosen?.until && chosen.until < on ? "It stops repeating before it starts."
+      : scope === "all" && details.day && from[0] !== opened ? "This date was moved on its own, so it can’t move the others. Open another date to move them all." : undefined,
   }
 }
 

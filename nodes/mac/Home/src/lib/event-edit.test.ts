@@ -1,6 +1,6 @@
 import { expect, it } from "vitest"
 import type { CalEvent } from "@/bridge/types"
-import { type EventDetails, fieldsOf, isShared, namesOf, planOf, startAt, takesGuests } from "./event-edit"
+import { type EventDetails, fieldsOf, follow, isShared, namesOf, planOf, startAt, startsOn, takesGuests } from "./event-edit"
 
 const at = (day: number, hour = 0, minute = 0) => new Date(2027, 0, day, hour, minute).getTime()
 const ana = { name: "Ana Ruiz", email: "ana@example.com", status: "yes" as const }
@@ -60,4 +60,24 @@ it("knows an event a plain save would change behind others' backs", () => {
   expect(takesGuests({ source: "googlecalendar", writable: true }, [])).toBe(false)
   expect(takesGuests({ source: "outlook", writable: true }, ["event.edit"])).toBe(false)
   expect(fieldsOf(at(5), at(6), true)).toMatchObject({ from: ["2027-01-05", "00:00"], to: ["2027-01-05", "23:59"] })
+})
+
+it("reads a date that was moved by itself against its own day in the series", () => {
+  // The Monday series has this one on Tuesday, January 5
+  const own: EventDetails = { ...weekly, repeat: { every: "week", days: ["MO"] }, day: "2027-01-04", apart: 1 }
+  const later = { from: ["2027-01-05", "11:00"] as [string, string], to: ["2027-01-05", "12:00"] as [string, string], scope: "all" as const }
+  expect(planOf(later, own)).toMatchObject({ on: "2027-01-04", repeat: { every: "week", days: ["MO"] }, reset: 1, change: { start: at(5, 11), end: at(5, 12) } })
+  expect(planOf(later, own).wrong).toBeUndefined()
+  expect(planOf({ ...later, from: ["2027-01-06", "11:00"], to: ["2027-01-06", "12:00"] }, own).wrong).toContain("moved on its own")
+  expect(planOf({ title: "Budget", scope: "all" }, own).reset).toBe(0)
+})
+
+it("starts a repeat on the first day it falls on", () => {
+  expect(startsOn({ every: "week", days: ["TU", "FR"] }, "2027-01-10")).toEqual({ day: "2027-01-12", repeat: { every: "week", days: ["TU", "FR"] } })
+  // January 20 is the third Wednesday
+  expect(startsOn({ every: "month", nth: 1 }, "2027-01-20")).toEqual({ day: "2027-01-20", repeat: { every: "month", nth: 3 } })
+})
+
+it("keeps the end he chose when the event he is adding moves", () => {
+  expect(follow({ every: "week", days: ["TU"], until: "2027-02-02" }, "2027-01-05", "2027-01-07")).toEqual({ every: "week", days: ["TH"], until: "2027-02-02" })
 })

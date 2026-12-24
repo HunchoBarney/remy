@@ -154,17 +154,24 @@ export function GuestRow({ guests, words, onChange, line, disabled, fixed }: { g
 }
 
 /** Whether Google emails the guests, saying who. */
-export function TellRow({ told, tell, onChange, disabled }: { told: EventPlan["told"]; tell: boolean; onChange: (tell: boolean) => void; disabled?: boolean }) {
+export function TellRow({ told, tell, onChange, disabled, unlisted }: { told: EventPlan["told"]; tell: boolean; onChange: (tell: boolean) => void; disabled?: boolean; /** Google left some guests off its list. */ unlisted?: boolean }) {
   const named = useNamedGuests(told)
-  if (!told.length) return null
+  if (!told.length && !unlisted) return null
   return (
     <Row label="Email">
       <label className="flex items-start gap-2.5 pt-1.5">
         <Switch size="sm" className="mt-0.5" checked={tell} disabled={disabled} onCheckedChange={onChange} aria-label="Email the guests" />
-        <span className="min-w-0 wrap-anywhere">{tell ? `Google Calendar emails ${namesOf(named)}.` : "Nobody gets an email about this."}</span>
+        <span className="min-w-0 wrap-anywhere">{tell ? `Google Calendar emails ${namesOf(unlisted ? [...named, { name: "guests it didn’t list" }] : named)}.` : "Nobody gets an email about this."}</span>
       </label>
     </Row>
   )
+}
+
+/** Whether its window is still open: what comes of a Save after he closed it has to be said elsewhere. */
+function useOpen() {
+  const open = useRef(true)
+  useEffect(() => { open.current = true; return () => { open.current = false } }, [])
+  return open
 }
 
 /** An event as Google has it now. `again` reads it once more; what was read before stays until then. */
@@ -191,6 +198,7 @@ export function EventEditor({ event, close }: { event: CalEvent; close: () => vo
   const [kept, keep] = useWords<EventWords>(wordsPlace(event.id))
   const words = kept ?? {}
   const line = useRef<Settles>(null)
+  const here = useOpen()
   const target = `event-save-${event.id}`
   const saving = Boolean(writing[target])
   const shown = details ?? asDetails(event)
@@ -216,12 +224,16 @@ export function EventEditor({ event, close }: { event: CalEvent; close: () => vo
     keep({ ...now, press })
     const saved = await client.write({ type: "event.save", calendar: event.calendar, event: event.id, press, scope, tell: told.length > 0 && (now.tell ?? true), was: seenOf(details), change: next }, target, "event.saved", SAVE_WAIT_MS)
     client.refreshCalendar()
-    if (saved?.half) return keep({ ...now, press, half: saved.said })
+    if (saved?.half) {
+      if (!here.current) toast.error(saved.said)
+      return keep({ ...now, press, half: saved.said })
+    }
     if (saved) {
       keep(undefined)
       toast.success(saved.said)
       return close()
     }
+    if (!here.current) return void toast.error(client.state.errors[target] || "Not confirmed. Check your calendar.")
     if (!now.half) void again()
   }
   return (
@@ -248,10 +260,11 @@ export function EventEditor({ event, close }: { event: CalEvent; close: () => vo
           : <RepeatRow value={plan.repeat} on={plan.on || dayOf(shown.start)} disabled={!mine} onChange={(repeat) => change({ repeat })} />}
         <GuestRow line={line} guests={plan.guests} words={words} disabled={!invites} fixed={shown.can === "invite"} onChange={change} />
         <Row label="Place"><Input aria-label="Place" disabled={!mine} value={plan.place} maxLength={500} onChange={(e) => change({ place: e.target.value })} /></Row>
-        <Row label="Notes"><Textarea aria-label="Notes" disabled={!mine} value={plan.notes} maxLength={8000} onChange={(e) => change({ notes: e.target.value })} className="max-h-40 min-h-16 resize-none text-body [field-sizing:content]" /></Row>
+        <Row label="Notes"><Textarea aria-label="Notes" disabled={!mine} value={plan.notes} maxLength={8192} onChange={(e) => change({ notes: e.target.value })} className="max-h-40 min-h-16 resize-none text-body [field-sizing:content]" /></Row>
       </div>
       {(changed || half) && <ScopeRow scopes={plan.scopes} value={plan.scope} disabled={locked} onChange={(scope) => change({ scope })} />}
       {(changed || half) && shown.odd && plan.scopes.length && !plan.scopes.includes("following") ? <p className="text-small text-muted-foreground">{shown.odd === 1 ? "One later date was" : `${shown.odd} later dates were`} changed separately, so this can’t apply to this and following.</p> : null}
+      {plan.reset ? <p className="text-small text-coral">{plan.reset === 1 ? "One date that was" : `${plan.reset} dates that were`} changed or deleted separately may go back to how the rest are.</p> : null}
       {(changed || half) && <TellRow told={plan.told} tell={tell} disabled={locked} onChange={(tell) => change({ tell })} />}
       {plan.wrong && <p role="alert" className="text-small text-destructive">{plan.wrong}</p>}
       <InlineError message={half ? errors[target] ?? words.half : errors[target]} />
@@ -271,17 +284,18 @@ export function EventDeleter({ event, close }: { event: CalEvent; close: () => v
   const [press] = useState(() => crypto.randomUUID())
   const [wanted, setScope] = useState<Scope>()
   const [tell, setTell] = useState(true)
+  const here = useOpen()
   const target = `event-delete-${event.id}`
   const deleting = Boolean(writing[target])
   const scopes = details?.scopes?.delete ?? []
   const scope = wanted && scopes.includes(wanted) ? wanted : scopes[0] ?? "one"
-  const his = details?.can === "change"
-  const told = his ? details.guests.filter((one) => !one.you) : []
+  const his = !details?.theirs, unlisted = his && Boolean(details?.unlisted)
+  const told = his && details ? (scope === "one" ? details.guests : details.everyone ?? details.guests).filter((one) => !one.you) : []
   const remove = async () => {
     if (!details || client.state.writing[target]) return
-    const saved = await client.write({ type: "event.delete", calendar: event.calendar, event: event.id, press, scope, tell: told.length > 0 && tell, was: seenOf(details) }, target, "event.saved", SAVE_WAIT_MS)
+    const saved = await client.write({ type: "event.delete", calendar: event.calendar, event: event.id, press, scope, tell: (told.length > 0 || unlisted) && tell, was: seenOf(details) }, target, "event.saved", SAVE_WAIT_MS)
     client.refreshCalendar()
-    if (!saved) return void again()
+    if (!saved) return void (here.current ? again() : toast.error(client.state.errors[target] || "Not confirmed. Check your calendar."))
     client.words.set(wordsPlace(event.id), undefined)
     toast.success(saved.said)
     close()
@@ -295,7 +309,7 @@ export function EventDeleter({ event, close }: { event: CalEvent; close: () => v
       </DialogDescription>
       {!details && <InlineError message={errors[opening]} onRetry={() => void again()} />}
       <ScopeRow scopes={scopes} value={scope} disabled={deleting} onChange={setScope} />
-      <TellRow told={told} tell={tell} disabled={deleting} onChange={setTell} />
+      <TellRow told={told} unlisted={unlisted} tell={tell} disabled={deleting} onChange={setTell} />
       <InlineError message={errors[target]} />
       <DialogFooter>
         <DialogClose asChild><Button size="sm" variant="ghost">{deleting ? "Close" : "Cancel"}</Button></DialogClose>

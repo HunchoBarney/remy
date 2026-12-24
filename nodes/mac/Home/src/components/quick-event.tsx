@@ -19,7 +19,7 @@ import type { MailEventDraft } from "@/lib/mail"
 import { useWords } from "@/hooks/use-words"
 import { dialogFields, GuestRow, RepeatRow, selectStyle, tallDialog, TellRow } from "@/components/event-edit"
 import type { Settles } from "@/components/mail/recipients"
-import { dayOf, type EventWords, follow, SAVE_WAIT_MS, takesGuests } from "@/lib/event-edit"
+import { dayOf, type EventWords, follow, SAVE_WAIT_MS, startsOn, takesGuests } from "@/lib/event-edit"
 import type { EventChange } from "../../../../../brain/src/event-contract"
 
 const SOURCE: Record<string, string> = { mac: "On this Mac", googlecalendar: "Google Calendar", outlook: "Outlook", remy: "Remy" }
@@ -89,7 +89,9 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const parsed = timed && text === given ? timed : drawn && text === given ? atDrawn : typed ?? atDrawn
   const base = parsed ?? drawn
   const allDay = drawn?.all_day
-  const day = date ?? (base ? format(base.start, "yyyy-MM-dd") : "")
+  const asked = date ?? (base ? format(base.start, "yyyy-MM-dd") : "")
+  // It starts on the first day its repeat falls on, which the window shows before he adds it
+  const { day, repeat } = mine?.repeat && asked ? startsOn(mine.repeat, asked) : { day: asked, repeat: mine?.repeat ?? null }
   const hour = time ?? (base ? format(base.start, "HH:mm") : "")
   const start = new Date(`${day}T${hour}`).getTime()
   const minutes = duration ?? (base ? (base.end - base.start) / 60_000 : 30)
@@ -112,7 +114,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const supported = calendar && (calendar.id.startsWith("mac:") || calendar.manual === true)
   const writeTarget = `quick-event-${state.homeGeneration}`
   const saving = state.writing[writeTarget]
-  const add = mine?.add ?? [], repeat = mine?.repeat ?? null, tell = mine?.tell ?? true
+  const add = mine?.add ?? [], tell = mine?.tell ?? true
   const shared = add.length > 0 || repeat !== null || Boolean(mine?.typing)
   const guests = takesGuests(calendar, state.features)
   const endsEarly = repeat?.until !== undefined && repeat.until < day
@@ -147,7 +149,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
     if (guests && !line.current?.settle()) return
     const now = client.words.get<typeof mine>(place)
     const words = { title: parsed.title, start, end, ...(allDay && { all_day: true }), ...(more?.place && { place: more.place }), ...(more?.notes && { notes: more.notes }) }
-    if (now?.add?.length || now?.repeat) return saveShared({ ...now, press: now.press ?? crypto.randomUUID() }, words, calendar.id)
+    if (now?.add?.length || now?.repeat) return saveShared({ ...now, repeat: repeat ?? undefined, press: now.press ?? crypto.randomUUID() }, words, calendar.id)
     const event = { ...words, calendar: calendar.id, ...(drawn?.link && { link: drawn.link }) }
     const result = await client.write(calendarAdd(event, epoch), writeTarget, "ok")
     if (!isCurrent()) return
@@ -189,7 +191,8 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
         <Input aria-label="Event title and time" autoFocus placeholder={drawn ? "Title" : "Guitar lesson Friday at 3"} maxLength={240} value={text} disabled={saving}
           onChange={e => {
             const text = e.target.value === given ? undefined : e.target.value
-            change(e.target.value.trim() ? { text } : { text, date: undefined, time: undefined, duration: undefined })
+            // An empty title starts over, and what he tried to add before is another event
+            change(e.target.value.trim() ? { text } : { text, date: undefined, time: undefined, duration: undefined, ...(mine?.press && { press: undefined, add: undefined, typing: undefined, repeat: undefined, tell: undefined }) })
             client.clearError(writeTarget)
           }} />
         <DialogDescription aria-live="polite" className="wrap-anywhere">
@@ -210,7 +213,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
           </select>
         </div>}
         {base && (guests || shared) && <>
-          <SharedRows line={line} words={mine ?? {}} on={day || dayOf(clock())} disabled={saving} onChange={change} />
+          <SharedRows line={line} words={{ ...mine, repeat: repeat ?? undefined }} on={day || dayOf(clock())} disabled={saving} onChange={change} />
           <InlineError message={!guests ? "Guests and repeats need the Google Calendar account Remy uses. Choose one of its calendars, or take them off." : endsEarly ? "It stops repeating before it starts." : undefined} />
         </>}
         {more?.place && <p className="truncate text-small">{more.place}</p>}

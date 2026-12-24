@@ -124,3 +124,55 @@ test("a bot he limited to some accounts gets no guests or repeats", async (t) =>
   assert.deepEqual(await fields("Planner", "all"), [true, true]);
   assert.deepEqual(await fields("Helper", [{ app: "googlecalendar", access: "write" }]), [false, false]);
 });
+
+const weekly = (google: GoogleEvents, at: number, attendees: object[] = [ME, guest("ana"), guest("bo")]) => {
+  google.add({ id: "standup", summary: "Standup", start: time(at), end: time(at + 30 * 60_000), recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=WE"], attendees });
+  return `standup_${iso(at + 7 * DAY).replace(/[-:]|\.\d{3}/g, "")}`;
+};
+
+test("a change to every date waits for his yes when only other dates have guests", async (t) => {
+  const at = wednesday(), next = at + 7 * DAY;
+  const { it, google, writes, ask } = rig(t, [list(next), (_, [id]) => use("agenda", { action: "change", id, dates: "all", start: iso(next + 3_600_000) })]);
+  google.change({ method: "PATCH", event_id: weekly(google, at), body: { attendees: [ME] } });
+  const thread = await ask("Move every standup an hour later");
+  const [request] = await it.asked();
+  assert.equal(writes().length, 0);
+  assert.deepEqual(request.details.slice(-2).map(({ value }) => value), ["One date that was changed or deleted on its own may go back to how the rest are", "Google Calendar emails ana (ana@example.com), bo (bo@example.com)"]);
+  await it.change({ op: "request.answer", request: request.id, yes: true });
+  await it.ended(thread);
+  assert.deepEqual([...new Set(google.emails.map(({ to }) => to))], ["ana@example.com", "bo@example.com"]);
+});
+
+test("a delete of every date names everyone Google emails, not only who is on the date he opened", async (t) => {
+  const at = wednesday(), next = at + 7 * DAY;
+  const { it, google, ask } = rig(t, [list(next), (_, [id]) => use("agenda", { action: "delete", id, dates: "all" })]);
+  google.change({ method: "PATCH", event_id: weekly(google, at), body: { attendees: [ME, guest("ana")] } });
+  await ask("Delete standup");
+  assert.equal((await it.asked())[0].details.at(-1)!.value, "Google Calendar emails ana (ana@example.com), bo (bo@example.com)");
+});
+
+test("resetting dates changed on their own waits for his yes even when he's alone on it", async (t) => {
+  const at = wednesday();
+  const { it, google, writes, ask } = rig(t, [list(at), (_, [id]) => use("agenda", { action: "change", id, dates: "all", start: iso(at + 3_600_000) })]);
+  google.change({ method: "DELETE", event_id: weekly(google, at, []) });
+  await ask("Move my standup an hour later, always");
+  assert.match((await it.asked())[0].details.at(-1)!.value, /^One date that was changed or deleted on its own may go back/);
+  assert.equal(writes().length, 0);
+});
+
+test("a place or notes the model leaves empty are left as they are", async (t) => {
+  const at = wednesday();
+  const { it, google, writes, ask } = rig(t, [list(at), (_, [id]) => use("agenda", { action: "change", id, title: "Gym!", notes: null, place: null })]);
+  google.add({ id: "gym", summary: "Gym", description: "locker 12", location: "Y", start: time(at), end: time(at + 1_800_000) });
+  await it.ended(await ask("Rename gym"));
+  assert.deepEqual(writes().map(({ body }) => body), [{ summary: "Gym!" }]);
+});
+
+test("ending a repeat waits for his yes even when he's alone on it", async (t) => {
+  const at = wednesday();
+  const { it, google, writes, ask } = rig(t, [list(at), (_, [id]) => use("agenda", { action: "change", id, dates: "all", title: "Gym!", repeat: null })]);
+  weekly(google, at, []);
+  await ask("Stop my standup repeating");
+  assert.deepEqual((await it.asked())[0].details.filter(({ label }) => label === "Repeats").map(({ value }) => value), ["No longer"]);
+  assert.equal(writes().length, 0);
+});

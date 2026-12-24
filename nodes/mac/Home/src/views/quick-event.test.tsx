@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest"
 import { toast } from "sonner"
 import { RemyClient } from "@/bridge/client"
 import type { Inbound, Outbound } from "@/bridge/types"
+import type { EventAsk } from "../../../../../brain/src/event-contract"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { RemyProvider } from "@/state"
 import { CalendarView } from "./calendar"
@@ -340,4 +341,40 @@ it.each([["googlecalendar", false], ["outlook", true]] as const)("names the dest
     act(() => confirm.click())
     expect(creates()).toHaveLength(0)
   }
+})
+
+it("shows the day a repeating event starts, and never tries another event as the one before", async () => {
+  const { enter, confirm, draft, reply, refresh, sent, creates } = await open("googlecalendar:work")
+  await reply({ type: "features", types: ["core.v1", "event.edit"] })
+  const saves = () => sent.filter(m => m.type === "event.save") as Extract<EventAsk, { press: string }>[]
+  const named = <T extends HTMLElement>(label: string) => (document.querySelector(`[aria-label="${label}"]`) ?? document.getElementById([...document.querySelectorAll("label")].find(one => one.textContent === label)!.htmlFor)) as unknown as T
+  const invite = () => act(() => {
+    const field = named<HTMLInputElement>("Add guests")
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "ana@example.com,")
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+  enter("Party Saturday at 7pm")
+  await invite()
+  act(() => {
+    const repeat = named<HTMLSelectElement>("Repeat")
+    repeat.value = "1"
+    repeat.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  expect(document.querySelector('[role="dialog"] [aria-live]')!.textContent).toContain("Party · Mon, Jun 22 · 7:00 PM")
+  act(() => confirm.click())
+  const [first] = saves()
+  expect(first).toMatchObject({ change: { title: "Party", start: +new Date(2026, 5, 22, 19), add: [{ email: "ana@example.com" }], repeat: { every: "week", days: ["MO", "TU", "WE", "TH", "FR"] } } })
+  await reply({ type: "error", id: first.id, error: "Couldn't confirm that with Google Calendar." })
+  await refresh()
+  act(() => { document.querySelector('[role="dialog"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })) })
+  const again = await draft()
+  again.enter("")
+  again.enter("Dentist Monday at 9am")
+  expect(document.body.textContent).not.toContain("ana@example.com")
+  await invite()
+  act(() => again.confirm.click())
+  expect(creates()).toHaveLength(0)
+  expect(saves()).toHaveLength(2)
+  expect(saves()[1]).toMatchObject({ change: { title: "Dentist" } })
+  expect(saves()[1].press).not.toBe(first.press)
 })

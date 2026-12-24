@@ -117,13 +117,22 @@ export function firstDay({ days }: Repeat, start: string): string {
   return start;
 }
 
-/** A repeat after one of its dates moved to another day: that day of the week moves with it. */
+/** Whether the repeat falls on `on`, so an event there can be its first date. */
+export const fits = (repeat: Repeat, on: string): boolean => datesOf({ ...repeat, until: undefined, count: 1 }, on, on)[0] === on;
+
+/** A monthly repeat on a weekday, on whichever of the month's `on` is when it isn't already. */
+export const nthAt = (repeat: Repeat, on: string): Repeat => repeat.nth && !fits(repeat, on) ? { ...repeat, nth: nthOf(on) } : repeat;
+
+/** A repeat after one of its dates moved to another day: that day of the week moves with it, and as many dates are left as before. */
 export function movedTo(repeat: Repeat, from: string, to: string): Repeat {
-  if (!repeat.days || from === to) return repeat;
+  if (from === to) return repeat;
   const days = new Set(repeat.days);
   days.delete(weekdayOf(from));
   days.add(weekdayOf(to));
-  return { ...repeat, days: WEEK.filter((one) => days.has(one)) };
+  const next = nthAt({ ...repeat, ...(repeat.days ? { days: WEEK.filter((one) => days.has(one)) } : {}) }, to);
+  const left = repeat.until ? datesOf(repeat, from, repeat.until).length : 0;
+  const until = left ? datesOf({ ...next, until: undefined, count: left }, to, addDays(repeat.until!, Math.abs(daysBetween(from, to)) + 400)).at(-1) : undefined;
+  return until ? { ...next, until } : next;
 }
 
 const listed = (words: string[]) => words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;

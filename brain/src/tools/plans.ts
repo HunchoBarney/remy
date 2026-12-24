@@ -175,8 +175,8 @@ export function planReads(plans: Plans, turn: Turn, readOnly = false, glance = f
         if (event && shared && (action === "open" || args.repeat || args.add_guests?.length)) throw new Refusal("That's on Remy's own calendar, which has no guests or repeats. Only his Google Calendar does.");
         const his = !event && shared && await onHisGoogle(plans.calendar, await plans.cloud(true), String(id ?? ""));
         if (his && action === "open") {
-          const { title, start, end, all_day, guests, says, repeat, scopes, odd, can, place, notes } = await openEvent(shared, his, timeZone);
-          return untrusted("event", JSON.stringify({ title, start: local(start, timeZone, all_day), end: local(all_day ? end - 1 : end, timeZone, all_day), place, notes: notes?.slice(0, 1000), guests, can: can === "invite" ? "add guests" : can, repeats: says, repeat, dates: scopes, changed_later_dates: odd }));
+          const { title, start, end, all_day, guests, everyone, says, repeat, scopes, odd, can, place, notes } = await openEvent(shared, his, timeZone);
+          return untrusted("event", JSON.stringify({ title, start: local(start, timeZone, all_day), end: local(all_day ? end - 1 : end, timeZone, all_day), place, notes, guests, guests_on_any_date: everyone, can: can === "invite" ? "add guests" : can, repeats: says, repeat, dates: scopes, changed_later_dates: odd }));
         }
         if (his) {
           turn.abort.signal.throwIfAborted();
