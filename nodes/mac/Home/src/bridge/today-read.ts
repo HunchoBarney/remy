@@ -17,7 +17,7 @@ export function calendarConflict(observed: CalEvent[], today: Pick<Today, "calen
 const said = ({ id, calendar, title, start, end, all_day, place, link, notes }: CalEvent) => JSON.stringify([id, calendar, title, start, end, all_day, place, link, notes])
 
 /** Where the grid shows other events than today's fresh read on the days they share, or "". What a cut-short read leaves out says nothing. */
-export function gridGap(grid: NonNullable<RemyState["calendarGrid"]>, today: Pick<Today, "from" | "to" | "calendars" | "events">, whole: boolean) {
+function gridGap(grid: NonNullable<RemyState["calendarGrid"]>, today: Pick<Today, "from" | "to" | "calendars" | "events">, whole: boolean) {
   const from = Math.max(grid.from, today.from), to = Math.min(grid.to, today.to)
   if (from >= to || grid.loading) return ""
   const both = new Set(today.calendars.filter(c => c.shown && grid.calendars.some(g => g.id === c.id && g.shown)).map(c => c.id))
@@ -39,8 +39,12 @@ export class TodayRead {
 
   private readonly at = clock()
 
-  /** `quiet`: he keeps what the last read said until this one is done, and for good if it fails. */
-  constructor(readonly id: string, readonly quiet: boolean) {}
+  /**
+   * `quiet`: he keeps what the last read said until this one is done, and for good if it fails. `gap` is what the grid was last
+   * loaded again to close, handed on from read to read. One still there isn't asked for again: the Brain reads at most 93 days,
+   * so Year may never show today.
+   */
+  constructor(readonly id: string, readonly quiet: boolean, public gap = "") {}
 
   /** Whether it is time to check again. One that failed or is still on its way waits its turn too. */
   old(checkedAt = 0) { return clock() - Math.max(this.at, checkedAt) >= RECHECK }
@@ -58,10 +62,12 @@ export class TodayRead {
   }
 
   /** The grid's days are out of date: the Brain found that the ones it had saved are, or the grid shows other events than this read. */
-  outdates(gap: string) { return !this.byGrid && (this.behind || !!gap) }
-
-  /** Whether every calendar was read in full. */
-  get whole() { return this.incomplete?.length === 0 }
+  outdates(grid: RemyState["calendarGrid"], today: Pick<Today, "from" | "to" | "calendars" | "events">) {
+    const gap = grid ? gridGap(grid, today, this.incomplete?.length === 0) : ""
+    const outdated = !!grid && !this.byGrid && (this.behind || (!!gap && gap !== this.gap))
+    if (outdated || (!gap && !grid?.loading)) this.gap = gap
+    return outdated
+  }
 
   /** What is known of today's check once `today` shows. */
   says(was: Today | null, today: Pick<Today, "calendars" | "events">, checked: boolean, reloading: boolean): Pick<Today, "checkedAt" | "incomplete" | "conflicting"> {

@@ -9,7 +9,7 @@ import { ContactDirectory } from "./contacts"
 import { HeldDeletes } from "./held-deletes"
 import { type AnswerState, InviteAnswers, RSVP_WAIT_MS } from "./invites"
 import { MailLoader } from "./mail-loader"
-import { calendarConflict, gridGap, TodayRead } from "./today-read"
+import { calendarConflict, TodayRead } from "./today-read"
 import { forgetWords, Words } from "./words"
 import { PHONE_FEATURE, PhoneLine } from "./phone"
 import { WHOOP_FEATURE, WhoopLink } from "./whoop"
@@ -346,8 +346,6 @@ export class RemyClient {
   /** The days he has seen, kept while the app runs so they stay readable offline. */
   private seenDays = { spans: [] as [number, number][], calendars: [] as CalendarSource[], events: [] as CalEvent[] }
   private todayRead?: TodayRead
-  /** The gap a reload of the grid was last asked to close. One still there isn't asked for again: the Brain reads at most 93 days, so Year may never show today. */
-  private gap = ""
   private taskParts: Partial<Record<Part, { lists: TaskList[]; tasks: Task[] }>> = {}
   private unsubscribe = () => {}
   /** When the brain last sent each part, so the next open knows how old what it shows is. */
@@ -1373,7 +1371,7 @@ export class RemyClient {
     }
     if (target === "event-again") return this.invites.clear()
     if (target === "load-calendar" && this.todayRead?.quiet) return
-    if (target === "load-grid") this.gap = ""
+    if (target === "load-grid" && this.todayRead) this.todayRead.gap = ""
     if (target === "load-history") this.historyUpdates = undefined
     if (target === "tv") this.clearTvRequest()
     if (target === "load-feed") this.followFeed([], ["feed"])
@@ -1581,7 +1579,7 @@ export class RemyClient {
     if (!quiet) this.set({ calendar: { from, to, calendars: c?.calendars ?? [], events: changed ? [] : c?.events ?? [], loading: true } })
     this.cancelReads("load-calendar")
     const id = "calendar-load-" + nextId()
-    this.todayRead = new TodayRead(id, quiet)
+    this.todayRead = new TodayRead(id, quiet, this.todayRead?.gap)
     this.send({ type: "calendar.get", id, from, to, check_today: true, ...(retry ? { retry: true as const } : {}) }, "load-calendar")
   }
 
@@ -2118,9 +2116,7 @@ export class RemyClient {
         this.calParts[message.part ?? "brain"] = { calendars: list(message.calendars, was?.calendars ?? []), events: list(message.events, was?.events ?? []) }
         const parts = [this.calParts.mac, this.calParts.brain].filter((p) => p !== undefined)
         const merged = { calendars: parts.flatMap((p) => p.calendars), events: parts.flatMap((p) => p.events) }
-        const gap = checked && read && s.calendarGrid ? gridGap(s.calendarGrid, { from: message.from, to: message.to, ...merged }, read.whole) : ""
-        const reload = checked && read?.outdates(gap === this.gap ? "" : gap) ? s.calendarGrid : null
-        if (reload || (checked && !gap && !s.calendarGrid?.loading)) this.gap = gap
+        const reload = checked && read?.outdates(s.calendarGrid, { from: message.from, to: message.to, ...merged }) ? s.calendarGrid : null
         this.set({ calendar: { from: message.from, to: message.to, ...merged, ...read?.says(s.calendar, merged, checked, !!reload), loading: !confirmed && (s.calendar?.loading ?? true) } })
         if (reload) this.browseCalendar(reload.from, reload.to, true)
         return
