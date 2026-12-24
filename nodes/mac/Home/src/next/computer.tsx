@@ -8,7 +8,7 @@ import type { Computers } from "@/views/devices"
 import { Group, Row } from "@/views/settings"
 import { live, type Computer } from "@/work/model"
 import { useRun, useStore, useWork } from "@/work/store"
-import { useMinute } from "./bits"
+import { stateWords, useMinute } from "./bits"
 
 const engineNames: Record<string, string> = { codex: "Codex", claude: "Claude" }
 
@@ -22,8 +22,9 @@ export function useComputers(work: (id: string) => ReactNode): Computers | undef
   return {
     ready,
     list: computers.map((c) => {
-      const busy = threads.filter((t) => t.runner_id === c.id && live(t.state)).length
-      const status = offline ? "Can't check" : !c.engines.length ? "Setting up" : !c.online ? "Offline" + (c.seen_at ? " · " + ago(c.seen_at, now) : "") : busy ? busy + " working" : "Ready to code"
+      const mine = threads.filter((t) => t.runner_id === c.id && live(t.state)), busy = mine.length
+      const working = mine.filter((t) => t.state === "running").length, waits = mine.some((t) => t.state === "needs_you") ? "needs_you" : "queued"
+      const status = offline ? "Can't check" : !c.engines.length ? "Setting up" : !c.online ? "Offline" + (c.seen_at ? " · " + ago(c.seen_at, now) : "") : working ? working + " working" : busy ? stateWords[waits] : "Ready to code"
       const online = !offline && c.online
       return {
         id: c.id, name: c.name, pc: c.kind === "pc", status, online,
