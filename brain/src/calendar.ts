@@ -367,7 +367,7 @@ export const CALENDAR_APPS: Record<string, {
   calendars(run: Execute, incomplete?: () => void): Promise<Listed[]>;
   events(run: Execute, calendar: string, from: number, to: number, timeZone: string, evidence?: (page: ReturnType<typeof googleCalendarPage>) => void, incomplete?: () => void, checkToday?: boolean): Promise<Omit<CalEvent, "calendar">[]>;
   create(run: Execute, calendar: string, event: CalEvent, timeZone: string): Promise<{ url?: string; id?: string }>;
-  update(run: Execute, calendar: string, id: string, event: CalEvent, timeZone: string, before?: CalEvent): Promise<{ url?: string }>;
+  update(run: Execute, calendar: string, id: string, event: CalEvent, timeZone: string, before: CalEvent[]): Promise<{ url?: string }>;
   remove(calendar: string, id: string): AppAction;
 }> = {
   googlecalendar: {
@@ -397,9 +397,9 @@ export const CALENDAR_APPS: Record<string, {
       return { url: written?.htmlLink, ...(written?.id ? { id: String(written.id) } : {}) };
     },
     async update(run, calendar, id, event, timeZone, before) {
-      if (!before && maybeCut(event)) {
+      if (!before.length && maybeCut(event)) {
         const now = await run("GOOGLECALENDAR_EVENTS_GET", { calendar_id: calendar, event_id: id }) as { response_data?: Record<string, unknown> } & Record<string, unknown>;
-        before = { ...googleEvent(now?.response_data ?? now, timeZone), calendar };
+        before = [{ ...googleEvent(now?.response_data ?? now, timeZone), calendar }];
       }
       const data = await run("GOOGLECALENDAR_PATCH_EVENT", {
         calendar_id: calendar, event_id: id, summary: event.title, ...times(event, timeZone, ["start_time", "end_time"], ["start_time", "end_time"]),
@@ -554,14 +554,12 @@ function times(event: CalEvent, timeZone: string, dayFields: [string, string], t
 }
 
 /**
- * The place and notes as an update's fields, only where they differ from what was read: the notes the window has are cut short
- * (Outlook's are only its preview), so sending them unchanged would cut the app's own copy.
+ * The place and notes as an update's fields, only where they differ from every copy that was read, since the window may show any
+ * of them: the notes it has are cut short (Outlook's are only its preview), so sending them unchanged would cut the app's own copy.
  */
-function edited(event: CalEvent, before: CalEvent | undefined, place: string, notes: string): Record<string, string> {
-  return {
-    ...(before && (event.place ?? "") === (before.place ?? "").trim() ? {} : { [place]: event.place ?? "" }),
-    ...(before && (event.notes ?? "") === (before.notes ?? "").trim() ? {} : { [notes]: event.notes ?? "" }),
-  };
+function edited(event: CalEvent, before: CalEvent[], place: string, notes: string): Record<string, string> {
+  const same = (field: "place" | "notes") => before.some((copy) => (event[field] ?? "") === (copy[field] ?? "").trim());
+  return { ...(same("place") ? {} : { [place]: event.place ?? "" }), ...(same("notes") ? {} : { [notes]: event.notes ?? "" }) };
 }
 
 /** Whether the place or notes the window sent back are as long as Remy keeps, give or take the spaces trimmed off, so the app may have more. */
@@ -876,15 +874,19 @@ export class Calendar {
     return this.cachedEvent(id, eventKey(id.split(":")[0], google)) !== undefined;
   }
 
-  private cachedEvent(id: string, prefix: string, calendar?: string): { cached: CalEvent; calendar: string } | undefined {
-    for (const [key, page] of this.cache.entries<CachedPage<CalEvent>>(prefix)) {
-      const events = Array.isArray(page) ? page : page.rows;
+  private cachedEvent(id: string, prefix: string): { cached: CalEvent; calendar: string } | undefined {
+    return this.cachedCopies(id, prefix)[0];
+  }
+
+  /** Every saved copy of an event, as the reads of different days had it, with those since found out of date last. */
+  private cachedCopies(id: string, prefix: string, calendar?: string): { cached: CalEvent; calendar: string }[] {
+    const copies = this.cache.entries<CachedPage<CalEvent>>(prefix).flatMap(([key, page]) => {
       const source = key.slice(prefix.length).split(":").slice(0, -2).join(":");
-      if (calendar !== undefined && source !== calendar) continue;
-      const cached = events.find((event) => event.id === id);
-      if (cached) return { cached, calendar: source };
-    }
-    return undefined;
+      if (calendar !== undefined && source !== calendar) return [];
+      const cached = (Array.isArray(page) ? page : page.rows).find((event) => event.id === id);
+      return cached ? [{ cached, calendar: source, outdated: !Array.isArray(page) && page.outdated === true }] : [];
+    });
+    return [...copies.filter((copy) => !copy.outdated), ...copies.filter((copy) => copy.outdated)];
   }
 
   /**
@@ -1067,10 +1069,10 @@ export class Calendar {
     const calendar = changed.calendar.slice(scope.length);
     const eventScope = route ? googleEventId(scope, "", target.default ? undefined : calendar) : scope;
     if (!changed.id.startsWith(eventScope)) throw new Refusal("That event isn't on that calendar.");
-    const before = this.cachedEvent(changed.id, eventKey(app, route), calendar)?.cached;
+    const copies = this.cachedCopies(changed.id, eventKey(app, route), calendar).map(({ cached }) => cached), before = copies[0];
     if (app === "outlook" && !before) throw new Refusal("Refresh the calendar first.");
-    if (app === "outlook" && before?.guests) throw new Refusal("That event has guests, and Outlook would email them about any change, so change it in Outlook.");
-    const written = await CALENDAR_APPS[app].update(route?.run ?? run!, calendar, changed.id.slice(eventScope.length), changed, timeZone, before);
+    if (app === "outlook" && copies.some(({ guests }) => guests)) throw new Refusal("That event has guests, and Outlook would email them about any change, so change it in Outlook.");
+    const written = await CALENDAR_APPS[app].update(route?.run ?? run!, calendar, changed.id.slice(eventScope.length), changed, timeZone, copies);
     this.cache.drop(eventKey(app, route));
     console.log(JSON.stringify({ event: "calendar_write", app, op: "update" }));
     return activity({ app, text: said(before?.start), undoable: false, ...proof(written.url) });
@@ -1097,9 +1099,9 @@ export class Calendar {
       throw new Refusal("That event isn't on that calendar.");
     }
     const calendar = gone.calendar.slice(scope.length);
-    const cached = this.cachedEvent(gone.id, eventKey(app, route), calendar)?.cached;
-    if (route && !cached) throw new Refusal("Refresh the calendar first.");
-    const guests = cached?.guests;
+    const copies = this.cachedCopies(gone.id, eventKey(app, route), calendar);
+    if (route && !copies.length) throw new Refusal("Refresh the calendar first.");
+    const guests = copies.some(({ cached }) => cached.guests);
     const eventId = route ? gone.id.slice(scope.length).replace(/^(?:p:|c:[^:]+:)/, "") : native(gone.id);
     return {
       prompt: prompt(CALENDAR_APPS[app].name, guests ? " Outlook will tell its guests it's cancelled." : ""), app: CALENDAR_APPS[app].name,

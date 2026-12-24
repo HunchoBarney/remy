@@ -32,7 +32,7 @@ export function dropBehind(cache: PlanCache, key: string, page: Kept): boolean {
   let dropped = false;
   for (const [name, saved] of cache.entries<Kept>(prefix)) {
     const days = /:(\d+):(\d+)$/.exec(name);
-    if (!days) continue;
+    if (!days || (!Array.isArray(saved) && saved.outdated)) continue;
     const [start, end] = [Math.max(Number(from), Number(days[1])), Math.min(Number(to), Number(days[2]))];
     if (start >= end) continue;
     const shared = (read: Page): Page => ({ ...read, rows: read.rows.filter((row) => row.end! > start && row.start! < end) });

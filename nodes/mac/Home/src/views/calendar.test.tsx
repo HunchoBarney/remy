@@ -546,6 +546,22 @@ it("loads the week again when today's check differs from it, though the Brain no
   expect(reads()).toHaveLength(before + 1)
 })
 
+it("doesn't load a year again at every check when its answer never reaches today, only when today changes", () => {
+  const { client, reads, answer } = open([review])
+  act(() => client.browseCalendar(at(-200 * 24), at(165 * 24)))
+  answer(reads().at(-1)!, [])
+  const checked = (today: CalEvent[]) => {
+    const before = reads().length
+    for (let i = 0; i < 1000 && reads().length === before; i++) act(() => vi.advanceTimersByTime(1000))
+    answer(reads().at(-1)!, today)
+    const again = reads().length - before - 1
+    if (again) answer(reads().at(-1)!, [])
+    return again
+  }
+  const moved = { ...review, title: "Moved review" }
+  expect([[review], [review], [review], [moved], [moved]].map(checked)).toEqual([1, 0, 0, 1, 0])
+})
+
 it("reads the week once more at most when its answer and today's keep disagreeing", () => {
   const { client, push, reads, answer } = open([])
   act(() => client.browseCalendar(at(-24), at(144)))

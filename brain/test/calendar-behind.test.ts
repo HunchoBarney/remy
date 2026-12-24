@@ -6,7 +6,7 @@ import { memorySql } from "./sqlite.ts";
 const PACIFIC = "America/Los_Angeles";
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 const NOW = Date.parse("2026-11-25T08:00:00Z");
-const WEEK = [NOW - 3 * DAY, NOW + 4 * DAY] as const;
+const WEEK = [NOW - 3 * DAY, NOW + 4 * DAY] as const, MONTH = [NOW - 24 * DAY, NOW + 11 * DAY] as const;
 
 type Row = { id: string; summary: string; description?: string; location?: string; start: { dateTime: string }; end: { dateTime: string } };
 const event = (id: string, at: number, summary = id): Row => ({ id, summary, start: { dateTime: new Date(at).toISOString() }, end: { dateTime: new Date(at + HOUR).toISOString() } });
@@ -29,7 +29,7 @@ function open(rows: Row[], extra: object = {}) {
     const shown = (await get(...WEEK, false)).events.find((e) => e.id === "googlecalendar:" + id)!;
     return async () => { await calendar.update(["googlecalendar"], run as never, { ...shown, start: shown.start + HOUR, end: shown.end + HOUR }, PACIFIC); return patches.at(-1)!; };
   };
-  return { google, at, move, week: () => get(...WEEK, false), check: () => get(NOW, NOW + 3 * DAY, true), titles };
+  return { google, at, move, week: () => get(...WEEK, false), month: () => get(...MONTH, false), check: () => get(NOW, NOW + 3 * DAY, true), titles };
 }
 
 test("a meeting the left column finds reaches the week on its next read", async () => {
@@ -77,5 +77,50 @@ test("moving an event never cuts its long notes in Google, just after the week i
     const patch = await save();
     assert.equal(patch.event_id, "late");
     assert.ok(!("description" in patch), `${description.length} characters, ${later / HOUR} hours later`);
+  }
+});
+
+test("moving an event never cuts notes someone changed, with the month still saved from before", async () => {
+  const { google, month, week, check, move } = open([{ ...event("plan", NOW + 2 * HOUR), description: "Old start. " + "n".repeat(3000) }]);
+  await month();
+  await week();
+  google.rows[0].description = "New start. " + "n".repeat(3000);
+  assert.equal((await check()).behind, true);
+  const patch = await (await move("plan"))();
+  assert.equal(patch.event_id, "plan");
+  assert.ok(!("description" in patch));
+});
+
+test("a month left saved from before doesn't have the week loaded again at every check", async () => {
+  const { google, month, week, check } = open([event("standup", NOW + 2 * HOUR)]);
+  await month();
+  await week();
+  google.rows.push(event("budget", NOW + 5 * HOUR));
+  assert.equal((await check()).behind, true);
+  await week();
+  for (let i = 0; i < 3; i++) assert.ok(!("behind" in (await check())));
+});
+
+test("an Outlook event that has gained guests is never moved, whichever of his saved days knows of them", async () => {
+  const wall = (at: number) => ({ dateTime: new Date(at).toISOString().slice(0, 19) });
+  for (const saved of [[WEEK], [MONTH, WEEK], [WEEK, MONTH]]) for (const reloaded of [false, true]) {
+    const review: Record<string, unknown> = { id: "o1", subject: "Review", start: wall(NOW + 2 * HOUR), end: wall(NOW + 3 * HOUR) };
+    const writes: string[] = [];
+    const run = async (tool: string) => {
+      if (tool === "OUTLOOK_LIST_CALENDARS") return { value: [{ id: "cal1", name: "Calendar", canEdit: true, isDefaultCalendar: true }] };
+      if (tool === "OUTLOOK_GET_CALENDAR_VIEW") return { value: [review] };
+      writes.push(tool);
+      return {};
+    };
+    const calendar = new Calendar(memorySql(), () => NOW);
+    const get = (from: number, to: number, checkToday = false) => calendar.get(["outlook"], run as never, from, to, "UTC", true, undefined, undefined, checkToday);
+    for (const [from, to] of saved) await get(from, to);
+    const drawn = (await get(...WEEK)).events[0];
+    review.attendees = [{ emailAddress: { address: "a@example.com" } }];
+    assert.equal((await get(NOW, NOW + 3 * DAY, true)).behind, true);
+    const shown = reloaded ? (await get(...WEEK)).events[0] : drawn;
+    assert.equal(Boolean(shown.attendees), reloaded);
+    await assert.rejects(calendar.update(["outlook"], run as never, { ...shown, start: shown.start + HOUR, end: shown.end + HOUR }, "UTC"), /has guests/);
+    assert.deepEqual(writes, []);
   }
 });
