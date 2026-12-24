@@ -9,7 +9,7 @@ import { Kbd } from "@/components/ui/kbd"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
 import { useWork } from "@/work/store"
-import { live, type RunState } from "@/work/model"
+import { atWork, live } from "@/work/model"
 import { agentOf, Dot, Face, Since, statusOf } from "./bits"
 import { useRequestCards } from "./request"
 import { threadPlace, usePlace, type Route } from "./route"
@@ -19,15 +19,15 @@ import { ordered } from "./side"
 
 const pill = "btn-frost flex h-[24px] items-center gap-1.5 rounded-full px-2.5 text-small font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/60"
 
-/** What is going on, from any area, with the one Stop. Counts only what is running, or what is queued when nothing is. */
+/** What is going on, from any area, with the one Stop. Counts only what is at work, or what is queued when nothing is. */
 function Working({ route, stop }: { route: Route; stop: () => void }) {
   const work = useWork()
   const [open, setOpen] = useState(false)
-  const count = (state: RunState) => work.threads.filter((t) => t.state === state).length
-  const state = count("running") ? "running" : "queued"
-  const says = count(state) + (state === "running" ? " working" : " queued")
+  const working = work.threads.filter((t) => atWork(work, t)).length
+  const count = working || work.threads.filter((t) => t.state === "queued").length
+  const state = working ? "running" : "queued", says = count + (working ? " working" : " queued")
   const list = ordered(work.threads.filter((t) => live(t.state))).flatMap((t) => [t, ...work.threads.filter((c) => c.parent === t.id && live(c.state))])
-  if (!count(state)) return null
+  if (!count) return null
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild><button className={pill} aria-label={says}><Dot state={state} />{says}</button></PopoverTrigger>

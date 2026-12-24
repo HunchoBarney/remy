@@ -33,8 +33,8 @@ export interface Directory {
 interface Place { scope?: "all" | "recent" | "pinned" | `org:${string}` | `app:${string}`; query: string; id?: string; /** Unset when the list should find its person instead. */ list?: number; pages: Map<string, number>; focused?: number }
 const start = (): Place => ({ query: "", list: 0, pages: new Map() })
 
-/** `named` and `names` are only for showing people; `all` is who he can write to. */
-export interface Everyone { all: Contact[]; named: Contact[]; names: Map<string, string>; events: CalEvent[] }
+/** `named` and `names` are only for showing people; `all` is who he can write to. `names` can hold what a sender calls himself, `cards` only what his own contacts do. */
+export interface Everyone { all: Contact[]; named: Contact[]; names: Map<string, string>; cards: Map<string, string>; events: CalEvent[] }
 
 const empty: Directory = { mac: [], status: "off", pinned: [], calendars: [], mail: {}, chats: {}, photos: {} }
 
@@ -186,8 +186,8 @@ export class ContactDirectory {
     const rows = [...work ?? [], ...mailWork(this.liveMail(sent?.rows ?? [], live)), ...meetingWork(events, calendars)]
     const all = directory(mac, rows, apps, clock(), saved)
     const cards = saved?.map(card => ({ name: card.name, organization: card.company ?? "", emails: card.emails.map(email => email.value) })) ?? []
-    const names = addressNames([...mac, ...cards], [...rows, ...called ?? []])
-    const people = { all, named: namedPeople(all, names), names, events }
+    const own = [...mac, ...cards], names = addressNames(own, [...rows, ...called ?? []])
+    const people = { all, named: namedPeople(all, names), names, cards: addressNames(own, []), events }
     this.known = { from, people }
     return people
   }

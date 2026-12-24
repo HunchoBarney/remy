@@ -43,19 +43,19 @@ function Who({ did, wrong }: { did: Did; wrong?: string }) {
   return <span className="mt-0.5 grid size-[22px] shrink-0 place-items-center">{app ? <App app={app} className="size-[18px]" /> : !wrong && <Check className="size-4 text-muted-foreground" aria-hidden />}</span>
 }
 
-const ADDRESS = /“[^”]*”|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g
-/** A row's line with the people he knows by name, and the addresses they stand for. What is quoted is left as it was written. */
+const ADDRESS = /“[^”]*”|[^\s“”<>(),;:"]+@[\w-]+(?:\.[\w-]+)+/g
+/** A row's line with the people in his contacts by name, and the addresses they stand for. A name someone gave himself keeps his address beside it, and what is quoted is left as it was written. */
 function useNamed(text: string) {
-  const { addresses, contacts } = useDirectory()
+  const { addresses, cards, contacts } = useDirectory()
   const macAllowed = useRemyState().settings?.contacts
   const sent: string[] = []
   let unknown = false
   const line = text.replace(ADDRESS, (found) => {
     if (found.startsWith("“")) return found
-    const name = addresses.get(emailKey(found))
+    const key = emailKey(found), name = cards.get(key), called = addresses.get(key)
     if (name) sent.push(found)
     else unknown = true
-    return name ?? found
+    return name ?? (called ? `${called} (${found})` : found)
   })
   useEffect(() => { if (unknown) contacts.openMac(macAllowed) }, [contacts, macAllowed, unknown])
   return { line, sent }

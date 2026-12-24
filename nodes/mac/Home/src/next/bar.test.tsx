@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from "react"
+import { act, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, expect, it } from "vitest"
 import { RemyClient } from "@/bridge/client"
@@ -9,6 +9,7 @@ import { MockWork } from "@/work/mock"
 import type { Thread } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { Bar } from "./bar"
+import { Rail } from "./rail"
 import { Route } from "./route"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -16,14 +17,18 @@ let root: Root | undefined
 afterEach(() => { act(() => root?.unmount()); document.body.innerHTML = ""; localStorage.clear() })
 
 const thread = (id: string, state: Thread["state"], more: Partial<Thread> = {}): Thread => ({ id, title: `Task ${id}`, agent: "patch", at: 1, state, ...more })
-function mount(threads: Thread[]) {
+function show(threads: Thread[], node: ReactNode) {
   const source = new MockWork("live")
   const work = { ...source.read(), threads, requests: [] }
   source.read = () => work
   const client = new RemyClient({ send: () => {}, subscribe: () => () => {} })
   const el = document.body.appendChild(document.createElement("div"))
   root = createRoot(el)
-  act(() => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}><Bar route={new Route()} search={() => {}} stop={() => {}} dock={false} setDock={() => {}} /></WorkProvider></RemyProvider></TooltipProvider>))
+  act(() => root!.render(<TooltipProvider><RemyProvider client={client}><WorkProvider store={new WorkStore(source)}>{node}</WorkProvider></RemyProvider></TooltipProvider>))
+  return el
+}
+const mount = (threads: Thread[]) => {
+  const el = show(threads, <Bar route={new Route()} search={() => {}} stop={() => {}} dock={false} setDock={() => {}} />)
   return [...el.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")).filter((label) => /working|queued/.test(label ?? ""))
 }
 
@@ -35,4 +40,22 @@ it("says what only waits its turn is queued", () => {
 })
 it("leaves what only waits for him to what there is to answer", () => {
   expect(mount([thread("c", "needs_you")])).toEqual([])
+})
+it("doesn't count one whose computer is offline, or whose helpers all wait for him", () => {
+  expect(mount([thread("a", "running", { lost: true })])).toEqual([])
+  act(() => root!.unmount())
+  expect(mount([thread("a", "running"), thread("b", "needs_you", { parent: "a" })])).toEqual([])
+  act(() => root!.unmount())
+  expect(mount([thread("a", "running"), thread("b", "needs_you", { parent: "a" }), thread("c", "running", { parent: "a" })])).toEqual(["2 working"])
+})
+it("puts a working dot on an area only while something works there", () => {
+  const dots = (state: Thread["state"]) => {
+    const el = show([thread("a", state)], <Rail route={new Route()} unread={{}} />)
+    const on = [...el.querySelectorAll('[aria-label="Working"]')].map((dot) => dot.closest("button")!.getAttribute("aria-label"))
+    act(() => root!.unmount())
+    return on
+  }
+  expect(dots("needs_you")).toEqual([])
+  expect(dots("queued")).toEqual([])
+  expect(dots("running")).toEqual(["Home", "Bots"])
 })

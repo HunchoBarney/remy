@@ -42,6 +42,20 @@ before(async () => {
 })
 after(async () => { await me?.close(); await rig?.stop() })
 
+test("a bot that waits for his OK needs him, and isn't counted as working", async () => {
+  const count = me.page.getByRole("button", { name: /^\d+ (working|queued)$/ })
+  const agent = (await change({ op: "agent.create", agent: { name: "Morning list", instructions: "Say what is due.", ask_always: true } })).made
+  await change({ op: "thread.create", agent, text: "What is due today?" })
+  await me.go("Bots")
+  const row = me.page.getByRole("main").getByRole("button", { name: /What is due today\?/ })
+  await row.getByText("Waiting for your OK.").waitFor()
+  await row.getByLabel("Needs you").waitFor()
+  assert.equal(await count.count(), 0)
+  const asked = await until("he was never asked", async () => (await rig.mac.ask({ type: "core.get", query: { op: "list", kind: "request" } })).changes.find(({ object }) => object.state === "open" && object.title.includes("Morning list"))?.object)
+  await change({ op: "request.answer", request: asked.id, yes: true })
+  await row.getByLabel("Needs you").waitFor({ state: "detached" })
+})
+
 test("an issue he hands over in Code comes back to Home ready for him, and opens from there", async () => {
   const page = me.page, card = page.getByRole("dialog"), title = "Empty titles break the export"
   await me.go("Create")
@@ -108,21 +122,6 @@ test("a reply he approves on Home names who it went to, as he calls them, and ke
   await did().getByText("Sent a reply to Jordan from climbing").click()
   await did().getByText("jordan.lee@gmail.com", { exact: true }).waitFor()
   assert.doesNotMatch(await kept(), /ZEBRA|we are in|Jordan from climbing/)
-})
-
-test("a bot that waits for his OK needs him, and isn't counted as working", async () => {
-  const count = me.page.getByRole("button", { name: /^\d+ (working|queued)$/ })
-  await until("something was still going", async () => await count.count() === 0)
-  const agent = (await change({ op: "agent.create", agent: { name: "Morning list", instructions: "Say what is due.", ask_always: true } })).made
-  await change({ op: "thread.create", agent, text: "What is due today?" })
-  await me.go("Bots")
-  const row = me.page.getByRole("main").getByRole("button", { name: /What is due today\?/ })
-  await row.getByText("Waiting for your OK.").waitFor()
-  await row.getByLabel("Needs you").waitFor()
-  assert.equal(await count.count(), 0)
-  const asked = await until("he was never asked", async () => (await rig.mac.ask({ type: "core.get", query: { op: "list", kind: "request" } })).changes.find(({ object }) => object.state === "open" && object.title.includes("Morning list"))?.object)
-  await change({ op: "request.answer", request: asked.id, yes: true })
-  await row.getByLabel("Needs you").waitFor({ state: "detached" })
 })
 
 test("what was done while the window was away is on top when he is back", async () => {

@@ -196,7 +196,7 @@ export function ThreadView({ id, route }: { id: string; route: Route }) {
           </div>
           <div className="mx-auto w-full max-w-[720px] shrink-0 px-6 pt-1 pb-4">
             {here && <NextStep key={here.task} client={here.client} threadId={here.task} pane={pane && names[pane]} show={(next, from) => toggle(paneOf[next], from)} />}
-            <Ask key={id} place={"thread:" + id} thread={id} running={busy} onStop={() => void stop(id)} placeholder={busy ? "Add something while " + (agent?.name ?? "it") + " works" : last?.kind === "request" ? "Or say it in your own words" : "Reply to " + (agent?.name ?? "Remy")} />
+            <Ask key={id} place={"thread:" + id} thread={id} running={busy} onStop={() => void stop(id)} placeholder={busy ? "Add something while " + (agent?.name ?? "it") + " works" : thread.state === "needs_you" && !thread.started_at ? "Add something before it starts" : last?.kind === "request" ? "Or say it in your own words" : "Reply to " + (agent?.name ?? "Remy")} />
           </div>
         </section>
         {pane && <WorkPane thread={thread} here={here} pane={pane} show={setPane} close={() => { setPane(undefined); requestAnimationFrame(() => opener.current?.focus()) }} />}

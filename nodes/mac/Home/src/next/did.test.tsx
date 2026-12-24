@@ -122,6 +122,17 @@ it("names the people it knows, with the address one press away, and leaves what 
   expect(el.textContent).toContain("Dana@Example.com")
 })
 
+it("keeps the address beside a name someone gave himself, and never names half an address", () => {
+  const { client, el } = mount((route) => <DidView route={route} />, [
+    row("claimed", Date.now(), { text: "Sent a reply to x@other.example" }),
+    row("half", Date.now() - 1, { text: "Sent a reply to o'brien@example.com" }),
+  ])
+  const people = client.contacts.people.bind(client.contacts)
+  client.contacts.people = (...args) => { const all = people(...args); return { ...all, names: new Map([...all.names, ["x@other.example", "Dana Wu"]]) } }
+  act(() => client.contacts.keep([{ id: "brien", name: "Brien Lee", emails: [{ value: "brien@example.com" }], phones: [] }]))
+  expect([...el.querySelectorAll(".line-clamp-2")].map((line) => line.textContent)).toEqual(["Sent a reply to Dana Wu (x@other.example)", "Sent a reply to o'brien@example.com"])
+})
+
 it("reads further back on its page, and says when it couldn't", () => {
   const page = mount((route) => <DidView route={route} />, [row("a", Date.now())], { moreDid: true, didError: "Couldn’t load more." })
   expect(page.el.querySelector("[role=alert]")!.textContent).toContain("Couldn’t load more.")

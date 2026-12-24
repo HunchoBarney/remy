@@ -71,7 +71,6 @@ function Everyone({ route }: { route: Route }) {
   const work = useWork()
   const now = useMinute()
   const on = useSchedules()
-  const midnight = new Date(now).setHours(0, 0, 0, 0)
   const coming = work.agents.flatMap((agent) => { const at = startsAt(agent, now, on); return at ? [{ agent, at }] : [] }).sort((a, b) => a.at - b.at)
   const finished = work.threads.filter((t) => t.state && !live(t.state)).sort((a, b) => b.at - a.at).slice(0, 6)
   return (
@@ -81,7 +80,6 @@ function Everyone({ route }: { route: Route }) {
           {work.agents.map((a) => {
             const { thread, more } = nowOf(work, a)
             const kids = thread ? childrenOf(work, thread.id).filter((c) => live(c.state)) : []
-            const today = work.did.filter((d) => d.agent === a.id && d.at >= midnight && d.state === "done" && !d.undone).length
             return (
               <li key={a.id} className="group flex items-start gap-4 border-b py-4 first:pt-1 last:border-0">
                 <button onClick={() => route.go({ area: "bots", id: a.id })} aria-label={a.name} className="rounded-2xl outline-none transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring/50"><Face agent={a} size={56} className={thread?.state === "running" ? "face-work" : undefined} /></button>
@@ -89,7 +87,6 @@ function Everyone({ route }: { route: Route }) {
                   <div className="flex items-baseline gap-2">
                     <button onClick={() => route.go({ area: "bots", id: a.id })} className="rounded text-lead font-semibold underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">{a.name}</button>
                     <span className="min-w-0 truncate text-small text-muted-foreground">{a.role}</span>
-                    <span className="ml-auto shrink-0 text-small text-muted-foreground tabular">{today > 0 && today + " done today"}</span>
                   </div>
                   {thread ? (
                     <button onClick={() => route.open(thread)} className="mt-1 -ml-2 flex w-[calc(100%+8px)] items-center gap-2 rounded-lg px-2 py-1 text-left outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring/50">
