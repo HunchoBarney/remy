@@ -47,6 +47,8 @@ export interface Standing {
   readonly sent: boolean;
   /** Agents it started still work. */
   readonly agents: boolean;
+  /** Agents it started worked when an earlier helper ended. */
+  readonly lost: boolean;
   readonly outcome: TurnOutcome | undefined;
   /** What the engine said about its failure. */
   readonly why: string | undefined;
@@ -83,8 +85,9 @@ export interface Host {
   steer(threadId: string, commandId: string, text: string): Promise<void>;
   /** Settles what the engine was given and goes on with what waits. */
   advance(threadId: string): Promise<void>;
-  /** Settles that without going on. The words it never read, which are the task's until `take`. */
-  unread(threadId: string): Promise<{ readonly words: readonly string[]; readonly take: () => void }>;
+  /** Settles that without going on. What it never read stays with the task until `take`. Throws while the engine can't say. */
+  unread(threadId: string): Promise<ReadonlyArray<{ readonly turnId: string; readonly text: string }>>;
+  take(threadId: string, turnIds: readonly string[]): void;
   /** False when nobody waits for that answer any more, or it didn't arrive. */
   answer(params: { readonly turnId: string; readonly approvalId: string; readonly allow?: boolean; readonly answers?: Record<string, string[]> }): Promise<boolean>;
   /** Ends everything the task does. True once nothing of it runs. */
@@ -281,7 +284,7 @@ export class CoreRuns {
     for (const run of this.runs.values()) {
       if (run.journal.ended || !run.journal.saved.started) continue;
       const at = this.look(run);
-      if (at?.active && at.sent) run.journal.save({ cut: true });
+      if ((at?.active && at.sent) || at?.agents) run.journal.save({ cut: true });
     }
   }
 
@@ -558,7 +561,7 @@ export class CoreRuns {
   private closedOn({ journal, fresh }: Run, at: Standing | undefined) {
     const { started, state, app, cut } = journal.saved;
     if (!at || at.active || !started || state === "queued" || app === this.app) return false;
-    return cut === true || (fresh && cutOff(at));
+    return cut === true || (fresh && (cutOff(at) || at.lost));
   }
 
   /** Ends such a run. Nothing goes on until he says so, and the next run there takes along what the agent never read. */
@@ -566,19 +569,19 @@ export class CoreRuns {
     const { journal } = run;
     run.ending = true;
     if (!journal.saved.left) {
-      let words: readonly string[] = [];
-      let take = () => {};
+      journal.save({ cut: true });
+      let unread: Awaited<ReturnType<Host["unread"]>>;
       try {
-        ({ words, take } = await this.host.unread(threadId));
+        unread = await this.host.unread(threadId);
       } catch (error) {
-        // The engine still has them then, and settles them before the next run.
-        this.host.log(`core: ${messageOf(error)}`);
+        // The engine may still have some, which would run by themselves once this has ended. The Brain's next word tries again.
+        return this.host.log(`core: ${messageOf(error)}`);
       }
       if (!this.mayGo(run)) return;
       const more = journal.saved.said.filter(({ key, given }) => !given && !this.host.had(nameOf(key)) && !this.host.had(nameOf(`${key}:own`)));
-      journal.save({ left: [...words.filter((text) => text !== GO_ON), ...more.map(({ text }) => text)] });
-      take();
+      journal.save({ left: [...unread.filter(({ text }) => text !== GO_ON), ...more].map(({ text }) => text), taken: unread.map(({ turnId }) => turnId) });
     }
+    this.host.take(threadId, journal.saved.taken ?? []);
     this.end(run, "stopped", CLOSED, false, true);
   }
 

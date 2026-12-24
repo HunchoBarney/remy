@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { Journal } from "../src/core/journal.ts";
 import { CoreRuns } from "../src/core/runs.ts";
+import { failedOf } from "../src/core/words.ts";
+import { Children } from "../src/harness/children.ts";
 import { ProtocolError } from "../src/protocol.ts";
 
 const cleanup = [];
@@ -432,4 +434,58 @@ test("while the link is gone nothing more is sent, and no helper tries it foreve
     assert.equal(next.saved().state, "failed");
     assert.match(next.told("state").at(-1).reason, /may be on GitHub already/);
   }
+});
+
+/** A run that Remy's closing cut off, as the next opening finds it. */
+const closed = (saved, at) => {
+  const root = folder();
+  const journal = Journal.create(root, RUN, { runId: RUN, engine: "codex", title: "A", prompt: "A", access: "write", repo: "a/b" });
+  journal.add("state", { state: "running" });
+  journal.save({ started: true, app: "opening-1", ...saved });
+  const run = asking(root);
+  Object.assign(run.at, { outcome: undefined }, at);
+  run.connect = () => run.core.connect("Mac", [], true, false, "opening-2");
+  run.connect();
+  run.host.unread = async () => [{ turnId: "one", text: "Unread" }, { turnId: "two", text: "Go on." }];
+  run.host.take = (_, turnIds) => run.calls.push(turnIds);
+  return run;
+};
+
+test("a run that Remy's closing cut off isn't ended while the engine can't say what the agent read", async () => {
+  const run = closed({ cut: true }, { sent: true });
+  const { unread } = run.host;
+  run.host.unread = async () => {
+    throw new ProtocolError("unavailable", "Gone.");
+  };
+  await run.ready();
+  assert.deepEqual([run.saved().state, run.calls], ["running", []]);
+  run.host.unread = unread;
+  await run.gets(command("diff"));
+  assert.deepEqual([run.saved().state, run.saved().left, run.calls], ["stopped", ["Unread"], [["one", "two"]]]);
+});
+
+test("words a helper had set aside before it died are taken from the task by the next one", async () => {
+  const run = closed({ cut: true, left: ["Unread"], taken: ["one"] });
+  await run.ready();
+  assert.deepEqual([run.saved().state, run.saved().left, run.calls], ["stopped", ["Unread"], [["one"]]]);
+});
+
+test("a run whose agents were cut off is stopped, not done", async () => {
+  const lost = closed({}, { outcome: "completed", lost: true });
+  await lost.ready();
+  assert.equal(lost.saved().state, "stopped");
+
+  const works = closed({}, { outcome: "completed", agents: true });
+  await works.ready();
+  works.core.shut();
+  assert.equal(works.saved().cut, true);
+  works.at.agents = false;
+
+  const saved = (status) => new Children({ state: { children: () => [["child", { status }]] } });
+  assert.deepEqual(["running", "waiting", "completed", "stopped"].map((status) => saved(status).lost("task")), [true, true, false, false]);
+});
+
+test("what Codex says about its limit is shown without the engine's own line", () => {
+  assert.equal(failedOf("failed", "The provider rate-limited the request and the retry timed out.\nToo many requests. Try again in 20 minutes.", undefined), "Too many requests. Try again in 20 minutes.");
+  assert.match(failedOf("failed", "Provider turn failed.", undefined), /^Codex stopped unexpectedly/);
 });

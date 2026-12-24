@@ -159,6 +159,21 @@ test("what waits for a piece that failed or was stopped stays blocked and says w
   assert.equal(plan(made).state, "started");
 });
 
+test("going on with a piece that the Mac's closing cut off gets the rest of the plan moving again", async (t) => {
+  const { it, mac, device, plan, states, begin, runOf } = await office(t);
+  const made = await begin(piece("a", device), piece("b", device, ["a"]), piece("c", device, ["b"]));
+  await it.until(() => mac.started.length === 1);
+  mac.report(runOf("a"), { type: "state", state: "stopped", reason: "Remy closed while this was running.", cut: true });
+  await it.until(() => states(made)[0] === "stopped");
+  assert.deepEqual(states(made), ["stopped", "blocked", "blocked"]);
+  await it.change({ op: "thread.send", thread: plan(made).pieces[0].thread!, text: "Go on." });
+  assert.deepEqual(plan(made).pieces.map(({ state, reason }) => [state, reason]), [["going", undefined], ["waiting", undefined], ["waiting", undefined]]);
+  await it.until(() => mac.started.length === 2);
+  mac.report(mac.started[1].run, { type: "state", state: "done" });
+  await it.until(() => mac.started.length === 3);
+  assert.deepEqual([states(made), mac.started[2].title], [["done", "going", "waiting"], "b"]);
+});
+
 test("a piece whose agent was paused while it waited is blocked, and the work before it still counts", async (t) => {
   const { it, mac, device, plan, states, begin, end, press } = await office(t);
   const agent = (await it.change({ op: "agent.create", agent: { name: "Coder", instructions: "Code.", tools: ["code"] } })).made;

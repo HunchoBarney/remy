@@ -426,6 +426,7 @@ export class Adapter {
           queued: queue?.[0] !== undefined && (outcome === "completed" || queue[0].turnId === turnId),
           sent: sent !== undefined,
           agents: (this.children?.active(threadId).length ?? 0) > 0,
+          lost: this.children?.lost(threadId) === true,
           why: [...this.turns.values()].findLast((turn) => turn.threadId === threadId)?.why,
         };
       },
@@ -465,7 +466,8 @@ export class Adapter {
       unread: async (threadId) => {
         await harness.recover();
         return this.ask(threadId, async (task) => {
-          const waited = new Set(task.queue?.map(({ turnId }) => turnId));
+          // The task's own turn would begin by itself. What he queued behind it waits until he goes on.
+          const waited = new Set(task.queue?.flatMap(({ turnId }) => (turnId === task.turnId ? [] : [turnId])));
           // T3 may work on one by itself, which ends here too.
           const begin = await this.adopt(harness, task, true);
           if (typeof begin === "function") {
@@ -473,10 +475,12 @@ export class Adapter {
             const turn = this.activeByThread.get(threadId);
             if (turn) await this.stopTurn(turn);
           }
-          const back = (harness.task(threadId)?.queue ?? []).filter(({ turnId }) => !waited.has(turnId));
-          return { words: back.map(({ text }) => text), take: () => back.forEach(({ turnId }) => harness.unqueue(threadId, turnId)) };
+          const now = harness.task(threadId);
+          if (now?.sent) return fail("unavailable", "Codex hasn't said yet what became of a message.");
+          return (now?.queue ?? []).filter(({ turnId }) => !waited.has(turnId));
         });
       },
+      take: (threadId, turnIds) => turnIds.forEach((turnId) => harness.unqueue(threadId, turnId)),
       answer: async (params) => (await this.turnAnswer(params)).result.accepted === true,
       stop: async (threadId) => {
         const [{ stopped }] = await Promise.all([this.endedBy(threadId, this.stopWhole(harness, threadId)), harness.checks.stopOn(threadId)]);

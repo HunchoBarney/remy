@@ -1569,3 +1569,21 @@ test("a run he had stopped before the Mac closed isn't offered to go on", () => 
   it.run();
   assert.equal(it.object("run", run).cut, undefined);
 });
+
+test("words that cross with the news that the Mac's closing cut a run off carry it on", () => {
+  const standIn = new RunnerStandIn();
+  standIn.act = () => {};
+  const it = online(standIn);
+  const { thread, run } = start(it);
+  standIn.report(run, { type: "state", state: "running" });
+  it.run();
+  const { link } = standIn;
+  standIn.link = undefined;
+  standIn.report(run, { type: "state", state: "stopped", reason: "Remy closed while this was running.", cut: true });
+  it.change({ op: "thread.send", thread, text: "Use tabs" });
+  standIn.link = link;
+  link!({ type: "runner.report", run, seq: 2, reports: [{ type: "state", state: "stopped", reason: "Remy closed while this was running.", cut: true }] });
+  it.run();
+  assert.equal(it.object("run", run).state, "stopped");
+  assert.deepEqual(standIn.started.map(({ text }) => text).slice(1), ["Use tabs"]);
+});

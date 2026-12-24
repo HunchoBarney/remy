@@ -252,6 +252,7 @@ export class Work {
     if (on && !owed) this.expectCoder(on, who.id);
     // What it would merge may change now, so a merge he hasn't said yes to is taken back.
     this.stopRuns(this.activeRuns(name).flatMap((run) => (run.merge && !this.approved(run) ? [run.id] : [])));
+    const last = store.all("run", { thread: name }).find((run) => !run.merge);
     const run = begun ?? id("run");
     const repo = !begun && where !== BRAIN_RUNNER && thread.workspace?.runner !== where && thread.project ? store.get("project", thread.project)?.repos[0]?.repo : undefined;
     const may = access ?? (above?.access === "read" || !this.mayWrite(thread, who) ? "read" : "write");
@@ -270,6 +271,7 @@ export class Work {
     store.append(name, { type: "run", state: "queued" }, run);
     if (above) store.append(above.thread, { type: "child", child: run, thread: name, title: started.title }, above.id);
     this.refresh(name);
+    if (last?.cut) this.plans.resumed(name);
     return started;
   }
 
@@ -546,7 +548,7 @@ export class Work {
       store.dropOrders(name);
       for (const command of asked) if (run.runner === BRAIN_RUNNER) this.missed(moved, command.instruction, ""); else store.order(run.runner!, command);
       if (next) this.queueAgain(run, next, yes);
-      else if (late.length && state !== "stopped") this.startRun(run.thread, { agent: run.agent, text: late.map(({ text }) => text).join("\n\n"), runner: run.runner, owed: late.map(({ command }) => command) });
+      else if (late.length && (state !== "stopped" || cut)) this.startRun(run.thread, { agent: run.agent, text: late.map(({ text }) => text).join("\n\n"), runner: run.runner, owed: late.map(({ command }) => command) });
     }
     if (state === "running" && run.issue) this.taken(run.issue, run.agent);
     if (state === "done" && run.issue) this.finished(run.issue);

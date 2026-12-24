@@ -55,6 +55,11 @@ export class Children {
     return [...this.live].filter(([, child]) => child.taskId === taskId).map(([threadId]) => threadId);
   }
 
+  /** Whether some worked when an earlier helper ended. */
+  lost(taskId: string): boolean {
+    return this.state.children(taskId).some(([threadId, { status }]) => AT_WORK.has(status) && !this.live.has(threadId));
+  }
+
   /** Resolves once none of a task's children is at work. */
   settled(taskId: string): Promise<void> {
     if (this.active(taskId).length === 0) return Promise.resolve();

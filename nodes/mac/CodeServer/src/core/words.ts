@@ -43,6 +43,8 @@ const FAILED: Partial<Record<TurnOutcome, string>> = {
 export const failedOf = (outcome: TurnOutcome | undefined, why: string | undefined, other: string | undefined) => {
   if (outcome && FAILED[outcome]) return FAILED[outcome];
   if (why === undefined) return other ?? STOPPED;
+  // T3 puts this line of its own ahead of what Codex said.
+  why = why.replace(/^The provider rate-limited the request and the retry timed out\.\n/, "");
   if (TOO_LONG.test(why)) return "This conversation is too long for Codex. Start a new task to go on.";
   return ENGINE_WORDS.test(why) ? STOPPED : why;
 };

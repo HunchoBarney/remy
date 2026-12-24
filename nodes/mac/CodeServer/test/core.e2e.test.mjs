@@ -96,8 +96,8 @@ const setUp = async ({ env = {}, args = [], hub = false, local = hub, tools, pub
   }
   if (!local) git(run.repo, "remote", "add", "origin", "https://github.com/owner/app.git");
   const mac = { ...run, core, publish, merge, app: "opening-1", access: () => ({ token: "stand-in-token" }) };
-  mac.start = async (more = {}) => {
-    const helper = startHelper(run, { ...(server && { server }), env: { FAKE_CODEX_SCENARIOS: SCENARIOS, ...env, ...more }, args: ["--worktrees", run.worktrees, "--user-home", run.home, ...args] });
+  mac.start = async (more = {}, limits = args) => {
+    const helper = startHelper(run, { ...(server && { server }), env: { FAKE_CODEX_SCENARIOS: SCENARIOS, ...env, ...more }, args: ["--worktrees", run.worktrees, "--user-home", run.home, ...limits] });
     await helper.ok("hello", { protocol: 1 }, 60_000);
     const { projectId } = await helper.ok("project.open", { path: run.repo });
     mac.opened = projectId;
@@ -458,6 +458,31 @@ describe("runs of the Brain's core", { skip, timeout: 900_000 }, () => {
       assert.equal((await mac.tasks()).length, 1);
     });
   }
+
+  test("a run that waits to go on after its helper died stays stopped once Remy closes too", async () => {
+    const mac = await setUp();
+    const { core } = mac;
+    const threads = [mac.thread(LONG), mac.thread(`${LONG} Too.`)];
+    await core.wait("Codex works on both", () => mac.begun().length === 2);
+    await mac.kill();
+    await mac.start({ FAKE_CODEX_SCENARIOS: `turn_interrupt,${SCENARIOS}` }, ["--max-running", "1"]);
+    await core.wait("one goes on", () => mac.begun().length === 3);
+    await later("the other waits", () => mac.helper.events("turn.queued").some(({ params }) => params.position > 0));
+    await mac.quit();
+    await mac.start();
+    for (const thread of threads) {
+      const { state, cut } = await core.ended(mac.first(thread));
+      assert.deepEqual({ state, cut }, { state: "stopped", cut: true });
+    }
+    await mac.tasks();
+    await steady(() => mac.given().length, 4_000);
+    assert.equal(mac.begun().length, 3);
+    for (const thread of threads) {
+      mac.send(thread, SIMPLE);
+      assert.equal((await core.ended(core.runs(thread)[1].id)).state, "done");
+    }
+    assert.equal(mac.begun().length, 5);
+  });
 
   test("what he writes to a run while Remy is closed carries it on", async () => {
     const mac = await setUp();

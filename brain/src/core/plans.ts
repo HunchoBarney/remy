@@ -95,13 +95,25 @@ export class Plans {
     if (piece.state !== "blocked") return plan;
     const why = this.held(plan, piece);
     if (why) throw new CoreError("refused", why);
+    return this.again(plan, id, this.begin(plan, piece));
+  }
+
+  /** He goes on in `thread` with work that was cut off, so its piece goes on too, and what waits for it waits again. */
+  resumed(thread: string): void {
+    const { plan: name } = this.store.need("thread", thread);
+    const plan = name ? this.store.get("plan", name) : undefined;
+    const piece = plan?.pieces.find((piece) => piece.thread === thread);
+    if (plan && piece?.state === "stopped") this.again(plan, piece.id, { ...piece, state: "going", reason: undefined });
+  }
+
+  /** Puts `now` in the place of the piece `id`, and has what waits for that one wait again. */
+  private again(plan: Plan, id: string, now: PlanPiece): Plan {
     const later = new Set([id]);
     for (let size = 0; size < later.size;) {
       size = later.size;
       for (const other of plan.pieces) if (other.after.some((before) => later.has(before))) later.add(other.id);
     }
-    return this.advance(plan, plan.pieces.map((other) => other.id === id ? this.begin(plan, piece)
-      : later.has(other.id) && other.state === "blocked" ? { ...other, state: "waiting", reason: undefined } : other));
+    return this.advance(plan, plan.pieces.map((other) => other.id === id ? now : later.has(other.id) && other.state === "blocked" ? { ...other, state: "waiting", reason: undefined } : other));
   }
 
   remove(name: string): void {
