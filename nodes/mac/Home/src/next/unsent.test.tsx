@@ -29,7 +29,7 @@ import { emptyWork, type Request, type Work } from "@/work/model"
 import { useWork, WorkProvider, WorkStore, type WorkSource } from "@/work/store"
 vi.mock("@/lib/picture", () => ({ squarePicture: async () => "data:image/jpeg;base64,AAAA" }))
 import { Bots } from "./bots"
-import { CodeOverview } from "./code/overview"
+import { Create } from "./code/goal/page"
 import { Issues } from "./code/issues"
 import { newContact } from "./contact-edit"
 import { projectChoice } from "./nav"
@@ -163,17 +163,21 @@ it("keeps a reminder he hadn't saved, apart from the to-do's due date", async ()
 })
 
 it("keeps a new project's name until he cancels it", async () => {
-  const show = (route: Route) => <CodeOverview route={route} native={false} />
+  const show = (route: Route) => <Create route={route} />
+  const make = async () => {
+    await act(async () => { [...document.querySelectorAll("button")].find((b) => b.querySelector(".lucide-folder"))!.click() })
+    await act(async () => { [...document.querySelectorAll<HTMLElement>("[role=option]")].find((one) => one.textContent?.startsWith("New project"))!.click() })
+  }
   const box = () => document.querySelector<HTMLInputElement>('input[aria-label="Project name"]')
   const page = await open(show, code())
-  await page.press("New project")
+  await make()
   await page.type("Project name", "Garden")
   const next = await open(show, code())
-  if (!box()) await next.press("New project")
+  if (!box()) await make()
   expect(box()!.value).toBe("Garden")
   await next.press("Cancel")
-  const last = await open(show, code())
-  if (!box()) await last.press("New project")
+  await open(show, code())
+  if (!box()) await make()
   expect(box()!.value).toBe("")
 })
 

@@ -208,14 +208,14 @@ export function useWork(): Work {
 export const useRun = () => useStore().run
 
 /** One conversation's entries; undefined while they load. */
-export function useEntries(thread: string) {
+export function useEntries(thread: string | undefined) {
   const { source, subscribe } = useStore()
   const kept = useRef<() => void>(undefined)
   const listen = useCallback((listener: () => void) => {
-    kept.current = source.open(thread)
+    kept.current = thread ? source.open(thread) : undefined
     const off = subscribe(listener)
     return () => { off(); kept.current?.() }
   }, [source, subscribe, thread])
-  const get = () => source.entries(thread)
+  const get = () => (thread ? source.entries(thread) : undefined)
   return useSyncExternalStore(listen, get, get)
 }
