@@ -54,6 +54,16 @@ const PASSED = /\b(?:yesterday|last|ago)\b/i
 const NOT_WHEN = /\b(?:1[:-]1|24\/7|(?<!\bin )\d+(?:\.\d+)?[ -]?(?:hours?|hrs?|h|minutes?|mins?|days?|weeks?))\b(?! (?:from|after|before)\b)/gi
 const ADDRESS = "\\d{1,5} (?:[A-Z0-9][\\w’'.]* ){1,3}(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Way|Plaza|Pl|Place|Ct|Court)\\b"
 const PART = "(morning|afternoon|evening|night)"
+/** A time said so plainly it can't be anything else: "8pm", "19:30", "noon", "at 8". */
+const TIMED = `(?:${CLOCK} ?[ap]m\\b|\\d{1,2}:\\d\\d|noon\\b|(?:at|from) \\d{1,2}(?![\\d:/]| ?[ap]m))`
+const BARE = `${AMOUNT}[ -]?(hours?|hrs?|h|minutes?|mins?)(?![a-z])${REST}`
+const DATED = `(?:,? (?:on |this |next )?${DAY}){0,2}`
+/** A length straight after a time, or after the day beside it: "8pm, 2 hours", "3pm (1 hour)", "8pm Friday 2h". One that runs into another word is part of a name: "9am 2 hour hike". */
+const BARE_AFTER = re(`((?:${TIMED}|\\b${NEAR},? (?:1[0-2]|[1-9]|[01]\\d[0-5]\\d|2[0-3][0-5]\\d)(?![\\d:/]| ?[ap]m))${DATED})(?:[,;] ?| [-–—] | |(?=\\())\\(?${BARE}\\)?(?=$|[,;.)]| [-–—] | (?:at|with|on|in|@)\\b| ${DAY})`)
+/** The same just before one: "Yoga, 90 min, 7pm Friday", "Study 2 hours Friday 3pm". A day or more is a name there: "Watch 48 Hours Friday 8pm". */
+const BARE_BEFORE = re(`(?<!\\b(?:in|for|after|before|every|each|the|a|an|within|by|than|next|last|first|or|and|to|about|around|over|under|of|\\d) |[\\w:./–—-])\\(?${BARE}\\)?(?=,?${DATED},? (?:at )?${TIMED})`)
+/** A number before a day that has its own time: "Room 12 Monday 3pm". After a month it is the date, and "4 Jan 12 noon" could be either day. */
+const TITLE_NUMBER = re(`(?<!\\b(?:at|from|to|until|or|and|@|the|between) |${MONTH} |[\\d:./–—-] ?)\\b\\d{1,2}(?! ${MONTH} 12 noon)(?=,? (?:on )?${DAY},? ${TIMED})`, "gi")
 /** What can follow a time or a part of the day that is no part of a name. */
 const NEXT = `(?=$|[,;]| (?:at|with|for|from|on|in|to|until|and|\\d|[-–—]|${DAY}))`
 /** The minutes each part of a day covers, from the midnight before it. A night runs on into the next morning. */
@@ -69,6 +79,15 @@ const OUTING = re(`\\b(?:movie|party|concert|gig)\\b${ABOUT}`)
 const MORNING = /\b(?:breakfast|brunch|sunrise|morning)\b/i
 /** What covers whole days unless a time is given. */
 const WHOLE = /\b(?:birthday|anniversary|vacation|holiday|day off|pto|out of office)$/i
+/** Something closed on a day is closed all of it: "School closed January 12". Unlike a birthday, one just gone isn't next year's. */
+const CLOSED = /\bclosed$/i
+
+/** Says a bare length beside the time as "for 2 hours", unless the line already has one said that way. */
+function bareLength(line: string) {
+  if (LENGTH.test(line)) return line
+  const after = line.replace(BARE_AFTER, (said, when: string) => `${when} for ${said.slice(when.length).replace(/^[\s,;(–—-]+|\)$/g, "")}`)
+  return after !== line ? after : line.replace(BARE_BEFORE, (said, ...length) => lengthOf([said, ...length] as unknown as RegExpExecArray).minutes! < 1440 ? `for ${said.replace(/[()]/g, "")}` : said)
+}
 
 /** Rewrites ways of saying a day or time that chrono misreads or skips. The part of the day it is in goes to `parts`. */
 function tidy(line: string, today: Date, parts: Set<string>) {
@@ -98,6 +117,7 @@ function tidy(line: string, today: Date, parts: Set<string>) {
       const next = months.find(date => date.getDate() === +day && date >= today)
       return next ? `${weekday ? `${weekday}, ` : ""}${next.toLocaleDateString("en-US", { month: "long", day: "numeric" })}` : said
     })
+    .replace(/^.+$/, bareLength)
     .replace(re(`(${DAY},?(?: at| from)?) ([01]\\d|2[0-3])([0-5]\\d) ?(?:[-–—]|to|until) ?([01]\\d|2[0-3])([0-5]\\d)(?!\\d)`, "gi"), "$1 $2:$3-$4:$5")
     .replace(re(`(\\b${NEAR},?(?: at)?) ([01]\\d|2[0-3])([0-5]\\d)(?![\\d:]| ?[ap]m)`, "gi"), "$1 $2:$3")
     .replace(re(`(${DAY},?(?: at)?) (\\d{1,2})h([0-5]\\d)?\\b`, "gi"), (_, day: string, hour: string, minute = "00") => `${day} ${hour}:${minute}`)
@@ -183,7 +203,7 @@ export function readQuickEvent(line: string, now: number): QuickLine {
   if (zone) text = text.replace(zone, "")
 
   const hide = (words: string) => "_".repeat(words.length)
-  const readable = text.replace(NOT_WHEN, hide).replace(re(ADDRESS, "g"), hide).replace(re(`\\b${PART}\\b`, "gi"), hide)
+  const readable = text.replace(NOT_WHEN, hide).replace(re(ADDRESS, "g"), hide).replace(re(`\\b${PART}\\b`, "gi"), hide).replace(TITLE_NUMBER, hide)
   let found = parse(readable, today, { forwardDate: true }).filter(one => hasDay(one) || VAGUE.test(one.text) || one.start.isCertain("hour"))
   // "Friday report due Monday 3pm": the first day is part of the title
   if (found.length === 2 && found[0].index === 0 && hasDay(found[0]) && !found[0].start.isCertain("hour") && hasDay(found[1]) && found[1].start.isCertain("hour")) found = found.slice(1)
@@ -240,7 +260,7 @@ export function readQuickEvent(line: string, now: number): QuickLine {
   }
   if (covers !== undefined && !(Number.isInteger(covers) && covers > 0 && covers <= 181)) covers = undefined
   const onDay = day && { day: day.getTime() }
-  if (!timed && (whole || range || length?.days || (day && WHOLE.test(title) && !length))) {
+  if (!timed && (whole || range || length?.days || (day && (WHOLE.test(title) || CLOSED.test(title)) && !length))) {
     if (!covers) missing.add("end")
     return answer({ ...onDay, all_day: true, ...(covers && { days: covers }), ...(day && covers && { start: day.getTime(), end: addDays(day, covers).getTime() }) })
   }
@@ -293,12 +313,12 @@ export function readQuickEvent(line: string, now: number): QuickLine {
     const apart = otherDay ? differenceInCalendarDays(endPart.date(), when ? when.start.date() : clock.start.date()) : 0
     const half = (until - early + 1440) % 720 || 720
     minutes = undefined
-    if (length || !endPart.isCertain("hour")) missing.add("end")
+    if (length?.days || !endPart.isCertain("hour")) missing.add("end")
     // "Friday 10pm to Saturday 6" could end in the morning or the evening
     else if (otherDay) minutes = !when || time === undefined || (!endSettled && ((apart === 1 && time >= 1020) || (until % 720 >= 360 && until % 720 < 600))) ? undefined : apart * 1440 + (endSettled ? until : usual(until % 720 || 720)) - time
     else minutes = time === undefined ? half : endSettled ? (until - time + 2880) % 1440 || 1440 : (until - time + 2880) % 720 || 720
     // Past midnight is fine; almost a whole day more likely has its am and pm mixed up
-    if (minutes === undefined || minutes <= 0 || (!otherDay && minutes > 960)) { missing.add("end"); minutes = undefined }
+    if (minutes === undefined || minutes <= 0 || (!otherDay && minutes > 960) || (length && length.minutes !== minutes)) { missing.add("end"); minutes = undefined }
   } else if (length?.days) missing.add("end")
   const lasts = minutes ? { minutes } : {}
   if (time === undefined) { missing.add("time"); return answer({ ...onDay, ...lasts }) }
