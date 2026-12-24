@@ -132,8 +132,10 @@ test("a check reads every repository file its own code imports", () => {
       let text = readFileSync(join(ROOT, file), "utf8")
       // The type checker doesn't follow a glob, so what it loads needs only the imports that remain when it runs.
       if (globbed) text = text.replace(/^(?:import|export) type [^"']*?from\s*["'][^"']+["']/gm, "")
-      for (const [, glob, spec] of text.matchAll(/(?:from\s+|import\s*\(?\s*|(import\.meta\.glob)(?:<.*>)?\(\s*)["'](\.[^"']+)["']/g)) {
-        const target = join(file, "..", spec.replace(/\?.*$/, ""))
+      for (const [, glob, spec] of text.matchAll(/(?:from\s+|import\s*\(?\s*|(import\.meta\.glob)(?:<.*>)?\(\s*)["']((?:\.|@\/)[^"']+)["']/g)) {
+        // "@/" is Home's name for its src folder.
+        if (spec.startsWith("@/") && !file.startsWith("nodes/mac/Home/")) continue
+        const target = join(...(spec.startsWith("@/") ? ["nodes/mac/Home/src", spec.slice(2)] : [file, "..", spec])).replace(/\?.*$/, "")
         const found = [target, target + ".ts", target + ".tsx"].find((t) => known.has(t))
         if (!found) continue
         if (!reads(check, found)) missing.push(`${id}: ${file} imports ${found}`)

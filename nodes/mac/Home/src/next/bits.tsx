@@ -142,7 +142,7 @@ export function Pick({ label, value, choices, onPick, open, onOpenChange, childr
   return (
     <Popover open={shown} onOpenChange={change}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
-      <PopoverContent align={align} onCloseAutoFocus={(e) => { if (open !== undefined) e.preventDefault() }} className="w-60 p-0" aria-label={label} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+      <PopoverContent align={align} className="w-60 p-0" aria-label={label} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
         <Command>
           <CommandInput placeholder={label} />
           <CommandList className="max-h-64">

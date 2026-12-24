@@ -42,6 +42,14 @@ export const checks = {
     needs: { command: "google-chrome", why: "Google Chrome on Linux (it reads /proc)" },
     steps: [["npm run build"], ['CHROME="$(command -v google-chrome)" npm run bench:load -- --guard --no-build']],
   },
+  overlays: {
+    // One of each thing that opens over the page, opened and closed in the engines the apps run in, with no Brain behind them.
+    inputs: ["browser/", "src/index.css", "src/assets/dither-still.light.png", "src/assets/dither-still.dark.png", "src/components/detail-card.tsx", "src/components/in-place.tsx", "src/hooks/use-field-popover.ts",
+      ...["alert-dialog", "button", "dialog", "dropdown-menu", "popover", "sheet"].map((name) => `src/components/ui/${name}.tsx`),
+      ...["cursor", "detail", "motion", "utils"].map((name) => `src/lib/${name}.ts`)].map((path) => "nodes/mac/Home/" + path),
+    cwd: "nodes/mac/Home/browser", node: NODE, uses: ["home"], cores: 4,
+    steps: [["npx playwright install ${CI:+--with-deps} chromium webkit"], ["node --test overlays.mjs"]],
+  },
   journeys: {
     // The real Brain, jarvis-keys and Home together, used as a person would, with stand-ins for everything outside.
     inputs: ["e2e/", "scripts/ci/journeys.sh", "brain/", "jarvis-keys/", ...home.inputs, "nodes/mac/Sources/Remy/BrainLink.swift", "runner/src/sign-in.ts", "nodes/mac/.gitignore"],
