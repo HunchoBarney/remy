@@ -251,6 +251,11 @@ const use = {
   },
   // The same 40 agents while none of them says anything new, which is most of the time: what showing them at work costs.
   "use-next-goal-quiet": async (page, measure) => { await openGoal(page); await page.waitForTimeout(1500); return { quiet: await measure("quiet", undefined, 6000) } },
+  // They go on while the window is out of sight.
+  "use-next-goal-hidden": async (page, measure) => {
+    await openGoal(page); await page.evaluate(() => __load.set("hidden")); await page.waitForTimeout(1000)
+    return { hidden: await measure("hidden", () => stream(page, 6000, "bench.core.tick()"), 0) }
+  },
   "use-next-goal-type": async (page, measure) => {
     await openGoal(page)
     const box = page.locator("[data-shell=code] textarea").first()

@@ -8,6 +8,16 @@ import { atWork, type Entry } from "./model"
 import * as from from "./from-core"
 import { WorkStore } from "./store"
 
+const sight = vi.hoisted(() => {
+  let shown = true
+  const told = new Set<(shown: boolean) => void>()
+  return {
+    look: (now: boolean) => { shown = now; told.forEach((fn) => fn(now)) },
+    awake: { isShown: () => shown, onShown: (fn: (shown: boolean) => void) => { told.add(fn); fn(shown); return () => told.delete(fn) } },
+  }
+})
+vi.mock("@/hooks/use-awake", () => sight.awake)
+
 /** Agents themselves never run here, so the package that runs them isn't needed. */
 vi.mock("@openai/agents", () => ({ Agent: class {}, Runner: class {}, OpenAIResponsesModel: class {} }))
 
@@ -136,6 +146,36 @@ it("follows a conversation from his words through the work to the answer", async
   await vi.waitFor(() => expect(said(h.source.entries(id))).toEqual(["Find the lease", "2 steps", "It’s in Dana’s email from Monday."]))
   expect(h.source.entries(id)![1]).toMatchObject({ items: [{ text: "Searched Gmail", output: "4 found" }, { text: "Read 2 emails" }] })
   expect(h.read().threads[0]).toMatchObject({ state: "done", step: undefined, started_at: undefined })
+})
+
+it("tells nobody of steps and words while the window is out of sight, but does of what ends, and has all of it when he is back", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await h.start("Find the lease")
+  h.source.open(id)
+  await settle()
+  const run = h.runOf(id), look = sight.look
+  h.core.change((work) => work.moveRun(run.id, "running"))
+  h.core.live({ log: id, run: run.id, step: "Looking in Gmail" })
+  await vi.waitFor(() => expect(h.read().threads[0].step).toBe("Looking in Gmail"))
+  const pause = () => new Promise((done) => setTimeout(done, 250))
+  await pause()
+  const told = vi.fn(), off = h.source.subscribe(told)
+  look(false)
+  h.core.live({ log: id, run: run.id, step: "Reading Dana’s email" })
+  h.core.live({ log: id, run: run.id, text: "It’s in Dana’s" })
+  await pause()
+  expect(told).not.toHaveBeenCalled()
+  look(true)
+  expect(told).toHaveBeenCalledOnce()
+  expect(h.read().threads[0].step).toBe("Reading Dana’s email")
+  expect(said(h.source.entries(id)).at(-1)).toBe("It’s in Dana’s")
+  look(false)
+  h.core.change((work) => work.moveRun(run.id, "done"))
+  await vi.waitFor(() => expect(h.read().threads[0].state).toBe("done"))
+  expect(told).toHaveBeenCalledTimes(2)
+  look(true)
+  off()
 })
 
 it("shows a reply while it is written: whole when he opens it halfway, once, and past his own words", async () => {

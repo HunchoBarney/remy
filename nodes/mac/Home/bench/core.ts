@@ -74,8 +74,9 @@ export function benchCore(send: (message: Inbound) => void, goal = 0, working = 
     working,
     /** One working bot says what it does now. Every fifth time its run and thread also move, as they do when it writes something down. */
     tick() {
-      const i = first + ++n % (goal || working)
-      push({ type: "core.live", log: "thr_" + i, run: "run_" + i, step: steps[n % steps.length] })
+      const all = goal || working, i = first + ++n % all
+      // Something new from each of them every time round.
+      push({ type: "core.live", log: "thr_" + i, run: "run_" + i, step: steps[(n + Math.floor(n / all)) % steps.length] })
       if (n % 5) return
       const at = Date.now()
       runs[i] = { ...runs[i], revision: ++revision, updated_at: at, usage: { ...runs[i].usage!, output: runs[i].usage!.output + 50 } }

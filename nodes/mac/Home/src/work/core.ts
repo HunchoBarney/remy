@@ -1,5 +1,6 @@
 import type { RemyClient } from "@/bridge/client"
 import type { Bridge, Inbound, Outbound } from "@/bridge/types"
+import { isShown, onShown } from "@/hooks/use-awake"
 import { doneRows } from "@/lib/did"
 import { share } from "@/lib/share"
 import { hasTime, isoDay } from "@/lib/format"
@@ -100,6 +101,8 @@ export class CoreSource implements WorkSource {
   private early: Extract<CoreOutbound, { type: "core.changed" }>[] = []
   private home: number
   private timers = new Map<"live" | "retry" | "people", ReturnType<typeof setTimeout>>()
+  /** Steps or words came while the window was out of sight. */
+  private late = false
   private seen: Seen
   private to?: string | About | null
   /** Names his last move to `to`, which the brain goes by when it hears of it twice. */
@@ -116,7 +119,7 @@ export class CoreSource implements WorkSource {
   start(): () => void {
     const { connection, features } = this.client.state
     this.offered = connection === "online" && features.includes(CORE)
-    const off = [this.bridge.subscribe((message) => this.receive(message)), this.client.subscribe(() => { if (this.moved()) this.follow() })]
+    const off = [this.bridge.subscribe((message) => this.receive(message)), this.client.subscribe(() => { if (this.moved()) this.follow() }), onShown((shown) => { if (shown && this.late) this.changed() })]
     this.follow()
     return () => {
       off.forEach((stop) => stop())
@@ -901,6 +904,8 @@ export class CoreSource implements WorkSource {
         const had = now?.text ?? "", { text, from: at = had.length } = message
         // Words that begin after what is here belong to a message whose start this window hasn't got. The brain sends all of it once this watches.
         this.lives.set(message.run, { log: message.log, at: now?.at ?? Date.now(), step: message.step ?? now?.step, text: text === undefined || at > had.length ? now?.text : had.slice(0, at) + text })
+        // These are only there to be looked at, so they wait for him. What starts, ends or needs him goes on.
+        if (!isShown()) return void (this.late = true)
         if (!this.timers.has("live")) this.timers.set("live", setTimeout(() => { this.timers.delete("live"); this.changed() }, LIVE_MS))
         return
       }
@@ -951,6 +956,7 @@ export class CoreSource implements WorkSource {
   private changed() {
     // Anything newer from the servers counts instead, except that they lost touch with this Mac, which says nothing about the run.
     for (const [id, revision] of this.ended) { const run = this.copy.get("run", id); if (!run || !from.active(run) || (run.revision !== revision && !run.lost)) this.ended.delete(id) }
+    this.late = false
     this.made = undefined
     this.talks.clear()
     this.listeners.forEach((l) => l())
