@@ -103,7 +103,7 @@ it("routes speech to the helper selected in Create until he goes back to a new t
   const { route, push } = await open(work)
   await push({ type: "settings", settings })
   const helper = work.read().threads.find((t) => t.project && t.parent && t.state === "running")!
-  await act(async () => { route.go({ area: "code", page: "message", id: helper.id }); await vi.dynamicImportSettled() })
+  await act(async () => { route.go({ area: "code", page: "chat", id: helper.id }); await vi.dynamicImportSettled() })
   expect(work.to.at(-1)).toBe(helper.id)
   await act(async () => route.go({ area: "code" }))
   expect(work.to.at(-1)).toBeNull()

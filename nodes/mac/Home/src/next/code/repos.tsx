@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button"
 import { useWords } from "@/hooks/use-words"
 import { withRepo, type Project } from "@/work/model"
 import { useRun, useWork } from "@/work/store"
-import { Panel, Sheet } from "./overview"
 
 /** The owner/name in what he typed or pasted, which can be the address of its page or of its clone. Only one a computer can work in. */
 export const repoName = (typed: string) =>
@@ -34,15 +33,16 @@ export function Repositories({ project }: { project: Project }) {
     setTyped(taken ? undefined : typed)
   }
   return (
-    <Panel title="Repositories" action={!adding && <Button size="xs" variant="ghost" className="text-muted-foreground" aria-label="Add a repository" disabled={offline} onClick={open}><Plus /> Add</Button>}>
-      {(project.repos.length > 0 || adding) && <Sheet>
+    <section aria-label="Repositories">
+      <div className="flex h-7 items-center justify-between pr-1 pl-3 text-small font-medium text-foreground/70"><h3>Repositories</h3>{!adding && <Button size="xs" variant="ghost" className="text-muted-foreground" aria-label="Add a repository" disabled={offline} onClick={open}><Plus /> Add</Button>}</div>
+      {(project.repos.length > 0 || adding) && <div>
         {project.repos.map(({ repo }, i) => (
           <div key={repo} className="group flex h-10 items-center gap-2.5 px-3">
             <FolderGit2 className="size-4 shrink-0 text-muted-foreground" />
             <span className="min-w-0 flex-1 truncate text-body" title={repo}>{asked === repo ? `Remove ${repo}?` : repo}</span>
             {asked === repo ? <>
               <Button autoFocus size="xs" variant="ghost" className="rounded-full px-2.5" onClick={() => setAsked("")}>Cancel</Button>
-              <Button size="xs" variant="destructive" className="rounded-full px-3 active:scale-[0.97]" onClick={() => { setAsked(""); void run({ type: "project.repo", project: project.id, repo, remove: true }) }}>Remove</Button>
+              <Button size="xs" variant="destructive" className="rounded-full px-3" onClick={() => { setAsked(""); void run({ type: "project.repo", project: project.id, repo, remove: true }) }}>Remove</Button>
             </> : <>
               {i === 0 && project.repos.length > 1 && <span className="text-small text-muted-foreground">Default</span>}
               <Button size="icon-xs" variant="ghost" className="text-muted-foreground" aria-label={"Remove " + repo} title="Remove" disabled={offline} onClick={() => setAsked(repo)}><X /></Button>
@@ -59,8 +59,8 @@ export function Repositories({ project }: { project: Project }) {
             {wrong && <p id="repo-wrong" role="alert" className="pb-2.5 pl-[26px] text-small text-destructive">{wrong}</p>}
           </form>
         )}
-      </Sheet>}
-      {!project.repos.length && !adding && <p className="px-1 text-body text-muted-foreground">No repositories</p>}
-    </Panel>
+      </div>}
+      {!project.repos.length && !adding && <p className="px-3 py-1.5 text-body text-muted-foreground">No repositories</p>}
+    </section>
   )
 }

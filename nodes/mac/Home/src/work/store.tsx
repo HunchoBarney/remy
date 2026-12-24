@@ -1,6 +1,5 @@
 import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ReactNode } from "react"
 import { Words } from "@/bridge/words"
-import type { ContactEdit } from "@/next/contact-edit"
 import { editRepo, emptyWork, wordsOf, type About, type Answer, type Command, type Entry, type Issue, type Request, type Work, type Workspace } from "./model"
 
 /** Where work comes from: the Brain, this Mac, or the preview's stand-in. */
@@ -50,6 +49,7 @@ export function ahead(work: Work, { command, at: now, last }: Pending): Work {
   const patchIssue = (id: string, change: (issue: Issue) => Issue) => ({ ...work, issues: work.issues.map((i) => (i.id === id ? change(i) : i)) })
   switch (command.type) {
     case "issue.update": return patchIssue(command.issue, (i) => ({ ...i, ...command.patch }))
+    case "issue.remind": return patchIssue(command.issue, (i) => ({ ...i, remind_at: command.at }))
     case "issue.delete": return { ...work, issues: work.issues.filter((i) => i.id !== command.issue) }
     case "issue.comment": return patchIssue(command.issue, (i) => {
       const comments = i.comments ?? []
@@ -90,7 +90,12 @@ function withEdits(work: Work, edits: Map<string, Edited>, dropped: Set<string>)
   const unsent = closed.filter((r) => r.unsent && !dropped.has(r.id) && !edits.has(r.id) && !closed.some((next) => follows(next, r)))
   if (!edits.size && !unsent.length) return work
   const same = (next: Request) => unsent.find((r) => follows(next, r) && wordsOf(next) === wordsOf(r))
-  const open = work.requests.map((r) => ({ ...r, edited: edits.get(r.id)?.edited, before: same(r)?.closed }))
+  const open = work.requests.map((r) => {
+    const last = same(r)
+    // Asked again more than once, only the oldest one takes the place.
+    const heir = last && work.requests.filter((next) => same(next) === last).at(-1) === r
+    return { ...r, edited: edits.get(r.id)?.edited, before: last?.closed, replaces: heir ? last.id : undefined }
+  })
   const left = [...edits.values()].flatMap((kept): Request[] => {
     if (open.some((r) => r.id === kept.id) || !kept.edited?.trim()) return []
     const now = closed.find((r) => r.id === kept.id)
@@ -104,8 +109,6 @@ export class WorkStore {
   private pending: Pending[] = []
   /** Requests he has closed for good. */
   private dropped = new Set<string>()
-  /** A contact he is adding or changing, by the form it is in. */
-  readonly contacts = new Map<string, ContactEdit>()
   private listeners = new Set<() => void>()
   private base?: Work
   private filled = false
@@ -132,8 +135,7 @@ export class WorkStore {
     if (base !== this.base) {
       this.base = base
       // Once there was something, only another home starts empty again, and nothing he typed follows.
-      if (base.loading && this.filled) for (const [id] of this.edits()) this.words().set("request:" + id, undefined)
-      if (base.loading) this.contacts.clear()
+      if (base.loading && this.filled) for (const kind of ["request:", "contact:"]) for (const [id] of this.words().all(kind)) this.words().set(kind + id, undefined)
       this.filled = !base.loading
       this.shown = this.pending.reduce(ahead, withEdits(base, new Map(this.edits()), this.dropped))
     }
@@ -206,14 +208,14 @@ export function useWork(): Work {
 export const useRun = () => useStore().run
 
 /** One conversation's entries; undefined while they load. */
-export function useEntries(thread: string) {
+export function useEntries(thread: string | undefined) {
   const { source, subscribe } = useStore()
   const kept = useRef<() => void>(undefined)
   const listen = useCallback((listener: () => void) => {
-    kept.current = source.open(thread)
+    kept.current = thread ? source.open(thread) : undefined
     const off = subscribe(listener)
     return () => { off(); kept.current?.() }
   }, [source, subscribe, thread])
-  const get = () => source.entries(thread)
+  const get = () => (thread ? source.entries(thread) : undefined)
   return useSyncExternalStore(listen, get, get)
 }

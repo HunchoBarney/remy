@@ -217,6 +217,7 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationRouter()
     var onOpenOffer: ((String) -> Void)?
     var onOpenNeeds: ((NeedsAlerts.Target) -> Void)?
+    var onReminder: ((Reminder, ReminderAlerts.Press) -> Void)?
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async
         -> UNNotificationPresentationOptions {
@@ -226,6 +227,9 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         if let target = NeedsAlerts.target(response.actionIdentifier, response.notification.request.content) {
             return await MainActor.run { self.onOpenNeeds?(target) }
+        }
+        if let (reminder, press) = ReminderAlerts.press(response.actionIdentifier, response.notification.request.content) {
+            return await MainActor.run { self.onReminder?(reminder, press) }
         }
         guard let id = OfferAlerts.offer(response.actionIdentifier, response.notification.request.content) else { return }
         await MainActor.run { self.onOpenOffer?(id) }
@@ -242,6 +246,7 @@ final class OfferAlerts {
     private static let remembered = 200
 
     private let permissionAsk = PermissionAsk()
+    private var askedNow = false
     private var removed = Set<String>()
     var settings = OfferAlertSettings()
     private(set) var permission = "ask"
@@ -279,7 +284,7 @@ final class OfferAlerts {
               focusReadable: FocusFiles.current() != .unknown)
     }
 
-    func refreshPermission() async { permission = await Self.permission() }
+    func refreshPermission() async { permission = Self.permission(await authorizationStatus()) }
 
     static func register() {
         let center = UNUserNotificationCenter.current()
@@ -288,7 +293,7 @@ final class OfferAlerts {
             identifier: category,
             actions: [UNNotificationAction(identifier: openAction, title: "Open", options: [.foreground]),
                       UNNotificationAction(identifier: notNowAction, title: "Not now", options: [])],
-            intentIdentifiers: [], options: []), NeedsAlerts.notificationCategory])
+            intentIdentifiers: [], options: []), NeedsAlerts.notificationCategory, ReminderAlerts.notificationCategory])
     }
 
     /// The offer a notification response opens: its body or Open. Not now and dismissing open nothing.
@@ -364,22 +369,24 @@ final class OfferAlerts {
         }
     }
 
-    /// Whether he lets Remy notify him about something still `wanted`, asking macOS the one time it may.
-    func allowed(_ wanted: @MainActor () -> Bool) async -> Bool {
-        guard wanted(), settings.notify else { return false }
+    /// Whether he lets Remy notify him about something still `wanted`, asking macOS the one time it may. With `always` the
+    /// switch for offers doesn't count, and he is asked once more in a run that finds macOS never got an answer.
+    func allowed(_ wanted: @MainActor () -> Bool, always: Bool = false) async -> Bool {
+        guard wanted(), always || settings.notify else { return false }
         switch await authorizationStatus() {
         case .authorized, .provisional, .ephemeral: break
         case .notDetermined:
-            guard wanted(), settings.notify else { return false }
+            guard wanted(), always || settings.notify else { return false }
             let granted = await permissionAsk.answer(mayAsk: {
-                guard !settings.defaults.bool(forKey: OfferAlertSettings.askedKey) else { return false }
+                guard !askedNow, always || !settings.defaults.bool(forKey: OfferAlertSettings.askedKey) else { return false }
+                askedNow = true
                 settings.defaults.set(true, forKey: OfferAlertSettings.askedKey)
                 return true
             }, ask: requestAuthorization)
             guard granted else { return false }
         default: return false
         }
-        return wanted() && settings.notify
+        return wanted() && (always || settings.notify)
     }
 
     static func content(_ alert: OfferAlert, quiet: Bool) -> UNMutableNotificationContent {
@@ -397,8 +404,8 @@ final class OfferAlerts {
     }
 
     /// What Settings shows for notifications: on, off in System Settings, or not asked yet.
-    static func permission() async -> String {
-        switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
+    static func permission(_ status: UNAuthorizationStatus) -> String {
+        switch status {
         case .authorized, .provisional, .ephemeral: "on"
         case .notDetermined: "ask"
         default: "off"

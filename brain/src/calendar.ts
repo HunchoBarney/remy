@@ -12,11 +12,13 @@ import type { Sql } from "./memory.ts";
 /** One calendar the window can show. `id` is "remy" or "<app>:<native id>" or an account-scoped Google Calendar id. */
 export interface CalendarSource { id: string; name: string; source: string; account?: string; connection_key?: string; color: string; writable: boolean; shown: boolean }
 
-/** One event; times are epoch ms, and an all-day event ends at the following midnight. `pin` is where its calendar puts the place. `prep` is the last email thread with its guests, for today's next few meetings. */
+/** One event; times are epoch ms, and an all-day event ends at the following midnight. `pin` is where its calendar puts the place. `prep` is the last email thread with its guests, for today's next few meetings. `answer` is there only on an invite he can answer in Remy, with the series it repeats in. */
 export interface CalEvent {
   id: string; calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; pin?: Pin; link?: string; notes?: string; guests?: boolean;
-  attendees?: Attendee[]; guest_list?: Attendee[]; prep?: Related[];
+  attendees?: Attendee[]; guest_list?: Attendee[]; prep?: Related[]; answer?: InviteAnswer;
 }
+
+export interface InviteAnswer { status: "yes" | "no" | "maybe" | "pending"; series?: string }
 
 export interface Pin { lat: number; lon: number }
 
@@ -32,6 +34,9 @@ export type { ActivityItem };
 export class Refusal extends Error {
   override name = "Refusal";
 }
+
+/** An invite that isn't what its row showed by now, so what Remy holds of it is old. */
+export class InviteMoved extends Refusal {}
 
 /** A change that needs the person's yes first: the question, the app's name, the action a yes runs, and its receipt. */
 export interface Ask { prompt: string; app: string; kind?: "other"; action: AppAction; receipt: Omit<ActivityItem, "id" | "at"> }
@@ -154,17 +159,17 @@ export type GoogleCalendarRoute = { account: AccountRoute; key: string; run: Sca
 const googleScope = (google: GoogleCalendarRoute) => `${google.writable ? "googlecalendar:" : GOOGLE_VIEW}${google.key}:`;
 const calendarKey = (app: string, google?: GoogleCalendarRoute) => google && app === "googlecalendar" ? `cal:${app}:${google.writable ? "" : "view:"}${google.key}` : `cal:${app}`;
 const eventKey = (app: string, google?: GoogleCalendarRoute) => `${calendarKey(app, google)}:events:`;
-const DAY = 24 * 60 * 60 * 1000;
+export const DAY = 24 * 60 * 60 * 1000;
 /** The window can ask for at most this much calendar at once. */
 export const MAX_RANGE = 93 * DAY;
 /** At most this many of an app's calendars are read. */
 const MAX_CALENDARS = 10;
 const CALENDAR_PAGE_SIZE = 50;
-const EVENT_PAGE_SIZE = 250;
+export const EVENT_PAGE_SIZE = 250;
 /** A search reads this many matching events a page and at most this many pages of one list, this many calendars at once, and answers at most this many. */
 const SEARCH_PAGE_SIZE = 2500;
 const SEARCH_CALENDAR_PAGE_SIZE = 250;
-const SEARCH_PAGES = 4;
+export const SEARCH_PAGES = 4;
 const SEARCH_CALENDARS_AT_ONCE = 4;
 const SEARCH_RESULTS = 30;
 const MAX_ATTENDEES = 50;
@@ -211,7 +216,7 @@ const wallClock = (at: number, timeZone: string) => {
   return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second));
 };
 
-/** A date or date-time from an app: with an offset it's exact, without one it's wall-clock time in `timeZone`, and a bare date is its midnight. */
+/** A date or date-time from an app: with an offset it's exact, without one it's wall-clock time in `timeZone`, and a bare date is its midnight. A time the clocks skip is as much later. */
 export function instant(value: unknown, timeZone: string): number {
   const raw = String(value ?? "");
   if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return startOfDay(raw, timeZone);
@@ -220,7 +225,7 @@ export function instant(value: unknown, timeZone: string): number {
   if (!Number.isFinite(wall)) return NaN;
   let at = wall;
   for (let i = 0; i < 2; i++) at -= wallClock(at, timeZone) - wall;
-  return at;
+  return at + Math.max(0, wall - wallClock(at, timeZone));
 }
 
 export { googleCalendarPage };
@@ -449,7 +454,7 @@ function pinOf(point: any): Pin | undefined {
 }
 
 /** One Google Calendar event as the window shows it, without its calendar. */
-function googleEvent(event: Record<string, any>, timeZone: string): Omit<CalEvent, "calendar"> {
+export function googleEvent(event: Record<string, any>, timeZone: string): Omit<CalEvent, "calendar"> {
   return {
     id: `googlecalendar:${event.id}`, title: text(event.summary, 200) ?? "(no title)",
     start: instant(event.start?.dateTime ?? event.start?.date, timeZone), end: instant(event.end?.dateTime ?? event.end?.date, timeZone),
@@ -461,8 +466,21 @@ function googleEvent(event: Record<string, any>, timeZone: string): Omit<CalEven
     ...optional({
       place: text(event.location), notes: text(event.description, 2000),
       link: text(event.hangoutLink) ?? text(list(event.conferenceData?.entryPoints).find((point) => point.entryPointType === "video")?.uri),
+      answer: inviteAnswer(event),
     }),
   };
+}
+
+/** What answering an invite reads of an event as Google sends it. */
+export type GoogleRow = { id?: unknown; status?: unknown; eventType?: unknown; recurringEventId?: unknown; summary?: unknown; htmlLink?: unknown; organizer?: { self?: unknown }; start?: { date?: unknown }; end?: { date?: unknown }; attendees?: unknown };
+
+export const himself = (event: { attendees?: unknown } | undefined) => list(event?.attendees).find((attendee) => attendee.self === true);
+
+/** His answer to a Google event someone else invited him to. It holds only on his main calendar: on any other, `self` is that calendar's holder. */
+function inviteAnswer(event: GoogleRow): InviteAnswer | undefined {
+  const him = himself(event), status = GOOGLE_STATUS[him?.responseStatus];
+  if (!status || him!.organizer || event.organizer?.self || event.status === "cancelled" || (event.eventType ?? "default") !== "default") return undefined;
+  return { status, ...(event.recurringEventId ? { series: String(event.recurringEventId) } : {}) };
 }
 
 /** Google's calendar list rows as the window names them. */
@@ -572,7 +590,7 @@ export class Calendar {
 
   private readonly undos: Undos;
 
-  constructor(private readonly sql: Sql, private readonly now: () => number = Date.now, scope?: string) {
+  constructor(private readonly sql: Sql, readonly now: () => number = Date.now, scope?: string) {
     this.cache = new PlanCache(sql, now, scope);
     this.undos = new Undos(sql, now);
     sql.exec(`CREATE TABLE IF NOT EXISTS remy_events (id TEXT PRIMARY KEY, title TEXT NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
@@ -700,7 +718,7 @@ export class Calendar {
     return this.page(`${eventKey(calendar.source, google)}${id}:${checkToday ? `today:${from}` : `${from}:${to}`}`, async (partial) => {
       const events = await CALENDAR_APPS[calendar.source].events(google?.run ?? run, id, from, to, timeZone, onFresh ? (read) => { page = read; } : undefined, partial, checkToday);
       if (events.some((event) => !Number.isFinite(event.start) || !Number.isFinite(event.end) || (checkToday && event.end <= event.start))) partial();
-      return google ? events.map((event) => ({ ...event, id: googleEventId(scope, native(event.id), calendar.default ? undefined : id) })) : events;
+      return google ? events.map(({ answer, ...event }) => ({ ...event, ...(answer && calendar.default ? { answer } : {}), id: googleEventId(scope, native(event.id), calendar.default ? undefined : id) })) : events.map(({ answer: _, ...event }) => event);
     }, retry, () => {
       if (!page || !onFresh) return;
       const evidence = new Map<string, CalendarInviteEvidence>();
@@ -788,17 +806,19 @@ export class Calendar {
             const matched = new Set<string>();
             const keep = (row: Record<string, any>) => {
               if (row.status === "cancelled" || !mentions(row, words, him)) return;
-              const { attendees, ...event } = googleEvent(row, timeZone);
+              const { attendees, answer, ...event } = googleEvent(row, timeZone);
               if (!Number.isFinite(event.start) || !Number.isFinite(event.end)) { failed = true; return; }
               const found: FoundEvent = {
                 ...event, id: googleEventId(googleScope(route), native(event.id), calendar.default ? undefined : id), calendar: googleScope(route) + id,
                 ...(attendees ? { attendees: attendees.map(({ you, ...one }) => him({ email: one.email, self: you }) ? { ...one, you: true } : one) } : {}),
+                ...(answer && calendar.default ? { answer } : {}),
                 calendar_name: calendar.name, color: calendar.color, connection_key,
               };
               const key = String(row.iCalUID || row.recurringEventId || row.id);
               matched.add(key);
               const held = once.get(key);
-              if (!held || (nearest(found, held.found) || rank - held.rank) < 0) once.set(key, { found, rank });
+              // Of two copies of one occurrence, the one he can answer.
+              if (!held || (nearest(found, held.found) || Number(Boolean(held.found.answer)) - Number(Boolean(found.answer)) || rank - held.rank) < 0) once.set(key, { found, rank });
             };
             try {
               for (const window of windows) {
@@ -904,15 +924,22 @@ export class Calendar {
     return activity({ app, text: `${said} ${title}`, undoable: false, ...shown });
   }
 
-  /** Runs `send`, an answer to the invite `id` he approved, unless another answer to it is on its way. */
-  async answerOnce<T>(id: string, send: () => Promise<T>): Promise<T> {
-    if (this.answering.has(id)) throw new Refusal("That invite is already being answered.");
-    this.answering.add(id);
+  /** Runs `send`, an answer to the invite `id` he approved, unless another answer to it, or to any event of its `series`, is on its way. */
+  async answerOnce<T>(id: string, send: () => Promise<T>, series?: string): Promise<T> {
+    // Google names each event of a series "<series>_<its time>".
+    if (this.answering.has(id) || (series && [...this.answering].some((one) => one === series || one.startsWith(`${series}_`)))) throw new Refusal("That invite is already being answered.");
+    const held = series ? [id, series] : [id];
+    for (const one of held) this.answering.add(one);
     try {
       return await send();
     } finally {
-      this.answering.delete(id);
+      for (const one of held) this.answering.delete(one);
     }
+  }
+
+  /** Forgets the events kept for a Google account, after a change to them. */
+  forget(google: GoogleCalendarRoute): void {
+    for (const writable of [true, false]) this.cache.drop(eventKey("googlecalendar", { ...google, writable }));
   }
 
   /**

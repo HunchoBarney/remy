@@ -27,6 +27,8 @@ export interface Composer {
   subject: string
   text: string
   thread?: string
+  /** The messages its conversation had when he began. */
+  shown?: string[]
   forward?: string
   draft?: string
   files?: ComposerFile[]

@@ -576,6 +576,8 @@ test("what Home kept to press again is made once for as long as it keeps the wor
   const chat: CoreCommand = { op: "thread.create", text: "Plan the trip" };
   const { made: thread } = change(chat, "press-0002");
   change({ op: "thread.send", thread: thread!, text: "By train" }, "press-0003");
+  const contact: CoreCommand = { op: "contact.create", contact: { name: "Nadia Osei" } };
+  const { made: person } = change(contact, "press-0004");
   core.store.change(() => core.store.keep("said", "said", { reply: "Done" }));
   const kept = () => core.store.sql.exec("SELECT key FROM core_keys WHERE op = 'issue.create'").toArray().map((row: any) => row.key)[0] ?? "";
   tick(90 * DAY);
@@ -583,6 +585,7 @@ test("what Home kept to press again is made once for as long as it keeps the wor
   assert.equal(change(issue, "press-0001").made, made);
   assert.equal(core.store.answered("said"), undefined);
   assert.equal(change(chat, "press-0002").made, thread);
+  assert.equal(change(contact, "press-0004").made, person);
   assert.equal(core.store.sql.exec("SELECT op FROM core_keys WHERE op = 'thread.send'").toArray().length, 1);
   tick(11 * DAY);
   core.store.prune();
