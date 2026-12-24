@@ -721,6 +721,10 @@ func aPullRequestThatChangedIsShownAgainInsteadOfMerged(_ code: String, _ reason
     }
 }
 
+private extension HarnessSessions {
+    func begun(_ id: String) async { await lives[id]?.begin?.value }
+}
+
 /// A helper that ended early says which turn his first message has now, before the repeated request is answered.
 @Test(arguments: [false, true], ["again", "first"])
 func aFirstMessagePutBackBeforeItsAnswerIsShownOnce(_ listed: Bool, _ answer: String) async throws {
@@ -743,7 +747,9 @@ func aFirstMessagePutBackBeforeItsAnswerIsShownOnce(_ listed: Bool, _ answer: St
     }
     let id = try #require(try await sessions.run(["type": "send", "folderId": folder, "text": "Fix the cart"]).threads.first?.id)
     try await eventually { world.calls("turn.start").count == 2 }
-    try await Task.sleep(for: .milliseconds(100))
+    // The answer and the list are both in.
+    await sessions.begun(id)
+    try await sessions.until { $0.thread(id)?.queue?.last?.text == "Then docs" }
     let helper = world.helper
     helper.event("turn.thread", ["turnId": "again", "threadId": "t3-x"])
     helper.event("turn.delta", ["turnId": "again", "text": "Done."])
