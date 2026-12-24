@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { type Ref, useEffect, useMemo, useRef, useState } from "react"
 import { addDays, differenceInCalendarDays, format, startOfDay } from "date-fns"
 import { Plus } from "lucide-react"
 import { toast } from "sonner"
@@ -20,6 +20,7 @@ import { useWords } from "@/hooks/use-words"
 import { dialogFields, GuestRow, RepeatRow, selectStyle, tallDialog, TellRow } from "@/components/event-edit"
 import type { Settles } from "@/components/mail/recipients"
 import { dayOf, type EventWords, follow, SAVE_WAIT_MS, takesGuests } from "@/lib/event-edit"
+import type { EventChange } from "../../../../../brain/src/event-contract"
 
 const SOURCE: Record<string, string> = { mac: "On this Mac", googlecalendar: "Google Calendar", outlook: "Outlook", remy: "Remy" }
 
@@ -53,6 +54,15 @@ export function QuickEvent() {
       {open && <EventDraft place="event:new" key={`${homeGeneration}:${settings?.epoch}`} close={() => setOpen(false)} onAdded={start => goToDate(getPeriodStart(new Date(start), view, weekStartsOn, numberOfDays))} />}
     </Dialog>
   )
+}
+
+type SharedWords = Pick<EventWords, "add" | "typing" | "repeat">
+/** How often a new event repeats and who it invites. */
+function SharedRows({ line, words, on, disabled, onChange }: { line: Ref<Settles>; words: SharedWords; on: string; disabled?: boolean; onChange: (part: SharedWords) => void }) {
+  return <>
+    <RepeatRow value={words.repeat ?? null} on={on} disabled={disabled} onChange={(repeat) => onChange({ repeat: repeat ?? undefined })} />
+    <GuestRow line={line} guests={(words.add ?? []).map(({ email, name }) => ({ name: name ?? email, email }))} words={words} disabled={disabled} onChange={({ remove: _none, ...part }) => onChange("add" in part ? { ...part, add: part.add?.length ? part.add : undefined } : part)} />
+  </>
 }
 
 /** The new event he types, the one Remy read in a message, or one drawn on the grid offline, to check and add. */
@@ -109,26 +119,26 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
   const canSave = !(shared && !guests) && !endsEarly && ready && parsed && calendar && name && supported && validTime && !ambiguous && !longTitle && !saving
   const more = drawn ?? draft
   const when = () => !allDay ? format(start, "EEE, MMM d · h:mm a") : [...new Set([start, end].map(at => format(at, "EEE, MMM d")))].join(" – ")
+  /** What ends either kind of add: the words are done with, and the window closes on the day it is on. */
+  const done = () => {
+    keep(undefined)
+    if (!active.current) return
+    close()
+    onAdded?.(start)
+  }
+  const unsure = () => { if (!active.current) toast.error(client.state.errors[writeTarget] || "Not confirmed. Check your calendar.") }
   /** One with guests or that repeats goes the way an edit does, so trying again finds the first try. */
-  const saveShared = async (now: NonNullable<typeof mine>) => {
-    if (!parsed || !calendar) return
+  const saveShared = async (now: NonNullable<typeof mine>, event: Omit<EventChange, "add" | "repeat">, calendar: string) => {
     keep(now)
+    const { add, repeat, press, tell = true } = now
     const saved = await client.write({
-      type: "event.save", calendar: calendar.id, press: now.press!, scope: "all", tell: Boolean(now.add?.length) && (now.tell ?? true),
-      change: { title: parsed.title, start, end, all_day: Boolean(allDay), ...(more?.place && { place: more.place }), ...(more?.notes && { notes: more.notes }), ...(now.add?.length && { add: now.add }), ...(now.repeat && { repeat: now.repeat }) },
+      type: "event.save", calendar, press: press!, scope: "all", tell: tell && Boolean(add?.length), change: { ...event, ...(add?.length && { add }), ...(repeat && { repeat }) },
     }, writeTarget, "event.saved", SAVE_WAIT_MS)
     if (!isCurrent()) return
     client.refreshCalendar()
-    if (!saved) {
-      if (!active.current) toast.error(client.state.errors[writeTarget] || "Not confirmed. Check your calendar.")
-      return
-    }
-    keep(undefined)
+    if (!saved) return unsure()
     toast.success(saved.said)
-    if (active.current) {
-      close()
-      onAdded?.(start)
-    }
+    done()
   }
   const save = async () => {
     const current = todaySchedule(client.state, clock())
@@ -136,19 +146,16 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
         !isCurrent() || !current.sources.some(c => c.writable && c.id === calendar.id && c.manual === calendar.manual)) return
     if (guests && !line.current?.settle()) return
     const now = client.words.get<typeof mine>(place)
-    if (now?.add?.length || now?.repeat) return saveShared({ ...now, press: now.press ?? crypto.randomUUID() })
-    const event = { title: parsed.title, calendar: calendar.id, start, end, ...(allDay && { all_day: true }), ...(more?.place && { place: more.place }), ...(more?.notes && { notes: more.notes }), ...(drawn?.link && { link: drawn.link }) }
+    const words = { title: parsed.title, start, end, ...(allDay && { all_day: true }), ...(more?.place && { place: more.place }), ...(more?.notes && { notes: more.notes }) }
+    if (now?.add?.length || now?.repeat) return saveShared({ ...now, press: now.press ?? crypto.randomUUID() }, words, calendar.id)
+    const event = { ...words, calendar: calendar.id, ...(drawn?.link && { link: drawn.link }) }
     const result = await client.write(calendarAdd(event, epoch), writeTarget, "ok")
     if (!isCurrent()) return
     client.refreshCalendar()
-    if (!result) {
-      if (!active.current) toast.error(client.state.errors[writeTarget] || "Not confirmed. Check your calendar.")
-      return
-    }
+    if (!result) return unsure()
     const made = result.made
     if (made?.existing) return void toast("Found a similar event. Nothing added. Check your calendar.")
     if (made?.verified !== true) return void toast.error("Not confirmed. Check your calendar before trying again.")
-    keep(undefined)
     const activity = made.activity
     const undo = async () => {
       if (!activity || !isCurrent() || client.state.connection !== "online") return void toast.error("Calendar changed. Check the event before removing it.")
@@ -159,10 +166,7 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
       if (result?.undone?.includes(activity)) toast.success("Event removed")
       else toast.error("Undo not confirmed. Check your calendar.")
     }
-    if (active.current) {
-      close()
-      onAdded?.(start)
-    }
+    done()
     const action = calendar.id === "remy" && made.undo && activity ? { label: "Undo", onClick: undo } : undefined
     const revoke = client.subscribe(() => {
       if (isCurrent()) return
@@ -206,10 +210,8 @@ export function EventDraft({ place, close, onAdded, draft, drawn }: { place: str
           </select>
         </div>}
         {base && (guests || shared) && <>
-          <RepeatRow value={repeat} on={day || dayOf(clock())} disabled={saving} onChange={(repeat) => change({ repeat: repeat ?? undefined })} />
-          <GuestRow line={line} guests={add.map(({ email, name }) => ({ name: name ?? email, email }))} words={mine ?? {}} disabled={saving} onChange={({ remove: _none, ...part }) => change("add" in part ? { ...part, add: part.add?.length ? part.add : undefined } : part)} />
-          {!guests && <p role="alert" className="text-small text-destructive">Guests and repeats need the Google Calendar account Remy uses. Choose one of its calendars, or take them off.</p>}
-          {endsEarly && <p role="alert" className="text-small text-destructive">It stops repeating before it starts.</p>}
+          <SharedRows line={line} words={mine ?? {}} on={day || dayOf(clock())} disabled={saving} onChange={change} />
+          <InlineError message={!guests ? "Guests and repeats need the Google Calendar account Remy uses. Choose one of its calendars, or take them off." : endsEarly ? "It stops repeating before it starts." : undefined} />
         </>}
         {more?.place && <p className="truncate text-small">{more.place}</p>}
         {more?.notes && <p className="line-clamp-3 text-small whitespace-pre-wrap text-muted-foreground">{more.notes}</p>}

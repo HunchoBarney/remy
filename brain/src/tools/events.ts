@@ -21,6 +21,9 @@ export interface Events {
   quiet: boolean;
 }
 
+/** What add_event and agenda take for these events; the model may send anything, so each is checked where it's used. */
+interface Asked { action?: string; dates?: Scope; title?: unknown; place?: unknown; notes?: unknown; guests?: unknown; add_guests?: unknown; remove_guests?: unknown; repeat?: unknown; email_guests?: unknown }
+
 const GUEST = { type: "object", properties: { email: { type: "string" }, name: { type: "string" } }, required: ["email"], additionalProperties: false };
 const REPEAT = {
   type: ["object", "null"], description: "How often it happens. days: weekly only. nth: monthly on that weekday of the month, 1 to 4 or -1 for the last, instead of the same date. Set until (the last day) or count, never both; neither repeats for good.",
@@ -82,7 +85,7 @@ export async function openEvent({ edits }: Events, { google, calendar, event }: 
 }
 
 /** Adds an event with guests or a repeat, once he says yes when anyone is invited. */
-export async function addShared(events: Events, args: Record<string, any>, event: { calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; notes?: string }, timeZone: string): Promise<string> {
+export async function addShared(events: Events, args: Asked, event: { calendar: string; title: string; start: number; end: number; all_day?: boolean; place?: string; notes?: string }, timeZone: string): Promise<string> {
   const { calendar, title, start, end, all_day, place, notes } = event;
   const repeat = args.repeat ? checked(args.repeat, localDay(start, timeZone)) : undefined, add = invited(args.guests);
   const change: EventChange = { title, start, end, ...(all_day ? { all_day } : {}), ...(place ? { place } : {}), ...(notes ? { notes } : {}), ...(add.length ? { add } : {}), ...(repeat ? { repeat } : {}) };
@@ -98,11 +101,11 @@ export async function addShared(events: Events, args: Record<string, any>, event
 }
 
 /** Changes or deletes an event on his Google Calendar: at once when it's his alone, else once he says yes. */
-export async function changeShared(events: Events, at: Place, args: Record<string, any>, times: (now: EventDetails) => { start: number; end: number; all_day: boolean } | undefined, timeZone: string): Promise<string> {
+export async function changeShared(events: Events, at: Place, args: Asked, times: (now: EventDetails) => { start: number; end: number; all_day: boolean } | undefined, timeZone: string): Promise<string> {
   const now = await openEvent(events, at, timeZone), gone = args.action === "delete";
   const others = now.guests.filter(({ you }) => !you), { title, start, end, all_day } = now;
   if (now.scopes && !args.dates) throw new Refusal("That event repeats. Say which dates it's for with dates; ask him if he didn't say.");
-  const scope: Scope = now.scopes ? args.dates : "one";
+  const scope: Scope = (now.scopes && args.dates) || "one";
   if (now.scopes && !(gone ? now.scopes.delete : now.scopes.change).includes(scope) && !(!gone && args.repeat === null && now.scopes.delete.includes(scope))) throw new Refusal(`That can't be done for ${SCOPES[scope].toLowerCase()} of this event. It can for: ${(gone ? now.scopes.delete : now.scopes.change).join(", ")}.`);
   const was: Seen = { title, start, end, ...(all_day ? { all_day } : {}), guests: now.guests.flatMap(({ email }) => email ?? []), ...(now.rule ? { rule: now.rule } : {}) };
   const { calendar, event } = at, base = { calendar, event, title, scope, was };
