@@ -14,6 +14,17 @@ enum OpenAtLogin {
     private static let defaultedKey = "openAtLogin.defaulted"
     private static let log = Logger(subsystem: "com.karanvirkang.remy", category: "login-item")
 
+    /// macOS's last answer, for Settings; nil until the first. It can take a fifth of a second to give one, so `check` asks
+    /// off the main thread: at launch, and whenever he comes back to Remy.
+    @MainActor private(set) static var known: State?
+
+    /// Whether the answer changed.
+    @MainActor static func check() async -> Bool {
+        let before = known
+        known = await Task.detached(priority: .userInitiated) { state }.value
+        return known != before
+    }
+
     static var state: State {
         switch SMAppService.mainApp.status {
         case .notRegistered: .off
@@ -36,7 +47,8 @@ enum OpenAtLogin {
         }
     }
 
-    static func set(_ on: Bool, defaults: UserDefaults = .standard) throws {
+    @MainActor static func set(_ on: Bool, defaults: UserDefaults = .standard) throws {
+        defer { known = state }
         if on { try SMAppService.mainApp.register() }
         else { try SMAppService.mainApp.unregister() }
         defaults.set(true, forKey: defaultedKey)

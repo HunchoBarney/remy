@@ -145,7 +145,6 @@ final class HomeLink {
     var travelTime = TravelTime()
     private var range: (from: Int, to: Int)?
     private var eventKitObserver: NSObjectProtocol?
-    private var eventKitAccess: (Bool, Bool)?
     private var eventKitRevision = 0
     private var showingContacts = false
     /// Home's Working on: each request's run from the moment it's asked, with
@@ -899,7 +898,6 @@ final class HomeLink {
         if talk == nil { window.send(["type": "voice", "state": voiceState]) }
         window.send(["type": "paused", "paused": paused])
         eventKitRevision += 1
-        eventKitAccess = (eventKit.calendarAllowed, eventKit.remindersAllowed)
         watchEventKit()
         window.send(["type": "settings", "settings": settings()])
         if talk != nil { sendTalk() }
@@ -913,6 +911,7 @@ final class HomeLink {
         }
         runOrder.compactMap { runs[$0] }.forEach { window.send($0.merging(["type": "run"]) { $1 }) }
         Task { await sendAgenda() }
+        Task { await checkEventKit() }
         lookUpAccount()
     }
 
@@ -1017,8 +1016,10 @@ final class HomeLink {
 
     func settings() -> [String: Any] {
         var apps = brain.appOnly ? [] : Permission.allCases.map { ["app": $0.title, "granted": $0.granted] as [String: Any] }
-        apps.append(["app": "Calendar", "granted": eventKit.calendarAllowed])
-        apps.append(["app": "Reminders", "granted": eventKit.remindersAllowed])
+        if let access = eventKit.access {
+            apps.append(["app": "Calendar", "granted": access.calendar])
+            apps.append(["app": "Reminders", "granted": access.reminders])
+        }
         let app = talk?.wake() ?? (on: false, listening: false)
         let listens = brain.appOnly ? ["on": app.on, "listening": app.listening] : ["on": wake?() ?? true]
         var settings: [String: Any] = [
@@ -1057,11 +1058,22 @@ final class HomeLink {
             window.send(["type": "contacts.revoked"])
         }
         settingsChanged()
-        let access = (eventKit.calendarAllowed, eventKit.remindersAllowed)
-        if let eventKitAccess, eventKitAccess == access { return }
-        eventKitAccess = access
+        Task { await checkEventKit() }
+    }
+
+    /// Asks macOS what Remy may use of Calendar and Reminders, and reads them again if that changed.
+    private func checkEventKit() async {
+        guard let before = eventKit.access else {
+            // Whatever was asked for before this first answer waits for it and goes on by itself.
+            await eventKit.ready()
+            watchEventKit()
+            return settingsChanged()
+        }
+        await eventKit.recheck()
+        guard eventKit.access != before else { return }
         eventKitRevision += 1
         watchEventKit()
+        settingsChanged()
         refreshLocalPlanner()
     }
 
@@ -1268,6 +1280,13 @@ final class HomeLink {
 
     private func sendCalendar(id: String?) {
         guard let range else { return }
+        guard eventKit.access != nil else {
+            Task {
+                await eventKit.ready()
+                sendCalendar(id: id)
+            }
+            return
+        }
         var message = eventKit.calendar(from: range.from, to: range.to)
         message["type"] = "calendar"
         message["part"] = "mac"
@@ -1278,6 +1297,7 @@ final class HomeLink {
     }
 
     private func sendTasks(id: String?) async {
+        await eventKit.ready()
         guard var message = await Self.currentPlannerSnapshot(stamp: plannerStamp, load: { await eventKit.tasks() }) else { return }
         message["type"] = "tasks"
         message["part"] = "mac"
@@ -1287,7 +1307,7 @@ final class HomeLink {
 
     /// Calendar or Reminders changed, here or synced: Home's Mac half follows.
     private func watchEventKit() {
-        guard eventKitObserver == nil else { return }
+        guard eventKitObserver == nil, eventKit.access != nil else { return }
         eventKitObserver = eventKit.observe { [weak self] in
             self?.refreshLocalPlanner()
         }
@@ -1317,6 +1337,7 @@ final class HomeLink {
     }
 
     private func sendAgenda() async {
+        await eventKit.ready()
         guard let items = await Self.currentPlannerSnapshot(stamp: plannerStamp, load: agenda) else { return }
         window.send(["type": "agenda", "items": items])
     }

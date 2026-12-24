@@ -322,7 +322,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             SettingsSnapshot(
                 mac: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "This Mac",
                 version: SettingsSnapshot.version(Bundle.main.infoDictionary ?? [:]),
-                login: OpenAtLogin.state,
+                login: OpenAtLogin.known,
                 crashReports: UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey),
                 floating: !UserDefaults.standard.bool(forKey: Self.buddyHiddenKey),
                 menuEvents: self?.nextEvent.on ?? true,
@@ -347,6 +347,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         wireSettings()
         hotKey = HotKey(key: kVK_Space, modifiers: controlKey | optionKey) { [weak self] in self?.home.window.toggle() }
+        checkLogin()
         restoreAccount()
     }
 
@@ -367,6 +368,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         wireWindow()
         if !signOutIntent.pending, !signedOutHere, Onboarding.opensHome(signIn: Services.storedInstallToken) { home.window.present(.home) }
         home.window.show()
+        checkLogin()
         restoreAccount()
     }
 
@@ -444,7 +446,7 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         home.native = { [weak self] in
             SettingsSnapshot(mac: SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "This Mac",
                              version: SettingsSnapshot.version(Bundle.main.infoDictionary ?? [:]),
-                             login: OpenAtLogin.state,
+                             login: OpenAtLogin.known,
                              crashReports: UserDefaults.standard.bool(forKey: CrashReportUploader.consentKey),
                              floating: false, menuEvents: false, alerts: .init(permission: self?.offerAlerts.permission ?? "ask"))
         }
@@ -796,7 +798,12 @@ final class RemyApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func checkLogin() {
+        Task { if await OpenAtLogin.check() { home.settingsChanged() } }
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) {
+        checkLogin()
         if appOnly {
             onboarding.cameBack()
             home.refreshPermissions()
