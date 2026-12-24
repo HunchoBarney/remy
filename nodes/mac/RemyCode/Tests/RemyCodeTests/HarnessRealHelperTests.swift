@@ -371,6 +371,8 @@ private final class Closing: HelperChannel, @unchecked Sendable {
     /// What the helper has to say before it is closed.
     private var told: String?
     private var cut = false
+    /// Its input is closed, or about to be: writing to it then would end the whole run.
+    private var gone = false
     private var starts = 0
     /// How often it was asked to start something.
     var started: Int { lock.withLock { starts } }
@@ -401,7 +403,7 @@ private final class Closing: HelperChannel, @unchecked Sendable {
         lock.withLock {
             guard let words = told, text.contains(words) else { return }
             told = nil
-            ended = Task { [process] in await process.terminate() }
+            ended = Task { await terminate() }
         }
     }
 
@@ -414,16 +416,18 @@ private final class Closing: HelperChannel, @unchecked Sendable {
             cut = true
             return .some(plan.after)
         }
-        guard let after else { return try process.send(line) }
-        if after != nil { try process.send(line) }
+        guard let after else { return try pass(line) }
+        if after != nil { try pass(line) }
         // Its end is what the helper says.
         if listens { return }
-        let ended = Task { [process] in
+        let ended = Task {
             if let after { try? await Task.sleep(for: after) }
-            return await process.terminate()
+            return await terminate()
         }
         lock.withLock { self.ended = ended }
     }
+
+    private func pass(_ line: Data) throws { try lock.withLock { if !gone { try process.send(line) } } }
 
     /// True once the helper is gone.
     func closed() async -> Bool {
@@ -432,7 +436,10 @@ private final class Closing: HelperChannel, @unchecked Sendable {
     }
 
     func exited(within limit: Duration) async -> Bool { await process.exited(within: limit) }
-    func terminate() async -> Bool { await process.terminate() }
+    func terminate() async -> Bool {
+        lock.withLock { gone = true }
+        return await process.terminate()
+    }
 }
 
 private final class Closings: @unchecked Sendable {
