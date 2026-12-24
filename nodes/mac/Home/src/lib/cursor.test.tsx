@@ -115,15 +115,18 @@ it("moves it to the page a pick opened, and back where it was when the pick open
   expect(document.activeElement).toBe(page)
 })
 
-let card: (id: string | undefined) => void, column: (name: string) => void
+let card: (id: string | undefined) => void, column: (name: string) => void, chat: (on: boolean) => void
 function Board() {
   const [id, setId] = useState<string>()
   const [at, setAt] = useState("todo")
+  const [box, setBox] = useState(false)
   card = setId
   column = setAt
+  chat = setBox
   return (
     <main data-page>
       <button key={at} data-morph="issue-1">Issue 1</button>
+      {box && <textarea autoFocus />}
       {/* Its card, once closed, no longer knows which issue it showed. */}
       {id
         ? <DetailCard open onOpenChange={() => setId(undefined)} container={null} layoutId={"issue-" + id} title={"Issue " + id} />
@@ -160,4 +163,16 @@ it("goes to the card a pick changed, not the page behind it", async () => {
   await settle()
   expect(document.activeElement!.matches("[data-detail-card]")).toBe(true)
   expect(document.activeElement!.textContent).toContain("Issue 2")
+})
+
+it("stays on the open card when the page a pick opened has a box that takes the cursor", async () => {
+  const el = await board()
+  let place = "home"
+  await act(async () => column("searching"))
+  await settle()
+  await act(async () => pick(() => column("todo"), () => { place = "chat"; chat(true) }, () => place, () => el.querySelector("textarea")!.focus()))
+  await settle()
+  expect(document.activeElement!.matches("[data-detail-card]")).toBe(true)
+  await escape()
+  expect(document.activeElement!.closest("[data-page]")).not.toBeNull()
 })

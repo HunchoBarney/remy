@@ -16,12 +16,16 @@ const take = (el: HTMLElement | null | undefined) => {
   return Boolean(el) && document.activeElement === el
 }
 
+/** Puts the cursor on the card open over the page, unless something open already has it. False where nothing is open. */
+const toCard = () =>
+  Boolean(document.activeElement?.closest("[role=dialog][data-state=open], [role=alertdialog][data-state=open]")) || [...document.querySelectorAll<HTMLElement>(cards)].reverse().some(take)
+
 /**
  * Puts the cursor on the page he is looking at, or on the card open over it. The page can hold it only until he moves on
  * or clicks: a page that always could would take every click on its blank space, and Page Down wouldn't scroll what he clicked in.
  */
 export function toPage() {
-  if ([...document.querySelectorAll<HTMLElement>(cards)].reverse().some(take)) return true
+  if (toCard()) return true
   const page = document.querySelector<HTMLElement>("[data-page]")
   if (!page) return false
   const free = () => page.removeAttribute("tabindex")
@@ -74,12 +78,15 @@ export const CursorBack = createContext<(event: Event) => void>(() => {})
 
 /**
  * Does what he picked in search. Search closes first, so whatever opens can take the cursor and gives it back to where it
- * was before the search. Where `place` changed and nothing in it took it, `land` puts it there.
+ * was before the search. Where `place` changed and nothing in it took it, `land` puts it there. A card still open over
+ * the new place keeps it, even from a box there that takes it by itself: he would be typing into something he can't see.
  */
 export function pick(close: () => void, act: () => void, place: () => unknown, land: () => void = toPage) {
   flushSync(close)
   const was = place(), at = document.activeElement
   flushSync(act)
   const now = document.activeElement
-  if (place() !== was && (now === at || lost() || !now?.closest("[data-page], [role=dialog], [role=alertdialog]"))) land()
+  if (place() === was) return
+  if (now === at || lost() || !now?.closest("[data-page], [role=dialog], [role=alertdialog]")) land()
+  toCard()
 }
