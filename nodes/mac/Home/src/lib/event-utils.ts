@@ -267,6 +267,51 @@ export function snapToGrid(minutes: number, snapMinutes: number): number {
 }
 
 /**
+ * Where a time dragged by `moved` minutes lands: on the nearest `snapMinutes`
+ * step, or exactly where it was until it has gone half a step, so a press that
+ * hardly moves changes nothing.
+ */
+export function snapMoved(
+  minutes: number,
+  moved: number,
+  snapMinutes: number,
+): number {
+  if (Math.abs(moved) < snapMinutes / 2) return minutes;
+  return snapToGrid(minutes + moved, snapMinutes);
+}
+
+/**
+ * How far (px) a drag goes sideways before it can change the day, so one that
+ * goes straight up or down keeps it however near the next column it started.
+ */
+export const SIDEWAYS_THRESHOLD_PX = 12;
+
+const AUTO_SCROLL_ZONE_PX = 60;
+const AUTO_SCROLL_MAX_SPEED = 12;
+/** How far (px) a drag goes towards an edge before the grid can scroll */
+const AUTO_SCROLL_THRESHOLD_PX = 12;
+
+/**
+ * How fast (px a frame, negative is up) the grid scrolls under a drag at `y`
+ * of a view `height` tall. Near an edge, or past it, but only once the drag
+ * went towards it from `pressedY`: a press on an event already there doesn't.
+ */
+export function getAutoScrollSpeed(
+  y: number,
+  pressedY: number,
+  height: number,
+): number {
+  const up =
+    Math.min(AUTO_SCROLL_ZONE_PX, pressedY - AUTO_SCROLL_THRESHOLD_PX) - y;
+  const down =
+    y -
+    Math.max(height - AUTO_SCROLL_ZONE_PX, pressedY + AUTO_SCROLL_THRESHOLD_PX);
+  if (up > 0) return (-AUTO_SCROLL_MAX_SPEED * up) / AUTO_SCROLL_ZONE_PX;
+  if (down > 0) return (AUTO_SCROLL_MAX_SPEED * down) / AUTO_SCROLL_ZONE_PX;
+  return 0;
+}
+
+/**
  * Where `date` falls on `day`'s clock, in minutes since midnight: 0 when it
  * is before that day, 1440 when it is after. On a day the clocks change this
  * is not the minutes elapsed since midnight. The hour labels, drag and resize

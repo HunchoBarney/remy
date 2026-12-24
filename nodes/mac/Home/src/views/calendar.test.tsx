@@ -634,6 +634,141 @@ const type = (input: HTMLInputElement, value: string) => act(() => {
   input.dispatchEvent(new Event("input", { bubbles: true }))
 })
 
+describe("an event he moves or stretches", () => {
+  /** The grid with these events on it. */
+  const grid = (events = [review] as CalEvent[]) => {
+    const view = open(events)
+    act(() => view.client.browseCalendar(at(0), at(7 * 24)))
+    view.answer(view.reads().at(-1)!, events)
+    return view
+  }
+  /** Drags Review to these times, and answers the save. */
+  const move = async (view: ReturnType<typeof open>, start: number, end: number, reply: "ok" | "error" = "ok", id = review.id) => {
+    act(() => provider.props.onEventUpdate({ ...review, id: JSON.stringify([work.id, id]), calendarId: work.id, start: new Date(start), end: new Date(end), isAllDay: false, conference: { url: review.link } }))
+    const sent = updates(view).at(-1)!
+    await act(async () => view.push(reply === "ok" ? { type: "ok", id: sent.id } as Inbound : { type: "error", id: sent.id, error: "Read only" }))
+  }
+  const updates = (view: ReturnType<typeof open>) => view.sent.filter(m => m.type === "calendar.update")
+  const said = () => vi.mocked(toast).mock.calls.map(([words]) => (words as unknown as { props: { children: string } }).props.children)
+  const undo = () => act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true })))
+  beforeEach(() => { (toast as unknown as { dismiss: () => void }).dismiss = vi.fn() })
+
+  it("goes back to both of its old times on ⌘Z, with everything else it had", async () => {
+    const view = grid()
+    await move(view, at(16), at(18))
+    expect(said()).toEqual(["“Review” is now 4:00 PM – 6:00 PM"])
+    await undo()
+    expect(updates(view)).toMatchObject([
+      { event: { id: "review", start: at(16), end: at(18) } },
+      { event: { id: "review", calendar: work.id, title: "Review", link: review.link, start: review.start, end: review.end } },
+    ])
+    await undo()
+    expect(updates(view)).toHaveLength(2)
+  })
+
+  /** Changes the event on the grid to this, and hears it is saved. */
+  const edit = async (view: ReturnType<typeof open>, event: CalEvent) => {
+    act(() => provider.props.onEventUpdate({ ...event, id: JSON.stringify([work.id, event.id]), calendarId: work.id, start: new Date(event.start), end: new Date(event.end), isAllDay: false, location: event.place, description: event.notes, conference: event.link && { url: event.link } }))
+    await act(async () => view.push({ type: "ok", id: updates(view).at(-1)!.id } as Inbound))
+  }
+
+  it.each([["before the calendar is read again", false], ["after it is", true]])("keeps the notes and place he changed since on ⌘Z, %s", async (_, read) => {
+    const row = { ...review, notes: "Old note", place: "Old place" }
+    const view = grid([row])
+    const again = (event: CalEvent) => {
+      if (!read) return
+      const asked = view.reads().length
+      act(() => view.client.refreshCalendar())
+      for (const one of view.reads().slice(asked)) view.answer(one, [event])
+      expect(view.client.state.calendarGrid!.events).toMatchObject([event])
+    }
+    const moved = { ...row, start: at(16), end: at(17) }
+    await edit(view, moved)
+    again(moved)
+    const changed = { ...moved, notes: "New note", place: "New place" }
+    await edit(view, changed)
+    again(changed)
+    await undo()
+    expect(updates(view)).toHaveLength(3)
+    expect(updates(view)[2].event).toMatchObject({ start: review.start, end: review.end, notes: "New note", place: "New place", link: review.link })
+  })
+
+  it.each(["review", `mac:abc@${review.start}`])("takes back one move at a time when %s is dragged twice before the calendar is read again", async (id) => {
+    const view = grid([{ ...review, id }])
+    await move(view, at(16), at(17), "ok", id)
+    await move(view, at(18), at(19), "ok", id)
+    await undo()
+    await undo()
+    expect(updates(view).map(({ event }) => event.start)).toEqual([at(16), at(18), at(16), review.start])
+    // The Mac names an event by when it starts
+    if (id !== "review") expect(updates(view).map(({ event }) => event.id)).toEqual([review.start, at(16), at(18), at(16)].map((start) => `mac:abc@${start}`))
+  })
+
+  it("finds a Mac event again under the name its new start gave it", async () => {
+    const id = `mac:abc@${review.start}`
+    const view = grid([{ ...review, id }])
+    await move(view, at(16), at(17), "ok", id)
+    await undo()
+    expect(updates(view)[1].event).toMatchObject({ id: `mac:abc@${at(16)}`, start: review.start, end: review.end })
+  })
+
+  /** Drags it twice before either save is answered, then answers both. */
+  const twice = async (view: ReturnType<typeof open>, first: "ok" | "error", second: "ok" | "error") => {
+    const before = updates(view).length
+    for (const hour of [16, 18]) act(() => provider.props.onEventUpdate({ ...review, id: JSON.stringify([work.id, review.id]), calendarId: work.id, start: new Date(at(hour)), end: new Date(at(hour + 1)), isAllDay: false, conference: { url: review.link } }))
+    for (const [i, reply] of [first, second].entries()) {
+      const { id } = updates(view)[before + i]
+      await act(async () => view.push(reply === "ok" ? { type: "ok", id } as Inbound : { type: "error", id, error: "Read only" }))
+    }
+  }
+
+  it.each([["error", "ok", 18], ["ok", "error", 16]] as const)("goes back to where it was when one of two quick drags is refused (%s, %s)", async (first, second, kept) => {
+    const view = grid()
+    await twice(view, first, second)
+    expect(said()).toEqual([`“Review” is now ${kept - 12}:00 PM – ${kept - 11}:00 PM`])
+    await undo()
+    expect(updates(view)).toHaveLength(3)
+    expect(updates(view)[2].event).toMatchObject({ start: review.start, end: review.end })
+  })
+
+  it("goes back to where it was after two refused drags and one that is saved", async () => {
+    const view = grid()
+    await twice(view, "error", "error")
+    expect(toast).not.toHaveBeenCalled()
+    await move(view, at(20), at(21))
+    await undo()
+    expect(updates(view)[3].event).toMatchObject({ start: review.start, end: review.end })
+  })
+
+  it("uses the name a Mac event has now after it is moved away and back", async () => {
+    const first = { ...review, id: `mac:abc@${review.start}` }, away = { ...first, id: `mac:abc@${at(16)}`, start: at(16), end: at(17) }
+    const view = grid([first])
+    const again = (event: CalEvent) => {
+      const asked = view.reads().length
+      act(() => view.client.refreshCalendar())
+      for (const one of view.reads().slice(asked)) view.answer(one, [event])
+      expect(view.client.state.calendarGrid!.events).toMatchObject([event])
+    }
+    await move(view, away.start, away.end, "ok", first.id)
+    again(away)
+    await move(view, first.start, first.end, "ok", away.id)
+    again(first)
+    await move(view, at(18), at(19), "ok", first.id)
+    expect(updates(view).map(({ event }) => event.id)).toEqual([first.id, away.id, first.id])
+  })
+
+  it("offers no Undo for a change that was refused, never answered, or left the times alone", async () => {
+    const view = grid()
+    await move(view, at(16), at(17), "error")
+    act(() => provider.props.onEventUpdate({ ...review, id: JSON.stringify([work.id, review.id]), calendarId: work.id, start: new Date(at(16)), end: new Date(at(17)) }))
+    await act(async () => vi.advanceTimersByTimeAsync(20_000))
+    await move(view, review.start, review.end)
+    expect(toast).not.toHaveBeenCalled()
+    await undo()
+    expect(updates(view)).toHaveLength(3)
+  })
+})
+
 it("takes an event drawn offline into the New event dialog, and sends it only when he adds it", () => {
   const view = open()
   const { push, client, creates } = view

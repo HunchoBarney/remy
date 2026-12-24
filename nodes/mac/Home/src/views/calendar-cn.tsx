@@ -21,10 +21,11 @@ import { among, calendarKeys } from "@/bridge/connections"
 import { isWeekend } from "date-fns"
 import type { CalendarInfo, DetailedCalendarEvent } from "@/components/calendar-types"
 import type { CalEvent, CalendarSource, NewEvent } from "@/bridge/types"
-import { calendarEventKey, colorName, conferenceProvider, declined, draftEvent, editEvent, href } from "@/lib/calendar-adapt"
+import { calendarEventKey, colorName, conferenceProvider, declined, draftEvent, href } from "@/lib/calendar-adapt"
 import { type EventWords, fieldsOf, isShared, takesGuests, wordsPlace } from "@/lib/event-edit"
 import { useClient, useRemyState } from "@/state"
 import type { ReactNode } from "react"
+import { useEventChanges } from "@/hooks/use-event-changes"
 import { useWords } from "@/hooks/use-words"
 import { calendarTimes, gridTimes } from "@/lib/whole-days"
 import { takenBack } from "@/next/undo"
@@ -172,6 +173,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
     setTyped(undefined)
     setDrawn({ id: e.id, home, event }, { id: e.id, event })
   } : undefined
+  const change = useEventChanges(byId, home)
   const requestDelete = (id: string) => {
     const event = byId.get(id)
     if (!event) return
@@ -213,7 +215,7 @@ export function CalendarCN({ events, calendars, fallback, rail, filter }: { even
         onEventUpdate={(e) => {
           const was = byId.get(e.id)
           if (!was) return
-          if (!inWindow(was.calendar) || !isShared(was)) return client.send({ type: "calendar.update", event: editEvent(e, was) }, "calendar-edit")
+          if (!inWindow(was.calendar) || !isShared(was)) return void change(e)
           // Other people or other dates hang on it, so a drag only fills in the new time for him to save
           const words = client.words.get<EventWords>(wordsPlace(was.id)), { start, end } = calendarTimes(e)
           if (!words?.half) client.words.set(wordsPlace(was.id), { ...words, ...fieldsOf(start, end, e.isAllDay) })
