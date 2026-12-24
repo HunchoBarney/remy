@@ -346,11 +346,14 @@ export interface Workspace { patch?: string; terminal?: string }
 /** Whether this project has code to change, which only an agent that can code is ever started on. */
 export const cantCode = (project?: Project, agent?: Agent) => Boolean(project?.repo || project?.folders?.length) && Boolean(agent?.no_code)
 export const live = (state?: RunState) => state === "running" || state === "queued" || state === "needs_you"
-/** Working this second: not on a computer that is offline, and not resting until he answers all of its helpers. */
-export const atWork = (work: Work, t: Thread) => {
+/**
+ * Working this second: not on a computer that is offline, and not resting for helpers when none of them can go on.
+ * The core calls a run that rests running too, so one that works on while all its helpers wait isn't counted.
+ */
+export const atWork = (work: Work, t: Thread): boolean => {
   if (t.state !== "running" || t.lost) return false
-  const helpers = childrenOf(work, t.id).filter((c) => live(c.state))
-  return !helpers.length || helpers.some((c) => c.state !== "needs_you")
+  const helpers = childrenOf(work, t.id).filter((c) => !c.detached && live(c.state))
+  return !helpers.length || helpers.some((c) => c.state === "queued" || atWork(work, c))
 }
 /** Nothing left to do on it. */
 export const closed = (issue: Pick<Issue, "state">) => issue.state === "done" || issue.state === "canceled"

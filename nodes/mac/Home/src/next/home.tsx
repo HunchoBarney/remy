@@ -13,7 +13,7 @@ import { Home, type OwnToDo } from "@/views/home"
 import { Inbox } from "@/views/inbox"
 import type { View } from "@/shell"
 import { useRun, useStore, useWork } from "@/work/store"
-import { closed, live, type IssueState } from "@/work/model"
+import { atWork, closed, live, type IssueState } from "@/work/model"
 import { isTask } from "@/work/from-core"
 import { hasTime } from "@/lib/format"
 import { Ask } from "./ask"
@@ -133,16 +133,16 @@ function Today({ route, preview }: { route: Route; preview?: ReactNode }) {
   const rings = (t: OwnToDo) => !t.done && t.remind_at !== undefined && t.remind_at <= now
   const { requests, waiting } = useNeeds()
   const cards = useRequestCards(requests, route)
-  const running = work.threads.filter((t) => t.state === "running")
+  const running = work.threads.filter((t) => (t.lost && t.state === "running") || atWork(work, t))
   return (
     <Home dayRight todos={own.filter((t) => !rings(t))} reminders={<Reminders due={own.filter(rings)} />} done={<Done route={route} />} preview={preview} judged go={(view) => route.go(view === "inbox" ? { area: "home", page: "needs" } : placeFor(view))} ask={<Ask place="home" quiet onStarted={(t) => route.go(threadPlace(t))} onAddDevice={() => route.go(addDevice)} />}
       decided={requests.length + waiting}
       decisions={cards}
       working={running.length ? running.map((t) => (
         <button key={t.id} onClick={() => route.go(threadPlace(t))} className="flex w-full items-center gap-3 rounded-row px-3 py-1.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50">
-          <Face agent={agentOf(work, t.agent)} size={26} className="face-work" />
-          <span className="min-w-0 flex-1"><span className="block truncate text-body font-medium">{t.title}</span><TextShimmer as="span" duration={2} className="block truncate text-small">{t.step ?? "Working"}</TextShimmer></span>
-          {t.started_at && <Since from={t.started_at} />}
+          <Face agent={agentOf(work, t.agent)} size={26} className={t.lost ? undefined : "face-work"} />
+          <span className="min-w-0 flex-1"><span className="block truncate text-body font-medium">{t.title}</span>{t.lost ? <span className="block truncate text-small text-muted-foreground">{statusOf(t)}</span> : <TextShimmer as="span" duration={2} className="block truncate text-small">{statusOf(t) ?? "Working"}</TextShimmer>}</span>
+          {t.started_at && !t.lost && <Since from={t.started_at} />}
         </button>
       )) : null} />
   )

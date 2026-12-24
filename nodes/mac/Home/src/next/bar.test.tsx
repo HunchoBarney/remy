@@ -9,6 +9,7 @@ import { MockWork } from "@/work/mock"
 import type { Thread } from "@/work/model"
 import { WorkProvider, WorkStore } from "@/work/store"
 import { Bar } from "./bar"
+import { HomeArea } from "./home"
 import { Rail } from "./rail"
 import { Route } from "./route"
 
@@ -47,6 +48,12 @@ it("doesn't count one whose computer is offline, or whose helpers all wait for h
   expect(mount([thread("a", "running"), thread("b", "needs_you", { parent: "a" })])).toEqual([])
   act(() => root!.unmount())
   expect(mount([thread("a", "running"), thread("b", "needs_you", { parent: "a" }), thread("c", "running", { parent: "a" })])).toEqual(["2 working"])
+  act(() => root!.unmount())
+  expect(mount([thread("a", "running"), thread("b", "running", { parent: "a", lost: true })])).toEqual([])
+  act(() => root!.unmount())
+  expect(mount([thread("a", "running"), thread("b", "running", { parent: "a" }), thread("c", "needs_you", { parent: "b" })])).toEqual([])
+  act(() => root!.unmount())
+  expect(mount([thread("a", "running"), thread("b", "needs_you", { parent: "a", detached: true })])).toEqual(["1 working"])
 })
 it("puts a working dot on an area only while something works there", () => {
   const dots = (state: Thread["state"]) => {
@@ -58,4 +65,11 @@ it("puts a working dot on an area only while something works there", () => {
   expect(dots("needs_you")).toEqual([])
   expect(dots("queued")).toEqual([])
   expect(dots("running")).toEqual(["Home", "Bots"])
+})
+it("lists on Home what is at work, and says of one on an offline computer only that", () => {
+  const el = show([thread("a", "running", { started_at: 1 }), thread("b", "running", { lost: true, step: "MacBook is offline", started_at: 1 }), thread("c", "running"), thread("d", "needs_you", { parent: "c" })], <HomeArea route={new Route()} container={null} />)
+  const rows = [...el.querySelectorAll("button")].filter((row) => /^Task/.test(row.querySelector(".text-body")?.textContent ?? ""))
+  expect(rows.map((row) => row.querySelector(".text-body")!.textContent)).toEqual(["Task a", "Task b"])
+  expect(rows.map((row) => Boolean(row.querySelector(".face-work")))).toEqual([true, false])
+  expect(rows[1].textContent).toMatch(/MacBook is offline$/)
 })
