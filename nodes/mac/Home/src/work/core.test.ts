@@ -5,6 +5,7 @@ import { Words } from "@/bridge/words"
 import type { CoreChange, CoreInbound, CoreObjects, CoreOutbound, PlanDraftPiece, Request, Result, Run } from "../../../../../brain/src/core-contract"
 import { CORE, CoreSource } from "./core"
 import type { Entry } from "./model"
+import * as from from "./from-core"
 import { WorkStore } from "./store"
 
 /** Agents themselves never run here, so the package that runs them isn't needed. */
@@ -634,6 +635,31 @@ it("ends the conversation with a line that says it stopped, as the servers would
   await h.connect()
   await settle()
   expect(lines(id)).toEqual(["Stopped"])
+})
+
+it("believes this Mac over what the servers sent between his Stop and its answer", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await onMac(h, "Long job"), confirm = h.source.stopping()
+  h.source.open(id)
+  h.core.change(() => h.core.store.set("run", h.runOf(id), { stopping: true }))
+  await settle()
+  expect(shows(h, id)?.stopping).toBe(true)
+  h.drop()
+  confirm([id])
+  expect(shows(h, id)).toMatchObject({ state: "stopped", stopping: undefined })
+})
+
+it("puts the line that says it stopped after everything else in the conversation", async () => {
+  const h = await open()
+  await h.connect()
+  const id = await onMac(h, "Long job")
+  h.source.open(id)
+  await settle()
+  const entry = { id: "late", at: Date.now() + 60_000, kind: "notice" as const, text: "Moved" }
+  vi.spyOn(from, "entries").mockReturnValueOnce([entry])
+  h.source.stopping()([id])
+  expect(h.source.entries(id)).toMatchObject([{ text: "Moved" }, { text: "Stopped", at: entry.at }])
 })
 
 it("shows only the run this Mac stopped as stopped, until the servers say more about it", async () => {

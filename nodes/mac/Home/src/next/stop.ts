@@ -13,11 +13,12 @@ export function useStopThread() {
   const store = useStore()
   const code = useContext(CodeHere)
   return async (...threads: string[]) => {
+    const before = code.getSnapshot().threads
     const answers = await Promise.all(threads.map((thread) => store.run({ type: "stop", thread })))
     const work = store.read()
     // The servers may have taken a Stop that never got to this Mac before the link went.
     const cut = threads.flatMap((thread, i) => (answers[i]?.unreached ? [thread] : work.offline ? answers[i]?.unconfirmed ?? [] : []))
-    if (cut.length) await import("@/lib/stop-everything").then((m) => m.stopHere(toast, work, code, cut, store.source)).catch(() => toast.error("Remy couldn’t confirm that stopped"))
+    if (cut.length) await import("@/lib/stop-everything").then((m) => m.stopHere(toast, work, code, cut, store.source, before)).catch(() => toast.error("Remy couldn’t confirm that stopped"))
     const left = work.offline ? [] : [...new Set(answers.flatMap((answer) => (answer ? unstopped(work, answer) : [])))]
     if (left.length) toast.error(`Couldn’t confirm ${left.join(", ")} stopped.`)
   }

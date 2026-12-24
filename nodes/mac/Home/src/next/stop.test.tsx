@@ -200,7 +200,7 @@ it("names the task on this Mac that didn't stop, and the request the servers sti
 }, 10_000)
 
 /** The whole app over what Remy's servers last sent, with the link down: conversations in Create that each run on a computer, and this Mac's own tasks. */
-async function cut(ids: string[], tasks: CodeThread[], { at = ids[0], confirms = true, state = "running" } = {}) {
+async function cut(ids: string[], tasks: CodeThread[], { at = ids[0], confirms = true, state = "running", online = false } = {}) {
   const row = { revision: 1, created_at: 1, updated_at: 1 }
   const changes = [
     { kind: "agent", object: { ...row, id: "remy", kind: "remy", name: "Remy", avatar: 0, instructions: "", tools: "all", connections: "all" } },
@@ -217,7 +217,7 @@ async function cut(ids: string[], tasks: CodeThread[], { at = ids[0], confirms =
     subscribe: (l) => { listeners.add(l); return () => { listeners.delete(l) } },
     send: (raw: Outbound) => {
       const { id, type, query } = raw as unknown as { id: string; type: string; query?: { op: string } }
-      if (type.startsWith("core.")) queueMicrotask(() => push({ type: "core", id, revision: 1, changes: query?.op === "open" ? changes : [], events: [] }))
+      if (type.startsWith("core.") && type !== "core.change") queueMicrotask(() => push({ type: "core", id, revision: 1, changes: query?.op === "open" ? changes : [], events: [] }))
     },
   }
   let now = tasks, revision = codeClient.getSnapshot().revision + 1
@@ -237,10 +237,11 @@ async function cut(ids: string[], tasks: CodeThread[], { at = ids[0], confirms =
   await act(async () => { push({ type: "connection", state: "online" }); push({ type: "features", types: [CORE] }) })
   await until(() => expect(store.read().threads).toHaveLength(ids.length))
   await act(async () => { view = mountCode(() => <TooltipProvider><RemyProvider client={remy}><WorkProvider store={store}><NextShell native={false} route={new Route({ area: "code", page: "chat", id: at })} /></WorkProvider></RemyProvider></TooltipProvider>) })
-  await act(async () => { push({ type: "connection", state: "offline" }) })
+  const drop = () => act(async () => { push({ type: "connection", state: "offline" }) })
+  if (!online) await drop()
   const { el, find } = view!
   return {
-    click: view!.click,
+    drop, click: view!.click,
     /** What still says that work is going on. */
     going: () => ({
       rows: ids.filter((id) => el.querySelector(`div[title="Task ${id}"] [aria-label=Working]`)),
@@ -292,4 +293,36 @@ it("shows a task as stopped that he stopped elsewhere on this Mac, but not one a
   await mac("interrupted", "a")
   await mac("interrupted", "b")
   expect(going()).toEqual({ ...none, rows: ["b"], dot: true, everything: true })
+})
+
+it("shows a task as stopped that ended here before the link went, once he had pressed Stop", async () => {
+  const { click, going, mac, drop } = await cut(["a"], [onMac("a")], { online: true })
+  await click("Stop")
+  await mac("interrupted", "a")
+  expect(going().rows).toEqual(["a"])
+  await drop()
+  await until(() => expect(said()).toEqual(["Stopped “Task a”."]))
+  expect(going()).toEqual(none)
+})
+
+it("shows everything as stopped that ended here before the link went, once he had pressed Stop everything", async () => {
+  const { going, drop } = await cut(["a"], [onMac("a")], { online: true })
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", metaKey: true, bubbles: true })) })
+  await drop()
+  await until(() => expect(said()).toEqual(["Stopped everything Remy was doing"]))
+  expect(going()).toEqual(none)
+})
+
+it("doesn't show an idle task as stopped when this Mac refused to stop everything", async () => {
+  const { going } = await cut(["a"], [onMac("a", "completed")], { confirms: false })
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", metaKey: true, bubbles: true })) })
+  await until(() => expect(said().length + warned().length).toBe(1))
+  expect(going().rows).toEqual(["a"])
+})
+
+it("doesn't call a task stopped that it never saw a Stop end, as a crash may have cut it off", async () => {
+  const { click, going } = await cut(["n"], [onMac("n", "interrupted")])
+  await click("Stop")
+  await until(() => expect(warned()).toEqual(["Couldn’t confirm that “Task n” ended, because Remy isn’t connected. Try again once it is."]))
+  expect([said(), going().rows]).toEqual([[], ["n"]])
 })

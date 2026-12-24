@@ -169,8 +169,9 @@ export class CoreSource implements WorkSource {
   stopping = () => {
     const now = this.copy.all("run").filter((run) => run.sent && !run.merge && from.active(run))
     return (threads: string[]) => {
-      for (const { id, thread, revision } of now) if (threads.includes(thread)) {
-        this.ended.set(id, revision)
+      for (const { id, thread } of now) if (threads.includes(thread)) {
+        // What they sent since he pressed, such as that it is stopping, is older than this Mac's word.
+        this.ended.set(id, this.copy.get("run", id)?.revision ?? 0)
         this.lives.delete(id)
       }
       this.changed()
@@ -228,7 +229,7 @@ export class CoreSource implements WorkSource {
     const log = this.copy.logs.get(thread)
     const made = log && from.entries(log.events, this.copy.get("thread", thread)?.agent ?? "remy", this.copy, [...this.lives].filter(([, l]) => l.log === thread))
     const runs = this.copy.all("run").filter((run) => run.thread === thread && from.active(run))
-    if (runs.length && runs.every(({ id }) => this.ended.has(id))) made?.push({ id: "ended:" + runs[0].id, at: this.copy.get("thread", thread)?.last_at ?? 0, kind: "notice", text: "Stopped" })
+    if (made && runs.length && runs.every(({ id }) => this.ended.has(id))) made.push({ id: "ended:" + runs[0].id, at: Math.max(this.copy.get("thread", thread)?.last_at ?? 0, made.at(-1)?.at ?? 0), kind: "notice", text: "Stopped" })
     this.talks.set(thread, made)
     return made
   }

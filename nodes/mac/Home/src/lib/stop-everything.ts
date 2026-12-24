@@ -49,16 +49,25 @@ function family(work: Work, ids: string[]) {
   return work.threads.filter((thread) => all.has(thread.id) && live(thread.state))
 }
 
-/** Remy's servers can't be reached: stops what runs on this Mac by the Mac's own Stop, and says what stopped and what couldn't be. */
-export async function stopHere(say: typeof toast, work: Work, code: CodeClient, ids: string[], source: WorkSource) {
+/** What this window saw a Stop end on this Mac, by task and turn. A task that only shows as interrupted may be one a crash cut off, which can go on. */
+const seen = new WeakMap<CodeClient, Set<string>>()
+const turn = ({ id, turnId }: CodeThread) => id + ":" + turnId
+
+/** Remy's servers can't be reached: stops what runs on this Mac by the Mac's own Stop, and says what stopped and what couldn't be. `before` is what the tasks were when he pressed. */
+export async function stopHere(say: typeof toast, work: Work, code: CodeClient, ids: string[], source: WorkSource, before: CodeThread[]) {
+  const saw = seen.get(code) ?? new Set()
+  seen.set(code, saw)
   const confirm = source.stopping?.()
   const { here, elsewhere } = await split(family(work, ids), code)
   const ends = await Promise.all(here.map(async ({ thread, task }) => {
-    // Between turns it may still wait for his answer or publish, and only a task at work can be stopped here. One he
-    // stopped already stays stopped; after a crash, which leaves an error, it may go on.
-    if (!active(task)) return { thread, end: task.status === "interrupted" && !task.error && thread.state !== "queued" ? "stopped" : "idle" }
+    // Between turns it may still wait for his answer or publish, and only a task at work can be stopped here.
+    if (!active(task)) {
+      const ended = saw.has(turn(task)) || before.some((was) => was.id === task.id && active(was))
+      return { thread, end: ended && task.status === "interrupted" && !task.error && thread.state !== "queued" ? "stopped" : "idle" }
+    }
     await code.send({ type: "stop", threadId: task.id }).catch(() => {})
     const now = code.getSnapshot().threads.find(({ id }) => id === task.id)
+    if (now?.status === "interrupted") saw.add(turn(now))
     return { thread, end: !now || active(now) ? "unsure" : now.status === "interrupted" ? "stopped" : "idle" }
   }))
   confirm?.(ends.flatMap(({ thread, end }) => (end === "stopped" ? [thread.id] : [])))
