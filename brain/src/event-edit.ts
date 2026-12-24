@@ -16,6 +16,9 @@ export type Saved = { item: ActivityItem; half?: true };
 type Row = ReturnType<typeof list>[number];
 interface Loaded { row: Row; master?: Row; zone: string; first: string; date: string; repeat?: Repeat; index: number; /** Undefined when Google's list couldn't show them all. */ odd?: Row[]; own: boolean }
 
+/** Google never said whether a change landed, and reading it back didn't settle it. */
+export class Unconfirmed extends Refusal {}
+
 const CALLS = { read: 10_000, write: 20_000 };
 /** All the calls of one Save end this long after it. */
 const SAVE_MS = 55_000;
@@ -301,11 +304,11 @@ export class EventEdits {
     const answered = await write(tell, [operation]);
     const row = await get(id).catch((error) => {
       console.error(JSON.stringify({ event: "event_reread_failed", ...feedFailure(error) }));
-      throw new Refusal("Couldn't confirm that with Google Calendar. Check the event before you save it again.");
+      throw new Unconfirmed("Couldn't confirm that with Google Calendar. Check the event before you save it again.");
     });
     if (row && this.landed(row, operation.body)) return row;
     const untouched = answered && (row === undefined ? !before : before?.etag !== undefined && row.etag === before.etag);
-    throw new Refusal(untouched ? "Google Calendar didn't take that, so nothing was changed." : "Couldn't confirm that with Google Calendar. Check the event before you save it again.");
+    throw untouched ? new Refusal("Google Calendar didn't take that, so nothing was changed.") : new Unconfirmed("Couldn't confirm that with Google Calendar. Check the event before you save it again.");
   }
 
   /** The dates of a series with their own guest list get the same guests added or removed. True when any still doesn't have them. */
@@ -411,7 +414,7 @@ export class EventEdits {
         const id = String(scope === "all" ? master!.id : row.id);
         const answered = await calls.write(press.tell, [{ method: "DELETE", event_id: id }]);
         const there = await calls.get(id).then(Boolean, () => undefined);
-        if (there === undefined || (there && !answered)) throw new Refusal("Couldn't confirm that with Google Calendar. Check the event before you delete it again.");
+        if (there === undefined || (there && !answered)) throw new Unconfirmed("Couldn't confirm that with Google Calendar. Check the event before you delete it again.");
         if (there) throw new Refusal("Google Calendar didn't delete that event.");
       }
       return this.done(press, row, timeZone, undefined, "Deleted");

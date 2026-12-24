@@ -44,6 +44,10 @@ it("asks which dates only where Google can do it", () => {
 it("moves a weekly repeat along with its event, and says so before he saves", () => {
   const words = startAt({ repeat: { every: "week", days: ["TU", "TH"] } }, planOf({ repeat: { every: "week", days: ["TU", "TH"] } }, once), ["2027-01-06", "09:00"])
   expect(words.repeat).toEqual({ every: "week", days: ["WE", "TH"] })
+  // One date moved alone leaves the rest of the series on Tuesday; every date moved takes it along.
+  const dragged = startAt({}, planOf({}, weekly), ["2027-01-07", "09:00"])
+  expect(planOf({ ...dragged, scope: "one" }, weekly)).toMatchObject({ on: "2027-01-05", repeat: { every: "week" } })
+  expect(planOf({ ...dragged, scope: "all" }, weekly)).toMatchObject({ on: "2027-01-07", repeat: { every: "week" } })
 })
 
 it("knows an event a plain save would change behind others' backs", () => {

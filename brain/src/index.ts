@@ -13,7 +13,7 @@ import { type Execute, Feed, type FeedItem, googleEventId, type Kept, mailMessag
 import { Quick } from "./quick.ts";
 import { answerInvite, invitePress } from "./invites.ts";
 import type { EventAsk } from "./event-contract.ts";
-import { EventEdits, eventPress, eventWrite, onGoogle } from "./event-edit.ts";
+import { EventEdits, eventPress, eventWrite, onGoogle, Unconfirmed } from "./event-edit.ts";
 import { type Judged, judgeMail, MailJudge } from "./mail-judge.ts";
 import { triage } from "./triage.ts";
 import { type OpenMail, type RecentMail, RecentMails } from "./recent-mail.ts";
@@ -89,6 +89,7 @@ import { draftTool, planGuide } from "./tools/plan.ts";
 import { copied, copyBots, ranHere } from "./core/old-bots.ts";
 import { REMY_AGENT, type Work } from "./core/work.ts";
 import { messagingNote } from "./tools/messages.ts";
+import { type EventEdit, REMY_EVENT } from "./tools/events.ts";
 import { type Plans, planReads, planTools } from "./tools/plans.ts";
 import { masked } from "./tools/phone.ts";
 import { tvAllowed } from "./tools/tv.ts";
@@ -4660,6 +4661,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
             for (const ws of this.ctx.getWebSockets()) if (this.reachable(ws)) this.ctx.waitUntil(this.changed(ws, home, timeZone, item, [what]));
           },
           failed: (...failure) => this.did(rows.notPlanned(...failure), by),
+          ...(this.changesEvents(job) ? { events: { edits: this.eventEdits, ask, run: job.run.id, quiet: agent.kind === "remy" && !job.scheduled, save: (edit) => this.eventByAgent(job, edit, turn.abort.signal) } } : {}),
         };
         const desk = may(agent, "mail") ? this.mailDeskFor(home) : undefined;
         const mail = desk && gmailTool(desk, agent.connections, { given: this.handedMail(job.run), readOnly, ask, signal: turn.abort.signal, drafts: turn.drafts,
@@ -4679,6 +4681,7 @@ export class Home extends DurableObject<Env> implements RunnerHome {
       act: async (job, action, signal) => {
         const { home, timeZone } = await this.coreSeat();
         const desk = action.tool === MAIL_SEND ? await this.homeMailDesk() : undefined;
+        if (action.tool === REMY_EVENT) return this.eventByAgent(job, action.arguments as unknown as EventEdit, signal);
         const apps = [REMY_FORGET, REMY_CORE, MAIL_SEND].includes(action.tool) ? undefined : await appsFor(job);
         // All that is awaited comes first, so no delete can fall between this check and what the yes changes.
         if (signal?.aborted) return { ok: false, text: "It was stopped before it was done." };
@@ -6586,6 +6589,42 @@ export class Home extends DurableObject<Env> implements RunnerHome {
     this.didChange(message, rows.written(eventWrite(message), item));
     reply({ type: "event.saved", ...(half ? { half } : {}), said: item.text });
     await refresh(item);
+  }
+
+  /** Changing an event's guests and repeats goes through the Google account Remy uses, so only an agent with every account may. */
+  private changesEvents({ agent, readOnly }: Pick<Parameters<AgentHome["client"]>[0], "agent" | "readOnly">): boolean {
+    return may(agent, "calendar") && agent.connections === "all" && !agent.glance && !readOnly;
+  }
+
+  /** Adds, changes or deletes one Google event for Remy or a bot, and shows every window what came of it. */
+  private async eventByAgent(job: Parameters<AgentHome["client"]>[0], edit: EventEdit, signal?: AbortSignal): Promise<{ ok: boolean; text: string; unsure?: boolean }> {
+    if (!this.changesEvents(job)) return { ok: false, text: `${job.agent.name} can't change his calendar any more.` };
+    const { home, timeZone } = await this.coreSeat();
+    const { google } = await this.cloudReads(home);
+    const by = { ...rows.coreBy(job.agent, job.run, this.core().store), gone: this.gone() }, thing = { id: edit.event, calendar: edit.calendar, title: edit.title };
+    const show = async (item?: ActivityItem) => {
+      if (google) {
+        this.calendar.forget(google);
+        await this.feed.moved("googlecalendar", google.key).catch(() => {});
+        await this.feedChanged(home);
+      }
+      await Promise.all(this.ctx.getWebSockets().filter((ws) => this.reachable(ws)).map((ws) => this.changed(ws, home, timeZone, item, ["calendar"])));
+    };
+    try {
+      const press = eventPress({ ...edit, ...onGoogle(google, edit) }, Date.now());
+      const { item, half } = await this.eventEdits[edit.gone ? "remove" : "save"](google!, press, timeZone, () => signal?.aborted === true);
+      this.did(rows.planned("calendar", item, undefined, thing), by);
+      this.ctx.waitUntil(show(item));
+      return half ? { ok: false, unsure: true, text: `The new dates of "${edit.title}" are saved, but the old ones from then on may still be there too. Look at the agenda, and offer to delete the old ones from that date on.` } : { ok: true, text: `${item.text}.` };
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+      const unsure = error instanceof Unconfirmed;
+      if (unsure) {
+        this.did(rows.notPlanned("calendar", thing, true, edit.gone ? "delete" : edit.event ? "update" : "create"), by);
+        this.ctx.waitUntil(show());
+      }
+      return { ok: false, text: error.message, ...(unsure ? { unsure } : {}) };
+    }
   }
 
   private async tasksNow(home: string | undefined, timeZone: string): Promise<Record<string, unknown>> {

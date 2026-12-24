@@ -66,7 +66,7 @@ export function timesOf({ from, to, all_day }: Pick<EventWords, "from" | "to" | 
 
 export interface EventPlan {
   title: string; from: [string, string]; to: [string, string]; all_day: boolean; place: string; notes: string;
-  guests: EventGuest[]; repeat: Repeat | null; on: string; scope: Scope; scopes: Scope[]; change: EventChange;
+  guests: EventGuest[]; repeat: Repeat | null; /** The day the repeat is said from: moving one date leaves the others where they are. */ on: string; scope: Scope; scopes: Scope[]; change: EventChange;
   /** Everyone Google would email, with whoever is being taken off. */
   told: (EventGuest & { gone?: true })[];
   wrong?: string;
@@ -82,11 +82,12 @@ export function planOf(words: EventWords, details: EventDetails): EventPlan {
   const title = words.title ?? details.title, place = words.place ?? details.place ?? "", notes = words.notes ?? details.notes ?? ""
   const add = (words.add ?? []).filter(({ email }) => !has(details.guests, email))
   const remove = (words.remove ?? []).filter((email) => has(details.guests, email))
-  const on = from[0], kept = details.repeat ?? null
+  const kept = details.repeat ?? null
   const chosen = words.repeat !== undefined && !sameRepeat(words.repeat, kept, dayOf(details.start)) ? words.repeat : undefined
   const offered = details.scopes ? (chosen === undefined ? details.scopes.change : chosen === null && details.scopes.delete.includes("following") ? ["following" as const] : details.scopes.change.filter((one) => one !== "one")) : []
   const scope = words.scope && offered.includes(words.scope) ? words.scope : offered[0] ?? "one"
-  const repeat = chosen !== undefined ? chosen : kept && scope !== "one" ? follow(kept, dayOf(details.start), on) : kept
+  const on = chosen === undefined && kept && scope === "one" ? dayOf(details.start) : from[0]
+  const repeat = chosen !== undefined ? chosen : kept && follow(kept, dayOf(details.start), on)
   const left = details.guests.filter(({ email }) => !email || !has(remove.map((one) => ({ email: one })), email))
   return {
     title, from, to, all_day, place, notes, on, repeat, scope, scopes: offered,
@@ -107,7 +108,7 @@ export function startAt(words: EventWords, plan: EventPlan, from: [string, strin
   const was = timesOf(plan), now = timesOf({ ...plan, from })
   const next = { ...words, from, ...(Number.isFinite(was.end) && Number.isFinite(now.start) && { to: fieldsOf(now.start, now.start + was.end - was.start, plan.all_day).to }) }
   if (plan.all_day && Number.isFinite(now.start) && Number.isFinite(was.start)) next.to = [addDays(from[0], Math.round((Date.parse(plan.to[0]) - Date.parse(plan.from[0])) / 86_400_000)), plan.to[1]]
-  return words.repeat && from[0] ? { ...next, repeat: follow(words.repeat, plan.on, from[0]) } : next
+  return words.repeat && from[0] ? { ...next, repeat: follow(words.repeat, plan.from[0], from[0]) } : next
 }
 
 /** Names as a sentence, with the address of anyone who shares a name with another. */
