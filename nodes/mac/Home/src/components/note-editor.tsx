@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react"
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react"
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands"
 import { markdown } from "@codemirror/lang-markdown"
 import { Compartment, EditorState } from "@codemirror/state"
@@ -15,6 +15,8 @@ type Props = Pick<Note, "body"> & {
   onChange: (body: string) => void
   onSelection: (selection: string) => void
   readOnly: boolean
+  /** Puts him at the start of the text. */
+  ref?: Ref<{ start: () => void }>
 }
 
 function emphasis(view: EditorView, delimiter: string) {
@@ -68,7 +70,7 @@ const access = (readOnly: boolean) => [
   EditorView.contentAttributes.of({ "aria-label": "Note text", "aria-readonly": String(readOnly), tabindex: "0" }),
 ]
 
-export function NoteEditor({ body, onChange, onSelection, readOnly }: Props) {
+export function NoteEditor({ body, onChange, onSelection, readOnly, ref }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const editor = useRef<EditorView | null>(null)
   const file = useRef<HTMLInputElement>(null)
@@ -76,6 +78,13 @@ export function NoteEditor({ body, onChange, onSelection, readOnly }: Props) {
   const [error, setError] = useState("")
   const callbacks = useRef({ onChange, onSelection })
   useLayoutEffect(() => { callbacks.current = { onChange, onSelection } })
+
+  useImperativeHandle(ref, () => ({
+    start() {
+      editor.current?.dispatch({ selection: { anchor: 0 }, scrollIntoView: true })
+      editor.current?.focus()
+    },
+  }), [])
 
   function attach(image: File) {
     const view = editor.current
