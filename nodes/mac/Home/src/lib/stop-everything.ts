@@ -1,5 +1,5 @@
 import type { toast } from "sonner"
-import type { CodeClient, CodeThread, LocalCode } from "@/bridge/code"
+import type { CodeClient, CodeSnapshot, CodeThread, LocalCode } from "@/bridge/code"
 import type { RemyClient } from "@/bridge/client"
 import { live, type Thread, type Work } from "@/work/model"
 import type { WorkSource } from "@/work/store"
@@ -20,6 +20,8 @@ function stillRunning(client: RemyClient) {
 }
 
 const active = ({ status }: CodeThread) => ["starting", "running", "waiting", "stopping"].includes(status)
+/** Stop everything ends a task's tests too, which can go on after its turn. */
+const atWork = (task: CodeThread) => active(task) || task.tests?.state === "running"
 const quoted = (title: string) => `“${title}”`
 const list = (names: string[]) => new Intl.ListFormat("en").format(names)
 const unreached = (what: string) => `Couldn’t ${what}, because Remy isn’t connected. Try again once it is.`
@@ -87,14 +89,18 @@ export async function stopHere(say: typeof toast, work: Work, code: CodeClient, 
 }
 
 /** What Stop everything couldn't stop of the work the servers know. */
-export type Left = { /** Didn't confirm in time. */ unsure: string[]; /** The servers didn't stop it. */ away: string[]; /** They can be reached, but were slow to answer. */ late?: boolean; /** What they know never got to this page. */ unknown?: boolean; /** No conversation or coding task that this Mac knows of was running when he pressed. */ idle?: boolean }
-/** The rest, once this Mac's own tasks were asked to stop. `confirm` hears which conversations that ended, if it did. `before` is what the tasks were when he pressed. */
-export async function leftElsewhere(work: Work, code: CodeClient, before: CodeThread[], confirm?: (threads: string[]) => void): Promise<Left> {
+export type Left = { /** Didn't confirm in time. */ unsure: string[]; /** The servers didn't stop it. */ away: string[]; /** They can be reached, but were slow to answer. */ late?: boolean; /** What they know never got to this page. */ unknown?: boolean; /** Nothing that this Mac knows of was running when he pressed. */ idle?: boolean }
+/** What this Mac had when he pressed: its coding tasks, and what Remy was doing in Chat. */
+export interface Pressed { code: CodeSnapshot; runs: RemyClient["state"]["runs"] }
+/** The rest, once this Mac's own tasks were asked to stop. `confirm` hears which conversations that ended, if it did. */
+export async function leftElsewhere(work: Work, code: LocalCode, pressed: Pressed, confirm?: (threads: string[]) => void): Promise<Left> {
   const { here, elsewhere } = await split(work.threads.filter((thread) => live(thread.state)), code)
+  const before = pressed.code.threads, listed = pressed.code.revision >= 0 || !code.connected()
+  const idle = listed && !elsewhere.length && ![...before, ...here.map(({ task }) => task)].some(atWork) && !pressed.runs.some((run) => run.state === "running")
   // One the servers call queued may not have got here yet, and then it still begins.
   const had = ({ thread, task }: (typeof here)[number]) => thread.state !== "queued" || before.some((was) => was.id === task.id && active(was))
   confirm?.(here.flatMap((one) => (!active(one.task) && had(one) ? [one.thread.id] : [])))
-  return { unsure: [], away: elsewhere.map(away), late: !work.offline, unknown: work.loading, idle: !here.length && !elsewhere.length && !before.some(active) }
+  return { unsure: [], away: elsewhere.map(away), late: !work.offline, unknown: work.loading, idle }
 }
 
 /**
@@ -105,7 +111,7 @@ export async function leftElsewhere(work: Work, code: CodeClient, before: CodeTh
 export async function sayStopped(say: typeof toast, client: RemyClient, code: LocalCode, stopped: Promise<PromiseSettledResult<unknown>[]>, shared?: Promise<Left | undefined>) {
   // A paused Remy has already stopped its own work and closed its connection.
   const reachable = client.state.paused || client.state.connection === "online"
-  const chatting = client.state.runs.some((run) => run.state === "running"), ending = stillRunning(client)
+  const ending = stillRunning(client)
   const [runs, tasks] = await stopped
   const going: Left | undefined = shared ? await shared : { unsure: [], away: [] }
   const passed = runs.status === "fulfilled" && runs.value && (reachable || shared)
@@ -124,5 +130,5 @@ export async function sayStopped(say: typeof toast, client: RemyClient, code: Lo
   }
   if (left.length) say.error(left.join(" "))
   // Another computer may be at work on something this Mac hasn't heard of.
-  else if (going) say(going.idle && !chatting ? "Nothing is running on this Mac" : "Stopped everything Remy was doing")
+  else if (going) say(going.idle ? "Nothing is running on this Mac" : "Stopped everything Remy was doing")
 }
