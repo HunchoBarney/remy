@@ -38,6 +38,13 @@ it("says nothing of the chat he is reading in Ask Remy's panel, and still tells 
   expect(await told([{ threads: [{ ...chat, state: "done" }] }], "t2")).toEqual(["Remy finished"])
 })
 
+it("says nothing finished once he says no to a merge, and says so once it is merged", async () => {
+  const merging = { ...chat, merge: { state: "asking" as const } }
+  expect(await told([{ threads: [merging] }, { threads: [{ ...merging, state: "done", merge: { state: "ready" } }] }])).toEqual([])
+  act(() => root.unmount())
+  expect(await told([{ threads: [merging] }, { threads: [{ ...merging, state: "done", merge: undefined }] }])).toEqual(["Remy finished"])
+})
+
 it.each(["loading", "loaded"])("says once that a conversation finished, when the app opened while it was %s", async (start) => {
   const seed = new MockWork("live").read()
   const thread = { ...seed.threads[0], id: "t1", parent: undefined, about: undefined, state: "running" as const, title: "Fix it" }

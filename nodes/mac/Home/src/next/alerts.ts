@@ -23,7 +23,9 @@ export function news(before: Work, after: Work): Alert[] {
   for (const thread of after.threads) {
     const was = before.threads.find((t) => t.id === thread.id)
     if (!was || was.state === thread.state || thread.parent || thread.about) continue
-    if (thread.state === "done" && was.state === "running") alerts.push({ id: "done:" + thread.id, title: nameOf(after, thread.agent) + " finished", detail: thread.title, place: threadPlace(thread) })
+    // A merge that ends with its pull request still open is one he said no to, and nothing finished.
+    const declined = was.merge?.state === "asking" && thread.merge
+    if (thread.state === "done" && was.state === "running" && !declined) alerts.push({ id: "done:" + thread.id, title: nameOf(after, thread.agent) + " finished", detail: thread.title, place: threadPlace(thread) })
     if (thread.state === "failed") alerts.push({ id: "failed:" + thread.id, title: nameOf(after, thread.agent) + " couldn’t finish", detail: thread.title, place: threadPlace(thread) })
   }
   return alerts
