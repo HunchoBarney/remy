@@ -130,3 +130,31 @@ test("at his window's size Home reads from the ask box to what Remy did, with hi
     assert.deepEqual(own.errors, [])
   } finally { await own.close() }
 })
+
+test("at his window's size every drafted reply can be read with Send and Cancel in view", async () => {
+  const more = await startRig({ connected: ["gmail", "googlecalendar", "linear", "github", "slack"], next: true, keysVars: { RESPONSES_IN_FLIGHT_PER_INSTALL: "64", RESPONSES_PER_MINUTE: "600" } })
+  let own
+  try {
+    own = await person(more, { width: 1263, height: 686, dark: true })
+    const dialog = own.page.getByRole("dialog", { name: "Review drafts" }), written = dialog.getByRole("textbox")
+    // The card keeps the replies it opened with, so open it again until there are four.
+    await until(async () => {
+      await dialog.getByRole("button", { name: "Cancel" }).click({ timeout: 1_000 }).catch(() => {})
+      await own.page.getByRole("button", { name: /^(Draft \d+ replies|Review drafts)$/ }).click({ timeout: 20_000 })
+      return await dialog.getByRole("listitem").count() >= 4
+    }, 60_000)
+    await until(async () => await written.count() >= 4)
+    assert.ok(await written.count() >= 4, "fewer than four replies to go over")
+    /** Whether the button's middle and bottom edge are on the window and in the card's foot, with nothing scrolled to reach it. Send takes no press until every reply is written. */
+    const inView = (name) => dialog.getByRole("button", { name }).evaluate((el) => {
+      const { left, top, width, bottom } = el.getBoundingClientRect(), foot = el.closest("[data-slot=dialog-footer]")
+      return [(top + bottom) / 2, bottom - 2].every((y) => foot.contains(document.elementFromPoint(left + width / 2, y)))
+    })
+    // The card moves as it opens.
+    await until(() => inView("Cancel"), 2_000)
+    for (const name of [/^Send/, "Cancel"]) assert.equal(await inView(name), true, String(name))
+    await written.last().scrollIntoViewIfNeeded()
+    for (const name of [/^Send/, "Cancel"]) assert.equal(await inView(name), true, name + " beside the last reply")
+    assert.deepEqual(own.errors, [])
+  } finally { await own?.close(); await more.stop() }
+})

@@ -8,6 +8,7 @@ import type { FeedItem } from "@/bridge/types"
 import { replyOf } from "@/lib/reply"
 import { cn } from "@/lib/utils"
 import { useClient, useRemyState } from "@/state"
+import { dialogFields, tallDialog } from "./event-edit"
 import { InlineError } from "./inline-error"
 import { NewerMail } from "./newer-mail"
 import { SavedReply } from "./saved-reply"
@@ -29,11 +30,11 @@ export function Drafts({ items, onClose }: { items: FeedItem[]; onClose: () => v
   }
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !sending) onClose() }}>
-      <DialogContent aria-describedby={undefined} className="max-h-[80vh] overflow-y-auto sm:max-w-[520px]">
+      <DialogContent aria-describedby={undefined} className={cn(tallDialog, "sm:max-w-[520px]")}>
         <DialogHeader>
           <DialogTitle>Review drafts</DialogTitle>
         </DialogHeader>
-        <ul className="space-y-3">
+        <ul className={cn(dialogFields, "gap-3")}>
           {items.map((i) => {
             const mayHaveSent = i.maybe_sent
             return (
