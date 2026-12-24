@@ -263,6 +263,26 @@ export function EventDetailPopover({
     isEscapeHandledInside,
   });
 
+  // The panel is at the end of the page, so Tab from the event would go on to
+  // the next event (and close the details) without passing through them
+  React.useEffect(() => {
+    function enterDetails(e: KeyboardEvent) {
+      if (e.key !== "Tab" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
+      const active = document.activeElement;
+      if (e.defaultPrevented || !panelRef.current || !active) return;
+      const isOnEvent =
+        triggerRef?.current?.contains(active) ||
+        active.closest("[data-event-id]")?.getAttribute("data-event-id") === event.id;
+      if (active !== document.body && !isOnEvent) return;
+      const first = getTabbables(panelRef.current)[0];
+      if (!first) return;
+      e.preventDefault();
+      first.focus({ preventScroll: true });
+    }
+    document.addEventListener("keydown", enterDetails);
+    return () => document.removeEventListener("keydown", enterDetails);
+  }, [triggerRef, event.id]);
+
   // Custom details get `isNew` for one render; the default panel clears the
   // request itself once it has focused the title
   React.useEffect(() => {

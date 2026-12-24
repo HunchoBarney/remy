@@ -36,6 +36,8 @@ const start = (): Place => ({ query: "", list: 0, pages: new Map() })
 /** `named` and `names` are only for showing people; `all` is who he can write to. `names` can hold what a sender calls himself, `cards` only what his own contacts do. */
 export interface Everyone { all: Contact[]; named: Contact[]; names: Map<string, string>; cards: Map<string, string>; events: CalEvent[] }
 
+const nobody = new Map<string, string>()
+const cardsOf = (saved: SavedContact[] = []) => saved.map(card => ({ name: card.name, organization: card.company ?? "", emails: card.emails.map(email => email.value) }))
 const empty: Directory = { mac: [], status: "off", pinned: [], calendars: [], mail: {}, chats: {}, photos: {} }
 
 export const FRESH_MS = 5 * 60_000
@@ -78,6 +80,7 @@ export class ContactDirectory {
   /** What the open Contacts area asks for, made by that area so Home starts without it. */
   sources?: ContactSources
   private known?: { from: unknown[]; people: Everyone }
+  private called?: { saved: SavedContact[]; names: Map<string, string> }
   private picture?: (contact: string) => Promise<string>
   private reading = new Set<string>()
   readonly send: Send
@@ -151,6 +154,13 @@ export class ContactDirectory {
     if (saved !== this.state.saved) this.set({ saved })
   }
 
+  /** What the people he saved in Remy are called, by address. It stays while they are read again. */
+  savedNames = () => {
+    const { saved } = this.state
+    if (saved && this.called?.saved !== saved) this.called = { saved, names: addressNames(cardsOf(saved), []) }
+    return this.called?.names ?? nobody
+  }
+
   /** Reads the picture of someone he saved, once for each picture. */
   loadPicture(person: Contact) {
     const key = person.saved && photoKey(person)
@@ -185,8 +195,7 @@ export class ContactDirectory {
     const events = this.liveEvents(live)
     const rows = [...work ?? [], ...mailWork(this.liveMail(sent?.rows ?? [], live)), ...meetingWork(events, calendars)]
     const all = directory(mac, rows, apps, clock(), saved)
-    const cards = saved?.map(card => ({ name: card.name, organization: card.company ?? "", emails: card.emails.map(email => email.value) })) ?? []
-    const own = [...mac, ...cards], names = addressNames(own, [...rows, ...called ?? []])
+    const own = [...mac, ...cardsOf(saved)], names = addressNames(own, [...rows, ...called ?? []])
     const people = { all, named: namedPeople(all, names), names, cards: addressNames(own, []), events }
     this.known = { from, people }
     return people
@@ -263,7 +272,7 @@ export class ContactDirectory {
     this.request = undefined
     clearTimeout(this.timer)
     this.sources?.forget()
-    this.known = undefined
+    this.known = this.called = undefined
     this.place = start()
     const key = forget && pinsKey()
     try { if (key) localStorage.removeItem(key) } catch { /* private mode */ }

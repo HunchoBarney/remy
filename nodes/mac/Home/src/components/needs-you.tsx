@@ -16,6 +16,7 @@ import { DRAFT_BATCH, type RemyState } from "@/bridge/client"
 import { ago } from "@/lib/format"
 import { clock } from "@/lib/clock"
 import { inboxItems, reviewMail, theirs } from "@/lib/inbox"
+import { useKnown } from "@/lib/known"
 import { useMailFallback } from "@/lib/mail-fallback"
 import { replyOf } from "@/lib/reply"
 import { acceptInvite, feedInvite, inviteWhen } from "@/lib/invite"
@@ -73,15 +74,16 @@ function act(client: ReturnType<typeof useClient>, item: FeedItem, main: NonNull
 
 /** One line per item: who, what, and the evidence for its rank. */
 function Line({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
+  const from = useKnown()(item.from)
   const client = useClient()
   const invite = feedInvite(item, useRemyState().features)
   const main = invite ? undefined : mainAction(item)
   const name = app?.name ?? item.app
   return (
-    <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }} className="items-center py-1">
-      {item.from ? <PersonAvatar person={item.from} app={item.app} size="sm" /> : <span className="grid size-6 shrink-0 place-items-center"><AppLogo src={app?.logo ?? logoOf(item.app)} name={name} className="size-4" /></span>}
+    <PressRow label={`${from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }} className="items-center py-1">
+      {from ? <PersonAvatar person={from} app={item.app} size="sm" /> : <span className="grid size-6 shrink-0 place-items-center"><AppLogo src={app?.logo ?? logoOf(item.app)} name={name} className="size-4" /></span>}
       <p className="flex min-w-0 flex-1 items-baseline gap-2 text-body">
-        <span className="max-w-[40%] shrink-0 truncate font-medium">{item.from?.name ?? name}</span>
+        <span className="max-w-[40%] shrink-0 truncate font-medium">{from?.name ?? name}</span>
         <span className={cn("text-muted-foreground", item.kind === "invite" ? "wrap-anywhere" : "truncate")}>{item.title}</span>
       </p>
       <span className={cn("shrink-0 text-small tabular", urgent(item) || item.kind === "waiting" ? "text-coral" : "text-faint")}>{inviteTime(item) ?? when(item)}</span>
@@ -117,6 +119,7 @@ function Bundle({ items, byApp }: { items: FeedItem[]; byApp: Map<string, Connec
 }
 
 export function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
+  const from = useKnown()(item.from)
   const client = useClient()
   const state = useRemyState()
   const { errors } = state
@@ -130,11 +133,11 @@ export function FeedRow({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   const handle = item.from?.handle ?? ""
   const where = reviewMail(item) ? "For review" : said ? item.title.replace(/^#/, "in #") : /^#|^DM$/.test(handle) ? `in ${handle}` : verb[item.kind]
   return (
-    <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }}>
-      {item.from ? <PersonAvatar person={item.from} app={item.app} className="mt-0.5" /> : <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full bg-muted"><AppLogo src={app?.logo} name={name} className="size-4" /></span>}
+    <PressRow label={`${from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }}>
+      {from ? <PersonAvatar person={from} app={item.app} className="mt-0.5" /> : <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full bg-muted"><AppLogo src={app?.logo} name={name} className="size-4" /></span>}
       <div className="min-w-0 flex-1">
         <p className="flex items-baseline gap-1.5 text-small text-muted-foreground">
-          {item.from && <span className="truncate font-medium text-foreground">{item.from.name}</span>}
+          {from && <span className="truncate font-medium text-foreground">{from.name}</span>}
           <span className="shrink-0">{where}</span>
           <span className="text-faint">·</span>
           <span className={cn("shrink-0 tabular", urgent(item) && "text-coral")}>{when(item)}</span>
@@ -175,10 +178,11 @@ const tomorrowAt9 = () => { const t = new Date(clock()); t.setDate(t.getDate() +
 
 /** Remy's reply, ready on the card: Send it, change it, or leave it for tomorrow. */
 function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
+  const from = useKnown()(item.from)
   const client = useClient()
   const state = useRemyState()
   const { errors, writing, replyEdits, stale } = state
-  const to = item.from?.name ?? name
+  const to = from?.name ?? name
   const target = `feed-${item.id}`
   const drafting = item.draft === undefined && !item.saved_reply && askedFor(client).has(item.id) && writing["auto-drafts"]
   const { text, base, behind } = replyOf(item, state)
@@ -232,6 +236,7 @@ function ReadyReply({ item, name }: { item: FeedItem; name: string }) {
 
 /** Home's Needs you: a card per item, with the message itself and its attachment. A reply comes drafted. */
 function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
+  const from = useKnown()(item.from)
   const client = useClient()
   const invite = feedInvite(item, useRemyState().features)
   const main = invite ? undefined : mainAction(item)
@@ -239,10 +244,10 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
   const file = item.files?.[0]
   if (draftable(item)) {
     return (
-      <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }} className="h-full flex-col gap-0 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
+      <PressRow label={`${from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }} className="h-full flex-col gap-0 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
         <div className="flex w-full items-center gap-2">
-          {item.from ? <PersonAvatar person={item.from} app={item.app} size="sm" /> : <AppLogo src={app?.logo} name={name} className="size-5" />}
-          <span className="min-w-0 flex-1 truncate text-small font-medium">{item.from?.name ?? name}</span>
+          {from ? <PersonAvatar person={from} app={item.app} size="sm" /> : <AppLogo src={app?.logo} name={name} className="size-5" />}
+          <span className="min-w-0 flex-1 truncate text-small font-medium">{from?.name ?? name}</span>
           {file && <Paperclip className="size-3 shrink-0 text-faint" aria-label={file.name} />}
           <span className={cn("shrink-0 text-small tabular", urgent(item) || item.kind === "waiting" ? "text-coral" : "text-faint")}>{when(item)}</span>
         </div>
@@ -253,10 +258,10 @@ function FeedCard({ item, app }: { item: FeedItem; app?: ConnectedApp }) {
     )
   }
   return (
-    <PressRow label={`${item.from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }} className="h-full flex-col gap-0 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
+    <PressRow label={`${from?.name ?? name}: ${item.title}`} detail={{ kind: "feed", id: item.id }} className="h-full flex-col gap-0 border bg-card p-2.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] hover:border-[var(--border-strong)] hover:bg-card">
       <div className="flex w-full items-center gap-2">
-        {item.from ? <PersonAvatar person={item.from} app={item.app} size="sm" /> : <AppLogo src={app?.logo} name={name} className="size-5" />}
-        <span className="min-w-0 flex-1 truncate text-small font-medium">{item.from?.name ?? name}</span>
+        {from ? <PersonAvatar person={from} app={item.app} size="sm" /> : <AppLogo src={app?.logo} name={name} className="size-5" />}
+        <span className="min-w-0 flex-1 truncate text-small font-medium">{from?.name ?? name}</span>
         <span className={cn("shrink-0 text-small tabular", urgent(item) ? "text-coral" : "text-faint")}>{when(item)}</span>
       </div>
       <p className={cn("mt-2 w-full text-body font-medium", item.kind === "invite" ? "wrap-anywhere" : "line-clamp-1")}>{item.title}</p>

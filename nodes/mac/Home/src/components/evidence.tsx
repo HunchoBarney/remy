@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { ago, clock as timeOf, dayLabel } from "@/lib/format"
 import { clock } from "@/lib/clock"
+import { useKnown } from "@/lib/known"
 import { cn } from "@/lib/utils"
 import { useClient } from "@/state"
 import { AppLogo } from "./app-logo"
@@ -24,9 +25,10 @@ function useOpen() {
 /** Messages exactly as they were written: who, where, when, and a way back to the original. */
 export function Conversation({ messages }: { messages: Message[] }) {
   const open = useOpen()
+  const known = useKnown()
   return (
     <ol className="space-y-2">
-      {messages.map((m, i) => (
+      {messages.map((said) => ({ ...said, from: known(said.from) })).map((m, i) => (
         <li key={i} className="group/msg flex gap-3 rounded-card bg-muted/55 px-3 py-2.5">
           <PersonAvatar person={m.from} size="sm" app={m.from.you ? undefined : m.app} className="mt-0.5" />
           <div className="min-w-0 flex-1">

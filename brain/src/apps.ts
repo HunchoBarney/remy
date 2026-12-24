@@ -226,6 +226,13 @@ function lostAccounts(rows: (LostAccount & { status: AppStatus["status"] })[], w
   return [...lost.values()];
 }
 
+/** Apps where an address or login is one account. Elsewhere, two workspaces can share his address. */
+const ONE_PER_NAME = new Set(["gmail", "googlecalendar", "github"]);
+
+/** Whether a reconnect made `since` took a lost connection's place, and left its row behind. */
+const replaced = (slug: string, row: ConnectionStatus, since?: number) =>
+  ONE_PER_NAME.has(slug) && row.status !== "connected" && !!since && since > (row.stopped_at ?? Infinity);
+
 /** Composio's own words for a refusal, from its error body. */
 async function failure(reply: Response): Promise<string> {
   const text = await reply.text().catch(() => "");
@@ -853,6 +860,8 @@ export class ComposioApps implements Apps {
     const best = new Map<string, { status: AppStatus["status"]; error?: string }>();
     const names = new Map<string, (string | undefined)[]>();
     const stopped = new Map<string, (LostAccount & { status: AppStatus["status"] })[]>();
+    /** When each name's newest working connection was made. */
+    const since = new Map<string, number>();
     for (const item of items) {
       const slug = item.toolkit?.slug;
       if (!slug || slug.toLowerCase() === "whoop" || PENDING.has(item.status ?? "")) continue;
@@ -869,6 +878,8 @@ export class ComposioApps implements Apps {
         const key = await connectionKey(slug, item.id);
         (accounts.get(slug) ?? accounts.set(slug, []).get(slug)!).push({ key, ...detail });
       }
+      const made = Date.parse(String(item.created_at));
+      if (status === "connected" && label && made > (since.get(slug + label) ?? -Infinity)) since.set(slug + label, made);
       if (status === "connected") (names.get(slug) ?? names.set(slug, []).get(slug)!).push(label);
       else if (lost) (stopped.get(slug) ?? stopped.set(slug, []).get(slug)!).push(detail);
     }
@@ -887,7 +898,7 @@ export class ComposioApps implements Apps {
       const lost = lostAccounts(stopped.get(slug) ?? [], working);
       const at = state.status === "connected" ? undefined : Math.max(...(stopped.get(slug) ?? []).filter((one) => one.status === state.status).map((one) => one.stopped_at ?? -Infinity));
       return { slug, name: kit?.name ?? slug, ...(logo ? { logo } : {}), ...state, ...(account && !more.length && state.status === "connected" ? { account } : {}),
-        ...(accounts.has(slug) ? { accounts: accounts.get(slug) } : {}),
+        ...(accounts.has(slug) ? { accounts: accounts.get(slug)!.filter((one) => !replaced(slug, one, since.get(slug + one.account))) } : {}),
         ...(at !== undefined && Number.isFinite(at) ? { stopped_at: at } : {}), ...(lost.length ? { lost } : {}) };
     });
   }

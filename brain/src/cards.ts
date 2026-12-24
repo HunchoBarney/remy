@@ -186,7 +186,9 @@ export function tripCard(trip: Segment[], now: number, home: string, sourced: Ma
       task: { title: `Leave for ${AIRPORTS[first.from!]?.[1] ?? first.from} airport (${first.flight ?? "flight"} at ${clock(first.start, zone)})`, due: leave } });
   }
   if ((first || kinds.has("hotel")) && start > now) {
-    const stay = nights(start, ends);
+    // Nights away are counted by the date, so a late flight home doesn't add one. A hotel's end is the morning he leaves.
+    const back = trip.map((one) => dayKey(one.kind === "hotel" ? one.end : one.end - 1, home)).sort().at(-1)!;
+    const stay = Math.max(1, (Date.parse(back) - Date.parse(firstDay)) / DAY);
     const place = first ? AIRPORTS[first.to!]?.[1] ?? first.to : undefined;
     const list = [abroad ? "Passport" : "Photo ID", "Phone charger", "Medications", `Clothes for ${stay} night${stay === 1 ? "" : "s"}`, "Toiletries"];
     const packBy = Math.min(start, Math.max(now + HOUR, start - DAY));

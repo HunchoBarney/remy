@@ -31,12 +31,12 @@ afterEach(async () => {
 })
 
 /** Mail on the invented mailboxes. `change` alters what the brain says on its way in. */
-async function open(change = (message: Inbound) => message) {
+async function open(change = (message: Inbound) => message, scene: Parameters<typeof withMailDesk>[1] = "busy") {
   page = document.body.appendChild(document.createElement("div"))
   page.dataset.shell = ""
   const mock = new MockBrain()
   mock.setMode("live", "", "")
-  const desk = withMailDesk(mock, "busy", true)
+  const desk = withMailDesk(mock, scene, true)
   const sent: Outbound[] = []
   const client = new RemyClient({ subscribe: (listener) => desk.subscribe((message) => listener(change(message))), send: (message) => { sent.push(message); desk.send(message) } })
   client.start()
@@ -106,4 +106,28 @@ test("a summary goes when a new message arrives, so he can ask again", async () 
   act(() => { void desk().thread(row.account, row.id, true) })
   await see(() => expect(document.querySelector('section[aria-label="Summary"]')).toBeNull())
   expect(named("Summarize")).toBeTruthy()
+}, 20_000)
+
+test("someone he renamed goes by that name in the list, beside it and in the conversation", async () => {
+  const { client } = await open(undefined, "judged")
+  const desk = () => client.mail.desk!
+  await see(() => expect(desk()?.snapshot().list.rows.length).toBeTruthy())
+  const row = desk().waiting().find((row) => row.people.length === 1 && row.people[0].name && !row.people[0].you)!
+  const [{ name, email }] = row.people
+  await see(() => expect(page.textContent).toContain(name))
+  const first = name.split(" ")[0]
+  expect(page.textContent).toContain("You haven’t answered")
+  act(() => client.contacts.keep([{ id: "con", name: "Zelda Quill", emails: [{ value: email.toUpperCase() }], phones: [] }]))
+  const listed = [...page.querySelectorAll('[role="listitem"] button[aria-label]')].map((button) => button.getAttribute("aria-label")!)
+  expect(listed.filter((label) => label.includes("Zelda Quill"))).not.toHaveLength(0)
+  expect(listed.filter((label) => label.includes(name))).toEqual([])
+  const beside = [...page.querySelectorAll("section[aria-label]")].map((part) => part.textContent).join(" ")
+  expect(beside).toContain("Zelda Quill")
+  expect(beside).not.toContain(name)
+  const words = [...page.querySelectorAll("p")].find((line) => line.textContent!.startsWith("You haven’t answered"))!.textContent
+  expect(words).toContain("Zelda")
+  expect(words).not.toContain(first)
+  act(() => desk().go(row))
+  await see(() => expect(page.querySelector("article")?.getAttribute("aria-label")).toMatch(/^Zelda Quill,/))
+  expect(page.querySelector("article header")!.textContent).toContain(email)
 }, 20_000)

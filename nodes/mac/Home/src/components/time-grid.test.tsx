@@ -129,3 +129,28 @@ it.each([["moved", 24], ["stretched", -3]])("scrolls for an event near the botto
   const end = clock(new Date(at("18:30").getTime() + moved * 3_600_000))
   expect(times).toEqual([`${into < 0 ? "Wed 5:30 PM" : clock(new Date(at("17:30").getTime() + moved * 3_600_000))} to ${end}`])
 })
+
+it.each(["day", "week", "month", "agenda"] as const)("Tab goes from an open event into its details, not on to the next event (%s)", (view) => {
+  const rects = vi.spyOn(Element.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList)
+  const el = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(el)
+  unmount = () => { act(() => root.unmount()); el.remove(); rects.mockRestore() }
+  const event = { id: "review", title: "Review", start: new Date("2026-12-16T14:00:00-08:00"), end: new Date("2026-12-16T15:00:00-08:00"), color: "blue" as const }
+  act(() => root.render(<Calendar defaultView={view} defaultDate={new Date("2026-12-16T09:00:00-08:00")} timeZone="America/Los_Angeles" defaultEvents={[event]} createEvent={() => null} />))
+  const shown = el.querySelector<HTMLElement>('[data-event-id="review"]')!
+  const press = (key: string) => {
+    const down = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })
+    act(() => { document.activeElement!.dispatchEvent(down); vi.advanceTimersByTime(50) })
+    return down
+  }
+  act(() => shown.focus())
+  expect(press("Tab").defaultPrevented).toBe(false)
+  press("Enter")
+  const details = document.querySelector('[role="dialog"]')!
+  expect(details).not.toBeNull()
+  expect(document.activeElement).toBe(shown)
+  press("Tab")
+  expect(details.contains(document.activeElement)).toBe(true)
+  press("Escape")
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+})

@@ -42,10 +42,10 @@ export function useDevices(): Seen[] | null {
   const actions = turns.flatMap((t) => (t.actions ?? []).map((a) => ({ ...a, at: t.at })))
   return list.map((d) => {
     const known = Boolean(d.this) || (!offline && !errors["load-devices"] && stale.devices === undefined)
-    const online = known && (Boolean(d.this) || d.online === true)
-    const mine = online ? live.filter((r) => acts(r, d) || (Boolean(d.this) && orphan(r))) : []
+    const online = known && (d.this ? !offline : d.online === true)
+    const mine = online || d.this ? live.filter((r) => acts(r, d) || (Boolean(d.this) && orphan(r))) : []
     const stuck = mine.some((r) => r.stuck)
-    const status = !known ? "Can't check" : !d.kind ? "Setting up" : !online ? (d.seen_at ? "Asleep · " + ago(d.seen_at) : "Asleep") : mine.length > 1 ? mine.length + " working" + (stuck ? " · 1 stuck" : "") : mine[0] ? (mine[0].stuck ? "Stuck · " + mine[0].app : mine[0].step ?? mine[0].title) : "Online"
+    const status = !known ? "Can't check" : !d.kind ? "Setting up" : !online && !d.this ? (d.seen_at ? "Asleep · " + ago(d.seen_at) : "Asleep") : mine.length > 1 ? mine.length + " working" + (stuck ? " · 1 stuck" : "") : mine[0] ? (mine[0].stuck ? "Stuck · " + mine[0].app : mine[0].step ?? mine[0].title) : online ? "Online" : "Offline"
     return { d, known, online, runs: mine, last: actions.filter((a) => acts(a, d)).pop(), status, stuck }
   })
 }

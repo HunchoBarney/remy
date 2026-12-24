@@ -6,7 +6,9 @@ import { toast } from "sonner"
 import { RemyClient } from "@/bridge/client"
 import type { CalEvent, Inbound, Outbound } from "@/bridge/types"
 import { CalendarRail } from "@/components/calendar-rail"
+import type { DetailedCalendarEvent } from "@/components/calendar-types"
 import { NextEvent, useNextEvent } from "@/components/next-up"
+import { isDeclinedByViewer } from "@/lib/event-utils"
 import { RemyProvider } from "@/state"
 import { CalendarView } from "./calendar"
 
@@ -176,6 +178,24 @@ it("rolls over at local midnight and does not hold until the new read completes"
   expect(el.querySelector("output")!.textContent).toBe("")
   answer(reads().at(-1)!, [])
   expect(button("Hold")).toBeDefined()
+})
+
+it("strikes through a meeting he said no to, and leaves it out of Next, his gaps and what he can hold", () => {
+  const you = { name: "Sam", you: true }, dana = { name: "Dana", organizer: true, status: "yes" as const }
+  const events: CalEvent[] = [
+    { ...review, id: "no", title: "Vendor pitch", start: at(14), end: at(15), answer: { status: "no" } },
+    { ...review, id: "outlook", title: "Old sync", start: at(14, 30), end: at(15), attendees: [dana, { ...you, status: "no" }] },
+    { ...review, id: "yes", title: "Kickoff", start: at(16), end: at(17), answer: { status: "yes" } },
+    { ...review, id: "holder", title: "Team lunch", start: at(17), end: at(17, 30), attendees: [{ name: "Dana", you: true, status: "no" }], guest_list: [{ name: "Dana", status: "no" }, { ...you, status: "yes" }] },
+  ]
+  const { el, button, reads, answer } = open(events)
+  expect(el.querySelector("output")!.textContent).toBe("Kickoff")
+  expect(el.textContent).toContain("2 h 15 min until Kickoff")
+  expect(el.textContent).not.toMatch(/until (Vendor pitch|Old sync)/)
+  act(() => button("Next week")!.click())
+  answer(reads().at(-1)!, events)
+  const drawn = (provider.props as unknown as { events: DetailedCalendarEvent[] }).events
+  expect(drawn.map((e) => [e.title, isDeclinedByViewer(e)])).toEqual([["Vendor pitch", true], ["Old sync", true], ["Kickoff", false], ["Team lunch", false]])
 })
 
 it("merges overlaps without treating hidden, all-day or tomorrow's events as timed meetings", () => {

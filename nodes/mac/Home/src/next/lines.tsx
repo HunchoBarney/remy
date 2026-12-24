@@ -4,6 +4,7 @@ import type { FeedItem } from "@/bridge/types"
 import { openDetail } from "@/lib/detail"
 import { Button } from "@/components/ui/button"
 import { ago, dayLabel } from "@/lib/format"
+import { useKnown } from "@/lib/known"
 import { AppMark } from "./bits"
 
 /** One short list under its name. Past `max` lines it says how many more there are, and shows them when he asks. */
@@ -29,6 +30,7 @@ export function Line({ lead, title, note, end, onClick }: { lead: ReactNode; tit
 }
 
 /** Something open with a person: what he owes them, or what they owe him. */
-export const FeedLine = ({ item, now, who }: { item: FeedItem; now: number; who?: boolean }) => (
-  <Line lead={<AppMark slug={item.app} className="size-4" />} title={item.title} note={(who && item.from?.name) || item.ask || item.snippet} end={item.chip ?? (item.due_at ? dayLabel(item.due_at, now) : ago(item.at, now))} onClick={() => openDetail({ kind: "feed", id: item.id })} />
-)
+export const FeedLine = ({ item, now, who }: { item: FeedItem; now: number; who?: boolean }) => {
+  const from = useKnown()(item.from)
+  return <Line lead={<AppMark slug={item.app} className="size-4" />} title={item.title} note={(who && from?.name) || item.ask || item.snippet} end={item.chip ?? (item.due_at ? dayLabel(item.due_at, now) : ago(item.at, now))} onClick={() => openDetail({ kind: "feed", id: item.id })} />
+}
